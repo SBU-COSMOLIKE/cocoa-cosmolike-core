@@ -445,6 +445,16 @@ The [validation record](dev_scripts/hybrid_sampling_validation_20261007.json)
 covers all 16 project configurations and short serial/two-rank sampler checks;
 it does not establish full-chain convergence or multi-node scaling.
 
+Nautilus uses `--split-threshold` to decide when to split the volume that
+encloses its live points. A smaller threshold asks it to try more splits.
+Under MPI, `--parallel-sampler` lets the likelihood workers also train the
+proposal networks and draw proposal points. Both options change how Nautilus
+generates proposals while keeping the model and priors fixed. New runs use a
+threshold of `100` and reserve proposal work for the coordinator. `--resume`
+inherits both settings from the run YAML. An explicit `--split-threshold`,
+`--parallel-sampler` or `--no-parallel-sampler` changes future proposal work.
+Already saved points and bounds are restored from the checkpoint.
+
 
 The notebooks keep their survey inputs and initialization in their
 project. Reusable calculations live here. The shared package does not

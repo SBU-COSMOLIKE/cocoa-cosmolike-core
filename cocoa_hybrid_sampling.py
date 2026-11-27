@@ -92,9 +92,19 @@ OPTIONS (nautilus)
            --flive is the stopping fraction of evidence in the live set
            (default 0.01). --nnetworks is the number of boundary networks
            (default 4).
+--split-threshold
+           Set the volume criterion for splitting a proposal bound
+           (default 100 for new runs).
+--parallel-sampler / --no-parallel-sampler
+           Under MPI, enable or disable reuse of workers for proposal work.
+           New runs train networks and draw proposals on the coordinator
+           by default. These options control how Nautilus proposes points
+           while keeping the likelihood and priors fixed. A resume inherits
+           each option from the run record unless it is supplied again.
 --resume   Continue an unfinished checkpoint at the same output prefix.
-           The input, sampled order, seed, ranks and exploration settings
-           must match the recorded run. --neff and --maxfeval may change.
+           The input, sampled order, seed, MPI ranks, OpenMP threads,
+           --nlive, --flive and --nnetworks must match the run record.
+           --neff, --maxfeval and the proposal options may change.
 
 RUNNING
 
@@ -104,10 +114,10 @@ Nautilus records use <root>/chains/<outroot>.yaml; minimization and profile
 records use .json. These accompany the mode's own files
 (.txt table, .<name>.txt profile rows, or Nautilus chain files).
 
-MPI ranks own separate Cobaya models. Only parameter arrays and scalar
-scores cross the worker pool; no model or compiled-library state is
-pickled. Projects wrap this module in thin EXAMPLE_EMUL2_*.py shims that
-call run(mode, project folder, example number).
+MPI ranks own their Cobaya models and native library state. Likelihood
+tasks exchange parameter arrays and scores. Optional sampler maps also
+exchange training arrays, network weights and proposal bounds. Projects
+call this driver from the numbered example scripts.
 """
 
 import argparse
@@ -343,6 +353,14 @@ def parser_for(mode, project, example, hybrid=True, mcmc_config=False, fiducial_
         )
         parser.add_argument("--flive", type=float, default=0.01)
         parser.add_argument("--nnetworks", type=int, default=4)
+        parser.add_argument(
+            "--split-threshold", type=float,
+            help="bound-splitting volume criterion (new runs use 100, resume inherits)",
+        )
+        parser.add_argument(
+            "--parallel-sampler", action=argparse.BooleanOptionalAction,
+            help="reuse MPI workers for proposal work (new runs off, resume inherits)",
+        )
         parser.add_argument("--resume", action="store_true",
                             help="continue this prefix's unfinished Nautilus checkpoint")
     return parser
@@ -433,13 +451,13 @@ def run_nautilus(model, pool, args, prefix, names, cobaya_output=False, resume=F
     Arguments:
         model = Cobaya model; its prior.pdf gives the one-parameter priors.
         pool = schwimmbad MPIPool on the master rank, or None.
-        args = parsed options: nlive, nnetworks, seed, flive, neff, maxfeval.
+        args = parsed stopping options and resolved sampler settings.
         prefix = output path without extension.
         names = sampled parameter names in sampled order.
         cobaya_output = record weighted rows and model settings for Cobaya post.
         resume = restore an existing compatible Nautilus checkpoint.
     Returns:
-        dict for the JSON run record: converged, log_evidence, evaluations,
+        dict for the YAML run record: converged, log_evidence, evaluations,
         posterior_samples and effective_samples.
     Side effects:
         Writes <prefix>_checkpoint.hdf5. When posterior samples exist, also
@@ -458,12 +476,14 @@ def run_nautilus(model, pool, args, prefix, names, cobaya_output=False, resume=F
     prior = Prior()
     for name, distribution in zip(names, model.prior.pdf, strict=True):
         prior.add_parameter(key=name, dist=distribution)
-    # pool=(pool, None): the MPI workers evaluate likelihoods; Nautilus's own
-    # calculations, such as network training, stay on this rank.
+    # Nautilus finishes each map before it switches between network training,
+    # proposal draws and likelihood evaluations. These maps can share workers.
+    sampler_pool = pool if args.parallel_sampler else None
     likelihood = partial(nested_likelihood, cobaya_output=True) if cobaya_output else nested_likelihood
     sampler = LineStatusSampler(
         prior=prior, likelihood=likelihood, pass_dict=False,
-        pool=(pool, None), n_live=args.nlive, n_networks=args.nnetworks,
+        pool=(pool, sampler_pool), n_live=args.nlive, n_networks=args.nnetworks,
+        split_threshold=args.split_threshold,
         filepath=str(prefix)+"_checkpoint.hdf5", resume=resume, seed=args.seed)
     converged = sampler.run(
         f_live=args.flive, n_eff=args.neff, n_like_max=args.maxfeval,
@@ -537,7 +557,8 @@ def _run_nautilus_record(model, pool, args, prefix, record, hybrid, mcmc_config)
         None. The run's final status goes in record and on disk.
     Side effects:
         Locks the output prefix for the sampler, writes its YAML record, and
-        lets run_nautilus save the checkpoint and weighted posterior.
+        lets run_nautilus save the checkpoint and weighted posterior. Resolves
+        args.split_threshold and args.parallel_sampler against the run record.
     """
     from cobaya.output import FileLock
 
@@ -550,7 +571,9 @@ def _run_nautilus_record(model, pool, args, prefix, record, hybrid, mcmc_config)
     record["nnetworks"] = args.nnetworks
     record["neff"] = args.neff
     record["maxfeval"] = args.maxfeval
+    temporary_record = record_path.with_suffix(".yaml.tmp")
     with FileLock(filename=str(record_path)):
+        saved = {}
         if args.resume:
             if not record_path.is_file() or not checkpoint.is_file():
                 raise FileNotFoundError(
@@ -599,6 +622,45 @@ def _run_nautilus_record(model, pool, args, prefix, record, hybrid, mcmc_config)
                     raise FileExistsError(
                         f"{prefix} already exists; select a new --outroot"
                     )
+        # The proposal settings can change at a restart. The likelihood and
+        # priors remain pinned by the checks above so the saved points keep
+        # their meaning. Inherit old settings when a resume leaves them out.
+        previous_settings = {
+            "split_threshold": saved.get("split_threshold", 100.0),
+            "parallel_sampler": saved.get("parallel_sampler", False),
+        }
+        previous_threshold = previous_settings["split_threshold"]
+        if (type(previous_threshold) not in (int, float)
+                or not np.isfinite(previous_threshold) or previous_threshold <= 0):
+            raise ValueError(
+                f"{record_path} records split_threshold={previous_threshold!r}. "
+                "Restore the run YAML with its finite positive threshold."
+            )
+        if type(previous_settings["parallel_sampler"]) is not bool:
+            raise ValueError(
+                f"{record_path} records parallel_sampler="
+                f"{previous_settings['parallel_sampler']!r}. "
+                "Restore the run YAML with its boolean parallel_sampler setting."
+            )
+        if args.split_threshold is None:
+            args.split_threshold = previous_threshold
+        if args.parallel_sampler is None:
+            args.parallel_sampler = previous_settings["parallel_sampler"]
+        args.parallel_sampler = args.parallel_sampler and pool is not None
+        settings = {
+            "split_threshold": args.split_threshold,
+            "parallel_sampler": args.parallel_sampler,
+        }
+        record.update(settings)
+        if args.resume:
+            if settings != previous_settings:
+                history = saved.get("sampler_settings_history", [])
+                record["sampler_settings_history"] = history + [previous_settings]
+            saved.update(record)
+            record = saved
+            temporary_record.write_text(yaml.safe_dump(record, sort_keys=False))
+            temporary_record.replace(record_path)
+        else:
             # Record the model before the first batch creates a checkpoint.
             with record_path.open("x") as output:
                 yaml.safe_dump(record, output, sort_keys=False)
@@ -606,9 +668,8 @@ def _run_nautilus_record(model, pool, args, prefix, record, hybrid, mcmc_config)
                               names=record["parameters"], cobaya_output=mcmc_config,
                               resume=args.resume)
         record.update(result)
-        final_record = record_path.with_suffix(".yaml.tmp")
-        final_record.write_text(yaml.safe_dump(record, sort_keys=False))
-        final_record.replace(record_path)
+        temporary_record.write_text(yaml.safe_dump(record, sort_keys=False))
+        temporary_record.replace(record_path)
 
 
 def run(mode, project, example=1, hybrid=True, mcmc_config=False, fiducial_example=None):
@@ -644,8 +705,16 @@ def run(mode, project, example=1, hybrid=True, mcmc_config=False, fiducial_examp
             parser.error(f"--{key} must be positive")
     if mode == "profile" and not args.check and args.minfile is None:
         parser.error("--minfile is required: first run the matching minimization")
-    if mode == "nautilus" and not 0 < args.flive < 1:
-        parser.error("--flive must lie between zero and one")
+    if mode == "nautilus":
+        if not 0 < args.flive < 1:
+            parser.error("--flive must lie between zero and one")
+        if args.split_threshold is not None and (
+            not np.isfinite(args.split_threshold) or args.split_threshold <= 0
+        ):
+            parser.error(
+                f"--split-threshold received {args.split_threshold}. "
+                "Supply a finite positive volume threshold."
+            )
     # Each emcee sampler copies NumPy's global random state when it is built; rng
     # draws the starting walkers; Nautilus receives the seed directly.
     np.random.seed(args.seed)
