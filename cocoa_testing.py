@@ -6241,9 +6241,9 @@ def compute_matter_emulator_fisher(
         proposal = scale if proposal is None else float(proposal)
         step = float(steps.get(name, 0.1 * proposal))
         if single_step:
-            # Nonzero coordinates use the fixed relative prescription.
-            # Zero coordinates use their explicit absolute step or 0.1*proposal.
-            if center[name] != 0.0:
+            # An explicit absolute step takes precedence. Otherwise use 2.5%
+            # of the nonzero fiducial or 10% of its proposal width at zero.
+            if name not in steps and center[name] != 0.0:
                 step = 0.025 * abs(center[name])
             # The five-point stencil needs room for two steps on both sides.
             step = min(step, 0.49 * min(center[name] - lo, hi - center[name]))
