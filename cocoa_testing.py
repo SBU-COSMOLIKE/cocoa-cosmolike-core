@@ -5204,7 +5204,10 @@ def run_matter_emulator_prior_check(
         points; supplied values replace the example's overrides. Its row
         count replaces n_models and no random cosmologies are drawn.
       fisher = run the separate CAMB-only Fisher and FoM convergence test.
-        It does not evaluate or score the candidate emulator.
+        It does not evaluate or score the candidate emulator. Every stage
+        takes its derivatives with the non-Limber early exit off (both
+        tolerances 0 in the likelihood options and in the interface, on every
+        MPI rank), and restores the interface settings afterwards.
       validate_fisher_steps = explicitly compare h and h/2 and the full improved accuracy matrix.
       save_fisher_contours = optional offline bounded integration after the screen.
       fisher_reference = optional directory of a saved bounded Fisher model
@@ -5255,6 +5258,7 @@ def run_matter_emulator_prior_check(
       The project driver selects the native interface before calling this
       routine; production configuration files remain unchanged.
     """
+    import contextlib
     import copy
     import io
     import subprocess
@@ -5384,11 +5388,61 @@ def run_matter_emulator_prior_check(
             normal = copy.deepcopy(fisher_settings)
             if use_emulator_switch:
                 normal["likelihood"][likelihood_name]["use_emulator"] = 0
-            # A parameter-dependent early exit creates jumps in a
-            # derivative. Only the explicit full audit disables it.
-            for key in ("nonlimber_tolerance_gg", "nonlimber_tolerance_gs"):
-                if not single_step and key in native_defaults:
-                    normal["likelihood"][likelihood_name][key] = 0.0
+            # Fisher derivatives never use the non-Limber early exit. A
+            # real-space C_l (w(theta), gamma_t, cluster w_cc and w_cg)
+            # switches to Limber at a multipole that is an integer and moves
+            # with the parameters, so stencil points on either side of a
+            # switch put a step into the derivative, which the Fisher matrix
+            # reads as information. Two settings enforce it in every stage
+            # and every mode: the likelihood options (zero_early_exit, before
+            # each model is built and after any accuracy override) and the
+            # compiled interface itself during the stencils
+            # (derivative_mode), which also covers likelihoods that never set
+            # the tolerances and so run at the core defaults 0.002 (gg) and
+            # 0.01 (gs).
+            def zero_early_exit(settings):
+                options = settings["likelihood"][likelihood_name]
+                for key in ("nonlimber_tolerance_gg", "nonlimber_tolerance_gs"):
+                    if key in native_defaults:
+                        options[key] = 0.0
+
+            def derivative_mode(likelihood):
+                from cosmolike_notebook_utils import fisher as cf
+
+                # the compiled interface the likelihood itself calls: its
+                # module imports it as ci; the project-name lookup is the
+                # fallback
+                native = getattr(sys.modules.get(type(likelihood).__module__), "ci", None)
+                if native is None:
+                    native = sys.modules.get(f"cosmolike_{project.name}_interface")
+                if native is None:
+                    raise ValueError("Fisher stencils: the likelihood's compiled interface "
+                                     "was not found, so its non-Limber early exit cannot "
+                                     "be switched off")
+                if not hasattr(native, "init_nonlimber_tolerance"):
+                    # an interface without the setter binds no projection
+                    # with an early exit (des_3pcf: Limber shear only)
+                    return contextlib.nullcontext()
+                mode = contextlib.ExitStack()
+                # the likelihoods' own fallbacks are the core defaults;
+                # nonlimber_derivative_mode restores them on exit, also
+                # after an exception
+                mode.enter_context(cf.nonlimber_derivative_mode(
+                    interface=native,
+                    production_gg=getattr(likelihood, "nonlimber_tolerance_gg", 0.002),
+                    production_gs=getattr(likelihood, "nonlimber_tolerance_gs", 0.01)))
+                try:
+                    if hasattr(native, "get_nonlimber_tolerance"):
+                        in_use = tuple(float(x) for x in native.get_nonlimber_tolerance())
+                        if in_use != (0.0, 0.0):
+                            raise ValueError("Fisher stencils need the non-Limber early "
+                                             "exit off; the interface reports tolerances "
+                                             f"{in_use}")
+                except BaseException:
+                    mode.close()
+                    raise
+                return mode
+
             refined = None
             stages = ["default_accuracy", "refined_accuracy"]
             if single_step or fisher_confirmation_settings is not None:
@@ -5424,6 +5478,7 @@ def run_matter_emulator_prior_check(
                     current["theory"]["camb"]["extra_args"].update(camb_controls)
                 error = None
                 try:
+                    zero_early_exit(current)
                     model = get_model(info_or_yaml_or_file=current)
                     likelihood = model.likelihood[likelihood_name]
                     native_precision = np.asarray(get_precision())
@@ -5466,21 +5521,22 @@ def run_matter_emulator_prior_check(
                 baseline_stage = stage == "default_accuracy"
                 if (single_step and not baseline_stage) or (not single_step and stage != stages[-1]):
                     destination = destination/stage
-                compute_matter_emulator_fisher(
-                    model=model, likelihood=likelihood,
-                    center=base_point if fisher_center is None else fisher_center,
-                    precision=reference_precision, params=model.info()["params"],
-                    output=destination, sample_power=fisher_sample_power,
-                    parameters=fisher_parameters, steps=fisher_steps,
-                    rows=fisher_rows, covariance=fisher_covariance,
-                    select_vector=select_vector, derivative_provider=derivative_provider,
-                    stencil_rows_provider=stencil_rows_provider,
-                    amplitude_bias_cuts=amplitude_bias_cuts, mpi_comm=mpi_comm,
-                    sample=not single_step and stage == stages[-1],
-                    noise_screen=True, single_step=single_step,
-                    noise_reference=None if baseline_stage else (
-                        output/"fisher" if single_step else output/"fisher"/"default_accuracy"),
-                )
+                with derivative_mode(likelihood):
+                    compute_matter_emulator_fisher(
+                        model=model, likelihood=likelihood,
+                        center=base_point if fisher_center is None else fisher_center,
+                        precision=reference_precision, params=model.info()["params"],
+                        output=destination, sample_power=fisher_sample_power,
+                        parameters=fisher_parameters, steps=fisher_steps,
+                        rows=fisher_rows, covariance=fisher_covariance,
+                        select_vector=select_vector, derivative_provider=derivative_provider,
+                        stencil_rows_provider=stencil_rows_provider,
+                        amplitude_bias_cuts=amplitude_bias_cuts, mpi_comm=mpi_comm,
+                        sample=not single_step and stage == stages[-1],
+                        noise_screen=True, single_step=single_step,
+                        noise_reference=None if baseline_stage else (
+                            output/"fisher" if single_step else output/"fisher"/"default_accuracy"),
+                    )
                 if rank == 0:
                     seconds = perf_counter() - stage_start
                     counts = (destination / "evaluation_counts.txt").read_text().rstrip()
