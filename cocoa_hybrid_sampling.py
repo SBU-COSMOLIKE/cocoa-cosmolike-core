@@ -448,13 +448,20 @@ def run_nautilus(model, pool, args, prefix, names, cobaya_output=False, resume=F
     """
     from nautilus import Prior, Sampler
 
+    class LineStatusSampler(Sampler):
+        """Keep flushed progress available in an MPI log during sampling."""
+
+        def print_status(self, status='', header=False, end='\n'):
+            """Preserve the Nautilus row and send it as a complete line."""
+            super().print_status(status=status, header=header, end='\n')
+
     prior = Prior()
     for name, distribution in zip(names, model.prior.pdf, strict=True):
         prior.add_parameter(key=name, dist=distribution)
     # pool=(pool, None): the MPI workers evaluate likelihoods; Nautilus's own
     # calculations, such as network training, stay on this rank.
     likelihood = partial(nested_likelihood, cobaya_output=True) if cobaya_output else nested_likelihood
-    sampler = Sampler(
+    sampler = LineStatusSampler(
         prior=prior, likelihood=likelihood, pass_dict=False,
         pool=(pool, None), n_live=args.nlive, n_networks=args.nnetworks,
         filepath=str(prefix)+"_checkpoint.hdf5", resume=resume, seed=args.seed)
