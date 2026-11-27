@@ -43,7 +43,9 @@ def load_run_configuration(filename, survey, default_space="real", joint=False):
         ValueError for unsupported blocks or keys, missing or unphysical
         cosmology values, nonzero mnu, sampling requests, a missing CAMB
         directory, a covariance.threads key, an unset or nonpositive
-        OMP_NUM_THREADS (the OpenMP thread count) or a missing output name.
+        OMP_NUM_THREADS (the OpenMP thread count) or a missing output name;
+        also for covariance.cluster_area_table outside the joint cluster
+        forecast, and covariance.mask_pair_correlation in Fourier space.
         Fixed params and Cobaya input expressions are accepted. A param with
         a prior needs an explicit evaluate.override; the covariance
         generator never chooses a random reference cosmology.
@@ -172,9 +174,14 @@ def load_run_configuration(filename, survey, default_space="real", joint=False):
 
     # --- 6. COVARIANCE CONTROLS AND MEASUREMENT SPACE ---
 
-    # dict(...) copies the YAML block, so the pop below leaves the run
-    # record in settings["run_yaml"] intact. Survey geometry arrays are
-    # physical inputs, so remove them before resolving accuracy controls.
+    # dict(...) copies the YAML block, so the pops below leave the run
+    # record in settings["run_yaml"] intact. Three keys of the block are
+    # survey geometry, not accuracy controls: mask_cl (the raw mask power
+    # spectrum), mask_pair_correlation (the measured mask correlation per
+    # angular bin) and cluster_area_table (the cluster-count area per
+    # redshift). They are physical inputs, so they are popped into geometry
+    # before survey.configuration resolves the accuracy controls, and are
+    # added to the settings unchanged afterwards (step 8).
     controls = dict(info.get("covariance") or {})
     if "threads" in controls:
         raise ValueError("remove covariance.threads; set OMP_NUM_THREADS "

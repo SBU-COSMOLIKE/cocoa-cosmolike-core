@@ -188,23 +188,45 @@ static double ell_prefactor_shear(const double l)
 }
 
 
+// The cluster statistics of this file. Each one owns a quadrature rule
+// (limber_gl_table_cluster) and a per-probe accuracy factor; the
+// non-Limber code reuses CLUSTER_CC and CLUSTER_CG as its stat argument.
 enum {
-  CLUSTER_CC = 0,
-  CLUSTER_CG,
-  CLUSTER_CS,
-  CLUSTER_COUNTS,
-  CLUSTER_NSTATS
+  CLUSTER_CC = 0,  // cluster x cluster clustering, w_cc
+  CLUSTER_CG,      // cluster x lens galaxies, w_cg
+  CLUSTER_CS,      // cluster x shear (cluster lensing)
+  CLUSTER_COUNTS,  // cluster number counts
+  CLUSTER_NSTATS   // number of statistics (array size)
 };
 
 // ---------------------------------------------------------------------------
-// Each cluster statistic scales the global Gauss-Legendre order by its own
-// multiplier. The angular panels resolve the erf edges of the selection
-// kernels <phi_i|z> (width sigma_z ~ 0.006 (1+z)). The counts integrate once
-// in redshift per bin and use a higher base order to resolve the slope
-// changes at the tabulated selection's redshift samples.
+// Gauss-Legendre rule (nodes and weights per panel) of one cluster
+// statistic, cached separately for each statistic.
 //
-// Rebuild the cached rule when Ntable.random changes. Call serially before
-// the parallel sums that read the nodes.
+// The base order comes from the integration_accuracy ladder: 128, 256
+// and 512 nodes at levels 0, 1 and 2; 1024 at levels 3 and 4; then 2048,
+// 4096 and 8192 at levels 5, 6 and 7 or more. The statistic's factor
+// (integration_accuracy_cc, _cg, _cs or _n, set by init_accuracy_boost)
+// multiplies that order, as ceil(order * factor) and never below one
+// node, so a convergence study can refine one statistic at a time.
+//
+// The angular statistics integrate along the line of sight in up to two
+// panels per cluster bin: the support of the selection kernel <phi_i|z>,
+// whose erf edges (width sigma_z ~ 0.006 (1+z)) the rule must resolve,
+// and the foreground panel of magnification. The counts integrate once
+// in redshift per bin, in one panel, with a base order of at least 1024
+// nodes: the tabulated selection changes slope at each of its redshift
+// samples. max_panels lets the allocator check that panels times nodes
+// still fits in an int.
+//
+// Parameters:
+//   stat - CLUSTER_CC, CLUSTER_CG, CLUSTER_CS or CLUSTER_COUNTS
+//
+// Returns: the cached rule; the caller must not free it.
+//
+// Cache invalidation: rebuilt when Ntable.random changes (every
+// init_accuracy_boost call). The lazy rebuild is not synchronized: call
+// it serially, before the parallel sums that read the nodes.
 // ---------------------------------------------------------------------------
 static const gsl_integration_glfixed_table* limber_gl_table_cluster(const int stat)
 {
@@ -214,7 +236,7 @@ static const gsl_integration_glfixed_table* limber_gl_table_cluster(const int st
   if (NULL == w[stat] || fdiff2(cache_ntable[stat], Ntable.random)) {
     const int hdi = abs(Ntable.high_def_integration);
 
-    // Levels 0-4 retain their original rules.
+    // the base ladder of the angular statistics (header above)
     int nodes_per_panel = (hdi <= 4) ? 1024 :
                           (hdi == 5) ? 2048 :
                           (hdi == 6) ? 4096 : 8192;
@@ -228,6 +250,8 @@ static const gsl_integration_glfixed_table* limber_gl_table_cluster(const int st
       nodes_per_panel = 512;
     }
 
+    // the statistic's factor, its yaml name for error messages, and the
+    // largest number of panels that share this rule
     int max_panels = 2;
     double factor;
     const char* accuracy_name;
@@ -244,8 +268,9 @@ static const gsl_integration_glfixed_table* limber_gl_table_cluster(const int st
       accuracy_name = "integration_accuracy_cs";
     }
     else {
-      // For the middle DES Y6 bin, 512 nodes shift the counts integral
-      // by 20 parts per million relative to 1024.
+      // CLUSTER_COUNTS: one panel and a 1024-node minimum. For the middle
+      // DES Y6 bin, 512 nodes shift the counts integral by 20 parts per
+      // million relative to 1024.
       if (nodes_per_panel < 1024) {
         nodes_per_panel = 1024;
       }
@@ -542,7 +567,9 @@ static cosmo_nodes create_cosmo_nodes_cluster(
 
 
 // ---------------------------------------------------------------------------
-// Nodes of every cluster bin, cn_all[0 .. zdist_nbin-1].
+// Nodes of every cluster bin, cn_all[0 .. zdist_nbin-1]. stat selects the
+// statistic's quadrature rule (limber_gl_table_cluster), so each
+// statistic follows its own integration_accuracy_* factor.
 //
 // Returns: the largest node count over the bins (the padded size of every
 // per-node array of the work functions)
@@ -2464,7 +2491,8 @@ static double** legendre_kernel_cluster(const int spin)
 //   5. Early exit per output row: at the last multipole of each block,
 //      once |C_l/C^Limber_l(P_NL) - 1| < tol the row keeps the Limber
 //      values from the next multipole on. A row that never converges
-//      switches at LMAX_NOLIMBER.
+//      switches at LMAX_NOLIMBER. tol is the gg setting Ntable.NL_tol_gg
+//      (cluster_nonlimber_overwrite); tol = 0 turns the exit off.
 //   Every richness pair is computed from its own rows. Lighthouse instead
 //   computes the first richness pair of each redshift bin and rescales it
 //   by b(nl1) b(nl2)/b(0)^2 at the bin midpoint for the others
@@ -2958,9 +2986,20 @@ static void C_cluster_nonlimber_core(
 // Non-Limber hook of real_space_cluster_update: on entry Cl holds the Limber
 // C_l of every row at every multipole; each row's multipoles 1 .. LMAX - 1
 // below its freeze point are replaced by the non-Limber values.
-// The base gg tolerance keeps the ordinary cluster threshold at 0.002.
-// Setting it to zero keeps the same multipole range across a Fisher
-// stencil, where a changing freeze point can appear as information.
+//
+// Early-exit tolerance. The tolerance is Ntable.NL_tol_gg, the gg
+// setting of init_nonlimber_tolerance (yaml nonlimber_tolerance_gg,
+// default 0.002), read as given: the accuracy-boost division of the
+// galaxy spectra does not apply here. A row freezes at the first block
+// end where its non-Limber C_l differs from the Limber C_l by less than
+// this relative tolerance, and keeps the Limber values from there on.
+//
+// Why it is a setting: the freeze multipole is an integer that moves
+// with the parameters. If two points of a Fisher finite-difference
+// stencil freeze at different multipoles, the derivative sees a jump
+// that is not physical, and the Fisher matrix reads it as information.
+// A tolerance of 0 turns the early exit off, so every stencil point uses
+// the same multipole range: non-Limber everywhere below the cap.
 // ---------------------------------------------------------------------------
 static void cluster_nonlimber_overwrite(
     const int stat,  // CLUSTER_CC or CLUSTER_CG
@@ -3367,6 +3406,8 @@ double w_cc_tomo(
   uint64_t keys[CLUSTER_NKEYS_MAX];
   int nkeys = cluster_keys_cc(keys);
   keys[nkeys++] = (uint64_t) limber; // the block holds one projection
+  // the non-Limber rows depend on the early-exit tolerance; a Limber
+  // block does not, so it keys 0 and survives a tolerance change
   keys[nkeys++] = double_bits_key(0 == limber ? Ntable.NL_tol_gg : 0.0);
 
   const int nrows = cluster.cc_npowerspectra*cc_richness_npairs();
@@ -3420,6 +3461,7 @@ double w_cg_tomo(
   uint64_t keys[CLUSTER_NKEYS_MAX];
   int nkeys = cluster_keys_cg(keys);
   keys[nkeys++] = (uint64_t) limber; // the block holds one projection
+  // the early-exit tolerance, as in w_cc_tomo (0 for a Limber block)
   keys[nkeys++] = double_bits_key(0 == limber ? Ntable.NL_tol_gg : 0.0);
 
   const int nrows = cluster.cg_npowerspectra*cluster.richness_nbin;
@@ -3463,9 +3505,12 @@ double w_cg_tomo(
 //      The deg^2 conversion is a local constant:
 //      survey.area_conversion_factor is set only by reset_survey_struct,
 //      which the interface never calls, so it is 0 at run time.
-//   5. Gauss-Legendre in z over the support. The base order follows the
-//      global ladder with a 1024-node minimum. integration_accuracy_n
-//      multiplies this base order.
+//   5. Gauss-Legendre in z over the support of <phi_ni|z>, in one panel
+//      per bin (limber_gl_table_cluster with CLUSTER_COUNTS). The base
+//      order follows the integration_accuracy ladder but never drops
+//      below 1024 nodes; the yaml factor integration_accuracy_n then
+//      multiplies it. Example: at levels 0 to 4 the base is 1024 nodes,
+//      so integration_accuracy_n = 2 gives 2048.
 
 // ---------------------------------------------------------------------------
 // Survey area at redshift z in deg^2: linear interpolation of
@@ -3501,8 +3546,10 @@ static double cluster_area_deg2(
 }
 
 // ---------------------------------------------------------------------------
-// Fill counts[ni][nl] for every cluster bin and richness bin (eq 16).
-// Each sum runs serially in redshift-node order.
+// Fill counts[ni][nl] for every cluster bin ni and richness bin nl: the
+// expected-counts integral N_{ni, nl} of step 4 above (arXiv 2503.13631).
+// No OpenMP: each sum runs over the redshift nodes in one fixed order, so
+// the counts do not depend on the number of threads.
 // ---------------------------------------------------------------------------
 static void cluster_counts_fill(
     double** counts  // out [zdist_nbin][richness_nbin]

@@ -192,8 +192,11 @@ private:
       static IP instance;
       return instance;
     }
+    // forget mask, data, covariance and binning record (initial_setup)
     void reset();
 
+    // stop unless the theta (space 0) or ell (space 1) bins still match
+    // the ones set_mask recorded
     void check_binning(int space) const;
 
     bool is_mask_set() const {
@@ -315,10 +318,11 @@ private:
     int ndata_sqzd_ = 0;
     int ndata_blocks_ = 0;
     int probe_[NPROBES] = {0};
-    int space_ = -1; // 0 real, 1 Fourier
-    int ntheta_ = 0;
-    std::array<double, 2> theta_range_ = {};
-    std::vector<double> band_centers_;
+    // Binning record written by set_mask and read by check_binning.
+    int space_ = -1; // 0 real, 1 Fourier, -1 no mask loaded
+    int ntheta_ = 0; // real space: number of theta bins (Ntable.Ntheta)
+    std::array<double, 2> theta_range_ = {}; // real space: Ntable.vt, rad
+    std::vector<double> band_centers_; // Fourier: like.ell[0 .. Ncl-1]
     std::string mask_filename_;
     std::string cov_filename_;
     std::string data_filename_;
@@ -560,6 +564,7 @@ class BaryonScenario
     }
     ~BaryonScenario() = default;
 
+    // forget the scenarios and baryon PC eigenvectors (initial_setup)
     void reset();
 
     int nscenarios() const {
@@ -760,13 +765,20 @@ void init_nonlinear_kaiser_gg(
     const int flag
   );
 
-// integration_accuracy selects the global quadrature ladders. The probe
-// factors multiply each projected quadrature order per panel, rounded
-// up to at least one node. The gg factor also divides the shared chi
-// step of its windowed white-noise correction. The counts factor
-// multiplies the global counts order after its 1024-node minimum.
-// The shared lensing-efficiency, halo and FFTLog grids follow the
-// global controls.
+// accuracy_boost scales the shared table sizes. integration_accuracy
+// picks a Gauss-Legendre order (nodes per panel) from each probe's
+// fixed ladder; only its absolute value is read (the emulator passes
+// -1, which acts as 1). Each integration_accuracy_<probe> factor
+// multiplies that order for one probe, as ceil(order * factor) and
+// never below one node. Probes: ss shear x shear, gs lens x shear, gg
+// lens x lens, gk lens x CMB lensing, ks CMB lensing x shear, kk CMB
+// lensing auto, cg cluster x lens, cc cluster x cluster, cs cluster x
+// shear, n cluster counts.
+// The gg factor also divides the chi step of the one-loop white-noise
+// correction of the k window (C_gg_kwindow_white_noise_ells, cosmo2D.c).
+// The counts factor multiplies the counts order after its 1024-node
+// minimum. The lensing-efficiency, halo and FFTLog grids follow only
+// the global controls. Default factor 1 = the rules of the ladder.
 void init_accuracy_boost(
     const double accuracy_boost,
     const int integration_accuracy,
@@ -1349,7 +1361,9 @@ void add_calib_and_set_mask_X_N(arma::Col<double>& dv, const int start)
 // ---------------------------------------------------------------------------
 // Whole-vector wrapper of the above: computes the block starts from
 // ord and runs add_calib_and_set_mask_X_N on every probe block (3 or
-// 6 of them), returning the modified copy.
+// 6 of them), returning the modified copy. It first checks that the
+// theta or ell bins still match the loaded mask (IP::check_binning),
+// since the mask is applied row by row.
 // ---------------------------------------------------------------------------
 template <int N, int M, int P> 
 arma::Col<double> compute_add_calib_and_set_mask_Mx2pt_N(
@@ -1821,6 +1835,7 @@ arma::Mat<double> compute_baryon_pcas_Mx2pt_N(arma::Col<int>::fixed<M> ord)
 //        mask and the like.* probe flags both gate an entry
 //     -> ndata_sqzd_ = number of surviving 1s (must be > 0)
 //     -> index_sqzd_(i) = running count of 1s before i, -1 if masked
+//   and record the theta or ell binning for check_binning
 //
 // The probe-flag zeroing walks the sizes/starts<N,M>(ord) blocks, so
 // the mask file always carries the full M-probe layout even when some
@@ -1862,6 +1877,9 @@ void IP::set_mask(std::string mask_filename, arma::Col<int>::fixed<M> ord)
   for (int i=0; i<NPROBES; i++) {
     this->probe_[i] = like.probe[i];
   }
+  // Record the binning the mask rows refer to (theta bins in real space,
+  // band centers ell in Fourier space). check_binning compares later
+  // data vectors and chi2 calls against this record.
   this->space_ = N;
   if constexpr (0 == N) {
     this->ntheta_ = Ntable.Ntheta;

@@ -129,18 +129,29 @@ typedef struct
   // CONTROL NUM POINTS EVALUATED ON COSMOLIKE INTEGRALS
   // ---------------------------------------------------
   // ---------------------------------------------------
-  int high_def_integration;
-  // Multipliers of the global quadrature orders for projected probes.
-  double integration_accuracy_ss;
-  double integration_accuracy_gs;
-  double integration_accuracy_gg;
-  double integration_accuracy_gk;
-  double integration_accuracy_ks;
-  double integration_accuracy_kk;
-  double integration_accuracy_cg;
-  double integration_accuracy_cc;
-  double integration_accuracy_cs;
-  double integration_accuracy_n;
+  int high_def_integration; // quadrature level: the yaml key
+                            // integration_accuracy (init_accuracy_boost);
+                            // integrals read its absolute value and pick a
+                            // fixed Gauss-Legendre order from a ladder
+                            // (shear: 96, 128, 256, ... nodes at 0, 1, 2)
+  // Per-probe multipliers of the order that high_def_integration selects.
+  // A probe's line-of-sight rule gets ceil(order*factor) nodes per panel
+  // (malloc_gslint_glfixed_scaled, basics.c). Each is finite and
+  // positive, 1 keeps the ladder, and init_accuracy_boost sets them from
+  // the yaml keys of the same names.
+  double integration_accuracy_ss; // cosmic shear (source x source)
+  double integration_accuracy_gs; // galaxy-galaxy lensing (lens x source)
+  double integration_accuracy_gg; // galaxy clustering: auto and cross-bin
+                                  // pair rules, and the chi step of the
+                                  // k-window white-noise correction
+  double integration_accuracy_gk; // lens galaxies x CMB lensing
+  double integration_accuracy_ks; // CMB lensing x source shear
+  double integration_accuracy_kk; // CMB lensing auto spectrum
+  double integration_accuracy_cg; // clusters x galaxies (cosmo2D_cluster.c)
+  double integration_accuracy_cc; // cluster clustering
+  double integration_accuracy_cs; // clusters x source shear
+  double integration_accuracy_n;  // cluster number counts (redshift
+                                  // integral; base order >= 1024)
   // ---------------------------------------------------
   // ---------------------------------------------------
   // CONTROL NUM POINTS EVALUATED ON LIMBER DERIVATIVES
@@ -605,7 +616,8 @@ typedef struct
   int clustering_nzbins;
   double** clustering_zdist_table;
   // Bin count clustering_zdist_table was allocated with (0 = no table),
-  // as shear_zdist_table_nbin for the source table.
+  // with the same rule as shear_zdist_table_nbin: clustering_nbin can
+  // change (set_lens_sample_size) before the next install.
   int clustering_zdist_table_nbin;
   double clustering_zdist_zall[2];  // [RANGE_MIN, RANGE_MAX] of the table
   double clustering_zdist_z[3][MAX_SIZE_ARRAYS]; // [RANGE_MIN|RANGE_MAX][bin]:

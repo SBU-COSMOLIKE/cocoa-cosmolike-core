@@ -113,8 +113,9 @@ static void fpt_regrid(
 // Caching: rows 0-4 depend only on P_lin(k, a = 1), but they are
 // recomputed whenever cosmology.random changes (each cosmology setter of
 // generic_interface.cpp draws a new value when its input changes), when
-// Ntable.random changes (grid and accuracy settings), and when
-// Python installed a table or the allocation changed. Row 5 comes from
+// Ntable.random changes (grid and accuracy settings), when Python has
+// installed its table (FPTbias_tab_from_python is set), and when
+// FPTbias.tab is not the table this function allocated. Row 5 comes from
 // the fixed table tab_d1d3 of pt_cfastpt.h: it does not change with
 // cosmology.
 //
@@ -223,9 +224,12 @@ void get_FPT_bias(void)
     2.*(4./45.), 2.*(8./63.), 2.*(8./35.)
   };
   static uint64_t cache[MAX_SIZE_ARRAYS];
-  // Python can install its table at the same address as the native one.
-  // Its producer flag requests a rebuild even when the address and the
-  // cosmology and grid keys did not change.
+  // owned_tab is the table this function allocated last. A pointer
+  // comparison alone cannot always see the Python table: set_bias_PS
+  // frees FPTbias.tab and allocates its own, and the allocator may return
+  // the freed address. The producer flag FPTbias_tab_from_python therefore
+  // requests a rebuild too, even when the address and the cosmology and
+  // grid keys did not change.
   static double** owned_tab = NULL;
   const int new_tables = (FPTbias_tab_from_python ||
                           fdiff2(cache[1], Ntable.random) ||
@@ -822,8 +826,9 @@ static int Nmax_from_terms(int N, int (*terms)[NCOLS]) {
 // they are recomputed whenever cosmology.random changes (each cosmology
 // setter of generic_interface.cpp draws a new value when its input
 // changes: parameters, distances, growth, linear or nonlinear power),
-// when Ntable.random changes (grids, FAST-PT accuracy boosts), and when
-// Python installed a table or the allocation changed.
+// when Ntable.random changes (grids, FAST-PT accuracy boosts), when
+// Python has installed its table (FPTIA_tab_from_python is set), and
+// when FPTIA.tab is not the table this function allocated.
 //
 // Two producers share FPTIA.tab. With nuisance.IA_code = 1, set_IA_PS
 // (generic_interface.cpp) frees the table and installs the Python
@@ -841,8 +846,10 @@ void get_FPT_IA(void)
   static double** regrid_coeff = NULL;  // fpt_regrid spline scratch [10][N_int]
   static fastpt_config fpt_config;      // FFTLog padding/window setup (nu = 0)
   static uint64_t cache[MAX_SIZE_ARRAYS];
-  // Python can reuse the native table address. Its producer flag also
-  // catches that switch, as in get_FPT_bias.
+  // owned_tab is the table this function allocated last. set_IA_PS can
+  // place the Python table at the freed native address, so the producer
+  // flag FPTIA_tab_from_python also requests a rebuild (as in
+  // get_FPT_bias).
   static double** owned_tab = NULL;
   const int new_tables = (FPTIA_tab_from_python ||
                           fdiff2(cache[1], Ntable.random) ||

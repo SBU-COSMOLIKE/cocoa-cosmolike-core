@@ -1454,6 +1454,7 @@ vector compute_data_vector_cluster_masked()
     critical(errornset, fname, "mask (init_data_cluster)");
     exit(1);
   }
+  // the theta bins must still be those of the loaded mask
   ipc.check_binning();
   check_cluster_state(fname);
 
@@ -1554,6 +1555,23 @@ void IPCluster::reset()
   this->inv_cov_masked_sqzd_.reset();
 }
 
+// ---------------------------------------------------------------------------
+// Stop if the angular binning differs from the one set_mask recorded.
+// Each row of the joint mask, data vector and covariance belongs to one
+// measured theta bin, so a change of the number of bins (Ntable.Ntheta)
+// or of their range (Ntable.vt, radians) after init_data_cluster would
+// compare theory and measurement at different angles without any other
+// sign. Quadrature and interpolation settings change how a row is
+// computed, not which bin it describes, and are not checked.
+//
+// Called by get_chi2 and compute_data_vector_cluster_masked. The angular
+// blocks of the joint vector are all in real space (the counts block has
+// no angle), so only theta is compared; IP::check_binning also covers
+// Fourier band centers.
+//
+// Validation: Ntheta and both range ends equal to the recorded values,
+// else critical() + exit(1).
+// ---------------------------------------------------------------------------
 void IPCluster::check_binning() const
 {
   // The angular rows of the joint measurement refer to fixed bin edges.
@@ -1575,7 +1593,8 @@ void IPCluster::check_binning() const
 //   read column 1 of the mask file (one row per joint-vector entry)
 //     -> validate: every entry is 0 or 1
 //     -> zero the blocks whose probe is off (like.* for ss/gs/gg,
-//        cluster.probe_* for cg/N/cc/cs)
+//        cluster.probe_* for cg/N/cc/cs), and record the theta binning
+//        (Ntable.Ntheta, Ntable.vt) for check_binning
 //     -> with the Y transform, zero the last theta bin of every cs row:
 //        the last row of T vanishes, so model, data and covariance are
 //        identically zero there
@@ -1627,6 +1646,7 @@ void IPCluster::set_mask(std::string mask_filename)
     cluster_enabled_blocks();
   this->enabled_ = enabled;
   this->ytransform_ = cluster.ytransform;
+  // the theta bins the mask rows refer to, compared by check_binning
   this->ntheta_ = Ntable.Ntheta;
   this->theta_range_ = {Ntable.vt[RANGE_MIN], Ntable.vt[RANGE_MAX]};
   for (int b=0; b<cluster_block::count; b++) {
@@ -2026,6 +2046,9 @@ void IPCluster::set_inv_cov(std::string cov_filename)
 // ---------------------------------------------------------------------------
 // chi2 = delta^T C^-1 delta on the squeezed views,
 // delta = sqzd(theory) - data.
+//
+// Validation: data and inverse covariance set, theta binning unchanged
+// since set_mask (check_binning), theory vector of length ndata_.
 // ---------------------------------------------------------------------------
 double IPCluster::get_chi2(vector datavector) const
 {

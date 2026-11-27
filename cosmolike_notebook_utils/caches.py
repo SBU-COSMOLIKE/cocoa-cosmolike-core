@@ -20,13 +20,21 @@ The file layout. A cache is one .npz file (numpy's zip archive of arrays):
       {"name", "created", "settings": {flat key: value}, "parameters": [...],
        "data_files": {file name: sha256}}
 
-"settings" is the settings dict the caller passed, flattened with "/"; the
-keys that end in data_files/<file> are data-file checksums and go to
-"data_files", keyed by the file name when that name is unique and by the
-full settings path when two inputs share a name (e.g. two datasets'
-mask.txt), so neither checksum can replace the other. A read with settings compares both entry by entry. The file
-holds no pickles (Python's serialized objects), so reading a cache runs no
-code.
+"settings" is the settings dict the caller passed, flattened with "/"
+(e.g. {"camb": {"lmax": 2000}} becomes {"camb/lmax": 2000}). The keys that
+end in data_files/<file> are data-file checksums: the SHA-256 digest of the
+file, a 64-character text that changes when any byte of the file changes.
+They go to "data_files", keyed by the file name when that name is unique
+and by the full settings path when two inputs share a name (e.g. two
+datasets' mask.txt), so neither checksum can replace the other. A read with
+settings compares both entry by entry. The file holds no pickles (Python's
+serialized objects), so reading a cache runs no code.
+
+A "tier" is a label of the accuracy settings a result was computed with,
+for example "final" (the settings of the published numbers) or
+"exploration" (faster settings for quick checks). The project defines the
+tiers; here the label is only part of the cache name and, on a read, can be
+required to match.
 
 Every function takes the cache folder as its folder argument; a project
 wraps them with its own chains/ as the default.
@@ -41,6 +49,10 @@ import numpy as np
 
 # A cache name is lower-case letters, digits and underscores, e.g.
 # model_derivatives_dz0p05_final: what it holds, the layout, the tier.
+# The regular expression [a-z0-9_]+ means "one or more characters, each a
+# lower-case letter, a digit or an underscore"; re.fullmatch requires the
+# whole name to match. Excluding "/" and "." keeps a name from pointing into
+# another folder or carrying its own suffix.
 CACHE_NAME_PATTERN = r"[a-z0-9_]+"
 
 
@@ -55,11 +67,14 @@ def cache_name(quantity, layout=None, variant=None, tier="final"):
     Arguments:
       quantity = what the cache holds, e.g. 'model_derivatives',
                  'model_scale_cuts', 'linear_probes'.
-      layout   = the layout tag ('dcom62', 'dz0p02', 'dz0p05', 'dz0p20'), or
-                 None for a cache of every layout.
-      variant  = a variant of the layout ('pairmax', 'sigv600', 'lsst_ab3'),
-                 or None.
-      tier     = the derivative tier ('final' or 'exploration').
+      layout   = the project's tag of a tomographic-bin layout, or None for a
+                 cache of every layout. In lssty1xdesi, 'dz0p02' means
+                 redshift bins of width Delta z = 0.02 ('p' stands for the
+                 decimal point) and 'dcom62' bins of comoving width 62 Mpc.
+      variant  = a project tag of a variant of the layout ('pairmax',
+                 'sigv600', 'lsst_ab3'), or None.
+      tier     = the accuracy tier of the result ('final' or 'exploration';
+                 see the module docstring).
 
     Returns:
       str, e.g. cache_name('model_derivatives', 'dz0p02', 'pairmax') =
@@ -88,8 +103,13 @@ def cache_name(quantity, layout=None, variant=None, tier="final"):
 def _cache_path(folder, name):
     """Return folder/<name>.npz.
 
+    Arguments:
+      folder = the cache folder (the project's chains/); None is refused.
+      name   = the bare cache name, as cache_name returns it.
+
     Raises:
-      ValueError unless name is a bare cache name (no folder, no suffix).
+      ValueError unless name is a bare cache name (no folder, no suffix), or
+      when folder is None.
     """
     if not isinstance(name, str) or re.fullmatch(CACHE_NAME_PATTERN, name) is None:
         raise ValueError(f"cache name {name!r}: lower case letters, digits and "
@@ -157,6 +177,10 @@ def _flatten(value, prefix, out):
 def cache_record(name, settings, result=None):
     """Return the record of a cache: its settings flat, the data files apart.
 
+    The same function builds the record that write_fisher_cache stores and
+    the record of the current settings that read_fisher_cache compares with
+    it, so both sides are flattened and keyed by one rule.
+
     Arguments:
       name     = the cache name.
       settings = the nested settings dict.
@@ -175,8 +199,9 @@ def cache_record(name, settings, result=None):
         "data_files": {},
     }
 
-    # A key ending in data_files/<file> is a checksum (from model_settings);
-    # every other key is a setting.
+    # A key ending in data_files/<file> is a checksum (the project's settings
+    # function, model_settings in lssty1xdesi, puts them there); every other
+    # key is a setting.
     checksums = {}
     for key in flat:
         parts = key.split("/")
@@ -185,9 +210,15 @@ def cache_record(name, settings, result=None):
         else:
             record["settings"][key] = flat[key]
 
-    # A unique file name stays the short key (as in every record written
-    # before); two inputs with the same file name keep their full settings
-    # path, so the second checksum cannot overwrite the first.
+    # A unique file name is the key on its own; two inputs with the same file
+    # name keep their full settings path, so the second checksum cannot
+    # overwrite the first. Example: the keys a/data_files/mask.txt and
+    # b/data_files/mask.txt stay as they are, while a lone
+    # a/data_files/source.nz becomes source.nz.
+    #
+    # files = the last path part (the file name) of every checksum key, in
+    # order; files.count(file) is how many inputs carry that name, and the
+    # one-line "if ... else" picks the short key only when it is 1.
     files = [key.split("/")[-1] for key in checksums]
     for key, value in checksums.items():
         file = key.split("/")[-1]
@@ -205,13 +236,18 @@ def _file_differences(stored, current):
     """Return one line per data-file checksum that differs between two records.
 
     A record keys a checksum by the file name, or by its full settings path
-    when two inputs share a name. A record written before shared names were
-    kept stored one checksum under the bare name. It still compares when
-    the name now belongs to one input. When several inputs now share the
-    name, the old record kept only one of their checksums, so it cannot
-    show what the others were when the cache was written: it differs and
+    when two inputs share a name (cache_record). When one current input has
+    a name, both records use the bare name and the two checksums are
+    compared directly. Cache files exist whose records keep one checksum
+    per bare name even where several inputs shared it; the current record
+    then holds that name under two or more full paths. The stored record
+    has only one checksum for all of them, so it cannot show what the
+    others were when the cache was written. This counts as a difference and
     the cache must be recomputed, even if every current entry happens to
     carry the stored checksum.
+
+    A stored key with no current entry, and a current key with no stored
+    entry, also count as differences.
 
     Arguments:
       stored  = the "data_files" of the stored record.
@@ -222,11 +258,16 @@ def _file_differences(stored, current):
     """
     out = []
 
-    # The current entries of each file name, whether keyed short or by path.
+    # by_name = {file name: [(current key, checksum), ...]}, the current
+    # entries of each file name, whether keyed short or by path.
+    # setdefault(name, []) returns the list already stored under name, or
+    # stores an empty list and returns it, so append always has a list.
     by_name = {}
     for key, value in current.items():
         by_name.setdefault(key.split("/")[-1], []).append((key, value))
 
+    # covered = the current keys already matched to a stored key; the last
+    # loop reports every current key left out as new.
     covered = set()
     for key, value in stored.items():
         if key in current:
@@ -236,8 +277,9 @@ def _file_differences(stored, current):
             continue
 
         # A bare name in the stored record matches only when one current
-        # input carries that name; with several, the discarded checksums
-        # cannot be verified.
+        # input carries that name; with several, the checksums the stored
+        # record did not keep cannot be verified. A stored full path that is
+        # not among the current keys has no current entry at all.
         entries = by_name.get(key, []) if "/" not in key else []
         if not entries:
             out.append(f"{key}: cache {value}, now (absent)")
@@ -265,6 +307,15 @@ def _differences(stored, current, ignored=()):
 
     A key present on one side only shows "(absent)" on the other. Keys in
     ignored are skipped.
+
+    Arguments:
+      stored  = the "settings" of the stored record, {flat key: value}.
+      current = the "settings" of the current record, same form.
+      ignored = the keys not compared (those comparable drops).
+
+    Returns:
+      list of str, one "key: cache <stored>, now <current>" line per
+      difference, in sorted key order; empty when every value agrees.
     """
     out = []
     every_key = sorted(set(stored) | set(current))
@@ -305,6 +356,9 @@ def write_fisher_cache(result, name, settings, overwrite=False, folder=None):
                               "overwrite=True to replace it")
 
     # Arrays are stored as arrays; every other leaf goes to the JSON entry.
+    # The two JSON texts are stored as np.array(text), a zero-dimensional
+    # array holding one string; read_fisher_cache gets the string back with
+    # .item().
     arrays = {}
     values = {}
     flat = _flatten(result, "", {})
@@ -334,7 +388,18 @@ def write_fisher_cache(result, name, settings, overwrite=False, folder=None):
 
 
 def read_fisher_cache_header(name, folder=None):
-    """Return the record of <folder>/<name>.npz without reading any array."""
+    """Return the record of <folder>/<name>.npz without reading any array.
+
+    np.load on an .npz file reads an entry only when it is indexed, so here
+    only the "__record__" entry is decompressed and the arrays stay on disk.
+
+    Arguments:
+      name   = the cache name.
+      folder = the folder of the file; the project's cache folder (required).
+
+    Returns:
+      dict, the record as cache_record built it (see the module docstring).
+    """
     path = _cache_path(folder, name)
 
     with np.load(path, allow_pickle=False) as data:
@@ -355,7 +420,8 @@ def read_fisher_cache(name, settings=None, comparable=None, tier=None, folder=No
                    without the entries that may differ (file paths, for
                    example). The entries it drops are ignored on both sides.
       tier       = None, or the tier that every "tier" entry of the stored
-                   settings must have (entries set to None pass).
+                   settings must have (entries set to None pass). A stored
+                   record with no tier entry set is refused.
       folder     = the folder of the file; the project's cache folder (required).
 
     Returns:
@@ -371,7 +437,9 @@ def read_fisher_cache(name, settings=None, comparable=None, tier=None, folder=No
         raise FileNotFoundError(f"{path} does not exist: compute the result and "
                                 "write it with read_or_build or write_fisher_cache")
 
-    # 1. Read the record, the JSON values and every array.
+    # 1. Read the record, the JSON values and every array. allow_pickle=False
+    # makes np.load refuse any entry stored as a pickle, so the read runs no
+    # code from the file; the with-block closes the file at its end.
     with np.load(path, allow_pickle=False) as data:
         record = json.loads(data["__record__"].item())
         flat = json.loads(data["__values__"].item())

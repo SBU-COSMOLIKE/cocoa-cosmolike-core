@@ -143,18 +143,25 @@ def _own_profile_response(interface, settings, geometry, catalogs, coarse_ell,
 
 
 def _count_area(table, geometry, density, area_sr):
-    """Survey solid angle of the cluster counts at each radial state.
+    """Return the survey solid angle of the cluster counts at each radial state.
 
-    A volume-limited cluster sample loses the parts of the footprint too
-    shallow to detect clusters at z, so the counts see an area Omega(z)
-    smaller than the two-point footprint. The likelihood takes this
-    Omega(z) from set_cluster_area (cosmo2D_cluster.c, cluster_counts_fill);
-    this is the same linear interpolation of the same (z, deg^2) table.
+    A radial state is one node of the forecast's line-of-sight grid (one
+    redshift shell). A volume-limited cluster sample loses the parts of
+    the footprint too shallow to detect clusters at z, so the counts see an
+    area Omega(z) smaller than the two-point footprint. The likelihood takes
+    this Omega(z) from set_cluster_area (cosmo2D_cluster.c,
+    cluster_counts_fill); this is the same linear interpolation of the same
+    (z, deg^2) table.
+
+    Example: the table [[0.2, 5000], [0.6, 4000]] gives Omega = 4500 deg^2
+    (1.371 sr) at z = 0.4.
 
     Arguments:
         table = [n,2] float, z strictly increasing and the area in deg^2,
             nonnegative and at most the full sky.
-        geometry = [4,nstate] a,chi,f_K,dchi of the forecast states.
+        geometry = [4,nstate] a, chi, f_K, dchi of the forecast states: the
+            scale factor, the comoving distance, the comoving angular
+            distance and the shell width, the last three in c/H0.
         density = [ncount,nstate] selected abundance of every count bin.
         area_sr = two-point footprint area in steradians.
     Returns:
@@ -174,11 +181,14 @@ def _count_area(table, geometry, density, area_sr):
             or np.any(table[:, 1]*deg2_to_sr > 4.0*np.pi)):
         raise ValueError("cluster_area_table must be [n,2] with n >= 2, z strictly "
                          "increasing and 0 <= area <= full sky in deg^2")
+    # z = 1/a - 1 per state; active[s] is True when at least one count bin
+    # has clusters on state s (np.any over the count-bin axis 0).
     z = 1.0/geometry[0]-1.0
     active = np.any(density > 0.0, axis=0)
     if np.any(active & ((z < table[0, 0]) | (z > table[-1, 0]))):
         raise ValueError("cluster_area_table must cover the redshift of every "
                          "state where a count bin has clusters")
+    # np.interp is piecewise-linear interpolation of the table at each z.
     area = np.full(z.shape, float(area_sr))
     area[active] = np.interp(z[active], table[:, 0], table[:, 1])*deg2_to_sr
     return area
@@ -186,12 +196,20 @@ def _count_area(table, geometry, density, area_sr):
 
 def _count_variance(interface, area, area_sr, variance, distance, long_power,
                     mask_ell_max):
-    """Long-mode variance seen by the counts of each shell, sigma_b^2(chi).
+    """Return the long-mode variance seen by the counts of each shell, sigma_b^2(chi).
 
-    The count-count SSC of a shell correlates two counts over the same
-    footprint Omega(z), so its sigma_b^2 is that of a cap of area Omega(z),
-    not of the two-point footprint. Shells that keep area_sr reuse the
-    two-point variance; equal areas share one C call.
+    sigma_b^2 is the variance of the mean matter density contrast inside
+    the footprint, from modes larger than the survey; the super-sample
+    covariance (SSC) is proportional to it. The count-count SSC of a shell
+    correlates two counts over the same footprint Omega(z), so its
+    sigma_b^2 is that of a cap of area Omega(z), not of the two-point
+    footprint. Shells that keep area_sr reuse the two-point variance;
+    equal areas share one C call.
+
+    The Cauchy bound is the condition that two random variables X and Y
+    satisfy Cov(X, Y)^2 <= Var(X) Var(Y). The model takes the
+    count/two-point cross variance equal to the two-point variance V_2pt,
+    so it requires V_2pt^2 <= V_count V_2pt, that is V_count >= V_2pt.
 
     Arguments:
         interface = compiled project with covariance_ssc_mask_variance.
@@ -209,6 +227,9 @@ def _count_variance(interface, area, area_sr, variance, distance, long_power,
         exceeds the Cauchy bound of the two auto variances. Different
         footprints then need a measured or modeled mask cross-spectrum.
     """
+    # np.unique(area) lists each distinct area once (sorted), and
+    # np.flatnonzero(area == value) gives the states that carry it, so each
+    # distinct area costs one C call for all its states.
     result = np.array(variance, dtype=float)
     for value in np.unique(area):
         if value == area_sr:
@@ -226,7 +247,8 @@ def _count_variance(interface, area, area_sr, variance, distance, long_power,
         # has determinant V_2pt*(V_count-V_2pt), which cannot be negative.
         # A larger count footprint or an unrelated irregular mask can
         # violate this condition. Refuse it; clipping a covariance would
-        # hide missing window physics. Allow only rounding-size differences.
+        # hide missing window physics. Allow only rounding-size differences
+        # (a relative 1e-12 below V_2pt).
         if np.any(result[nodes] < variance[nodes]*(1.0-1.e-12)):
             raise ValueError(
                 "count/two-point SSC window approximation violates the "
@@ -500,8 +522,11 @@ def compute_forecast(interface, settings, progress=None, backend=None):
     kernels = np.ascontiguousarray(kernels)
     nbin = kernels.shape[1]
 
-    # Use the supplied raw mask spectrum, or a cap of area area_sr. Its
-    # operator cutoff is independent of the cosmological signal cutoff.
+    # mask = the raw mask power C_L, L = 0..mask_ell_max, in sr^2: the
+    # supplied mask_cl, or a cap of area area_sr. Its operator cutoff,
+    # mask_ell_max, is independent of the cosmological signal cutoff.
+    # pair_area [nbin] in sr^2 = the noise pair areas of the angular bins,
+    # from that spectrum or from a measured mask correlation.
     mask = footprint_mask(
         area_sr=resolved['area_sr'],
         ell_max=settings['mask_ell_max'],
@@ -522,9 +547,11 @@ def compute_forecast(interface, settings, progress=None, backend=None):
         )
         del mask_operator
     else:
-        # Measured pair counts replace this calculation, not just its
-        # result. A truncated mask spectrum need not resolve small holes
-        # and may not give positive reconstructed areas in every bin.
+        # The measured mask correlation w_W per bin gives the pair areas
+        # directly, and the spectrum-based calculation above is not run.
+        # A mask spectrum truncated at mask_ell_max need not resolve holes
+        # smaller than its resolution, and its reconstructed areas may not
+        # be positive in every bin.
         pair_area = correlation_pair_area(
             area_sr=resolved['area_sr'],
             edges_rad=resolved['edges_rad'],
@@ -571,8 +598,8 @@ def compute_forecast(interface, settings, progress=None, backend=None):
         spectra=signal, noise=noise, rows=rows, operators=kernels,
         ell_min=2, area_sr=resolved['area_sr'], pair_area_sr2=pair_area,
     )
-    # Release the large all-pairs spectra before the
-    # halo-table stage; no later stage reads them.
+    # Release the large all-pairs spectra before the halo-table stage; no
+    # later stage reads them.
     del spectra, signal, snapshot, correction
     checkpoint('gaussian_and_mean', tick)
 

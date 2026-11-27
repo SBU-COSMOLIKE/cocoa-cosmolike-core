@@ -2706,8 +2706,11 @@ enum {
 //
 // The quadrature points and weights come from the GSL fixed-order table w,
 // which is shared with the Limber integration routines. The number of points
-// follows Ntable.high_def_integration and the probe multiplier. Both
-// refine the integral while keeping its physical support fixed.
+// is set by the caller in two steps: the yaml integration_accuracy
+// (Ntable.high_def_integration) picks a base order from the probe's
+// ladder, and the probe's multiplier (Ntable.integration_accuracy_ss,
+// _gs, _gg, ...) scales it (malloc_gslint_glfixed_scaled). Both refine
+// the integral while keeping its physical support [amin, amax] fixed.
 //
 // Thread safety: the loop over nodes runs single-threaded, so it safely
 // performs the first (lazy) initialization of the static interpolation
@@ -2825,9 +2828,11 @@ static double amax_lens_nz(const int ni)
 //                     support, where the magnification kernel carries the
 //                     signal
 //
-// Both panels take the same order from the probe's quadrature rule. The
-// resolution of the density kernel no longer depends on the extent of the
-// foreground.
+// Each panel is a full copy of the probe's rule w, with the order that
+// its integration_accuracy ladder and integration_accuracy_<probe>
+// multiplier give. The resolution of the density kernel therefore does
+// not depend on the extent of the foreground. This split is why the
+// callers allocate w for up to two panels.
 //
 // Nodes 0 .. w->n - 1 are the n(z) panel and the rest the foreground (the
 // layout of the cluster bins in cosmo2D_cluster.c). A Limber sum runs over
@@ -3451,9 +3456,10 @@ static void C_ss_tomo_limber_work(
 //
 // Cache invalidation:
 // the static Gauss-Legendre table w, whose size is selected by
-// abs(Ntable.high_def_integration), rebuilds when
-// Ntable.random changes; the cosmo_nodes are rebuilt on every call (they
-// depend on the current cosmology).
+// abs(Ntable.high_def_integration) and Ntable.integration_accuracy_ss,
+// rebuilds when Ntable.random changes (init_accuracy_boost sets both and
+// draws a new Ntable.random); the cosmo_nodes are rebuilt on every call
+// (they depend on the current cosmology).
 //
 // Parameters:
 //   ells    - array of multipole values, length nell (need not be integers)
@@ -3482,6 +3488,14 @@ void C_ss_tomo_limber_nointerp_ells(
     // (init_accuracy_boost). Its magnitude picks the fixed
     // Gauss-Legendre order in the ladder below; only abs() is ever
     // read - here and in every other ladder of this form.
+    //
+    // The probe multiplier then refines that order for this probe alone:
+    // malloc_gslint_glfixed_scaled allocates ceil(szint*factor) nodes,
+    // with factor = Ntable.integration_accuracy_ss (1 keeps szint). Its
+    // third argument is the number of panels that share the rule in one
+    // integral, here 1: shear integrates each source range with a single
+    // rule. Every other ladder of this form calls it the same way, with
+    // its own probe's factor and panel count.
     const int hdi = abs(Ntable.high_def_integration);
     const int szint = (0 == hdi) ? 96 :
                          (1 == hdi) ? 128 :
@@ -3574,7 +3588,10 @@ void C_ss_tomo_limber_nointerp_batch(
 
 // ---------------------------------------------------------------------------
 // Batch computation of the scale-cut derivative dC_ss/dlnk on a
-// (ln k, ell) grid (2011.06469 eq 17).
+// (ln k, ell) grid. It feeds the k_max scale-cut criterion of
+// arXiv:2011.06469, which keeps a multipole when a chosen fraction (0.95
+// there) of the integral of |dln C_l/dln k| over ln k comes from k below
+// k_max.
 //
 // In the Limber integral each scale factor maps one-to-one onto
 // k = (l + 1/2)/chi(a), so dC_ss/dlnk at a given (k, ell) is the per-chi
@@ -3698,6 +3715,8 @@ void dC_ss_dlnk_tomo_limber_work(
   double** CEE = NULL;
   double** CBB = NULL;
   if (1 == normalize) {
+    // the rule of C_ss_tomo_limber_work: the shear ladder times
+    // integration_accuracy_ss, one panel
     const int hdi = abs(Ntable.high_def_integration);
     const int szint = (0 == hdi) ? 96 :
                          (1 == hdi) ? 128 :
@@ -4079,6 +4098,8 @@ double C_ss_tomo_limber(
     ss_.lim[2] = lim[2]; 
     ss_.nell = nell;  
 
+    // the shear rule: ladder order times integration_accuracy_ss, one
+    // panel (as in C_ss_tomo_limber_nointerp_ells)
     const int hdi = abs(Ntable.high_def_integration);
     const int szint = (0 == hdi) ? 96 :
                          (1 == hdi) ? 128 :
@@ -5164,7 +5185,8 @@ static void C_gs_tomo_limber_work(
 //
 // Builds the Gauss-Legendre quadrature nodes of each lens bin on its Limber
 // range [amin_lens, amax_lens], with resolution selected by
-// Ntable.high_def_integration. Magnification extends the support: those
+// Ntable.high_def_integration and refined by
+// Ntable.integration_accuracy_gs. Magnification extends the support: those
 // bins get a separate foreground rule (see create_cosmo_nodes_lens).
 // Also builds the ell prefactors
 //
@@ -5189,9 +5211,9 @@ static void C_gs_tomo_limber_work(
 //
 // Cache invalidation:
 // the static Gauss-Legendre table w, whose size is selected by
-// abs(Ntable.high_def_integration), rebuilds when
-// Ntable.random changes; the per-lens-bin cosmo_nodes are rebuilt on
-// every call (they depend on the current cosmology).
+// abs(Ntable.high_def_integration) and Ntable.integration_accuracy_gs,
+// rebuilds when Ntable.random changes; the per-lens-bin cosmo_nodes are
+// rebuilt on every call (they depend on the current cosmology).
 //
 // Parameters:
 //   ells  - multipole values, length nell (need not be integers)
@@ -5215,6 +5237,9 @@ void C_gs_tomo_limber_nl_lin_nointerp_ells(
   static gsl_integration_glfixed_table* w = NULL;
   static uint64_t cache[MAX_SIZE_ARRAYS];
   if (NULL == w || fdiff2(cache[0], Ntable.random)) {
+    // ladder order times integration_accuracy_gs; up to two panels per
+    // lens bin, the n(z) panel and the magnification foreground
+    // (create_cosmo_nodes_lens)
     const int hdi = abs(Ntable.high_def_integration);
     const int szint = (0 == hdi) ? 64 :
                          (1 == hdi) ? 128 :
@@ -5443,7 +5468,8 @@ static struct { double** tab; double lim[3]; int nell; } gs_ = {0};
 // Only lens-source pairs with redshift overlap contribute (test_zoverlap).
 //
 // Cache invalidation:
-// the static table, grid limits, Gauss-Legendre table
+// the static table, grid limits, Gauss-Legendre table (ladder order times
+// Ntable.integration_accuracy_gs)
 // and ell arrays rebuild when the table is NULL or Ntable.random changes;
 // the values refill when any of these change:
 //   cosmology.random, nuisance.random_photoz_shear,
@@ -5510,6 +5536,8 @@ double C_gs_tomo_limber(
     gs_.lim[2] = lim[2];
     gs_.nell   = nell;
 
+    // the gs rule: ladder order times integration_accuracy_gs, up to two
+    // panels per lens bin (create_cosmo_nodes_lens)
     const int hdi = abs(Ntable.high_def_integration);
     const int szint = (0 == hdi) ? 64 :
                          (1 == hdi) ? 128 :
@@ -6646,7 +6674,8 @@ static void C_gg_tomo_limber_work(
 // multipole values: the entry point of C_gg_tomo_limber_work.
 //
 // Builds the Gauss-Legendre nodes of each lens bin on [amin_lens,
-// amax_lens], with resolution selected by Ntable.high_def_integration.
+// amax_lens], with resolution selected by Ntable.high_def_integration
+// and refined by Ntable.integration_accuracy_gg.
 // Magnification extends the support: those bins get a separate rule on
 // the foreground (see create_cosmo_nodes_lens). Also builds the prefactor
 // l (l+1)/(l + 1/2)^2, then calls C_gg_tomo_limber_work.
@@ -6672,9 +6701,9 @@ static void C_gg_tomo_limber_work(
 //
 // Cache invalidation:
 // the static Gauss-Legendre table w, whose size is selected by
-// abs(Ntable.high_def_integration), rebuilds when
-// Ntable.random changes; the per-lens-bin cosmo_nodes are rebuilt on
-// every call (they depend on the current cosmology).
+// abs(Ntable.high_def_integration) and Ntable.integration_accuracy_gg,
+// rebuilds when Ntable.random changes; the per-lens-bin cosmo_nodes are
+// rebuilt on every call (they depend on the current cosmology).
 //
 // Parameters:
 //   ells  - multipole values, length nell (need not be integers)
@@ -6705,6 +6734,8 @@ void C_gg_tomo_limber_nl_lin_dd_nointerp_ells(
   static gsl_integration_glfixed_table* w = NULL;
   static uint64_t cache[MAX_SIZE_ARRAYS];
   if (NULL == w || fdiff2(cache[0], Ntable.random)) {
+    // ladder order times integration_accuracy_gg; up to two panels per
+    // lens bin (create_cosmo_nodes_lens)
     const int hdi = abs(Ntable.high_def_integration);
     const int szint = (0 == hdi) ? 128 :
                          (1 == hdi) ? 256 :
@@ -7364,14 +7395,16 @@ static void C_gk_tomo_limber_work(
 // values: the entry point of C_gk_tomo_limber_work.
 //
 // Builds the Gauss-Legendre nodes of each lens bin on [amin_lens,
-// amax_lens], with resolution selected by Ntable.high_def_integration.
+// amax_lens], with resolution selected by Ntable.high_def_integration
+// and refined by Ntable.integration_accuracy_gk.
 // Magnification extends the support: those bins get a separate rule on
 // the foreground (see create_cosmo_nodes_lens). Also builds the spin-0 factor
 // l*(l+1)/(l + 1/2)^2 per multipole, then calls C_gk_tomo_limber_work.
 //
 // Cache invalidation:
-// the static Gauss-Legendre table rebuilds when
-// Ntable.random changes; the quadrature nodes are rebuilt on every call
+// the static Gauss-Legendre table (ladder order times
+// Ntable.integration_accuracy_gk, up to two panels per lens bin) rebuilds
+// when Ntable.random changes; the quadrature nodes are rebuilt on every call
 // (they depend on the current cosmology through create_cosmo_nodes_lens).
 //
 // Parameters:
@@ -8086,9 +8119,10 @@ static void C_ks_tomo_limber_work(
 //
 // Cache invalidation:
 // the static Gauss-Legendre table w, whose size is selected by
-// abs(Ntable.high_def_integration), rebuilds when
-// Ntable.random changes; the per-bin cosmo_nodes are rebuilt on every
-// call (they depend on the current cosmology).
+// abs(Ntable.high_def_integration) and Ntable.integration_accuracy_ks
+// (one panel per source bin), rebuilds when Ntable.random changes; the
+// per-bin cosmo_nodes are rebuilt on every call (they depend on the
+// current cosmology).
 //
 // Parameters:
 //   ells    - array of multipole values, length nell (need not be integers)
@@ -8205,7 +8239,8 @@ void C_ks_tomo_limber_nointerp_batch(
 
 // ---------------------------------------------------------------------------
 // Batch computation of the scale-cut derivative dC_ks/dlnk on a
-// (ln k, ell) grid (2011.06469 eq 17).
+// (ln k, ell) grid, the input of the k_max scale-cut criterion of
+// arXiv:2011.06469 (see dC_ss_dlnk_tomo_limber_work).
 //
 // In the Limber integral each scale factor maps one-to-one onto
 // k = (l + 1/2)/chi(a), so dC_ks/dlnk at a given (k, ell) is the per-chi
@@ -8332,6 +8367,8 @@ void dC_ks_dlnk_tomo_limber_work(
   double*** KPq = NULL;
   double** CKS = NULL;
   if (1 == normalize) {
+    // the rule of C_ks_tomo_limber_work: the ladder times
+    // integration_accuracy_ks, one panel per source bin
     const int hdi = abs(Ntable.high_def_integration);
     const int szint = (0 == hdi) ? 64 :
                          (1 == hdi) ? 128 :
@@ -8917,7 +8954,8 @@ double int_for_C_kk_limber(double a, void* params)
 //
 // Cache invalidation:
 // the static GSL table w, whose size is selected by
-// abs(Ntable.high_def_integration), rebuilds when Ntable.random
+// abs(Ntable.high_def_integration) and Ntable.integration_accuracy_kk
+// (one panel: the whole line of sight), rebuilds when Ntable.random
 // changes.
 //
 // Parameters:
@@ -14250,12 +14288,16 @@ void C_gg_kwindow_white_noise_ells(
   const double chi_a_min = (1 == rsd) ? chi(limits.a_min) : 0.0;
 
   // One uniform chi grid serves every bin: a step of 0.5 Mpc/h (in
-  // c/H0 units here), halved per level of integration_accuracy up to
-  // level 2, then divided by integration_accuracy_gg. Two bins' nodes
-  // coincide on their support overlap, so the a = b closed-form limit
-  // applies there instead of the 0/0 of the general form; and N_K and
-  // L_K below are discretized on the same nodes, so the part they share
-  // cancels node by node in the difference.
+  // c/H0 units here), halved per level of integration_accuracy
+  // (Ntable.high_def_integration) up to level 2, then divided by
+  // integration_accuracy_gg. At factor 1 the step is 0.5, 0.25 and
+  // 0.125 Mpc/h at levels 0, 1 and 2 and above; factor 2 halves each.
+  //
+  // A shared grid matters for two reasons. Two bins' nodes coincide on
+  // their support overlap, so the a = b closed-form limit applies there
+  // instead of the 0/0 of the general form; and N_K and L_K below are
+  // discretized on the same nodes, so the part they share cancels node
+  // by node in the difference.
   const int hdi = abs(Ntable.high_def_integration);
   const int halvings = (hdi < 2) ? hdi : 2;
   const double h = (0.5/cosmology.coverH0)/((double) (1 << halvings))/
@@ -14283,7 +14325,11 @@ void C_gg_kwindow_white_noise_ells(
     // divide by x = 0: the grid starts at node 1 at the latest
     const double qa_lens = ceil(chi(amax_lens(b))/h);
     const double qb_lens = floor(chi(amin_lens(b))/h);
-    // Keep the exclusive upper index qb + 1 representable as well.
+    // The node indices chi/h are rounded in double and converted to int
+    // only after this check: a large integration_accuracy_gg makes h
+    // small and chi/h may exceed the int range, where the conversion is
+    // undefined. The strict bound < INT_MAX also keeps qb + 1, the end
+    // of the index range in the node count n below, representable.
     if (!(qa_lens >= INT_MIN && qa_lens < INT_MAX &&
           qb_lens >= INT_MIN && qb_lens < INT_MAX)) {
       log_fatal("integration_accuracy_gg = %.17g gives unrepresentable "
@@ -14591,6 +14637,10 @@ static const gsl_integration_glfixed_table* gg_pair_glrule(void)
   if (NULL == w || fdiff2(cache[0], Ntable.random)) {
     const int hdi = abs(Ntable.high_def_integration);
     // The base ladder reaches 8192 nodes per panel at level 126.
+    // integration_accuracy_gg then scales it (ceil(order*factor)). A
+    // pair has up to four panels (three support panels and the
+    // magnification foreground, create_cosmo_nodes_lens_pair), so the
+    // scaled order times four must fit an int.
     const int nsize_integration = (hdi < 126) ? 128 + 64*hdi : 8192;
     if (w != NULL) gsl_integration_glfixed_table_free(w);
     w = malloc_gslint_glfixed_scaled(nsize_integration,

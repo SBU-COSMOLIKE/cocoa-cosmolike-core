@@ -24,7 +24,8 @@ or project example. The underlying C components run with OpenMP threads and
 SIMDe vector instructions; Python prepares common inputs and assembles the
 requested matrix blocks.
 
-Modules: geometry (noise, cap mask, angle rule), accuracy (numerical
+Modules: geometry (noise, cap mask, survey-mask spectrum and area, noise
+pair areas, angle rule), accuracy (numerical
 controls), power (dense power tables), sampling (dense response tables),
 halo (halo-model cNG and SSC inputs), gaussian (G blocks), survey (3x2pt
 G/SSC/cNG matrices), counts_cluster (cluster count terms), diagnostics

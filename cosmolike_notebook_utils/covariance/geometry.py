@@ -5,6 +5,22 @@ gives the angular power of an idealized circular footprint, and
 angular_rule builds the angle quadrature for the tree-level terms of the
 halo trispectrum.
 
+The survey mask W is a map on the sky, 1 inside the footprint and 0
+outside (a binary mask). Its raw angular power spectrum C_L (the spectrum
+of W itself, not normalized by the area or by f_sky, the fraction of the
+sky the survey covers) sets the super-sample covariance (SSC, the
+covariance from density modes larger than the survey) and the number of
+galaxy pairs per angular bin in the noise term. The mask functions:
+
+  load_mask_cl           read a mask spectrum from a two-column text file;
+  mask_area              the area of a binary mask from its C_0;
+  footprint_area         the one area every covariance term uses: the
+                         stated area_deg2, or the mask's own area;
+  footprint_mask         the mask spectrum SSC and the pair areas use: the
+                         survey's own, or a cap of the same area;
+  correlation_pair_area  the noise pair areas from a mask correlation
+                         measured per angular bin.
+
 Angles are radians, solid angles are steradians, and number densities are
 per square arcminute at the input boundary. The C routines use densities
 per steradian. None of these helpers selects a survey's numerical accuracy.
@@ -115,14 +131,15 @@ def load_mask_cl(filename):
         filename: text file with two columns, the multipole L = 0, 1, 2, ...
             (contiguous, starting at zero) and the raw mask power
             C_L = sum_M |W_LM|^2/(2L+1), as healpy.anafast returns for the
-            mask map. Not divided by C_0, the area or f_sky.
+            mask map. W_LM are the spherical-harmonic coefficients of the
+            mask W. Not divided by C_0, the area or f_sky.
 
     Returns:
-        float64 [nrow] C_L, index L.
+        float64 [nrow] C_L in sr^2, index L (nrow = rows of the file).
 
     Raises:
-        ValueError when the file does not have two columns or its
-        multipoles are not 0, 1, 2, ...
+        ValueError when the file does not have two columns, its multipoles
+        are not 0, 1, 2, ..., or the spectrum fails mask_area.
     """
     table = np.loadtxt(filename, ndmin=2)
     if table.shape[1] != 2:
@@ -138,13 +155,25 @@ def load_mask_cl(filename):
 def mask_area(mask_cl):
     """Return the footprint area in steradians of a raw binary-mask spectrum.
 
-    A binary mask W has W_00 = area/sqrt(4 pi), so C_0 = area^2/(4 pi) and
-    area = sqrt(4 pi C_0). For a weighted mask this instead measures the
-    integral of the weights, which is not the geometric area required by
-    this covariance model. Binary-mask provenance is the caller's input;
-    an angular power spectrum alone does not establish it.
+    The monopole coefficient is W_00 = integral of W Y_00 over the sky,
+    with Y_00 = 1/sqrt(4 pi). A binary mask is 1 on the footprint, so
+    W_00 = area/sqrt(4 pi), C_0 = |W_00|^2 = area^2/(4 pi) and
+    area = sqrt(4 pi C_0). Example: the full sky (area 4 pi sr) has
+    C_0 = 4 pi, the largest value accepted. For a weighted mask (values
+    between 0 and 1) this instead measures the integral of the weights,
+    which is not the geometric area this covariance model requires. The
+    caller must know that the mask is binary; an angular power spectrum
+    alone cannot show it.
 
-    Raise ValueError for an invalid spectrum or a nonphysical area.
+    Arguments:
+        mask_cl: 1D raw mask power C_L in sr^2, index L (load_mask_cl).
+
+    Returns:
+        float, the area sqrt(4 pi C_0) in steradians.
+
+    Raises:
+        ValueError for an empty, nonfinite or negative spectrum, or a C_0
+        outside (0, 4 pi].
     """
     mask_cl = np.asarray(mask_cl, dtype=float)
     if (mask_cl.ndim != 1 or len(mask_cl) == 0
@@ -168,14 +197,20 @@ def footprint_area(area_deg2, mask_cl=None):
         footprint exactly.
 
     Raises:
-        ValueError when the mask area differs from area_deg2 by more than
-        0.1%: the stated area and the mask must describe one footprint.
+        ValueError when area_deg2 is not positive or exceeds the full sky,
+        or when the mask area differs from area_deg2 by more than 0.1%:
+        the stated area and the mask must describe one footprint.
     """
+    # One degree is pi/180 radians, so one deg^2 is (pi/180)^2 sr; the full
+    # sky, 4 pi sr, is about 41253 deg^2.
     area_sr = area_deg2*(np.pi/180.0)**2
     if not np.isfinite(area_sr) or not 0.0 < area_sr <= 4.0*np.pi:
         raise ValueError("area_deg2 must be positive and no larger than full sky")
     if mask_cl is None:
         return area_sr
+    # masked/area_sr - 1 is the relative difference of the two areas; above
+    # 0.1% (1.e-3) they are taken to describe different footprints. Within
+    # it, the mask's own area is returned, so every term uses that value.
     masked = mask_area(np.asarray(mask_cl, dtype=float))
     if not np.isfinite(masked) or abs(masked/area_sr-1.0) > 1.e-3:
         raise ValueError(f"area_deg2 = {area_deg2} but the mask spectrum gives "
@@ -214,6 +249,9 @@ def footprint_mask(area_sr, ell_max, mask_cl=None):
     if len(mask_cl) > ell_max+1:
         raise ValueError(f"mask_cl reaches L = {len(mask_cl)-1} > mask_ell_max = "
                          f"{ell_max}; raise mask_ell_max")
+    # The forecast drivers pass area_sr = footprint_area(...), which is the
+    # mask's own area when a mask is given, so the two agree to round-off;
+    # the 1e-8 tolerance only catches an area_sr from another footprint.
     if abs(mask_area(mask_cl)/area_sr-1.0) > 1.e-8:
         raise ValueError("mask_cl area sqrt(4 pi C_0) differs from area_sr")
     result = np.zeros(ell_max+1)
@@ -225,21 +263,32 @@ def correlation_pair_area(area_sr, edges_rad, correlation):
     """Return ordered-pair areas from a measured mask correlation per bin.
 
     The noise term of a real-space Gaussian covariance divides by the
-    number of pairs in each angular bin (Troxel et al. 2018,
-    arXiv:1804.10663, Eq. 6):
+    number of galaxy pairs in each angular bin. The number of ordered pairs
+    is n_1 n_2 A_pair, with n_1, n_2 the two densities per steradian and
+    A_pair the pair area (the exact pair count of the shape-noise term of
+    Troxel et al. 2018, arXiv:1804.10663):
 
-      A_pair = area_sr * 2 pi (cos theta_low - cos theta_high) * w_W,
+      A_pair = area_sr * 2 pi (cos theta_low - cos theta_high) * w_W.
 
-    where w_W is the bin-averaged angular correlation of the survey mask,
-    the fraction of the edge-free pairs that the footprint keeps. A mask
-    power spectrum gives w_W through covariance_mask_pair_area; this
-    function instead takes w_W measured in configuration space (for
-    example from source pair counts against an unmasked expectation, as in
-    the DES Y6 w_mask of CosmoCov), which also captures masking smaller
-    than the pixels of a mask map. A mask-only input does not include the
-    source-clustering factor (1+w_g) of that paper's Eq. 6. If measured
-    galaxy pairs include it, the input is the full pair-availability
-    factor; the code does not multiply by source clustering again.
+    2 pi (cos theta_low - cos theta_high) is the solid angle of the ring
+    between the bin edges around one galaxy. w_W is the bin-averaged
+    angular correlation of the survey mask: the fraction of those ring
+    pairs that stay inside the footprint (1 for a footprint without edges;
+    below 1 near the survey borders and holes). A mask power spectrum gives
+    w_W through the compiled covariance_mask_pair_area; this function
+    instead takes w_W measured in configuration space (for example from
+    source pair counts against an unmasked expectation, as in the DES Y6
+    w_mask of CosmoCov), which also captures masked regions smaller than
+    the pixels of a mask map. A mask-only input does not include the
+    source-clustering factor (1 + w_g, w_g the angular correlation of the
+    source galaxies) of the same pair count. If measured galaxy pairs
+    include it, the input is the full pair-availability factor; the code
+    does not multiply by source clustering again.
+
+    Example: area_sr = 0.1, one bin from 10 to 20 arcmin
+    (2.909e-3 to 5.818e-3 rad) and w_W = 0.95 give a ring of
+    2 pi (cos 2.909e-3 - cos 5.818e-3) = 7.975e-5 sr and
+    A_pair = 0.1 x 7.975e-5 x 0.95 = 7.58e-6 sr^2.
 
     Arguments:
         area_sr: footprint area in steradians.
@@ -251,8 +300,9 @@ def correlation_pair_area(area_sr, edges_rad, correlation):
         term (covariance_gaussian_real's pair_area_sr2).
 
     Raises:
-        ValueError for a correlation that does not match the bins or is
-        not finite and positive, or for edges that do not increase.
+        ValueError for an area outside (0, 4 pi], for a correlation that
+        does not match the bins or is not finite and positive, or for
+        edges that do not increase or leave [0, pi].
     """
     edges = np.asarray(edges_rad, dtype=float)
     correlation = np.asarray(correlation, dtype=float)
@@ -267,7 +317,9 @@ def correlation_pair_area(area_sr, edges_rad, correlation):
             or not np.all(np.isfinite(correlation)) or np.any(correlation <= 0.0)):
         raise ValueError("mask_pair_correlation needs one finite positive w_W per angular bin")
     # cos(a)-cos(b) = 2 sin((a+b)/2) sin((b-a)/2), without the cancellation
-    # of the direct difference in arcminute bins.
+    # of the direct difference in arcminute bins: there both cosines are
+    # close to 1 and subtracting them loses most digits.
+    # low, high = the lower and upper edge of every bin ([nbin] each).
     low, high = edges[:-1], edges[1:]
     ring = 2.0*np.pi*2.0*np.sin(0.5*(low+high))*np.sin(0.5*(high-low))
     return area_sr*ring*correlation

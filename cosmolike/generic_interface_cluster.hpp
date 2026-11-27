@@ -130,6 +130,8 @@ class IPCluster
     // forget mask, data and covariance (a new model in the same process)
     void reset();
 
+    // stop unless the theta bins (Ntable.Ntheta, Ntable.vt) still match
+    // the ones set_mask recorded
     void check_binning() const;
 
     bool is_mask_set() const {
@@ -218,8 +220,8 @@ class IPCluster
     arma::Col<int>::fixed<cluster_block::count> enabled_ =
       arma::Col<int>::fixed<cluster_block::count>(arma::fill::zeros);
     int ytransform_ = 0;
-    int ntheta_ = 0;
-    std::array<double, 2> theta_range_ = {};
+    int ntheta_ = 0; // theta bins at set_mask (Ntable.Ntheta)
+    std::array<double, 2> theta_range_ = {}; // Ntable.vt at set_mask, rad
     std::string mask_filename_;
     std::string cov_filename_;
     std::string data_filename_;

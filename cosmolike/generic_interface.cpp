@@ -452,8 +452,10 @@ extern "C" void reset_threepcf_core_bridge(void) __attribute__((weak));
 // baselines (reset_boost_baselines), the gg cross-pair list and the k
 // window of cosmo2D.c, the run-mode latch of Pdelta (cosmo3D.c), the
 // baryon scenario (reset_bary_struct), the cosmo2D.c model switches,
-// the non-Limber multipole cap, the point masses, measurement products,
-// baryon principal components and CMB-lensing options.
+// the non-Limber multipole cap, the point masses (PointMass), the
+// loaded measurement (IP::reset: mask, data vector, covariance and the
+// binning they were loaded with), the baryon principal components
+// (BaryonScenario::reset) and the CMB-lensing options (IPCMB::reset).
 // The cluster probe flags (cluster.probe[]) are reset by reset_cluster
 // (generic_interface_cluster.cpp), not here.
 //
@@ -515,7 +517,11 @@ void initial_setup()
   set_nonlinear_kaiser_GG(0);
   // the non-Limber multipole cap, at its value in structs.c (limits)
   limits.LMAX_NOLIMBER = 150;
-  // A second model must load its own measurements and baryon PCs.
+  // The measurement (IP: mask, data vector, covariance) and the baryon
+  // principal components (PCs: the eigenvectors of BaryonScenario) live
+  // in singletons that outlive the structs. Clearing them makes a second
+  // model in the same process load its own files instead of silently
+  // reusing those of the previous model.
   IP::get_instance().reset();
   BaryonScenario::get_instance().reset();
   PointMass::get_instance().set_pm_vector(arma::Col<double>());
@@ -770,11 +776,14 @@ double compute_sigma2(
 // loaded yet are skipped, so calling this before any load changes nothing.
 // ---------------------------------------------------------------------------
 
-// The bin counts the stored n(z) tables were saved with live with the
-// tables (redshift.shear_zdist_table_nbin, clustering_zdist_table_nbin):
-// set_*_sample_size may change the struct's count before the next load,
-// a stored table must be read with its own count, and the 3pcf bridge
-// installs the source table too, so every installer sees one record.
+// Bin-count record. Each stored n(z) table keeps the number of
+// tomographic bins it was saved with next to it in the redshift struct
+// (redshift.shear_zdist_table_nbin, redshift.clustering_zdist_table_nbin).
+// set_*_sample_size can change the declared count (redshift.shear_nbin,
+// redshift.clustering_nbin) before the next load, so a stored table
+// must be read with its own count, never the declared one. The record
+// sits in the struct, not in this file, because the 3pcf bridge also
+// installs the source table: every installer writes the same record.
 
 static void reload_loaded_redshift_samples()
 {
@@ -1215,8 +1224,9 @@ void init_lmax_nonlimber(const int lmax)
 // the next multipole up to the non-Limber cap. structs.c sets the
 // defaults, 0.002 (gg) and 0.01 (gs); the likelihood yaml keys are
 // nonlimber_tolerance_gg and nonlimber_tolerance_gs.
-// The cluster–cluster and cluster–galaxy projections use the base
-// gg tolerance without the accuracy-boost scaling below.
+// The non-Limber cluster-cluster (w_cc_tomo) and cluster-galaxy
+// (w_cg_tomo) projections of cosmo2D_cluster.c read the gg setting as
+// given, without the accuracy-boost division described below.
 //
 // The global accuracy boost AB of init_accuracy_boost refines these
 // settings too: above AB = 1 the C_l use tolerance/(1 + 2 (AB - 1)), a
@@ -1241,7 +1251,8 @@ void init_lmax_nonlimber(const int lmax)
 // Validation: both tolerances finite and >= 0, else critical() + exit(1).
 //
 // Parameters:
-//   gg_tol - early-exit tolerance of the non-Limber w(theta) C_l (>= 0)
+//   gg_tol - early-exit tolerance of the non-Limber w(theta) C_l (>= 0);
+//            also used, unscaled, by the cluster w_cc and w_cg
 //   gs_tol - early-exit tolerance of the non-Limber gamma_t C_l (>= 0)
 //
 // Returns:
@@ -1558,14 +1569,41 @@ void init_nonlinear_kaiser_gg(const int flag)
 // boost (above 1 it divides the non-Limber early-exit tolerances by
 // 1 + 2 (boost - 1); see init_nonlimber_tolerance).
 //
+// Per-probe quadrature factors. integration_accuracy picks one
+// Gauss-Legendre order (number of nodes per panel) from each probe's
+// ladder. The ten integration_accuracy_* factors then multiply that
+// order for one probe only, so a convergence study can refine, say,
+// galaxy clustering without paying for finer shear integrals. The
+// order used is ceil(order * factor), and never fewer than one node.
+// Example: an order of 200 nodes with factor 1.5 becomes 300 nodes. The
+// factors are copied to Ntable.integration_accuracy_*; the default 1
+// leaves every rule unchanged. They do not touch the shared tables
+// above (N_a, the halo and FFTLog grids), which follow accuracy_boost.
+//
 // Cache invalidation:
 // bumps Ntable.random so all tables keyed on it rebuild.
 //
+// Validation: accuracy_boost and every probe factor finite and > 0;
+// integration_accuracy in [-126, 126]; else critical() + exit(1).
+//
 // Parameters:
 //   accuracy_boost       - multiplier on the baseline table sizes (ceil)
-//   integration_accuracy - written to Ntable.high_def_integration
-//   integration_accuracy_* - multipliers on the probe quadrature orders
-//                            selected by integration_accuracy
+//   integration_accuracy - quadrature level, written to
+//                          Ntable.high_def_integration; the integrals
+//                          read its absolute value
+//   integration_accuracy_ss - factor for cosmic shear (shear x shear)
+//   integration_accuracy_gs - galaxy-galaxy lensing (lens x shear)
+//   integration_accuracy_gg - galaxy clustering (lens x lens), the
+//                             cross-bin pair rule and the chi step of
+//                             the white-noise correction included
+//   integration_accuracy_gk - lens galaxies x CMB lensing convergence
+//   integration_accuracy_ks - CMB lensing convergence x shear
+//   integration_accuracy_kk - CMB lensing convergence auto spectrum
+//   integration_accuracy_cg - clusters x lens galaxies
+//   integration_accuracy_cc - clusters x clusters
+//   integration_accuracy_cs - clusters x shear (cluster lensing)
+//   integration_accuracy_n  - the redshift integral of the cluster
+//                             number counts
 //
 // Returns:
 //   void
@@ -1593,15 +1631,20 @@ void init_accuracy_boost(
       fname, accuracy_boost);
     exit(1);
   }
-  // The emulator uses level -1, and integrals use the absolute level.
-  // The cross-bin rule continues to refine above level 7, reaching its
-  // 8192-node cap at 126. Bound both signs before taking an absolute value.
+  // Negative levels are accepted because the emulator path of the
+  // likelihoods passes -1; every quadrature reads abs(level), so -1 acts
+  // as level 1. Most ladders reach their 8192-node cap at level 7, but
+  // the gg cross-bin pair rule (gg_pair_glrule, cosmo2D.c) grows by 64
+  // nodes per level and reaches its 8192-node cap at 126. Both signs are
+  // bounded here, before any reader takes abs().
   if (integration_accuracy < -126 || integration_accuracy > 126) {
     critical("{}: integration_accuracy = {} must be in [-126, 126]",
       fname, integration_accuracy);
     exit(1);
   }
 
+  // Each probe factor paired with its yaml name, so one loop can check
+  // all ten and name the bad one in the error message.
   const std::pair<std::string_view, double> probe_factors[] = {
     {"integration_accuracy_ss"sv, integration_accuracy_ss},
     {"integration_accuracy_gs"sv, integration_accuracy_gs},
@@ -5342,6 +5385,23 @@ vector compute_add_baryons_pcs(vector Q, vector dv)
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Forget the loaded measurement: the mask, data vector, covariance and its
+// inverse (full-length and squeezed views), the file names, the probe
+// switches and the binning record that set_mask stored. Every is_*_set_
+// flag returns to false, so the next get_chi2 or masked data vector stops
+// with an error until init_data loads the files of the new model.
+//
+// Called by initial_setup. The IP singleton outlives the Cosmolike
+// structs, so without this call a second model built in the same process
+// would compute its chi2 against the previous model's measurement.
+//
+// Parameters:
+//   (none)
+//
+// Returns:
+//   void
+// ---------------------------------------------------------------------------
 void IP::reset()
 {
   this->is_mask_set_ = false;
@@ -5368,6 +5428,22 @@ void IP::reset()
   this->inv_cov_masked_sqzd_.reset();
 }
 
+// ---------------------------------------------------------------------------
+// Forget the baryon principal components (PCs): the simulation file name,
+// the list of baryon scenarios and the PC eigenvectors that
+// compute_add_baryons_pcs adds to the data vector. Every is_*_set_ flag
+// returns to false, so a second model must load its own PCs before it
+// can use them.
+//
+// Called by initial_setup, for the same reason as IP::reset: the
+// singleton outlives the Cosmolike structs.
+//
+// Parameters:
+//   (none)
+//
+// Returns:
+//   void
+// ---------------------------------------------------------------------------
 void BaryonScenario::reset()
 {
   this->is_allsims_file_set_ = false;
@@ -5379,6 +5455,34 @@ void BaryonScenario::reset()
   this->eigenvectors_.reset();
 }
 
+// ---------------------------------------------------------------------------
+// Stop if the measurement binning differs from the one the mask was
+// loaded with. Each row of the mask, data vector and covariance belongs to
+// one measured bin: an angle theta in real space or a band center ell in
+// Fourier space. If the bins change after init_data, a theory row would be
+// compared with the measurement of another bin, and the chi2 would be
+// wrong without any other sign.
+//
+// set_mask records the binning (space_, and ntheta_ with theta_range_ or
+// band_centers_). This check compares that record with the current
+// values:
+//   space 0 (real):    Ntable.Ntheta and the range Ntable.vt (radians);
+//   space 1 (Fourier): like.Ncl and every band center like.ell[i].
+// Only the binning is compared. Quadrature and interpolation settings
+// (integration_accuracy, accuracy_boost) change how a row is computed,
+// not which bin it describes, so they may change freely.
+//
+// Called by get_chi2 and by the masked data-vector functions.
+//
+// Validation: a mask must be loaded, for the same space, with the same
+// binning; else critical() + exit(1).
+//
+// Parameters:
+//   space - 0 for real space, 1 for Fourier space
+//
+// Returns:
+//   void (returns only when the binning matches)
+// ---------------------------------------------------------------------------
 void IP::check_binning(const int space) const
 {
   // A measured row represents an angular bin or band center. Changing the
@@ -5741,7 +5845,8 @@ void IP::set_inv_cov(std::string cov_filename)
 //
 // Masked entries never enter (the squeezed views drop them).
 //
-// Validation: data, mask and inverse covariance set; theory vector of full
+// Validation: data, mask and inverse covariance set; the measurement
+// binning unchanged since set_mask (check_binning); theory vector of full
 // length like.Ndata; a negative chi2 is critical() + exit(1).
 //
 // Parameters:
@@ -5763,6 +5868,7 @@ double IP::get_chi2(vector datavector) const
   if (!(this->is_inv_cov_set_)) [[unlikely]] {
     critical(errornset, fname, "inv_cov"); exit(1);
   }
+  // the theta or ell bins must still be those of the loaded measurement
   this->check_binning(this->space_);
   if (static_cast<int>(datavector.n_elem) != like.Ndata) [[unlikely]] { 
     critical(errorsz1d, fname, erriiwz, datavector.n_elem, like.Ndata); exit(1);

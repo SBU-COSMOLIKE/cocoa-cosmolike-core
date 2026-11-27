@@ -308,6 +308,23 @@ gsl_integration_glfixed_table* malloc_gslint_glfixed(const int n)
   return w;
 }
 
+// ---------------------------------------------------------------------------
+// Allocate a Gauss-Legendre table with ceil(base_nodes*factor) nodes, at
+// least one: the base order of a probe's integration_accuracy ladder
+// refined by that probe's integration_accuracy_<probe> factor.
+//
+// The product is formed in double so that a large factor cannot overflow
+// an int before the check. A rule shared by max_panels panels of one
+// integral must keep max_panels*nodes within INT_MAX, the range of the
+// int indices of the callers' node arrays. The negated comparisons also
+// reject a NaN factor, because every comparison with NaN is false.
+//
+// @param base_nodes    Order selected by the integration_accuracy ladder.
+// @param factor        Per-probe multiplier (finite and positive).
+// @param max_panels    Largest number of panels that share this rule.
+// @param accuracy_name Name of the yaml setting, for the error message.
+// @return   A GSL table; release with gsl_integration_glfixed_table_free.
+// ---------------------------------------------------------------------------
 gsl_integration_glfixed_table* malloc_gslint_glfixed_scaled(
     const int base_nodes,
     const double factor,

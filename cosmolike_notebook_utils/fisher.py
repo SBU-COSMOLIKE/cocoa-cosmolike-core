@@ -76,6 +76,19 @@ Contents:
                       Fisher 1 and 2 sigma contours against the walls of
                       a flat prior (boxes and linear walls such as
                       w0 + wa), the excluded region shaded
+
+The dictionary-based forecast functions (symmetric_matrix through
+marginalized_errors) take parameters by name; their section comment
+introduces them. The last section holds the stencil and the Fisher
+algebra the project drivers share:
+  five_point          the five-point derivative from four evaluated
+                      vectors (FIVE_POINT_OFFSETS, FIVE_POINT_WEIGHTS)
+  fisher_bias         linear parameter shifts from fitting one model to
+                      another model's data vector
+  combine             sum of the Fisher matrices of independent datasets
+                      on their shared parameter names
+  marginalized_sigma  marginalized 1-sigma errors sqrt((F^-1)_pp)
+  stable_inverse      (listed above)
 """
 
 from contextlib import contextmanager
@@ -88,14 +101,21 @@ from getdist import plots
 from getdist.mcsamples import MCSamples, loadMCSamples
 
 # The five-point stencil, the one definition every derivative of this
-# package (get_ddv, get_stencil_noise, five_point) and of the projects
-# uses. With d the step,
+# package (get_ddv, get_stencil_noise, differentiate, five_point) and of
+# the projects uses. With m(p) the data vector as a function of one
+# parameter p and d the step,
 #
 #   dm/dp = sum_k FIVE_POINT_WEIGHTS[k] m(p + FIVE_POINT_OFFSETS[k] d)/d
 #         = [-m(p + 2d) + 8 m(p + d) - 8 m(p - d) + m(p - 2d)]/(12 d),
 #
-# which is exact for a vector up to quartic in p. The center point has
-# weight zero and is never evaluated.
+# which is exact for a vector up to quartic in p (its error is of order
+# d^4, against d^2 for the central difference [m(p + d) - m(p - d)]/(2d)).
+# The center point has weight zero and is never evaluated.
+#
+# Example: m(p) = p^3 at p = 1 with d = 0.1 gives
+#   [-(1.2)^3 + 8 (1.1)^3 - 8 (0.9)^3 + (0.8)^3]/1.2
+#   = [-1.728 + 10.648 - 5.832 + 0.512]/1.2 = 3.6/1.2 = 3,
+# the exact derivative 3 p^2 = 3.
 FIVE_POINT_OFFSETS = (2.0, 1.0, -1.0, -2.0)
 FIVE_POINT_WEIGHTS = (-1.0/12.0, 8.0/12.0, -8.0/12.0, 1.0/12.0)
 
@@ -110,8 +130,9 @@ def nonlimber_derivative_mode(interface, production_gg, production_gs):
     enter a finite difference as false information. Zero tolerances keep the
     non-Limber calculation through the configured multipole cap at every
     stencil point, including when the global accuracy boost changes.
-    The cluster-clustering and cluster–galaxy projections also use the base
-    gg tolerance. Their ordinary threshold remains 0.002.
+    The cluster-clustering and cluster-galaxy projections read the same
+    base gg tolerance directly (0.002 with the default settings), so the
+    zero tolerance fixes their multipole range across the stencil too.
 
     Arguments:
       interface = the caller's compiled interface, providing
@@ -290,11 +311,14 @@ def fisher_from_derivatives(D, invcov):
     they agree to the last bit.
 
     Arguments:
-      D      = 2D (n_data, n_params) array, D[a, p] = d mu_a / d p.
-      invcov = 2D (n_data, n_data) inverse covariance of the data vector.
+      D      = 2D (n_data, n_params) array, D[a, p] = d mu_a / d p, with
+               mu_a entry a of the model data vector and p a parameter.
+      invcov = 2D (n_data, n_data) inverse covariance C^-1 of the data
+               vector (the precision matrix).
 
     Returns:
-      the (n_params, n_params) Fisher matrix.
+      the (n_params, n_params) Fisher matrix, in the reciprocal units of
+      the parameter pairs (F_pq in 1/(units of p x units of q)).
     """
     # @ is numpy matrix multiplication: D^T (C^-1 D), with C^-1 D formed
     # first (n_data x n_params), so the large matrix multiplies a thin one.
@@ -1568,7 +1592,10 @@ def symmetric_matrix(values, name, positive=False):
     if matrix.shape[0] == 0 or not np.all(np.isfinite(matrix)):
         raise ValueError(f"{name} must contain finite values and at least one row.")
     # the scale of entry (i, j): sqrt(|A_ii A_jj|), or the largest entry
-    # where a diagonal is zero
+    # where a diagonal is zero. np.outer(d, d)[i, j] = d_i d_j. The
+    # tolerance, 64 machine epsilons (about 1.4e-14), admits the round-off
+    # of assembling the matrix; np.where divides by 1 where the scale is
+    # zero (an all-zero matrix), so no division by zero occurs.
     diagonal = np.sqrt(np.abs(np.diag(matrix)))
     scale = np.outer(diagonal, diagonal)
     scale[scale == 0.0] = np.max(np.abs(matrix))
@@ -1663,22 +1690,52 @@ class ExactMeanCache:
 def shear_calibration_derivatives(vector, calibration, nangular, real_space=True):
     """Differentiate the ordinary cosmic-shear vector without new predictions.
 
-    A shear pair (i,j) is multiplied by (1+m_i)(1+m_j). Differentiating
-    either factor therefore gives D_ij/(1+m_b) when b labels that leg;
-    an auto-pair contributes twice. This applies to both xi signs and EE.
-    It does not apply to additive templates or to other active probes.
+    m_i is the multiplicative shear calibration of source bin i: the
+    measured shear is (1 + m_i) times the true one. The model of a shear
+    pair (i, j), xi_ij at every angle (or C_ij at every multipole), is
+    therefore multiplied by (1 + m_i)(1 + m_j). Write v_ij for that
+    calibrated model. Differentiating with respect to m_i removes one
+    factor:
+
+        dv_ij/dm_i = (1 + m_j) xi_ij = v_ij/(1 + m_i).
+
+    For an auto-pair (j = i) both factors are (1 + m_i), so the derivative
+    is 2 v_ii/(1 + m_i). The derivatives are thus exact and need no new
+    evaluation of the model. This holds for xi+, xi- and the EE band
+    powers. It does not hold for additive templates (terms added to the
+    vector that do not carry the (1 + m) factors, such as baryonic
+    principal-component modes) or for other probes in the vector.
+
+    Example: two source bins, m = (0.01, -0.02), and the xi+ entry
+    v_01 = 1.0e-5 of pair (0, 1). Then dv_01/dm_0 = 1.0e-5/1.01 and
+    dv_01/dm_1 = 1.0e-5/0.98; the auto-pair entry v_00 = 2.0e-5 gives
+    dv_00/dm_0 = 2 x 2.0e-5/1.01.
 
     Arguments:
-      vector = calibrated, masked native vector, with shear rows first.
-        Rows outside the shear block must be zero; additive PCs are absent.
-      calibration = fiducial m_i in source-bin order.
-      nangular = angular bins per pair (ntheta in real space, ncl in Fourier).
-      real_space = True for successive xi+ and xi- blocks, False for EE.
-    Returns:
-      [ndata, nsource] array of exact shear-calibration derivatives.
+      vector      = the shear data vector at the fiducial point, with the
+                    calibration already applied and the mask applied (masked
+                    rows set to zero), in cosmolike's own row order with the
+                    shear rows first. Rows after the shear block must be zero,
+                    and no additive template may be included.
+      calibration = the fiducial m_i, in source-bin order (length nsource).
+      nangular    = angular bins per pair (ntheta in real space, the number
+                    of band powers ncl in Fourier space).
+      real_space  = True for a xi+ block followed by a xi- block, False for
+                    one EE block.
 
-    The pair order is the native Z1/Z2 layout: (0,0), (0,1), ..., (1,1),
-    ... . Angular bins vary fastest. Masked zero rows remain zero.
+    Returns:
+      [ndata, nsource] array: column i holds dv/dm_i. Masked rows stay zero,
+      because each derivative is proportional to the vector entry.
+
+    Raises:
+      ValueError for nonfinite input, a factor 1 + m_i equal to zero, an
+      angular-bin count that is not a positive integer, or a vector that is
+      shorter than the shear block or has nonzero rows after it.
+
+    Row layout: within each block (xi+, xi-, or EE) the pairs follow the
+    order of cosmolike's Z1/Z2 index tables, (0,0), (0,1), ..., (0,n-1),
+    (1,1), (1,2), ..., and the angular bins of one pair are consecutive
+    rows (the angular index varies fastest).
     """
     vector = np.asarray(vector, dtype=float)
     calibration = np.asarray(calibration, dtype=float)
@@ -1690,6 +1747,11 @@ def shear_calibration_derivatives(vector, calibration, nangular, real_space=True
     if isinstance(nangular, bool) or int(nangular) != nangular or nangular < 1:
         raise ValueError("The angular-bin count must be a positive integer.")
     nangular = int(nangular)
+    # pairs = every (i, j) with j >= i, i outer and j inner: the two "for"
+    # clauses of the comprehension nest like two C loops, giving
+    # (0,0), (0,1), ..., (1,1), ... for nsource = len(calibration) bins.
+    # block = the rows of one xi sign (or of EE); nsign = the number of
+    # such blocks.
     pairs = [(i, j) for i in range(len(calibration))
              for j in range(i, len(calibration))]
     block = len(pairs) * nangular
@@ -1697,6 +1759,8 @@ def shear_calibration_derivatives(vector, calibration, nangular, real_space=True
     if len(vector) < nsign * block or np.any(vector[nsign * block:] != 0.0):
         raise ValueError("Exact shear derivatives require the ordinary shear-only layout.")
     derivatives = np.zeros((len(vector), len(calibration)))
+    # enumerate(pairs) yields (position, (i, j)); "pair, (first, second)"
+    # unpacks it into the pair's position and its two source bins.
     for sign in range(nsign):
         for pair, (first, second) in enumerate(pairs):
             start = sign * block + pair * nangular
@@ -1846,9 +1910,12 @@ def resolved_fisher(fisher, names):
       names = parameter labels for a useful failure message.
     Returns:
       (matrix, normalized, scales): the symmetrized Fisher matrix, the
-      same matrix scaled to unit diagonal, and the scales sqrt(F_ii).
+      same matrix scaled to unit diagonal, normalized_ij =
+      F_ij/sqrt(F_ii F_jj), and the scales sqrt(F_ii).
     Raises:
-      ValueError if the matrix has a numerically unresolved eigenmode.
+      ValueError if the matrix fails symmetric_matrix, has a diagonal
+      entry <= 0 (a parameter with no information), or has a numerically
+      unresolved eigenmode.
     """
     matrix = symmetric_matrix(fisher, name="Fisher matrix")
     if matrix.shape[0] != len(names):
@@ -1857,6 +1924,10 @@ def resolved_fisher(fisher, names):
     if np.any(diagonal <= 0.0):
         raise ValueError(f"Unconstrained Fisher direction among {names}.")
     # Diagonal scaling makes the rank test independent of parameter units.
+    # The test: the smallest eigenvalue of the unit-diagonal matrix must
+    # exceed 128 n machine epsilons (n = the number of parameters; about
+    # 2.8e-13 for n = 10) times the largest. Below that, the direction is
+    # not distinguishable from zero information at double precision.
     scales = np.sqrt(diagonal)
     normalized = matrix / scales[:, None] / scales[None, :]
     eigenvalues = np.linalg.eigvalsh(normalized)
@@ -2228,31 +2299,39 @@ def five_point(vectors, step):
 def fisher_bias(F, names, *shifts):
     """Return the parameter shifts from fitting a model to another model's vector.
 
-    Fitting this module's model to data drawn from an alternative model (a
+    Fitting the reference model to data drawn from an alternative model (a
     different non-Limber engine, Limber instead of non-Limber) moves the best
-    fit. To linear order in the vector difference delta = m_alt - m_ref, the
-    move is
+    fit. Write m_ref for the data vector of the fitted (reference) model at
+    the fiducial point, m_alt for the alternative model's vector there, D for
+    the derivative matrix of m_ref (column p = dm_ref/dp) and C for the data
+    covariance. To linear order in the vector difference
+    delta = m_alt - m_ref, the move of the best fit is
 
         delta_p = F^-1 B,   B = D^T C^-1 delta
 
-    (Huterer et al. 2006; Amara & Refregier 2008), with F the Fisher matrix of
-    the fitted model. The nuisance parameters are part of F, so they absorb
-    what they can of delta, and the shift of each cosmological parameter is
-    the marginalized one. Gaussian priors centered on the fiducial enter F but
-    not B. The linear order holds while delta_p stays well inside the 1-sigma
-    errors. A larger shift signals that the alternative is excluded, with a
-    size that is only indicative.
+    (Huterer et al. 2006, astro-ph/0506030; Amara & Refregier 2008,
+    arXiv:0710.5171), with F = D^T C^-1 D the Fisher matrix of the fitted
+    model. B, the bias vector, projects delta onto each parameter's
+    derivative, weighted by the inverse covariance. The nuisance parameters
+    are part of F, so they can move to fit part of delta, and the shift of
+    each cosmological parameter is the marginalized one. Gaussian priors
+    centered on the fiducial enter F but not B. The linear order holds while
+    delta_p stays well inside the 1-sigma errors. A larger shift signals that
+    the alternative is excluded, with a size that is only indicative.
 
     Arguments:
       F       = Fisher matrix over names (one block, or the sum from combine).
       names   = its parameter names.
-      *shifts = any number of (B, block_names) pairs, as a project's
-                bias-vector builder returns them (for example
-                ModelFisher.bias_vector of the lssty1xdesi wrappers). With a block-diagonal covariance, the
-                blocks' numerators add, as their information does.
+      *shifts = any number of (B, block_names) pairs, passed one after the
+                other (the * collects all remaining arguments into a tuple),
+                as a project's bias-vector builder returns them (for example
+                ModelFisher.bias_vector of the lssty1xdesi wrappers). B is a
+                1D array over block_names. With a block-diagonal covariance
+                (independent datasets), the blocks' B vectors add, as their
+                Fisher matrices do (combine).
 
     Returns:
-      {name: delta_p} over names.
+      {name: delta_p} over names, in the units of each parameter.
     """
     # The row of each name in F.
     index = {}
@@ -2285,8 +2364,14 @@ def combine(*blocks):
     nuisances) keeps that block's rows. A Gaussian prior belongs in exactly one
     block, or it is counted twice.
 
+    Example: blocks (F_a, ["w0", "b_a"]) and (F_b, ["w0", "b_b"]) give
+    names ["w0", "b_a", "b_b"]; the w0-w0 entry is the sum of both blocks'
+    w0-w0 entries, and b_a and b_b share no entry (zero cross terms).
+
     Arguments:
-      *blocks = any number of (F, names) pairs.
+      *blocks = any number of (F, names) pairs, passed one after the other
+                (the * collects them into a tuple); F is the square Fisher
+                matrix of one dataset in the order of its names.
 
     Returns:
       (F, names): the joint matrix over the union of the names, in order of
@@ -2319,7 +2404,9 @@ def marginalized_sigma(F, names, keep):
     """Return the 1-sigma errors of the parameters keep, marginalized over the rest.
 
     The error of parameter p is sqrt((F^-1)_pp), the square root of the
-    diagonal entry of the inverse.
+    diagonal entry of the inverse. F must be invertible: np.linalg.inv
+    raises for an exactly singular matrix, and a nearly singular one gives
+    errors dominated by round-off (stable_inverse handles that case).
 
     Arguments:
       F     = Fisher matrix over names.
@@ -2327,7 +2414,7 @@ def marginalized_sigma(F, names, keep):
       keep  = the names whose errors are returned.
 
     Returns:
-      {name: sigma} over keep.
+      {name: sigma} over keep, in the units of each parameter.
     """
     # The inverse of the symmetric part of F, which removes round-off asymmetry.
     cov = np.linalg.inv(0.5*(F + F.T))
@@ -2340,15 +2427,19 @@ def marginalized_sigma(F, names, keep):
 
 
 def stable_inverse(F, rtol):
-    """Invert a symmetric Fisher matrix safely when it is singular.
+    """Return the pseudo-inverse of a symmetric Fisher matrix that may be singular.
 
     Use it instead of np.linalg.inv whenever a parameter set can leave a
     direction with no information at all (for example, flat-prior
-    parameters whose data were all cut). np.linalg.inv amplifies round-off
-    along such a direction by about 1e16. Here F is scaled to unit diagonal
-    (so the parameter units do not matter), diagonalized, and the
-    directions whose eigenvalue is below rtol times the largest are dropped
-    (a pseudo-inverse).
+    parameters whose data were all cut). Such a direction has eigenvalue
+    zero, which round-off turns into a tiny number of order 1e-16 times the
+    largest eigenvalue; np.linalg.inv divides by it and so amplifies
+    round-off along that direction by about 1e16. Here F is scaled to unit
+    diagonal (so the parameter units do not matter), diagonalized, and the
+    directions whose eigenvalue is below rtol times the largest are dropped.
+    The inverse on the remaining directions is the pseudo-inverse: it
+    inverts F where F carries information and returns zero along the
+    dropped directions.
 
     A parameter with no information at all (a zero row and column, F_ii =
     0) cannot be scaled to unit diagonal; it keeps unit scale, so its zero
@@ -2375,7 +2466,10 @@ def stable_inverse(F, rtol):
     s = np.ones_like(diagonal)
     s[diagonal > 0.0] = 1.0/np.sqrt(diagonal[diagonal > 0.0])
 
-    # eigenvalues w and eigenvectors V (columns) of the scaled matrix
+    # eigenvalues w (ascending) and eigenvectors V (columns) of the scaled
+    # matrix A = S F S, S = diag(s): s[:, None] is s as a column and
+    # s[None, :] as a row, so F*s[:, None]*s[None, :] has entries
+    # s_i F_ij s_j
     w, V = np.linalg.eigh(F*s[:, None]*s[None, :])
 
     # a Fisher matrix has no negative eigenvalue; one beyond round-off (more
@@ -2386,7 +2480,11 @@ def stable_inverse(F, rtol):
                          f"eigenvalue ({w.min():.3e} in the unit-diagonal "
                          "scaling), so it is not positive semidefinite.")
 
-    # keep the directions above the cut, invert on them, undo the scaling
+    # keep the directions above the cut, invert on them, undo the scaling.
+    # With V_k, w_k the kept eigenvectors and eigenvalues, the pseudo-inverse
+    # of A is V_k diag(1/w_k) V_k^T; since F = S^-1 A S^-1, the matching
+    # inverse of F is S V_k diag(1/w_k) V_k^T S. keep is a boolean mask, and ~keep its
+    # negation, which selects the dropped columns.
     keep = w > rtol*w.max()
     F_inv = (s[:, None]*V[:, keep]) @ np.diag(1.0/w[keep]) @ (V[:, keep].T*s[None, :])
     return F_inv, V[:, ~keep]

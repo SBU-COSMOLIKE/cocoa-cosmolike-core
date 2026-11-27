@@ -39,7 +39,9 @@ and `ddv` parameters of the Fisher helpers). Shared groups:
                      five-point stencil the project drivers share
                      (FIVE_POINT_OFFSETS, FIVE_POINT_WEIGHTS,
                      five_point), Fisher-matrix assembly and algebra
-                     (fisher_bias, combine, marginalized_sigma),
+                     (fisher_bias, combine, marginalized_sigma, and
+                     stable_inverse, the pseudo-inverse of a Fisher
+                     matrix that may be singular),
                      figures of merit, the FoM-noise estimate
                      (get_stencil_noise, get_fom_noise_weights,
                      predict_fom_noise: the numerical noise of a

@@ -1,9 +1,36 @@
 """Check the shared sampler's theory selection and Nautilus outputs.
 
-Nautilus can save evaluated points to its checkpoint even when it cannot
-assign posterior weights. Run the launcher with two analytic likelihoods
-to verify that the checkpoint and the posterior chain report different
-quantities. Run this file with pytest from the activated Cocoa environment.
+The shared sampler is cocoa_hybrid_sampling.py, which every project's
+EXAMPLE_EMUL2_*.py scripts wrap. EMUL2 is the hybrid mode of a survey
+likelihood (use_emulator: 2): trained emulators supply the matter power
+spectra and the background, and cosmolike computes the survey projections,
+so CAMB must not appear anywhere in the theory block. Nautilus is the
+nested sampler of the launcher: it draws points from the prior, keeps a
+set of "live" points, and assigns each evaluated point a posterior weight;
+its checkpoint is the HDF5 file it saves while it runs, so a run can be
+resumed.
+
+The tests:
+  - test_emul2_rejects_camb_before_building_model: an EMUL2 input that
+    names CAMB directly, as the class of another theory, or as a source
+    of the matter emulator is refused before any model is built;
+  - test_emul2_comparison_candidate_has_no_camb: the emulator-only
+    candidate that the shared comparison builds from a CAMB reference
+    input has no CAMB entry and no CAMB-only parameter;
+  - test_nautilus_effective_sample_target: the default target of effective
+    samples (--neff) and the cap on likelihood calls (--maxfeval);
+  - test_nautilus_posterior_output: Nautilus can save evaluated points to
+    its checkpoint even when it cannot assign posterior weights. Two
+    analytic likelihoods (a flat one, and one finite at a single point)
+    show that the checkpoint and the posterior chain then report
+    different quantities;
+  - test_nautilus_resumes_checkpoint: a resumed run continues from the
+    checkpoint, and a changed setting is refused without touching it.
+
+Except for the comparison-candidate test, which calls cocoa_testing
+directly, each test runs the launcher in a separate Python process
+(subprocess), as a user would, and reads its output and the files it
+writes. Run this file with pytest from the activated Cocoa environment.
 """
 
 from pathlib import Path
@@ -26,7 +53,22 @@ import yaml
     ],
 )
 def test_emul2_rejects_camb_before_building_model(tmp_path, theory, reason):
-    """The sampler refuses both direct and nested CAMB even for background."""
+    """The sampler refuses both direct and nested CAMB even for background.
+
+    The four parametrized cases: a theory named camb; a theory named
+    background whose class is camb.camb (CAMB used only for the
+    background); and the matter emulator emulmps asked to take its linear
+    power (lin_source) or its nonlinear boost (boost_source) from CAMB.
+    Each must stop with the EMUL2 ValueError naming the reason.
+
+    Arguments:
+        tmp_path = pytest's temporary directory for the input YAML.
+        theory = the theory block of the input.
+        reason = text the error message must contain.
+    """
+    # parents[1] of this file is the cosmolike_core folder, where
+    # cocoa_hybrid_sampling.py lives; the child process runs there so that
+    # the import finds it. The 10 s timeout bounds a run that would hang.
     core = Path(__file__).resolve().parents[1]
     config = {
         "likelihood": {"survey": {"use_emulator": 2}},
@@ -51,9 +93,21 @@ def test_emul2_rejects_camb_before_building_model(tmp_path, theory, reason):
 
 
 def test_emul2_comparison_candidate_has_no_camb():
-    """The same point can compare all-emulator theory with a CAMB reference."""
+    """The same point can compare all-emulator theory with a CAMB reference.
+
+    _matter_emulator_candidate (cocoa_testing.py) copies a reference input
+    that uses CAMB and turns the copy into an EMUL2 input: CAMB is replaced
+    by the three emulator theories (emulmps for the matter power and sigma8,
+    emulbaosn for distances, emulrdrag for the sound horizon r_drag),
+    use_emulator becomes 2, the parameters only CAMB computes (omegal,
+    omegan2, omegan) are removed, and tau is kept with drop: True so no
+    theory receives it. The asserts also check that the reference input is
+    left unchanged.
+    """
     from cocoa_testing import _matter_emulator_candidate
 
+    # parents[4] of this file is the Cocoa root (cosmolike_core sits in
+    # external_modules/code/), where the emulator data folders live.
     root = Path(__file__).resolve().parents[4]
     info = {
         "likelihood": {"survey": {"use_emulator": 0, "non_linear_emul": 2}},
@@ -93,7 +147,14 @@ def test_emul2_comparison_candidate_has_no_camb():
 
 
 def test_nautilus_effective_sample_target():
-    """Read the shared target and check explicit options for a bounded test."""
+    """Read the shared target and check explicit options for a bounded test.
+
+    The child process builds the launcher's Nautilus command parser and
+    checks two things: without options, --neff (the target number of
+    effective posterior samples) is 15000 and --maxfeval (the cap on
+    likelihood calls) is 5000000; given explicit values, the parser keeps
+    them. The other Nautilus tests rely on this to run with small budgets.
+    """
     core = Path(__file__).resolve().parents[1]
     code = (
         "from pathlib import Path\n"
@@ -121,11 +182,23 @@ def test_nautilus_effective_sample_target():
 def test_nautilus_posterior_output(tmp_path, sample_case):
     """Check the checkpoint and chain from a one-batch Nautilus run.
 
-    A flat likelihood with a high stopping fraction discards the whole
-    exploration batch and leaves zero effective samples. A likelihood
-    finite only at the supplied start rejects every prior draw and leaves
-    undefined weights. A flat likelihood that keeps exploration verifies
-    the usual chain output for finite positive effective sample size.
+    Nautilus first draws an exploration batch from the prior; when the
+    live points hold less than the fraction --flive of the evidence (the
+    integral of likelihood times prior), it may discard that batch as
+    exploration only. The run is capped at 100 likelihood calls, one
+    batch. The three cases:
+      - "discarded": a flat likelihood with a high stopping fraction
+        (0.5) discards the whole exploration batch and leaves zero
+        effective samples;
+      - "rejected": a likelihood finite only at the supplied start
+        (x = y = 0) rejects every prior draw (log-likelihood minus
+        infinity) and leaves undefined weights;
+      - "retained": a flat likelihood that keeps the exploration batch
+        gives the usual chain output, with a finite positive effective
+        sample size.
+    In the first two cases the checkpoint still holds 100 evaluated
+    points, while the run summary reports zero posterior samples and no
+    chain file is written.
 
     Arguments:
         tmp_path = directory for the YAML, sampler checkpoint and chain.
@@ -201,9 +274,17 @@ def test_nautilus_posterior_output(tmp_path, sample_case):
 def test_nautilus_resumes_checkpoint(tmp_path):
     """Resume a bounded sample with the default likelihood-call budget.
 
-    The first batch has positive weights. Its chain must be replaced by
-    the resumed weights, and a changed exploration setting must be refused
-    before it touches the checkpoint.
+    Three launcher runs share one checkpoint:
+      1. a run capped at --maxfeval 100 stops unconverged with 100
+         positively weighted samples in its chain;
+      2. --resume with a changed --nlive (11 instead of 10) must fail
+         before it touches the checkpoint (its bytes stay identical);
+      3. --resume with the same settings and the default call cap
+         continues until --neff 150 effective samples, and its chain
+         replaces the first one (the weights in column 0 sum to one).
+
+    Arguments:
+        tmp_path = pytest's temporary directory for the YAML and outputs.
     """
     config = {
         "likelihood": {"analytic": {"external": "lambda x, y: 0.0"}},

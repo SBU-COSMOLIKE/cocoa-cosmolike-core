@@ -4,10 +4,12 @@ The Gaussian (G), super-sample (SSC) and connected non-Gaussian (cNG)
 terms follow the decomposition in Krause & Eifler (2017), Appendix A,
 arXiv:1601.05779. SSC uses the isotropic halo response of Takada & Hu
 (2013), corrected Eq. 44 and Appendix A, arXiv:1302.6994; it is not a
-calibrated nonlinear tidal response. The mask is a spherical cap or the
-survey's own mask spectrum (settings mask_cl); long
-and short modes in SSC/cNG use Limber. The Gaussian galaxy-galaxy and
-galaxy-shear spectra can include non-Limber radial mode coupling.
+calibrated nonlinear tidal response. The mask (the map that is 1 inside
+the survey footprint and 0 outside) enters through its angular power
+spectrum: a spherical cap of the survey area, or the survey's own mask
+spectrum (settings mask_cl, read by geometry.load_mask_cl). Long and short
+modes in SSC/cNG use Limber. The Gaussian galaxy-galaxy and galaxy-shear
+spectra can include non-Limber radial mode coupling.
 
 All cross-bin blocks are retained. The survey assembly requires massless
 neutrinos and zero magnification. Gaussian IA, lens RSD and the one-loop
@@ -678,7 +680,10 @@ def _survey_covariance(interface, settings, rows, noise, progress, space):
     # pair-count term is analytic. A Fourier band instead includes exactly
     # the modes between its endpoints; its noise uses that finite sum.
     tick = time.perf_counter()
-    # The survey's own mask spectrum when mask_cl is given, else a cap.
+    # mask = the raw mask power C_L, L = 0..mask_ell_max, in sr^2: the
+    # survey's own mask spectrum when mask_cl is given (zero-padded to
+    # mask_ell_max), else the spectrum of a spherical cap of area area_sr.
+    # SSC and the real-space noise pair areas below both read it.
     mask = footprint_mask(area_sr=settings["area_sr"],
                           ell_max=settings["mask_ell_max"],
                           mask_cl=settings.get("mask_cl"))
@@ -692,8 +697,14 @@ def _survey_covariance(interface, settings, rows, noise, progress, space):
             nquad=settings["angle_nquad"],
         )
 
+        # pair_area [nbin] in sr^2: per angular bin, the number of galaxy
+        # pairs the footprint holds divided by the product of the two
+        # densities; the shape and shot noise of the Gaussian term divide by
+        # it. Two sources, one per branch:
         if settings.get("mask_pair_correlation") is None:
-            # The scalar kernel (slot 3) integrates the raw mask power.
+            # From the mask spectrum: the same kernels up to the mask
+            # cutoff mask_ell_max; the scalar w kernel, slot 3, weights the
+            # raw mask power in the pair-area integral.
             mask_operator = interface.covariance_realspace_operator(
                 edges_rad=settings["edges_rad"],
                 ell_max=settings["mask_ell_max"],
@@ -706,8 +717,11 @@ def _survey_covariance(interface, settings, rows, noise, progress, space):
                 scalar_kernel=np.ascontiguousarray(mask_operator[3]),
             )
         else:
-            # Use measured counts directly. Do not first reconstruct pair
-            # areas from a spectrum that may not resolve the same holes.
+            # From the measured mask correlation w_W per bin (one number
+            # per angular bin, measured from pair counts), used directly.
+            # A mask spectrum from a pixelized map may not resolve holes
+            # smaller than its pixels (masked bright stars, for example),
+            # so the pair areas are not reconstructed from it here.
             pair_area = correlation_pair_area(
                 area_sr=settings["area_sr"],
                 edges_rad=settings["edges_rad"],

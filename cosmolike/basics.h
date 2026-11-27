@@ -199,8 +199,31 @@ gsl_spline* malloc_gsl_spline(const int n);
 // ---------------------------------------------------------------------------
 gsl_integration_glfixed_table* malloc_gslint_glfixed(const int n);
 
-// Scale the nodes per panel, rounding up to at least one. The combined
-// node count of every projected row must fit its int-indexed arrays.
+// ---------------------------------------------------------------------------
+// Allocate a Gauss-Legendre table whose order is a base order times a
+// per-probe accuracy factor.
+//
+// The projected probes (shear, galaxy clustering, CMB lensing, clusters)
+// take a base order from their integration_accuracy ladder. The yaml
+// factor integration_accuracy_<probe> then refines that one probe: the
+// rule gets ceil(base_nodes*factor) nodes, at least one. For example, a
+// base of 128 nodes gives 256 nodes at factor 2 and 167 at factor 1.3.
+// At factor 1 the order is base_nodes exactly.
+//
+// A panel is one sub-interval of the line of sight that receives a full
+// copy of the rule (for example the foreground panel of a magnified lens
+// bin). Callers store all panels of one integral in int-indexed arrays,
+// so max_panels times the nodes per panel must fit in an int. A factor
+// that is not positive, or one that breaks this bound, stops the run
+// with an error message that names accuracy_name.
+//
+// @param base_nodes    Order selected by the integration_accuracy ladder.
+// @param factor        Per-probe multiplier (finite and positive).
+// @param max_panels    Largest number of panels that share this rule in
+//                      one integral.
+// @param accuracy_name Name of the yaml setting, for the error message.
+// @return   A GSL table; release with gsl_integration_glfixed_table_free.
+// ---------------------------------------------------------------------------
 gsl_integration_glfixed_table* malloc_gslint_glfixed_scaled(
     const int base_nodes,
     const double factor,

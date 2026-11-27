@@ -317,6 +317,8 @@ void reset_Ntable_struct(void)
   Ntable.NL_tol_gs = 0.01;
   Ntable.accuracy_boost = 1.0; // init_accuracy_boost
   Ntable.high_def_integration = 0;
+  // per-probe quadrature multipliers (init_accuracy_boost): 1 keeps the
+  // order of the high_def_integration ladder
   Ntable.integration_accuracy_ss = 1.0;
   Ntable.integration_accuracy_gs = 1.0;
   Ntable.integration_accuracy_gg = 1.0;

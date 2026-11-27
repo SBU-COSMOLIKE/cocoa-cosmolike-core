@@ -7,6 +7,24 @@ Two pieces of the MPI derivative drivers that do not depend on a project:
   - task_owners, run_owned_jobs and peak_rss_mb: a fixed assignment of jobs
     to ranks, the loop that runs a rank's jobs, and the peak memory report.
 
+Words used here:
+  - MPI runs several copies of one Python program at once (mpirun -n 4
+    python script.py). Each copy is a rank, numbered 0, 1, ..., N - 1; the
+    communicator (mpi4py's MPI.COMM_WORLD) is the object that tells a copy
+    its rank and the number N of ranks, and that moves data between them.
+  - A job is one independent piece of work, e.g. one data-vector
+    evaluation at one stencil point; its result does not depend on the
+    other jobs, so the jobs can run on any rank in any order.
+  - Why batches of bins. A derivative with respect to a per-bin parameter
+    (the linear bias b_i of lens bin i, for example) steps that parameter
+    and evaluates the data vector again. Stepping the parameters of several
+    bins in one evaluation saves evaluations, but only if every spectrum
+    depends on at most one stepped bin: then the change of each spectrum
+    belongs to one bin alone. A cross spectrum of bins i and j depends on
+    both, so i and j must go to different batches. Giving every bin a
+    "color" such that the two bins of a pair differ is graph coloring; the
+    bins of one color form one batch.
+
 The communicator is passed in, so importing this module does not need mpi4py.
 """
 import sys
@@ -22,16 +40,26 @@ def pair_coloring(nbins, pairs):
     are colored in bin order (greedy coloring): bin i takes the smallest
     color (0, 1, 2, ...) that none of its already colored partners j < i
     has. Two bins of one pair therefore never share a color. The order is
-    fixed, so the coloring is reproducible.
+    fixed, so the coloring is reproducible. A greedy coloring need not use
+    the fewest colors possible; it is used because each bin's color follows
+    from the rule above and can be checked by hand.
+
+    Example: nbins = 4 and pairs = [(0, 1), (1, 2), (0, 2), (2, 3)].
+      bin 0: no colored partner        -> color 0
+      bin 1: partner 0 has 0           -> color 1
+      bin 2: partners 0, 1 have 0, 1   -> color 2
+      bin 3: partner 2 has 2           -> color 0
+    The result is [0, 1, 2, 0]: three batches, {0, 3}, {1} and {2}.
 
     Arguments:
-      nbins = the number of lens bins.
+      nbins = the number of bins to color (the lens bins, for example).
       pairs = the cross pairs, 0-based (i, j).
 
     Returns:
       list of int: the color of every bin, length nbins.
     """
-    # partners[i] = the set of bins paired with bin i (both directions)
+    # partners[i] = the set of bins paired with bin i (both directions).
+    # "for a, b in pairs" unpacks each (i, j) tuple into a = i and b = j.
     partners = []
     for _ in range(nbins):
         partners.append(set())
@@ -76,13 +104,19 @@ def bins_of_color(color, c):
 def task_owners(n_tasks, n_ranks):
     """Return the rank of each task: k mod n_ranks, the last one on the last rank.
 
-    Round robin spreads the jobs evenly. The last job (the second fiducial
-    evaluation) is moved to the last rank: with several ranks it then runs
-    in another process than the first fiducial evaluation (rank 0), after
-    that process has applied its own steps.
+    Round robin (job k on rank k mod n_ranks) spreads the jobs evenly. The
+    drivers put an evaluation at the fiducial point first and a second one
+    last; comparing the two shows whether a parameter step left a changed
+    value behind in the process. The last job is therefore moved to the
+    last rank: with several ranks it then runs in another process than the
+    first fiducial evaluation (rank 0), after that process has applied its
+    own steps.
+
+    Example: n_tasks = 7, n_ranks = 3 gives [0, 1, 2, 0, 1, 2, 2]: job 6
+    would be on rank 0 by round robin and goes to rank 2.
 
     Arguments:
-      n_tasks = the number of jobs.
+      n_tasks = the number of jobs, at least 1.
       n_ranks = the number of MPI ranks.
 
     Returns:
@@ -102,11 +136,14 @@ def peak_rss_mb():
       float: the peak resident set size (the largest physical memory the
       process has used) in MB.
     """
+    # resource is a standard module of Unix systems (Linux, macOS);
+    # getrusage(RUSAGE_SELF).ru_maxrss is the peak resident set size of this
+    # process.
     import resource
 
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
 
-    # macOS reports bytes, Linux kilobytes
+    # macOS reports bytes, Linux kilobytes; MB here is 10^6 bytes
     if sys.platform == "darwin":
         return peak/1.0e6
     return peak*1024.0/1.0e6
@@ -115,11 +152,13 @@ def peak_rss_mb():
 def run_owned_jobs(comm, jobs, evaluate):
     """Evaluate this rank's share of a job list and gather every result on rank 0.
 
-    Job k runs on rank task_owners(k): k mod N, the last job on the last
-    rank. Each rank evaluates its jobs in list order and prints the time of
-    each; comm.gather then sends every rank's {job: result} dict to rank 0,
-    which merges them. With one rank (plain python, or mpirun -n 1) this is
-    the serial run in list order.
+    Job k runs on the rank task_owners gives it: k mod N (N = the number of
+    ranks), the last job on the last rank. Every rank computes the same
+    owner list from the same job list, so no message is needed to agree on
+    who runs what. Each rank evaluates its jobs in list order and prints the
+    time of each; comm.gather then sends every rank's {job: result} dict to
+    rank 0, which merges them. With one rank (plain python, or mpirun -n 1)
+    this is the serial run in list order.
 
     Arguments:
       comm     = the MPI communicator (MPI.COMM_WORLD).

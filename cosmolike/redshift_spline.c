@@ -861,6 +861,9 @@ int N_CL(int ni, int nj)
 //   z  - redshift
 //   ni - source tomographic bin index (0 .. shear_nbin-1)
 //
+// Validation: a table installed, with the declared bin count
+// (shear_zdist_table_nbin == shear_nbin), else log_fatal + exit(1).
+//
 // Returns:
 //   tabulated n(z) value; 0 outside [zmin_all, zmax_all).
 // ---------------------------------------------------------------------------
@@ -870,9 +873,11 @@ double zdistr_histo_n(double z, const int ni)
     log_fatal("redshift n(z) not loaded");
     exit(1);
   } 
-  // The table holds shear_zdist_table_nbin rows plus the z row; a bin
-  // count declared later (set_source_sample_size) without a matching
-  // install would read the z row past the allocation.
+  // The table holds shear_zdist_table_nbin density rows plus the z row
+  // after them. The lookup below finds the z row at index shear_nbin, so
+  // the two counts must agree: if set_source_sample_size declared another
+  // count after the install, that index would point at a density row
+  // (smaller count) or past the allocation (larger count).
   if (redshift.shear_zdist_table_nbin != redshift.shear_nbin) {
     log_fatal("source n(z) table was installed for %d bins but %d are "
               "declared", redshift.shear_zdist_table_nbin, redshift.shear_nbin);
@@ -1360,7 +1365,10 @@ static double nz_histogram_akima(
 // ---------------------------------------------------------------------------
 double nz_source_photoz(double zz, const int nj)
 {
-  // The default path below retains the original midpoint reconstruction.
+  // Two reconstructions of the curve between histogram samples. With
+  // photoz_histogram_akima = 1 the Akima branch is used; the default
+  // path below places each tabulated density at its sample point (the
+  // cell center, or the z value itself under Z_MID) and interpolates.
   if (1 == Ntable.photoz_histogram_akima) {
     return nz_histogram_akima(zz, nj, 0);
   }
@@ -1400,6 +1408,9 @@ double nz_source_photoz(double zz, const int nj)
 
     const int ntomo  = redshift.shear_nbin;
     const int nzbins = redshift.shear_nzbins;
+    // Z_MID reads the stored rows directly (step 3) instead of calling
+    // zdistr_histo_n, so the checks of that lookup are repeated here: a
+    // table installed, with the declared bin count.
     const int z_mid = (1 == Ntable.photoz_zmid_convention);
     if (z_mid && (NULL == redshift.shear_zdist_table ||
                   redshift.shear_zdist_table_nbin != ntomo)) {
@@ -1452,8 +1463,14 @@ double nz_source_photoz(double zz, const int nj)
     //               = sum_i raw_i(z_k) / norm
     //
     // the raw histograms stacked, normalized to unit total integral.
-    // Z_MID's k-th sample belongs to row k. Mapping its computed
-    // coordinate back through floor can round down to row k - 1.
+    //
+    // Reading the densities. Z_LOW calls zdistr_histo_n at the cell
+    // center, which finds its cell as floor((z - z_0)/dz); the center sits
+    // half a cell from either edge, so rounding cannot move it. Under
+    // Z_MID the k-th sample sits exactly on node k, and the computed
+    // z_k = zmin + k dz can land a rounding error below that node, so
+    // floor would return k - 1 and read the neighbouring sample. Z_MID
+    // therefore takes column k of the stored row directly.
     double NORM[MAX_SIZE_ARRAYS];
     double norm = 0;
     #pragma omp parallel for reduction( + : norm )
@@ -1731,6 +1748,10 @@ double zmean_source(int ni)
 //   z  - redshift
 //   ni - lens tomographic bin index (0 .. clustering_nbin-1)
 //
+// Validation: a table installed, with the declared bin count
+// (clustering_zdist_table_nbin == clustering_nbin), else log_fatal +
+// exit(1).
+//
 // Returns:
 //   tabulated n(z) value; 0 outside [zmin_all, zmax_all).
 // ---------------------------------------------------------------------------
@@ -1742,7 +1763,8 @@ double pf_histo_n(double z, const int ni)
     log_fatal("redshift n(z) not loaded");
     exit(1);
   } 
-  // As zdistr_histo_n: the table must belong to the declared bin count.
+  // As in zdistr_histo_n: the z row sits at index clustering_nbin, so
+  // the table must have been installed for the declared bin count.
   if (redshift.clustering_zdist_table_nbin != redshift.clustering_nbin) {
     log_fatal("lens n(z) table was installed for %d bins but %d are "
               "declared", redshift.clustering_zdist_table_nbin,
@@ -1863,7 +1885,10 @@ double pf_histo_n(double z, const int ni)
 // ---------------------------------------------------------------------------
 double nz_lens_photoz(double zz, int nj)
 {
-  // The default path below retains the original midpoint reconstruction.
+  // Two reconstructions of the curve between histogram samples. With
+  // photoz_histogram_akima = 1 the Akima branch is used; the default
+  // path below places each tabulated density at its sample point (the
+  // cell center, or the z value itself under Z_MID) and interpolates.
   if (1 == Ntable.photoz_histogram_akima) {
     return nz_histogram_akima(zz, nj, 1);
   }
@@ -1904,6 +1929,8 @@ double nz_lens_photoz(double zz, int nj)
 
     const int ntomo  = redshift.clustering_nbin;
     const int nzbins = redshift.clustering_nzbins;
+    // Z_MID reads the stored rows directly (step 3), so the checks of
+    // pf_histo_n are repeated here, as in nz_source_photoz.
     const int z_mid = (1 == Ntable.photoz_zmid_convention);
     if (z_mid && (NULL == redshift.clustering_zdist_table ||
                   redshift.clustering_zdist_table_nbin != ntomo)) {
@@ -1956,7 +1983,11 @@ double nz_lens_photoz(double zz, int nj)
     //               = sum_i raw_i(z_k) / norm
     //
     // the raw histograms stacked, normalized to unit total integral.
-    // Keep Z_MID's stored row at each sample node, as for source n(z).
+    //
+    // Reading the densities: Z_LOW calls pf_histo_n at the cell center;
+    // Z_MID takes column k of the stored row directly, because floor
+    // can round its computed node z_k down to cell k - 1 (the full
+    // explanation is at the same step of nz_source_photoz).
     double NORM[MAX_SIZE_ARRAYS];
     double norm = 0;
     #pragma omp parallel for reduction( + : norm )

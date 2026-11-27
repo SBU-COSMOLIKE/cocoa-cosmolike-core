@@ -381,12 +381,16 @@ def compute_forecast(interface, settings, space="real", rows=None,
             distortions.
             Optional mask_cl is the raw binary-mask power spectrum from
             geometry.load_mask_cl. It supplies SSC and the noise pair
-            areas; sqrt(4*pi*C_0) must agree with area_deg2 to 0.1% and
-            becomes the common area. Optional mask_pair_correlation
-            supplies one measured w_W per angular bin and replaces only
-            the real-space noise pair areas. SSC still uses mask_cl, or
-            a cap when no mask spectrum is supplied. These inputs do not
-            implement general masked Gaussian signal-mode coupling.
+            areas; its area sqrt(4*pi*C_0) must agree with area_deg2 to
+            0.1% and becomes the common area. Optional
+            mask_pair_correlation supplies one measured w_W per angular
+            bin (the fraction of galaxy pairs at that separation that the
+            footprint keeps, geometry.correlation_pair_area) and replaces
+            only the real-space noise pair areas. SSC still uses mask_cl,
+            or a cap when no mask spectrum is supplied. These inputs do
+            not add the coupling of signal multipoles by the mask (the
+            mixing of nearby ell that a masked sky produces) to the
+            Gaussian signal term.
         space = "real" for angular bins, "fourier" for E-mode bandpowers.
         backend = None uses notebook wrappers; interface.covariance uses
             the direct production bindings to the same C calculations.
