@@ -728,4 +728,8 @@ The Fisher module also supplies `fisher_matrix`, `compare_information` and
 `marginalized_errors`. These accept derivative and covariance arrays; no
 survey interface is imported. For joint xi/Map3 comparisons, the conditional
 calculation retains the cross-covariance before measuring the additional
-information. Project scripts own the input files and the model evaluations.
+information. When the covariance is a sample covariance of N_s simulations,
+pass `simulations=N_s`: each vector's information is then multiplied by its
+own Hartlap factor (N_s - n_d - 2)/(N_s - 1) (`hartlap_factor`), and priors
+stay unscaled. The default, None, leaves every matrix unchanged. Project
+scripts own the input files and the model evaluations.

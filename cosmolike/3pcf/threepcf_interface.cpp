@@ -1562,8 +1562,9 @@ public:
         std::lgamma(0.5*(exponent-dimension)) -
         0.5*dimension*std::log(pi*(mock_count-1.0)) - 0.5*logdet;
     }
-    // Publish only a fully checked replacement. A failed setup leaves the
-    // previous data usable; changing any mask or compression refactors C.
+    // Publish only a fully checked replacement. The reset at the top already
+    // removed the previous data, so a failed setup leaves no dataset; changing
+    // any mask or compression refactors C.
     full_size_ = data.size();
     selected_ = std::move(selected);
     mask_ = std::move(mask);

@@ -1847,13 +1847,46 @@ def differentiate(predict, parameters, steps, bounds=None):
     return names, reference, derivatives, refined
 
 
-def fisher_matrix(derivatives, names, covariance=None, precision=None, priors=None):
+def hartlap_factor(simulations, size):
+    """Return the Hartlap factor that debiases an inverted sample covariance.
+
+    A covariance S estimated from N_s independent simulations is noisy,
+    and its inverse is biased high: on average S^-1 = C^-1 / alpha with
+    alpha = (N_s - n_d - 2)/(N_s - 1) for n_d data rows (Hartlap, Simon
+    and Schneider, arXiv:astro-ph/0608064). alpha S^-1 is therefore an
+    unbiased estimate of the true precision C^-1. The factor depends on
+    n_d, so a vector with more rows loses more information.
+
+    Example: N_s = 796 simulations give alpha = 394/795 = 0.496 for 400
+    rows and 314/795 = 0.395 for 480 rows.
+
+    Arguments:
+      simulations = number N_s of simulations behind the covariance.
+      size = number n_d of data rows of the inverted (sub)matrix.
+    Returns:
+      alpha, a float in (0, 1].
+    Raises:
+      ValueError if N_s <= n_d + 2, where no unbiased inverse exists.
+    """
+    count = int(simulations)
+    rows = int(size)
+    if count != simulations or rows != size or rows < 1 or count - rows - 2 <= 0:
+        raise ValueError(f"The Hartlap factor needs integer N_s > n_d + 2; got "
+                         f"N_s={simulations}, n_d={size}.")
+    return (count - rows - 2.0) / (count - 1.0)
+
+
+def fisher_matrix(derivatives, names, covariance=None, precision=None, priors=None,
+                  simulations=None):
     """Calculate fixed-covariance Fisher information and Gaussian priors.
 
     If C=L L^T, the whitened derivatives Z=L^-1 J give F=Z^T Z.
     This avoids explicitly inverting a covariance. A supplied precision
     is contracted directly, which also permits precision-matrix expansion.
-    Exactly one of covariance and precision is required.
+    Exactly one of covariance and precision is required. When the
+    covariance is a sample covariance of `simulations` realizations, the
+    data part is multiplied by hartlap_factor before the priors are added;
+    priors carry no covariance noise and are never scaled.
 
     Arguments:
       derivatives = finite [ndata,nparameter] array in names order.
@@ -1861,10 +1894,13 @@ def fisher_matrix(derivatives, names, covariance=None, precision=None, priors=No
       covariance = optional positive definite [ndata,ndata] matrix.
       precision = optional positive definite inverse-covariance matrix.
       priors = optional dictionary of Gaussian standard deviations.
+      simulations = optional number of simulations behind the covariance;
+          None (the default) leaves the Fisher matrix unscaled.
     Returns:
       [nparameter,nparameter] Fisher matrix; it may be singular.
     Raises:
-      ValueError for inconsistent arrays, priors or matrix choices.
+      ValueError for inconsistent arrays, priors or matrix choices, and for
+      simulations given with a precision (its estimator has its own bias).
     """
     jacobian = np.asarray(derivatives, dtype=np.float64)
     if (jacobian.ndim != 2 or jacobian.shape[1] != len(names)
@@ -1884,6 +1920,10 @@ def fisher_matrix(derivatives, names, covariance=None, precision=None, priors=No
         if matrix.shape[0] != jacobian.shape[0]:
             raise ValueError("Precision rows do not match derivative rows.")
         fisher = fisher_from_derivatives(jacobian, matrix)
+    if simulations is not None:
+        if precision is not None:
+            raise ValueError("simulations debias a sample covariance, not a supplied precision.")
+        fisher = hartlap_factor(simulations=simulations, size=jacobian.shape[0]) * fisher
     if priors is not None:
         # {name: sigma} becomes add_gaussian_priors' {index: (mean, sigma)};
         # the mean adds no curvature, so 0.0 stands in for it.
@@ -2147,13 +2187,25 @@ def make_offset_predictor(predict, reference, names):
 
 
 def compare_information(derivatives, names, kind, covariance=None,
-                        precision=None, priors=None):
+                        precision=None, priors=None, simulations=None):
     """Compare two-point and joint information with a common parameter basis.
 
     Let D2 and D3 contain derivatives of xi and Map3. With C23 retained,
     the new three-point covariance is S=C33-C32 C22^-1 C23 and its new
     derivatives are E=D3-C32 C22^-1 D2. Then the likelihood information is
     F_joint=F_2+E.T S^-1 E. This equality holds before adding priors.
+
+    With `simulations`, each vector's information is debiased by its own
+    Hartlap factor: alpha(n) for the joint rows and alpha(n_2) for the
+    two-point rows. The joint vector has more rows, so its factor is
+    smaller; without it the joint-to-two-point gain is biased high. The
+    new three-point information is then the difference of the two
+    debiased matrices, so F_joint=F_2+F_conditional still holds exactly.
+    That difference estimates the true new information without bias, but
+    unlike E.T S^-1 E it is not positive semidefinite: in a direction where
+    Map3 adds little it can come out slightly negative, within the noise of
+    the sample covariance. The returned conditional derivatives and
+    covariance stay unscaled and give the raw E.T S^-1 E.
 
     Arguments:
       derivatives = finite [nrow,nparameter] mean derivatives.
@@ -2163,11 +2215,15 @@ def compare_information(derivatives, names, kind, covariance=None,
           A supplied precision defines an effective covariance by inversion;
           its upper block is not the marginal two-point precision.
       priors = optional Gaussian standard deviations by parameter name.
+      simulations = optional number of simulations behind the covariance;
+          None (the default) leaves every matrix unscaled.
     Returns:
       dictionary of likelihood, prior and posterior Fisher matrices, plus
-      conditional derivatives/covariance and original row indices.
+      conditional derivatives/covariance (never scaled), original row
+      indices and the two Hartlap factors (1.0 without simulations).
     Raises:
-      ValueError for inconsistent rows, invalid priors or nonpositive matrices.
+      ValueError for inconsistent rows, invalid priors or nonpositive
+      matrices, and for simulations given with a precision.
     """
     jacobian = np.asarray(derivatives, dtype=np.float64)
     kinds = np.asarray(kind)
@@ -2181,7 +2237,7 @@ def compare_information(derivatives, names, kind, covariance=None,
         raise ValueError("Information comparison requires both xi and Map3 rows.")
     joint = fisher_matrix(
         derivatives=jacobian, names=names, covariance=covariance,
-        precision=precision,
+        precision=precision, simulations=simulations,
     )
     if covariance is not None:
         matrix = symmetric_matrix(values=covariance, name="Covariance", positive=True)
@@ -2206,6 +2262,14 @@ def compare_information(derivatives, names, kind, covariance=None,
         covariance=conditional_covariance,
     )
     two_point = whitened_d2.T @ whitened_d2
+    hartlap_joint = 1.0
+    hartlap_two_point = 1.0
+    if simulations is not None:
+        # joint already carries alpha(n) from fisher_matrix above.
+        hartlap_joint = hartlap_factor(simulations=simulations, size=kinds.size)
+        hartlap_two_point = hartlap_factor(simulations=simulations, size=second.size)
+        two_point = hartlap_two_point * two_point
+        conditional = joint - two_point
     # A prior belongs to parameters, not to either data block. Form it once
     # and add that same matrix once to each posterior being compared.
     prior = fisher_matrix(
@@ -2223,6 +2287,8 @@ def compare_information(derivatives, names, kind, covariance=None,
         "conditional_derivatives": conditional_derivatives,
         "two_point_indices": second,
         "three_point_indices": third,
+        "hartlap_joint": hartlap_joint,
+        "hartlap_two_point": hartlap_two_point,
     }
 
 def marginalized_errors(comparison, names):
