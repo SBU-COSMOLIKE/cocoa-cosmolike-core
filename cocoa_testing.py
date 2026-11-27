@@ -5768,13 +5768,39 @@ def run_matter_emulator_prior_check(
                     settings["likelihood"][likelihood_name]["use_emulator"] = 0
             else:
                 settings = candidate_settings
+            model = None
             model_error = None
             try:
                 model = get_model(info_or_yaml_or_file=settings)
+                if route == "candidate" and use_emulator_switch:
+                    matter = model.theory["emulmps"]
+                    if matter._use_camb or any(
+                        type(theory).__module__.startswith("cobaya.theories.camb")
+                        for theory in model.theory.values()
+                    ):
+                        raise ValueError("The EMUL2 comparison candidate resolved a CAMB backend")
+                    providers = model.provider.requirement_providers
+                    expected = {
+                        "comoving_radial_distance": "emulbaosn",
+                        "Pk_interpolator": "emulmps",
+                        "rdrag": "emulrdrag",
+                    }
+                    for quantity, theory in expected.items():
+                        if providers.get(quantity) is not model.theory[theory]:
+                            raise ValueError(f"The EMUL2 candidate requires {theory} for {quantity}")
+                    if "sigma8" in settings["params"] and "sigma8" not in matter.output_params:
+                        raise ValueError("The EMUL2 candidate must report sigma8 from emulmps")
+                    if "H0" not in model.parameterization.input_params():
+                        raise ValueError("Supply H0 directly in the fixed vector comparison")
+                    if rank == 0:
+                        print("EMUL2 candidate providers verified: emulbaosn distance, "
+                              "emulmps P(k) and sigma8, emulrdrag, direct H0", flush=True)
             except Exception as error:
                 model_error = f"{type(error).__name__}: {error}"
             errors = [model_error] if mpi_comm is None else mpi_comm.allgather(model_error)
             if any(error is not None for error in errors):
+                if model is not None:
+                    model.close()
                 raise RuntimeError(f"MPI model initialization failed: {errors}")
             likelihood = model.likelihood[likelihood_name]
             if rank == 0 and route == "camb":
