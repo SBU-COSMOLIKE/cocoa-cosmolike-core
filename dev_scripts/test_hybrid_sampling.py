@@ -17,6 +17,8 @@ The tests:
   - test_emul2_comparison_candidate_has_no_camb: the emulator-only
     candidate that the shared comparison builds from a CAMB reference
     input has no CAMB entry and no CAMB-only parameter;
+  - test_profile_sampled_name: the parser selects a sampled parameter by name
+    and can load an explicit fiducial without evaluating the model;
   - test_nautilus_effective_sample_target: the default target of effective
     samples (--neff) and the cap on likelihood calls (--maxfeval);
   - test_nautilus_posterior_output: Nautilus can save evaluated points to
@@ -36,6 +38,7 @@ writes. Run this file with pytest from the activated Cocoa environment.
 from pathlib import Path
 import subprocess
 import sys
+from textwrap import dedent
 
 import h5py
 import numpy as np
@@ -144,6 +147,93 @@ def test_emul2_comparison_candidate_has_no_camb():
     assert "omegan" not in candidate["params"]
     assert candidate["params"]["tau"] == {"value": 0.054, "drop": True}
     assert info["params"]["tau"] == {"value": 0.054}
+
+
+def test_profile_sampled_name(tmp_path):
+    """Check profile names and the separate fiducial without sampling.
+
+    The ordered toy model has two sampled names and one derived name.
+    Its likelihood raises if called. A bad name must fail before Cobaya
+    tries to find a valid reference point for an MCMC input.
+
+    Arguments:
+        tmp_path = pytest's temporary directory for the toy input and fiducial.
+    Returns:
+        None if the selector and initial point match the toy model's sampled order.
+    """
+    source = tmp_path / "input.yaml"
+    source.write_text(
+        "likelihood:\n"
+        "  toy: {external: 'lambda x, ns: 1 / 0'}\n"
+        "params:\n"
+        "  x: {prior: {min: -1, max: 1}}\n"
+        "  ns: {prior: {min: 0.9, max: 1.1}}\n"
+        "  twice_ns: {derived: 'lambda ns: 2 * ns'}\n"
+        "sampler: {mcmc: {}}\n"
+    )
+    fiducial = tmp_path / "point.yaml"
+    fiducial.write_text("sampler: {evaluate: {override: {ns: 0.97, x: 0.1}}}\n")
+    code = dedent(
+        """
+        from pathlib import Path
+        import sys
+
+        from cocoa_hybrid_sampling import load_model, parser_for
+
+        source = Path(sys.argv[1])
+        fiducial = Path(sys.argv[2])
+        parser = parser_for(mode="profile", project=source.parent, example=1)
+        defaults = parser.parse_args(args=[])
+        assert defaults.profile == "ns"
+        assert defaults.fiducial is None
+        assert "--profile NAME" in parser.format_help()
+        options = parser.parse_args(
+            args=["--profile", "x", "--fiducial", str(fiducial)],
+        )
+        model, names, start, _ = load_model(
+            filename=source, hybrid=False, fiducial=options.fiducial,
+            profile=options.profile,
+        )
+        model.close()
+        assert names == ["x", "ns"]
+        assert names.index(options.profile) == 0
+        assert names.index(defaults.profile) == 1
+        assert start.tolist() == [0.1, 0.97]
+
+        parser = parser_for(mode="minimize", project=source.parent, example=1)
+        assert parser.parse_args(args=[]).fiducial is None
+        options = parser.parse_args(args=["--fiducial", str(fiducial)])
+        assert options.fiducial == fiducial
+
+        # Existing MCMC-based launchers keep their configured fiducial default.
+        parser = parser_for(
+            mode="nautilus", project=source.parent, example=1,
+            mcmc_config=True, fiducial_example=2,
+        )
+        assert parser.parse_args(args=[]).fiducial == source.parent / "EXAMPLE_EVALUATE2.yaml"
+
+        for profile in ("1", "-1", "missing", "twice_ns"):
+            try:
+                load_model(filename=source, hybrid=False, mcmc_config=True, profile=profile)
+            except ValueError as error:
+                assert f"--profile {profile!r}" in str(error)
+                assert "Choose one of: x, ns." in str(error)
+            else:
+                raise AssertionError(f"Accepted invalid profile name {profile!r}")
+        """
+    )
+    core = Path(__file__).resolve().parents[1]
+    command = [
+        sys.executable,
+        "-c",
+        code,
+        str(source),
+        str(fiducial),
+    ]
+    completed = subprocess.run(
+        args=command, cwd=core, capture_output=True, text=True, timeout=10,
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
 
 
 def test_nautilus_effective_sample_target():

@@ -67,6 +67,8 @@ OPTIONS (all modes)
 OPTIONS (minimize and profile)
 
 --nstw     emcee steps per walker in each temperature stage (default 200).
+--fiducial
+           Optional evaluate YAML for the initial point.
 --cov      Text file with a sampled-parameter covariance; its header must
            list the parameter names in the printed sampled order. Without
            it, the prior covariance is used. The covariance shapes the
@@ -75,8 +77,7 @@ OPTIONS (minimize and profile)
 
 OPTIONS (profile)
 
---profile  Sampled parameter to fix, by name or zero-based index
-           (default "1", the second sampled parameter).
+--profile  Exact sampled parameter name to fix (default ns).
 --factor   Half-width of the profile grid, in units of the parameter's
            proposal standard deviation (default 1).
 --numpts   Number of grid points before the saved minimum's own value is
@@ -318,11 +319,12 @@ def parser_for(mode, project, example, hybrid=True, mcmc_config=False, fiducial_
     if not hybrid:
         input_name = f"EXAMPLE_NAUTILUS{example}.yaml"
         output_name = f"EXAMPLE_NAUTILUS{example}"
+    fiducial_path = None
     if mcmc_config:
         input_name = f"mcmc/EXAMPLE_EMUL2_MCMC{example}.yaml"
-        fiducial_path = None
         if fiducial_example is not None:
             fiducial_path = project/f"EXAMPLE_EVALUATE{fiducial_example}.yaml"
+    if mcmc_config or mode in ("minimize", "profile"):
         parser.add_argument("--fiducial", type=Path,
                             default=fiducial_path,
                             help="evaluate YAML for the initial point, if supplied")
@@ -338,7 +340,8 @@ def parser_for(mode, project, example, hybrid=True, mcmc_config=False, fiducial_
         parser.add_argument("--cov", type=Path,
                             help="sampled-parameter covariance with ordered names in its header")
     if mode == "profile":
-        parser.add_argument("--profile", default="1", help="sampled parameter name or index")
+        parser.add_argument("--profile", metavar="NAME", default="ns",
+                            help="exact sampled parameter name (default: %(default)s)")
         parser.add_argument("--factor", type=float, default=1.0)
         parser.add_argument("--numpts", type=int, default=11)
         parser.add_argument("--minfile", type=Path, required=False,
@@ -366,7 +369,7 @@ def parser_for(mode, project, example, hybrid=True, mcmc_config=False, fiducial_
     return parser
 
 
-def load_model(filename, hybrid=True, fiducial=None, mcmc_config=False):
+def load_model(filename, hybrid=True, fiducial=None, mcmc_config=False, profile=None):
     """Load a Cobaya configuration on CPU without writing its outputs.
 
     Refuses (ValueError) a hybrid likelihood without use_emulator: 2,
@@ -381,6 +384,7 @@ def load_model(filename, hybrid=True, fiducial=None, mcmc_config=False):
         fiducial = optional path to a separate evaluate YAML for the starting point.
         mcmc_config = allow joint likelihoods and obtain a reference point from
             Cobaya when the MCMC input has no explicit evaluate override.
+        profile = optional exact sampled name to validate before evaluating a point.
     Returns:
         (Cobaya model, sampled parameter names in sampled order,
          start point [n_sampled] from sampler.evaluate.override,
@@ -428,6 +432,14 @@ def load_model(filename, hybrid=True, fiducial=None, mcmc_config=False):
     model = get_model(info)
     names = list(model.parameterization.sampled_params())
     try:
+        # Cobaya can add parameters through component defaults. Check its final
+        # sampled list before get_valid_point evaluates the model on each rank.
+        if profile is not None and profile not in names:
+            allowed_names = ", ".join(names)
+            raise ValueError(
+                f"--profile {profile!r} is not a sampled parameter name. "
+                f"Choose one of: {allowed_names}."
+            )
         if use_reference:
             # Cobaya divides max_tries by the sampled dimension when finding
             # a finite posterior. Allow 50 reference points to be evaluated.
@@ -720,8 +732,13 @@ def run(mode, project, example=1, hybrid=True, mcmc_config=False, fiducial_examp
     np.random.seed(args.seed)
     rng = np.random.default_rng(seed=args.seed)
     fiducial = getattr(args, "fiducial", None)
+    profile = getattr(args, "profile", None)
     _MODEL, names, start, fingerprint = load_model(
-        filename=args.input, hybrid=hybrid, fiducial=fiducial, mcmc_config=mcmc_config)
+        filename=args.input, hybrid=hybrid, fiducial=fiducial,
+        mcmc_config=mcmc_config, profile=profile,
+    )
+    if mode == "profile":
+        fixed = names.index(profile)
     # Open MPI, the MPI of the Cocoa environment, exports OMPI_COMM_WORLD_SIZE to
     # every rank. A plain python run lacks it and stays serial: nullcontext then
     # yields pool = None.
@@ -790,9 +807,6 @@ def run(mode, project, example=1, hybrid=True, mcmc_config=False, fiducial_examp
                 if minimum["input_sha256"] != fingerprint or minimum["parameters"] != names:
                     raise ValueError("minimum was produced with a different YAML or parameter order")
                 start = np.array(minimum["point"], dtype=float)
-                fixed = int(args.profile) if args.profile.isdigit() else names.index(args.profile)
-                if not 0 <= fixed < len(names):
-                    raise ValueError("profile index is outside the sampled parameter order")
                 prior, likelihood = evaluate(model=_MODEL, values=start)
                 # Re-evaluating the saved minimum must reproduce its saved
                 # score: an operational compatibility check. 0.02 in
