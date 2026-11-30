@@ -5171,6 +5171,9 @@ def run_matter_emulator_prior_check(
     validate_fisher_steps=False,
     save_fisher_contours=False,
     stencil_rows_provider=None,
+    get_model=None,
+    matter_theory=None,
+    run_jobs=None,
 ):
     """Compare a candidate matter emulator with CAMB on random cosmologies.
 
@@ -5184,7 +5187,7 @@ def run_matter_emulator_prior_check(
     matter-spectrum comparison keeps CAMB distances on both routes.
 
     Draw from each project's cosmological box with 0.2 < Omega_m < 0.5,
-    w0 > -2, 1 < 1e9 As <= 3.5, H0 < 85 and omegab*(H0/100)^2 < 0.035
+    w0 > -2, 1 < 10^9 A_s <= 3.5, H0 < 85 and omegab*(H0/100)^2 < 0.035
     for both the mean and Fisher,
     and keep fixed cosmological parameters fixed. Do not redraw failures
     or silently restrict to the emulator training domain. The result is
@@ -5250,6 +5253,37 @@ def run_matter_emulator_prior_check(
         the change at both higher settings using the same selected columns
         and full default-accuracy Fisher weights. The explicit full audit
         runs the third setting only if these overrides are supplied.
+      derivative_provider = optional callable with the call form
+        derivative_provider(model, likelihood, center, steps) returning
+        exact derivative columns for named parameters; passed unchanged
+        to the Fisher stage (compute_matter_emulator_fisher documents
+        the returned table). Supplied columns replace those parameters'
+        finite differences.
+      stencil_rows_provider = optional callable with the same call form
+        returning, for each named parameter, the boolean mask of the
+        data rows its one-step stencil changes; passed unchanged to the
+        Fisher stage, where columns with disjoint rows then share model
+        calls.
+      amplitude_bias_cuts = optional declared coupled hard priors,
+        {external prior name: (amplitude name, bias name, reference
+        amplitude A0, reference bias b0, limit)}, each the cut
+        (amplitude/A0)*(bias/b0)^2 <= limit; passed unchanged to the
+        Fisher stage, which keeps every cut's boundary in the bounded
+        integrals.
+      get_model = function that builds every Cobaya model of this routine
+        from an input dictionary, called as
+        get_model(info_or_yaml_or_file=settings); None (the default) uses
+        cobaya.model.get_model. A test passes a toy model builder here, so
+        no Cobaya function is replaced at run time.
+      matter_theory = Cobaya theory class of the candidate matter
+        emulator; None (the default) imports emulmps from
+        EMULATOR_CODE_DIR. A test passes a placeholder class here, so the
+        trained-network package is never imported.
+      run_jobs = MPI job owner with the call form
+        run_jobs(mpi_comm, jobs, evaluate) of
+        cosmolike_notebook_utils.mpi_batching.run_owned_jobs; None (the
+        default) uses that function. A test passes a recording owner here
+        to see which rows each MPI round schedules.
 
     Returns:
       number of failed or nonfinite comparisons. Generated vectors, points,
@@ -5268,9 +5302,14 @@ def run_matter_emulator_prior_check(
     from time import perf_counter
 
     import numpy as np
-    from cobaya.model import get_model
     from cobaya.yaml import yaml_dump
-    from cosmolike_notebook_utils.mpi_batching import run_owned_jobs
+
+    # None selects the real collaborator; an explicit argument replaces it
+    # for this call only (see get_model and run_jobs in the docstring).
+    if get_model is None:
+        from cobaya.model import get_model
+    if run_jobs is None:
+        from cosmolike_notebook_utils.mpi_batching import run_owned_jobs as run_jobs
 
     rank = 0 if mpi_comm is None else mpi_comm.Get_rank()
     size = 1 if mpi_comm is None else mpi_comm.Get_size()
@@ -5639,15 +5678,16 @@ def run_matter_emulator_prior_check(
         print(reference_note, flush=True)
         print(f"Fisher reference lookup: {perf_counter() - reference_start:.3f} s.", flush=True)
 
-    sys.path.insert(0, str(code_dir))
-    from emulmps.emulmps import emulmps
+    if matter_theory is None:
+        sys.path.insert(0, str(code_dir))
+        from emulmps.emulmps import emulmps as matter_theory
 
     candidate_settings = _matter_emulator_candidate(
         info=info,
         likelihood_name=likelihood_name,
         root=root,
         data_dir=data_dir,
-        matter_theory=emulmps,
+        matter_theory=matter_theory,
         candidate_extra_args=candidate_extra_args,
         use_emulator_switch=use_emulator_switch,
     )
@@ -5912,7 +5952,7 @@ def run_matter_emulator_prior_check(
                 if mpi_comm is None:
                     gathered = [evaluate_point(job) for job in jobs]
                 else:
-                    results, _ = run_owned_jobs(mpi_comm, jobs, evaluate_point)
+                    results, _ = run_jobs(mpi_comm, jobs, evaluate_point)
                     gathered = list(results.values()) if rank == 0 else None
                 checkpoint_error = None
                 if rank == 0:
@@ -6019,7 +6059,8 @@ def run_matter_emulator_prior_check(
             output_dir=output / "local", limit=limit, advisory=advisory,
             candidate_extra_args=candidate_extra_args,
             use_emulator_switch=use_emulator_switch, select_vector=select_vector,
-            focused_models=0, mpi_comm=mpi_comm,
+            focused_models=0, mpi_comm=mpi_comm, get_model=get_model,
+            matter_theory=matter_theory, run_jobs=run_jobs,
         )
     result = None
     if rank == 0:
@@ -7129,6 +7170,7 @@ def plot_matter_emulator_fisher(
     local_distances_file=None,
     amplitude_max=3.5,
     omega_m_bounds=(0.2, 0.5),
+    show=1,
 ):
     """Plot direct emulator errors with bounded local Fisher marginals.
 
@@ -7144,12 +7186,18 @@ def plot_matter_emulator_fisher(
       names = optional displayed cosmological names.
       project_name = project label printed on the figure.
       local_points_file, local_distances_file = optional second comparison.
-      amplitude_max = upper plotting and integration bound on 1e9 As;
+      amplitude_max = upper plotting and integration bound on 10^9 A_s;
         a tighter saved prior bound remains in force.
       omega_m_bounds = comparison interval imposed before marginalization;
         intersects, rather than widens, the saved prior.
+      show = 1 (the default) saves the PNG and PDF and closes the figure;
+        None saves nothing and returns the open figure, so a test can read
+        the drawn contours, axis ranges and legend. The caller then closes
+        it with matplotlib.pyplot.close.
     Returns:
-      saved PNG and PDF paths. No model evaluations occur.
+      with show = 1, the saved PNG and PDF paths; with show = None, the
+      tuple (figure, axes), axes a 2D array of matplotlib axes (rows,
+      columns). No model evaluations occur.
     """
     import json
     from pathlib import Path
@@ -7297,6 +7345,8 @@ def plot_matter_emulator_fisher(
         for axis in axes.flat:
             if axis.get_visible() and legend_box.overlaps(axis.get_window_extent()):
                 raise ValueError("The Fisher legend overlaps a panel; increase the figure height.")
+        if show is None:
+            return figure, axes
         png, pdf = output / "emulator_fisher.png", output / "emulator_fisher.pdf"
         figure.savefig(png, dpi=180, bbox_inches="tight")
         figure.savefig(pdf, bbox_inches="tight")
