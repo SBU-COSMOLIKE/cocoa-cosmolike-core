@@ -40,7 +40,12 @@ description: >-
    code in the repository or held in a committed record.
 9. READMEs and skills describe the current state: no history, dates of edits,
    "superseded" notes or people's names (dated measurement provenance is fine).
-10. Never push. Commit only in the repository you mean
+10. Pin every setting explicitly, today's default included: defaults drift and
+    break every example built on them. Yamls state every CAMB extra_arg and
+    CosmoLike likelihood option the run depends on, likelihoods call every setter
+    explicitly, and a review flags any setting left to a default. CAMB's N_eff
+    moved from 3.046 to 3.044, so blocks without an `nnu` line silently changed.
+11. Never push. Commit only in the repository you mean
     (`git rev-parse --show-toplevel`).
 
 The detailed sections behind these rules: rule 1 — "Core principles" and the
@@ -1007,6 +1012,7 @@ Reject or push back unless all of these hold (details in
       values numerically with lsst_y1 at one shared point and states what
       it did not compare. Other physics inputs match lsst_y1 and the other
       projects or state a project-specific reason (pitfall 15).
+- [ ] No setting left to a default; yaml options and setters pinned explicitly.
 
 ## Communication norms for reviews
 
