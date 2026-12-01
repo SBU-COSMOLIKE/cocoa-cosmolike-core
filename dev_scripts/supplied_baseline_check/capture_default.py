@@ -8,13 +8,15 @@ new extensions, then compare every saved array exactly. Use one and four
 OpenMP threads in separate processes to check preparation ownership.
 
 Arguments select the interface folder, pinned fixture folder, output NPZ,
-and thread count. The fixture folder must contain test_physics_model.py.
+and thread count. The fixture folder is the project's tests/ folder, which
+holds the harness cocoa_test_utils.py.
 All arrays are saved; a JSON companion records the binary and fixture hashes.
 BLAS stays at one thread while OpenMP owns the requested worker count.
 """
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -26,7 +28,7 @@ def capture(*, interface, fixtures, output, threads):
 
     Arguments:
         interface: Directory containing cosmolike_des_3pcf_interface.so.
-        fixtures: Directory containing the pinned toy physical-input fixture.
+        fixtures: Project tests/ folder holding the harness cocoa_test_utils.py.
         output: Destination NPZ; its parent must already exist.
         threads: OpenMP workers, between one and six.
 
@@ -45,17 +47,24 @@ def capture(*, interface, fixtures, output, threads):
         os.environ[name] = "1"
     os.environ["OMP_NUM_THREADS"] = str(threads)
     binary = interface / "cosmolike_des_3pcf_interface.so"
-    fixture = fixtures / "test_physics_model.py"
+    fixture = fixtures / "cocoa_test_utils.py"
     for path in (binary, fixture):
         if not path.is_file():
             raise FileNotFoundError(path)
     sys.path.insert(0, str(interface))
-    sys.path.insert(0, str(fixtures))
-    sys.path.insert(0, str(fixtures.parents[1] / "python"))
+    # The theory packages (bihalofit) live in cosmolike_core.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     import numpy as np
     import cosmolike_des_3pcf_interface as compiled
-    from test_physics_model import compact_grid_settings, physical_inputs
-    from des3pcf.variance import reference_physics_model
+    # Load the harness by path, under the name the project tests use.
+    harness_spec = importlib.util.spec_from_file_location(
+        "des_3pcf_cocoa_test_utils", fixture
+    )
+    harness = importlib.util.module_from_spec(harness_spec)
+    harness_spec.loader.exec_module(harness)
+    compact_grid_settings = harness.compact_grid_settings
+    physical_inputs = harness.physical_inputs
+    from theory.bihalofit.variance import reference_physics_model
 
     compiled.set_omp_threads(nthreads=threads)
     sides = np.array([[0.03, 0.04, 0.05], [0.2, 0.3, 0.4]])

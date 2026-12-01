@@ -5,6 +5,7 @@ establish selection and ownership, not the accuracy of the shared FFTLog fit.
 The companion test_snapshot.py compares that engine with separate integrals.
 """
 
+import importlib.util
 from pathlib import Path
 import subprocess
 import sys
@@ -13,8 +14,22 @@ import numpy as np
 import pytest
 
 import cosmolike_des_3pcf_interface as compiled
-from data_vector.test_physics_model import physical_inputs
-from test_supplied_baseline import baseline_input, install_bridge
+
+# The helpers live in the project harness tests/cocoa_test_utils.py, found on
+# PYTHONPATH. Load it by path under the name the project tests use, so a run
+# next to those tests shares one copy and never picks another project's.
+HARNESS_NAME = "des_3pcf_cocoa_test_utils"
+if HARNESS_NAME not in sys.modules:
+    harness_path = next(
+        Path(entry) / "cocoa_test_utils.py" for entry in sys.path
+        if (Path(entry) / "cocoa_test_utils.py").is_file()
+    )
+    harness_spec = importlib.util.spec_from_file_location(HARNESS_NAME, harness_path)
+    sys.modules[HARNESS_NAME] = importlib.util.module_from_spec(harness_spec)
+    harness_spec.loader.exec_module(sys.modules[HARNESS_NAME])
+physical_inputs = sys.modules[HARNESS_NAME].physical_inputs
+baseline_input = sys.modules[HARNESS_NAME].baseline_input
+install_bridge = sys.modules[HARNESS_NAME].install_bridge
 
 
 SIDES = np.array(object=[[0.3, 0.4, 0.5], [0.8, 1.0, 1.3]])

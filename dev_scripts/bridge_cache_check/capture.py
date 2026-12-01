@@ -14,6 +14,7 @@ with a2, bta, ct and the legacy fb set to zero, as that API requires.
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -53,10 +54,28 @@ def environment(*, project, threads):
         os.environ[name] = "1"
     os.environ["OMP_NUM_THREADS"] = str(threads)
     os.environ["OMP_THREAD_LIMIT"] = "6"
-    sys.path.insert(0, str(project / "python"))
-    sys.path.insert(0, str(project / "tests"))
-    # The original fixture modules import neighboring test helpers by name.
-    sys.path.insert(0, str(project / "tests/data_vector"))
+    # The theory packages (bacco_bispectrum, bihalofit) live in cosmolike_core.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+
+def harness(*, project):
+    """This helper loads the copied project's test harness by path.
+
+    The fixture functions live in tests/cocoa_test_utils.py. Loading it by
+    path, under the name the project tests use, never picks another
+    project's harness.
+
+    Arguments:
+        project = project tree holding the copied tests/ folder.
+    Returns:
+        The loaded harness module.
+    """
+    spec = importlib.util.spec_from_file_location(
+        "des_3pcf_cocoa_test_utils", project / "tests/cocoa_test_utils.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def freeze(*, project, output):
@@ -74,16 +93,14 @@ def freeze(*, project, output):
     """
     environment(project=project, threads=1)
     import numpy as np
-    from data_vector.test_feedback import paired_input
-    from data_vector.test_physics_model import physical_inputs
-    from test_supplied_baseline import baseline_input
+    utils = harness(project=project)
 
     arrays = {}
-    for name, value in physical_inputs().items():
+    for name, value in utils.physical_inputs().items():
         arrays["physical__" + name] = np.asarray(value)
-    for name, value in baseline_input(varying=False).items():
+    for name, value in utils.baseline_input(varying=False).items():
         arrays["baseline__" + name] = np.asarray(value)
-    for name, value in paired_input().native.items():
+    for name, value in utils.paired_input().native.items():
         arrays["feedback__" + name] = np.asarray(value)
     arrays["omega_m_z"] = np.full(shape=arrays["physical__z"].shape,
                                  fill_value=0.3)
@@ -121,11 +138,8 @@ def freeze(*, project, output):
     # Keyword expansion writes one named NPZ member per input dictionary key.
     np.savez_compressed(file=output, **arrays)
     record = {"input_sha256": digest(path=output), "fixture_sha256": {}}
-    for name in (
-        "tests/data_vector/test_physics_model.py",
-        "tests/data_vector/test_feedback.py", "tests/test_supplied_baseline.py",
-    ):
-        record["fixture_sha256"][name] = digest(path=project / name)
+    name = "tests/cocoa_test_utils.py"
+    record["fixture_sha256"][name] = digest(path=project / name)
     output.with_suffix(".json").write_text(json.dumps(record, indent=2) + "\n")
 
 
@@ -150,7 +164,7 @@ def capture(*, project, interface, inputs, output, threads):
     sys.path.insert(0, str(interface))
     import numpy as np
     import cosmolike_des_3pcf_interface as compiled
-    from test_supplied_baseline import install_bridge
+    install_bridge = harness(project=project).install_bridge
 
     compiled.set_omp_threads(nthreads=threads)
     # The context manager closes the archive even if reading one member fails.
