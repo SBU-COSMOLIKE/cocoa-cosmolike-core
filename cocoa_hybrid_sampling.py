@@ -765,6 +765,12 @@ def run(mode, project, example=1, hybrid=True, mcmc_config=False, fiducial_examp
             suffixes = (".json", ".yaml", "_checkpoint.hdf5", ".1.txt", ".paramnames")
             if mcmc_config:
                 suffixes += (".updated.yaml",)
+            # The result tables themselves: an interrupted run can leave one
+            # without its JSON record, and a restart must not overwrite it.
+            if mode == "minimize":
+                suffixes += (".txt",)
+            else:
+                suffixes += (f".{profile}.txt",)
             for suffix in suffixes:
                 if Path(str(prefix)+suffix).exists():
                     _MODEL.close()

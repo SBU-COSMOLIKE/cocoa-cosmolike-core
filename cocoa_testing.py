@@ -5695,8 +5695,12 @@ def run_matter_emulator_prior_check(
         print(f"Fisher reference lookup: {perf_counter() - reference_start:.3f} s.", flush=True)
 
     if matter_theory is None:
-        if str(code_dir) not in sys.path:
-            sys.path.insert(0, str(code_dir))
+        # The requested folder goes first on the import path, even when it
+        # is already further down the list, so it wins over any other
+        # emulmps checkout on the path.
+        while str(code_dir) in sys.path:
+            sys.path.remove(str(code_dir))
+        sys.path.insert(0, str(code_dir))
         from emulmps.emulmps import emulmps as matter_theory
         # Python imports a module once per process. If an earlier call
         # imported emulmps from another folder, the import above returns

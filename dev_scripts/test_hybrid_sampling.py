@@ -429,3 +429,62 @@ def test_nautilus_resumes_checkpoint(tmp_path):
     np.testing.assert_allclose(samples[:, 0].sum(), 1.0)
     with h5py.File(checkpoint, "r") as saved:
         assert saved["sampler"].attrs["n_like"] == result["evaluations"]
+
+
+def test_minimize_refuses_a_leftover_result_table(tmp_path):
+    """Refuse to start when a result table of the same name already exists.
+
+    An interrupted minimization can leave chains/<outroot>.txt without its
+    JSON record. A restart with the same --outroot must stop before it
+    samples, and the leftover table must keep its bytes.
+    """
+    config = {
+        # Minimize runs only in the hybrid mode, which requires
+        # use_emulator: 2 in every likelihood and a fixed mnu = 0.06 eV.
+        # An inline lambda refuses those options, so the toy likelihood is
+        # a small class (toylike.py, written below).
+        "likelihood": {"toylike.Toy": {"python_path": str(tmp_path),
+                                       "use_emulator": 2}},
+        "params": {"x": {"prior": {"min": -1.0, "max": 1.0}},
+                   "mnu": {"value": 0.06}},
+        "sampler": {"evaluate": {"override": {"x": 0.0}}},
+    }
+    (tmp_path / "toylike.py").write_text(dedent(
+        """
+        from cobaya.likelihood import Likelihood
+
+
+        class Toy(Likelihood):
+            use_emulator = 2
+            print_datavector = False
+
+            def get_requirements(self):
+                return {"x": None, "mnu": None}
+
+            def logp(self, **params_values):
+                return -0.5*self.provider.get_param("x")**2
+        """
+    ))
+    source = tmp_path / "input.yaml"
+    source.write_text(yaml.safe_dump(config, sort_keys=False))
+    chains = tmp_path / "chains"
+    chains.mkdir()
+    leftover = chains / "analytic.txt"
+    leftover.write_text("# x minus2_log_posterior\n0.0 0.0\n")
+    core = Path(__file__).resolve().parents[1]
+    command = [
+        sys.executable,
+        "-c",
+        "from cocoa_hybrid_sampling import run\n"
+        "run(mode='minimize', project='.', hybrid=True)",
+        "--input", str(source),
+        "--root", str(tmp_path),
+        "--outroot", "analytic",
+    ]
+    run = subprocess.run(command, cwd=core, capture_output=True, text=True, timeout=60)
+    assert run.returncode != 0, (
+        "the minimizer started although chains/analytic.txt existed:\n"
+        + run.stdout + run.stderr)
+    assert "already exists" in run.stdout + run.stderr, run.stdout + run.stderr
+    assert leftover.read_text() == "# x minus2_log_posterior\n0.0 0.0\n", (
+        "the leftover result table was modified")
