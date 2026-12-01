@@ -40,7 +40,7 @@ def run(om, lnas, w):
     omch2 = (om - OB)*h**2 - MNU*(3.046/3)**0.75/94.0708
     pars = camb.set_params(H0=H0, ombh2=OB*h**2, omch2=omch2, mnu=MNU,
                            omk=0, tau=0.06, As=np.exp(lnas), ns=NS,
-                           halofit_version='takahashi', lmax=10,
+                           halofit_version='mead2020', lmax=10,
                            num_massive_neutrinos=1, nnu=3.046,
                            k_per_logint=20, kmax=40.0)
     pars.set_dark_energy(w=w, wa=0.0, dark_energy_model='ppf')

@@ -739,7 +739,8 @@ that mask becomes the data vector, keeping the zero baseline.
 ### Halofit vs EuclidEmulator2 <a name="dv_halofit_ee2"></a>
 
 The likelihood can source the nonlinear matter power from CAMB's
-Takahashi halofit (`non_linear_emul: 2`) or from EuclidEmulator2
+Halofit class, HMCode2020 by default (`halofit_version: mead2020`;
+`non_linear_emul: 2`), or from EuclidEmulator2
 (`non_linear_emul: 1`). The checks evaluate the project's data vectors
 with both sources at ten fixed cosmologies across the omegam/ns/As
 space (every other parameter at the frozen fiducial), reporting per
