@@ -57,7 +57,7 @@ def get_camb_cosmology(omegam,
                        CLAccuracyBoost=1.0,
                        non_linear_emul=2,
                        lens_potential_accuracy=1.0,
-                       halofit_version='takahashi'):
+                       halofit_version='mead2020'):
     """Run CAMB once and package the cosmology for ci.set_cosmology.
 
     The notebooks call this through thin wrappers that add their
@@ -204,7 +204,8 @@ def get_camb_cosmology(omegam,
 
     # only P(k), distances and the growth factor are read from this
     # run: lmax = 10 keeps the CMB part minimal and tau (reionization)
-    # enters none of them. nnu = 3.046 with one massive state is the
+    # enters none of them. nnu = standard_neutrino_neff = 3.046 (all
+    # standard neutrinos, no extra radiation) with one massive state is the
     # neutrino content omegach2 assumes; CAMB converts mnu with its
     # own constants, so pars.omnuh2 differs slightly from that share
     pars = camb.set_params(H0=H0,
@@ -221,13 +222,17 @@ def get_camb_cosmology(omegam,
                            lens_potential_accuracy=lens_potential_accuracy,
                            num_massive_neutrinos=1,
                            nnu=3.046,
+                           standard_neutrino_neff=3.046,
                            accurate_massive_neutrino_transfers=False,
                            k_per_logint=k_per_logint,
                            kmax = kmax);
     # PPF dark-energy perturbations stay stable when w(a) crosses -1
     pars.set_dark_energy(w=w, wa=wa(w0pwa, w), dark_energy_model='ppf');
     pars.NonLinear = model.NonLinear_both
-    pars.set_matter_power(redshifts=z_interp_2D_camb, kmax=kmax, silent=True);
+    # set_matter_power resets k_per_logint to its own default unless it
+    # is passed again here
+    pars.set_matter_power(redshifts=z_interp_2D_camb, kmax=kmax,
+                          k_per_logint=k_per_logint, silent=True);
 
     results = camb.get_results(pars)
 
