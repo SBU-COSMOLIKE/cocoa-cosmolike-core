@@ -215,3 +215,29 @@ Triage when chi2 wobbles:
 - **Validate:** grow the size mid-process without `initial_setup` and
   compare bitwise against a fresh process at the final settings,
   under the DEBUG/ASAN build; then shrink and compare again.
+
+## 15. A project silently departs from the golden project's physics inputs
+
+- **Symptom:** every project passes its own review (didactics,
+  correctness, layout), yet two projects compute the same physics
+  input from different quantities. Two shipped cases: des_3pcf built
+  its growth factor from CAMB's `sigma8(z)` while lsst_y1 defines it
+  as `sqrt(P_lin(z, k) / P_lin(0, k))` at `growth_k = 0.05/Mpc`; and
+  on the EMUL2 route, des_cluster took the cold-matter power from
+  emulmps' Eisenstein-Hu transfer while eight projects used
+  `P_lin / (1 - f_nu)^2`.
+- **Cause:** a physics input was implemented from a different source
+  or proxy instead of copied from lsst_y1's route, and the review
+  compared the project only against its own prose and layout, never
+  putting the physics inputs of all projects side by side.
+- **Fix/review rule:** diff physics inputs across projects in every
+  review: the likelihood base (`get_requirements`,
+  `set_cosmo_related`, `initialize`, the EMUL2 branch) and the
+  EXAMPLE yamls against lsst_y1 and against the other projects, and
+  report a table of physics choice x project. A difference without a
+  project-specific reason is an important finding. The input
+  checklist (growth factor, cold-matter power per route, P(k) grids
+  and kmax, distances, sigma8/S8 uses, neutrino convention, IA,
+  non-Limber and Fisher settings, emulator support enforcement,
+  feedback route, units) lives in the cocoa-maintenance skill's
+  "Physics consistency" step.

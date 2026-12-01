@@ -1515,6 +1515,9 @@ Reject or push back unless all of these hold (details in
 - [ ] Naming and structure of the surrounding code preserved; 2-space indent.
 - [ ] Python in the patch passes the checklist of `references/python.md`
       (Section 12).
+- [ ] Physics inputs match lsst_y1 and the other projects or state a
+      project-specific reason; a repository review diffs physics inputs
+      across projects (pitfall 15).
 
 ## Communication norms for reviews
 
