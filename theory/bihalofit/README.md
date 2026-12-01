@@ -271,19 +271,29 @@ axes.
 ## Cobaya Theory adapter
 
 [bihalofit_theory.py](bihalofit.py) is an actual
-`cobaya.theory.Theory` subclass. It declares requirements for linear
-total-matter `Pk_interpolator`, `sigma8_z`, `Hubble`, `Omega_b`, `Omega_cdm`,
-`Omega_nu_massive` and `ns`. It provides `bihalofit_baseline` and
-`bihalofit_background`. A consuming component requests these products
+`cobaya.theory.Theory` subclass with two provider routes. With
+`use_emulator: 0` (CAMB) it declares requirements for the linear
+total-matter `Pk_interpolator`, `sigma8_z`, `Hubble`, `Omega_b`,
+`Omega_cdm`, `Omega_nu_massive` and `ns`. With `use_emulator: 2` (EMUL2,
+no CAMB product) it declares `Pk_interpolator`, `sigma8_z` and `Hubble`
+on the background grid, and the parameters `ns`, `H0`, `omegam`,
+`omegab` and `mnu`. It provides `matter_bispectrum` and
+`matter_bispectrum_background`. A consuming component requests these products
 through the normal Cobaya provider. Merely importing the module enables
 nothing.
 
 The required configuration values are `baseline_z`, `baseline_logk`,
 `baseline_logu` and `baseline_v`. `background_z` can specify the C model's
-different background grid. The provider is asked for matter fractions on
-both that grid and the exact fit anchors. Their sum is used directly,
-including the provider's massive-neutrino and expansion treatment. The
-adapter uses $`D(z)=\sigma_8(z)/\sigma_8(0)`$.
+different background grid. With `use_emulator: 0` the provider is asked
+for the matter fractions on that grid; their sum is used directly,
+including the provider's massive-neutrino and expansion treatment. With
+`use_emulator: 2` the matter fraction is
+$`\Omega_m(z)=\Omega_m(1+z)^3\,(H(0)/H(z))^2`$ from the emulated
+$`H(z)`$, the same construction as the des_3pcf likelihood. The
+adapter's growth factor is
+$`D(z)=\sqrt{P_{\mathrm{L}}(z,k_D)/P_{\mathrm{L}}(0,k_D)}`$ at the
+sub-horizon wavenumber $`k_D`$ of the `growth_k` option (default 0.05
+per Mpc), the growth the des_3pcf likelihood sends to cosmolike.
 
 The adapter converts physical units exactly once:
 
@@ -344,9 +354,10 @@ scalar no longer renormalizes that power.
 The default `variance_growth: factorized` uses P(k,0)D(z)^2. The optional
 `evolving` choice uses the supplied full P(k,z). Those prescriptions can
 differ with massive neutrinos; neither changes the existing growth choice
-on the perturbative tree and IA power legs. For the Cobaya adapter, D is
-still the provider's sigma8(z)/sigma8(0), and Omega_m(z) remains the sum of
-its baryon, cold-dark-matter and massive-neutrino fractions. All h-unit
+on the perturbative tree and IA power legs. For the Cobaya adapter, D is the
+power-spectrum ratio at `growth_k`, and Omega_m(z) follows the adapter's
+route: the fraction sum with `use_emulator: 0`, the emulated-$`H(z)`$
+expression with `use_emulator: 2`. All h-unit
 conversions occur at the Python boundary.
 
 The theory's `variance_accuracy` mapping accepts the shared controls

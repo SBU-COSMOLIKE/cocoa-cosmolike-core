@@ -5,11 +5,22 @@ explicitly add bihalofit and another component must request
 matter_bispectrum. The existing project's direct-CAMB pipeline can use the
 same BiHalofitProducer without going through this adapter.
 
-The provider supplies linear total-matter power, sigma8(z), H0 and the
-baryon/CDM/massive-neutrino density fractions. Summing the three fractions
-uses the provider's expansion and neutrino treatment; no radiation-free
-w0-wa Friedmann equation is reconstructed. h-units are converted exactly
-once at this boundary: k_physical=h*k, P_h=h^3*P_physical.
+The provider supplies the linear total-matter power, sigma8(z) (its z = 0
+value is the fit's amplitude), H0 and the matter composition. The growth
+factor D(z) sent to the fit is sqrt(P_lin(z, k)/P_lin(0, k)) at the single
+sub-horizon wavenumber of the growth_k option, with D(0) = 1: the same
+definition the likelihoods give cosmolike, so the bispectrum grows with
+the two-point predictions.
+
+Two provider routes fill Omega_m(z), the matter density fraction of the
+fit. With use_emulator = 0 (CAMB) the baryon, CDM and massive-neutrino
+fractions come from the provider and are summed; the sum keeps the
+provider's expansion and neutrino treatment, and no radiation-free w0-wa
+Friedmann equation is reconstructed. With use_emulator = 2 (emulators, no
+CAMB) the provider supplies the emulated H(z) and the densities omegam,
+omegab and mnu, and Omega_m(z) = omegam (1+z)^3 (H(0)/H(z))^2, every
+matter component diluting as (1+z)^3. h-units are converted exactly once
+at this boundary: k_physical=h*k, P_h=h^3*P_physical.
 """
 
 import numpy as np
@@ -63,9 +74,17 @@ class bihalofit(Theory):
     variance_module = None
     variance_growth = "factorized"
     variance_accuracy = None
+    # 0: CAMB provider fractions Omega_X(z); 2: no CAMB (EMUL2), Omega_m(z)
+    # from the emulated H(z), omegam and mnu.
+    use_emulator = 0
+    # wavenumber [1/Mpc] of the growth D(z) = sqrt(P(z, k)/P(0, k)), as in
+    # the likelihoods (lsst_y1 growth_k).
+    growth_k = 0.05
 
     def initialize(self):
         """Own explicit geometry before asking the provider for any products."""
+        if self.use_emulator not in (0, 2):
+            raise ValueError("bihalofit use_emulator must be 0 (CAMB) or 2 (EMUL2).")
         if self.variance_source not in ("local", "shared"):
             raise ValueError("variance_source must be local or shared.")
         if self.variance_source == "shared":
@@ -131,10 +150,26 @@ class bihalofit(Theory):
 
     def get_requirements(self):
         """Declare the cosmology dependencies for Cobaya cache validation."""
+        if self.use_emulator == 2:
+            return {
+                "ns": None,
+                "H0": None,
+                "omegam": None,
+                "omegab": None,
+                "mnu": None,
+                "Hubble": {"z": self._omega_z.tolist()},
+                "sigma8_z": {"z": [0.0]},
+                "Pk_interpolator": {
+                    "z": self._background_z.tolist(),
+                    "k_max": float(self.kmax_boltzmann),
+                    "nonlinear": False,
+                    "vars_pairs": [["delta_tot", "delta_tot"]],
+                },
+            }
         return {
             "ns": None,
             "Hubble": {"z": [0.0]},
-            "sigma8_z": {"z": self._background_z.tolist()},
+            "sigma8_z": {"z": [0.0]},
             "Omega_b": {"z": self._omega_z.tolist()},
             "Omega_cdm": {"z": self._omega_z.tolist()},
             "Omega_nu_massive": {"z": self._omega_z.tolist()},
@@ -152,11 +187,19 @@ class bihalofit(Theory):
 
     def calculate(self, state, want_derived=True, **params_values_dict):
         """Build from one provider state and save independently owned arrays."""
-        hubble = np.asarray(self.provider.get_Hubble(
-            z=np.asarray([0.0]), units="km/s/Mpc"), dtype=np.float64)
-        if hubble.size != 1 or not np.isfinite(hubble[0]) or hubble[0] <= 0.0:
-            raise ValueError("The provider must supply one positive H0.")
-        little_h = float(hubble[0]) / 100.0
+        if self.use_emulator == 2:
+            hubble = np.asarray(self.provider.get_Hubble(
+                z=self._omega_z, units="km/s/Mpc"), dtype=np.float64)
+            if (hubble.shape != self._omega_z.shape
+                    or np.any(~np.isfinite(hubble)) or np.any(hubble <= 0.0)):
+                raise ValueError("The provider must supply positive H(z).")
+            little_h = float(self.provider.get_param("H0")) / 100.0
+        else:
+            hubble = np.asarray(self.provider.get_Hubble(
+                z=np.asarray([0.0]), units="km/s/Mpc"), dtype=np.float64)
+            if hubble.size != 1 or not np.isfinite(hubble[0]) or hubble[0] <= 0.0:
+                raise ValueError("The provider must supply one positive H0.")
+            little_h = float(hubble[0]) / 100.0
         physical_k = little_h * self._power_k
         interpolator = self.provider.get_Pk_interpolator(
             var_pair=("delta_tot", "delta_tot"), nonlinear=False,
@@ -165,31 +208,47 @@ class bihalofit(Theory):
                             1.01 * float(physical_k[-1])))
         linear0 = np.asarray(interpolator.P(z=0.0, k=physical_k),
                              dtype=np.float64) * little_h**3
-        sigma = np.asarray(self.provider.get_sigma8_z(z=self._background_z),
+        # Only sigma8 at z = 0 enters the fit; growth comes from P(z, k).
+        sigma = np.asarray(self.provider.get_sigma8_z(z=np.array([0.0])),
                            dtype=np.float64)
-        if (sigma.shape != self._background_z.shape
+        if (sigma.shape != (1,)
                 or np.any(~np.isfinite(sigma)) or np.any(sigma <= 0.0)):
             raise ValueError("The provider must supply positive sigma8(z).")
-        omega_b = np.asarray(self.provider.get_Omega_b(z=self._omega_z),
-                             dtype=np.float64)
-        omega_cdm = np.asarray(self.provider.get_Omega_cdm(z=self._omega_z),
-                               dtype=np.float64)
-        omega_nu = np.asarray(
-            self.provider.get_Omega_nu_massive(z=self._omega_z),
-            dtype=np.float64)
-        for name, fraction in (("baryons", omega_b), ("CDM", omega_cdm),
-                               ("massive neutrinos", omega_nu)):
-            if (fraction.shape != self._omega_z.shape
-                    or np.any(~np.isfinite(fraction))
-                    or np.any(fraction < 0.0)):
-                raise ValueError(f"Invalid provider {name} fractions.")
+        if self.use_emulator == 2:
+            # Omega_m(z) = omegam (1+z)^3 (H(0)/H(z))^2, as the des_3pcf
+            # likelihood computes it; omega_nu_h2 from mnu as in its yaml.
+            omega_m = float(self.provider.get_param("omegam"))
+            omega_b0 = float(self.provider.get_param("omegab"))
+            omega_nu_h2 = self.provider.get_param("mnu")*(3.046/3.0)**0.75/94.0708
+            matter = omega_m * (1.0 + self._omega_z)**3 * (hubble[0] / hubble)**2
+        else:
+            omega_b = np.asarray(self.provider.get_Omega_b(z=self._omega_z),
+                                 dtype=np.float64)
+            omega_cdm = np.asarray(self.provider.get_Omega_cdm(z=self._omega_z),
+                                   dtype=np.float64)
+            omega_nu = np.asarray(
+                self.provider.get_Omega_nu_massive(z=self._omega_z),
+                dtype=np.float64)
+            for name, fraction in (("baryons", omega_b), ("CDM", omega_cdm),
+                                   ("massive neutrinos", omega_nu)):
+                if (fraction.shape != self._omega_z.shape
+                        or np.any(~np.isfinite(fraction))
+                        or np.any(fraction < 0.0)):
+                    raise ValueError(f"Invalid provider {name} fractions.")
+            matter = omega_b + omega_cdm + omega_nu
+            omega_b0 = float(omega_b[0])
+            omega_nu_h2 = float(omega_nu[0]) * little_h**2
+        # D(z) = sqrt(P(z, k)/P(0, k)) at k = growth_k, D(0) = 1, the growth
+        # the des_3pcf likelihood gives the Map3 model.
+        power = np.asarray(interpolator.P(
+            z=self._background_z, k=np.array([self.growth_k])))[:, 0]
         tables = {
             "k": self._power_k,
             "p_linear0": linear0,
             "z": self._background_z,
-            "growth": sigma / sigma[0],
+            "growth": np.sqrt(power / power[0]),
             "omega_m_redshift": self._omega_z,
-            "omega_m_z": omega_b + omega_cdm + omega_nu,
+            "omega_m_z": matter,
             "ns": float(self.provider.get_param("ns")),
             "sigma8": float(sigma[0]),
         }
@@ -213,10 +272,10 @@ class bihalofit(Theory):
                     dtype=np.float64,
                 ) * little_h**3
             parameters = {
-                "omega_b": float(omega_b[0]),
+                "omega_b": omega_b0,
                 "h": little_h,
             }
-            metadata = {"omega_nu_h2": float(omega_nu[0]) * little_h**2}
+            metadata = {"omega_nu_h2": omega_nu_h2}
             snapshot, variance_record = self._variance_engine.prepare(
                 tables=tables, parameters=parameters, metadata=metadata,
                 z=self._fit_z, accuracy=self.variance_accuracy,

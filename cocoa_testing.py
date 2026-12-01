@@ -440,7 +440,7 @@ RACE_PERTURBATIONS = [
 # accuracy knobs: they repeat the frozen configurations' values, so
 # the update changes the numerics only.
 HIGH_ACCURACY_CAMB_EXTRA_ARGS = {
-    "halofit_version": "takahashi",
+    "halofit_version": "mead2020",
     "AccuracyBoost": 2.0,       # default 1.05
     "dark_energy_model": "ppf",
     "accurate_massive_neutrino_transfers": False,
@@ -3256,25 +3256,40 @@ class CocoaTestHarness:
                     f"amplitude_cut needs {AMPLITUDE_NAME} and linear "
                     f"biases (*{LINEAR_BIAS_TAG}*) among the sampled "
                     f"parameters of {example} ({sorted(frozen_point)})")
+        # the frozen configuration's external prior block (emulator
+        # support caps, amplitude cuts written as lambdas): a draw where
+        # it is -inf has no likelihood value, so it is redrawn too
+        from cobaya.parameterization import Parameterization
+        from cobaya.prior import Prior
+        prior = Prior(parameterization=Parameterization(info_params=info["params"]),
+                      info_prior=info.get("prior"))
+
+        def rejected(point):
+            if (amplitude_cut is not None and
+                    largest_amplitude_ratio(point, frozen_point) > amplitude_cut):
+                return True
+            row = np.array([point[name] for name in prior.params], dtype=float)
+            return not np.isfinite(prior.logps(x=row)).all()
+
         points = []
         held = []
         for m in range(n_models):
             rng = np.random.default_rng(seed + m)
             point = self.draw_uniform_point(info, example, rng,
                                             box_overrides=box_overrides)
-            if amplitude_cut is not None:
-                # redraw from the same generator until every bin is
-                # inside the cut: a uniform sample of the restricted box
-                draws = 1
-                while largest_amplitude_ratio(point, frozen_point) > amplitude_cut:
-                    if draws >= NMODELS_MAX_DRAWS:
-                        raise RuntimeError(
-                            f"model {m}: no draw inside amplitude_cut = "
-                            f"{amplitude_cut} in {draws} draws; the cut "
-                            "excludes almost the whole box")
-                    point = self.draw_uniform_point(
-                        info, example, rng, box_overrides=box_overrides)
-                    draws += 1
+            # redraw from the same generator until the point is inside
+            # the amplitude cut and the external priors: a uniform
+            # sample of the restricted box
+            draws = 1
+            while rejected(point):
+                if draws >= NMODELS_MAX_DRAWS:
+                    raise RuntimeError(
+                        f"model {m}: no draw inside amplitude_cut = "
+                        f"{amplitude_cut} and the external priors in "
+                        f"{draws} draws; they exclude almost the whole box")
+                point = self.draw_uniform_point(
+                    info, example, rng, box_overrides=box_overrides)
+                draws += 1
             is_held = hold is not None and m % 2 == 1
             if is_held:
                 for name in point:

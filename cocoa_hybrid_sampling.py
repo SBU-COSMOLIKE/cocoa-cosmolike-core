@@ -60,8 +60,15 @@ OPTIONS (all modes)
            (default: the project folder).
 --outroot  Basename of the output files (default: EXAMPLE_EMUL2_<MODE><n>).
            An existing Nautilus prefix requires --resume.
---check    Evaluate the YAML fiducial, print the sampled-parameter order
-           and both scores, then stop without sampling.
+--check    Evaluate one starting point, print the sampled-parameter
+           order and both scores, then stop without sampling. The point is
+           the sampler.evaluate.override block of the YAML (or of
+           --fiducial) when one exists; the MCMC configurations have none,
+           so for them --check draws the starting point from each sampled
+           parameter's Cobaya reference distribution with a fixed seed
+           (42), retrying until the posterior is finite. That draw checks
+           the pipeline end to end, but it is a seeded random point, not
+           a fiducial model.
 --seed     Random seed for the walker draws and for Nautilus (default 42).
 
 OPTIONS (minimize and profile)
@@ -333,7 +340,7 @@ def parser_for(mode, project, example, hybrid=True, mcmc_config=False, fiducial_
     parser.add_argument("--root", type=Path, default=project)
     parser.add_argument("--outroot", default=output_name)
     parser.add_argument("--check", action="store_true",
-                        help="evaluate the YAML fiducial and print parameter order; no sampling")
+                        help="evaluate the starting point (the evaluate override if the YAML has one, else a seeded reference draw) and print parameter order; no sampling")
     parser.add_argument("--seed", type=int, default=42)
     if mode in ("minimize", "profile"):
         parser.add_argument("--nstw", type=int, default=200)
