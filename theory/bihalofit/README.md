@@ -321,7 +321,7 @@ It does not test a survey likelihood or replace a full inference run.
 ## Validation and physical limits
 
 Component regression, supplied-table projection and refinement are
-different checks. The [recorded comparisons](../../../../../projects/des_3pcf/tests/studies/implementation_record.md#bihalofit_python)
+different checks. The [recorded comparisons](../../../../../projects/des_3pcf/tests/studies/bihalofit_validation.md)
 retain their input choices and numerical results. They do not establish
 convergence of every survey Fisher derivative. The fit's use of
 P(k,0)D(z)^2 assumes scale-independent growth; agreement with its
