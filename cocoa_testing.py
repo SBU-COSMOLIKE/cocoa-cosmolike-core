@@ -5279,8 +5279,12 @@ def run_matter_emulator_prior_check(
         no Cobaya function is replaced at run time.
       matter_theory = Cobaya theory class of the candidate matter
         emulator; None (the default) imports emulmps from
-        EMULATOR_CODE_DIR. A test passes a placeholder class here, so the
-        trained-network package is never imported.
+        EMULATOR_CODE_DIR. Python imports a module once per process, so
+        when emulmps is already imported from a folder other than the
+        requested one, the routine raises ValueError rather than record
+        hashes of code that never ran; check each emulator folder in a
+        fresh Python process. A test passes a placeholder class here, so
+        the trained-network package is never imported.
       run_jobs = MPI job owner with the call form
         run_jobs(mpi_comm, jobs, evaluate) of
         cosmolike_notebook_utils.mpi_batching.run_owned_jobs; None (the
@@ -5691,8 +5695,19 @@ def run_matter_emulator_prior_check(
         print(f"Fisher reference lookup: {perf_counter() - reference_start:.3f} s.", flush=True)
 
     if matter_theory is None:
-        sys.path.insert(0, str(code_dir))
+        if str(code_dir) not in sys.path:
+            sys.path.insert(0, str(code_dir))
         from emulmps.emulmps import emulmps as matter_theory
+        # Python imports a module once per process. If an earlier call
+        # imported emulmps from another folder, the import above returns
+        # that copy, and the hashes below would describe code that never
+        # ran; refuse instead.
+        imported_file = Path(sys.modules["emulmps.emulmps"].__file__).resolve()
+        if imported_file.parent != (Path(code_dir) / "emulmps").resolve():
+            raise ValueError(
+                f"emulmps is already imported from {imported_file.parent}, not "
+                f"from the requested {code_dir}; check each emulator folder in "
+                "a fresh Python process.")
 
     candidate_settings = _matter_emulator_candidate(
         info=info,
