@@ -27,7 +27,10 @@ The tests:
     show that the checkpoint and the posterior chain then report
     different quantities;
   - test_nautilus_resumes_checkpoint: a resumed run continues from the
-    checkpoint, and a changed setting is refused without touching it.
+    checkpoint, and a changed setting is refused without touching it;
+  - test_minimize_refuses_a_leftover_result_table: a minimization whose
+    result table chains/<outroot>.txt already exists stops before it
+    samples and leaves the table's bytes unchanged.
 
 Except for the comparison-candidate test, which calls cocoa_testing
 directly, each test runs the launcher in a separate Python process
@@ -440,30 +443,42 @@ def test_minimize_refuses_a_leftover_result_table(tmp_path):
     """
     config = {
         # Minimize runs only in the hybrid mode, which requires
-        # use_emulator: 2 in every likelihood and a fixed mnu = 0.06 eV.
-        # An inline lambda refuses those options, so the toy likelihood is
-        # a small class (toylike.py, written below).
+        # use_emulator: 2 in every likelihood and a fixed mnu = 0.06 eV,
+        # and which writes print_datavector: False into the likelihood
+        # options. Cobaya rejects options an inline external lambda does
+        # not declare, so the toy likelihood is a small class (toylike.py,
+        # written below) carrying both names as class attributes.
         "likelihood": {"toylike.Toy": {"python_path": str(tmp_path),
                                        "use_emulator": 2}},
         "params": {"x": {"prior": {"min": -1.0, "max": 1.0}},
                    "mnu": {"value": 0.06}},
         "sampler": {"evaluate": {"override": {"x": 0.0}}},
     }
+    # The outer literal uses ''' so the toy's own docstrings can use """.
     (tmp_path / "toylike.py").write_text(dedent(
-        """
+        '''
         from cobaya.likelihood import Likelihood
 
 
         class Toy(Likelihood):
+            """A Gaussian in the sampled x that accepts the hybrid options.
+
+            use_emulator and print_datavector are class attributes so
+            Cobaya accepts the option the input YAML carries and the one
+            the launcher writes; the toy itself uses neither.
+            """
+
             use_emulator = 2
             print_datavector = False
 
             def get_requirements(self):
+                """Request x and mnu, so the fixed mnu has a consumer."""
                 return {"x": None, "mnu": None}
 
             def logp(self, **params_values):
+                """Return the log likelihood -x^2/2 at the sampled x."""
                 return -0.5*self.provider.get_param("x")**2
-        """
+        '''
     ))
     source = tmp_path / "input.yaml"
     source.write_text(yaml.safe_dump(config, sort_keys=False))

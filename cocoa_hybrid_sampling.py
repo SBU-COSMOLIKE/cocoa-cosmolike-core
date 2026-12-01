@@ -630,9 +630,10 @@ def _run_nautilus_record(model, pool, args, prefix, record, hybrid, mcmc_config)
                 ".updated.yaml",
             )
             for suffix in suffixes:
-                if Path(str(prefix)+suffix).exists():
+                existing = Path(str(prefix)+suffix)
+                if existing.exists():
                     raise FileExistsError(
-                        f"{prefix} already exists; select a new --outroot"
+                        f"{existing} already exists; select a new --outroot"
                     )
         # The proposal settings can change at a restart. The likelihood and
         # priors remain pinned by the checks above so the saved points keep
@@ -772,10 +773,11 @@ def run(mode, project, example=1, hybrid=True, mcmc_config=False, fiducial_examp
             else:
                 suffixes += (f".{profile}.txt",)
             for suffix in suffixes:
-                if Path(str(prefix)+suffix).exists():
+                existing = Path(str(prefix)+suffix)
+                if existing.exists():
                     _MODEL.close()
                     raise FileExistsError(
-                        f"{prefix} already exists; select a new --outroot"
+                        f"{existing} already exists; select a new --outroot"
                     )
         prefix.parent.mkdir(parents=True, exist_ok=True)
         record = {"input": str(args.input.resolve()), "input_sha256": fingerprint,
