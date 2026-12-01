@@ -611,8 +611,9 @@ def fastpt_comparison_points(prefix):
 
 # Advisory checks NL1/NL2 evaluate the SAME ten cosmologies with the
 # two nonlinear-P(k) sources the likelihoods can consume
-# (EuclidEmulator2, non_linear_emul: 1, and CAMB's Takahashi halofit,
-# non_linear_emul: 2, the frozen contracts' setting) and compare the
+# (EuclidEmulator2, non_linear_emul: 1, and CAMB's nonlinear P(k),
+# non_linear_emul: 2, HMCode2020 through halofit_version mead2020,
+# Cocoa's nonlinear model) and compare the
 # data vectors. The points are hard-coded draws shared by every
 # project: drawn ONCE, uniformly in omegam [0.26, 0.38], ns
 # [0.93, 0.99], and As_1e9 [1.8, 2.4] (a box inside the sampled
@@ -4454,7 +4455,7 @@ class CocoaTestHarness:
         The worker half of the Halofit-vs-EE2 advisory checks
         (NL1/NL2). Builds the frozen NLA configuration with one
         nonlinear-P(k) source selected (non_linear_emul 1 =
-        EuclidEmulator2, 2 = CAMB's Takahashi halofit) and evaluates
+        EuclidEmulator2, 2 = CAMB's HMCode2020) and evaluates
         every NONLINEAR_COMPARISON_POINTS entry on it. Each
         evaluation prints its theory data vector into vectors_dir,
         and a block given a reference_label measures itself against
@@ -4481,8 +4482,8 @@ class CocoaTestHarness:
           example = a key of the project's EXAMPLES table; NL1 uses
                     the cosmic-shear example, NL2 the 3x2pt one.
           emul    = the likelihood's non_linear_emul: 1 evaluates
-                    with EuclidEmulator2, 2 with CAMB's Takahashi
-                    halofit.
+                    with EuclidEmulator2, 2 with CAMB's HMCode2020
+                    (halofit_version mead2020).
           label   = the file-name tag of this block's printed
                     vectors ("ee2", "halofit").
           vectors_dir = the directory the per-cosmology vectors are
@@ -4663,8 +4664,8 @@ class CocoaTestHarness:
              the comparison (a chosen baseline, not exact physics):
              its printed data vector at each cosmology becomes the
              fiducial the Halofit block is measured against;
-          2. CAMB's Takahashi halofit (non_linear_emul 2, the frozen
-             contracts' setting).
+          2. CAMB's nonlinear P(k) (non_linear_emul 2), HMCode2020
+             through halofit_version mead2020, Cocoa's nonlinear model.
 
         Block 2 returns, at every cosmology, the chi2 of its
         data-vector difference against block 1 (delta^T C^-1 delta
@@ -5005,11 +5006,112 @@ def _matter_emulator_configuration(source):
     return info, base_point, test_bounds, fixed_baryon_coordinates, w_today
 
 
+def _matter_emulator_emul2_example(project, info, likelihood_name):
+    """Find the project's EMUL2 example that the comparison reproduces.
+
+    The candidates are the EXAMPLE_EMUL2_*.yaml files of the project folder,
+    then of mcmc/, in numerical order, whose only likelihood is the
+    benchmark's. The first one whose H(z) network fits the benchmark's dark
+    energy is chosen: a network that reads w and wa when the benchmark
+    varies dark energy, one that does not when it keeps w = -1.
+
+    Arguments:
+      project = project directory below Cocoa/projects.
+      info = benchmark Cobaya configuration.
+      likelihood_name = key of the survey likelihood in info.
+
+    Returns:
+      (path, example, matched): the example's path and loaded dictionary,
+      and whether its H(z) network fits the benchmark. Without a fitting
+      example it returns the first candidate with matched False, and
+      without any candidate (None, {}, False).
+    """
+    import re
+    from cobaya.yaml import yaml_load_file
+
+    params = info["params"]
+    varies_dark_energy = any(
+        isinstance(params.get(name), dict) and "prior" in params[name]
+        for name in ("w", "w0", "w0pwa", "wa"))
+
+    def number(path):
+        found = re.search(r"(\d+)$", path.stem)
+        return int(found.group(1)) if found else 0
+
+    candidates = (sorted(project.glob("EXAMPLE_EMUL2_*.yaml"), key=number)
+                  + sorted(project.glob("mcmc/EXAMPLE_EMUL2_*.yaml"), key=number))
+    first = (None, {}, False)
+    for path in candidates:
+        example = yaml_load_file(str(path))
+        theory = example.get("theory") or {}
+        if list(example.get("likelihood") or {}) != [likelihood_name]:
+            continue
+        if "emulbaosn" not in theory:
+            continue
+        inputs = set()
+        for group in theory["emulbaosn"]["extra_args"]["ord"]:
+            if isinstance(group, list):
+                inputs.update(group)
+        if ({"w", "wa"} <= inputs) == varies_dark_energy:
+            return path, example, True
+        if first[0] is None:
+            first = (path, example, False)
+    return first
+
+
+def _matter_emulator_support(example, points, info):
+    """Flag the points inside the EMUL2 example's emulator support.
+
+    The support cuts are the example's priors named emulator_* (for
+    example emulator_ns_cap and emulator_omegabh2_cap), evaluated as Cobaya
+    evaluates them while sampling: a point is inside when every cut
+    returns a finite log prior.
+
+    Arguments:
+      example = loaded EMUL2 example ({} for none, which applies no cut).
+      points = list of parameter dictionaries.
+      info = benchmark Cobaya configuration, for fixed parameter values.
+
+    Returns:
+      (inside, cuts): one boolean per point, and the {name: expression}
+      cuts that were applied.
+    """
+    import inspect
+    import numpy as np
+    from cobaya.tools import get_external_function
+
+    cuts = {name: expression for name, expression in (example.get("prior") or {}).items()
+            if name.startswith("emulator_")}
+    inside = np.ones(len(points), dtype=bool)
+    for name, expression in cuts.items():
+        function = get_external_function(expression, name=name)
+        arguments = list(inspect.signature(function).parameters)
+        for index, point in enumerate(points):
+            values = []
+            for argument in arguments:
+                spec = info["params"].get(argument)
+                value = point.get(argument, spec.get("value") if isinstance(spec, dict) else spec)
+                if not isinstance(value, (int, float)):
+                    raise ValueError(f"The EMUL2 support cut {name} needs a value of {argument}.")
+                values.append(float(value))
+            inside[index] &= bool(np.isfinite(function(*values)))
+    return inside, cuts
+
+
 def _match_matter_emulator_prescription(info, likelihood_name, use_emulator_switch):
     """Match physical power prescriptions while retaining benchmark accuracy."""
     if use_emulator_switch:
-        info["likelihood"][likelihood_name]["non_linear_emul"] = 2
-        info["likelihood"][likelihood_name]["print_datavector"] = False
+        import copy
+        from cobaya.input import update_info
+
+        options = info["likelihood"][likelihood_name]
+        # Test the likelihood's resolved options (yaml plus defaults), not
+        # the yaml alone. des_3pcf reads the nonlinear P(k) from the
+        # provider and has no non_linear_emul option.
+        defaults = update_info(copy.deepcopy(info))["likelihood"][likelihood_name]
+        if "non_linear_emul" in defaults:
+            options["non_linear_emul"] = 2
+        options["print_datavector"] = False
     camb_args = info["theory"]["camb"]["extra_args"]
     camb_args["halofit_version"] = "mead2020"
     camb_args.pop("HMCode_logT_AGN", None)
@@ -5018,7 +5120,7 @@ def _match_matter_emulator_prescription(info, likelihood_name, use_emulator_swit
 
 def _matter_emulator_candidate(
     info, likelihood_name, root, data_dir, matter_theory,
-    candidate_extra_args, use_emulator_switch,
+    candidate_extra_args, use_emulator_switch, emul2_theory=None,
 ):
     """Build the candidate from the shared comparison's fixed model inputs.
 
@@ -5029,7 +5131,10 @@ def _matter_emulator_candidate(
       data_dir = data directory of the candidate nonlinear emulator.
       matter_theory = Cobaya theory class for the selected matter emulator.
       candidate_extra_args = optional model-specific matter emulator options.
-      use_emulator_switch = True for EMUL2, False for the spectra-only check.
+      use_emulator_switch = True for the full EMUL2 route (no CAMB), False
+        for the matter-power-only diagnostic (CAMB background and sigma8).
+      emul2_theory = theory block of the project's EMUL2 example; the full
+        route copies its emulbaosn and emulrdrag (unused by the diagnostic).
 
     Returns:
       candidate model settings, with the reference dictionary left intact.
@@ -5040,17 +5145,35 @@ def _matter_emulator_candidate(
     params = settings["params"]
     theories = settings["theory"]
     provides = ["Pk_interpolator", "Pk_grid"]
-    if use_emulator_switch:
+    if not use_emulator_switch:
+        # emulmps can also provide sigma8_z; the kept CAMB supplies it here.
+        camb = theories["camb"]
+        camb["provides"] = list(camb.get("provides") or []) + ["sigma8_z"]
+    else:
         settings["likelihood"][likelihood_name]["use_emulator"] = 2
         del theories["camb"]
-        provides.append("sigma8")
-        # The survey-only candidate has no reionization calculation.
-        # Keep the benchmark's value without sending it to a provider.
-        if "tau" in params:
-            if isinstance(params["tau"], dict):
-                params["tau"]["drop"] = True
+        provides += ["sigma8", "sigma8_z"]
+        # As in the des_3pcf EMUL2 examples: BiHalofit reads the emulators.
+        if "bihalofit" in theories:
+            theories["bihalofit"] = dict(theories["bihalofit"] or {})
+            theories["bihalofit"]["use_emulator"] = 2
+        # The survey-only candidate has no reionization calculation, and
+        # nnu is a CAMB input. The emulators assume N_eff = 3.046 (as in
+        # emulmps), so only that fixed nnu, and a fixed tau, can be dropped.
+        for name in ("tau", "nnu"):
+            if name not in params:
+                continue
+            spec = params[name]
+            if isinstance(spec, dict) and "prior" in spec:
+                raise ValueError(f"The EMUL2 candidate cannot vary {name}.")
+            value = spec.get("value") if isinstance(spec, dict) else spec
+            if name == "nnu" and float(value) != 3.046:
+                raise ValueError("emulmps assumes N_eff = 3.046; the benchmark "
+                                 f"sets nnu = {value}.")
+            if isinstance(spec, dict):
+                spec["drop"] = True
             else:
-                params["tau"] = {"value": params["tau"], "drop": True}
+                params[name] = {"value": spec, "drop": True}
         # The comparison records vectors and their scores. These CAMB-only
         # columns are reporting outputs, never inputs of the EMUL2 probes.
         for name in ("omegal", "age", "yheused", "omegan2"):
@@ -5069,50 +5192,22 @@ def _matter_emulator_candidate(
             if neutrino_fraction.get("derived") == "lambda omegan2, H0: omegan2/((H0/100)**2)":
                 del params["omegan"]
 
-        background = root / "external_modules/data/emultrf/BAO_SN_RES"
-        cpl = background / "w0wa"
-        # Use the H(z) network of the EMUL2 examples. emulbaosn integrates
-        # it for distances and also requires the separate rdrag provider.
-        theories["emulbaosn"] = {
-            "path": "./cobaya/cobaya/theories/",
-            "stop_at_error": True,
-            "provides": [
-                "comoving_radial_distance",
-                "angular_diameter_distance",
-                "Hubble",
-            ],
-            "extra_args": {
-                "device": "cpu",
-                "file": [None, str(cpl / "emul_w0wa_H.pt")],
-                "extra": [None, str(cpl / "extra_w0wa_H.npy")],
-                "ord": [None, ["omegam", "H0", "w", "wa"]],
-                "extrapar": [
-                    {
-                        "MLA": "INT",
-                        "ZMIN": 0.0001,
-                        "ZMAX": 3,
-                        "NZ": 600,
-                    },
-                    {
-                        "MLA": "ResMLP",
-                        "offset": 0.0,
-                        "INTDIM": 4,
-                        "NLAYER": 6,
-                        "TMAT": str(cpl / "PCA_w0wa_H.npy"),
-                        "ZLIN": str(cpl / "z_lin_w0wa.npy"),
-                    },
-                ],
-            },
-        }
-        theories["emulrdrag"] = {
-            "path": "./cobaya/cobaya/theories/",
-            "provides": ["rdrag"],
-            "extra_args": {
-                "file": [str(background / "emul_lcdm_rdrag_GP.joblib")],
-                "extra": [str(background / "extra_lcdm_rdrag.npy")],
-                "ord": [["omegabh2", "omegach2"]],
-            },
-        }
+        # Use the H(z) and r_drag networks of the project's EMUL2 example,
+        # so the comparison runs the same background as the samplers.
+        # Relative file names in the example are relative to Cocoa/.
+        def absolute(value):
+            if isinstance(value, dict):
+                return {key: absolute(item) for key, item in value.items()}
+            if isinstance(value, list):
+                return [absolute(item) for item in value]
+            if isinstance(value, str) and (root / value).is_file():
+                return str(root / value)
+            return value
+
+        for name in ("emulbaosn", "emulrdrag"):
+            if emul2_theory is None or name not in emul2_theory:
+                raise ValueError(f"The EMUL2 example has no {name} theory block.")
+            theories[name] = absolute(emul2_theory[name])
 
     linear = root / "external_modules/data/emultrf/emulmps/npce_emul"
     nonlinear = data_dir / "emulmps/w0wa_mead2020"
@@ -5134,13 +5229,15 @@ def _matter_emulator_candidate(
         # Linear cold matter from the same massive-neutrino cosmology.
         "cold_power": "eisenstein_hu",
         "cold_neutrino_species": 1,
+        "use_syren": False,
     }
     if candidate_extra_args is not None:
         matter_args.update(candidate_extra_args)
     lin_source = str(matter_args.get("lin_source", "emul")).lower()
     boost_source = str(matter_args.get("boost_source", "emul")).lower()
-    if use_emulator_switch and (lin_source == "camb" or boost_source == "camb"):
-        raise ValueError("EMUL2 requires emulmps lin_source and boost_source to be 'emul'")
+    if lin_source == "camb" or boost_source == "camb":
+        raise ValueError("The emulator candidate requires emulmps lin_source and "
+                         "boost_source to be 'emul'")
     theories["emulmps"] = {
         "external": matter_theory,
         "stop_at_error": True,
@@ -5211,7 +5308,9 @@ def run_matter_emulator_prior_check(
     w0 > -2, 1 < 10^9 A_s <= 3.5, H0 < 85 and omegab*(H0/100)^2 < 0.035
     for both the mean and Fisher,
     and keep fixed cosmological parameters fixed. Do not redraw failures
-    or silently restrict to the emulator training domain. The result is
+    or silently restrict to the emulator training domain. Points outside the
+    support cuts of the project's EMUL2 example (its emulator_* priors) are
+    listed in the summary as not scored, never counted as failures. The result is
     delta_model.T @ precision @ delta_model, not a difference between two
     chi-squared values against the measured data. A value below limit is
     the requested agreement criterion at that point, not a proof that
@@ -5246,9 +5345,11 @@ def run_matter_emulator_prior_check(
         real-space shear rows. The latter requires get_covariance.
       get_covariance = initialized native full covariance reader.
       candidate_extra_args = explicit additional emulator theory options.
-      use_emulator_switch = True for an EMUL2 comparison with emulated
-        background and spectra. False isolates the matter spectra in a
-        provider-only likelihood whose other theory products still use CAMB.
+      use_emulator_switch = True (the default) for the full EMUL2 route,
+        the accuracy verdict. False is a diagnostic: the matter spectra alone
+        are emulated and CAMB keeps the background and sigma8; its results go
+        next to the full route's (a _matter_power_only folder) and are never
+        a pass/fail.
       select_vector = optional native mask/compression callable, applied
         after the full vector is checked against its likelihood.
       advisory = report prediction errors and finite FoM tolerance misses.
@@ -5427,6 +5528,8 @@ def run_matter_emulator_prior_check(
         output = project / "chains/matter_emulator_points" / source.stem / points_path.stem
     else:
         output = project / "chains/matter_emulator_prior" / source.stem
+    if not use_emulator_switch and not fisher:
+        output = output.with_name(output.name + "_matter_power_only")
     if fisher:
         output = output / "fisher_calibration"
     if output_dir is None:
@@ -5774,6 +5877,18 @@ def run_matter_emulator_prior_check(
                 f"from the requested {code_dir}; check each emulator folder in "
                 "a fresh Python process.")
 
+    # The comparison runs the project's EMUL2 example: its H(z) and
+    # r_drag networks, and its emulator support cuts. Points outside that
+    # support are reported, never evaluated or scored.
+    emul2_path, emul2_example, emul2_matched = _matter_emulator_emul2_example(
+        project, info, likelihood_name)
+    if use_emulator_switch and not emul2_matched:
+        raise ValueError(
+            f"No EMUL2 example of {project.name} with the likelihood {likelihood_name} "
+            "has an H(z) network for this benchmark's dark energy (first candidate: "
+            f"{None if emul2_path is None else emul2_path.name}). The full EMUL2 route "
+            "cannot be compared; the matter-power-only diagnostic still runs.")
+    inside, support_cuts = _matter_emulator_support(emul2_example, points, info)
     candidate_settings = _matter_emulator_candidate(
         info=info,
         likelihood_name=likelihood_name,
@@ -5782,6 +5897,7 @@ def run_matter_emulator_prior_check(
         matter_theory=matter_theory,
         candidate_extra_args=candidate_extra_args,
         use_emulator_switch=use_emulator_switch,
+        emul2_theory=emul2_example.get("theory"),
     )
     metadata_error = None
     if rank == 0:
@@ -5807,13 +5923,16 @@ def run_matter_emulator_prior_check(
             with io.StringIO() as record:
                 record.write(f"models={n_models}\nseed={seed}\nlimit={limit}\n")
                 record.write(f"effective emulator test bounds={test_bounds}; omegabh2 < 0.035\n")
+                record.write(f"EMUL2 example={emul2_path}; support cuts={support_cuts}; "
+                             f"outside support (model_index)={np.flatnonzero(~inside).tolist()}\n")
                 if points_file is not None:
                     record.write(f"explicit parameter table={points_path}; seed unused\n")
                 record.write(f"mnu=0.06 eV; plain mead2020; CAMB extra_args={camb_args}\n")
                 if use_emulator_switch:
                     record.write("CAMB reference; EMUL2 candidate uses emulated distances and spectra\n")
                 else:
-                    record.write("Spectra-only comparison with CAMB background on both routes\n")
+                    record.write("Diagnostic matter-power-only comparison with CAMB background "
+                                 "and sigma8 on both routes; not a pass/fail\n")
                 record.write(f"candidate_extra_args={candidate_extra_args}; native_selection={select_vector is not None}\n")
                 record.write(f"use_emulator_switch={use_emulator_switch}; "
                              f"OMP_NUM_THREADS={os.environ.get('OMP_NUM_THREADS')}\n")
@@ -5867,6 +5986,8 @@ def run_matter_emulator_prior_check(
                     files.add(Path((candidate_extra_args or {}).get(key, path)))
                 files.update((code_dir / "emulmps").rglob("*.py"))
                 files.add(Path(__file__))
+                if emul2_path is not None:
+                    files.add(emul2_path)
                 for path in sorted(files):
                     record.write(f"{path.resolve()} {sha256_of(path)}\n")
                 provenance = record.getvalue()
@@ -5920,6 +6041,10 @@ def run_matter_emulator_prior_check(
                     for quantity, theory in expected.items():
                         if providers.get(quantity) is not model.theory[theory]:
                             raise ValueError(f"The EMUL2 candidate requires {theory} for {quantity}")
+                    if "camb" in model.theory:
+                        raise ValueError("The EMUL2 candidate must not contain CAMB")
+                    if providers.get("sigma8_z", matter) is not matter:
+                        raise ValueError("The EMUL2 candidate requires emulmps for sigma8_z")
                     if "sigma8" in settings["params"] and "sigma8" not in matter.output_params:
                         raise ValueError("The EMUL2 candidate must report sigma8 from emulmps")
                     if "H0" not in model.parameterization.input_params():
@@ -5991,6 +6116,10 @@ def run_matter_emulator_prior_check(
                 point = points[index]
                 vector = None
                 loglike = np.nan
+                if not inside[index]:
+                    return (index, None, loglike,
+                            f"{route} cosmology {index + 1}/{n_models}: outside emulator "
+                            "support, not scored")
                 try:
                     posterior = model.logposterior(params_values=point, cached=False)
                     if not np.isfinite(posterior.loglike):
@@ -6089,11 +6218,15 @@ def run_matter_emulator_prior_check(
         log_weights = loglikes["camb"] - loglikes["candidate"]
         result_table = np.column_stack((
             np.arange(n_models), distances, passed.astype(int), log_weights,
+            inside.astype(int),
         ))
+        # The diagnostic never passes or fails; its column says so.
+        verdict = "passes_strict_limit" if use_emulator_switch else "below_limit_diagnostic"
         np.savetxt(
             fname=output / "distances.txt",
             X=result_table,
-            header="model_index delta_chi2 passes_strict_limit log_L_CAMB_minus_log_L_emulator",
+            header=f"model_index delta_chi2 {verdict} log_L_CAMB_minus_log_L_emulator "
+                   "inside_emulator_support",
         )
         # Prior draws include points that fit the data very poorly. Compare their
         # CAMB likelihoods with the best saved point before interpreting an error
@@ -6117,13 +6250,25 @@ def run_matter_emulator_prior_check(
                        else "prescribed_nuisance_fit_penalty")
                     + " emulator_vector_error"),
         )
-        summary = f"{int(passed.sum())}/{n_models} pass delta_chi2 < {limit}; {int((~finite).sum())} nonfinite\n"
+        n_scored = int(inside.sum())
+        if use_emulator_switch:
+            summary = f"{int(passed.sum())}/{n_scored} pass delta_chi2 < {limit}"
+        else:
+            summary = f"{int(passed.sum())}/{n_scored} below delta_chi2 < {limit} (diagnostic)"
+        summary += f"; {int((~finite & inside).sum())} nonfinite\n"
+        if not inside.all():
+            summary += (f"{int((~inside).sum())} outside emulator support, not scored: "
+                        f"model_index {np.flatnonzero(~inside).tolist()} "
+                        f"(cuts {sorted(support_cuts)} of {emul2_path.name})\n")
+        if not use_emulator_switch:
+            summary = ("Diagnostic: matter-power-only error (CAMB background and sigma8); "
+                       "not a pass/fail. Compare with the full EMUL2 route.\n" + summary)
         if finite.any():
             summary += f"median={np.median(distances[finite]):.9g}; maximum={np.max(distances[finite]):.9g}\n"
         for threshold in (0.2, 0.5, 1.0, 4.0):
             count = np.count_nonzero(finite & (distances >= 0.0) & (distances < threshold))
-            summary += f"delta_chi2 < {threshold}: {count}/{n_models}\n"
-        summary += f"delta_chi2 >= 4: {np.count_nonzero(finite & (distances >= 4.0))}/{n_models}\n"
+            summary += f"delta_chi2 < {threshold}: {count}/{n_scored}\n"
+        summary += f"delta_chi2 >= 4: {np.count_nonzero(finite & (distances >= 4.0))}/{n_scored}\n"
         (output / "summary.txt").write_text(summary)
     focused_failed = 0
     local_input = None
@@ -6179,15 +6324,20 @@ def run_matter_emulator_prior_check(
                 print(f"Saved Fisher contour replot: {perf_counter() - plot_start:.3f} s.", flush=True)
             except Exception as error:
                 summary += f"Fisher plot unavailable: {type(error).__name__}: {error}\n"
-        calculation_failed = (setup_error is not None or focused_failed or not finite_reference.all()
+        complete_reference = finite_reference[inside].all()
+        calculation_failed = (setup_error is not None or focused_failed or not complete_reference
                               or not np.any(finite & (distances >= 0.0)))
-        if not finite_reference.all():
+        if not complete_reference:
             summary += "CAMB reference evaluations incomplete; comparison cannot pass.\n"
         if not np.any(finite & (distances >= 0.0)):
             summary += "No finite nonnegative prediction distances were obtained.\n"
         (output / "summary.txt").write_text(summary)
         print(summary, flush=True)
-        result = int(calculation_failed) if advisory else int((~passed).sum()) + int(setup_error is not None) + focused_failed
+        # The matter-power-only diagnostic reports errors but never fails on them.
+        if advisory or not use_emulator_switch:
+            result = int(calculation_failed)
+        else:
+            result = int((~passed & inside).sum()) + int(setup_error is not None) + focused_failed
     return result if mpi_comm is None else mpi_comm.bcast(result, root=0)
 
 
@@ -7324,9 +7474,19 @@ def plot_matter_emulator_fisher(
     if local_points_file is not None:
         comparison_files.append((local_points_file, local_distances_file, True))
     comparisons = []
+    diagnostic = False
     for point_path, distance_path, local in comparison_files:
         points = np.atleast_1d(np.genfromtxt(point_path, names=True))
         distances = np.atleast_2d(np.loadtxt(distance_path))
+        # Named columns of the comparison's header, when it has one: the
+        # matter-power-only diagnostic and the emulator-support flag.
+        with open(distance_path) as stream:
+            header = stream.readline().lstrip("#").split()
+        diagnostic |= "below_limit_diagnostic" in header
+        if "inside_emulator_support" in header:
+            inside = distances[:, header.index("inside_emulator_support")] == 1
+        else:
+            inside = np.ones(len(distances), dtype=bool)
         if (len(points) != len(distances)
                 or not np.array_equal(distances[:, 0], np.arange(len(points)))):
             raise ValueError("Comparison points and distance row indices disagree.")
@@ -7334,13 +7494,13 @@ def plot_matter_emulator_fisher(
         baryon_values = np.column_stack([points[name] for name in baryon_names]) if baryon_names else None
         if not np.all(_emulator_baryon_sample_mask(baryon_names, baryon_values, record)):
             raise ValueError("Comparison points must satisfy omegabh2 < 0.035.")
-        comparisons.append((points, distances[:, 1], local))
+        comparisons.append((points, distances[:, 1], local, inside))
     if names is None:
         names = [name for name in _matter_emulator_plot_names
                  if name in all_names and name in comparisons[0][0].dtype.names]
     if len(names) < 2 or any(name not in all_names for name in names):
         raise ValueError("Select at least two cosmological names in the Fisher sample.")
-    for points, _, _ in comparisons:
+    for points, _, _, _ in comparisons:
         if any(name not in points.dtype.names for name in names):
             raise ValueError("Every comparison must contain the displayed parameters.")
     if contours is None:
@@ -7375,7 +7535,7 @@ def plot_matter_emulator_fisher(
             for segments, linestyle in zip(contours["panels"][name], ("--", "-")):
                 for x, y in (np.asarray(segment).T for segment in segments if segment):
                     axis.plot(x, y, color="black", linestyle=linestyle, linewidth=1.5)
-            for points, error, local in comparisons:
+            for points, error, local, inside in comparisons:
                 valid = np.isfinite(error) & (error >= 0.0)
                 within = np.ones(len(points), dtype=bool)
                 for j, parameter in enumerate(all_names):
@@ -7390,9 +7550,13 @@ def plot_matter_emulator_fisher(
                                  facecolors=color if local else "none", marker=marker,
                                  s=48 if local else 38, edgecolors="black" if local else color,
                                  linewidths=0.7 if local else 1.2, zorder=3 if local else 2)
-                failed = ~valid & within
+                failed = ~valid & within & inside
                 axis.scatter(points[name][failed], points[amplitude][failed],
                              color="black", marker="x", s=44, linewidths=1.2,
+                             zorder=4)
+                outside = ~inside & within
+                axis.scatter(points[name][outside], points[amplitude][outside],
+                             color="#777777", marker="+", s=44, linewidths=1.2,
                              zorder=4)
             axis.set_xlabel("$" + labels.get(name, name) + "$", fontsize=14)
             if panel % columns == 0:
@@ -7411,6 +7575,9 @@ def plot_matter_emulator_fisher(
                    for color, marker, label in zip(colors, markers, error_labels)]
         handles.append(Line2D([], [], color="black", marker="x", linestyle="none",
                               label="Failed evaluation"))
+        if any(not inside.all() for _, _, _, inside in comparisons):
+            handles.append(Line2D([], [], color="#777777", marker="+", linestyle="none",
+                                  label="Outside emulator support, not scored"))
         handles.append(Line2D([], [], color="black", marker="o", linestyle="none",
                               markerfacecolor="none", label="Prior (open)"))
         if local_points_file is not None:
@@ -7423,6 +7590,10 @@ def plot_matter_emulator_fisher(
         if title is None:
             title = titles.get(str(project_name), str(project_name).replace("_", " ").upper())
         figure.suptitle(title, fontsize=18, y=0.995)
+        if diagnostic:
+            # Below the panels, so the label never covers data.
+            figure.text(0.5, 0.0, "Matter power only: diagnostic, not a pass/fail",
+                        ha="center", va="top", fontsize=13)
         legend = figure.legend(
             handles=handles, loc="upper center", bbox_to_anchor=(0.5, 0.96),
             ncol=min(4, 2 * columns), frameon=False, fontsize=11,

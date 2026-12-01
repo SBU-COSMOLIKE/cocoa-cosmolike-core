@@ -17,6 +17,9 @@ The tests:
   - test_emul2_comparison_candidate_has_no_camb: the emulator-only
     candidate that the shared comparison builds from a CAMB reference
     input has no CAMB entry and no CAMB-only parameter;
+  - test_emul2_comparison_candidate_rejects_camb_sources: the same
+    candidate refuses an emulmps lin_source or boost_source of camb, both
+    for the full EMUL2 route and for the matter-power-only diagnostic;
   - test_profile_sampled_name: the parser selects a sampled parameter by name
     and can load an explicit fiducial without evaluating the model;
   - test_nautilus_effective_sample_target: the default target of effective
@@ -47,6 +50,18 @@ import h5py
 import numpy as np
 import pytest
 import yaml
+
+
+# The background theory blocks of an EMUL2 example, reduced to what the
+# comparison candidate copies: the H(z) network (emulbaosn) and the sound
+# horizon (emulrdrag).
+EMUL2_THEORY = {
+    "emulbaosn": {
+        "provides": ["comoving_radial_distance", "angular_diameter_distance", "Hubble"],
+        "extra_args": {"ord": [None, ["omegam", "H0", "w", "wa"]]},
+    },
+    "emulrdrag": {"provides": ["rdrag"], "extra_args": {"ord": [["omegabh2", "omegach2"]]}},
+}
 
 
 @pytest.mark.parametrize(
@@ -136,6 +151,7 @@ def test_emul2_comparison_candidate_has_no_camb():
         matter_theory=matter_theory,
         candidate_extra_args=None,
         use_emulator_switch=True,
+        emul2_theory=EMUL2_THEORY,
     )
     assert list(info["theory"]) == ["camb"]
     assert info["likelihood"]["survey"]["use_emulator"] == 0
@@ -150,6 +166,43 @@ def test_emul2_comparison_candidate_has_no_camb():
     assert "omegan" not in candidate["params"]
     assert candidate["params"]["tau"] == {"value": 0.054, "drop": True}
     assert info["params"]["tau"] == {"value": 0.054}
+
+
+@pytest.mark.parametrize("source", ["lin_source", "boost_source"])
+@pytest.mark.parametrize("use_emulator_switch", [True, False])
+def test_emul2_comparison_candidate_rejects_camb_sources(use_emulator_switch, source):
+    """The comparison candidate never takes emulmps power from CAMB.
+
+    emulmps can take its linear power (lin_source) or its nonlinear boost
+    (boost_source) from CAMB. The comparison would then score CAMB against
+    CAMB, so _matter_emulator_candidate must stop with a ValueError in both
+    modes: the full EMUL2 route (use_emulator_switch True) and the
+    matter-power-only diagnostic (False).
+
+    Arguments:
+        use_emulator_switch = the comparison mode.
+        source = the emulmps option set to camb.
+    """
+    from cocoa_testing import _matter_emulator_candidate
+
+    # parents[4] of this file is the Cocoa root (see the test above).
+    root = Path(__file__).resolve().parents[4]
+    info = {
+        "likelihood": {"survey": {"use_emulator": 0}},
+        "params": {"As_1e9": {"value": 2.1, "drop": True}},
+        "theory": {"camb": {"extra_args": {}}},
+    }
+    with pytest.raises(ValueError, match="lin_source and boost_source"):
+        _matter_emulator_candidate(
+            info=info,
+            likelihood_name="survey",
+            root=root,
+            data_dir=root / "external_modules/data/emultrf",
+            matter_theory="emulmps.emulmps.emulmps",
+            candidate_extra_args={source: "camb"},
+            use_emulator_switch=use_emulator_switch,
+            emul2_theory=EMUL2_THEORY,
+        )
 
 
 def test_profile_sampled_name(tmp_path):
