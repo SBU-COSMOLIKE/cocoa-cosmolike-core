@@ -5174,6 +5174,8 @@ def run_matter_emulator_prior_check(
     get_model=None,
     matter_theory=None,
     run_jobs=None,
+    emulator_code_dir=None,
+    emulator_data_dir=None,
 ):
     """Compare a candidate matter emulator with CAMB on random cosmologies.
 
@@ -5284,6 +5286,12 @@ def run_matter_emulator_prior_check(
         cosmolike_notebook_utils.mpi_batching.run_owned_jobs; None (the
         default) uses that function. A test passes a recording owner here
         to see which rows each MPI round schedules.
+      emulator_code_dir, emulator_data_dir = the candidate emulator's code
+        and data checkouts; None (the default) reads EMULATOR_CODE_DIR and
+        EMULATOR_DATA_DIR, and without them the installed
+        external_modules/code/emulators/emultrf and
+        external_modules/data/emultrf. A test passes its own toy tree
+        here, so the result never depends on the user's environment.
 
     Returns:
       number of failed or nonfinite comparisons. Generated vectors, points,
@@ -5320,14 +5328,18 @@ def run_matter_emulator_prior_check(
     project = Path(project).resolve()
     root = project.parents[1]
     source = project / configuration
-    code_dir = Path(os.environ.get(
-        "EMULATOR_CODE_DIR",
-        root / "external_modules/code/emulators/emultrf",
-    ))
-    data_dir = Path(os.environ.get(
-        "EMULATOR_DATA_DIR",
-        root / "external_modules/data/emultrf",
-    ))
+    if emulator_code_dir is None:
+        emulator_code_dir = os.environ.get(
+            "EMULATOR_CODE_DIR",
+            root / "external_modules/code/emulators/emultrf",
+        )
+    if emulator_data_dir is None:
+        emulator_data_dir = os.environ.get(
+            "EMULATOR_DATA_DIR",
+            root / "external_modules/data/emultrf",
+        )
+    code_dir = Path(emulator_code_dir)
+    data_dir = Path(emulator_data_dir)
     info, base_point, test_bounds, fixed_baryon_coordinates, w_today = (
         _matter_emulator_configuration(source))
     likelihood_name = next(iter(info["likelihood"]))
@@ -6061,6 +6073,7 @@ def run_matter_emulator_prior_check(
             use_emulator_switch=use_emulator_switch, select_vector=select_vector,
             focused_models=0, mpi_comm=mpi_comm, get_model=get_model,
             matter_theory=matter_theory, run_jobs=run_jobs,
+            emulator_code_dir=code_dir, emulator_data_dir=data_dir,
         )
     result = None
     if rank == 0:
