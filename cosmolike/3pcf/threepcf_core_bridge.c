@@ -1056,8 +1056,8 @@ const physics_input_3pcf* threepcf_bridge_refresh(void)
     "building the model"); exit(1); }
   if (supplied.baseline.stale
       || supplied.baseline.cosmology_key != cosmology.random) { log_fatal(
-    "threepcf bridge: supplied matter bispectrum is stale; resupply it "
-    "after changing power or cosmology"); exit(1); }
+    "threepcf bridge: supplied matter bispectrum is out of date; resupply "
+    "it after changing power or cosmology"); exit(1); }
   int counts[BRIDGE_NCOUNT];
   uint64_t keys[BRIDGE_NKEY];
   guard_current(counts, keys);
