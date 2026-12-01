@@ -1,3 +1,5 @@
+ARCHIVE — Roman covariance component runtime estimates (2026-10-03).
+
 # Roman covariance: small-component runtime estimate
 
 Measured 2026-10-03 on Apple M2 Pro, eight OpenMP threads, strict IEEE

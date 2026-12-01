@@ -1,3 +1,6 @@
+DESIGN RECORD — read before changing benchmark_scaling.py or interpreting 3PCF
+timing results.
+
 # Three-point CLI timing against LSST Y1
 
 Read this before changing `projects/des_3pcf/scripts/benchmark_scaling.py`
@@ -78,9 +81,9 @@ the declared Legendre and natural-component transform loops remain.
 Set all BLAS vendors to one thread before numerical imports and inspect
 loaded pools through `threadpoolctl`. OpenMP owns the parallel work. The
 declared study uses 1, 4 and 8 threads, with fresh children in order 4, 1, 8.
-Eight threads are authorized for this timing study; routine tests retain
-their four-thread cap. Wait for the user to make the shared machine quiet
-before running this study. Never run another numerical test alongside it.
+Eight threads apply to this timing study only; routine tests retain
+their four-thread cap. Run this study only once the shared machine is
+quiet. Never run another numerical test alongside it.
 
 The driver copies both extension binaries and records their hashes. It
 checks the runtime's actual maximum OpenMP team and loaded BLAS pools.
@@ -99,10 +102,10 @@ renormalization. The helper
 records raw file hashes, negative area, normalization and source shifts.
 Its physical and line-of-sight grids extend to 3.1 for positive shifts.
 
-Preserve the original FITS data and strict generic source reader. The user
-also authorized an explicitly labeled demonstration forecast with recorded
-clipping and normalization; that authorization does not need to be requested
-again. Give the demonstration its own derived source file and processing
+Preserve the original FITS data and strict generic source reader. An
+explicitly labeled demonstration forecast with recorded clipping and
+normalization is a supported, settled exception.
+Give the demonstration its own derived source file and processing
 record, and use that same file for the two- and three-point means. Clipping
 is not an established source-calibration choice for a scientific result. Likewise,
 the chosen finite-triangle geometry and starting grids have not established

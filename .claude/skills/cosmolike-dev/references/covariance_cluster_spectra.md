@@ -1,3 +1,5 @@
+DESIGN RECORD — read before changing the cluster all-pairs Limber projection.
+
 # Cluster all-pairs Limber projection
 
 ## Scope and model

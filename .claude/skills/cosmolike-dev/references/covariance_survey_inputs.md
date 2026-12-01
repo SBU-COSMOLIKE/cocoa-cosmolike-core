@@ -1,10 +1,7 @@
-# Covariance radial inputs and all-pairs Limber spectra
+DESIGN RECORD — read before changing spectra_cov.c, its radial inputs or the
+all-pairs Limber covariance spectra.
 
-**Accuracy policy update (2026-10-03):** historical mentions below of a
-1e-6 production refinement gate are superseded by
-[the FoM-based protocol](covariance_accuracy.md). The measurements are
-retained; small-entry relative errors are diagnostics, not a universal
-production blocker.
+# Covariance radial inputs and all-pairs Limber spectra
 
 `spectra_cov.c/.h` owns covariance radial windows and all-pairs Limber
 spectra. The measurements below describe the initial LSST component
@@ -59,9 +56,10 @@ lensing test checks the efficiency construction itself.
 
 Doubling 256 to 512 radial nodes per panel changes a spectrum by as much
 as 1.5014e-5 relative to its corresponding auto-spectrum scale; 512 to
-1024 gives 4.64e-6 in the exploratory run. This does **not** meet the
-study's full 1e-6 refinement gate. Do not freeze settings or infer a
-delta-chi-squared bound from these preliminary checks.
+1024 gives 4.64e-6 in the exploratory run. These are refinement diagnostics,
+not a convergence certificate: do not freeze settings or infer a
+delta-chi-squared bound from them. Production accuracy is judged by
+[the FoM-based protocol](covariance_accuracy.md).
 
 The reproducible `compare_core_spectra.py` compares six multipoles from
 2 to 50000, three source pairs, four lens-source pairs and two lens autos.

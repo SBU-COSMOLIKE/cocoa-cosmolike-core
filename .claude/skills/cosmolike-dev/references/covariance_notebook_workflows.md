@@ -1,3 +1,5 @@
+RULE — read before writing or changing a covariance notebook.
+
 # Portable covariance notebook workflow
 
 Shared algorithms live in `cosmolike_notebook_utils`; each project's

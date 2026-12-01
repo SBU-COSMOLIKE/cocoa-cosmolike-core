@@ -1,10 +1,7 @@
-# Raw-mask pair geometry for pure-noise covariance
+DESIGN RECORD — read before changing mask_cov.c, the raw-mask pair geometry
+or the optional mask forecast inputs.
 
-**Accuracy policy update (2026-10-03):** historical mentions below of a
-1e-6 production refinement gate are superseded by
-[the FoM-based protocol](covariance_accuracy.md). The measurements are
-retained; small-entry relative errors are diagnostics, not a universal
-production blocker.
+# Raw-mask pair geometry for pure-noise covariance
 
 `mask_cov.c/.h` computes ordered-pair angular areas from the same raw mask
 power spectrum used by SSC. The scalar-bin operator retains every mask mode,
@@ -54,10 +51,10 @@ cap geometry are:
 On the pinned survey's 832 shells with the external smooth linear-power
 interpolant, maximum SSC variance changes relative to L_max=32768 are
 1.0521e-4, 1.2935e-6 and 9.8745e-9 for L_max=1024, 4096 and 16384.
-The preliminary projection's L_max=4096 therefore does not establish the
-full 1e-6 accuracy gate, even though it is much better for SSC than for
-noise pair counts. L_max is a mask-resolution input to refine, not a hard-
-coded universal setting; these results apply to this cap and these bins.
+These small-entry relative errors are resolution diagnostics; production
+accuracy is judged by [the FoM-based protocol](covariance_accuracy.md).
+L_max is a mask-resolution input to refine, not a hard-coded universal
+setting; these results apply to this cap and these bins.
 
 ## Cost and numerical interpretation
 

@@ -1,3 +1,7 @@
+RULE — read before changing covariance accuracy settings, boosts or the
+validation protocol: convergence is judged by Figure of Merit and parameter
+errors, not per-entry gates.
+
 # Covariance convergence: parameter constraints and valid matrices
 
 Figure of Merit (FoM) and marginalized parameter-error convergence are

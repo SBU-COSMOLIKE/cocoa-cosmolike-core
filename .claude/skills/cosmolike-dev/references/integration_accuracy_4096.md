@@ -1,3 +1,6 @@
+RULE — read before changing integration_accuracy, quadrature rules or their
+caps.
+
 # Extended quadrature: numerical controls and validation
 
 ## Native GSL rules

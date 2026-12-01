@@ -1,3 +1,6 @@
+DESIGN RECORD — read before changing the selected halo moments for cluster
+covariance; the exclusive-category rule lives here.
+
 # Selected halo moments for cluster covariance
 
 ## Contract and physics

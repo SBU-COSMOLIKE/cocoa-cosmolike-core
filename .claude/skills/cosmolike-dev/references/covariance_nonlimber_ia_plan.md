@@ -1,10 +1,15 @@
+DESIGN RECORD — read before changing covariance non-Limber spectra
+(fftlog_cov, nonlimber_cov, ia_cov, assembly_cov) or extending Gaussian
+IA/non-Limber support.
+
 # Gaussian covariance: hybrid non-Limber spectra and intrinsic alignment
 
-The Gaussian model combines non-Limber gg/gs with NLA/TATT. Shear-shear
+Design record of the implemented Gaussian non-Limber and IA support. The
+Gaussian model combines non-Limber gg/gs with NLA/TATT. Shear-shear
 remains Limber. This support does not extend the physical model of SSC/cNG
 or the selected-cluster joint forecast. Component checks, survey
-measurements and the design conditions for further extensions are
-separated below.
+measurements and the design conditions the implementation satisfies — which
+any extension must satisfy again — are separated below.
 
 Current full G + SSC + cNG runtime measurements, including these Gaussian
 extensions, are recorded in [the production CLI timing study](covariance_cli_timing.md).
@@ -28,6 +33,22 @@ not remove the roughly 3e-9 floor in the most demanding high-ell Gaussian
 test over its extended reciprocal range. This is a component check, not
 a selected survey setting or a speed benchmark. The survey validation below extends these component checks. Didactic review checked scalar SIMD
 equivalents, buffer ownership, phase/padding explanation and 80 columns.
+
+The zero guards change the FFT's coordinate origin. If the first supplied
+distance is chi_min and there are p guard nodes before it, FFT index zero
+represents chi_origin = chi_min exp(-p dlnchi). The reciprocal grid is chosen
+so FFT output index p represents the desired first physical wavenumber k0;
+its index-zero value is then k_origin = k0 exp(-p dlnchi). Multiplying these
+two origins explains the factor exp(-2 p dlnchi) in the phase; it is not a
+rescaling of physical distances. Reading output indices before p extends the
+integration to smaller k without changing that phase anchor. Test this offset
+separately from the transform's normalization. Nested radial nodes alone do
+not fix the FFT's logarithmic period: independently rounding each refined
+length to a friendly size can change N_fft*dlnchi (3073 required slots round
+to 3136, whereas 6145 round to 6174, not twice 3136). In a controlled
+refinement, round the base even length once and multiply it by the
+power-of-two boost, so the period stays fixed while dlnchi is divided by the
+boost.
 
 ### All-pairs gg/gs component
 
@@ -188,8 +209,6 @@ Use the papers for physics. Compare legacy routines only after matching
 their conventions and active call paths. The existing
 [DES audit](covariance_des_physics_audit.md) identifies non-Limber cluster
 density spectra in Lighthouse and distinguishes active from unused code.
-The [FFTLog study](covariance_nonlimber_study.md) records the data-vector
-optimization patterns and unresolved growth/kernel choices.
 
 ## Shared scope and ownership
 

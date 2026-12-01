@@ -1,3 +1,5 @@
+DESIGN RECORD — read before changing halo_cov.c mass moments.
+
 # Covariance-owned halo mass moments
 
 `halo_cov.c/.h` builds I11 and the five pair moments I02(K,Q), I12(K,Q),

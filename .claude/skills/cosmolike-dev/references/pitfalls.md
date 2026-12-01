@@ -1,3 +1,6 @@
+RULE — scan this list against every diff; read before reviewing or debugging
+CosmoLike code.
+
 # CosmoLike pitfalls: observed numerical and performance failures
 
 Every entry here happened. When reviewing a patch, scan this list against the

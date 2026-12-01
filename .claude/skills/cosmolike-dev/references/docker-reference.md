@@ -1,9 +1,11 @@
+RULE — read before building, editing or trimming a Docker image for ML or
+scientific computing.
+
 # Docker for ML/Scientific Computing — Reference
 
 Methodology for building Docker images for ML and scientific-computing workloads,
 distilled from real debugging sessions. Covers GPU passthrough, dependency
-resolution, image size, and the writing conventions Vivian wants Claude to follow
-when editing Dockerfiles.
+resolution, image size, and the writing conventions for editing Dockerfiles.
 
 The discipline is the same as for code review: theory + experiment + numbers,
 not pattern-matching to a remembered pattern. When a `docker build` fails,
@@ -19,10 +21,10 @@ These are non-negotiable formatting rules for any Dockerfile fix or modification
 
 When fixing or modifying a `RUN` block (or any multi-line shell instruction),
 output the **complete block** as a single drop-in replacement. Never give a
-patched fragment that the user has to splice into the rest by hand.
+patched fragment that the reader has to splice into the rest by hand.
 
 Same rule applies to multi-line `COPY` / `ENV` / `ARG` chains, and any instance
-where partial output would force the user to reconstruct context themselves.
+where partial output would force the reader to reconstruct context themselves.
 
 The cost of doing this is repeating ~20 lines per fix. The benefit is the
 user can apply the fix in one paste, no thinking required.
@@ -52,7 +54,7 @@ file) before declaring a bug.
 
 If a previous claim turns out to be wrong, state the correction directly,
 explain what was missed, and move on. No grovelling, no excessive
-self-flagellation. Vivian wants accountability without the noise.
+self-flagellation. Accountability without the noise.
 
 ---
 
@@ -215,7 +217,7 @@ Total often lands at 25–30 GB for a "kitchen-sink" image.
 4. **Drop one of {emacs, vim, nano}** — Jupyter is your editor
 5. **LaTeX packages for matplotlib** — see the dedicated section below. The
    short version: KEEP them by default when matplotlib is in the image.
-   `text.usetex=True` is the user's default and the build must support it.
+   `text.usetex=True` is the group's default and the build must support it.
 6. **Drop `[and-cuda]` from TF if PyTorch already brings CUDA** → ~3 GB of
    duplicated NVIDIA stack
 7. **Use `pip install --no-cache-dir`** inside the RUN
@@ -257,9 +259,9 @@ This is the single biggest source of bloat in real-world Dockerfiles.
 ## LaTeX for matplotlib (`text.usetex=True`)
 
 > ⚠️ **DEFAULT ASSUMPTION**: if matplotlib is in the image, the build MUST
-> support `rcParams['text.usetex'] = True`. This is the user's default
+> support `rcParams['text.usetex'] = True`. This is the group's default
 > matplotlib configuration. The right LaTeX packages must be installed and
-> NOT cut for image size. **Only drop them if the user explicitly says
+> NOT cut for image size. **Only drop them if the request explicitly says
 > usetex is off.**
 >
 > Whenever a Dockerfile that includes matplotlib is being built, edited, or

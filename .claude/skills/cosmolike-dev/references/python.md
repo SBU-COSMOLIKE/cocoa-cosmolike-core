@@ -1,3 +1,6 @@
+RULE — the Python style contract; read before writing or reviewing any Python
+committed to a Cosmolike repository.
+
 # Python in the Cosmolike repositories: the style contract
 
 Python style is a condition for accepting a change, not a preference. This

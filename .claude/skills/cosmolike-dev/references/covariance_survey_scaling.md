@@ -1,3 +1,6 @@
+ARCHIVE — full-survey covariance scaling measurements (2026-10-04), with the
+build-provenance correction they record.
+
 # Complete survey covariance scaling (2026-10-04)
 
 ## Installed-library baseline

@@ -1,3 +1,6 @@
+RULE — read before writing or reviewing covariance documentation, comments or
+notebook explanations.
+
 # Scientific code documentation: explanation and verification
 
 Comments should connect the mathematical reason for an operation to its

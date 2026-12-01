@@ -1,3 +1,5 @@
+RULE — read before any Roman covariance work.
+
 # Roman covariance: survey conventions and reference model
 
 [Eifler et al., arXiv:2004.05271](https://arxiv.org/html/2004.05271v1)

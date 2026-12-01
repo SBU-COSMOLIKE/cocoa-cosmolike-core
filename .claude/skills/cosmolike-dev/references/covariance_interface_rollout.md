@@ -1,3 +1,6 @@
+DESIGN RECORD — read before changing covariance production interfaces, notebook
+wrappers or the survey assembly boundaries.
+
 # Covariance interfaces, survey assembly and cluster boundaries
 
 ## Numerical ownership

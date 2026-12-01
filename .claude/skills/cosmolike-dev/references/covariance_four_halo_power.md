@@ -1,3 +1,6 @@
+DESIGN RECORD — read before changing the global covariance power refinement or
+reintroducing a per-term power prototype.
+
 # Global covariance power refinement
 
 ## Production decision

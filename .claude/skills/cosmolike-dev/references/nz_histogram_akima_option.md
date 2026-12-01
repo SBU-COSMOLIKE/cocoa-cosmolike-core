@@ -1,3 +1,6 @@
+DESIGN RECORD — read before changing n(z) histogram reconstruction or its
+interpolation options.
+
 # Histogram reconstruction: model, implementation and numerical validation
 
 A histogram specifies probability in redshift cells, but does not determine

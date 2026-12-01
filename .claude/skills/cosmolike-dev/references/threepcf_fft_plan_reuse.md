@@ -1,3 +1,6 @@
+DESIGN RECORD — read before changing TwoBesselPlan, the two_bessel adapters or
+the FFTW workspace lifetime.
+
 # Retained double-Bessel FFTLog preparation
 
 Read this when changing `TwoBesselPlan`, the standalone `two_bessel`

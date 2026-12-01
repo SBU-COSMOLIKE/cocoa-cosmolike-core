@@ -1,17 +1,16 @@
-# Review E: which D(z) do NLA/TATT (and the rest of cosmolike) actually want?
+DESIGN RECORD — read before changing the growth table (`cosmology.G`, growfac,
+f_growth, the likelihoods' G_growth construction) or any consumer's growth convention.
 
-Question under review: "In NLA, the 1/D(z) factor comes from k_NL, which depends on
-D(z) — so the definition of that D(z) comes from the time evolution of k in which
-sigma(z) = 1 for every z, right?" — and the proposal to compute k_NL(z) and use the
-growth at k_NL(z) as the IA growth factor.
+# Growth factor: which D(z) cosmolike uses, and why
 
-Short answer: no. The 1/D(z) in the (N)LA amplitude is pure linear theory — it never
-references k_NL or sigma(R,z) = 1. "Nonlinear" in NLA means only the substitution
-P_lin -> P_NL in the spectra; the amplitude is carried over from the linear derivation
-unchanged. The D in every IA formula is the linear growth of the density/tidal field at
-the sub-horizon k of the P(k) it multiplies. The k_NL(z) proposal is therefore not
-physically required, and numerically it is the growth at a fixed sub-horizon k to
-within ~0.03% (see Section 3) — while breaking the f = dlnD/dlna property of the table.
+The 1/D(z) in the (N)LA amplitude is pure linear theory — it never references
+k_NL or a sigma(R,z) = 1 condition. "Nonlinear" in NLA means only the
+substitution P_lin -> P_NL in the spectra; the amplitude is carried over from
+the linear derivation unchanged. The D in every IA formula is the linear growth
+of the density/tidal field at the sub-horizon k of the P(k) it multiplies. A
+k_NL(z)-based growth table is therefore not physically required, and
+numerically it equals the growth at a fixed sub-horizon k to within ~0.03%
+(Section 3) — while breaking the f = dlnD/dlna property of the table.
 
 ## 1. Physics: where the 1/D(z) comes from
 
@@ -71,7 +70,8 @@ scale $k_0 = 5\times10^{-4}$/Mpc ($\approx 2.2\,H_0/c$), and not a $\sigma=1$ co
 ## 2. Code audit (all paths relative to Cocoa/external_modules/code/cosmolike_core/cosmolike/)
 
 Table source: projects/lsst_y1/likelihood/_cosmolike_prototype_base.py:437 (roman_real:440),
-`G = sqrt(PKL.P(z, 5e-4)/PKL.P(0, 5e-4))*(1+z)`, normalized at z_2D[-1]; fed through
+`G = sqrt(PKL.P(z, k)/PKL.P(0, k))*(1+z)` at the sampling wavenumber `growth_k`,
+normalized at z_2D[-1]; fed through
 generic_interface.cpp:2470 `set_growth` into `cosmology.G`. Every C-side D and f below
 inherits this single table — that is the consistency mechanism to preserve.
 
@@ -82,8 +82,8 @@ growfac_all (947). Verified: D = G·a/G(0); f is a finite-difference slope of th
 **IA amplitudes** (defined IA.c, built in cosmo2D.c cores; none in radial_weights.c):
 - IA.c:293 `x = Omega_m*c1rhocrit_ia/growfac_a` — the NLA/TA $1/D$. IA.c:358 — the TT
   $1/D^2$. IA.c:372–417 BTA (no D). Physical k: quasi-linear (the k of P_delta in the
-  same integrand). With k0 at w = -0.9: A1 biased +0.8% (z=1), A2 +1.6%. Flag (soft:
-  largely degenerate with the A_IA, eta nuisances, but a parameter-inference bias).
+  same integrand). With k0 = 5e-4 at w = -0.9: A1 biased +0.8% (z=1), A2 +1.6%. Flag
+  (soft: largely degenerate with the A_IA, eta nuisances, but a parameter-inference bias).
 - Callers: cosmo2D.c:3176–3178 (dC_ss_dlnk_tomo_limber_work), 4217–4219
   (C_gs_tomo_limber_work), 7401 (dC_ks_dlnk_tomo_limber_work); node fill
   create_cosmo_nodes 2183 / create_cosmo_nodes_lens 2346; cluster-source leg
@@ -92,27 +92,27 @@ growfac_all (947). Verified: D = G·a/G(0); f is a finite-difference slope of th
 **TATT / one-loop $D^4$.** pt_cfastpt.c contains no growfac: its tables are built from
 p_lin(k, 1.0) (pt_cfastpt.c:213, 280, 415, 1056). The $D^4$ lives in the Limber cores:
 cosmo2D.c:3168 (g4, ss), 4435 and 4452 (gs: one-loop bias + TATT), 5664 (gg), 6337
-(gk). Physical k: FAST-PT support, quasi-linear. With k0 at w = -0.9:
+(gk). Physical k: FAST-PT support, quasi-linear. With k0 = 5e-4 at w = -0.9:
 $(1.0081)^4 - 1 \approx +3.3\%$ on the one-loop pieces at z = 1 (the pieces are
 themselves corrections, so the C_l impact is a fraction of that). Flag.
 
-**Halo model / mass function** — $\nu = \delta_c/(\sigma(M)\,D(a))$ with $\sigma(M)$
-tabulated at a = 1 (cosmo3D.c:1747 sigma2 header; 1962: P_cb table at a = 1, consumers
-rescale by total-matter D "as the DES reference code does"):
-halo.c:689–690 conc (Bhattacharya: $\nu$ and $D^{1.15}$), 837 bias_norm, 3418+3437
-hod_tables, 3684 halo_warmup, 3874 p_mm, 4254 p_my, 4650 p_yy, 5109 p_gm, 5660 p_gg,
+**Halo model / mass function** — $\nu = \delta_c/\sigma(M,a)$ with the evolving
+cb variance (see `sigma_fftlog_implementation.md`): halo.c conc (689–690,
+Bhattacharya: $\nu$ and $D^{1.15}$), 837 bias_norm, 3418+3437 hod_tables,
+3684 halo_warmup, 3874 p_mm, 4254 p_my, 4650 p_yy, 5109 p_gm, 5660 p_gg,
 7188 ia_tables (halo-model IA), 7500 hod_bgal_direct;
 halo_cluster.c:1626 (AR_GROWTH fill) consumed at 1642 by the Tinker dn/dlnM and bias of
 the **cluster counts**. Physical k: $\sigma(M)$'s integrand peaks at
-$k \sim 1/R(M) \sim 0.1$–$3\,h$/Mpc — sub-horizon by construction. **Strongest flag:**
-at w = -0.9 the k0 table overstates D by ~0.8% (z=1) to ~0.9% (z=2); with the Tinker
-sensitivity $d\ln n/d\ln\sigma \simeq 2$–4 at cluster masses this is a coherent
+$k \sim 1/R(M) \sim 0.1$–$3\,h$/Mpc — sub-horizon by construction. **Strongest flag
+against a horizon-scale table:** at w = -0.9 the k0 = 5e-4 table overstates D by
+~0.8% (z=1) to ~0.9% (z=2); with the Tinker sensitivity
+$d\ln n/d\ln\sigma \simeq 2$–4 at cluster masses this is a coherent
 ~2–3% bias in predicted cluster counts — far above the 0.5% bar.
 
 **Growth rate f (RSD).** radial_weights.c:184 f_rsd -> f_growth; cosmo2D.c:9109–9111
 (C_cl_tomo_core, FFTLog RSD row $-\chi\,n\,D\,(H/H_0)\,f$ at 9122) and 9718–9720
-(C_gs_tomo_core); W_RSD in the Limber cores via radial_weights.c:190+. With k0 the
-horizon boost grows from +0.81% (z=1) to +0.93% (z=2), so
+(C_gs_tomo_core); W_RSD in the Limber cores via radial_weights.c:190+. With k0 = 5e-4
+the horizon boost grows from +0.81% (z=1) to +0.93% (z=2), so
 $\Delta f \approx \Delta\ln D/\Delta\ln a \approx -0.3\%$ at w = -0.9. Below 0.5%; noted.
 
 **Bias evolution.** bias.c:41–42 (B1_PER_BIN_PASS_EVOLV, D-ratio across a bin), 50
@@ -131,7 +131,8 @@ and note); halo_cluster.c:1265.
 
 ## 3. Options for the D the table should carry
 
-Reference numbers (given; CAMB 1.6.7, $D(k,z{=}1)/D(k_0,z{=}1)-1$ in %):
+Reference numbers (CAMB 1.6.7, $D(k,z{=}1)/D(k_0,z{=}1)-1$ in %; full tables in
+Section 5):
 
 | k [1/Mpc]            | 1e-3 | 3e-3 | 0.01 | 0.05 | 0.2  |
 |----------------------|------|------|------|------|------|
@@ -141,21 +142,21 @@ Reference numbers (given; CAMB 1.6.7, $D(k,z{=}1)/D(k_0,z{=}1)-1$ in %):
 | w=-1                 | 0.02 | 0.02 | 0.02 | 0.02 | 0.02 |
 | w=-1, mnu=0.06       | 0.02 | 0.03 | 0.06 | 0.13 | 0.16 |
 
-(a) **Keep k0 = 5e-4.** A horizon scale: for w != -1 it carries CAMB's fluid-DE
+(a) **k0 = 5e-4 (rejected).** A horizon scale: for w != -1 it carries CAMB's fluid-DE
 perturbation response that no sub-horizon consumer should see (+0.8–0.9% in D), and it
 misses the neutrino suppression (0.1–0.2%). It already produced a real artifact: the
 $\Delta\chi^2 = 8.76$ CoCoA-vs-CCL difference removed by handing CCL the k = 0.05
-growth. Section 2 shows every consumer is sub-horizon physics. Keeping it is only
+growth. Section 2 shows every consumer is sub-horizon physics. It is only
 defensible as a frozen convention at w = -1.
 
-(b) **Fixed sub-horizon k.** D(k) is flat for $k \gtrsim 0.01$ at mnu = 0 and has only
-the mild neutrino slope at mnu = 0.06 (0.85 -> 0.95 over 0.01 -> 0.2). k = 0.05/Mpc
-sits inside the $\sigma(M)$ / one-loop / shear window, is the scale already validated
-in the CCL fix, and differs from k = 0.2 by 0.03%. One-line change per likelihood; C
-code untouched; f stays a clean fixed-scale slope.
+(b) **Fixed sub-horizon k (adopted).** D(k) is flat for $k \gtrsim 0.01$ at mnu = 0 and
+has only the mild neutrino slope at mnu = 0.06 (0.85 -> 0.95 over 0.01 -> 0.2).
+k = 0.05/Mpc sits inside the $\sigma(M)$ / one-loop / shear window, is the scale
+validated in the CCL fix, and differs from k = 0.2 by 0.03%. One-line change per
+likelihood; C code untouched; f stays a clean fixed-scale slope.
 
-(c) **Growth at $k_{\rm NL}(z)$.** $k_{\rm NL}(z)$ (from $\sigma(1/k,z)=1$) runs
-over ~0.15–1/Mpc for z = 0–2 — entirely inside the flat/saturated part of D(k) (the
+(c) **Growth at $k_{\rm NL}(z)$ (rejected).** $k_{\rm NL}(z)$ (from $\sigma(1/k,z)=1$)
+runs over ~0.15–1/Mpc for z = 0–2 — entirely inside the flat/saturated part of D(k) (the
 0.06 eV free-streaming scale is well below 0.2/Mpc, so the suppression has saturated).
 Numerically it equals option (b) to ~0.03%, i.e. unmeasurable against the 0.2 chi2
 tolerance. Physically it answers a question the derivation never asks (Section 1). And
@@ -166,11 +167,11 @@ $$\frac{d\ln\tilde D}{d\ln a} = f(k_{\rm NL}) + \frac{\partial\ln D}{\partial\ln
 
 so f_growth (cosmo3D.c:705) inherits a spurious term — an artifact fed straight into
 RSD (radial_weights.c:184) and the FFTLog RSD row (cosmo2D.c:9111). Plus a new
-root-find per z. Recommend against; recorded here once.
+root-find per z. Recorded here once so it is not re-proposed.
 
-(d) **Scale-independent ODE growth, smooth DE (CCL-style).** Removes the horizon
-contamination exactly as (b) does (the DE-perturbation effect is confined near the
-horizon: the "pert off" row is flat at +0.02%), but discards the neutrino slope
+(d) **Scale-independent ODE growth, smooth DE (CCL-style; rejected).** Removes the
+horizon contamination exactly as (b) does (the DE-perturbation effect is confined near
+the horizon: the "pert off" row is flat at +0.02%), but discards the neutrino slope
 entirely, needs a new integrator, and abandons the "growth is a CAMB ratio"
 convention. Strictly less physics than (b) for more code.
 
@@ -180,38 +181,84 @@ live in the same window where D(k) varies by <= 0.03%, and splitting tables woul
 the shared-table consistency the non-Limber cancellation and the frozen tests rely on.
 One table at one sub-horizon k serves everything to < 0.1%.
 
-## 4. Recommendation and plan
+## 4. Adopted convention and the validation protocol for changing it
 
-Adopt (b): move the sampling wavenumber from 5e-4 to 0.05/Mpc in the Python
-likelihoods. Do not add a $k_{\rm NL}$ routine. Keep the $\sqrt{P(z,k)/P(0,k)}\,(1+z)$
-construction and the normalization at z_2D[-1] (historical-consistency rule). No C-side
-change; `cosmology.G` stays the single source for D and f.
+The likelihoods sample the growth table at `growth_k = 0.05/Mpc` (option b),
+overridable in yaml. The $\sqrt{P(z,k)/P(0,k)}\,(1+z)$ construction and the
+normalization at z_2D[-1] are retained (historical-consistency rule). There is
+no C-side scale choice and no $k_{\rm NL}$ routine; `cosmology.G` stays the
+single source for D and f. See `sigma_fftlog_implementation.md` for the
+evolving cb variance that replaced single-growth rescaling in the halo
+statistics.
 
-Steps:
-1. projects/lsst_y1/likelihood/_cosmolike_prototype_base.py:437–440: replace 0.0005 by
-   a class attribute (e.g. `growth_k0 = 0.05`, overridable in yaml) used in both the
-   G_growth and z_norm lines; same edit in projects/roman_real (line 440). Comment why:
-   5e-4/Mpc ~ 2.2 H0/c; CAMB's fluid DE perturbations shift D there by ~0.8% (w=-0.9,
-   z=1) relative to every sub-horizon scale the code actually models.
-2. Validation (per the frozen-chi2 protocol, chi2 to 4 decimals, pass band 0.2):
-   - w = -1, mnu = 0: the table shifts by a ~k-independent +0.02% which the z_norm
-     division should cancel; expect chi2 unchanged to < 1e-3. Verify, do not assume.
-   - w = -1, mnu = 0.06: D shifts z-dependently by <= 0.16%; re-record frozen chi2.
-   - w = -0.9 (DE perturbations on): quantify dD(z) (~ -0.8%), df (~ +0.3%), the shift
-     in cluster counts (expect ~2–3% at Tinker cluster masses) and in the IA term;
-     re-record frozen chi2 in a new commit on bugfix stating the change is by design.
-   - Determinism sweep across thread counts; run all IA models (NLA, TATT branches) per
-     the consistency-over-speed rule; re-run the CCL comparison with CCL back on its
-     own default growth — the Delta chi2 = 8.76 workaround should no longer be needed.
-3. Save this report's conclusions into the cosmolike_core skill references
-   (save-Fable-insights rule) before any re-ask.
+Any future change of this convention follows the frozen-chi2 protocol
+(chi2 to 4 decimals, pass band 0.2):
+
+- w = -1, mnu = 0: a ~k-independent shift that the z_norm division should
+  cancel; verify chi2 unchanged to < 1e-3 rather than assuming it.
+- w = -1, mnu = 0.06: D shifts z-dependently; re-record frozen chi2.
+- w = -0.9 (DE perturbations on): quantify dD(z), df, the shift in cluster
+  counts and in the IA term; re-record frozen chi2 in a commit stating the
+  change is by design.
+- Determinism sweep across thread counts; run all IA models (NLA, TATT
+  branches) per the consistency-over-speed rule; re-run the CCL comparison
+  with CCL on its own default growth.
 
 **Verified vs inferred.** Verified by reading code: every file:line above (IA 1/D and
 1/D^2 factors; pt_cfastpt.c building all tables from p_lin(k, 1.0) with no growfac; the
-$D^4$ sites; $\nu = \delta_c/(\sigma(M{,}a{=}1)\,D)$ sites; f as the table slope; the
+$D^4$ sites; the $\nu$ sites; f as the table slope; the
 FKEM pivot ratios; the Python table construction and its z_2D[-1] normalization).
-Inferred, not re-run: all percentages come from the CAMB numbers supplied with the
-task; the Tinker sensitivity $d\ln n/d\ln\sigma \sim 2$–4 is literature; the claim that
-the w = -1 +0.02% offset cancels in the normalized table assumes it is nearly
-z-independent — the step-2 w = -1 run is the check. Equations follow CKB 2001, HS04 +
-2010 erratum, BK07 and Blazek et al. 2019 from memory; no papers were fetched.
+Inferred, not re-run: all percentages come from the CAMB measurements in Section 5; the
+Tinker sensitivity $d\ln n/d\ln\sigma \sim 2$–4 is literature. Equations follow CKB
+2001, HS04 + 2010 erratum, BK07 and Blazek et al. 2019.
+
+## 5. CAMB measurements behind the sampling-k choice (2026-10-02)
+
+CAMB 1.6.7, H0 = 67.32, Omega_m = 0.3, Omega_b = 0.04, As = 2.1e-9,
+ns = 0.96605, one massive neutrino. D(k,z) = sqrt(P_lin(k,z)/P_lin(k,0))
+(total matter), compared against k0 = 5e-4/Mpc (the pre-2026-10 sampling k).
+
+### 5.1 Dark-energy perturbations (w = -0.9, z = 1), D(k,z)/D(k0,z) - 1 [%]
+
+| k [1/Mpc] | 1e-3 | 3e-3 | 0.01 | 0.05 | 0.2 |
+|---|---|---|---|---|---|
+| w=-0.9, mnu=0, DE perturbations on | +0.48 | +0.77 | +0.81 | +0.81 | +0.81 |
+| w=-0.9, mnu=0, DE perturbations off | +0.02 | +0.02 | +0.02 | +0.02 | +0.02 |
+| w=-1, mnu=0 | +0.02 | +0.02 | +0.02 | +0.02 | +0.02 |
+
+CAMB field to switch them off: `setattr(p.DarkEnergy, "___no_perturbations", True)`
+("no_perturbations" silently does nothing). Script: CCL-benchmark
+`cocoa_comparison/scripts/diag_de_perturbations.py`.
+
+### 5.2 Which k: DESC-CCL FKEM given D at k (LSST-Y1, w = -0.9, 3x2pt Delta chi2 vs CoCoA)
+
+| k [1/Mpc] | 5e-4 | 1e-3 | 5e-3 | 0.01 | 0.05 | 0.2 |
+|---|---|---|---|---|---|---|
+| Delta chi2 | 8.76 | 2.38 | 0.341 | 0.267 | 0.168 | 0.153 |
+
+Both codes in Limber: 0.16 (the floor). 1e-3 is still inside the
+dark-energy step.
+
+### 5.3 Neutrinos (w = -1): D(k,z)/D(k0,z) - 1 [%], CAMB vs Eisenstein & Hu 1999
+
+| mnu, z | source | 1e-3 | 3e-3 | 0.01 | 0.03 | 0.05 | 0.1 | 0.2 | 1.0 |
+|---|---|---|---|---|---|---|---|---|---|
+| 0.06, 1 | CAMB | +0.02 | +0.03 | +0.06 | +0.11 | +0.13 | +0.15 | +0.16 | +0.16 |
+| 0.06, 1 | EH99 D_cbnu | +0.00 | +0.01 | +0.05 | +0.10 | +0.12 | +0.13 | +0.13 | +0.14 |
+| 0.30, 1 | CAMB | +0.01 | +0.02 | +0.05 | +0.14 | +0.23 | +0.39 | +0.54 | +0.71 |
+| 0.30, 1 | EH99 D_cbnu | +0.00 | +0.01 | +0.03 | +0.14 | +0.23 | +0.40 | +0.54 | +0.68 |
+| 0.60, 2 | CAMB | +0.04 | +0.05 | +0.09 | +0.25 | +0.44 | +0.87 | +1.45 | +2.40 |
+| 0.60, 2 | EH99 D_cbnu | +0.00 | +0.00 | +0.05 | +0.22 | +0.42 | +0.87 | +1.46 | +2.33 |
+
+EH99 eqs. 4, 5, 11-14 (`eh99_growth.py` in this folder) reproduce CAMB's
+neutrino scale dependence to <= 0.07% in D. CAMB's extra +0.02% (z=1) / +0.04%
+(z=2) at k = 1e-3 is k-independent and present at mnu = 0 (horizon-scale,
+not neutrinos); EH99's D_1 has no such term.
+
+Consequence: at mnu = 0.06 eV, D is flat to 0.03% above k = 0.05/Mpc. At
+mnu = 0.3-0.6 eV there is no flat region: D changes by 0.5-1.1% (z = 1)
+and 1-2% (z = 2) between k = 0.05 and 1/Mpc. With mnu sampled to high
+values, any single-k D is off by ~1% for some consumer (sigma(M) and the
+one-loop terms live at k ~ 0.1-1; RSD and the non-Limber term at
+k ~ 3e-3-0.1); the scale-dependent treatment is to use P_cb(k,z) directly —
+the evolving-variance implementation in `sigma_fftlog_implementation.md`.

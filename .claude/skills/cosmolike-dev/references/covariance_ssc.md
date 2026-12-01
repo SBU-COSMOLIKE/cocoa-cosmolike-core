@@ -1,3 +1,5 @@
+DESIGN RECORD — read before changing ssc_cov.c.
+
 # SSC mask and shell-response foundation
 
 `cosmolike/covariances/ssc_cov.c/.h` supplies two convention-explicit

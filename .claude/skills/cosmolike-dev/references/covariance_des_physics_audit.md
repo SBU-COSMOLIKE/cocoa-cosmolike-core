@@ -1,3 +1,6 @@
+DESIGN RECORD — read before validating cluster covariance against the DES
+reference code: the DES code is a convention comparison, not an oracle.
+
 # DES cluster covariance: original code and adopted approximations
 
 Source audit, 2026-10-04. Distinguish a general selected-halo covariance

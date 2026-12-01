@@ -1,3 +1,6 @@
+ARCHIVE — Wynn tail validation sweep (2026-10-06); the evidence behind
+covariance_mass_cutoff.md.
+
 # Wynn extrapolation: stability mechanisms and validation
 
 ## Regression evidence (2026-10-06)

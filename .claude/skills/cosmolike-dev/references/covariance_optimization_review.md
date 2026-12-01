@@ -1,3 +1,6 @@
+ARCHIVE — measurement log of the 2026-10 covariance optimization experiments;
+kept as evidence for the accepted and rejected routes.
+
 # Covariance optimization review, 2026-10-03
 
 Component profiling separates interpolation accuracy, arithmetic cost
@@ -454,9 +457,9 @@ positivity and Fisher/FoM convergence require separate evidence.
 The measured row-batched power reader is integrated in spectra_cov.c and
 used by the Python halo helper and full survey assembler. Roman and LSST build
 the same covariance bindings. Complete supported-model matrices
-have been computed, with separate G, SSC and cNG outputs. The full cold
-runtime and positivity checks are recorded in
-[covariance_full_survey_timing.md](covariance_full_survey_timing.md).
+have been computed, with separate G, SSC and cNG outputs. Current
+production CLI timings with Gaussian non-Limber are recorded in
+[covariance_cli_timing.md](covariance_cli_timing.md).
 The fixed-k radial spline acceleration above remains an independent
 experiment; the full runs evaluate every radial shell directly.
 

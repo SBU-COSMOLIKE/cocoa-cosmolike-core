@@ -1,3 +1,6 @@
+RULE — read before creating a new survey project or transferring a test suite
+to one.
+
 # Transferring the test suite to a new survey project
 
 A new Cosmolike project created from a donor (projects/README.md, "How

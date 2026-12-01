@@ -1,3 +1,5 @@
+DESIGN RECORD — read before changing non_gaussian_cov.c.
+
 # Halo response and trispectrum assembly
 
 `non_gaussian_cov.c/.h` assembles a dimensional halo power response and

@@ -14,7 +14,7 @@
 //      and declare them in halo_wrapper.hpp; restore the bindings and tests
 //      listed there;
 //   4. with massive neutrinos, read
-//      .claude/skills/cosmolike-dev/references/fable_review_neutrino_halos.md
+//      .claude/skills/cosmolike-dev/references/halo_fields_neutrinos.md
 //      (HMcode-2020's split: cold nu, one-halo times (1 - f_nu)^2, two-halo
 //      with the total linear P).
 // The CosmoCov rewrite (cosmolike/covariance) builds its own P_hm next to the

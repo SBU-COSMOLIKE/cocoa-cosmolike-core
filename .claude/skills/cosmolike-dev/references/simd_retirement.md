@@ -1,3 +1,5 @@
+DESIGN RECORD — read before adding any SIMD opt-out or scalar fallback switch.
+
 # Unconditional SIMDe compilation
 
 Production compiles the existing SIMDe paths in optimized and debug builds.

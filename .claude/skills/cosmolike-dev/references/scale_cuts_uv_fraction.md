@@ -1,3 +1,6 @@
+DESIGN RECORD — read before changing gg_kwin, the UV-fraction scale cuts or
+their tests.
+
 # UV-fraction scale cuts of the Fourier C_gg: the IR/UV split
 
 Design and validation record of the physical scale cuts of

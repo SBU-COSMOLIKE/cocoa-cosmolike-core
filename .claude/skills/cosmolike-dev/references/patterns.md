@@ -1,3 +1,5 @@
+RULE — read before optimizing any CosmoLike hot loop.
+
 # CosmoLike optimization patterns
 
 The established, validated transformations. Each one was measured on the

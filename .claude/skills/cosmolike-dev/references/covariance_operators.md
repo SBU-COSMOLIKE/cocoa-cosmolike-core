@@ -1,3 +1,6 @@
+DESIGN RECORD — read before changing operators_cov.c or the angular/Fourier
+band operators.
+
 # Covariance angular-bin and Fourier-band operators
 
 `operators_cov.c/.h` adds geometry-only operators for the existing supplied-

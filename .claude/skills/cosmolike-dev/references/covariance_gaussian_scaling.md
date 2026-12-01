@@ -1,3 +1,5 @@
+DESIGN RECORD — read before changing Gaussian covariance block scheduling.
+
 # Gaussian covariance block scheduling (2026-10-04)
 
 The complete Gaussian wrapper used to visit measured observable pairs

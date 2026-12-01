@@ -4,7 +4,7 @@
 
 The recommended design is a new `cosmolike/fastnc/` module for three-point predictions, with survey configuration and Fisher orchestration outside the numerical kernels. It should preserve Sunao Sugiyama's multipole method and Rafael Gomes's physical models, while changing how shared work is computed, stored, and distributed across processor cores. The source review identifies enough independent work to justify this project. A reduction from tens of seconds to a few seconds is a reasonable **engineering target to test**, rather than a measured outcome of this study.
 
-The comparison must include the direct TATT-branch calculation, current main where it implements the same physics, the proposed C calculation, and the existing upstream emulator when its training domain covers the question. Main contains numerical corrections and alternative algorithms that make it a separate comparison, as explained in [Chapter 9](09_main_branch_reconciliation.md). The emulator already bypasses much of the direct calculation. A C implementation has value as a checked reference, a training-data generator, a predictor outside an emulator's fixed filters, and a source of controlled Fisher derivatives even if it does not beat a trained network in evaluation time. [Rafael's Y6 package](10_desy6_workflow.md) supplies an existing interface through which to compare these calculations for separately specified Y3 and Y6 forecasts.
+The comparison must include the direct TATT-branch calculation, current main where it implements the same physics, the proposed C calculation, and the existing upstream emulator when its training domain covers the question. Main contains numerical corrections and alternative algorithms that make it a separate comparison. The emulator already bypasses much of the direct calculation. A C implementation has value as a checked reference, a training-data generator, a predictor outside an emulator's fixed filters, and a source of controlled Fisher derivatives even if it does not beat a trained network in evaluation time. [Rafael's Y6 package](10_desy6_workflow.md) supplies an existing interface through which to compare these calculations for separately specified Y3 and Y6 forecasts.
 
 ## 1. The calculation should expose its physical stages
 
@@ -114,7 +114,7 @@ Let $`T_1`$ be the time of a specified one-core calculation, and let $`p`$ be th
 T_{10}=T_1\left[(1-p)+\frac{p}{10}\right].
 ```
 
-The first term remains serial. The second shares the independent work among ten cores. The following arithmetic assumes a hypothetical one-core time of 40 seconds. The thread allocation behind the user's starting estimate has not been verified; if that run already used parallel execution, its time cannot be divided by ten again. No timing was performed for this study, and the published four-bin timing is not a measurement of the inspected TATT revision.
+The first term remains serial. The second shares the independent work among ten cores. The following arithmetic assumes a hypothetical one-core time of 40 seconds. The thread allocation behind the starting estimate has not been verified; if that run already used parallel execution, its time cannot be divided by ten again. No timing was performed for this study, and the published four-bin timing is not a measurement of the inspected TATT revision.
 
 | Assumed parallel fraction | Ideal ten-core time from 40 s | Ideal speedup |
 |---|---:|---:|

@@ -1,3 +1,6 @@
+DESIGN RECORD — read before changing covariance spectra multipole batching or
+storage.
+
 # Bounded multipole storage for covariance spectra
 
 ## Why the high-boost test needed batching

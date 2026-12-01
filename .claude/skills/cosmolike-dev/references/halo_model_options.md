@@ -1,3 +1,6 @@
+DESIGN RECORD — read before changing like.halo_model options in halo.c or
+exposing them to new consumers.
+
 # Halo-model option menu, 2026-10-08
 
 Concentration, mass-function and halo-bias choices allow comparisons with
@@ -56,7 +59,7 @@ its D_cb^1.15 neutrino treatment; Duffy has no growth factor at all).
 Exposing these choices to cluster runs requires either a guard on the
 unsupported combination or an explicit physical model and validation.
 
-Caveat 2 (halo batch, 0a761b5; Fable-verified): selecting
+Caveat 2 (halo batch, 0a761b5): selecting
 HALO_BIAS_SHETH_MO_TORMEN_2001 also RESCALES the default Tinker 2010
 mass function, because tinker_alpha normalizes int b f dnu = 1 with the
 selected bias: alpha = 0.3207 at z = 0 instead of 0.3684 (-13 percent;

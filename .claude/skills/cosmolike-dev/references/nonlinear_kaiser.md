@@ -1,3 +1,6 @@
+DESIGN RECORD — read before changing the nonlinear Kaiser terms or
+use_nonlinear_kaiser_GG.
+
 # The nonlinear Kaiser terms of the non-Limber gg engines
 
 The switch `use_nonlinear_kaiser_GG` (cosmo2D.c; setter

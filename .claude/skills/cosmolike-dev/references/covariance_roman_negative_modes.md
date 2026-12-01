@@ -1,3 +1,6 @@
+DESIGN RECORD — read before changing Roman non-Gaussian covariance assembly or
+copying NG blocks between lens pairs.
+
 # Roman covariance negative-mode review, 2026-10-03
 
 ## The delivered matrix

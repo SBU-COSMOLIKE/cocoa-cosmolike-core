@@ -1,13 +1,12 @@
+ARCHIVE — diagnostic SSC/cNG survey-projection measurements, kept as
+numerical provenance; production accuracy is judged by covariance_accuracy.md.
+
 # SSC/cNG survey projection: preliminary measurements
 
-**Accuracy policy update (2026-10-03):** historical mentions below of a
-1e-6 production refinement gate are superseded by
-[the FoM-based protocol](covariance_accuracy.md). The measurements are
-retained; small-entry relative errors are diagnostics, not a universal
-production blocker.
-
-This is a Phase-0 diagnostic, **not a production covariance** and not the
-full study acceptance gate. The external code in
+This is a Phase-0 diagnostic, **not a production covariance**. Production
+accuracy is judged by [the FoM-based protocol](covariance_accuracy.md); the
+per-entry refinement numbers below are diagnostics, not a universal
+production blocker. The external code in
 `test/covariance_reference/` connects the tested halo, angular, response
 and projection components without modifying a project covariance.
 
@@ -23,7 +22,7 @@ The raw mask file is `inputs/cap_mask_cl.txt`, with L=0..4096 and
 C_0=Omega^2/(4 pi). The [pair-geometry calculation](covariance_mask.md)
 implements noise geometry from this same raw-mask convention. It finds that
 the pilot's cutoff leaves 1.05e-5 pair-area error and up to 1.30e-6 SSC shell
-error; the full survey gate must include a refined mask. This diagnostic
+error; a production run must use a refined mask. This diagnostic
 archive retains its original cutoff so the results remain reproducible.
 
 The diagnostic uses 24 logarithmic band centers from ell=30 to 50000,
@@ -86,8 +85,9 @@ changes total-covariance generalized eigenvalues to
 [0.99980428, 1.00020527]. Component changes divided by the diagonal scale
 are 6.03e-6 (G), 2.02e-3 (isotropic SSC), 4.51e-3 (projected SSC), and
 5.28e-4 (cNG). Relative changes of individual near-zero SSC entries can
-be much larger. This **fails** the study's 1e-6 elementwise refinement
-criterion; numerical settings and the full contract must not be frozen.
+be much larger. Individual components are therefore not converged at the
+1e-6 elementwise level; these numerical settings must not be frozen as
+converged.
 
 Separate real-CAMB angular tests at a=0.35,0.6,0.9,0.99, with multipoles
 through 50000, show that 512 to 1024 nodes per graded angular panel changes
@@ -108,8 +108,8 @@ SSC and 7.68e-8 in cNG on the diagonal scale: radial sampling dominates
 this diagnostic. An external experiment differentiating a cubic lnP(lnk)
 interpolant through the same CAMB nodes reduces the projected-SSC radial
 change from 4.51e-3 to 2.83e-4. This implicates the discontinuous supplied
-slope, but does not meet the gate or justify a production interpolation
-change. Neither experiment changes a production default.
+slope, but does not by itself justify a production interpolation change.
+Neither experiment changes a production default.
 
 Using that smooth interpolant consistently for every linear power in the
 tree terms reduces the 64-to-128 radial change in cNG to 1.80e-5. Raising
@@ -117,7 +117,7 @@ the radial count from 128 to 256 then changes G by 3.16e-6, isotropic SSC
 by 8.76e-6, projected SSC by 1.13e-5 and cNG by 6.49e-6 on the diagonal
 scale. Total generalized eigenvalues are [0.99999463, 1.00000473]. This
 is a promising numerical route, still outside production and still short
-of the componentwise gate. It adds no change to the data-vector reader.
+of 1e-6 componentwise refinement. It adds no change to the data-vector reader.
 The experiment lives in `smooth_power_inputs.py`; its paired runs and
 comparison are `survey_projection_smooth*` and `smooth_power*_refinement`.
 
@@ -138,8 +138,8 @@ than its relative error because a cumulant need not satisfy the covariance
 correlation bound by itself. Near-zero SSC cross terms remain more sensitive
 than the bulk matrix. Total generalized eigenvalues are
 [0.9999995283, 1.0000010424], and the refined total correlation minimum is
-0.00638893. The Gaussian and cNG per-entry checks pass for this finite test;
-SSC and the full study gate still do not. This is a radial/mask refinement,
+0.00638893. The Gaussian and cNG per-entry changes are below 1e-6 for this finite
+test; the SSC entries are not. This is a radial/mask refinement,
 not a convergence certificate for every other accuracy knob or cosmology.
 
 Reproduce with `compare_survey_refinement.py`, using the

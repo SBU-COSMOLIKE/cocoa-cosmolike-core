@@ -1,3 +1,5 @@
+RULE — read before any 3PCF work in cosmolike/3pcf/ or projects/des_3pcf.
+
 # Three-point predictions and covariance
 
 The numerical port lives in `cosmolike/3pcf/`. It predicts the physical
@@ -452,9 +454,9 @@ Read the convention checks before combining coefficients across codes.
 |---|---|
 | Mean physics, interpolation and integral reductions | [12: physical identities](threepcf_study/12_second_pass_physics.md), [13: numerical boundaries](threepcf_study/13_second_pass_numerics.md), [20: full-filter reductions](threepcf_study/20_further_data_vector_reductions.md), [21: finite-estimator adjoint](threepcf_study/21_further_execution_and_cache_design.md) |
 | Covariance physics and simulation corrections | [15: CPU covariance port](threepcf_study/15_analytic_covariance_cpu_port.md), [17: core mechanisms](threepcf_study/17_cosmolike_covariance_cpu_transfer.md), [18: precision matrix expansion](threepcf_study/18_precision_matrix_expansion.md), [19: integral reductions](threepcf_study/19_further_covariance_reductions.md), [22: stress tests](threepcf_study/22_stress_test_of_reductions.md) |
-| Ownership, persistent arrays, OpenMP and SIMD | [8: allocation/refill keys](threepcf_study/08_static_cache_design.md), [14: core integration](threepcf_study/14_second_pass_integration.md), [23: execution and memory](threepcf_study/23_unified_execution_and_memory_plan.md), [24: priorities and acceptance](threepcf_study/24_priorities_and_acceptance.md) |
-| Upstream versions, conventions and credit | [9: main/TATT reconciliation](threepcf_study/09_main_branch_reconciliation.md), [10: Y6 workflow](threepcf_study/10_desy6_workflow.md), [11: pinned sources and notices](threepcf_study/11_sources_and_credits.md) |
-| Survey reproduction and Fisher interpretation | [1: scientific targets](threepcf_study/01_physics_and_reproduction.md), [5: joint forecasts](threepcf_study/05_covariance_fisher_des_y6.md), [6: acceptance sequence](threepcf_study/06_work_plan_and_acceptance.md), [16: Fisher execution](threepcf_study/16_fisher_execution_checks.md) |
+| Ownership, persistent arrays, OpenMP and SIMD | [8: allocation/refill keys](threepcf_study/08_static_cache_design.md), [14: core integration](threepcf_study/14_second_pass_integration.md), [23: execution and memory](threepcf_study/23_unified_execution_and_memory_plan.md) |
+| Upstream versions, conventions and credit | [10: Y6 workflow](threepcf_study/10_desy6_workflow.md), [11: pinned sources and notices](threepcf_study/11_sources_and_credits.md) |
+| Survey reproduction and Fisher interpretation | [1: scientific targets](threepcf_study/01_physics_and_reproduction.md), [5: joint forecasts](threepcf_study/05_covariance_fisher_des_y6.md), [16: Fisher execution](threepcf_study/16_fisher_execution_checks.md) |
 
 ## Verification and remaining scientific work
 

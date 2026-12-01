@@ -1,12 +1,13 @@
+RULE — read before adding a cached static, a setter, a C++ singleton or any
+file-scope state, and before reviewing a patch that touches one.
+
 # Out-of-date state: the invalidation rule and the setting-sequence tests
 
 Why the compiled code can serve out-of-date numbers, or overflow, when
 a notebook changes settings in one process without restarting, and the
 rule that prevents it. Read this before adding a cached static, a
 setter, a C++ singleton, or any file-scope state, and before reviewing
-a patch that touches one. The audit behind it is the notebook-safety
-review of 2026-11-14 (six code audits plus a synthesis; the fix plan
-lives with the review records, not here).
+a patch that touches one.
 
 Vocabulary. A **nonce** is a `double` field such as `cosmology.random`
 or `Ntable.random` holding a fresh random draw; a setter redraws it
@@ -21,7 +22,7 @@ the **refill tier** is the block that rewrites their contents.
 The notebook workflow changes settings between evaluations - bin
 counts, pair lists, accuracy knobs, the IA or bias model, the run
 mode, a baryon scenario, non-Limber caps - with no `initial_setup`
-and no restart. Every failure the audits found has one of three
+and no restart. Every observed failure has one of three
 shapes:
 
 - an allocation tier that does not see a size change: the refill tier
@@ -67,7 +68,7 @@ covered from both sides: a caller that resizes the samples but skips
 `init_ntomo_powerspectra` is caught by the per-cache size compare,
 and a future cache whose author forgets a size key is caught by the
 safety-net bump. Either alone leaves one direction open, which is
-exactly how the audited gaps arose.
+exactly how the observed gaps arose.
 
 ## The radial endpoint
 
@@ -110,7 +111,7 @@ The import/validation checks are in `dev_scripts/testing_threads/`.
 
 ## The failure classes, with one example each
 
-Each example is written as the audit found it; the Status section
+Each example is written as it was found; the Status section
 lists the commit that closed it.
 
 - **An allocation keyed on `Ntable.random` but sized by a bin
@@ -213,7 +214,7 @@ deep suites.
 
 ## Status
 
-Every restoration of the audit is in the tree. Landed
+Every fix below is in the tree. Landed
 (cosmolike_core, branch `lowrank_fftlog`), by clause:
 
 Earlier fixes:

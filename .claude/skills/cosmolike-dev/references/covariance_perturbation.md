@@ -1,3 +1,5 @@
+DESIGN RECORD — read before changing perturbation_cov.c.
+
 # cNG perturbation-theory angular averages
 
 `perturbation_cov.c/.h` implements the three planar tree-level averages

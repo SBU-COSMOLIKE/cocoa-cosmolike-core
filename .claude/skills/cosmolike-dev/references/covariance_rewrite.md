@@ -1,3 +1,6 @@
+RULE — the covariance architecture contract; read before any covariance C,
+interface or assembly change.
+
 # Covariance architecture, physical conventions and validation
 
 Covariance construction combines supplied survey inputs, spectra and halo

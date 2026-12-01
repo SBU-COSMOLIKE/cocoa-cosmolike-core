@@ -1,3 +1,6 @@
+RULE — read before changing 3PCF notebooks, the shared plotting folder or
+original-code comparisons.
+
 # Three-point notebooks, plotting and source comparisons
 
 Read this for the shared plotting folder, DES notebook workflows or live
@@ -473,7 +476,7 @@ methods paper arXiv:2503.03964.
 
 The matched row definitions contain 400 xi and 80 Map3 entries. Their source
 columns match the selected simulated reference, including twelve negative
-samples in the first bin. The explicitly authorized demonstration processing
+samples in the first bin. The explicitly labeled demonstration processing
 clips and normalizes a derived file with a separate record; it is not an
 official recalibration. Use the separately paired joint covariance. Extra
 headers in the observed two-point file's own covariance do not define a

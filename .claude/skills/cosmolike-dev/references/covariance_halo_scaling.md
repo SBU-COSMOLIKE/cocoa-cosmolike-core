@@ -1,3 +1,6 @@
+DESIGN RECORD — read before changing the shared covariance halo table
+scheduling.
+
 # Shared covariance halo tables
 
 Implemented and checked on 2026-10-04. This changes scheduling and omits

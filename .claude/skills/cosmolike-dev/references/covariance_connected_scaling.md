@@ -1,3 +1,6 @@
+DESIGN RECORD — read before changing connected (cNG) covariance block
+scheduling.
+
 # Connected covariance block scheduling
 
 Measured on 2026-10-04, Apple M2 Pro. This changes the scheduling of the

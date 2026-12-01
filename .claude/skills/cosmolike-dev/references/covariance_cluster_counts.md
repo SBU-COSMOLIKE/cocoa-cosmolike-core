@@ -1,3 +1,6 @@
+DESIGN RECORD — read before changing the cluster count-response covariance
+component.
+
 # Cluster count responses: first integration boundary
 
 ## Scope

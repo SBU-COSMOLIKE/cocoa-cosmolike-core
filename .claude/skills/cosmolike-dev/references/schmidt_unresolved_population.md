@@ -1,3 +1,6 @@
+ARCHIVE — alternative-model study; the production prescription remains Wynn
+extrapolation with residual response completion.
+
 # Archived study: an effective unresolved halo population
 
 The production prescription remains Wynn extrapolation with residual

@@ -1,3 +1,6 @@
+ARCHIVE — production CLI covariance timing measurements (2026-10-05); the
+provenance of published timings.
+
 # Production CLI covariance timings, 2026-10-05
 
 Apple M2 Pro, macOS 13.7.5; eight OpenMP workers, BLAS fixed to one.

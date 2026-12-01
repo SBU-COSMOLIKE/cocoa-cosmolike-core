@@ -1,3 +1,6 @@
+DESIGN RECORD — read before changing the low-rank non-Limber gg engine or the
+gg cross-pair support in cosmo2D.c.
+
 # Thin-bin galaxy clustering: the low-rank non-Limber gg engine and the gg cross pairs
 
 Design record of the two thin-bin clustering extensions of `cosmo2D.c`:

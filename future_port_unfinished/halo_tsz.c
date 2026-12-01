@@ -15,7 +15,7 @@
 //   3. move the wrappers of halo_tsz_wrapper.cpp back into halo_wrapper.cpp
 //      and declare them in halo_wrapper.hpp;
 //   4. before using p_my/p_yy with massive neutrinos, read
-//      .claude/skills/cosmolike-dev/references/fable_review_neutrino_halos.md:
+//      .claude/skills/cosmolike-dev/references/halo_fields_neutrinos.md:
 //      their k_s damping is HMcode-2020's, whose fitted variable is the cold
 //      sigma8(z).
 // cosmo2d_tmp.c (this folder) holds unfinished C_l builders that call them.

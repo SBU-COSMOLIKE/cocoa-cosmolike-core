@@ -1,12 +1,17 @@
-# Literature review: P_cb vs P_mm in the halo model with massive neutrinos
+DESIGN RECORD — read before changing the halo-model field choices (P_cb vs
+P_mm), the mass function, halo bias or concentration in halo.c/halo_cluster.c
+with massive neutrinos.
 
-Source snapshot: the 2026-10-02 single a=1 sigma^2(M) table (cosmo3D.c:1983, header
-cosmo3D.c:1740-1975) and its consumers in
-`/Users/vivianmiranda/data/COCOA/september2026/test/cocoa/Cocoa/external_modules/code/cosmolike_core/cosmolike/halo.c`.
-Claims are tagged VERIFIED against the cited sources or NOT VERIFIED
-(inference or unconfirmed evidence). The code map below describes that
-snapshot; `sigma_fftlog_implementation.md` and `halo_model_options.md`
-describe the evolving-variance implementation and expanded option menu.
+# Halo fields with massive neutrinos: P_cb vs P_mm, and the concentration growth
+
+Literature evidence for which density field each halo-model consumer should
+use with massive neutrinos, and which growth factor belongs in the
+Bhattacharya 2013 concentration fit. The code map references the 2026-10-02
+single a=1 sigma^2(M) table (cosmo3D.c:1983, header cosmo3D.c:1740-1975) and
+its consumers in `cosmolike/halo.c`; `sigma_fftlog_implementation.md` and
+`halo_model_options.md` describe the evolving-variance implementation and
+expanded option menu that replaced it. Claims are tagged VERIFIED against the
+cited sources or NOT VERIFIED (inference or unconfirmed evidence).
 Notation: "cb" = CDM+baryons; $f_\nu=\Omega_\nu/\Omega_m$; $\nu=\delta_c/\sigma$.
 
 ## 1. Halo mass function: universal in sigma_cb, not sigma_m
@@ -50,11 +55,11 @@ Notation: "cb" = CDM+baryons; $f_\nu=\Omega_\nu/\Omega_m$; $\nu=\delta_c/\sigma$
   below), (ii) Castorina Fig. 2 / Costanzi Fig. 1 showing the $\sigma_m$ curves
   departing from the measured HMF where the $\sigma_{cb}$ curves track it, and
   (iii) the exponential-tail sensitivity (IT12 factor ~2 at 5e15, 0.1 eV), which
-  is the same lever arm as the independent CAMB check in `growth_factor_measurements.md` (0.1-0.9% growth error ->
-  ~20% in Tinker counts at 1e15, z=1). The direction is unambiguous: using
-  total-matter sigma *and* total-matter D(a) underpredicts counts and breaks
-  universality. VERIFIED for (i)-(iii) as cited; the 20% number is a local
-  numerical measurement, not a literature result.
+  is the same lever arm as the independent CAMB check in `growth_factor.md`
+  (0.1-0.9% growth error -> ~20% in Tinker counts at 1e15, z=1). The direction
+  is unambiguous: using total-matter sigma *and* total-matter D(a) underpredicts
+  counts and breaks universality. VERIFIED for (i)-(iii) as cited; the 20% number
+  is a local numerical measurement, not a literature result.
 
 ## 2. Halo bias: scale-independent and universal only relative to cb
 
@@ -172,19 +177,21 @@ Practice in current analyses/codes:
   uses $\sigma_{8,cc}(z)$. VERIFIED (2005.00009 Secs. 2 and 5, Table 2;
   2009.01858 Table 2). Side observation from the code: halo.c approximates
   $\sigma_8(z)$ as (table $\sigma_8$) x a; HMcode-2020 wants $\sigma_{8,cc}$
-  *evolved with the growth factor*; under HALO_FIELD_CB the table gives the
-  right field, and replacing a by D(a) would match the paper more closely
+  *evolved with the growth factor*; with a cb table that is the right field, and
+  replacing a by D(a) would match the paper more closely
   (code reading, halo.c:4266; the a-vs-D gap is a separate small approximation,
   NOT a literature claim).
 
 ## 5. halo.c parameterizations vs the state of the art
 
-Implemented options (read from halo.c): HMF: `HMF_TINKER_2010` only
+Implemented options at the 2026-10-02 snapshot (read from halo.c):
+HMF: `HMF_TINKER_2010` only
 (fnu_params_at, halo.c:619-635; Tinker 2010 Eqs. 8-12, evolution frozen at
 z=3); bias: `HALO_BIAS_TINKER_2010` only (halo.c:275-291); concentration:
 `CONCENTRATION_BHATTACHARYA_2013` only (halo.c:677-700,
 $c=9.0\,\nu^{-0.29}D^{1.15}$, $\Delta=200\bar\rho$ full sample); plus
 `bias_norm` (halo.c:756+) enforcing $\int b f\,d\nu=1$. VERIFIED (file read).
+The expanded option menu added later is in `halo_model_options.md`.
 
 (a) Mass function. Tinker 2008/2010 with $\sigma_{cb}$ is the standard and is
 *accurate as a neutrino response*: <1% in $\mathcal{R}$ for
@@ -198,8 +205,8 @@ $10^{14}M_\odot/h$, z=0, for $M_{200c}$ (abstract, VERIFIED); Aemulus-nu HMF
 emulator (Shen et al. 2024, 2410.00913): Tinker08 + cb prescription is
 "significantly" less accurate/precise than the emulator and its cosmology
 response depends on the fiducial (their Fig., Sec. "Design", VERIFIED).
-Recommendation: keep Tinker 2010 + $\sigma_{cb}$ (and cb growth in
-$\nu(M,a)$) as the cb-aware baseline; for cluster-count *calibration* accuracy,
+Assessment: Tinker 2010 + $\sigma_{cb}$ (and cb growth in
+$\nu(M,a)$) is the cb-aware baseline; for cluster-count *calibration* accuracy,
 the Castro 2023 fit or an emulator (Mira-Titan, Aemulus-nu) is the current
 state of the art — but that is an orthogonal (massless-baseline) upgrade.
 
@@ -213,14 +220,14 @@ Sec. 4 above); HMcode-2020 computes the formation redshift from
 $\sigma_{cc}$ and converts $m_\nu$ to CDM in the Dolag term (VERIFIED).
 Diemer & Joyce 2019 (1809.07326): c(nu, n_eff, alpha_eff) model, 5% in
 LCDM/scale-free (abstract, VERIFIED); its neutrino usage (Colossus): NOT
-VERIFIED. Recommendation: Bhattacharya 2013 is adequate at the current accuracy
-*provided* nu is built from $\sigma_{cb}$ and a cb growth factor — i.e. the
-HALO_FIELD_CB table plus a cb D(a); the residual error from c(M) itself (tens
-of %) dwarfs the neutrino subtlety in the 1-halo term. For a future upgrade,
-Diemer & Joyce 2019 with cb-based nu is the better-motivated choice
-(the cb-based-nu extension itself: inference, NOT VERIFIED).
+VERIFIED. Assessment: Bhattacharya 2013 is adequate at the current accuracy
+*provided* nu is built from $\sigma_{cb}$ and a cb growth factor — the residual
+error from c(M) itself (tens of %) dwarfs the neutrino subtlety in the 1-halo
+term. For a future upgrade, Diemer & Joyce 2019 with cb-based nu is the
+better-motivated choice (the cb-based-nu extension itself: inference, NOT
+VERIFIED).
 
-## 6. Consumer-by-consumer recommendation
+## 6. Consumer-by-consumer field assignment
 
 | Consumer (halo.c / halo_cluster.c) | Field for sigma(M), rho, nu | Evidence |
 |---|---|---|
@@ -228,7 +235,7 @@ Diemer & Joyce 2019 with cb-based nu is the better-motivated choice
 | Tinker fnu + halo bias + bias_norm (halo.c:641, 275, 756) | cb throughout, consistently (same nu in f, b and the $\int bf=1$ norm) | Strong, VERIFIED: 1311.1212 Figs. 2, 9; 1311.0866 Sec. 3 |
 | HOD tables, p_gg 2-halo (halo.c:3408, 5624) | halo statistics from cb; 2-halo $b^2 P_{cb}$ (not $b^2P_{mm}$) | Strong for the principle, VERIFIED: 1311.0866 Sec. 4 (HOD on CDM halos); 1807.04672; 2004.10607. Current code multiplies total-matter nonlinear Pdelta (halo.c:5352, 5803); DES Y3 validated that this is harmless at Y3 precision (2105.13548) |
 | p_gm / gamma_t (halo.c:5089) | mixed: galaxies cb, lensing total: $P_{gm}=b\,P_{cb,m}$; 1-halo with the total-matter halo profile | Medium: assembled from VERIFIED pieces ($P_{hm}=b_cP_{cm}$, 1311.1212); no single reference states the gamma_t form |
-| Cosmic shear / p_mm, p_my, p_yy (halo.c:3749, 4092, 4498) | observable is total matter; best halo-model internals: cold mass function/bias/concentration, 1-halo $\times(1-f_\nu)^2$, 2-halo $=P^{lin}_{mm}$ (total) | Strong, VERIFIED: 1410.6813; 2009.01858 Sec. 2. The current refusal of HALO_FIELD_CB ("I11^2 P_lin has no cb form") is over-cautious: HMcode-2020 gives exactly the cb-internals + total-P_lin recipe |
+| Cosmic shear / p_mm, p_my, p_yy (halo.c:3749, 4092, 4498) | observable is total matter; best halo-model internals: cold mass function/bias/concentration, 1-halo $\times(1-f_\nu)^2$, 2-halo $=P^{lin}_{mm}$ (total) | Strong, VERIFIED: 1410.6813; 2009.01858 Sec. 2. HMcode-2020 gives exactly the cb-internals + total-P_lin recipe |
 | HMx damping k_s (halo.c:4238, 4267) | $\sigma_{8,cc}(z)$ (cold) per the source of the fit, HMcode-2020 Table 2 | Strong, VERIFIED: 2009.01858 Table 2 |
 | conc() Bhattacharya (halo.c:677-700) | nu from $\sigma_{cb}$ + cb growth | Medium: 1410.6813 (LCDM c(M) fine for cb halos), 2009.01858 ($\sigma_{cc}$ in z_f); no dedicated nu-c(M) calibration read |
 | Halo-model IA (ia_tables, halo.c:7166) | halo statistics (f, b, c) from cb; tidal field is total matter | Inference only, NOT VERIFIED: no paper on cb vs m in halo-model IA was read |
@@ -236,10 +243,177 @@ Diemer & Joyce 2019 with cb-based nu is the better-motivated choice
 Bottom line: every consumer that counts or weights *halos* (counts, bias, HOD,
 concentration, IA occupation) belongs on the cb field with a cb growth factor;
 only the *linear spectrum in 2-halo terms of total-matter observables* (shear,
-y-cross) should stay total-matter, which is precisely HMcode-2020's split. The
-single a=1 sigma^2 table rescaled by the total-matter D(a) at
-$k_0=5\times10^{-4}$/Mpc reproduces neither convention exactly in HALO_FIELD_CB
-mode: the table field is cb but the growth is total-matter and scale-fixed,
-which is the 0.1-0.9% (growth) -> up to ~20% (counts at 1e15, z=1) effect the
-group measured; the literature-standard cure is $\sigma_{cb}(M,z)$ grown with
-the cb growth at halo scales (Castro 2023 operational definition, VERIFIED).
+y-cross) should stay total-matter, which is precisely HMcode-2020's split. A
+single a=1 sigma^2 table rescaled by a total-matter D(a) at a horizon-scale
+$k_0$ reproduces neither convention: the table field may be cb but the growth is
+total-matter and scale-fixed, which is the 0.1-0.9% (growth) -> up to ~20%
+(counts at 1e15, z=1) effect measured in `growth_factor.md`; the
+literature-standard cure is $\sigma_{cb}(M,z)$ grown with the cb growth at halo
+scales (Castro 2023 operational definition, VERIFIED). That cure is what
+`sigma_fftlog_implementation.md` implements.
+
+## 7. Which D(z) is in Bhattacharya et al. 2013 (1112.5479)
+
+Code reference: conc(), `cosmolike/halo.c:677-700`.
+
+- The fit (their Table "c(nu)-nu fitting formulae", Sec. 4.2): for
+  $\Delta=200\rho_b$ (the halo.c definition), full sample,
+  $c = D(z)^{1.15}\,9.0\,\nu^{-0.29}$; relaxed: $D^{1.2}\,10.1\,\nu^{-0.34}$.
+  $\nu=\delta_c(z)/\sigma(M,z)$ with $\delta_c=1.673$ for the reference
+  cosmology, "varying only mildly"; their $\nu$-$M$ fit is
+  $\nu(M,z)\approx\frac{1}{D(z)}[1.12(M/5\times10^{13}\mathrm{M}_\odot/h)^{0.3}+0.53]$,
+  i.e. in their system $\sigma(M,z)=\sigma(M,0)D(z)$ with one and the same
+  scale-independent linear growth $D$, normalized $D(0)=1$ (required for the
+  z=0 amplitude 9.0 and the 1/D form of the $\nu$-$M$ fit to be mutually
+  consistent). VERIFIED (1112.5479 Sec. 4.2, Table tab:fit).
+- Cosmologies and sigma: the calibration suite is the massless WMAP7-like
+  reference LCDM (GS/HACC runs) plus 18 massless Coyote wCDM models
+  ($(1.3\,$Gpc$)^3$, Gadget-2; wCDM concentrations rescaled by 1.05 for force
+  resolution). All runs are neutrino-free, so "total matter" = cb and
+  $\sigma(M,z)$ is the total-matter variance of massless cosmologies; the
+  question "total or cb sigma" does not arise inside the paper. VERIFIED
+  (1112.5479 Sec. 5, Table table_wcdm; abstract).
+- Physical role of $D^{1.15}$: it is the redshift evolution of the amplitude of
+  the c-nu relation at fixed $\nu$ (the c-M relation flattens with z; in
+  c-nu form the shape is constant and only the amplitude drops). Measured
+  evolutions: $c_{200}(\nu)\sim D^{0.54}$, $c_{vir}\sim D^{0.9}$,
+  $c_{200\rho_b}\sim D^{1.15}$ (the $\Delta$ definition absorbs different
+  amounts of background evolution). VERIFIED (1112.5479 Sec. 4.2 and
+  Fig. c-Mnu). The c-nu relation is NOT universal across cosmology: +-20%
+  over the wCDM space while D itself varies by <5% there — they explicitly
+  note that a Dolag-style growth-ratio multiplier cannot explain the
+  cosmology dependence. VERIFIED (1112.5479 Sec. 5, Fig. meancwcdm).
+- How D was computed numerically in their analysis (ODE vs fit): not stated in
+  the sections read. NOT VERIFIED.
+
+So: in B13 there is a single growth function, entering twice — through
+$\nu\propto 1/D$ and through the $D^{1.15}$ prefactor. Net sensitivity of the
+$200\rho_b$ full-sample fit to D at fixed $\sigma(M,0)$:
+$$c\;\propto\;\nu^{-0.29}D^{1.15}\;\propto\;D^{0.29}\,D^{1.15}=D^{1.44}.$$
+(The exponent 1.44 follows algebraically from the cited fit.)
+
+## 8. c(M,z) in simulations WITH massive neutrinos
+
+- Mummery et al. 2017 (1702.02064, BAHAMAS/cosmo-OWLS): neutrino
+  free-streaming lowers the amplitude of the c-M relation with "no significant
+  effect" on profile shapes inside $r_{200}$; the amplitude drop is driven by
+  the halo-mass reduction above $\log M_{200c}\simeq14.5$ and by a slight
+  scale-radius increase below; neutrino and baryon effects multiply
+  independently to few-% accuracy. Their Duffy-form fits
+  ($c=A(M/10^{14}\mathrm{M}_\odot)^B(1+z)^C$, DM-only runs, WMAP9 block):
+  $A = 4.553,\,4.498,\,4.411,\,4.329,\,4.055$ for the five neutrino runs in
+  increasing $\Sigma m_\nu$ (labels nua-nue; the text identifies nua as the
+  massless baseline; BAHAMAS masses 0.06-0.48 eV for the rest — label-to-mass
+  map inferred, NOT VERIFIED beyond that). That is a monotonic ~11% drop in
+  amplitude from 0 to the heaviest run, i.e. roughly 20-25% per eV, with B and
+  C nearly unchanged. VERIFIED (1702.02064 abstract; Sec. 4 "Halo structure";
+  Appendix Table tab:DuffyABC), except the stated label-mass mapping.
+- Brandbyge et al. 2010 (1004.4105 Sec. 3.2): at matched total mass
+  ($10^{13}\mathrm{M}_\odot$), massive neutrinos lower the inner density
+  ($r\lesssim100\,h^{-1}$kpc) and raise it outside: lower concentration,
+  explained by later formation ($c\propto1/a_c$) because the linear transfer
+  function is suppressed. Their $\delta_\nu=0$ experiment (0.6 eV): removing
+  the neutrino *perturbations* lowers the halo density a further 3-4%, i.e.
+  neutrino clustering partially counteracts the background effect — a
+  Boltzmann-code cb growth (which includes the neutrino source term in the cb
+  equations) captures this; a pure background rescaling does not. VERIFIED
+  (1004.4105 Sec. 3.2, Fig. relative_profiles).
+- Massara et al. 2014 (1410.6813 Sec. 4.2): for cb halos in their neutrino
+  sims the concentration "is well described by the standard formula" of the
+  LCDM case — i.e. an unmodified massless c(M) applied to cb halos works at
+  their accuracy. VERIFIED (1410.6813 Sec. 4.2, text at Eq. 37).
+- Ichiki & Takada 2012 (1108.4688 Sec. 3.2): the neutrino effect on collapse is
+  captured by the cb linear growth; nonlinear neutrino clustering is unlikely
+  to change the internal mass distribution of halos. VERIFIED (1108.4688
+  Sec. 3.2, first paragraph).
+- HMcode-2020 (2009.01858, Sec. "HMcode 2020"): the only widely used model
+  with an explicit, documented neutrino treatment of concentration. Formation
+  redshift from $\frac{g(z_f)}{g(z)}\sigma_{\mathrm{cc}}(\gamma M,z)=\delta_c(z)$ —
+  the *cold* variance; for scale-dependent growth they use the linear growth
+  "in the large-scale limit with neutrinos clustered along with CDM" as the
+  time variable $g(z)$; the Dolag correction's LCDM-equivalent converts the
+  neutrino mass into CDM. VERIFIED (2009.01858 Sec. 4, Eqs.
+  concentration_mass, formation_redshift, Dolag_correction).
+- DEMNUni, Quijote, Mira-Titan, Euclid neutrino code comparison, Bayer et al.,
+  Ishiyama (Uchuu), Hagstotz et al.: no dedicated c(M, m_nu) calibration
+  was identified in the 2026-10-02 literature review. This limited search
+  does not establish absence of such a calibration. NOT VERIFIED.
+  HMcode-2016 (1602.02154) neutrino details: not read. NOT VERIFIED.
+
+None of the above expresses c(M, m_nu) through a *total-matter* growth; where
+a field is specified it is cb/cold (Massara, HMcode-2020), and where the
+mechanism is analyzed it is the cb formation history (Brandbyge, Ichiki &
+Takada).
+
+## 9. Which D for c = A nu^a D^b with neutrinos?
+
+- Direct literature answer: **no paper addresses which growth factor to insert
+  in the Bhattacharya (or any $A\nu^aD^b$) fit in a massive-neutrino
+  cosmology.** The fit was never calibrated with neutrinos; the choice is an
+  extrapolation whichever D is used. (Plain statement; absence NOT VERIFIED
+  beyond the searches done.)
+- Best-supported choice by consistency: in B13 the D in the prefactor and the
+  D in $\nu$ are the same function, the one that carries $\sigma(M,z)$ from
+  z=0 to z. Under the cb prescription that function is the cb growth at halo
+  scales, $D_{cb}(z)\equiv\sigma_{cb}(M,z)/\sigma_{cb}(M,0)$ (mildly
+  mass-dependent; a single $D_{cb}$ at a representative halo-scale k is the
+  practical version). This is also HMcode-2020's logic: cold variance carries
+  the physics, a single growth function is only a time-translation device.
+  VERIFIED precedents as cited in Sec. 8; the application to B13 specifically
+  is inference, NOT VERIFIED.
+- Size of the choice: with the CAMB measurements in `growth_factor.md`
+  ($D_{cb}$ at halo scales vs total-matter D at $k_0=5\times10^{-4}$/Mpc
+  differing by 0.1-0.9% for $m_\nu=0.06$-0.6 eV at z=0.3-1), the full
+  sensitivity $c\propto D^{1.44}$ (prefactor $D^{1.15}$ plus
+  $\nu^{-0.29}\propto D^{+0.29}$) gives **0.14-1.3% in c** between the two
+  growth choices (the prefactor-only sensitivity gives 0.1-1.0%). For
+  comparison, all VERIFIED error scales of the same quantity are larger:
+  +-20% cosmology non-universality of c-nu (1112.5479 Sec. 5),
+  $\sigma_c=0.33c$ per-halo scatter (1112.5479 Sec. 4.3), 10-20% systematic
+  spread between simulation analyses and a 1.05 force-resolution rescale
+  (1112.5479 Secs. 4.1, 5), ~11% physical neutrino suppression of the c(M)
+  amplitude at 0.48 eV (1702.02064 Table tab:DuffyABC), 3-4%
+  neutrino-perturbation effect at 0.6-1.2 eV (1004.4105).
+- The scale-independent Eisenstein-Hu-type $D_1$ (or a D from
+  $P_{lin}$ at $k_0=5\times10^{-4}$/Mpc) is the *least* motivated option with
+  neutrinos: at $k_0<k_{nr}$ it tracks the total-matter large-scale growth,
+  which misses the free-streaming suppression at halo scales entirely — this
+  is exactly the 0.1-0.9% growth difference in that measurement, amplified by
+  the exponential HMF tail elsewhere. This describes the 2026-10-02 source
+  snapshot; the evolving-variance implementation is documented in
+  `sigma_fftlog_implementation.md`.
+
+## 10. Implications for the halo prescription
+
+1. The Bhattacharya 2013 baseline has substantial calibration uncertainty: its own +-20%
+   non-universality and the 0.33c scatter dominate every neutrino-related
+   subtlety, and Massara 2014 verified that an unmodified massless c(M) on cb
+   halos is adequate at current halo-model accuracy.
+2. A separable approximation uses *one* cb growth factor $D_{cb}(a)$ at halo
+   scales (e.g. from $\sqrt{P_{cb}(k_h,a)/P_{cb}(k_h,1)}$ at
+   $k_h\sim0.1$-0.5/Mpc, or $\sigma_{8,cb}(z)$ ratios) and uses it everywhere
+   a sigma table is rescaled — fnu, halo bias, bias_norm *and* both D's
+   inside conc() (the $\nu$ argument and the $D^{1.15}$ prefactor). Splitting
+   the two D's in conc() has no calibration basis and would break the
+   internal consistency of the B13 fit. The conc()-specific gain from the
+   better D is only 0.14-1.3%, but it comes for free once the shared growth is
+   fixed for the mass function, where the same 0.1-0.9% matters at the
+   tens-of-percent level in cluster counts.
+3. B13's $D(0)=1$ normalization matches cosmolike's growfac convention
+   (D(a=1)=1, halo.c:677-700 comment); no renormalization needed. VERIFIED
+   (code + 1112.5479 Table tab:fit).
+4. If an explicit neutrino treatment is ever wanted: HMcode-2020's
+   formation-redshift model is the documented precedent (cold variance +
+   large-scale growth with neutrinos clustered along CDM, VERIFIED); Diemer &
+   Joyce 2019 with cb-based peak height is the better-motivated modern c(M)
+   (5% in massless LCDM/scale-free, VERIFIED abstract of 1809.07326), but its
+   massive-neutrino usage is NOT VERIFIED by the sources reviewed here. Note from Mummery
+   2017 that the neutrino effect on c(M) is mostly an amplitude shift tracking
+   the suppressed growth — a $\nu$-based model fed with $\sigma_{cb}$ already
+   captures most of it automatically.
+
+The current implementation uses evolving cb variances and
+D_cb(M,a) = sigma_cb(M,a)/sigma_cb(M,1), rather than a selectable halo field
+or one pivot-growth rescaling; see `sigma_fftlog_implementation.md`. This
+improves field consistency without supplying a new massive-neutrino
+calibration of the concentration fit.

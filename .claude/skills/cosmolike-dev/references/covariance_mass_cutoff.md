@@ -1,3 +1,6 @@
+DESIGN RECORD — read before changing the halo mass limits or the Wynn tail
+extrapolation.
+
 # Lower halo mass limit: 2026-10-06
 
 ## Wynn tail adoption

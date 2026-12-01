@@ -1,3 +1,6 @@
+RULE — read before changing any project's covariance/default.yaml or the
+boost/level control ladder.
+
 # Covariance defaults and independent integration controls
 
 Each project owns `covariance/default.yaml`. Its resolved settings must

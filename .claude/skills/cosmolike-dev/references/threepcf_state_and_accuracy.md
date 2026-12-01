@@ -1,3 +1,6 @@
+RULE — read before changing any 3pcf table, constructor, cache, accuracy
+control or notebook wrapper.
+
 # Three-point state, resolution and notebook use
 
 Read this when changing a 3pcf table, constructor, Python prediction cache,
