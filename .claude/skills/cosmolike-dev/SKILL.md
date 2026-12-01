@@ -22,38 +22,58 @@ description: >-
 2. Fisher: five-point stencil derivatives (never central differences), settings
    above the MCMC ones (CAMB included) taken from a convergence test in tests/,
    and the non-Limber early exit off (`ci.init_nonlimber_tolerance(0, 0)`).
-3. EMUL2 (`use_emulator: 2`) never calls CAMB. Emulator support is enforced by
-   prior-block cuts and the background_caps likelihood, never by narrowing the
-   sampled priors.
-4. Shared physical quantities (growth factor D(z), σ8 and S8, P_cb, distances,
+3. Fisher settings are for derivatives only. The converged Fisher setting is
+   used to compute derivatives of the data vector with respect to parameters
+   — Fisher matrices and FoM today, and any future application that depends
+   on such derivatives. Everything else, including every comparison of an
+   emulator (EMUL2 or a data-vector emulator) against CAMB — the E5 test,
+   EMUL2 accuracy checks, route comparisons, post-reweighting checks — runs
+   at the project's MCMC settings, never at Fisher settings; the
+   `tests/fisher_reference` benchmarks that drive E5 stay at MCMC accuracy.
+4. EMUL2 (`use_emulator: 2`) — the hybrid emulator — means CAMB is out of the
+   game: no EMUL2 run, example, chain or sampler configuration involves CAMB
+   (no CAMB background, distances, σ8 or growth; no emulator option that
+   pulls from CAMB). Emulator-accuracy verdicts (E5 included) evaluate the
+   full EMUL2 route against a separate CAMB-only evaluation. Tests may build
+   a mixed candidate (CAMB background + an emulated matter power) only as a
+   diagnostic that separates the matter-power emulator's error from the
+   other emulators' errors — never as the accuracy verdict and never in a
+   run. Emulator support is enforced by prior-block cuts and the
+   background_caps likelihood, never by narrowing the sampled priors.
+   Both routes use Cocoa's default nonlinear model, HMCode2020
+   (`halofit_version: mead2020`), the hybrid emulator's model and the
+   more precise one; Takahashi is not used for new work and remains only
+   as provenance (earlier shipped covariances, data-vector emulators
+   trained on it, external code-comparison inputs).
+5. Shared physical quantities (growth factor D(z), σ8 and S8, P_cb, distances,
    Ω_X(z)) come from the shared implementation (the cosmolike core, the emulator
    theory blocks), never from a private re-derivation in a project. A project
    review compares their values numerically with lsst_y1 at one shared point and
    states what it did not compare.
-5. Projects stay consistent. lsst_y1 is the reference for layout, physics choices
+6. Projects stay consistent. lsst_y1 is the reference for layout, physics choices
    and defaults; any difference carries its project-specific reason next to it.
-6. Fable writes every README, doc, docstring, comment block and notebook
+7. Fable writes every README, doc, docstring, comment block and notebook
    markdown cell. Code agents change code and keep only minimal comments next to
    it. Every code change gets a review pass, repeated until clean.
-7. Tests: no monkey patches; every test must be able to fail.
-8. No untraceable numbers: every number in a README, note or skill is printed by
+8. Tests: no monkey patches; every test must be able to fail.
+9. No untraceable numbers: every number in a README, note or skill is printed by
    code in the repository or held in a committed record.
-9. READMEs and skills describe the current state: no history, dates of edits,
-   "superseded" notes or people's names (dated measurement provenance is fine).
-10. Pin every setting explicitly, today's default included: defaults drift and
+10. READMEs and skills describe the current state: no history, dates of edits,
+    "superseded" notes or people's names (dated measurement provenance is fine).
+11. Pin every setting explicitly, today's default included: defaults drift and
     break every example built on them. Yamls state every CAMB extra_arg and
     CosmoLike likelihood option the run depends on, likelihoods call every setter
     explicitly, and a review flags any setting left to a default. CAMB's N_eff
     moved from 3.046 to 3.044, so blocks without an `nnu` line silently changed.
-11. Never push. Commit only in the repository you mean
+12. Never push. Commit only in the repository you mean
     (`git rev-parse --show-toplevel`).
 
 The detailed sections behind these rules: rule 1 — "Core principles" and the
 validation protocol below; rule 2 — "Fisher derivatives for publication";
-rule 3 — the cocoa-maintenance emulator section (pointer below); rule 4 —
-the physics-consistency item of the patch review checklist and
-cocoa-maintenance's physics-consistency review step; rule 6 — "Which model
-reviews and writes documentation"; rule 7 — `references/python.md`; rule 9 —
+rules 3 and 4 — the cocoa-maintenance emulator section (pointer below);
+rule 5 — the physics-consistency item of the patch review checklist and
+cocoa-maintenance's physics-consistency review step; rule 7 — "Which model
+reviews and writes documentation"; rule 8 — `references/python.md`; rule 10 —
 the skill-writing contract under "Public documentation".
 
 ## Shared contracts (in the Cocoa maintenance skill)
@@ -1012,6 +1032,8 @@ Reject or push back unless all of these hold (details in
       values numerically with lsst_y1 at one shared point and states what
       it did not compare. Other physics inputs match lsst_y1 and the other
       projects or state a project-specific reason (pitfall 15).
+- [ ] Emulator-vs-CAMB comparisons run at the project's MCMC settings, never
+      Fisher settings; Fisher settings are for data-vector derivatives only.
 - [ ] No setting left to a default; yaml options and setters pinned explicitly.
 
 ## Communication norms for reviews
