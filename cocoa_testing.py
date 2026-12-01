@@ -5116,6 +5116,9 @@ def _matter_emulator_candidate(
             "wa",
         ],
         "fixed_params": {"mnu": 0.06},
+        # Linear cold matter from the same massive-neutrino cosmology.
+        "cold_power": "eisenstein_hu",
+        "cold_neutrino_species": 1,
     }
     if candidate_extra_args is not None:
         matter_args.update(candidate_extra_args)
@@ -5166,6 +5169,7 @@ def run_matter_emulator_prior_check(
     fisher_accuracy_likelihood=None,
     fisher_accuracy_camb=None,
     fisher_confirmation_settings=None,
+    fisher_accuracy_ladder=None,
     fisher_fom_tolerance=0.01,
     fisher_reference=None,
     validate_fisher_steps=False,
@@ -5255,6 +5259,10 @@ def run_matter_emulator_prior_check(
         the change at both higher settings using the same selected columns
         and full default-accuracy Fisher weights. The explicit full audit
         runs the third setting only if these overrides are supplied.
+      fisher_accuracy_ladder = optional list of (likelihood, CAMB) control
+        dictionaries for the cheap test. Rung k applies entry k to the
+        ordinary settings; the rungs replace the refined and confirmation
+        settings, and the last two rungs decide the tolerance.
       derivative_provider = optional callable with the call form
         derivative_provider(model, likelihood, center, steps) returning
         exact derivative columns for named parameters; passed unchanged
@@ -5420,6 +5428,16 @@ def run_matter_emulator_prior_check(
 
         native_defaults = update_info(fisher_settings)["likelihood"][likelihood_name]
         single_step = not validate_fisher_steps
+        if fisher_accuracy_ladder is not None and (
+                not single_step or fisher_confirmation_settings is not None):
+            raise ValueError("fisher_accuracy_ladder needs the cheap test and no "
+                             "fisher_confirmation_settings.")
+        if fisher_accuracy_ladder is not None and len(fisher_accuracy_ladder) < 2:
+            raise ValueError("fisher_accuracy_ladder needs at least two rungs.")
+        if fisher_accuracy_ladder is not None and (
+                fisher_accuracy_likelihood is not None or fisher_accuracy_camb is not None):
+            raise ValueError("fisher_accuracy_ladder replaces fisher_accuracy_likelihood "
+                             "and fisher_accuracy_camb; pass the ladder alone.")
         reference_precision = None
         model = None
         start = perf_counter()
@@ -5479,6 +5497,9 @@ def run_matter_emulator_prior_check(
                     # with an early exit (des_3pcf: Limber shear only)
                     return contextlib.nullcontext()
                 mode = contextlib.ExitStack()
+                built = None
+                if hasattr(native, "get_nonlimber_tolerance"):
+                    built = tuple(float(x) for x in native.get_nonlimber_tolerance())
                 # the likelihoods' own fallbacks are the core defaults;
                 # nonlimber_derivative_mode restores them on exit, also
                 # after an exception
@@ -5487,12 +5508,27 @@ def run_matter_emulator_prior_check(
                     production_gg=getattr(likelihood, "nonlimber_tolerance_gg", 0.002),
                     production_gs=getattr(likelihood, "nonlimber_tolerance_gs", 0.01)))
                 try:
-                    if hasattr(native, "get_nonlimber_tolerance"):
+                    if built is not None:
                         in_use = tuple(float(x) for x in native.get_nonlimber_tolerance())
                         if in_use != (0.0, 0.0):
                             raise ValueError("Fisher stencils need the non-Limber early "
                                              "exit off; the interface reports tolerances "
                                              f"{in_use}")
+                        print(f"Rank {rank} {stage}: non-Limber early-exit tolerances "
+                              f"(gg, gs) after the model build {built}, before the "
+                              f"stencils {in_use}.", flush=True)
+
+                        # runs on exit before the production values return,
+                        # so it reads the tolerances the last stencil used
+                        def check_after_stencils():
+                            after = tuple(float(x) for x in native.get_nonlimber_tolerance())
+                            print(f"Rank {rank} {stage}: non-Limber early-exit tolerances "
+                                  f"(gg, gs) after the stencils {after}.", flush=True)
+                            if after != (0.0, 0.0):
+                                raise ValueError("A Fisher stencil changed the non-Limber "
+                                                 f"early-exit tolerances to {after}")
+
+                        mode.callback(check_after_stencils)
                 except BaseException:
                     mode.close()
                     raise
@@ -5500,7 +5536,10 @@ def run_matter_emulator_prior_check(
 
             refined = None
             stages = ["default_accuracy", "refined_accuracy"]
-            if single_step or fisher_confirmation_settings is not None:
+            if fisher_accuracy_ladder is not None:
+                stages = ["default_accuracy"] + [
+                    f"rung_{k}" for k in range(1, len(fisher_accuracy_ladder) + 1)]
+            elif single_step or fisher_confirmation_settings is not None:
                 stages.append("confirmation_accuracy")
             table_rows = []
             previous_ratio = 1.
@@ -5529,6 +5568,11 @@ def run_matter_emulator_prior_check(
                         }
                     else:
                         native_controls, camb_controls = fisher_confirmation_settings
+                    current["likelihood"][likelihood_name].update(native_controls)
+                    current["theory"]["camb"]["extra_args"].update(camb_controls)
+                if stage.startswith("rung_"):
+                    native_controls, camb_controls = fisher_accuracy_ladder[int(stage[5:]) - 1]
+                    current = copy.deepcopy(normal)
                     current["likelihood"][likelihood_name].update(native_controls)
                     current["theory"]["camb"]["extra_args"].update(camb_controls)
                 error = None
@@ -5654,7 +5698,9 @@ def run_matter_emulator_prior_check(
                     )
                     failed = int(not valid_ratios or not np.isfinite(successive_shift)
                                  or abs(successive_shift) >= fisher_fom_tolerance)
-                    print(f"Estimated FoM shift from refined to confirmation (selected columns): "
+                    span = ("refined to confirmation" if fisher_accuracy_ladder is None
+                             else f"{stages[-2]} to {stages[-1]}")
+                    print(f"Estimated FoM shift from {span} (selected columns): "
                           f"{100*successive_shift:+.6g}%; tolerance={fisher_fom_tolerance:.2%}.",
                           flush=True)
                 else:
