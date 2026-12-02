@@ -58,8 +58,10 @@ description: >-
 8. Tests: no monkey patches; every test must be able to fail.
 9. No untraceable numbers: every number in a README, note or skill is printed by
    code in the repository or held in a committed record.
-10. READMEs and skills describe the current state: no history, dates of edits,
-    "superseded" notes or people's names (dated measurement provenance is fine).
+10. READMEs and skills describe the current state: no history, "superseded"
+    notes or people's names. Avoid dates where possible: keep a date only when it
+    is part of a name the reader needs (a data release, a publication, a file or
+    folder the code reads); a measurement stays without the date it was taken.
 11. Pin every setting explicitly, today's default included: defaults drift and
     break every example built on them. Each likelihood class yaml
     (`likelihood/*.yaml`) declares every CosmoLike option its code reads, with a
