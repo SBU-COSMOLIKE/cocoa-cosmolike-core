@@ -66,10 +66,11 @@ description: >-
     comment a student can follow; every CAMB block states every CAMB extra_arg
     the run depends on (the theory has no class file); likelihoods call every
     setter explicitly; a review flags any setting left to a code default. CAMB's
-    N_eff moved from 3.046 to 3.044, so blocks without an `nnu` line silently
-    changed. Example yamls stay short: their likelihood block lists only the
-    options whose value differs from the class yaml, each with its comment, plus
-    one line pointing to the class yaml for the rest.
+    own default N_eff is 3.044 while Cocoa uses 3.046, so a block without an
+    `nnu` line silently runs at 3.044. Example yamls stay short: their
+    likelihood block lists only the options whose value differs from the class
+    yaml, each with its comment, plus one line pointing to the class yaml for
+    the rest.
 12. Never push. Commit only in the repository you mean
     (`git rev-parse --show-toplevel`).
 13. Check every setting before an expensive run. Before starting anything
@@ -145,6 +146,12 @@ Before writing any optimization, read `references/patterns.md`.
 
 Before reviewing any patch, read `references/pitfalls.md` — it is the catalog
 of bugs this codebase has actually had, and doubles as the review checklist.
+
+Before comparing CosmoLike with another code, adding a numerical knob, a
+table grid or an allocation, timing cache-keyed code, fixing a core bug or
+reviewing C code, read `references/general_lessons.md`: layered
+comparisons, runtime knobs, the two-grid principle, Ntable-keyed
+allocation, honest timing, the C review rules and the rules for a core fix.
 
 ## Where things live
 
