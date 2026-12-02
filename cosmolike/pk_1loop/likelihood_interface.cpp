@@ -1,0 +1,185 @@
+#include "cosmolike/generic_interface.hpp"
+#include "likelihood_interface.hpp"
+#include "cosmolike/pk_1loop/multipoles_pk.h"
+#include <stdexcept>
+#include <utility>
+
+namespace cosmolike_interface
+{
+
+void IPk::set_data(const arma::vec& data, const arma::mat& window,
+                   const arma::mat& covariance, const arma::vec& k,
+                   unsigned int nbao)
+{
+  // Window rows label the observed powers and BAO ratios. Its columns
+  // label all k nodes for each of the three theory multipoles, then BAO.
+  if (data.is_empty() || covariance.n_rows != data.n_elem ||
+      covariance.n_cols != data.n_elem) {
+    throw std::invalid_argument(
+      "IPk: covariance must be square with one row per measurement");
+  }
+  if (window.n_rows != data.n_elem || window.n_cols != 3 * k.n_elem + nbao ||
+      nbao > data.n_elem || (k.is_empty() != (nbao == data.n_elem))) {
+    throw std::invalid_argument(
+      "IPk: incompatible data, window, theory grid and BAO sizes");
+  }
+  if (!data.is_finite() || !window.is_finite() || !covariance.is_finite()) {
+    throw std::invalid_argument(
+      "IPk: non-finite measurement, window or covariance");
+  }
+  if (!k.is_finite() || arma::any(k <= 0.0) || !k.is_sorted("strictascend")) {
+    throw std::invalid_argument(
+      "IPk: k must be positive, finite and strictly increasing");
+  }
+  if (arma::any(covariance.diag() <= 0.0)) {
+    throw std::invalid_argument(
+      "IPk: every measured quantity needs a positive variance");
+  }
+
+  // P0 and P2 have power-spectrum units, and the BAO dilation parameters
+  // are dimensionless. Factor their correlation matrix on a common scale.
+  set_blas_single_threaded();
+  [[maybe_unused]] const ScopedSerialAlgebra serial_algebra;
+  IPk next;
+  next.inv_sigma_ = 1.0 / arma::sqrt(covariance.diag());
+  const arma::mat corr = covariance % (next.inv_sigma_ * next.inv_sigma_.t());
+  if (!corr.is_finite() || arma::abs(corr - corr.t()).max() > 1.0e-12) {
+    throw std::invalid_argument(
+      "IPk: covariance must give a finite, symmetric correlation matrix");
+  }
+  if (!arma::chol(next.chol_corr_, corr, "lower")) {
+    throw std::invalid_argument("IPk: covariance is not positive definite");
+  }
+  // Check the factor used in the likelihood before accepting a new block.
+  const double residual =
+    arma::abs(corr - next.chol_corr_ * next.chol_corr_.t()).max();
+  if (!(residual < 1.0e-8)) {
+    throw std::runtime_error(
+      "IPk: correlation matrix Cholesky residual exceeds tolerance");
+  }
+  // Replacing the whole block discards any basis projected through the
+  // previous window, including when both windows have identical sizes.
+  next.data_ = data;
+  next.window_ = window;
+  next.k_ = k;
+  next.nbao_ = nbao;
+  *this = std::move(next);
+}
+
+void IPk::reset()
+{
+  *this = IPk();
+}
+
+arma::vec IPk::get_k() const
+{
+  if (data_.is_empty()) {
+    throw std::logic_error(
+      "IPk: call set_data before requesting the theory grid");
+  }
+  return k_;
+}
+
+arma::vec IPk::compute_data_vector(
+  const arma::mat& poles, const arma::vec& bao) const
+{
+  if (data_.is_empty()) {
+    throw std::logic_error(
+      "IPk: call set_data before computing the windowed model");
+  }
+  if (poles.n_rows != k_.n_elem || (!k_.is_empty() && poles.n_cols != 3) ||
+      bao.n_elem != nbao_) {
+    throw std::invalid_argument(
+      "IPk: expected P0, P2, P4 on the survey k grid and the installed "
+      "BAO count");
+  }
+  if (!poles.is_finite() || !bao.is_finite()) {
+    throw std::invalid_argument(
+      "IPk: non-finite theoretical multipole or BAO ratio");
+  }
+  // Armadillo stores each column contiguously, matching the released window
+  // order [P0(k), P2(k), P4(k), BAO]. The observed spectrum has only P0, P2.
+  arma::vec theory(window_.n_cols);
+  if (!poles.is_empty()) {
+    theory.head(poles.n_elem) = arma::vectorise(poles);
+  }
+  if (nbao_ > 0) {
+    theory.tail(nbao_) = bao;
+  }
+  [[maybe_unused]] const ScopedSerialAlgebra serial_algebra;
+  return window_ * theory;
+}
+
+void IPk::set_basis(const arma::mat& raw_basis, const arma::vec& bao)
+{
+  if (data_.is_empty()) {
+    throw std::logic_error(
+      "IPk: call set_data before installing the power-spectrum basis");
+  }
+  const arma::uword npoles = 3 * k_.n_elem;
+  if (raw_basis.n_rows != npoles || raw_basis.n_cols != REPT_POWER_COLUMNS ||
+      bao.n_elem != nbao_) {
+    throw std::invalid_argument(
+      "IPk: expected a (3*nk, 19) REPT basis and the installed BAO count");
+  }
+  if (!raw_basis.is_finite() || !bao.is_finite()) {
+    throw std::invalid_argument("IPk: non-finite REPT basis or BAO ratio");
+  }
+  // The galaxy nuisance parameters multiply the power columns alone; the
+  // BAO prediction stays constant during nuisance-only updates. Keep all
+  // observed rows of both products so the full survey window acts once.
+  [[maybe_unused]] const ScopedSerialAlgebra serial_algebra;
+  arma::mat projected(data_.n_elem, REPT_POWER_COLUMNS, arma::fill::zeros);
+  arma::vec projected_bao(data_.n_elem, arma::fill::zeros);
+  if (npoles > 0) {
+    projected = window_.head_cols(npoles) * raw_basis;
+  }
+  if (nbao_ > 0) {
+    projected_bao = window_.tail_cols(nbao_) * bao;
+  }
+  if (!projected.is_finite() || !projected_bao.is_finite()) {
+    throw std::invalid_argument(
+      "IPk: non-finite windowed basis or BAO prediction");
+  }
+  windowed_basis_ = std::move(projected);
+  windowed_bao_ = std::move(projected_bao);
+}
+
+arma::vec IPk::compute_data_vector_from_coefficients(
+  const arma::vec& coefficients) const
+{
+  if (windowed_basis_.is_empty()) {
+    throw std::logic_error(
+      "IPk: call set_basis after installing the measurement");
+  }
+  if (coefficients.n_elem != REPT_POWER_COLUMNS || !coefficients.is_finite()) {
+    throw std::invalid_argument("IPk: expected 19 finite REPT coefficients");
+  }
+  [[maybe_unused]] const ScopedSerialAlgebra serial_algebra;
+  return windowed_basis_ * coefficients + windowed_bao_;
+}
+
+double IPk::get_chi2(const arma::vec& model) const
+{
+  if (data_.is_empty()) {
+    throw std::logic_error("IPk: call set_data before computing chi-squared");
+  }
+  if (model.n_elem != data_.n_elem || !model.is_finite()) {
+    throw std::invalid_argument(
+      "IPk: expected one finite model value per measurement");
+  }
+  // If C = D L L^T D, the whitened residual is L^-1 D^-1 (model - data).
+  // This conditional likelihood uses the sampled nuisance amplitudes in
+  // the input model. The joint solve includes the FS-BAO cross covariance.
+  [[maybe_unused]] const ScopedSerialAlgebra serial_algebra;
+  const arma::vec residual = (model - data_) % inv_sigma_;
+  arma::vec white;
+  if (!arma::solve(white, arma::trimatl(chol_corr_), residual,
+                   arma::solve_opts::fast + arma::solve_opts::no_approx)) {
+    throw std::runtime_error(
+      "IPk: triangular solve for the whitened residual failed");
+  }
+  return arma::dot(white, white);
+}
+
+} // namespace cosmolike_interface
