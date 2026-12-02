@@ -67,6 +67,19 @@ description: >-
     moved from 3.046 to 3.044, so blocks without an `nnu` line silently changed.
 12. Never push. Commit only in the repository you mean
     (`git rev-parse --show-toplevel`).
+13. Check every setting before an expensive run. Before starting anything
+    longer than a few minutes (a job queue, a FoM ladder, a Fisher reference,
+    E5, N-models, a refreeze), list every configuration the run reads —
+    benchmark yamls, frozen configurations, fixtures, and every configuration
+    the code derives at runtime (copies, merges, temporary yamls) — and check
+    each against the current standard: `halofit_version: mead2020`, `nnu` and
+    `standard_neutrino_neff` 3.046, the pinned CAMB set, MCMC accuracy for
+    route comparisons, Fisher settings only for derivatives, the non-Limber
+    early exit off in derivatives. Check twice: once in the files (grep the
+    keys in every configuration read) and once in the settings the run itself
+    records (its `numerical_settings` output from a short first stage, or a
+    dry run). A run whose configurations were not checked is not started, and
+    results from a configuration that fails the check are not reported.
 
 The detailed sections behind these rules: rule 1 — "Core principles" and the
 validation protocol below; rule 2 — "Fisher derivatives for publication";
