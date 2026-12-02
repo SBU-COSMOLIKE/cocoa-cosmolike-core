@@ -61,10 +61,15 @@ description: >-
 10. READMEs and skills describe the current state: no history, dates of edits,
     "superseded" notes or people's names (dated measurement provenance is fine).
 11. Pin every setting explicitly, today's default included: defaults drift and
-    break every example built on them. Yamls state every CAMB extra_arg and
-    CosmoLike likelihood option the run depends on, likelihoods call every setter
-    explicitly, and a review flags any setting left to a default. CAMB's N_eff
-    moved from 3.046 to 3.044, so blocks without an `nnu` line silently changed.
+    break every example built on them. Each likelihood class yaml
+    (`likelihood/*.yaml`) declares every CosmoLike option its code reads, with a
+    comment a student can follow; every CAMB block states every CAMB extra_arg
+    the run depends on (the theory has no class file); likelihoods call every
+    setter explicitly; a review flags any setting left to a code default. CAMB's
+    N_eff moved from 3.046 to 3.044, so blocks without an `nnu` line silently
+    changed. Example yamls stay short: their likelihood block lists only the
+    options whose value differs from the class yaml, each with its comment, plus
+    one line pointing to the class yaml for the rest.
 12. Never push. Commit only in the repository you mean
     (`git rev-parse --show-toplevel`).
 13. Check every setting before an expensive run. Before starting anything
