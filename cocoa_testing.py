@@ -5374,6 +5374,7 @@ def run_matter_emulator_prior_check(
     fisher_accuracy_likelihood=None,
     fisher_accuracy_camb=None,
     fisher_confirmation_settings=None,
+    fisher_top_settings=None,
     fisher_accuracy_ladder=None,
     fisher_fom_tolerance=0.01,
     fisher_reference=None,
@@ -5478,10 +5479,26 @@ def run_matter_emulator_prior_check(
         the change at both higher settings using the same selected columns
         and full default-accuracy Fisher weights. The explicit full audit
         runs the third setting only if these overrides are supplied.
+      fisher_top_settings = optional pair of likelihood and CAMB
+        refinements for the fourth setting of the cheap test (Highest+1),
+        applied on top of the third. Without it, the fourth setting
+        raises CosmoLike accuracyboost to at least 4, integration_accuracy
+        to at least 3, CAMB AccuracyBoost to at least 4 and k_per_logint
+        to at least 100 (larger values stay), and multiplies 3PCF's
+        sampling/integration controls by 4/3; the non-Limber radial boost
+        stays fixed. The cheap test decides the tolerance from the third
+        to the fourth setting. The explicit full audit has no fourth
+        setting.
       fisher_accuracy_ladder = optional list of (likelihood, CAMB) control
         dictionaries for the cheap test. Rung k applies entry k to the
-        ordinary settings; the rungs replace the refined and confirmation
-        settings, and the last two rungs decide the tolerance.
+        ordinary settings; the rungs replace the refined, confirmation
+        and fourth settings, and the last two rungs decide the tolerance.
+      The cheap test reports up to three FoM targets from each run
+      (_fom_targets): the CPL pair (w0, wa), (10^9 A_s, Omega_m) with w0
+      and wa marginalized, and (10^9 A_s, Omega_m) with w0 = -1 and wa = 0
+      fixed (only for that fiducial). It measures the union of the
+      columns each target selects, writes one block per target to
+      fisher/fom_accuracy.tsv, and passes only when every target passes.
       derivative_provider = optional callable with the call form
         derivative_provider(model, likelihood, center, steps) returning
         exact derivative columns for named parameters; passed unchanged
@@ -5689,6 +5706,9 @@ def run_matter_emulator_prior_check(
                 not single_step or fisher_confirmation_settings is not None):
             raise ValueError("fisher_accuracy_ladder needs the cheap test and no "
                              "fisher_confirmation_settings.")
+        if fisher_top_settings is not None and (
+                not single_step or fisher_accuracy_ladder is not None):
+            raise ValueError("fisher_top_settings belongs to the cheap test without a ladder.")
         if fisher_accuracy_ladder is not None and len(fisher_accuracy_ladder) < 2:
             raise ValueError("fisher_accuracy_ladder needs at least two rungs.")
         if fisher_accuracy_ladder is not None and (
@@ -5792,15 +5812,12 @@ def run_matter_emulator_prior_check(
                 return mode
 
             refined = None
-            stages = ["default_accuracy", "refined_accuracy"]
-            if fisher_accuracy_ladder is not None:
-                stages = ["default_accuracy"] + [
-                    f"rung_{k}" for k in range(1, len(fisher_accuracy_ladder) + 1)]
-            elif single_step or fisher_confirmation_settings is not None:
-                stages.append("confirmation_accuracy")
-            table_rows = []
-            previous_ratio = 1.
-            valid_ratios = True
+            stages, stage_labels = _fom_screen_stages(
+                single_step=single_step,
+                confirmation=fisher_confirmation_settings is not None,
+                ladder=fisher_accuracy_ladder)
+            stage_rows = []
+            highest = None
             for stage in stages:
                 stage_start = perf_counter()
                 current = normal if refined is None else refined
@@ -5825,6 +5842,20 @@ def run_matter_emulator_prior_check(
                         }
                     else:
                         native_controls, camb_controls = fisher_confirmation_settings
+                    current["likelihood"][likelihood_name].update(native_controls)
+                    current["theory"]["camb"]["extra_args"].update(camb_controls)
+                    highest = current
+                if stage == "top_accuracy":
+                    # Highest+1: the third setting raised to the floors
+                    # below; larger values stay, and the non-Limber radial
+                    # boost stays fixed
+                    current = copy.deepcopy(highest)
+                    if fisher_top_settings is None:
+                        native_controls, camb_controls = _top_accuracy_controls(
+                            highest["likelihood"][likelihood_name],
+                            highest["theory"]["camb"]["extra_args"])
+                    else:
+                        native_controls, camb_controls = fisher_top_settings
                     current["likelihood"][likelihood_name].update(native_controls)
                     current["theory"]["camb"]["extra_args"].update(camb_controls)
                 if stage.startswith("rung_"):
@@ -5897,7 +5928,8 @@ def run_matter_emulator_prior_check(
                     seconds = perf_counter() - stage_start
                     counts = (destination / "evaluation_counts.txt").read_text().rstrip()
                     (destination / "wall_time.txt").write_text(f"{stage}: {seconds:.6f} seconds\n")
-                    print(f"{stage}: {seconds:.3f} s. {counts}", flush=True)
+                    print(f"{stage} ({stage_labels.get(stage, stage)}): {seconds:.3f} s. {counts}",
+                          flush=True)
                     settings_file = destination / "numerical_settings.txt"
                     effective = model.info()
                     native_options = effective["likelihood"][likelihood_name]
@@ -5911,20 +5943,15 @@ def run_matter_emulator_prior_check(
                         + (destination/"fiducial_likelihood.txt").read_text()
                     )
                     if single_step:
-                        ratio = 1. if baseline_stage else 1. + float(np.loadtxt(
-                            destination / "estimated_fom_shift.txt"))
-                        valid_ratios &= bool(np.isfinite(ratio) and ratio > 0.)
-                        successive_shift = ratio / previous_ratio - 1. if previous_ratio > 0. else np.nan
-                        table_rows.append("\t".join(map(str, (
-                            stage, native_options["accuracyboost"],
+                        # the baseline has no shift file: every target is 1
+                        shifts = None if baseline_stage else _read_fom_target_shifts(destination)
+                        stage_rows.append((stage, (
+                            native_options["accuracyboost"],
                             native_options["integration_accuracy"],
                             native_options.get("nonlimber_accuracyboost", ""),
                             camb_options.get("AccuracyBoost", 1.),
                             camb_options.get("k_per_logint", 0),
-                            f"{ratio:.17g}", f"{successive_shift:.17g}",
-                            settings_file.relative_to(output / "fisher"),
-                        ))))
-                        previous_ratio = ratio
+                        ), shifts, settings_file.relative_to(output / "fisher")))
                 model.close()
                 model = None
             gate_error = None
@@ -5944,22 +5971,9 @@ def run_matter_emulator_prior_check(
             if rank == 0:
                 destination = output / "fisher"
                 if single_step:
-                    (destination / "fom_accuracy.tsv").write_text(
-                        "# Same selected stencil columns and full ordinary Fisher at every setting.\n"
-                        "# Unmeasured higher-accuracy contributions are unknown.\n"
-                        "stage\tlikelihood_accuracyboost\tintegration_accuracy\t"
-                        "nonlimber_accuracyboost\tCAMB_AccuracyBoost\tk_per_logint\t"
-                        "estimated_FoM_over_ordinary\testimated_fractional_change_from_previous\t"
-                        "numerical_settings_file\n"
-                        + "\n".join(table_rows) + "\n"
-                    )
-                    failed = int(not valid_ratios or not np.isfinite(successive_shift)
-                                 or abs(successive_shift) >= fisher_fom_tolerance)
-                    span = ("refined to confirmation" if fisher_accuracy_ladder is None
-                             else f"{stages[-2]} to {stages[-1]}")
-                    print(f"Estimated FoM shift from {span} (selected columns): "
-                          f"{100*successive_shift:+.6g}%; tolerance={fisher_fom_tolerance:.2%}.",
-                          flush=True)
+                    table, failed = _fom_accuracy_table(
+                        stage_rows, stage_labels, fisher_fom_tolerance)
+                    (destination / "fom_accuracy.tsv").write_text(table)
                 else:
                     gate = (destination / "fom_convergence_status.txt").read_text()
                     failed = int("passed=True" not in gate.splitlines()[0])
@@ -7022,25 +7036,31 @@ def compute_matter_emulator_fisher(
             baseline_noise = matter_emulator_fisher_noise(baseline, single_step=single_step)
             if not 0. < noise_fraction <= 1.:
                 raise ValueError("noise_fraction must lie in (0,1].")
-            importance = baseline_noise["h"]["terms"]
-            if not single_step:
-                importance = np.maximum(importance, baseline_noise["half_h"]["terms"])
+            # Each FoM target (_fom_targets) ranks the columns by its own
+            # noise terms and keeps the smallest set holding noise_fraction
+            # of its total; the screen measures the union of these sets.
             available = [names.index(name) for name in remaining]
-            order = sorted(available, key=lambda index: importance[index], reverse=True)
-            total = sum(importance[index] for index in order)
-            accumulated = 0.
-            for index in order:
-                selected_names.append(names[index])
-                accumulated += importance[index]
-                if total > 0. and accumulated >= noise_fraction*total:
-                    break
-                if total == 0. and len(selected_names) >= min(2, len(order)):
-                    break
-            # Always inspect the target coordinates, even when a baseline
-            # fourth difference happens to cancel exactly for either one.
-            for name in baseline_noise["pair"]:
-                if name in remaining and name not in selected_names:
-                    selected_names.append(name)
+            for target in baseline_noise["targets"].values():
+                importance = target["h"]["terms"]
+                if not single_step:
+                    importance = np.maximum(importance, target["half_h"]["terms"])
+                order = sorted(available, key=lambda index: importance[index], reverse=True)
+                total = sum(importance[index] for index in order)
+                accumulated = 0.
+                chosen = []
+                for index in order:
+                    chosen.append(names[index])
+                    accumulated += importance[index]
+                    if total > 0. and accumulated >= noise_fraction*total:
+                        break
+                    if total == 0. and len(chosen) >= min(2, len(order)):
+                        break
+                # Always inspect the target coordinates, even when a baseline
+                # fourth difference happens to cancel exactly for either one.
+                chosen += list(target["pair"])
+                for name in chosen:
+                    if name in remaining and name not in selected_names:
+                        selected_names.append(name)
         groups = [remaining] if baseline is None else [selected_names]
         if baseline is not None and not single_step:
             groups.append([name for name in remaining if name not in selected_names])
@@ -7116,6 +7136,12 @@ def compute_matter_emulator_fisher(
                                 f"first-order delta log FoM="
                                 f"{screen[suffix]['dlnFoM']-default_screen[suffix]['dlnFoM']:.17g}\n"
                             )
+                            for label, target in screen["targets"].items():
+                                default_target = default_screen["targets"][label]
+                                ratios.append(
+                                    f"{suffix}: target {label} {target['pair']}: predicted "
+                                    "refined/default FoM ratio="
+                                    f"{target[suffix]['ratio']/default_target[suffix]['ratio']:.17g}\n")
                             score = screen[suffix]
                             np.savetxt(output/f"selected_noise_{suffix}.txt",
                                        np.c_[np.arange(len(names)), score["sigma"], score["a"], score["terms"]],
@@ -7137,6 +7163,14 @@ def compute_matter_emulator_fisher(
                             np.savetxt(output/"estimated_fom_shift.txt",
                                        [screen["h"]["ratio"]/default_screen["h"]["ratio"] - 1.],
                                        header="estimated fractional FoM shift from selected columns")
+                            # one line per FoM target: label, pair, shift
+                            lines = [f"# {screen['target_note']}\n"] if screen["target_note"] else []
+                            lines.append("# target pair estimated_fractional_FoM_shift\n")
+                            for label, target in screen["targets"].items():
+                                default_target = default_screen["targets"][label]
+                                shift = target["h"]["ratio"]/default_target["h"]["ratio"] - 1.
+                                lines.append(f"{label} {','.join(target['pair'])} {shift:.17g}\n")
+                            (output/"estimated_fom_shift_targets.txt").write_text("".join(lines))
                 except Exception as error:
                     derivative_error = f"{type(error).__name__}: {error}"
             if mpi_comm is not None:
@@ -7216,6 +7250,11 @@ def compute_matter_emulator_fisher(
                     f"pair={screen['pair']}; full default Fisher with nuisance priors.\n"
                     + "".join(f"{suffix}: dlnFoM={screen[suffix]['dlnFoM']:.17g}; "
                               f"ratio={screen[suffix]['ratio']:.17g}\n" for suffix in suffixes)
+                    + "".join(f"{suffix}: target {label} {target['pair']}: "
+                              f"dlnFoM={target[suffix]['dlnFoM']:.17g}; "
+                              f"ratio={target[suffix]['ratio']:.17g}\n"
+                              for label, target in screen["targets"].items() for suffix in suffixes)
+                    + (screen["target_note"] + "\n" if screen["target_note"] else "")
                     + "Analytic columns: "+", ".join(screen["analytic"])+"\n"
                     "Smooth curvature and correlated errors can invalidate the noise interpretation.\n"
                 )
@@ -7234,6 +7273,217 @@ def compute_matter_emulator_fisher(
     return result
 
 
+# Dark-energy coordinates of a CPL Fisher matrix and their values in
+# LCDM: w (CAMB's name) and w0 are today's equation of state, wa its
+# slope, and w0pwa = w0 + wa.
+_DARK_ENERGY_LCDM = {"w0": -1., "w": -1., "wa": 0., "w0pwa": -1.}
+
+
+def _fom_targets(names, center):
+    """List the FoM target pairs one Fisher matrix can report.
+
+    A CPL Fisher matrix gives three targets without another model call:
+      - "w0_wa": the dark-energy pair (w0, wa), or (w, w0pwa); the map
+        between the two pairs has determinant one, so both have the
+        same FoM;
+      - "As_Om_w0wa": (10^9 A_s, Omega_m) with w0 and wa marginalized;
+      - "As_Om_lcdm": (10^9 A_s, Omega_m) with w0 and wa fixed. Fixing
+        a parameter of a Gaussian forecast removes its row and column
+        from F before the inverse, so this target uses the same Fisher
+        matrix without the dark-energy rows and columns.
+    The third target is LCDM only when the fiducial is w0 = -1, wa = 0.
+    With another fiducial it is left out, and a separate LCDM run
+    (w0 = -1 and wa = 0 fixed) is needed. A Fisher matrix without the
+    dark-energy pair gives the single target "As_Om".
+
+    Arguments:
+      names = parameter names of the Fisher matrix.
+      center = fiducial values in the same order.
+    Returns:
+      (targets, note): targets is a list of (label, pair, kept), with
+      kept the indices of the rows and columns that stay in F; note
+      says why the LCDM target is missing, else "".
+    Raises:
+      ValueError when neither the dark-energy pair nor (As_1e9, omegam)
+      is a Fisher parameter.
+    """
+    names = list(names)
+    every = list(range(len(names)))
+    dark_pair = None
+    for candidate in (("w0", "wa"), ("w", "wa"), ("w", "w0pwa")):
+        if candidate[0] in names and candidate[1] in names:
+            dark_pair = candidate
+            break
+    amplitude_pair = ("As_1e9", "omegam") if "As_1e9" in names and "omegam" in names else None
+    if dark_pair is None and amplitude_pair is None:
+        raise ValueError("FoM screen needs sampled dark-energy coordinates or As_1e9 and omegam.")
+    if dark_pair is None:
+        return [("As_Om", amplitude_pair, every)], ""
+    targets = [("w0_wa", dark_pair, every)]
+    if amplitude_pair is None:
+        return targets, "No (As_1e9, omegam) targets: one of them is not a Fisher parameter."
+    targets.append(("As_Om_w0wa", amplitude_pair, every))
+    fiducial = {name: float(value) for name, value in zip(names, center)}
+    dark = [name for name in names if name in _DARK_ENERGY_LCDM]
+    off = {name: fiducial[name] for name in dark if fiducial[name] != _DARK_ENERGY_LCDM[name]}
+    if off:
+        return targets, (f"No As_Om_lcdm target: the fiducial {off} is not w0 = -1, wa = 0; "
+                         "run the LCDM configuration separately.")
+    kept = [index for index, name in enumerate(names) if name not in dark]
+    targets.append(("As_Om_lcdm", amplitude_pair, kept))
+    return targets, ""
+
+
+def _fom_screen_stages(single_step, confirmation, ladder):
+    """List the settings of the Fisher FoM screen and their printed names.
+
+    The cheap test (single_step) runs Default, Higher, Highest and
+    Highest+1 (default_accuracy, refined_accuracy, confirmation_accuracy,
+    top_accuracy). The explicit full audit runs Default and Higher, plus
+    Highest when confirmation settings are supplied. A ladder replaces
+    every setting after Default by its rungs (rung_1, rung_2, ...).
+
+    Arguments:
+      single_step = True for the cheap test.
+      confirmation = True when fisher_confirmation_settings is supplied.
+      ladder = the list of ladder rungs, or None.
+    Returns:
+      (stage folder names in run order, {stage: printed name}).
+    """
+    labels = {"default_accuracy": "Default", "refined_accuracy": "Higher",
+              "confirmation_accuracy": "Highest", "top_accuracy": "Highest+1"}
+    if ladder is not None:
+        stages = ["default_accuracy"] + [f"rung_{k}" for k in range(1, len(ladder) + 1)]
+        labels.update({f"rung_{k}": f"Rung {k}" for k in range(1, len(ladder) + 1)})
+        return stages, labels
+    stages = ["default_accuracy", "refined_accuracy"]
+    if single_step or confirmation:
+        stages.append("confirmation_accuracy")
+    if single_step:
+        stages.append("top_accuracy")
+    return stages, labels
+
+
+def _top_accuracy_controls(options, camb_args):
+    """Return the controls of Highest+1 from those of Highest.
+
+    CosmoLike accuracyboost reaches at least 4 and integration_accuracy
+    at least 3; CAMB AccuracyBoost reaches at least 4 and k_per_logint
+    at least 100. Larger values stay. 3PCF's global sampling and
+    integration boosts are multiplied by 4/3, as Highest multiplied
+    Higher's by 3/2. The non-Limber radial boost is not changed.
+
+    Arguments:
+      options = the likelihood options of Highest.
+      camb_args = the CAMB extra_args of Highest.
+    Returns:
+      (likelihood controls, CAMB controls) to update Highest with.
+    """
+    native = {
+        "accuracyboost": max(float(options["accuracyboost"]), 4.),
+        "integration_accuracy": max(abs(int(options["integration_accuracy"])), 3),
+    }
+    if "threepcf_accuracy" in options:
+        controls = dict(options["threepcf_accuracy"] or {})
+        for key in ("accuracy_boost", "integration_accuracy_boost"):
+            controls[key] = 4./3.*float(controls.get(key, 1.))
+        native["threepcf_accuracy"] = controls
+    camb = {
+        "AccuracyBoost": max(float(camb_args.get("AccuracyBoost", 1.)), 4.),
+        "k_per_logint": max(int(camb_args.get("k_per_logint", 0)), 100),
+    }
+    return native, camb
+
+
+def _read_fom_target_shifts(directory):
+    """Read one setting's estimated_fom_shift_targets.txt.
+
+    Arguments:
+      directory = the setting's Fisher folder.
+    Returns:
+      {"targets": {label: (pair text, estimated fractional FoM shift)},
+       "note": why a target is missing, or ""}.
+    """
+    from pathlib import Path
+
+    targets, note = {}, ""
+    for line in (Path(directory) / "estimated_fom_shift_targets.txt").read_text().splitlines():
+        if line.startswith("# target "):
+            continue
+        if line.startswith("#"):
+            note = line[1:].strip()
+            continue
+        label, pair, value = line.split()
+        targets[label] = (pair, float(value))
+    return {"targets": targets, "note": note}
+
+
+def _fom_accuracy_table(stage_rows, stage_labels, tolerance):
+    """Build fom_accuracy.tsv of the cheap test and its verdict.
+
+    Every target has one block of rows, one row per setting. A row holds
+    the estimated FoM over the ordinary setting's own estimate and the
+    fractional change from the previous setting. The last row of a block
+    carries the target's verdict: passed when every ratio of the block
+    is finite and positive and the last change is below the tolerance.
+
+    Arguments:
+      stage_rows = list of (stage, controls, shifts, settings file);
+        controls are the five numerical controls of the table, shifts
+        is None for the ordinary setting, else _read_fom_target_shifts.
+      stage_labels = {stage: printed name of the setting}.
+      tolerance = relative FoM tolerance.
+    Returns:
+      (table text, 1 when any target failed else 0).
+    Side effects:
+      prints one verdict line per target.
+    """
+    import numpy as np
+
+    measured = [row[2] for row in stage_rows if row[2] is not None]
+    if not measured:
+        raise ValueError("No accuracy setting measured an FoM shift.")
+    first = measured[0]
+    lines = [
+        "# Same selected stencil columns and full ordinary Fisher at every setting.",
+        "# Unmeasured higher-accuracy contributions are unknown.",
+        "# One block per FoM target; the verdict compares the last two settings "
+        f"(relative tolerance {tolerance}).",
+    ]
+    if first["note"]:
+        lines.append("# " + first["note"])
+    lines.append("\t".join((
+        "target", "pair", "setting", "stage", "likelihood_accuracyboost",
+        "integration_accuracy", "nonlimber_accuracyboost", "CAMB_AccuracyBoost",
+        "k_per_logint", "estimated_FoM_over_ordinary",
+        "estimated_fractional_change_from_previous", "verdict", "numerical_settings_file")))
+    failed = 0
+    for label, (pair, _) in first["targets"].items():
+        previous, valid = 1., True
+        for index, (stage, controls, shifts, settings_file) in enumerate(stage_rows):
+            ratio = 1.
+            if shifts is not None:
+                ratio = 1. + shifts["targets"][label][1] if label in shifts["targets"] else np.nan
+            valid &= bool(np.isfinite(ratio) and ratio > 0.)
+            change = ratio / previous - 1. if previous > 0. else np.nan
+            verdict = "-"
+            if index == len(stage_rows) - 1:
+                passed = valid and bool(np.isfinite(change)) and abs(change) < tolerance
+                verdict = "passed" if passed else "failed"
+                failed |= int(not passed)
+                before = stage_labels.get(stage_rows[index - 1][0], stage_rows[index - 1][0])
+                print(f"Estimated FoM shift from {before} to {stage_labels.get(stage, stage)}, "
+                      f"target {label} ({pair}), selected columns: {100*change:+.6g}%; "
+                      f"tolerance={tolerance:.2%}; {verdict}.", flush=True)
+            lines.append("\t".join(map(str, (
+                label, pair, stage_labels.get(stage, stage), stage, *controls,
+                f"{ratio:.17g}", f"{change:.17g}", verdict, settings_file))))
+            previous = ratio
+    if first["note"]:
+        print(first["note"], flush=True)
+    return "\n".join(lines) + "\n", failed
+
+
 def matter_emulator_fisher_noise(record, reference=None, complete=True, single_step=False):
     """Score saved stencils using one full, default-accuracy Fisher matrix.
 
@@ -7246,22 +7496,20 @@ def matter_emulator_fisher_noise(record, reference=None, complete=True, single_s
     For CPL sampled as (w, w0pwa=w+wa), the pair transformation to (w,wa)
     has determinant one. Its ellipse area and noise weights are therefore
     exactly those of (w,w0pwa), with all other parameters marginalized.
+
+    "pair" and the per-step entries ("h", "half_h") describe the first
+    target of _fom_targets. "targets" maps every target label to its
+    pair, kept rows and, per step, the predicted FoM ratio, dlnFoM and
+    the terms of every column (zero for removed rows). "target_note"
+    says why a target is missing.
     """
     import numpy as np
     from cosmolike_notebook_utils import fisher as cf
 
     base = record if reference is None else reference
     names = base["names"].tolist()
-    if "w0" in names and "wa" in names:
-        pair = ("w0", "wa")
-    elif "w" in names and "wa" in names:
-        pair = ("w", "wa")
-    elif "w" in names and "w0pwa" in names:
-        pair = ("w", "w0pwa")
-    elif "As_1e9" in names and "omegam" in names:
-        pair = ("As_1e9", "omegam")
-    else:
-        raise ValueError("FoM screen needs sampled dark-energy coordinates or As_1e9 and omegam.")
+    targets, target_note = _fom_targets(names, base["center"])
+    pair = targets[0][1]
     i, j = (names.index(name) for name in pair)
     if record["names"].tolist() != names:
         raise ValueError("Accuracy screening requires the complete matching parameter order.")
@@ -7291,7 +7539,10 @@ def matter_emulator_fisher_noise(record, reference=None, complete=True, single_s
     if set(measured_names) & analytic or known - set(names) or (complete and known != set(names)):
         raise ValueError("Every derivative must have a measured stencil or an analytic declaration.")
     answer = {"names": names, "pair": pair, "measured": measured, "analytic": sorted(analytic),
-              "unmeasured": [name for name in names if name not in known]}
+              "unmeasured": [name for name in names if name not in known],
+              "targets": {label: {"pair": target_pair, "kept": kept}
+                          for label, target_pair, kept in targets},
+              "target_note": target_note}
     stencils = [("h", 1., "stencils_h")]
     if not single_step:
         stencils.append(("half_h", 2., "stencils_half_h"))
@@ -7310,6 +7561,17 @@ def matter_emulator_fisher_noise(record, reference=None, complete=True, single_s
         weights = cf.get_fom_noise_weights(F=fisher, i=i, j=j, eps=steps)
         answer[suffix] = dict(prediction, sigma=sigma, a=additions, steps=steps,
                               lever=weights["lever"])
+        # Every target from the same full default Fisher; a fixed
+        # parameter's row and column are removed before the inverse.
+        for label, target_pair, kept in targets:
+            sub = np.ix_(kept, kept)
+            ti, tj = (kept.index(names.index(name)) for name in target_pair)
+            target = cf.predict_fom_noise(F=np.asarray(fisher)[sub], i=ti, j=tj,
+                                          a=additions[kept])
+            terms = np.zeros(len(names))
+            terms[kept] = target["terms"]
+            answer["targets"][label][suffix] = {
+                "ratio": target["ratio"], "dlnFoM": target["dlnFoM"], "terms": terms}
     return answer
 
 
