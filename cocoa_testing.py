@@ -4830,12 +4830,13 @@ def _write_matter_emulator_json(path, value):
 
 
 def freeze_matter_emulator_reference(output, destination, broad, focused,
-                                     include_contours=True):
+                                     include_contours=True, point_tables=None):
     """Copy compact Gaussian Fisher evidence from a completed CAMB calibration.
 
     broad is the broad point table (prior_50.txt) and focused the table
     draw_matter_emulator_focused_points drew from this calibration's
-    bounded Fisher samples; reference.json records both facts.
+    bounded Fisher samples. point_tables, when given, is the record of how
+    both were drawn ({table name: text}); reference.json keeps it.
     """
     import shutil
     from pathlib import Path
@@ -4881,8 +4882,7 @@ def freeze_matter_emulator_reference(output, destination, broad, focused,
             "steps": record["steps"].tolist(),
             "rows": record["rows"].tolist(), "max_fom_change": max_change,
             "accuracy_checks": gate,
-            "focused_points": ("focused_25.txt drawn from this reference's bounded "
-                               "Fisher samples (draw_matter_emulator_focused_points)"),
+            "point_tables": point_tables,
             # what check_reference_physics compares with the standard
             "physics": _configuration_physics(
                 yaml_load_file(str(output / "source.yaml"))),
@@ -4938,6 +4938,19 @@ def _load_matter_emulator_reference(directory):
     return result
 
 
+# The one-parameter support caps of the EMUL2 examples (their emulator_*
+# priors) that a benchmark may carry: {prior name: (expression, parameter,
+# side of the box it bounds, bound)}. Each cap includes its bound.
+EMULATOR_BOX_CAPS = {
+    "emulator_ns_cap": ("lambda ns: 0.0 if ns <= 1.0625 else -np.inf",
+                        "ns", "upper", 1.0625),
+    "emulator_w_cap": ("lambda w: 0.0 if w >= -1.35 else -np.inf",
+                       "w", "lower", -1.35),
+    "emulator_w0pwa_cap": ("lambda w0pwa: 0.0 if w0pwa <= -0.7 else -np.inf",
+                           "w0pwa", "upper", -0.7),
+}
+
+
 def _matter_emulator_configuration(source):
     """Read the evaluate YAML and apply the fixed benchmark's cosmology cuts."""
     import numpy as np
@@ -4957,8 +4970,21 @@ def _matter_emulator_configuration(source):
         if priors["emulator_omegabh2_cap"] != expression:
             raise ValueError("Unknown emulator_omegabh2_cap expression in the comparison YAML.")
         del priors["emulator_omegabh2_cap"]
-        if not priors:
-            del info["prior"]
+    # The one-parameter support caps of the EMUL2 examples: each bounds
+    # one coordinate, so it becomes an exact edge of the test box below
+    # (the Fisher matrix, its bounded samples and every draw then respect
+    # it) instead of an external prior.
+    box_caps = {}
+    for name, (expression, parameter, side, value) in EMULATOR_BOX_CAPS.items():
+        if name not in priors:
+            continue
+        if priors[name] != expression:
+            raise ValueError(f"Unknown {name} expression {priors[name]!r} in the "
+                             f"comparison YAML; expected {expression!r}.")
+        del priors[name]
+        box_caps[parameter] = (side, value)
+    if "prior" in info and not priors:
+        del info["prior"]
     # Intersect the example's priors before constructing either theory
     # or Fisher. In CPL, CAMB's w is today's w0; w0pwa has its own prior.
     # Move open endpoints inward by one representable float so that a
@@ -4988,6 +5014,18 @@ def _matter_emulator_configuration(source):
         raise ValueError("The emulator test requires fixed wa or wa derived from w0pwa.")
     lo = test_bounds.get(sum_coordinate, (-np.inf, np.inf))[0]
     test_bounds[sum_coordinate] = (lo, float(np.nextafter(-0.4 - offset, -np.inf)))
+    # Fold the support caps into the box. The w0pwa cap bounds w0 + wa,
+    # the sum coordinate above (w0pwa itself, or w with a fixed wa offset).
+    for parameter, (side, value) in box_caps.items():
+        name = parameter
+        if parameter == "w0pwa":
+            name, value = sum_coordinate, value - offset
+        lo, hi = test_bounds.get(name, (-np.inf, np.inf))
+        if side == "upper":
+            hi = min(hi, value)
+        else:
+            lo = max(lo, value)
+        test_bounds[name] = (lo, hi)
     for name, (lo, hi) in test_bounds.items():
         default = camb_extra.get(w_today, -1.) if name == w_today else None
         spec = info["params"].get(name, default)
@@ -5583,7 +5621,8 @@ def run_matter_emulator_prior_check(
 
     Draw from each project's cosmological box with 0.2 < Omega_m < 0.5,
     w0 > -2, 1 < 10^9 A_s <= 3.5, H0 < 85 and omegab*(H0/100)^2 < 0.035
-    for both the mean and Fisher,
+    for both the mean and Fisher, narrowed by the one-parameter support
+    caps the benchmark carries (EMULATOR_BOX_CAPS: ns, w, w0pwa),
     and keep fixed cosmological parameters fixed. The random draws are
     uniform in that box restricted to the support cuts of the project's
     EMUL2 example (its emulator_* priors) and, with sigma8_window, to CAMB
@@ -5591,7 +5630,8 @@ def run_matter_emulator_prior_check(
     outside the support or the window are redrawn (see focused_models).
     Do not redraw failures. Points of a supplied table outside the support
     cuts or the window are listed in the summary as not scored, never
-    counted as failures. The result is
+    counted as failures; a table with a point outside the test box (the
+    one-parameter caps included) is refused. The result is
     delta_model.T @ precision @ delta_model, not a difference between two
     chi-squared values against the measured data. A value below limit is
     the requested agreement criterion at that point, not a proof that
@@ -5614,9 +5654,11 @@ def run_matter_emulator_prior_check(
         MPI rank), and restores the interface settings afterwards.
       validate_fisher_steps = explicitly compare h and h/2 and the full improved accuracy matrix.
       save_fisher_contours = optional offline bounded integration after the screen,
-        saved as a reference in output/reference with the broad table
-        points_file and a focused table drawn from this Fisher matrix
-        (a supplied local_points_file is not used).
+        saved as a reference in output/reference with two tables this run
+        draws: n_models broad points with seed (inside the test box, its
+        support caps included, and the EMUL2 support cuts) and 25 focused
+        points from this Fisher matrix. Supplied points_file and
+        local_points_file are not used; reference.json records the draws.
       fisher_reference = optional directory of a saved bounded Fisher model
         and contour geometry. Its validity affects only the displayed contour.
         Its recorded physics must be the standard (check_reference_physics);
@@ -5874,6 +5916,12 @@ def run_matter_emulator_prior_check(
                          f"inside the support cuts {draw_cuts} of "
                          f"{None if emul2_path is None else emul2_path.name}.")
 
+    if fisher and save_fisher_contours and points_file is not None:
+        # a saved reference draws its broad table inside today's box and
+        # support cuts; a supplied table may come from older settings
+        print(f"Broad table {points_file} not used: the saved reference draws "
+              f"{n_models} points with seed {seed}.", flush=True)
+        points_file = None
     points = [draw(index) for index in range(n_models if points_file is None else 0)]
 
     def window_model():
@@ -6279,19 +6327,32 @@ def run_matter_emulator_prior_check(
                 if save_fisher_contours:
                     if single_step:
                         sample_matter_emulator_fisher(destination, sample_power=fisher_sample_power)
-                    # The broad table depends only on the prior box and is
-                    # kept; the focused one comes from a Fisher matrix, so it
-                    # is drawn again from this one (a supplied table may
-                    # come from an older calculation).
+                    # Both tables are drawn by this run (a supplied table
+                    # may come from older physics or a wider box): the broad
+                    # one above, the focused one from this Fisher matrix.
                     if local_points_file is not None:
                         print(f"Focused table {local_points_file} not used: the saved "
                               "reference draws its focused table from this Fisher "
                               "matrix.", flush=True)
                     local_points_file = draw_matter_emulator_focused_points(
                         destination, n_models=25, seed=seed + 10000)
+                    box = {}
+                    for name, (lo, hi) in test_bounds.items():
+                        box[name] = [float(lo) if np.isfinite(lo) else None,
+                                     float(hi) if np.isfinite(hi) else None]
+                    point_tables = {
+                        "prior_50.txt": (f"drawn by this reference: {n_models} uniform "
+                                         f"draws, generator seed {seed} + index, inside "
+                                         f"the test box {box} (support caps included), "
+                                         "omegabh2 < 0.035 and the EMUL2 support cuts "
+                                         f"{draw_cuts}"),
+                        "focused_25.txt": ("drawn by this reference: 25 draws from its "
+                                           "bounded Fisher samples, seed "
+                                           f"{seed + 10000}"),
+                    }
                     freeze_matter_emulator_reference(
                         output, output / "reference", points_file,
-                        local_points_file)
+                        local_points_file, point_tables=point_tables)
                 total = perf_counter() - start
                 (output / "wall_time.txt").write_text(f"total: {total:.6f} seconds\n")
                 print(f"Total standalone Fisher calibration: {total:.3f} s", flush=True)
