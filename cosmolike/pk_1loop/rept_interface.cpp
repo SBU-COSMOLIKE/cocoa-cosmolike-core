@@ -11,6 +11,7 @@ namespace cosmolike_interface {
 
 static arma::vec log_grid(double lo, double hi, int n)
 {
+  [[maybe_unused]] const ScopedSerialAlgebra serial_algebra;
   arma::vec k =
       arma::exp(arma::linspace<arma::vec>(std::log(lo), std::log(hi), n));
   k[0] = lo;
@@ -26,6 +27,7 @@ static arma::vec log_power(const arma::vec& k,
                            const arma::vec& kout,
                            bool pad)
 {
+  [[maybe_unused]] const ScopedSerialAlgebra serial_algebra;
   if (!p.is_finite() || arma::any(p <= 0.)) {
     throw std::invalid_argument("REPT requires positive finite linear power");
   }

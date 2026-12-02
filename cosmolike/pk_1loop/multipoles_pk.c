@@ -2,9 +2,14 @@
 // DESI REPT basis. The upstream license accompanies these kernels.
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 #include "cosmolike/basics.h"
 #include "log.c/src/log.h"
 #include "multipoles_pk.h"
+#include "scratch_pk.h"
 
 // Starting rows of the moment families in each packed [31][nk] anchor table.
 enum {
@@ -145,9 +150,11 @@ static inline double sample_spline_pk(
 void interpolate_rept_spline(int n, const double* x, const double* y,
                              int nout, const double* xout, double* out)
 {
-  double** factor = (double**)malloc2d(3, n);
+  double* factor[3];
+  pk_scratch_rows(factor, 3, n);
   double* curve = malloc1d(n);
-  double** weights = (double**)malloc2d(4, nout);
+  double* weights[4];
+  pk_scratch_rows(weights, 4, nout);
   int* cell = malloc1d_int(nout);
   factor_spline_pk(n, x, factor);
   spline_curvature_pk(n, x, y, factor, curve);
@@ -156,9 +163,9 @@ void interpolate_rept_spline(int n, const double* x, const double* y,
     out[i] = sample_spline_pk(y, curve, cell, weights, i);
   }
   free(cell);
-  free(weights);
+  free(weights[0]);
   free(curve);
-  free(factor);
+  free(factor[0]);
 }
 
 void multipoles_rept(
@@ -220,21 +227,27 @@ void multipoles_rept(
     }
   }
 
-  double** factor = (double**)malloc2d(3, nk);
+  double* factor[3];
+  pk_scratch_rows(factor, 3, nk);
   factor_spline_pk(nk, k, factor);
-  double** directions = (double**)malloc2d(2, nmu);
+  double* directions[2];
+  pk_scratch_rows(directions, 2, nmu);
   gsl_integration_glfixed_table* rule = malloc_gslint_glfixed(2*nmu);
   for (int angle=0; angle<nmu; angle++) {
     gsl_integration_glfixed_point(-1.0, 1.0, angle, &directions[0][angle],
                                   &directions[1][angle], rule);
   }
   gsl_integration_glfixed_table_free(rule);
-  // Each angle owns separate intrinsic and AP-remapped spectra. Allocate
-  // them before the parallel loop, since the allocators also use OpenMP.
-  double*** observed = (double***)malloc3d(nmu, REPT_POWER_COLUMNS, nk);
-  double*** angle_work = (double***)malloc3d(nmu, REPT_POWER_COLUMNS+5, nk);
-  int** angle_cell = (int**)malloc2d_int(nmu, nk);
-  double** legendre = (double**)malloc2d(REPT_MULTIPOLES, nmu);
+  // Distinct angles and columns occupy separate aligned rows.
+  const size_t stride = pk_scratch_stride((size_t)nk, sizeof(double));
+  const size_t int_stride = pk_scratch_stride((size_t)nk, sizeof(int));
+  double* observed = malloc1d_generic((size_t)nmu * REPT_POWER_COLUMNS,
+                                      stride * sizeof(double));
+  double* angle_work = malloc1d_generic((size_t)nmu * (REPT_POWER_COLUMNS+5),
+                                        stride * sizeof(double));
+  int* angle_cell = malloc1d_generic((size_t)nmu, int_stride * sizeof(int));
+  double* legendre[REPT_MULTIPOLES];
+  pk_scratch_rows(legendre, REPT_MULTIPOLES, nmu);
   const double ratio = qparallel/qperp;
   const double volume = qparallel*qperp*qperp;
   const double growth_fourth = growth_squared*growth_squared;
@@ -255,8 +268,12 @@ void multipoles_rept(
     legendre[0][angle] = weight;
     legendre[1][angle] = 2.5*(3.0*muobs2-1.0)*weight;
     legendre[2][angle] = 9.0/8.0*(35.0*muobs2*muobs2-30.0*muobs2+3.0)*weight;
-    double** intrinsic = angle_work[angle];
-    int* cell = angle_cell[angle];
+    double* intrinsic[REPT_POWER_COLUMNS+5];
+    for (int col = 0; col < REPT_POWER_COLUMNS+5; col++) {
+      intrinsic[col] = angle_work
+                       + ((size_t)angle*(REPT_POWER_COLUMNS+5)+col)*stride;
+    }
+    int* cell = angle_cell + (size_t)angle*int_stride;
     // Four spline weights per k, followed by one curvature workspace.
     double** weights = intrinsic+REPT_POWER_COLUMNS;
     double* curve = weights[4];
@@ -320,7 +337,7 @@ void multipoles_rept(
     }
     for (int col=0; col<REPT_POWER_COLUMNS; col++) {
       const double* restrict angular = intrinsic[col];
-      double* restrict remapped = observed[angle][col];
+      double* restrict remapped = observed + ((size_t)angle*REPT_POWER_COLUMNS+col)*stride;
       spline_curvature_pk(nk, k, angular, factor, curve);
       for (int out=0; out<nk; out++) {
         remapped[out] = sample_spline_pk(angular, curve, cell, weights, out);
@@ -331,17 +348,31 @@ void multipoles_rept(
   free(angle_work);
 
   int* cell = malloc1d_int(nout);
-  double** weights = (double**)malloc2d(4, nout);
+  double* weights[4];
+  pk_scratch_rows(weights, 4, nout);
   // After summing the observed angular multipoles on the native k grid,
   // the release interpolates each of them onto the survey window grid.
   spline_map_pk(nk, k, nout, kout, 1.0, cell, weights);
+#ifdef _OPENMP
+  const int workers = omp_get_max_threads();
+#else
+  const int workers = 1;
+#endif
+  // One projected sum and one curvature recurrence per active worker.
+  double* work = malloc1d_generic((size_t)workers * 2, stride * sizeof(double));
   #pragma omp parallel for collapse(2) schedule(static)
   for (int ell=0; ell<REPT_MULTIPOLES; ell++) {
     for (int col=0; col<REPT_POWER_COLUMNS; col++) {
-      double* projected = calloc1d(nk);
-      double* curve = malloc1d(nk);
+#ifdef _OPENMP
+      const int worker = omp_get_thread_num();
+#else
+      const int worker = 0;
+#endif
+      double* projected = work + (size_t)worker * 2 * stride;
+      double* curve = projected + stride;
+      memset(projected, 0, (size_t)nk * sizeof(double));
       for (int angle=0; angle<nmu; angle++) {
-        const double* restrict remapped = observed[angle][col];
+        const double* restrict remapped = observed + ((size_t)angle*REPT_POWER_COLUMNS+col)*stride;
         const double weight = legendre[ell][angle];
         for (int index=0; index<nk; index++) {
           projected[index] += weight*remapped[index];
@@ -358,14 +389,13 @@ void multipoles_rept(
           exit(EXIT_FAILURE);
         }
       }
-      free(curve);
-      free(projected);
     }
   }
-  free(weights);
+  free(work);
+  free(weights[0]);
   free(cell);
-  free(legendre);
+  free(legendre[0]);
   free(observed);
-  free(directions);
-  free(factor);
+  free(directions[0]);
+  free(factor[0]);
 }

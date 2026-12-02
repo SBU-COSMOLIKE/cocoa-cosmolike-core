@@ -13,6 +13,7 @@
 #include "log.c/src/log.h"
 #include "multipoles_pk.h"
 #include "prepare_pk.h"
+#include "scratch_pk.h"
 
 // DESI fiducial peak finder on its 1024-node k grid (1e-7 to 100 h/Mpc).
 // The two common sets of non-BAO nodes occupy [0,455) and [795,1024).
@@ -52,7 +53,8 @@ void peakaverage_rept(int n,
   const double alpha =
       1 - 0.328 * log(431 * om) * fb + 0.38 * log(22.3 * om) * fb * fb;
   const double dilation = rdrag_mpc * h / 99.08067011054665;
-  double** data = (double**)malloc2d(5, n);
+  double* data[5];
+  pk_scratch_rows(data, 5, n);
   double* x = data[0];
   double* logratio = data[1];
   double* eh = data[2];
@@ -109,7 +111,7 @@ void peakaverage_rept(int n,
       exit(EXIT_FAILURE);
     }
   }
-  free(data);
+  free(data[0]);
 }
 
 void continue_rept_power(int n,
