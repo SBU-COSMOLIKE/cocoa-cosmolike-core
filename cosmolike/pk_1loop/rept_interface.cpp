@@ -6,6 +6,7 @@
 #include "pt_rept.h"
 #include <cmath>
 #include <stdexcept>
+#include <limits>
 
 namespace cosmolike_interface {
 
@@ -65,7 +66,9 @@ ReptAnchor prepare_rept_interface(const arma::vec& redshifts,
                                   const arma::mat& p_velocity,
                                   const arma::vec& k_observed_h,
                                   double spectral_index,
-                                  double rdrag_mpc)
+                                  double rdrag_mpc,
+                                  double min_dilation,
+                                  double max_dilation)
 {
   if (!cosmology.lnPL || !cosmology.lnPL_cb || cosmology.lnPL_nk < 4) {
     throw std::logic_error(
@@ -108,7 +111,7 @@ ReptAnchor prepare_rept_interface(const arma::vec& redshifts,
   const int nvar = get_pk_norm_size();
   const int ni = get_pk_input_size();
   const int nl = get_pk_loop_size();
-  const int nt = get_pk_table_size();
+  const int nobs = get_pk_table_size();
   // Use the fixed DESI fiducial k limits for the filter and top-hat.
   // The intermediate power grid covers the release band and a margin for
   // remapping the observed modes under an AP distortion.
@@ -116,13 +119,37 @@ ReptAnchor prepare_rept_interface(const arma::vec& redshifts,
   const arma::vec knorm = log_grid(1e-7, 100., nvar);
   const double low = k_observed_h[0];
   const double high = k_observed_h[k_observed_h.n_elem - 1];
-  const arma::vec kin =
-      log_grid(std::min(5e-4, low / 2), std::max(1., 2 * high), ni);
   const arma::vec kloop = log_grid(1e-4, 1e3, nl);
   const arma::vec kunit = {1.};
   const double units = std::pow(cosmology.coverH0, 3);
   ReptAnchor data;
-  data.k = log_grid(low, high, nt);
+  arma::vec observed = log_grid(low, high, nobs);
+  const double step = (std::log(high) - std::log(low)) / (nobs - 1);
+  // A cubic extrapolated over many fine cells amplifies tiny changes in
+  // the tabulated loop moments. Extend true k one cell beyond every AP
+  // query and retain the original observed grid for projection.
+  const double left = max_dilation > 1.
+      ? std::ceil(std::log(max_dilation) / step) + 1. : 0.;
+  const double right = min_dilation < 1.
+      ? std::ceil(-std::log(min_dilation) / step) + 1. : 0.;
+  if (!(left + right <= std::numeric_limits<int>::max() - nobs)) {
+    throw std::invalid_argument("REPT AP grid exceeds the table size limit");
+  }
+  data.first_observed = static_cast<int>(left);
+  const int nt = nobs + data.first_observed + static_cast<int>(right);
+  data.k.set_size(nt);
+  data.k.subvec(data.first_observed, data.first_observed + nobs - 1) = observed;
+  for (int j = 1; j <= data.first_observed; j++) {
+    data.k[data.first_observed - j] = low * std::exp(-j * step);
+  }
+  for (int j = 1; j <= static_cast<int>(right); j++) {
+    data.k[data.first_observed + nobs - 1 + j] = high * std::exp(j * step);
+  }
+  if (data.k[0] < kloop[0] || data.k[nt - 1] > kloop[nl - 3]) {
+    throw std::invalid_argument("REPT AP grid exceeds the FFTLog domain");
+  }
+  const arma::vec kin = log_grid(std::min({5e-4, low / 2, data.k[0]}),
+                                 std::max({1., 2 * high, data.k[nt - 1]}), ni);
   data.pcb.set_size(nt, nz);
   data.smooth.set_size(nt, nz);
   data.growth_rate.set_size(nt, nz);
@@ -195,23 +222,26 @@ rept_power_templates_interface(const arma::vec& redshifts,
                                double rdrag_mpc)
 {
   const auto nz = redshifts.n_elem;
-  if (qparallel.n_elem != nz || qperp.n_elem != nz || !qparallel.is_finite()
+  if (!nz || qparallel.n_elem != nz || qperp.n_elem != nz || !qparallel.is_finite()
       || !qperp.is_finite() || arma::any(qparallel <= 0.)
       || arma::any(qperp <= 0.)) {
     throw std::invalid_argument(
         "REPT requires one positive AP pair per tracer");
   }
   auto data = prepare_rept_interface(redshifts, k_velocity_h, p_velocity,
-                                     k_observed_h, spectral_index, rdrag_mpc);
+                                     k_observed_h, spectral_index, rdrag_mpc,
+                                     std::min(qparallel.min(), qperp.min()),
+                                     std::max(qparallel.max(), qperp.max()));
   arma::cube poles(k_observed_h.n_elem, REPT_POWER_COLUMNS,
                    REPT_MULTIPOLES * nz);
   for (arma::uword iz = 0; iz < nz; iz++) {
-    multipoles_rept(data.k.n_elem, data.k.memptr(), data.full_moments.memptr(),
+    multipoles_rept_grid(data.k.n_elem, data.k.memptr(), data.full_moments.memptr(),
                     data.smooth_moments.memptr(), data.pcb.colptr(iz),
                     data.smooth.colptr(iz), data.growth_rate.colptr(iz),
                     data.growth_squared[iz], data.displacement, qparallel[iz],
                     qperp[iz], get_pk_mu_order() / 2, k_observed_h.n_elem,
-                    k_observed_h.memptr(), poles.slice_memptr(3 * iz));
+                    k_observed_h.memptr(), poles.slice_memptr(3 * iz),
+                    data.first_observed, get_pk_table_size());
   }
   return {std::move(poles), std::move(data.sigma8), std::move(data.fsigma8)};
 }

@@ -51,6 +51,28 @@ void multipoles_rept(
   double* poles                // caller-owned [3][19][nout]
 );
 
+// Project on the retained observed subgrid k[first:first+nproject], using
+// the complete intrinsic table for the AP remapping at each angle.
+void multipoles_rept_grid(
+  int nk,
+  const double* k,
+  const double* loop_full,
+  const double* loop_smooth,
+  const double* pcb,
+  const double* pnw,
+  const double* growth_rate,
+  double growth_squared,
+  double sigma2_bao,
+  double qparallel,
+  double qperp,
+  int nmu,
+  int nout,
+  const double* kout,
+  double* poles,
+  int first,          // original observed core starts at k[first]
+  int nproject        // number of unextended observed core nodes
+);
+
 #ifdef __cplusplus
 }
 #endif

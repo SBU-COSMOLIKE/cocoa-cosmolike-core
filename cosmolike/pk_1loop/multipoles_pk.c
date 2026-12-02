@@ -168,7 +168,7 @@ void interpolate_rept_spline(int n, const double* x, const double* y,
   free(factor[0]);
 }
 
-void multipoles_rept(
+void multipoles_rept_grid(
   const int nk,
   const double* k,
   const double* loop_full,
@@ -183,10 +183,13 @@ void multipoles_rept(
   const int nmu,
   const int nout,
   const double* kout,
-  double* poles
+  double* poles,
+  const int first,
+  const int nproject
 )
 {
-  if (nk < 4 || nout < 1 || nmu < 1 || nmu > 4096 || k == NULL || kout == NULL
+  if (nproject < 4 || nproject > nk || first < 0 || first > nk - nproject
+      || nk < 4 || nout < 1 || nmu < 1 || nmu > 4096 || k == NULL || kout == NULL
       || loop_full == NULL || loop_smooth == NULL || pcb == NULL || pnw == NULL
       || growth_rate == NULL || poles == NULL
       || !isfinite(growth_squared) || growth_squared <= 0
@@ -227,6 +230,7 @@ void multipoles_rept(
     }
   }
 
+  const double* kproject = k + first;
   double* factor[3];
   pk_scratch_rows(factor, 3, nk);
   factor_spline_pk(nk, k, factor);
@@ -277,7 +281,7 @@ void multipoles_rept(
     // Four spline weights per k, followed by one curvature workspace.
     double** weights = intrinsic+REPT_POWER_COLUMNS;
     double* curve = weights[4];
-    spline_map_pk(nk, k, nk, k, stretch/qperp, cell, weights);
+    spline_map_pk(nk, k, nproject, kproject, stretch/qperp, cell, weights);
     for (int index=0; index<nk; index++) {
       const double rate = growth_rate[index];
       const double kk = k[index]*k[index];
@@ -339,7 +343,7 @@ void multipoles_rept(
       const double* restrict angular = intrinsic[col];
       double* restrict remapped = observed + ((size_t)angle*REPT_POWER_COLUMNS+col)*stride;
       spline_curvature_pk(nk, k, angular, factor, curve);
-      for (int out=0; out<nk; out++) {
+      for (int out=0; out<nproject; out++) {
         remapped[out] = sample_spline_pk(angular, curve, cell, weights, out);
       }
     }
@@ -352,7 +356,10 @@ void multipoles_rept(
   pk_scratch_rows(weights, 4, nout);
   // After summing the observed angular multipoles on the native k grid,
   // the release interpolates each of them onto the survey window grid.
-  spline_map_pk(nk, k, nout, kout, 1.0, cell, weights);
+  if (nproject != nk) {
+    factor_spline_pk(nproject, kproject, factor);
+  }
+  spline_map_pk(nproject, kproject, nout, kout, 1.0, cell, weights);
 #ifdef _OPENMP
   const int workers = omp_get_max_threads();
 #else
@@ -370,15 +377,15 @@ void multipoles_rept(
 #endif
       double* projected = work + (size_t)worker * 2 * stride;
       double* curve = projected + stride;
-      memset(projected, 0, (size_t)nk * sizeof(double));
+      memset(projected, 0, (size_t)nproject * sizeof(double));
       for (int angle=0; angle<nmu; angle++) {
         const double* restrict remapped = observed + ((size_t)angle*REPT_POWER_COLUMNS+col)*stride;
         const double weight = legendre[ell][angle];
-        for (int index=0; index<nk; index++) {
+        for (int index=0; index<nproject; index++) {
           projected[index] += weight*remapped[index];
         }
       }
-      spline_curvature_pk(nk, k, projected, factor, curve);
+      spline_curvature_pk(nproject, kproject, projected, factor, curve);
       double* restrict output = poles+((size_t)ell*REPT_POWER_COLUMNS+col)*nout;
       for (int out=0; out<nout; out++) {
         output[out] = sample_spline_pk(projected, curve, cell, weights, out);
@@ -398,4 +405,28 @@ void multipoles_rept(
   free(observed);
   free(directions[0]);
   free(factor[0]);
+}
+
+// The raw-table API replays the original release on caller-supplied nodes.
+void multipoles_rept(
+  int nk,
+  const double* k,
+  const double* loop_full,
+  const double* loop_smooth,
+  const double* pcb,
+  const double* pnw,
+  const double* growth_rate,
+  double growth_squared,
+  double sigma2_bao,
+  double qparallel,
+  double qperp,
+  int nmu,
+  int nout,
+  const double* kout,
+  double* poles
+)
+{
+  multipoles_rept_grid(nk, k, loop_full, loop_smooth, pcb, pnw, growth_rate,
+                       growth_squared, sigma2_bao, qparallel, qperp, nmu,
+                       nout, kout, poles, 0, nk);
 }

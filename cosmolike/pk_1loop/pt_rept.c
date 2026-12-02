@@ -294,6 +294,9 @@ rept_hankel(int ell, int from_k, const double* input, double* output)
     freq[m] = conj(freq[m] * kernel[m]);
   }
   fftw_execute_dft_c2r(rept.inverse, freq, real);
+  // Conjugating the Fourier product reflects the centered input buffer.
+  // Crop its inverse at the right input padding (one cell less for odd n).
+  physical = real + (padded - n - rept.pad_left);
 #pragma omp simd
   for (int i = 0; i < n; i++) {
     physical[i] *= out_weight[i];

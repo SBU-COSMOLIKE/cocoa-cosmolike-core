@@ -11,6 +11,7 @@ namespace cosmolike_interface {
 // have one column per tracer, and each moment table has 31 columns.
 struct ReptAnchor {
   arma::vec k;
+  int first_observed = 0;
   arma::mat pcb;
   arma::mat smooth;
   arma::mat growth_rate;
@@ -27,7 +28,9 @@ ReptAnchor prepare_rept_interface(const arma::vec& redshifts,
                                   const arma::mat& p_velocity,
                                   const arma::vec& k_observed_h,
                                   double spectral_index,
-                                  double rdrag_mpc);
+                                  double rdrag_mpc,
+                                  double min_dilation = 1.,
+                                  double max_dilation = 1.);
 
 // Cube dimensions are (nk_observed,19,3*nz), with slice 3*z + ell_index.
 std::tuple<arma::cube, arma::vec, arma::vec>
