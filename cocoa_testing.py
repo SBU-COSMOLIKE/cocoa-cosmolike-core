@@ -4831,10 +4831,16 @@ def _write_matter_emulator_json(path, value):
 
 def freeze_matter_emulator_reference(output, destination, broad, focused,
                                      include_contours=True):
-    """Copy compact Gaussian Fisher evidence from a completed CAMB calibration."""
+    """Copy compact Gaussian Fisher evidence from a completed CAMB calibration.
+
+    broad is the broad point table (prior_50.txt) and focused the table
+    draw_matter_emulator_focused_points drew from this calibration's
+    bounded Fisher samples; reference.json records both facts.
+    """
     import shutil
     from pathlib import Path
     import numpy as np
+    from cobaya.yaml import yaml_load_file
 
     output, destination = Path(output), Path(destination)
     fisher_dir = output / "fisher"
@@ -4875,6 +4881,11 @@ def freeze_matter_emulator_reference(output, destination, broad, focused,
             "steps": record["steps"].tolist(),
             "rows": record["rows"].tolist(), "max_fom_change": max_change,
             "accuracy_checks": gate,
+            "focused_points": ("focused_25.txt drawn from this reference's bounded "
+                               "Fisher samples (draw_matter_emulator_focused_points)"),
+            # what check_reference_physics compares with the standard
+            "physics": _configuration_physics(
+                yaml_load_file(str(output / "source.yaml"))),
         }
         figures = None
         if include_contours:
@@ -5191,6 +5202,175 @@ def _matter_emulator_focused_redraws(kept, count, columns, mean, covariance, bas
     return kept, draws
 
 
+# The physics every E5 benchmark, FoM screen and saved Fisher reference
+# shares with the examples: plain HMCode2020 (no feedback key) and
+# N_eff = 3.046 written explicitly as nnu and standard_neutrino_neff.
+# CAMB's own default N_eff is 3.044, so a missing value is an error.
+STANDARD_HALOFIT = "mead2020"
+STANDARD_NEFF = 3.046
+
+def _configuration_physics(info):
+    """Return the nonlinear model and N_eff a Cobaya configuration gives CAMB.
+
+    nnu reaches CAMB either as a fixed parameter of the params block or
+    as a CAMB extra_arg; the parameter wins when both exist.
+
+    Arguments:
+      info = Cobaya input dictionary (a yaml read with yaml_load_file).
+    Returns:
+      {"halofit_version", "HMCode_logT_AGN", "nnu", "standard_neutrino_neff"},
+      None for a key the configuration does not write, and nnu =
+      "sampled" when nnu has a prior.
+    """
+    camb = (info.get("theory") or {}).get("camb") or {}
+    arguments = camb.get("extra_args") or {}
+    physics = {}
+    for key in ("halofit_version", "HMCode_logT_AGN", "nnu", "standard_neutrino_neff"):
+        physics[key] = arguments.get(key)
+    specification = (info.get("params") or {}).get("nnu")
+    if isinstance(specification, dict) and "prior" in specification:
+        physics["nnu"] = "sampled"
+    elif isinstance(specification, dict):
+        physics["nnu"] = specification.get("value")
+    elif specification is not None:
+        physics["nnu"] = specification
+    return physics
+
+
+def _standard_physics_problems(physics):
+    """List how a physics record differs from the examples' standard.
+
+    Arguments:
+      physics = a dictionary of _configuration_physics.
+    Returns:
+      list of readable differences; empty when the record is standard.
+    """
+    problems = []
+    if physics.get("halofit_version") != STANDARD_HALOFIT:
+        problems.append(f"halofit_version = {physics.get('halofit_version')!r} "
+                        f"(required {STANDARD_HALOFIT!r})")
+    if physics.get("HMCode_logT_AGN") is not None:
+        problems.append(f"HMCode_logT_AGN = {physics['HMCode_logT_AGN']} "
+                        "(plain mead2020 has no feedback key)")
+    for key in ("nnu", "standard_neutrino_neff"):
+        value = physics.get(key)
+        if value is None:
+            problems.append(f"{key} missing (CAMB would use its default 3.044; "
+                            f"required {STANDARD_NEFF})")
+            continue
+        try:
+            standard = float(value) == STANDARD_NEFF
+        except (TypeError, ValueError):
+            standard = False
+        if not standard:
+            problems.append(f"{key} = {value} (required a fixed {STANDARD_NEFF})")
+    return problems
+
+
+def _fisher_reference_command(project):
+    """Return the command that regenerates a project's saved Fisher reference."""
+    return (f"python projects/{project.name}/tests/check_fom_convergence.py "
+            "--save-fisher-contours, with the options that select this benchmark "
+            "(see the project's tests README)")
+
+
+def check_benchmark_physics(info, source, project):
+    """Refuse a benchmark whose CAMB block is not at the examples' physics.
+
+    E5 (both routes), the FoM screens and the regeneration of a saved
+    Fisher reference all run this configuration's CAMB block, so it is
+    checked before any model is built (golden rule 13). No path is
+    exempt: the documented external-code comparisons (des_y6 lighthouse
+    and CosmoSIS inputs) never reach these tests.
+
+    Arguments:
+      info = the benchmark's Cobaya input dictionary.
+      source = path of the benchmark yaml, named in the error.
+      project = the project directory, named in the repair command.
+    Raises:
+      ValueError naming the file, every difference and the repair.
+    """
+    problems = _standard_physics_problems(_configuration_physics(info))
+    if problems:
+        raise ValueError(
+            f"{source}: the CAMB block is not at the examples' physics: "
+            f"{'; '.join(problems)}. Write halofit_version: {STANDARD_HALOFIT}, "
+            f"nnu: {STANDARD_NEFF} and standard_neutrino_neff: {STANDARD_NEFF} "
+            "as in the example this benchmark mirrors, then regenerate its saved "
+            f"Fisher reference with {_fisher_reference_command(project)}.")
+
+
+def _reference_physics_records(directory):
+    """Return the physics each record of a saved Fisher reference holds.
+
+    reference.json holds a "physics" entry when it was written by
+    freeze_matter_emulator_reference. Otherwise each stage's
+    *numerical_settings.txt is read: its "physics={...}" line, else the
+    CAMB extra_args of its "CAMB={...}" or "Ordinary comparison CAMB:
+    {...}" line (older references, which never record a nnu parameter).
+
+    Arguments:
+      directory = the saved reference folder.
+    Returns:
+      {file name: _configuration_physics dictionary}; empty when no file
+      records the physics.
+    """
+    import ast
+    import json
+    from pathlib import Path
+
+    directory = Path(directory)
+    record = json.loads((directory / "reference.json").read_text())
+    if "physics" in record:
+        return {"reference.json": record["physics"]}
+    records = {}
+    for path in sorted(directory.glob("*numerical_settings.txt")):
+        for line in path.read_text().splitlines():
+            # a stage's physics line follows its CAMB line and replaces it
+            if line.startswith("physics="):
+                records[path.name] = ast.literal_eval(line[len("physics="):])
+            for prefix in ("CAMB=", "Ordinary comparison CAMB: "):
+                if line.startswith(prefix):
+                    arguments = ast.literal_eval(line[len(prefix):])
+                    records[path.name] = _configuration_physics(
+                        {"theory": {"camb": {"extra_args": arguments}}})
+    return records
+
+
+def check_reference_physics(directory, project):
+    """Refuse a saved Fisher reference not computed at the examples' physics.
+
+    E5 reads the reference's focused points region, its bounded
+    covariance and its contour; they must describe the same physics as
+    the benchmark. A reference that records no physics cannot show it
+    and is refused as well.
+
+    Arguments:
+      directory = the saved reference folder (with reference.json).
+      project = the project directory, named in the repair command.
+    Raises:
+      ValueError naming the file, the differences and the regeneration
+      command.
+    """
+    from pathlib import Path
+
+    directory = Path(directory)
+    records = _reference_physics_records(directory)
+    if not records:
+        raise ValueError(
+            f"{directory}: the saved Fisher reference records no physics (no "
+            "'physics' entry in reference.json and no CAMB line in any "
+            "*numerical_settings.txt). Regenerate it with "
+            f"{_fisher_reference_command(project)}.")
+    for name, physics in records.items():
+        problems = _standard_physics_problems(physics)
+        if problems:
+            raise ValueError(
+                f"{directory / name}: the saved Fisher reference was computed at "
+                f"other physics: {'; '.join(problems)}. Regenerate it with "
+                f"{_fisher_reference_command(project)}.")
+
+
 def _match_matter_emulator_prescription(info, likelihood_name, use_emulator_switch):
     """Match physical power prescriptions while retaining benchmark accuracy."""
     if use_emulator_switch:
@@ -5252,17 +5432,14 @@ def _matter_emulator_candidate(
             theories["bihalofit"]["use_emulator"] = 2
         # The survey-only candidate has no reionization calculation, and
         # nnu is a CAMB input. The emulators assume N_eff = 3.046 (as in
-        # emulmps), so only that fixed nnu, and a fixed tau, can be dropped.
+        # emulmps), the value check_benchmark_physics requires before
+        # this candidate is built, so the fixed nnu and tau are dropped.
         for name in ("tau", "nnu"):
             if name not in params:
                 continue
             spec = params[name]
             if isinstance(spec, dict) and "prior" in spec:
                 raise ValueError(f"The EMUL2 candidate cannot vary {name}.")
-            value = spec.get("value") if isinstance(spec, dict) else spec
-            if name == "nnu" and float(value) != 3.046:
-                raise ValueError("emulmps assumes N_eff = 3.046; the benchmark "
-                                 f"sets nnu = {value}.")
             if isinstance(spec, dict):
                 spec["drop"] = True
             else:
@@ -5395,9 +5572,14 @@ def run_matter_emulator_prior_check(
     do. Each cosmology changes the theory state; cached=False forces the
     likelihood to run. Random draws retain the example's nuisance override;
     an explicit points_file may also specify the nuisance parameters.
-    Both routes use plain HMCode2020 with mnu=0.06 eV. The EMUL2
-    candidate uses emulated distances and spectra. The provider-only
-    matter-spectrum comparison keeps CAMB distances on both routes.
+    Both routes, and every Fisher stage, use the benchmark's physics with
+    mnu=0.06 eV. Before any model is built, check_benchmark_physics
+    requires it to be the examples' (plain HMCode2020, nnu and
+    standard_neutrino_neff 3.046), and check_reference_physics requires
+    the same of the saved fisher_reference the comparison reads. The
+    EMUL2 candidate uses emulated distances and spectra. The
+    provider-only matter-spectrum comparison keeps CAMB distances on both
+    routes.
 
     Draw from each project's cosmological box with 0.2 < Omega_m < 0.5,
     w0 > -2, 1 < 10^9 A_s <= 3.5, H0 < 85 and omegab*(H0/100)^2 < 0.035
@@ -5431,11 +5613,14 @@ def run_matter_emulator_prior_check(
         tolerances 0 in the likelihood options and in the interface, on every
         MPI rank), and restores the interface settings afterwards.
       validate_fisher_steps = explicitly compare h and h/2 and the full improved accuracy matrix.
-      save_fisher_contours = optional offline bounded integration after the screen.
+      save_fisher_contours = optional offline bounded integration after the screen,
+        saved as a reference in output/reference with the broad table
+        points_file and a focused table drawn from this Fisher matrix
+        (a supplied local_points_file is not used).
       fisher_reference = optional directory of a saved bounded Fisher model
         and contour geometry. Its validity affects only the displayed contour.
-        Its physical theory follows the example, with mnu fixed to 0.06 eV;
-        the plain-mead2020 matching applies to mean comparisons only.
+        Its recorded physics must be the standard (check_reference_physics);
+        mnu is fixed to 0.06 eV.
       output_dir = optional destination below the project chains directory.
       fisher_sample_power = log2 proposal count per bounded-Fisher repetition.
       fisher_center, fisher_parameters, fisher_steps = optional reference
@@ -5465,6 +5650,8 @@ def run_matter_emulator_prior_check(
         Completed checkpoint rows are retained on resubmission.
       local_points_file = optional fixed focused sample. It must contain
         focused_models rows. The emulator check does not generate new draws.
+        Its folder must be a saved reference whose recorded physics is the
+        standard (check_reference_physics).
       fisher_accuracy_likelihood, fisher_accuracy_camb = optional overrides
         of the explicit next numerical setting used for the Fisher check.
         Without them, native sampling doubles up to the established boost
@@ -5493,12 +5680,28 @@ def run_matter_emulator_prior_check(
         dictionaries for the cheap test. Rung k applies entry k to the
         ordinary settings; the rungs replace the refined, confirmation
         and fourth settings, and the last two rungs decide the tolerance.
+        A ladder run cannot save a Fisher reference
+        (save_fisher_contours), which needs the refined setting.
       The cheap test reports up to three FoM targets from each run
       (_fom_targets): the CPL pair (w0, wa), (10^9 A_s, Omega_m) with w0
       and wa marginalized, and (10^9 A_s, Omega_m) with w0 = -1 and wa = 0
       fixed (only for that fiducial). It measures the union of the
       columns each target selects, writes one block per target to
       fisher/fom_accuracy.tsv, and passes only when every target passes.
+      The cheap test (ladder or not) also computes, after Default, the
+      full Fisher matrix of the benchmark exactly as an MCMC runs it,
+      "MCMC (as run)": the ordinary accuracy controls and the non-Limber
+      early exit at the benchmark's own tolerances (core defaults when it
+      sets none; every benchmark mirrors the tolerances of its example).
+      An early exit puts steps into the model, which the diagonal-noise
+      estimate cannot describe, so every column is computed and the row
+      reports the exact ratio FoM_full(MCMC as run) / FoM_full(Default)
+      per target. It has no verdict: the pass still compares the last two
+      settings. The early exit acts only on real-space w(theta), gamma_t
+      and the cluster blocks, so the setting is the Default calculation,
+      not recomputed, when the interface has no early exit, the benchmark
+      sets both tolerances to 0, the likelihood is in Fourier space or
+      computes cosmic shear alone; the row says which.
       derivative_provider = optional callable with the call form
         derivative_provider(model, likelihood, center, steps) returning
         exact derivative columns for named parameters; passed unchanged
@@ -5579,6 +5782,14 @@ def run_matter_emulator_prior_check(
 
     if not isinstance(focused_models, int) or focused_models < 0:
         raise ValueError("focused_models must be a nonnegative integer.")
+    if fisher and save_fisher_contours and fisher_accuracy_ladder is not None:
+        # freeze_matter_emulator_reference reads fisher/refined_accuracy,
+        # which a ladder (rung_k folders) never writes
+        raise ValueError("save_fisher_contours cannot follow a fisher_accuracy_ladder "
+                         "run: the saved reference needs the refined setting of the "
+                         "cheap test without a ladder. Run the ladder alone (no "
+                         "--save-fisher-contours), then save the reference with a "
+                         "run without --ladder.")
 
     project = Path(project).resolve()
     root = project.parents[1]
@@ -5598,11 +5809,29 @@ def run_matter_emulator_prior_check(
     info, base_point, test_bounds, fixed_baryon_coordinates, w_today = (
         _matter_emulator_configuration(source))
     likelihood_name = next(iter(info["likelihood"]))
-    # Preserve the example's physical theory and ordinary accuracy for
-    # Fisher. Only the requested fixed neutrino mass above is shared with
-    # the separate matched-mead2020 emulator comparison below.
-    fisher_settings = copy.deepcopy(info)
+    # Golden rule 13: refuse a benchmark, or a saved reference the
+    # comparison would read, at other physics before any model is built.
+    # Every rank reads the same files, so every rank raises together.
+    check_benchmark_physics(info=info, source=source, project=project)
+    if (not fisher and fisher_reference is not None
+            and (Path(fisher_reference) / "reference.json").is_file()):
+        check_reference_physics(directory=fisher_reference, project=project)
+    if not fisher and local_points_file is not None:
+        # a focused table is drawn from a saved Fisher reference, also
+        # with --no-fisher: its folder must record that reference's physics
+        focused_folder = Path(local_points_file).resolve().parent
+        if not (focused_folder / "reference.json").is_file():
+            raise ValueError(
+                f"{local_points_file}: the focused table's folder has no "
+                "reference.json, so the physics of the Fisher matrix it was drawn "
+                "from is unknown. Use the focused_25.txt of a saved reference, or "
+                f"regenerate one with {_fisher_reference_command(project)}.")
+        check_reference_physics(directory=focused_folder, project=project)
     camb_args = _match_matter_emulator_prescription(info, likelihood_name, use_emulator_switch)
+    # The Fisher stages keep the benchmark's ordinary accuracy and share
+    # the comparison's physics: the copy is taken after the prescription
+    # above is applied.
+    fisher_settings = copy.deepcopy(info)
     names = ["As_1e9", "ns", "H0", "omegab", "omegam", w_today, "w0pwa", "wa"]
     # The comparison runs the project's EMUL2 example: its H(z) and
     # r_drag networks, and its emulator support cuts. Random draws are
@@ -5756,7 +5985,7 @@ def run_matter_emulator_prior_check(
                     if key in native_defaults:
                         options[key] = 0.0
 
-            def derivative_mode(likelihood):
+            def derivative_mode(likelihood, early_exit=False):
                 from cosmolike_notebook_utils import fisher as cf
 
                 # the compiled interface the likelihood itself calls: its
@@ -5774,6 +6003,30 @@ def run_matter_emulator_prior_check(
                     # with an early exit (des_3pcf: Limber shear only)
                     return contextlib.nullcontext()
                 mode = contextlib.ExitStack()
+                if early_exit:
+                    # MCMC (as run): keep the configured early exit, print
+                    # it, and check that no stencil changes it
+                    if not hasattr(native, "get_nonlimber_tolerance"):
+                        return mode
+                    kept = tuple(float(x) for x in native.get_nonlimber_tolerance())
+                    print(f"Rank {rank} {stage}: non-Limber early exit ON as in MCMC: "
+                          f"tolerances (gg, gs) configured {configured} (None = core "
+                          f"default 0.002, 0.01), in use {kept} (divided by the "
+                          "accuracy boost).", flush=True)
+                    if kept == (0.0, 0.0):
+                        raise ValueError("MCMC (as run) needs the configured early exit; "
+                                         "the interface reports tolerances (0, 0)")
+
+                    def check_kept():
+                        after = tuple(float(x) for x in native.get_nonlimber_tolerance())
+                        print(f"Rank {rank} {stage}: non-Limber early-exit tolerances "
+                              f"(gg, gs) after the stencils {after}.", flush=True)
+                        if after != kept:
+                            raise ValueError("A Fisher stencil changed the non-Limber "
+                                             f"early-exit tolerances to {after}")
+
+                    mode.callback(check_kept)
+                    return mode
                 built = None
                 if hasattr(native, "get_nonlimber_tolerance"):
                     built = tuple(float(x) for x in native.get_nonlimber_tolerance())
@@ -5812,15 +6065,37 @@ def run_matter_emulator_prior_check(
                 return mode
 
             refined = None
+            # MCMC (as run): the benchmark's own early-exit tolerances (the
+            # benchmark mirrors its example's). It is the Default
+            # calculation, and is not recomputed, when the benchmark turns
+            # the early exit off or the interface has none; the stage
+            # itself also skips a Fourier-space or shear-only likelihood
+            # (_mcmc_as_run_skip_note).
+            mcmc_note = None
+            configured = tuple(native_defaults.get(key) for key in
+                               ("nonlimber_tolerance_gg", "nonlimber_tolerance_gs"))
+            interface = sys.modules.get(f"cosmolike_{project.name}_interface")
+            if not hasattr(interface, "init_nonlimber_tolerance"):
+                mcmc_note = ("The interface has no non-Limber early exit: MCMC (as run) "
+                             "is the Default calculation, not recomputed.")
+            elif all(value is not None and float(value) == 0. for value in configured):
+                mcmc_note = ("The benchmark sets nonlimber_tolerance_gg = "
+                             "nonlimber_tolerance_gs = 0: MCMC (as run) is the Default "
+                             "calculation, not recomputed.")
             stages, stage_labels = _fom_screen_stages(
                 single_step=single_step,
                 confirmation=fisher_confirmation_settings is not None,
-                ladder=fisher_accuracy_ladder)
+                ladder=fisher_accuracy_ladder,
+                mcmc=single_step and mcmc_note is None)
             stage_rows = []
+            mcmc_row = None
             highest = None
             for stage in stages:
                 stage_start = perf_counter()
-                current = normal if refined is None else refined
+                # a copy: zero_early_exit below must not reach normal or
+                # refined, which later stages (MCMC as run, the rungs,
+                # Highest) copy again
+                current = copy.deepcopy(normal if refined is None else refined)
                 if stage == "confirmation_accuracy":
                     current = copy.deepcopy(refined)
                     if fisher_confirmation_settings is None:
@@ -5858,6 +6133,8 @@ def run_matter_emulator_prior_check(
                         native_controls, camb_controls = fisher_top_settings
                     current["likelihood"][likelihood_name].update(native_controls)
                     current["theory"]["camb"]["extra_args"].update(camb_controls)
+                if stage == "mcmc_as_run":
+                    current = copy.deepcopy(normal)
                 if stage.startswith("rung_"):
                     native_controls, camb_controls = fisher_accuracy_ladder[int(stage[5:]) - 1]
                     current = copy.deepcopy(normal)
@@ -5865,7 +6142,8 @@ def run_matter_emulator_prior_check(
                     current["theory"]["camb"]["extra_args"].update(camb_controls)
                 error = None
                 try:
-                    zero_early_exit(current)
+                    if stage != "mcmc_as_run":
+                        zero_early_exit(current)
                     model = get_model(info_or_yaml_or_file=current)
                     likelihood = model.likelihood[likelihood_name]
                     native_precision = np.asarray(get_precision())
@@ -5878,6 +6156,14 @@ def run_matter_emulator_prior_check(
                 errors = [error] if mpi_comm is None else mpi_comm.allgather(error)
                 if any(item is not None for item in errors):
                     raise ValueError(f"Fisher model setup failed: {errors}")
+                if stage == "mcmc_as_run":
+                    # every rank builds the same likelihood, so every rank
+                    # takes the same decision
+                    mcmc_note = _mcmc_as_run_skip_note(likelihood)
+                    if mcmc_note is not None:
+                        model.close()
+                        model = None
+                        continue
                 if stage == "default_accuracy":
                     # Advance the numerical controls from their ordinary values.
                     refined = copy.deepcopy(normal)
@@ -5908,7 +6194,7 @@ def run_matter_emulator_prior_check(
                 baseline_stage = stage == "default_accuracy"
                 if (single_step and not baseline_stage) or (not single_step and stage != stages[-1]):
                     destination = destination/stage
-                with derivative_mode(likelihood):
+                with derivative_mode(likelihood, early_exit=stage == "mcmc_as_run"):
                     compute_matter_emulator_fisher(
                         model=model, likelihood=likelihood,
                         center=base_point if fisher_center is None else fisher_center,
@@ -5921,7 +6207,7 @@ def run_matter_emulator_prior_check(
                         amplitude_bias_cuts=amplitude_bias_cuts, mpi_comm=mpi_comm,
                         sample=not single_step and stage == stages[-1],
                         noise_screen=True, single_step=single_step,
-                        noise_reference=None if baseline_stage else (
+                        noise_reference=None if baseline_stage or stage == "mcmc_as_run" else (
                             output/"fisher" if single_step else output/"fisher"/"default_accuracy"),
                     )
                 if rank == 0:
@@ -5938,11 +6224,20 @@ def run_matter_emulator_prior_check(
                         f"stage={stage}\n"
                         f"likelihood={native_options}\n"
                         f"CAMB={camb_options}\n"
+                        f"physics={_configuration_physics(effective)}\n"
                         f"FoM relative tolerance={fisher_fom_tolerance}\n"
                         "Fisher uses the example's physical theory with mnu=0.06 eV.\n"
+                        + ("Non-Limber early exit ON as in MCMC: the benchmark's "
+                           "nonlimber_tolerance_gg, nonlimber_tolerance_gs = "
+                           f"{configured} (None = core default "
+                           "0.002, 0.01); full Fisher, every column.\n"
+                           if stage == "mcmc_as_run" else
+                           "Non-Limber early exit off: tolerances 0 during the stencils.\n")
                         + (destination/"fiducial_likelihood.txt").read_text()
                     )
-                    if single_step:
+                    if single_step and stage == "mcmc_as_run":
+                        mcmc_row = settings_file.relative_to(output / "fisher")
+                    elif single_step:
                         # the baseline has no shift file: every target is 1
                         shifts = None if baseline_stage else _read_fom_target_shifts(destination)
                         stage_rows.append((stage, (
@@ -5971,8 +6266,12 @@ def run_matter_emulator_prior_check(
             if rank == 0:
                 destination = output / "fisher"
                 if single_step:
+                    mcmc = {"note": mcmc_note, "settings": mcmc_row, "ratios": None}
+                    if mcmc_row is not None:
+                        mcmc["ratios"] = _fom_full_ratios(
+                            destination / "mcmc_as_run", destination)
                     table, failed = _fom_accuracy_table(
-                        stage_rows, stage_labels, fisher_fom_tolerance)
+                        stage_rows, stage_labels, fisher_fom_tolerance, mcmc=mcmc)
                     (destination / "fom_accuracy.tsv").write_text(table)
                 else:
                     gate = (destination / "fom_convergence_status.txt").read_text()
@@ -5980,9 +6279,16 @@ def run_matter_emulator_prior_check(
                 if save_fisher_contours:
                     if single_step:
                         sample_matter_emulator_fisher(destination, sample_power=fisher_sample_power)
-                    if local_points_file is None:
-                        local_points_file = draw_matter_emulator_focused_points(
-                            destination, n_models=25, seed=seed + 10000)
+                    # The broad table depends only on the prior box and is
+                    # kept; the focused one comes from a Fisher matrix, so it
+                    # is drawn again from this one (a supplied table may
+                    # come from an older calculation).
+                    if local_points_file is not None:
+                        print(f"Focused table {local_points_file} not used: the saved "
+                              "reference draws its focused table from this Fisher "
+                              "matrix.", flush=True)
+                    local_points_file = draw_matter_emulator_focused_points(
+                        destination, n_models=25, seed=seed + 10000)
                     freeze_matter_emulator_reference(
                         output, output / "reference", points_file,
                         local_points_file)
@@ -7334,7 +7640,7 @@ def _fom_targets(names, center):
     return targets, ""
 
 
-def _fom_screen_stages(single_step, confirmation, ladder):
+def _fom_screen_stages(single_step, confirmation, ladder, mcmc=False):
     """List the settings of the Fisher FoM screen and their printed names.
 
     The cheap test (single_step) runs Default, Higher, Highest and
@@ -7343,25 +7649,91 @@ def _fom_screen_stages(single_step, confirmation, ladder):
     Highest when confirmation settings are supplied. A ladder replaces
     every setting after Default by its rungs (rung_1, rung_2, ...).
 
+    With mcmc, the cheap test runs "MCMC (as run)" (mcmc_as_run) right
+    after Default: the full Fisher matrix with the benchmark's non-Limber
+    early exit. Every stage builds its configuration from a copy, so the
+    order does not change any stage's settings.
+
     Arguments:
       single_step = True for the cheap test.
       confirmation = True when fisher_confirmation_settings is supplied.
       ladder = the list of ladder rungs, or None.
+      mcmc = True to run MCMC (as run) (cheap test only).
     Returns:
       (stage folder names in run order, {stage: printed name}).
     """
-    labels = {"default_accuracy": "Default", "refined_accuracy": "Higher",
-              "confirmation_accuracy": "Highest", "top_accuracy": "Highest+1"}
+    labels = {"mcmc_as_run": "MCMC (as run)", "default_accuracy": "Default",
+              "refined_accuracy": "Higher", "confirmation_accuracy": "Highest",
+              "top_accuracy": "Highest+1"}
+    stages = ["default_accuracy"]
+    if mcmc and single_step:
+        stages.append("mcmc_as_run")
     if ladder is not None:
-        stages = ["default_accuracy"] + [f"rung_{k}" for k in range(1, len(ladder) + 1)]
+        stages += [f"rung_{k}" for k in range(1, len(ladder) + 1)]
         labels.update({f"rung_{k}": f"Rung {k}" for k in range(1, len(ladder) + 1)})
         return stages, labels
-    stages = ["default_accuracy", "refined_accuracy"]
+    stages.append("refined_accuracy")
     if single_step or confirmation:
         stages.append("confirmation_accuracy")
     if single_step:
         stages.append("top_accuracy")
     return stages, labels
+
+
+def _mcmc_as_run_skip_note(likelihood):
+    """Say why MCMC (as run) would repeat Default for a likelihood, else None.
+
+    The non-Limber early exit acts only on the real-space projections
+    w(theta), gamma_t and the cluster blocks. A Fourier-space likelihood
+    (band centers band_ells or a spectrum count ncl, the test the
+    setting-sequence harness uses to tell the spaces apart) and a
+    likelihood of cosmic shear alone (probe "xi") never reach it, so
+    their MCMC (as run) Fisher matrix is the Default one.
+
+    Arguments:
+      likelihood = the built likelihood of the benchmark.
+    Returns:
+      the note fom_accuracy.tsv prints, or None when the stage must run.
+    """
+    if hasattr(likelihood, "band_ells") or hasattr(likelihood, "ncl"):
+        return ("Fourier-space C_l: the non-Limber early exit never acts, so MCMC "
+                "(as run) is the Default calculation, not recomputed.")
+    if getattr(likelihood, "probe", None) == "xi":
+        return ("Cosmic shear only: the non-Limber early exit never acts, so MCMC "
+                "(as run) is the Default calculation, not recomputed.")
+    return None
+
+
+def _fom_full_ratios(numerator, denominator):
+    """Return exact FoM ratios of two full Fisher matrices, per target.
+
+    Both folders hold a complete one-step fisher.npz with the same
+    parameters and fiducial. Each target of _fom_targets is evaluated on
+    both matrices without any noise model: FoM = 1/sqrt(det C_pair) of
+    the matrix restricted to the target's kept rows and columns.
+
+    Arguments:
+      numerator, denominator = the two Fisher folders.
+    Returns:
+      {label: FoM(numerator) / FoM(denominator)}.
+    Raises:
+      ValueError when the parameter names or fiducials differ.
+    """
+    from pathlib import Path
+    import numpy as np
+    from cosmolike_notebook_utils import fisher as cf
+
+    top, bottom = (np.load(Path(folder) / "fisher.npz") for folder in (numerator, denominator))
+    names = bottom["names"].tolist()
+    if top["names"].tolist() != names or not np.array_equal(top["center"], bottom["center"]):
+        raise ValueError("Exact FoM ratios need the same parameters and fiducial.")
+    ratios = {}
+    for label, pair, kept in _fom_targets(names, bottom["center"])[0]:
+        sub = np.ix_(kept, kept)
+        kept_names = [names[index] for index in kept]
+        ratios[label] = (cf.figure_of_merit(top["fisher"][sub], names=kept_names, pair=pair)
+                         / cf.figure_of_merit(bottom["fisher"][sub], names=kept_names, pair=pair))
+    return ratios
 
 
 def _top_accuracy_controls(options, camb_args):
@@ -7418,7 +7790,7 @@ def _read_fom_target_shifts(directory):
     return {"targets": targets, "note": note}
 
 
-def _fom_accuracy_table(stage_rows, stage_labels, tolerance):
+def _fom_accuracy_table(stage_rows, stage_labels, tolerance, mcmc=None):
     """Build fom_accuracy.tsv of the cheap test and its verdict.
 
     Every target has one block of rows, one row per setting. A row holds
@@ -7433,6 +7805,11 @@ def _fom_accuracy_table(stage_rows, stage_labels, tolerance):
         is None for the ordinary setting, else _read_fom_target_shifts.
       stage_labels = {stage: printed name of the setting}.
       tolerance = relative FoM tolerance.
+      mcmc = None, or the "MCMC (as run)" row: {"ratios": {label: exact
+        FoM_full(MCMC as run)/FoM_full(Default)} or None when it was not
+        computed, "note": why not, "settings": its settings file}. It
+        opens every block with verdict "-" and takes no part in the
+        changes or the verdict.
     Returns:
       (table text, 1 when any target failed else 0).
     Side effects:
@@ -7452,6 +7829,13 @@ def _fom_accuracy_table(stage_rows, stage_labels, tolerance):
     ]
     if first["note"]:
         lines.append("# " + first["note"])
+    if mcmc is not None:
+        lines.append("# MCMC (as run): full Fisher with the benchmark's non-Limber "
+                     "early exit (the tolerances of the example it mirrors); "
+                     "its ratio is the exact FoM_full(MCMC as run)/FoM_full(Default), "
+                     "not an estimate, and has no verdict.")
+        if mcmc["note"]:
+            lines.append("# " + mcmc["note"])
     lines.append("\t".join((
         "target", "pair", "setting", "stage", "likelihood_accuracyboost",
         "integration_accuracy", "nonlimber_accuracyboost", "CAMB_AccuracyBoost",
@@ -7460,6 +7844,21 @@ def _fom_accuracy_table(stage_rows, stage_labels, tolerance):
     failed = 0
     for label, (pair, _) in first["targets"].items():
         previous, valid = 1., True
+        if mcmc is not None:
+            # computed: the exact ratio; not computed: the Default calculation
+            exact = 1. if mcmc["ratios"] is None else mcmc["ratios"].get(label, np.nan)
+            controls = stage_rows[0][1]
+            lines.append("\t".join(map(str, (
+                label, pair, "MCMC (as run)", "mcmc_as_run", *controls, f"{exact:.17g}", "-",
+                "-", mcmc["settings"] if mcmc["settings"] is not None else "-"))))
+            # the first higher setting's estimate turns the exact ratio
+            # into MCMC (as run) over that setting
+            step = next((row for row in stage_rows if row[2] is not None), None)
+            estimate = 1. + step[2]["targets"][label][1] if label in step[2]["targets"] else np.nan
+            print(f"MCMC (as run), target {label} ({pair}): exact FoM_full(MCMC as run)/"
+                  f"FoM_full(Default) = {exact:.6g}; over "
+                  f"{stage_labels.get(step[0], step[0])} (estimated) {exact/estimate:.6g}.",
+                  flush=True)
         for index, (stage, controls, shifts, settings_file) in enumerate(stage_rows):
             ratio = 1.
             if shifts is not None:
@@ -7481,6 +7880,8 @@ def _fom_accuracy_table(stage_rows, stage_labels, tolerance):
             previous = ratio
     if first["note"]:
         print(first["note"], flush=True)
+    if mcmc is not None and mcmc["note"]:
+        print(mcmc["note"], flush=True)
     return "\n".join(lines) + "\n", failed
 
 

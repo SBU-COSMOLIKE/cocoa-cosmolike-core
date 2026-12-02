@@ -389,12 +389,14 @@ def nmodels_file(u, example):
 
 
 def nmodels_current_info(u, example, high_accuracy=False):
-    """The current-prior check uses the NLA version of the live evaluation.
+    """Return the live evaluation of the current-prior N-models check.
 
-    Keep its survey files, parameter prescriptions and physical theory.
-    The ordinary prediction uses the common CAMB resolution. The pushed
-    prediction uses the project's established likelihood accuracy settings
-    and the shared higher CAMB transfer resolution.
+    It keeps the example's survey files, parameter prescriptions,
+    physical theory, IA model and MCMC accuracy: the ordinary prediction
+    is the example exactly as its samplers run it. The pushed prediction
+    adds the project's established likelihood accuracy settings and the
+    shared higher CAMB transfer resolution, keeping any numerical CAMB
+    control the example already sets higher.
 
     Arguments:
       u = the project's cocoa_test_utils module.
@@ -420,17 +422,21 @@ def nmodels_current_info(u, example, high_accuracy=False):
     info["timing"] = False
     info["stop_at_error"] = True
     likelihood = info["likelihood"][case["likelihood"]]
-    likelihood["IA_model"] = 0
     likelihood["print_datavector"] = False
     camb = info["theory"]["camb"]
     camb["stop_at_error"] = True
     arguments = camb["extra_args"]
-    arguments["AccuracyBoost"] = 1.05
-    arguments["k_per_logint"] = 10
-    arguments["kmax"] = 10.0
     if high_accuracy:
         likelihood.update(u.HIGH_ACCURACY_LIKELIHOOD)
-        arguments.update(HIGH_ACCURACY_CAMB_EXTRA_ARGS)
+        # A numerical CAMB control takes the larger of the example's and
+        # the pushed value, so the pushed side never lowers one; the
+        # physics keys of the table (strings, booleans) are copied.
+        for key, value in HIGH_ACCURACY_CAMB_EXTRA_ARGS.items():
+            numeric = isinstance(value, (int, float)) and not isinstance(value, bool)
+            if numeric and key in arguments:
+                arguments[key] = max(arguments[key], value)
+            else:
+                arguments[key] = value
     return update_info(info), fiducial
 
 
@@ -713,8 +719,10 @@ def accuracy_suite(u, name, checks, knob_scan=None):
       NMODELS_LIMIT         = None keeps the check advisory (finite
                               deltas only); a number makes every
                               model's |delta chi2| stay below it.
-      NMODELS_CURRENT_PRIOR = True uses the corresponding current NLA
-                              evaluation and all its sampled priors.
+      NMODELS_CURRENT_PRIOR = True uses the corresponding current
+                              evaluation as its samplers run it (CAMB
+                              settings and IA model included) and all
+                              its sampled priors.
       NMODELS_BOX, NMODELS_HOLD, NMODELS_AMPLITUDE_CUT
                             = the draw settings of nmodels_points.
 

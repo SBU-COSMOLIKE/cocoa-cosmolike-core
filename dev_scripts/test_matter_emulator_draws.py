@@ -13,15 +13,21 @@ interface), so they run in seconds:
     cuts written as prior lambdas;
   - test_nmodels_box_override_skips_unsampled: a box override for a
     parameter the example fixes, or gives a Gaussian prior, is skipped,
-    and the overridden box is the one drawn from.
+    and the overridden box is the one drawn from;
+  - test_nmodels_current_info_keeps_example_settings: the ordinary side
+    of the current-prior N-models check is the example as its samplers
+    run it (its CAMB settings and its IA model); only the pushed side
+    adds the high-accuracy settings, never lowering a CAMB control.
 
 Run this file with pytest from the activated Cocoa environment.
 """
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from cobaya.yaml import yaml_dump
 
 from cocoa_testing import (
     CocoaTestHarness,
@@ -145,3 +151,80 @@ def test_nmodels_box_override_skips_unsampled():
     assert all("y" not in point for point in points)
     with pytest.raises(ValueError, match="inside the frozen box"):
         harness.nmodels_points("toy", box_overrides={"x": (0.5, 1.5)}, n_models=1)
+
+
+# A survey likelihood class the toy example names, so Cobaya's
+# update_info resolves the example's options without a compiled
+# interface. The module name is unique to this file.
+TOY_LIKELIHOOD_MODULE = """from cobaya.likelihood import Likelihood
+
+
+class Survey(Likelihood):
+    \"\"\"Toy survey likelihood: only its options are read.\"\"\"
+
+    accuracyboost = 1.0
+    integration_accuracy = 0
+    IA_model = 0
+    print_datavector = True
+
+    def logp(self, **params_values):
+        return 0.0
+"""
+
+
+def test_nmodels_current_info_keeps_example_settings(tmp_path):
+    """The ordinary N-models side is the example's own CAMB and IA model.
+
+    The toy example is a TATT case (IA_model 1) with CAMB settings no
+    shared baseline uses (AccuracyBoost 1.1, k_per_logint 50, kmax 60).
+    The ordinary configuration must keep all four; the pushed one keeps
+    the IA model, raises the likelihood to the project's
+    HIGH_ACCURACY_LIKELIHOOD and each numerical CAMB control to the
+    larger of the example's and HIGH_ACCURACY_CAMB_EXTRA_ARGS's value
+    (kmax stays 60, above the pushed 50).
+    """
+    from cocoa_testing import HIGH_ACCURACY_CAMB_EXTRA_ARGS
+    from cocoa_testing_suites import nmodels_current_info
+
+    project = tmp_path / "toy_project"
+    (project / "tests").mkdir(parents=True)
+    (project / "nmodels_toy_likelihood.py").write_text(TOY_LIKELIHOOD_MODULE)
+    example_camb = {"AccuracyBoost": 1.1, "k_per_logint": 50, "kmax": 60.0,
+                    "halofit_version": "mead2020", "nnu": 3.046,
+                    "standard_neutrino_neff": 3.046}
+    (project / "EXAMPLE_EVALUATE2.yaml").write_text(yaml_dump({
+        "likelihood": {"toy.survey": {
+            "class": "nmodels_toy_likelihood.Survey", "python_path": str(project),
+            "IA_model": 1, "print_datavector": True}},
+        "theory": {"camb": {"path": "example/camb", "extra_args": dict(example_camb)}},
+        "params": {"H0": {"prior": {"min": 60.0, "max": 80.0}}},
+        "sampler": {"evaluate": {"override": {"H0": 67.0}}},
+        "output": "chains/toy",
+    }))
+    # the project's cocoa_test_utils module, reduced to what the function reads
+    u = SimpleNamespace(
+        TESTS_DIR=str(project / "tests"),
+        EXAMPLES={"example2": {"provenance": "EXAMPLE_EVALUATE2.yaml",
+                               "likelihood": "toy.survey"}},
+        HIGH_ACCURACY_LIKELIHOOD={"accuracyboost": 3.0, "integration_accuracy": 4},
+    )
+
+    ordinary, fiducial = nmodels_current_info(u=u, example="example2")
+    assert fiducial == {"H0": 67.0}
+    camb = ordinary["theory"]["camb"]["extra_args"]
+    for key, value in example_camb.items():
+        assert camb[key] == value, f"ordinary CAMB {key} = {camb[key]}, example {value}"
+    options = ordinary["likelihood"]["toy.survey"]
+    assert options["IA_model"] == 1, "the ordinary side must keep the example's TATT"
+    assert options["accuracyboost"] == 1.0 and options["integration_accuracy"] == 0
+    assert options["print_datavector"] is False
+
+    pushed, _ = nmodels_current_info(u=u, example="example2", high_accuracy=True)
+    camb = pushed["theory"]["camb"]["extra_args"]
+    expected = dict(HIGH_ACCURACY_CAMB_EXTRA_ARGS)
+    expected["kmax"] = 60.0
+    for key, value in expected.items():
+        assert camb[key] == value, f"pushed CAMB {key} = {camb[key]}, expected {value}"
+    options = pushed["likelihood"]["toy.survey"]
+    assert options["IA_model"] == 1, "the pushed side must keep the example's TATT model"
+    assert options["accuracyboost"] == 3.0 and options["integration_accuracy"] == 4
