@@ -5656,8 +5656,9 @@ def run_matter_emulator_prior_check(
       save_fisher_contours = optional offline bounded integration after the screen,
         saved as a reference in output/reference with two tables this run
         draws: n_models broad points with seed (inside the test box, its
-        support caps included, and the EMUL2 support cuts) and 25 focused
-        points from this Fisher matrix. Supplied points_file and
+        support caps included, the EMUL2 support cuts and, with
+        sigma8_window, the window) and 25 focused points from this Fisher
+        matrix. Supplied points_file and
         local_points_file are not used; reference.json records the draws.
       fisher_reference = optional directory of a saved bounded Fisher model
         and contour geometry. Its validity affects only the displayed contour.
@@ -5994,6 +5995,7 @@ def run_matter_emulator_prior_check(
                              "and fisher_accuracy_camb; pass the ladder alone.")
         reference_precision = None
         model = None
+        window_discarded = None
         start = perf_counter()
         try:
             setup_error = None
@@ -6001,6 +6003,20 @@ def run_matter_emulator_prior_check(
                 try:
                     output.mkdir(parents=True, exist_ok=True)
                     (output / "source.yaml").write_text(source.read_text())
+                    if save_fisher_contours and sigma8_window is not None:
+                        # the saved broad table holds only points E5 scores:
+                        # draw again until n_models have CAMB sigma8 inside
+                        # the window, as the comparison's random draws do
+                        model = window_model()
+                        try:
+                            points, window_discarded = _matter_emulator_window_draws(
+                                points, draw,
+                                lambda point: _inside_sigma8_window(
+                                    model, point, sigma8_window),
+                                n_models)
+                        finally:
+                            model.close()
+                            model = None
                     if points_file is None:
                         columns = sorted(points[0])
                         points_file = output / "points.txt"
@@ -6340,12 +6356,16 @@ def run_matter_emulator_prior_check(
                     for name, (lo, hi) in test_bounds.items():
                         box[name] = [float(lo) if np.isfinite(lo) else None,
                                      float(hi) if np.isfinite(hi) else None]
+                    window = "no sigma8 window"
+                    if sigma8_window is not None:
+                        window = (f"CAMB sigma8 inside {list(sigma8_window)} "
+                                  f"({window_discarded} draws outside it discarded)")
                     point_tables = {
                         "prior_50.txt": (f"drawn by this reference: {n_models} uniform "
-                                         f"draws, generator seed {seed} + index, inside "
+                                         f"draws, generator seed {seed} + index (replacements [{seed}, 1, index]), inside "
                                          f"the test box {box} (support caps included), "
-                                         "omegabh2 < 0.035 and the EMUL2 support cuts "
-                                         f"{draw_cuts}"),
+                                         "omegabh2 < 0.035, the EMUL2 support cuts "
+                                         f"{draw_cuts} and {window}"),
                         "focused_25.txt": ("drawn by this reference: 25 draws from its "
                                            "bounded Fisher samples, seed "
                                            f"{seed + 10000}"),
