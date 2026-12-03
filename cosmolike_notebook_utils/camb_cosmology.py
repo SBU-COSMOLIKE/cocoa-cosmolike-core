@@ -59,6 +59,7 @@ def get_camb_cosmology(
     non_linear_emul=2,  # nonlinear matter-power prescription for the emulator
     lens_potential_accuracy=1.0,  # CAMB lensing accuracy
     halofit_version='mead2020',  # CAMB halofit flavor for the nonlinear P(k)
+    camb_grid_reference_boost=1.0,  # CAMB boost at the supplied k sampling
 ):
     """Run CAMB once and package the cosmology for ci.set_cosmology.
 
@@ -95,6 +96,9 @@ def get_camb_cosmology(
       lens_potential_accuracy = CAMB lensing accuracy (scaled by the
               CAMB boost like the other CAMB settings).
       halofit_version = CAMB halofit flavor for the nonlinear P(k).
+      camb_grid_reference_boost = CAMB boost at which kmax and
+              k_per_logint have their supplied values. Increasing the
+              effective CAMB boost above it refines the transfer k grid.
 
     Returns:
       (log10k_interp_2D, z_interp_2D, lnPL, lnPNL, G_growth, z_growth,
@@ -161,8 +165,9 @@ def get_camb_cosmology(
     # then scale together
     CAMBAccuracyBoost = CAMBAccuracyBoost*(1.0 + (AccuracyBoost-1.0)/3.0)
     lens_potential_accuracy = lens_potential_accuracy*CAMBAccuracyBoost
-    kmax = kmax*(1.0 + 3*(CAMBAccuracyBoost-1))
-    k_per_logint = int(k_per_logint) + int(30*(CAMBAccuracyBoost-1))
+    grid_boost_delta = CAMBAccuracyBoost - camb_grid_reference_boost
+    kmax = kmax*(1.0 + 3*grid_boost_delta)
+    k_per_logint = int(k_per_logint) + int(30*grid_boost_delta)
     # the interpolators extrapolate P(k) beyond kmax up to extrap_kmax
     # (1/Mpc), past the end of the k table at 10^2 = 100/Mpc
     extrap_kmax=2.5e2*CAMBAccuracyBoost
