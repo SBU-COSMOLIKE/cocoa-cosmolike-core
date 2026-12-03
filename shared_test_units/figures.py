@@ -282,6 +282,8 @@ def photoz_convention_figures(
     mask_file,  # the scale-cut mask of the frozen contract
     grid,  # (nrows, ncols) of the panel grid; the pairs fill it row by row
     example="example1",  # the key of u.EXAMPLES to evaluate
+    *,
+    zmid_ylim=ZMID_YLIM,  # half-range of the Z_MID plot, in percent
 ):
     """Evaluate the four settings and write the two figures.
 
@@ -311,6 +313,8 @@ def photoz_convention_figures(
       grid      = (nrows, ncols) of the panel grid; the pairs fill
                   it row by row.
       example   = the key of u.EXAMPLES to evaluate.
+      zmid_ylim = symmetric Z_MID axis half-range in percent (4 by default).
+                  Pass None to show the full range across source-bin pairs.
 
     Returns:
       nothing; photoz_zmid_*.png and photoz_interp_*.png are written
@@ -397,7 +401,7 @@ def photoz_convention_figures(
         real,
         panel_fontsize,
         scale=100.0,
-        ylim=ZMID_YLIM,
+        ylim=zmid_ylim,
     )
     _plot(
         {"linear": frac("linear"), "steffen": frac("steffen")},
@@ -491,6 +495,7 @@ def random_models_triangle(
     color_ceiling=NMODELS_COLOR_CEILING,  # upper delta chi-squared color limit
     data_path=None,  # file containing the selected cosmological points
     fisher_panel=None,  # Fisher contour information shown on the figure
+    focused=None,  # flags for joint draws from the focused Fisher region
 ):
     """Draw the N-random-models delta chi2 as an Omega_m - amplitude triangle.
 
@@ -551,6 +556,11 @@ def random_models_triangle(
       fisher_panel  = optional saved 95% and 68% polylines in
                       (Omega_m, 10^9 A_s) coordinates. In a clustering
                       figure they occupy the upper-right panel.
+      focused       = optional boolean per model, disjoint from held. Triangles
+                      mark the focused draws. When the figure includes prior
+                      draws, their distances define the color scale shared by
+                      all groups. The optional table adds a numeric group
+                      column: 0 for prior, 1 for held and 2 for focused.
 
     Returns:
       nothing; the PNG and optional table are written.
@@ -601,16 +611,28 @@ def random_models_triangle(
 
     delta_low = min(float(np.min(delta_plot)), limit) / 3.0
     delta_high = max(float(np.max(delta_plot)), limit) * 3.0
-    color_low = min(float(np.min(delta_plot)), color_ceiling / 10.0)
+    if held is None:
+        held_mask = np.zeros(len(points), dtype=bool)
+    else:
+        held_mask = np.asarray(held, dtype=bool)
+    focused_mask = np.zeros(len(points), dtype=bool)
+    if focused is not None:
+        focused_mask = np.asarray(focused, dtype=bool)
+    if held_mask.shape != delta_values.shape or focused_mask.shape != delta_values.shape:
+        raise ValueError("Pass one held and one focused flag per point.")
+    if np.any(held_mask & focused_mask):
+        raise ValueError("A point cannot belong to both the held and focused groups.")
+
+    # Appending focused draws must preserve the colors of the original survey.
+    color_sample = delta_plot
+    if np.any(~focused_mask):
+        color_sample = delta_plot[~focused_mask]
+    color_low = min(float(np.min(color_sample)), color_ceiling / 10.0)
     norm = LogNorm(
         vmin=color_low,
         vmax=color_ceiling,
         clip=True,
     )
-    if held is None:
-        held_mask = np.zeros(len(points), dtype=bool)
-    else:
-        held_mask = np.array(held, dtype=bool)
     # each kind of model, drawn in its own call: (index array, marker,
     # edge color, legend label). argsort lists a kind's models from the
     # smallest delta to the largest, so the largest land on top.
@@ -622,16 +644,23 @@ def random_models_triangle(
         kind_label,
     ) in (
         (
-            ~held_mask,
+            ~(held_mask | focused_mask),
             "o",
             "white",
-            "Cosmology and nuisance parameters varied",
+            "Broad-prior draws" if focused is not None
+            else "Cosmology and nuisance parameters varied",
         ),
         (
             held_mask,
             "D",
             "black",
             "Selected parameters fixed at the fiducial",
+        ),
+        (
+            focused_mask,
+            "^",
+            "black",
+            "Fisher-focused joint draws",
         ),
     ):
         indices = np.nonzero(mask)[0]
@@ -814,7 +843,7 @@ def random_models_triangle(
             y=title_height,
         )
     if 1 < len(kinds):
-        # the legend names the two kinds by their markers alone (gray,
+        # The legend identifies the groups by their markers alone (gray,
         # since the color is the delta chi2)
         handles = []
         for (
@@ -869,6 +898,10 @@ def random_models_triangle(
         else:
             values = np.column_stack((omegam, delta_values))
             header = "omegam delta_chi2"
+        if focused is not None:
+            groups = held_mask.astype(int) + 2 * focused_mask
+            values = np.column_stack((values, groups))
+            header += " group"
         np.savetxt(
             fname=data_path,
             X=values,

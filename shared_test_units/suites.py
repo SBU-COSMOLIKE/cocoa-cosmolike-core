@@ -327,6 +327,7 @@ def example_suite(
 def nmodels_file(
     u,  # the project's cocoa_test_utils module
     example,  # a key of u.EXAMPLES
+    focused=False,  # select the separate Fisher-region reference
 ):
     """Return the path of an example's stored N-random-models vectors.
 
@@ -340,7 +341,8 @@ def nmodels_file(
     Returns:
       the path frozen/nmodels_<example>.npz.
     """
-    return os.path.join(u.FROZEN_DIR, f"nmodels_{example}.npz")
+    prefix = "nmodels_focused" if focused else "nmodels"
+    return os.path.join(u.FROZEN_DIR, f"{prefix}_{example}.npz")
 
 
 def nmodels_current_info(
@@ -476,6 +478,96 @@ def _nmodels_table_points(
             raise ValueError(f"Row {index + 1} changed a held parameter in {path}")
         points.append(point)
     return points, held.tolist()
+
+
+def nmodels_focused_points(
+    u,  # project input paths and survey checks
+    example,  # production likelihood evaluated at the focused points
+):
+    """Read the complete draws conditional on this example's fixed cosmology.
+
+    The table pins the conditional Fisher precision, the original broad
+    reference and the 50 published scores. Test the full-dimensional
+    ellipsoid and the actual resolved prior, including correlated hard cuts.
+    """
+    import numpy as np
+    from cobaya.parameterization import Parameterization
+    from cobaya.prior import Prior
+    from scipy.linalg import solve_triangular
+    from scipy.stats import chi2
+
+    from .common import largest_amplitude_ratio
+
+    filename, digest = u.NMODELS_FOCUSED_POINT_TABLES[example]
+    table = os.path.join(u.TESTS_DIR, filename)
+    assert u.sha256_of(table) == digest, f"Changed focused input: {table}"
+    info, center = nmodels_current_info(u=u, example=example)
+    prior = Prior(
+        parameterization=Parameterization(info_params=info["params"]),
+        info_prior=info.get("prior"),
+    )
+    with np.load(table, allow_pickle=False) as data:
+        names = data["names"].tolist()
+        values = data["values"]
+        assert set(names) == set(prior.params) == set(center)
+        assert len(names) == len(center) and (25, len(names)) == values.shape
+        assert np.isfinite(values).all() and np.all(np.ptp(values, axis=0) > 0)
+        np.testing.assert_array_equal(data["center"], [center[n] for n in names])
+        for name, value in zip(data["fixed_names"], data["fixed_values"], strict=True):
+            assert info["params"][name]["value"] == value
+        offsets = values - data["center"]
+        precision = data["fisher_precision"]
+        lower = np.linalg.cholesky(precision)
+        draw_center = data["center"]
+        fixed_proposals = data["proposal_indices"]
+        rng = np.random.default_rng(int(data["seed"]))
+        distances = np.einsum("ni,ij,nj->n", offsets, precision, offsets)
+        np.testing.assert_allclose(distances, data["mahalanobis2"], rtol=1e-10)
+        assert 0.95 == data["probability"] and np.all(distances >= 0)
+        cutoff = chi2.ppf(0.95, len(names))
+        assert np.all(distances <= cutoff)
+        assert np.all(np.diff(data["proposal_indices"]) > 0)
+        assert data["broad_reference_sha256"].item() == u.sha256_of(nmodels_file(u, example))
+        assert data["broad_point_sha256"].item() == u.NMODELS_POINT_TABLES[example][1]
+
+    # Fixing w and w0+wa at their shared fiducial removes their rows and
+    # columns from the full precision. It already includes nuisance priors.
+    # If F = L L^T, solving L^T dx = z gives covariance F^{-1} for dx.
+    order = [names.index(name) for name in prior.params]
+    limit = getattr(u, "NMODELS_AMPLITUDE_CUT", None)
+    points = []
+    for index in range(int(fixed_proposals[-1]) + 1):
+        standard_normal = rng.standard_normal(len(names))
+        offset = solve_triangular(lower.T, standard_normal, lower=False)
+        row = draw_center + offset
+        if offset @ precision @ offset > cutoff:
+            continue
+        if not np.isfinite(prior.logps(x=row[order])).all():
+            continue
+        point = dict(zip(names, row, strict=True))
+        if limit is not None and largest_amplitude_ratio(point, center) > limit:
+            continue
+        number = len(points)
+        assert index == fixed_proposals[number], "Changed accepted Fisher proposal."
+        # Different BLAS implementations can round the triangular solve
+        # differently. Always evaluate the published cosmological coordinates.
+        np.testing.assert_allclose(row, values[number], rtol=1e-13, atol=1e-14)
+        points.append(dict(zip(names, values[number], strict=True)))
+    assert 25 == len(points)
+    return points, [False] * len(points)
+
+
+def _check_focused_distances(
+    distances,  # prediction distances in the order of the focused draws
+    limit,  # maximum allowed prediction distance, strictly excluded
+):
+    """Identify all Fisher-region rows that miss the accuracy requirement."""
+    failures = []
+    for row, distance in enumerate(distances, start=1):
+        if not 0.0 <= distance < limit:
+            failures.append(row)
+    if failures:
+        raise AssertionError(f"Focused rows outside [0, {limit}): {failures}")
 
 
 def nmodels_draw(
@@ -729,7 +821,8 @@ def _nmodels_figure(
     figure_dir,  # the folder of _nmodels_figure_dir
     seed,  # the seed base of the points
     limit,  # the delta chi2 of the dashed line
-            held=None,  # flags for points with selected parameters held fixed
+    held=None,  # flags for points with selected parameters held fixed
+    focused=None,  # flags for the additional full-coordinate Fisher draws
     case=None,  # None, or the check's label of the example
 ):
     """Draw the N-random-models figure of one example; return its path.
@@ -748,6 +841,7 @@ def _nmodels_figure(
       limit      = the delta chi2 of the dashed line.
       held       = None, or one bool per model: True for a model that
                    kept the hold list at the frozen point.
+      focused    = optional flags for the additional Fisher-region points.
       case       = None, or the check's label of the example (for
                    instance "example4 (Delta z = 0.2, NLA)"); with the
                    project name, the number of models and the seed base
@@ -760,8 +854,8 @@ def _nmodels_figure(
 
     from . import figures
 
-    path = os.path.join(figure_dir,
-                        f"accuracy_nmodels_{example}_seed{seed}.png")
+    prefix = "accuracy_nmodels" if focused is None else "accuracy_nmodels75"
+    path = os.path.join(figure_dir, f"{prefix}_{example}_seed{seed}.png")
     if case is None:
         case = example
     color_ceiling = figures.NMODELS_COLOR_CEILING
@@ -780,7 +874,8 @@ def _nmodels_figure(
         label = (f"{project}, {case.replace('Delta z', 'Δz')}: "
                  f"{len(points)} models, seed base {seed}")
     fisher_panel = None
-    reference = u.EXAMPLES[example].get("nmodels_fisher")
+    contour = "nmodels_fisher" if focused is None else "nmodels_focused_fisher"
+    reference = u.EXAMPLES[example].get(contour)
     if reference is not None:
         fisher_panel = figures.saved_nmodels_fisher_panel(
             path=os.path.join(u.TESTS_DIR, reference),
@@ -821,6 +916,7 @@ def _nmodels_figure(
             color_ceiling=color_ceiling,
             data_path=data_path,
             fisher_panel=fisher_panel,
+            focused=focused,
         )
     return path
 
@@ -1039,6 +1135,7 @@ def accuracy_suite(
     def make_nmodels(
         nm_example,  # configuration used for the cosmological draws
         nm_label,  # description shown in the draw report
+        focused=False,  # evaluate only the additional Fisher-region rows
     ):
         def test_ax99_nmodels(self):
             """N-random-models check at the fixed stress points.
@@ -1072,8 +1169,12 @@ def accuracy_suite(
             points (shared_test_units.figures.random_models_triangle)
             into the folder COCOA_ACCURACY_NMODELS_FIGURES names, or
             the system temporary folder. The ax99 in the method name
-            sorts this check after the A-checks (unittest runs
-            methods in name order).
+            sorts this check after the A-checks.
+
+            The focused method adds 25 complete parameter draws inside the
+            joint Fisher region. Each focused prediction distance must be
+            below CHI2_TOLERANCE. Its 75-row report retains the original
+            50 advisory distances and their source order.
             """
             import json
             import math
@@ -1083,7 +1184,9 @@ def accuracy_suite(
                 RANDOM_MODEL_SEED, report_random_model, report_random_model_summary,
             )
 
-            path = nmodels_file(u, nm_example)
+            path = nmodels_file(u, nm_example, focused=focused)
+            if focused:
+                self.assertTrue(os.path.isfile(path), f"Generate {path} with --nmodels-focused")
             if not os.path.isfile(path):
                 self.skipTest(
                     f"no stored N-random-models vectors for "
@@ -1094,7 +1197,10 @@ def accuracy_suite(
             # checked before the models run, which take minutes
             figure_dir = _nmodels_figure_dir()
             seed = RANDOM_MODEL_SEED
-            points, held = nmodels_draw(u, nm_example)
+            if focused:
+                points, held = nmodels_focused_points(u=u, example=nm_example)
+            else:
+                points, held = nmodels_draw(u, nm_example)
             n_models = len(points)
             print(
                 f"\n  N-random-models check: {n_models} models, "
@@ -1130,7 +1236,7 @@ def accuracy_suite(
                     f"{nmodels_cut:g} in every bin",
                     flush=True,
                 )
-            if nmodels_hold is not None:
+            if nmodels_hold is not None and not focused:
                 print(
                     "  odd models hold at the fiducial: "
                     f"{', '.join(nmodels_hold)}",
@@ -1140,10 +1246,11 @@ def accuracy_suite(
             # the stored vectors must belong to these points and to
             # today's high-accuracy configuration
             stored = np.load(path, allow_pickle=False)
-            regenerate = ("regenerate the stored vectors with "
-                          "generate_frozen_reference.py --nmodels")
+            switch = "--nmodels-focused" if focused else "--nmodels"
+            regenerate = f"run generate_frozen_reference.py {switch} {nm_example}"
             self.assertEqual(int(stored["seed"]), seed)
-            table = getattr(u, "NMODELS_POINT_TABLES", {}).get(nm_example)
+            group = "NMODELS_FOCUSED_POINT_TABLES" if focused else "NMODELS_POINT_TABLES"
+            table = getattr(u, group, {}).get(nm_example)
             if table is not None:
                 self.assertEqual(
                     str(stored.get("point_table_sha256", "")),
@@ -1186,6 +1293,12 @@ def accuracy_suite(
                     configuration,
                     msg=f"the pushed reference configuration changed; {regenerate}",
                 )
+                if focused:
+                    ordinary, _ = nmodels_current_info(u=u, example=nm_example)
+                    ordinary_json = json.dumps(ordinary, sort_keys=True)
+                    self.assertEqual(
+                        stored["ordinary_configuration"].item(), ordinary_json,
+                    )
                 expected_precision = stored["precision"]
             else:
                 self.assertEqual(
@@ -1234,7 +1347,7 @@ def accuracy_suite(
                         f"{delta!r}",
                 )
             report_random_model_summary(deltas)
-            if nmodels_hold is not None:
+            if nmodels_hold is not None and not focused:
                 drawn_deltas = []
                 held_deltas = []
                 for index in range(n_models):
@@ -1258,6 +1371,36 @@ def accuracy_suite(
                 figure_limit = nmodels_limit
             else:
                 figure_limit = u.CHI2_TOLERANCE
+            focused_flags = None
+            focused_deltas = list(deltas) if focused else []
+            if focused:
+                # The ordinary broad predictions have already been compared against
+                # this exact archived reference. Reuse their unrounded distances.
+                broad, broad_held = nmodels_draw(u, nm_example)
+                score_file = u.EXAMPLES[nm_example]["nmodels_broad_scores"]
+                score_file = os.path.join(u.TESTS_DIR, score_file)
+                with np.load(os.path.join(u.TESTS_DIR, table[0])) as input_table:
+                    self.assertEqual(
+                        input_table["broad_scores_sha256"].item(), u.sha256_of(score_file),
+                    )
+                    proposal_indices = input_table["proposal_indices"]
+                with np.load(nmodels_file(u, nm_example)) as archive:
+                    self.assertEqual(archive["ordinary_configuration"].item(), ordinary_json)
+                    self.assertEqual(archive["pushed_configuration"].item(), configuration)
+                    np.testing.assert_array_equal(archive["precision"], expected_precision)
+                    np.testing.assert_array_equal(archive["held"], broad_held)
+                np.testing.assert_array_equal(inv_cov, expected_precision)
+                broad_scores = np.loadtxt(score_file)
+                self.assertEqual((len(broad), 3), broad_scores.shape)
+                np.testing.assert_array_equal(
+                    broad_scores[:, 0], [point["omegam"] for point in broad],
+                )
+                self.assertTrue(np.isfinite(broad_scores).all())
+                self.assertTrue(np.all(broad_scores[:, 2] >= 0))
+                focused_flags = [False] * len(broad) + [True] * len(points)
+                points = broad + points
+                held = broad_held + held
+                deltas = broad_scores[:, 2].tolist() + deltas
             figure_path = _nmodels_figure(
                 u,
                 example=nm_example,
@@ -1267,11 +1410,25 @@ def accuracy_suite(
                 seed=seed,
                 limit=figure_limit,
                 held=held,
+                focused=focused_flags,
                 case=nm_label,
             )
             print(f"  N-random-models figure: {figure_path}",
                   flush=True)
-            if nmodels_limit is not None:
+            if focused:
+                if os.environ.get("COCOA_ACCURACY_NMODELS_FIGURES"):
+                    # Export only the new ordinary predictions. The frozen
+                    # pushed archive already contains the full survey precision.
+                    output = os.path.splitext(figure_path)[0] + "_ordinary.npz"
+                    np.savez_compressed(
+                        output,
+                        vectors=default_vectors,
+                        proposal_indices=proposal_indices,
+                        point_table_sha256=table[1],
+                        ordinary_configuration=ordinary_json,
+                    )
+                _check_focused_distances(distances=focused_deltas, limit=u.CHI2_TOLERANCE)
+            elif nmodels_limit is not None:
                 # the comprehension collects the (index, delta) pair
                 # of every model at or over the limit, so the failure
                 # message names each offending model and its seed
@@ -1302,6 +1459,11 @@ def accuracy_suite(
             method.__name__,
             method,
         )
+
+        if nm_example in getattr(u, "NMODELS_FOCUSED_POINT_TABLES", {}):
+            method = make_nmodels(nm_example, nm_label, focused=True)
+            method.__name__ = "test_ax99_nmodels_focused_" + nm_example
+            setattr(TestAccuracy, method.__name__, method)
 
     # rename the class last; type(name, ...) is not needed because
     # the class statement above already built it, so only the two

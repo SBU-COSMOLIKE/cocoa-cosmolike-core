@@ -172,3 +172,30 @@ def test_fiducial_prediction_distance_off_the_observed_minimum(tmp_path):
         ordinary=False,
     )
     assert 4.0 * observed_chi2 == distance
+
+
+def test_focused_threshold_detects_correlated_prediction_error(tmp_path):
+    """A shift below the diagonal-only limit can exceed it with full covariance."""
+    import numpy as np
+    from shared_test_units.harness import _fiducial_prediction_distance
+    from shared_test_units.suites import _check_focused_distances
+
+    precision = np.array([[1.0, 0.75], [0.75, 1.0]])
+    reference = tmp_path / "ordinary.npz"
+    _fiducial_prediction_distance(
+        vector=np.zeros(2),
+        precision=precision,
+        reference_path=reference,
+        ordinary=True,
+    )
+    distance = _fiducial_prediction_distance(
+        vector=np.array([0.25, 0.25]),
+        precision=precision,
+        reference_path=reference,
+        ordinary=False,
+    )
+    # The diagonal contribution is 0.125; the off-diagonal adds 0.09375.
+    assert 0.21875 == distance
+    _check_focused_distances(distances=[0.0, 0.199], limit=0.2)
+    with pytest.raises(AssertionError, match=r"\[2, 3\]"):
+        _check_focused_distances(distances=[0.199, 0.2, distance], limit=0.2)

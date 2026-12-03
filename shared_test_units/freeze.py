@@ -707,6 +707,8 @@ def configure_nmodels_threads(
 def generate_nmodels_vectors(
     u,  # the project's cocoa_test_utils module
     example,  # a key of u.NMODELS_EXAMPLES
+    focused=False,  # generate the Fisher-region reference only
+    mpi_comm=None,  # communicator distributing distinct focused points
 ):
     """Compute and store the high-accuracy vectors of the N-models points.
 
@@ -738,15 +740,21 @@ def generate_nmodels_vectors(
     Arguments:
       u       = the project's cocoa_test_utils module.
       example = a key of u.NMODELS_EXAMPLES.
+      focused = use the extra fixed-cosmology Fisher-region draw table.
+      mpi_comm = optional communicator distributing those draws across ranks.
 
     Returns:
-      nothing; frozen/nmodels_<example>.npz is written.
+      None. Focused draws write frozen/nmodels_focused_<example>.npz,
+      preserving the existing frozen/nmodels_<example>.npz.
     """
     import numpy as np
     from shared_test_units import RANDOM_MODEL_SEED
     from . import suites
 
-    points, held = suites.nmodels_draw(u, example)
+    if focused:
+        points, held = suites.nmodels_focused_points(u=u, example=example)
+    else:
+        points, held = suites.nmodels_draw(u, example)
     names = sorted(points[0])
     values = np.zeros((len(points), len(names)))
     for index in range(len(points)):
@@ -762,12 +770,28 @@ def generate_nmodels_vectors(
         "NMODELS_CURRENT_PRIOR",
         False,
     )
+    rank = 0 if mpi_comm is None else mpi_comm.Get_rank()
+    size = 1 if mpi_comm is None else mpi_comm.Get_size()
+    if size > len(points):
+        raise ValueError("Use at most one MPI rank per focused draw.")
+    expected = None
+    if focused:
+        with np.load(suites.nmodels_file(u, example), allow_pickle=False) as broad:
+            expected = broad["precision"]
     vectors, precision = suites.nmodels_vectors(
-        u,
-        example,
-        points,
+        u=u,
+        example=example,
+        points=points[rank::size],
         high_accuracy=True,
+        expected_precision=expected,
     )
+    if mpi_comm is not None:
+        parts = mpi_comm.gather(vectors, root=0)
+        if 0 != rank:
+            return
+        vectors = np.empty((len(points), len(precision)), dtype=float)
+        for owner, part in enumerate(parts):
+            vectors[owner::size] = part
     stored = {
         "names": np.array(names),
         "values": values,
@@ -775,9 +799,13 @@ def generate_nmodels_vectors(
         "vectors": vectors,
         "seed": np.array(RANDOM_MODEL_SEED),
     }
-    table = getattr(u, "NMODELS_POINT_TABLES", {}).get(example)
+    group = "NMODELS_FOCUSED_POINT_TABLES" if focused else "NMODELS_POINT_TABLES"
+    table = getattr(u, group, {}).get(example)
     if table is not None:
         stored["point_table_sha256"] = np.array(table[1])
+        if focused:
+            with np.load(os.path.join(u.TESTS_DIR, table[0])) as inputs:
+                stored["draw_seed"] = inputs["seed"]
     if current:
         ordinary, _ = suites.nmodels_current_info(u=u, example=example)
         pushed, _ = suites.nmodels_current_info(
@@ -808,8 +836,8 @@ def generate_nmodels_vectors(
         }
         stored["draw"] = np.array(json.dumps(draw, sort_keys=True))
         stored["config_hash"] = np.array(u.nmodels_config_hash(example))
-    path = suites.nmodels_file(u, example)
-    temporary = os.path.join(u.TESTS_DIR, f".nmodels_{example}.npz.tmp")
+    path = suites.nmodels_file(u, example, focused=focused)
+    temporary = os.path.join(u.TESTS_DIR, "." + os.path.basename(path) + ".tmp")
     # an open file object keeps numpy from appending ".npz" to the name
     with open(temporary, "wb") as f:
         np.savez_compressed(file=f, **stored)
@@ -880,6 +908,12 @@ def freeze_main(
           compute the stored high-accuracy vectors of the
           N-random-models check for the listed NMODELS_EXAMPLES keys
           (all of them when none is listed) and re-pin the manifest;
+      --replay-focused-draws example
+          reproduce the saved coordinates from the conditional precision and seed.
+      --nmodels-focused example [--mpi]
+          add the separate pushed vectors for the saved Fisher-region draws.
+          With MPI each rank evaluates different points and rank zero writes
+          the archive and manifest.
       any extra step's incremental flag
           run that step alone and re-pin the manifest;
       --overwrite
@@ -1009,6 +1043,35 @@ def freeze_main(
             )
         write_manifest(u)
         return 0
+    if "--replay-focused-draws" in sys.argv:
+        from .suites import nmodels_focused_points
+
+        position = sys.argv.index("--replay-focused-draws")
+        if position + 1 == len(sys.argv):
+            raise ValueError("--replay-focused-draws requires an example name")
+        example = sys.argv[position + 1]
+        points, _ = nmodels_focused_points(u=u, example=example)
+        print(f"Reproduced {len(points)} complete {example} Fisher-region draws.")
+        return 0
+    if "--nmodels-focused" in sys.argv:
+        u.require_cocoa_environment()
+        position = sys.argv.index("--nmodels-focused")
+        if position + 1 == len(sys.argv):
+            raise ValueError("--nmodels-focused requires an example name")
+        example = sys.argv[position + 1]
+        if example not in getattr(u, "NMODELS_FOCUSED_POINT_TABLES", {}):
+            raise ValueError(f"No focused N-models input declared for {example}")
+        comm = None
+        if "--mpi" in sys.argv:
+            from mpi4py import MPI
+
+            comm = MPI.COMM_WORLD
+        u.verify_frozen()
+        configure_nmodels_threads(u=u)
+        generate_nmodels_vectors(u=u, example=example, focused=True, mpi_comm=comm)
+        if comm is None or 0 == comm.Get_rank():
+            write_manifest(u)
+        return 0
     if "--nmodels" in sys.argv:
         # incremental: compute the stored high-accuracy vectors of the
         # N-random-models check and re-pin the manifest; the examples
@@ -1110,6 +1173,8 @@ def freeze_main(
         (),
     ):
         current_files.add(f"nmodels_{nm_example}.npz")
+        if nm_example in getattr(u, "NMODELS_FOCUSED_POINT_TABLES", {}):
+            current_files.add(f"nmodels_focused_{nm_example}.npz")
     kept_nmodels = {}
     if os.path.isdir(u.FROZEN_DIR):
         for file_name in sorted(os.listdir(u.FROZEN_DIR)):
