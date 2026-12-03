@@ -252,6 +252,12 @@ def plot_diagnostic(directory):
 
     record = json.loads((directory / "diagnostic.json").read_text())
     results = record["results"]
+    reference_wall = results["reference"]["mean_wall_seconds"]
+    reference_cosmolike = results["reference"]["mean_likelihood_seconds"]
+    if not np.isfinite([reference_wall, reference_cosmolike]).all() or min(
+        reference_wall, reference_cosmolike
+    ) <= 0:
+        raise ValueError("Reference runtimes must be finite and positive.")
     rows = np.arange(len(results))
     with matplotlib.rc_context():
         matplotlib.rcParams['mathtext.fontset'] = 'stix'
@@ -278,6 +284,8 @@ def plot_diagnostic(directory):
         labels = []
         for row, (name, measurement) in enumerate(results.items()):
             labels.append(name.replace("likelihood.", "").replace("camb.", "CAMB "))
+            if "ordinary" == name:
+                labels[-1] = "MCMC baseline"
             distance = measurement["delta_chi2"]
             symbol = "o" if distance < record["limit"] else "x"
             color = "#0072B2" if distance < record["limit"] else "#D55E00"
@@ -286,8 +294,12 @@ def plot_diagnostic(directory):
                 symbol = "D"
                 color = "0.5"
             accuracy.plot(distance, row, symbol, color=color)
-            cost.plot(measurement["mean_wall_seconds"], row, "o", color="#0072B2")
-            cost.plot(measurement["mean_likelihood_seconds"], row, "^", color="#E69F00")
+            wall_change = 100 * (measurement["mean_wall_seconds"] / reference_wall - 1)
+            cosmolike_change = 100 * (
+                measurement["mean_likelihood_seconds"] / reference_cosmolike - 1
+            )
+            cost.plot(wall_change, row, "o", color="#0072B2")
+            cost.plot(cosmolike_change, row, "^", color="#E69F00")
         accuracy.axvline(record["limit"], linestyle="--", color="0.35")
         accuracy.set_xscale("symlog", linthresh=record["limit"] / 10)
         largest = max(item["delta_chi2"] for item in results.values())
@@ -295,10 +307,14 @@ def plot_diagnostic(directory):
         accuracy.set_xlabel(r"Prediction distance $\Delta\chi^2$")
         accuracy.set_yticks(rows, labels=labels)
         accuracy.invert_yaxis()
-        cost.set_xlabel("Mean seconds per changing point")
-        cost.set_xscale("log")
-        cost.plot([], [], "o", color="#0072B2", label="Full model")
-        cost.plot([], [], "^", color="#E69F00", label="Survey likelihood")
+        cost.set_xlabel(
+            "Runtime change relative to reference [%]\n"
+            f"{record['omp_threads']} OpenMP threads; "
+            f"{record['blas_threads']} BLAS thread"
+        )
+        cost.axvline(0, linestyle="--", color="0.35")
+        cost.plot([], [], "o", color="#0072B2", label="CAMB + CosmoLike")
+        cost.plot([], [], "^", color="#E69F00", label="CosmoLike")
         cost.legend(loc="upper center", bbox_to_anchor=(.5, 1.09), ncol=2, frameon=False)
         fig.suptitle(record["point_label"])
         fig.savefig(directory / "accuracy_cost.png", dpi=180)
@@ -365,7 +381,8 @@ def main(u, argv):
             changes = cases[name]
             trial["likelihood"][like].update(changes.get("likelihood", {}))
             trial["theory"]["camb"]["extra_args"].update(changes.get("camb", {}))
-            print(f"Measuring {name} ...", flush=True)
+            label = "MCMC baseline" if "ordinary" == name else name
+            print(f"Measuring {label} ...", flush=True)
             vector, precision, readback, elapsed, survey = _measure(
                 u=u,
                 info=trial,
@@ -389,8 +406,9 @@ def main(u, argv):
                 "mean_likelihood_seconds": float(np.mean(survey)),
             }
             print(
-                f"{name}: delta chi2 = {distance:.6g}; "
-                f"full model {np.mean(elapsed):.4g} s, survey likelihood {np.mean(survey):.4g} s",
+                f"{label}: delta chi2 = {distance:.6g}; "
+                f"CAMB + CosmoLike {np.mean(elapsed):.4g} s, "
+                f"CosmoLike {np.mean(survey):.4g} s",
                 flush=True,
             )
     if saved_score is not None:
