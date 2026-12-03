@@ -911,6 +911,79 @@ def random_models_triangle(
         print(f"wrote {data_path}")
 
 
+def plot_saved_nmodels(
+    u,  # project paths and labels
+    example,  # saved accuracy check to redraw
+    output,  # destination PNG
+):
+    """Redraw the combined parameter-space check from its saved inputs.
+
+    The score table holds the density, clustering-amplitude proxy, prediction
+    distance and group. The point tables supply each primordial amplitude
+    for the Fisher panel. The focused table also supplies the fiducial.
+    """
+    from pathlib import Path
+
+    from .common import RANDOM_MODEL_SEED
+    from .suites import _nmodels_figure
+
+    target = Path(output).absolute()
+    if ".png" != target.suffix.lower():
+        raise ValueError("Choose a PNG output path.")
+    tests = Path(u.TESTS_DIR)
+    broad_scores = tests / u.EXAMPLES[example]["nmodels_broad_scores"]
+    stem = f"accuracy_nmodels75_{example}_seed{RANDOM_MODEL_SEED}"
+    scores_path = broad_scores.with_name(stem + ".txt")
+    scores = np.loadtxt(scores_path, ndmin=2)
+
+    points = []
+    held = []
+    tables = (
+        u.NMODELS_POINT_TABLES[example],
+        u.NMODELS_FOCUSED_POINT_TABLES[example],
+    )
+    for index, (filename, expected_hash) in enumerate(tables):
+        source = tests / filename
+        if u.sha256_of(source) != expected_hash:
+            raise ValueError(f"Changed point table: {source}")
+        with np.load(source, allow_pickle=False) as saved:
+            names = saved["names"].tolist()
+            for row in saved["values"]:
+                points.append(dict(zip(names, row, strict=True)))
+            if 0 == index:
+                held.extend(saved["held"].tolist())
+                broad_count = len(held)
+            else:
+                fiducial = dict(zip(names, saved["center"], strict=True))
+    focused = np.arange(len(points)) >= broad_count
+    held.extend([False] * (len(points) - broad_count))
+    if (len(points), 4) != scores.shape or not np.isfinite(scores).all():
+        raise ValueError(f"Expected four finite columns per point in {scores_path}")
+    if np.any(scores[:, 2] < 0.0):
+        raise ValueError(f"Negative prediction distance in {scores_path}")
+
+    # The normal figure writer also emits coordinates. Compare all four
+    # columns before replacing the requested image and discard the extra TXT.
+    with tempfile.TemporaryDirectory(dir=target.parent) as directory:
+        image = Path(_nmodels_figure(
+            u=u,
+            example=example,
+            points=points,
+            deltas=scores[:, 2],
+            figure_dir=directory,
+            seed=RANDOM_MODEL_SEED,
+            limit=u.CHI2_TOLERANCE,
+            held=held,
+            focused=focused,
+            case=dict(u.NMODELS_EXAMPLES)[example],
+            fiducial=fiducial,
+        ))
+        if not np.array_equal(scores, np.loadtxt(image.with_suffix(".txt"))):
+            raise ValueError(f"Score coordinates or groups differ in {scores_path}")
+        os.replace(image, target)
+    print(f"Wrote {target}")
+
+
 def plot_native_integration(
     directory,  # folder containing the measured selection table
     families,  # probe and IA labels in table column order

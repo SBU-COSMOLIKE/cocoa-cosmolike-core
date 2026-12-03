@@ -131,6 +131,9 @@ def build_nz_cache_tests(ci):
             # survive.
             ci.init_photoz_conventions(interpolation_type=0, zmid_convention=0)
             np.testing.assert_array_equal(_state(library), base)
+            print("  PASS left edges -> sample points -> left edges: "
+                  "curves and mean redshifts change, then return bit for bit",
+                  flush=True)
         finally:
             ci.initial_setup()
 
@@ -191,6 +194,9 @@ def build_nz_cache_tests(ci):
             ci.init_photoz_histogram_akima(enabled=first[0],
                                            preparation_factor=first[1])
             np.testing.assert_array_equal(_state(library), base)
+            print(f"  PASS reconstruction (Akima enabled, preparation factor) "
+                  f"{first} -> {second} -> {first}: "
+                  "changed n(z) state and exact restoration", flush=True)
         finally:
             ci.initial_setup()
 
@@ -214,6 +220,8 @@ def build_nz_cache_tests(ci):
 
             ci.init_photoz_conventions(interpolation_type=0, zmid_convention=0)
             np.testing.assert_array_equal(_state(library), base)
+            print("  PASS cubic spline -> linear -> cubic spline: "
+                  "changed n(z) state and exact restoration", flush=True)
         finally:
             ci.initial_setup()
 

@@ -1,0 +1,367 @@
+"""Compare EE2 implementations on the survey's actual inputs and time the boost alone."""
+import argparse
+import ctypes
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import subprocess
+import sys
+import tempfile
+from time import perf_counter
+
+import numpy as np
+
+from .common import EE2_ORIGINAL_COMMIT, EE2_ORIGINAL_SHIM, build_original_ee2
+from .projection_suites import _interface, _masked_vector_fn
+
+
+PARAMETERS = {
+    "Omm": "omegam",
+    "As": "As",
+    "Omb": "omegab",
+    "ns": "ns",
+    "h": "H0",
+    "mnu": "mnu",
+    "w": "w",
+    "wa": "wa",
+}
+
+
+def capture_point(
+    model,  # evaluated survey model supplying live CAMB parameters
+    u,  # survey test inputs and compiled interface name
+    example,  # frozen shear model used by the EE2 modification check
+    label,  # cocoa or original
+    directory,  # temporary comparison directory
+    index,  # one-based cosmology number
+):
+    """Keep the inputs used by get_boost2 and the just-evaluated survey prediction."""
+    directory = Path(directory)
+    ci = _interface(u)
+    like = model.likelihood[u.EXAMPLES[example]["likelihood"]]
+    if 1 == index:
+        np.save(directory / f"{label}_precision.npy", ci.get_inv_cov_masked())
+        # Save the actual z < 10 and h/Mpc grids for both builds.
+        np.savez(
+            directory / f"{label}_grid.npz",
+            z=like.z_interp_2D[like.z_interp_2D < 10],
+            k=10**np.linspace(-2.0589, 0.973, like.len_log10k_interp_2D),
+        )
+    params = [model.provider.get_param(name) for name in PARAMETERS.values()]
+    params[list(PARAMETERS).index("h")] /= 100.0
+    # The provider supplies total neutrino mass in eV and the physical
+    # primordial amplitude A_s. EE2 takes these values directly.
+    np.savez(
+        directory / f"{label}_{index}.npz",
+        params=params,
+        vector=_masked_vector_fn(u, ci)(),
+    )
+
+
+def time_boost(
+    module,  # EE2 binary imported by this isolated interpreter
+    directory,  # replay inputs and temporary boost arrays
+    tag,  # timing label identifying the implementation and OpenMP setting
+    threads,  # configured OpenMP maximum; upstream is serial
+    expected_site,  # directory that must contain the imported extension
+):
+    """Measure ten changed cosmologies after warming the public production boost API."""
+    from threadpoolctl import threadpool_info
+
+    binary = Path(module.__file__).resolve()
+    if not binary.is_relative_to(Path(expected_site).resolve()):
+        raise RuntimeError(f"Wrong EE2 binary for {tag}: {binary}")
+    installed = tag != "original"
+    maximum = None
+    if installed:
+        runtime = ctypes.CDLL(str(binary))
+        runtime.omp_set_num_threads(threads)
+        maximum = runtime.omp_get_max_threads()
+        if (
+            maximum != threads
+            or runtime.omp_get_thread_limit() < threads
+            or runtime.omp_get_dynamic()
+        ):
+            raise RuntimeError(f"Unexpected EE2 OpenMP settings for {tag}.")
+    blas = sorted({p["num_threads"] for p in threadpool_info() if p["user_api"] == "blas"})
+    if blas != [1]:
+        raise RuntimeError(f"Expected one BLAS thread, measured {blas}.")
+    directory = Path(directory)
+    with np.load(directory / "inputs.npz") as saved:
+        params, z, k = saved["params"], saved["z"], saved["k"]
+    emulator = module.PyEuclidEmulator() if installed else None
+    points = [dict(zip(PARAMETERS, row, strict=True)) for row in params]
+    # Warm on the last point, then time every distinct cosmology once in order.
+    module.get_boost2(points[-1], z, emulator, k)
+    seconds = []
+    boosts = []
+    for point in points:
+        start = perf_counter()
+        nodes, boost = module.get_boost2(point, z, emulator, k)
+        seconds.append(perf_counter() - start)
+        np.testing.assert_array_equal(k, nodes)
+        boost = np.asarray(boost)
+        if (
+            boost.shape != (z.size, k.size)
+            or not np.isfinite(boost).all()
+            or np.any(boost <= 0)
+        ):
+            raise ValueError(f"Invalid nonlinear boost for {point}.")
+        boosts.append(boost.copy())
+    np.save(directory / f"{tag}_boost.npy", boosts)
+    record = {
+        "implementation": "Cocoa" if installed else "upstream serial",
+        "omp_max_threads": maximum,
+        "blas_threads": blas,
+        "seconds": seconds,
+        "mean_seconds": float(np.mean(seconds)),
+        "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
+        "binary": str(binary),
+        "training_sha256": hashlib.sha256(
+            (binary.parent / "euclidemu2/ee2_bindata.dat").read_bytes()
+        ).hexdigest(),
+    }
+    (directory / f"{tag}.json").write_text(json.dumps(record, indent=2) + "\n")
+
+
+def compare(u, output):
+    """Build the original once, run the existing matched survey check, then time EE2."""
+    output.mkdir(parents=True, exist_ok=False)
+    from .freeze import configure_nmodels_threads
+
+    configure_nmodels_threads(u=u)
+    with tempfile.TemporaryDirectory(prefix="ee2_test_") as work:
+        work = Path(work)
+        prefix = work / "upstream"
+        prefix.mkdir()
+        original_site = build_original_ee2(str(prefix))
+        official = Path(original_site) / "euclidemu2/ee2_bindata.dat"
+        training_sha = hashlib.sha256(official.read_bytes()).hexdigest()
+        checkout = Path(os.environ["ROOTDIR"]) / "external_modules/code/euclidemu2"
+        trained = (checkout / "ee2_bindata.dat").read_bytes()
+        if training_sha != hashlib.sha256(trained).hexdigest():
+            raise ValueError("Original and modified builds have different training data.")
+        for tag, reference, site in (
+            ("cocoa", None, None),
+            ("original", "cocoa", original_site),
+        ):
+            result = u._H._ee2_comparison_block(
+                example="example1",
+                label=tag,
+                vectors_dir=str(work),
+                reference_label=reference,
+                original_site=site,
+                save_boost_inputs=True,
+            )
+        with np.load(work / "cocoa_grid.npz") as grid:
+            z, k = grid["z"], grid["k"]
+        with np.load(work / "original_grid.npz") as grid:
+            np.testing.assert_array_equal(z, grid["z"])
+            np.testing.assert_array_equal(k, grid["k"])
+        predictions = {}
+        parameters = {}
+        for tag in ("cocoa", "original"):
+            vectors, cosmos = [], []
+            for index in range(1, 11):
+                with np.load(work / f"{tag}_{index}.npz") as one:
+                    vectors.append(one["vector"])
+                    cosmos.append(one["params"])
+            predictions[tag] = np.array(vectors)
+            parameters[tag] = np.array(cosmos)
+        np.testing.assert_array_equal(parameters["cocoa"], parameters["original"])
+        params = parameters["cocoa"]
+        if len(np.unique(params, axis=0)) != 10:
+            raise ValueError("EE2 timing requires ten distinct cosmologies.")
+        precision = np.load(work / "cocoa_precision.npy")
+        np.testing.assert_array_equal(np.load(work / "original_precision.npy"), precision)
+        delta = predictions["cocoa"] - predictions["original"]
+        distances = np.einsum("ij,ij->i", delta @ precision, delta)
+        if not np.isfinite(distances).all() or np.any(distances < 0):
+            raise ValueError("Invalid EE2 survey prediction distances.")
+        np.savez(work / "inputs.npz", params=params, z=z, k=k)
+        installed_site = Path(os.environ["ROOTDIR"]) / ".local"
+        timings = {}
+        reference_boost = None
+        for tag, threads in (
+            ("cocoa1", 1),
+            ("cocoa4", 4),
+            ("cocoa8", 8),
+            ("original", 1),
+        ):
+            env = dict(os.environ)
+            env.update(
+                OMP_NUM_THREADS="1",
+                OMP_THREAD_LIMIT=str(threads),
+                OMP_DYNAMIC="FALSE",
+                OPENBLAS_NUM_THREADS="1",
+                OPENBLAS_DEFAULT_NUM_THREADS="1",
+                VECLIB_MAXIMUM_THREADS="1",
+                MKL_NUM_THREADS="1",
+            )
+            shim, site = "", str(installed_site)
+            if "original" == tag:
+                shim, site = EE2_ORIGINAL_SHIM, original_site
+                env["PYTHONPATH"] = site + os.pathsep + env.get("PYTHONPATH", "")
+            code = (
+                "import euclidemu2\n" + shim +
+                "\nfrom shared_test_units.ee2_benchmark import time_boost\n"
+                f"time_boost(euclidemu2, {str(work)!r}, {tag!r}, {threads}, {site!r})"
+            )
+            subprocess.run([sys.executable, "-c", code], env=env, check=True)
+            timings[tag] = json.loads((work / f"{tag}.json").read_text())
+            if timings[tag]["training_sha256"] != training_sha:
+                raise ValueError(f"Training data differ for {tag}.")
+            boost = np.load(work / f"{tag}_boost.npy")
+            if reference_boost is None:
+                reference_boost = boost
+            elif "original" != tag:
+                np.testing.assert_array_equal(boost, reference_boost)
+            else:
+                fractional = np.max(np.abs(boost / reference_boost - 1), axis=(1, 2))
+    np.savez_compressed(
+        output / "ee2_predictions.npz",
+        parameter_names=list(PARAMETERS),
+        parameters=params,
+        redshifts=z,
+        k_h_Mpc=k,
+        cocoa_vectors=predictions["cocoa"],
+        original_vectors=predictions["original"],
+        precision=precision,
+        delta_chi2=distances,
+        printed_delta_chi2=result["dchi2_vs_reference"],
+        maximum_relative_boost_difference=fractional,
+    )
+    report = {
+        "system": platform.platform(),
+        "processor": platform.machine(),
+        "upstream_commit": EE2_ORIGINAL_COMMIT,
+        "cocoa_commit": subprocess.check_output(
+            ["git", "-C", str(Path(os.environ["ROOTDIR"]) / "external_modules/code/euclidemu2"),
+             "rev-parse", "HEAD"], text=True,
+        ).strip(),
+        "training_data_sha256": training_sha,
+        "survey": "Cosmic shear, NLA",
+        "grid": [len(z), len(k)],
+        "timings": timings,
+        "maximum_delta_chi2": float(distances.max()),
+        "maximum_relative_boost_difference": float(fractional.max()),
+    }
+    (output / "ee2_timing.json").write_text(json.dumps(report, indent=2) + "\n")
+    redraw(output)
+    printed = np.asarray(result["dchi2_vs_reference"])
+    if not np.isfinite(printed).all() or max(distances.max(), printed.max()) >= (
+        u.CHI2_TOLERANCE
+    ):
+        raise AssertionError(f"Modified EE2 fails the survey tolerance {u.CHI2_TOLERANCE}.")
+
+
+
+def redraw(directory):
+    """Draw the ten survey distances and tabulate elapsed boost times from disk."""
+    import matplotlib
+    import matplotlib.pyplot as plt
+    from matplotlib.colors import LogNorm
+    from matplotlib.ticker import MaxNLocator
+
+    with np.load(directory / "ee2_predictions.npz") as saved:
+        names = list(saved["parameter_names"])
+        omega = saved["parameters"][:, names.index("Omm")]
+        amplitude = 1.e9 * saved["parameters"][:, names.index("As")]
+        scores = saved["delta_chi2"]
+    report = json.loads((directory / "ee2_timing.json").read_text())
+    timings = report["timings"]
+    serial = timings["original"]["mean_seconds"]
+    lines = ["implementation\tOpenMP_threads\tmean_ms\tspeedup_vs_upstream"]
+    for tag in ("original", "cocoa1", "cocoa4", "cocoa8"):
+        run = timings[tag]
+        mean = run["mean_seconds"]
+        count = run["omp_max_threads"] or "serial"
+        lines.append(
+            f"{run['implementation']}\t{count}\t{mean*1000:.8g}\t{serial/mean:.8g}"
+        )
+    (directory / "ee2_speed.tsv").write_text("\n".join(lines) + "\n")
+    with matplotlib.rc_context():
+        matplotlib.rcParams['mathtext.fontset'] = 'stix'
+        matplotlib.rcParams['font.family'] = 'STIXGeneral'
+        matplotlib.rcParams['mathtext.rm'] = 'Bitstream Vera Sans'
+        matplotlib.rcParams['mathtext.it'] = 'Bitstream Vera Sans:italic'
+        matplotlib.rcParams['mathtext.bf'] = 'Bitstream Vera Sans:bold'
+        matplotlib.rcParams['xtick.bottom'] = True
+        matplotlib.rcParams['xtick.top'] = False
+        matplotlib.rcParams['ytick.right'] = False
+        matplotlib.rcParams['axes.edgecolor'] = 'black'
+        matplotlib.rcParams['axes.linewidth'] = '1.0'
+        matplotlib.rcParams['axes.labelsize'] = 'medium'
+        matplotlib.rcParams['axes.grid'] = True
+        matplotlib.rcParams['grid.linewidth'] = '0.0'
+        matplotlib.rcParams['grid.alpha'] = '0.18'
+        matplotlib.rcParams['grid.color'] = 'lightgray'
+        matplotlib.rcParams['legend.labelspacing'] = 0.77
+        matplotlib.rcParams['savefig.bbox'] = 'tight'
+        matplotlib.rcParams['savefig.format'] = 'pdf'
+        figure, ax = plt.subplots(figsize=(7.4, 5.2), layout="constrained")
+        positive = scores[scores > 0]
+        lower = 1.e-6
+        if len(positive):
+            lower = min(1.e-1, 10**np.floor(np.log10(positive.min())))
+        points = ax.scatter(
+            omega,
+            amplitude,
+            c=np.maximum(scores, lower),
+            cmap="cividis",
+            norm=LogNorm(vmin=lower, vmax=1., clip=True),
+            edgecolors="black",
+            linewidths=0.8,
+            s=100,
+        )
+        ax.set_xlabel(r"$\Omega_\mathrm{m}$", fontsize=24)
+        ax.set_ylabel(r"$10^9 A_\mathrm{s}$", fontsize=24)
+        ax.xaxis.set_major_locator(MaxNLocator(nbins=5))
+        ax.yaxis.set_major_locator(MaxNLocator(nbins=5))
+        ax.margins(.12)
+        ax.tick_params(labelsize=19)
+        color = figure.colorbar(points, ax=ax, pad=.035)
+        color.set_label(r"Cosmic shear $\Delta\chi^2$", fontsize=21)
+        color.ax.tick_params(labelsize=17)
+        prefix = directory / "ee2_modifications"
+        figure.savefig(prefix.with_suffix(".png"), dpi=180)
+        figure.savefig(prefix.with_suffix(".pdf"))
+        plt.close(figure)
+    return prefix.with_suffix(".png")
+
+
+def main(u, argv):
+    """Run the matched original comparison, inspect its settings, or redraw its output."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    actions = parser.add_mutually_exclusive_group(required=True)
+    actions.add_argument("--ee2-benchmark", type=Path, metavar="NEW_DIRECTORY")
+    actions.add_argument("--redraw-ee2", type=Path, metavar="RESULT_DIRECTORY")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Verify inputs without building EE2.",
+    )
+    args = parser.parse_args(argv)
+    if args.redraw_ee2 is not None:
+        print(redraw(args.redraw_ee2))
+        return
+    u.require_cocoa_environment()
+    u.verify_frozen()
+    info = u.load_frozen_info("example1", tatt=False)
+    like = info["likelihood"][u.EXAMPLES["example1"]["likelihood"]]
+    if len(u.NONLINEAR_COMPARISON_POINTS) != 10:
+        raise ValueError("Expected ten named EE2 cosmologies.")
+    print(json.dumps({
+        "ordinary_likelihood": u.EXAMPLES["example1"]["likelihood"],
+        "integration_accuracy": like["integration_accuracy"],
+        "non_linear_emul": 1,
+        "camb": info["theory"]["camb"]["extra_args"],
+        "points": u.NONLINEAR_COMPARISON_POINTS,
+        "upstream_commit": EE2_ORIGINAL_COMMIT,
+        "boost_openmp_threads": [1, 4, 8],
+        "blas_threads": 1,
+    }, indent=2), flush=True)
+    if not args.dry_run:
+        compare(u, args.ee2_benchmark.resolve())

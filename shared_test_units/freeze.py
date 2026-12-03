@@ -893,8 +893,8 @@ def freeze_main(
 ):
     """Run the mode the command-line flags select; return the exit code.
 
-    The flags are checked in this order, and the first one present
-    wins:
+    Standalone --plot-nmodels EXAMPLE --output FILE.png redraws the saved
+    broad and focused predictions. The remaining flags are checked in order:
       --freeze-one X --stamp T, --vector-one D, --baryon-one L, and
       any extra step's worker flag
           worker modes: one model-building step each, then exit;
@@ -961,6 +961,33 @@ def freeze_main(
     Returns:
       0 on success, 1 on refusal.
     """
+    if "--plot-nmodels" in sys.argv:
+        import argparse
+
+        from .figures import plot_saved_nmodels
+
+        parser = argparse.ArgumentParser(
+            description="Redraw the combined N-models figure from saved results.",
+        )
+        parser.add_argument(
+            "--plot-nmodels",
+            required=True,
+            choices=getattr(u, "NMODELS_FOCUSED_POINT_TABLES", {}),
+            metavar="EXAMPLE",
+            help="example with saved broad and Fisher-region points",
+        )
+        parser.add_argument(
+            "--output",
+            required=True,
+            help="destination PNG",
+        )
+        if "-h" in sys.argv or "--help" in sys.argv:
+            parser.print_help()
+            return 0
+        args = parser.parse_args()
+        plot_saved_nmodels(u=u, example=args.plot_nmodels, output=args.output)
+        return 0
+
     script_file = os.path.abspath(script_file)
 
     # worker modes first: each runs a single model-building step in

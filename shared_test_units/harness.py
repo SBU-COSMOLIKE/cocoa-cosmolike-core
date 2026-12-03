@@ -2426,6 +2426,7 @@ class CocoaTestHarness:
         vectors_dir,  # the directory the per-cosmology vectors are printed into
         reference_label,  # None to only print vectors
         original_site=None,  # None for the installed build
+        save_boost_inputs=False,  # keep the evaluated vectors and EE2 inputs for timing
     ):
         """Run the ten-cosmology sweep on one EE2 build (the pin's worker).
 
@@ -2448,6 +2449,8 @@ class CocoaTestHarness:
                     ("cocoa", "original").
           vectors_dir = the directory the per-cosmology vectors are
                     printed into, shared by the two blocks.
+          save_boost_inputs = record the full-precision vector, survey metric and
+                              actual EE2 arguments for a separate boost-only timing.
           reference_label = None to only print vectors, or the label
                     of the block to measure against.
           original_site = None for the installed build, or the
@@ -2471,6 +2474,12 @@ class CocoaTestHarness:
         # the original build only
         expect = original_site if original_site else ".local"
         shim = EE2_ORIGINAL_SHIM if original_site else ""
+        capture = ""
+        if save_boost_inputs:
+            capture = (
+                "    from shared_test_units.ee2_benchmark import capture_point\n"
+                f"    capture_point(model, u, {example!r}, {label!r}, {vectors_dir!r}, i)\n"
+            )
         child_code = (
             "import os\n"
             f"os.environ['OMP_NUM_THREADS'] = {REQUIRED_OMP_THREADS!r}\n"
@@ -2498,6 +2507,7 @@ class CocoaTestHarness:
             # here, and the ten points share everything but the
             # cosmology, so cobaya may reuse unchanged components
             "    u._evaluate_cached(model, dict(base, **cosmo))\n"
+            f"{capture}"
             "    assert os.path.isfile(cur), 'no vector printed'\n"
             f"    os.replace(cur, os.path.join({vectors_dir!r},\n"
             f"        {label!r} + '_pt%02d.modelvector' % i))\n"

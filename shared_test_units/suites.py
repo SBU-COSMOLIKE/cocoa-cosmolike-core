@@ -824,6 +824,7 @@ def _nmodels_figure(
     held=None,  # flags for points with selected parameters held fixed
     focused=None,  # flags for the additional full-coordinate Fisher draws
     case=None,  # None, or the check's label of the example
+    fiducial=None,  # saved center for a redraw without resolving a model configuration
 ):
     """Draw the N-random-models figure of one example; return its path.
 
@@ -846,6 +847,7 @@ def _nmodels_figure(
                    instance "example4 (Delta z = 0.2, NLA)"); with the
                    project name, the number of models and the seed base
                    it titles the figure.
+      fiducial   = saved parameter center, or None to read the configuration.
 
     Returns:
       the PNG path.
@@ -866,10 +868,12 @@ def _nmodels_figure(
         False,
     )
     if current:
-        _, fiducial = nmodels_current_info(u=u, example=example)
+        if fiducial is None:
+            _, fiducial = nmodels_current_info(u=u, example=example)
         label = case
     else:
-        fiducial = u.load_frozen_point(example)
+        if fiducial is None:
+            fiducial = u.load_frozen_point(example)
         project = os.path.basename(os.path.dirname(u.TESTS_DIR))
         label = (f"{project}, {case.replace('Delta z', 'Δz')}: "
                  f"{len(points)} models, seed base {seed}")
@@ -2597,6 +2601,11 @@ def cache_ladder_suite(
 
                 walk = (active if "forward" == order
                         else tuple(reversed(active)))
+                print(
+                    f"\n  {example}, {'TATT' if tatt else 'NLA'}: {order} parameter order. "
+                    "Cobaya caching is bypassed; native caches are tested.",
+                    flush=True,
+                )
                 # every sector starts at step 0 (the fiducial point)
                 steps = {s: 0 for s in self.sector_deltas}
                 if evaluate_inputs is not None:
@@ -2618,6 +2627,10 @@ def cache_ladder_suite(
                 mfac = self._mpairs(model.likelihood[lk_name], np)
 
                 for sector in walk:
+                    print(
+                        "    changing " + ", ".join(self.sector_deltas[sector]),
+                        flush=True,
+                    )
                     for r in range(1, LADDER_NSTEP + 1):
                         m_prev = {
                             n: fid[n] + steps["m"] * d
@@ -2669,6 +2682,17 @@ def cache_ladder_suite(
                                 "analytic (1+m_i)(1+m_j) rescale "
                                 f"(max {rel.max():.2e})",
                             )
+                            print(
+                                f"      step {r}: PASS analytic shear rescaling; "
+                                f"largest relative error {rel.max():.2e} "
+                                f"< {LADDER_RESCALE_RTOL:.0e}",
+                                flush=True,
+                            )
+                        print(
+                            f"      step {r}: PASS data vector changed "
+                            "after the parameter update",
+                            flush=True,
+                        )
                         prev = dv
 
                 final_point = self._point_at(fid, steps)
@@ -2684,6 +2708,8 @@ def cache_ladder_suite(
                     f"{order}: a no-op re-evaluation changed the "
                     "data vector",
                 )
+                print("    PASS identical parameters reproduce the vector bit for bit",
+                      flush=True)
 
                 # scramble: every sector at once, bias included
                 scr = {
@@ -2710,9 +2736,8 @@ def cache_ladder_suite(
                 )
                 results[order] = final_dv
                 print(
-                    f"  {order} ladder "
-                    f"({'TATT' if tatt else 'NLA'}): "
-                    f"final chi2 = {final_chi2:.6f}",
+                    "    PASS return after changing all parameter groups: "
+                    "vector and likelihood score exactly restored",
                     flush=True,
                 )
 
@@ -2723,6 +2748,8 @@ def cache_ladder_suite(
                 "data vector: the answer depends on the invalidation "
                 "history",
             )
+            print("  PASS forward and reversed parameter orders give identical vectors",
+                  flush=True)
 
         def test_cache_consistency_nla(self):
             """The ladder checks 1-5 hold for the NLA configuration."""
@@ -3251,6 +3278,13 @@ def setting_sequence_suite(
                 f"{sequence['base']}, {len(sequence['steps'])} steps)",
                 flush=True,
             )
+            for step, operations in enumerate(sequence["steps"], start=1):
+                for operation, arguments in operations:
+                    print(f"    change {step}: {operation} {arguments}", flush=True)
+            print("    checking updates in one process against independent fresh processes"
+                  if "bitwise" == sequence["expect"] else
+                  "    checking that the unsafe change is refused with the required message",
+                  flush=True)
             (
                 code,
                 output,
@@ -3273,6 +3307,7 @@ def setting_sequence_suite(
                     f"{code}) without the message '{text}':\n"
                     f"{output[-3000:]}",
                 )
+                print(f"    PASS expected rejection (exit {code}): {text}", flush=True)
                 return
             self.assertEqual(
                 code,
@@ -3310,6 +3345,8 @@ def setting_sequence_suite(
                     "vector differs from a fresh process at the same "
                     "settings: a cached table did not follow the change",
                 )
+                print(f"    PASS step {upto}: exact equality, no numerical tolerance",
+                      flush=True)
 
         test.__name__ = f"test_{sequence['name']}"
         test.__doc__ = f"Setting sequence {sequence['name']}."
