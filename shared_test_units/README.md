@@ -149,7 +149,9 @@ Use the project's MCMC numerical settings on both sides. Keep the data
 selection, input cosmology, nuisance parameters and nonlinear prescription
 matched. In particular, raising CAMB to Fisher settings on one side changes
 two things at once. Assess emulator support using the project's training
-domain requirements and prior cuts.
+domain requirements and prior cuts. The shared comparison uses
+$`0.2<\Omega_m<0.475`$ and $`0.89\le n_s\le1.04`$. A narrower
+project prior or training limit further restricts the allowed points.
 
 For LSST Y1, the E5 check reads a broad table of 50 saved points and a
 focused table of 25 per probe from `tests/fisher_reference/`. It evaluates
@@ -228,14 +230,12 @@ each target using the configured relative tolerance. LSST Y1's
 $`h`$ and $`h/2`$ and higher numerical settings. The project's
 `--ladder` option selects settings for the cheap screen.
 
-**The MCMC (as run) row.** Ordinary Fisher evaluations turn the non-Limber
-early exit off for their stencils. This extra diagnostic keeps the benchmark's
-production early-exit tolerances and computes a full Fisher at those settings.
-Its FoM divided by the full Default FoM is a direct comparison, independent
-of the selected-column estimate and its pass criterion. If the interface
-has no early exit, the configured tolerances are both zero, or the
-likelihood is Fourier-space or cosmic shear alone, the table records why
-the extra calculation was skipped. Dashes mark the unmeasured ratio. [Fisher calculation](fisher.py)
+**Projection settings for derivatives.** A small parameter change can make
+an adaptive non-Limber projection stop at a different multipole. The resulting
+jump can enter a finite difference and bias a Fisher column. Every derivative
+stage therefore sets both early-exit tolerances to zero and uses the
+configured non-Limber multipole cap. Ordinary E5 comparisons use the
+benchmark's production tolerances. [Fisher calculation](emulator.py)
 
 # Finding the implementation <a name="files"></a>
 
@@ -333,6 +333,11 @@ the likelihood/theory settings and sampled-parameter point. Depending on
 the project, a descriptor may select a generated vector for an alignment
 model or name a different scale-cut mask. `frozen/reference_chi2.json`
 holds the statistic to reproduce.
+
+For a project that pins an independent random-model input table, the table
+contains the parameter values, held groups and seeds. The pushed vectors
+are stored separately. Their reference records the input digest, and the
+test compares the exact coordinates before scoring the ordinary prediction.
 
 `tests/manifest_sha256.json` records a digest for every included file, keyed
 by its path. Verification detects a modified file, a missing one and an extra

@@ -10,8 +10,6 @@ from .common import (
 from .fisher import (
     compute_matter_emulator_fisher,
     _fom_screen_stages,
-    _mcmc_as_run_skip_note,
-    _fom_full_ratios,
     _top_accuracy_controls,
     _read_fom_target_shifts,
     _fom_accuracy_table,
@@ -266,8 +264,13 @@ def _matter_emulator_configuration(source):
         w_today: (float(np.nextafter(-2.0, np.inf)), np.inf),
         "As_1e9": (float(np.nextafter(1.0, np.inf)), 3.5),
         "H0": (-np.inf, float(np.nextafter(85.0, -np.inf))),
-        "omegam": (float(np.nextafter(0.2, np.inf)), float(np.nextafter(0.5, -np.inf))),
+        "omegam": (
+            float(np.nextafter(0.2, np.inf)),
+            float(np.nextafter(0.475, -np.inf)),
+        ),
     }
+    if "ns" in info["params"]:
+        test_bounds["ns"] = (0.89, 1.04)
     camb_extra = (info.get("theory", {}).get("camb") or {}).get("extra_args", {})
     wa = info["params"].get("wa", camb_extra.get("wa", 0.))
     wa = wa.get("value") if isinstance(wa, dict) else wa
@@ -1006,7 +1009,8 @@ def run_matter_emulator_prior_check(
     Full EMUL2 supplies distances and spectra. The matter-only diagnostic
     uses CAMB distances for both predictions.
 
-    Both means and derivatives use the project box with 0.2 < Omega_m < 0.5,
+    Both means and derivatives use the project box with 0.2 < Omega_m < 0.475,
+    0.89 <= ns <= 1.04,
     w0 > -2, 1 < 10^9 A_s <= 3.5, H0 < 85 and omegab*(H0/100)^2 < 0.035.
     EMULATOR_BOX_CAPS further limits ns, w and w0pwa. Fixed parameters stay
     fixed. Broad draws are uniform subject to the EMUL2 support priors and
@@ -1109,20 +1113,9 @@ def run_matter_emulator_prior_check(
       fixed (only for that fiducial). It measures the union of the
       columns each target selects, writes one block per target to
       fisher/fom_accuracy.tsv, and passes only when every target passes.
-      The cheap test (ladder or not) also computes, after Default, the
-      full Fisher matrix of the benchmark exactly as an MCMC runs it,
-      "MCMC (as run)": the ordinary accuracy controls and the non-Limber
-      early exit at the benchmark's own tolerances (core defaults when it
-      sets none; every benchmark mirrors the tolerances of its example).
-      An early exit puts steps into the model, which the diagonal-noise
-      estimate cannot describe, so every column is computed and the row
-      reports the exact ratio FoM_full(MCMC as run) / FoM_full(Default)
-      per target. It has no verdict: the pass still compares the last two
-      settings. The early exit acts only on real-space w(theta), gamma_t
-      and the cluster blocks, so the setting is the Default calculation,
-      not recomputed, when the interface has no early exit, the benchmark
-      sets both tolerances to 0, the likelihood is in Fourier space or
-      computes cosmic shear alone; the row says which.
+      Every Fisher stencil runs with the non-Limber gg and gs early-exit
+      tolerances set to zero. The production tolerances apply to ordinary
+      matter-emulator and CAMB predictions outside the derivative stages.
       derivative_provider = optional callable with the call form
         derivative_provider(model, likelihood, center, steps) returning
         exact derivative columns for named parameters; passed unchanged
@@ -1507,10 +1500,7 @@ def run_matter_emulator_prior_check(
                     if key in native_defaults:
                         options[key] = 0.0
 
-            def derivative_mode(
-                likelihood,  # initialized project likelihood
-                early_exit=False,  # non-Limber convergence stopping rule
-            ):
+            def derivative_mode(likelihood):
                 from cosmolike_notebook_utils import fisher as cf
 
                 # the compiled interface the likelihood itself calls: its
@@ -1534,40 +1524,6 @@ def run_matter_emulator_prior_check(
                     # with an early exit (des_3pcf: Limber shear only)
                     return contextlib.nullcontext()
                 mode = contextlib.ExitStack()
-                if early_exit:
-                    # MCMC (as run): keep the configured early exit, print
-                    # it, and check that no stencil changes it
-                    if not hasattr(native, "get_nonlimber_tolerance"):
-                        return mode
-                    kept = tuple(float(x) for x in native.get_nonlimber_tolerance())
-                    print(
-                        f"Rank {rank} {stage}: non-Limber early exit ON as in MCMC: "
-                        f"tolerances (gg, gs) configured {configured} (None = core "
-                        f"default 0.002, 0.01), in use {kept} (divided by the "
-                        "accuracy boost).",
-                        flush=True,
-                    )
-                    if kept == (0.0, 0.0):
-                        raise ValueError(
-                            "MCMC (as run) needs the configured early exit; "
-                            "the interface reports tolerances (0, 0)",
-                        )
-
-                    def check_kept():
-                        after = tuple(float(x) for x in native.get_nonlimber_tolerance())
-                        print(
-                            f"Rank {rank} {stage}: non-Limber early-exit tolerances "
-                            f"(gg, gs) after the stencils {after}.",
-                            flush=True,
-                        )
-                        if after != kept:
-                            raise ValueError(
-                                "A Fisher stencil changed the non-Limber "
-                                f"early-exit tolerances to {after}",
-                            )
-
-                    mode.callback(check_kept)
-                    return mode
                 built = None
                 if hasattr(native, "get_nonlimber_tolerance"):
                     built = tuple(float(x) for x in native.get_nonlimber_tolerance())
@@ -1630,41 +1586,18 @@ def run_matter_emulator_prior_check(
                 return mode
 
             refined = None
-            # MCMC (as run): the benchmark's own early-exit tolerances (the
-            # benchmark mirrors its example's). It is the Default
-            # calculation, and is not recomputed, when the benchmark turns
-            # the early exit off or the interface has none; the stage
-            # itself also skips a Fourier-space or shear-only likelihood
-            # (_mcmc_as_run_skip_note).
-            mcmc_note = None
-            configured = tuple(
-                native_defaults.get(key)
-                for key in
-                               ("nonlimber_tolerance_gg", "nonlimber_tolerance_gs")
-            )
-            interface = sys.modules.get(f"cosmolike_{project.name}_interface")
-            if not hasattr(interface, "init_nonlimber_tolerance"):
-                mcmc_note = ("The interface has no non-Limber early exit: MCMC (as run) "
-                             "is the Default calculation, not recomputed.")
-            elif all(value is not None and 0. == float(value) for value in configured):
-                mcmc_note = ("The benchmark sets nonlimber_tolerance_gg = "
-                             "nonlimber_tolerance_gs = 0: MCMC (as run) is the Default "
-                             "calculation, not recomputed.")
             stages, stage_labels = _fom_screen_stages(
                 single_step=single_step,
                 confirmation=fisher_confirmation_settings is not None,
                 ladder=fisher_accuracy_ladder,
-                mcmc=single_step and mcmc_note is None,
             )
             stage_rows = []
-            mcmc_row = None
             highest = None
             stage_inputs = {}
             compared = {}
             for stage in stages:
                 # a copy: zero_early_exit below must not reach normal or
-                # refined, which later stages (MCMC as run, the rungs,
-                # Highest) copy again
+                # refined, which later accuracy stages copy again
                 current = copy.deepcopy(normal if refined is None else refined)
                 if "confirmation_accuracy" == stage:
                     current = copy.deepcopy(refined)
@@ -1705,8 +1638,6 @@ def run_matter_emulator_prior_check(
                         native_controls, camb_controls = fisher_top_settings
                     current["likelihood"][likelihood_name].update(native_controls)
                     current["theory"]["camb"]["extra_args"].update(camb_controls)
-                if "mcmc_as_run" == stage:
-                    current = copy.deepcopy(normal)
                 if stage.startswith("rung_"):
                     native_controls, camb_controls = fisher_accuracy_ladder[int(stage[5
                         :]) - 1]
@@ -1742,25 +1673,23 @@ def run_matter_emulator_prior_check(
                         int(fine_camb.get("k_per_logint", 0)),
                     )
                     fine_camb.update(fisher_accuracy_camb or {})
-                if "mcmc_as_run" != stage:
-                    zero_early_exit(current)
-                    # Compare the inherited options as well as the explicit
-                    # overrides. The native integrators use the magnitude
-                    # of the signed level. The as-run row is a separate
-                    # early-exit diagnostic, outside the convergence test.
-                    settings = dict(native_defaults)
-                    settings.update(current["likelihood"][likelihood_name])
-                    level = settings["integration_accuracy"]
-                    settings["integration_accuracy"] = abs(level)
-                    camb = {"AccuracyBoost": 1., "k_per_logint": 0}
-                    camb.update(current["theory"]["camb"]["extra_args"])
-                    for previous, controls in compared.items():
-                        if (settings, camb) == controls:
-                            raise ValueError(
-                                f"Fisher settings {previous} and {stage} have "
-                                "identical likelihood and CAMB controls."
-                            )
-                    compared[stage] = (settings, camb)
+                zero_early_exit(current)
+                # Compare the inherited options as well as the explicit
+                # overrides. The native integrators use the magnitude
+                # of the signed level.
+                settings = dict(native_defaults)
+                settings.update(current["likelihood"][likelihood_name])
+                level = settings["integration_accuracy"]
+                settings["integration_accuracy"] = abs(level)
+                camb = {"AccuracyBoost": 1., "k_per_logint": 0}
+                camb.update(current["theory"]["camb"]["extra_args"])
+                for previous, controls in compared.items():
+                    if (settings, camb) == controls:
+                        raise ValueError(
+                            f"Fisher settings {previous} and {stage} have "
+                            "identical likelihood and CAMB controls."
+                        )
+                compared[stage] = (settings, camb)
                 stage_inputs[stage] = current
 
             for stage, current in stage_inputs.items():
@@ -1782,14 +1711,6 @@ def run_matter_emulator_prior_check(
                 errors = [error] if mpi_comm is None else mpi_comm.allgather(error)
                 if any(item is not None for item in errors):
                     raise ValueError(f"Fisher model setup failed: {errors}")
-                if "mcmc_as_run" == stage:
-                    # every rank builds the same likelihood, so every rank
-                    # takes the same decision
-                    mcmc_note = _mcmc_as_run_skip_note(likelihood)
-                    if mcmc_note is not None:
-                        model.close()
-                        model = None
-                        continue
                 fisher_rows, fisher_covariance = None, None
                 if fisher_probe is not None:
                     if "xi" != fisher_probe or get_covariance is None:
@@ -1810,7 +1731,7 @@ def run_matter_emulator_prior_check(
                         or (not single_step and stage != stages[-1])
                 ):
                     destination = destination/stage
-                with derivative_mode(likelihood, early_exit="mcmc_as_run" == stage):
+                with derivative_mode(likelihood):
                     compute_matter_emulator_fisher(
                         model=model,
                         likelihood=likelihood,
@@ -1831,8 +1752,7 @@ def run_matter_emulator_prior_check(
                         sample=not single_step and stage == stages[-1],
                         noise_screen=True,
                         single_step=single_step,
-                        noise_reference=None if baseline_stage
-                            or "mcmc_as_run" == stage else (
+                        noise_reference=None if baseline_stage else (
                             output/"fisher" if single_step else output
                                 /"fisher"/"default_accuracy"),
                     )
@@ -1857,17 +1777,10 @@ def run_matter_emulator_prior_check(
                         f"physics={_configuration_physics(effective)}\n"
                         f"FoM relative tolerance={fisher_fom_tolerance}\n"
                         "Fisher uses the example's physical theory with mnu=0.06 eV.\n"
-                        + ("Non-Limber early exit ON as in MCMC: the benchmark's "
-                           "nonlimber_tolerance_gg, nonlimber_tolerance_gs = "
-                           f"{configured} (None = core default "
-                           "0.002, 0.01); full Fisher, every column.\n"
-                           if "mcmc_as_run" == stage else
-                           "Non-Limber early exit off: tolerances 0 during the stencils.\n")
+                        "Non-Limber early exit off: tolerances 0 during the stencils.\n"
                         + (destination/"fiducial_likelihood.txt").read_text(),
                     )
-                    if single_step and "mcmc_as_run" == stage:
-                        mcmc_row = settings_file.relative_to(output / "fisher")
-                    elif single_step:
+                    if single_step:
                         # the baseline has no shift file: every target is 1
                         shifts = None if baseline_stage else _read_fom_target_shifts(
                             destination,
@@ -1906,21 +1819,10 @@ def run_matter_emulator_prior_check(
             if 0 == rank:
                 destination = output / "fisher"
                 if single_step:
-                    mcmc = {
-                        "note": mcmc_note,
-                        "settings": mcmc_row,
-                        "ratios": None,
-                    }
-                    if mcmc_row is not None:
-                        mcmc["ratios"] = _fom_full_ratios(
-                            destination / "mcmc_as_run",
-                            destination,
-                        )
                     table, failed = _fom_accuracy_table(
                         stage_rows,
                         stage_labels,
                         fisher_fom_tolerance,
-                        mcmc=mcmc,
                     )
                     (destination / "fom_accuracy.tsv").write_text(table)
                 else:
@@ -2954,7 +2856,10 @@ def draw_matter_emulator_focused_points(
         )
         if "omegam" in names:
             omega_m = values[:, names.index("omegam")]
-            valid &= (0.2 < omega_m) & (0.5 > omega_m)
+            valid &= (0.2 < omega_m) & (0.475 > omega_m)
+        if "ns" in names:
+            tilt = values[:, names.index("ns")]
+            valid &= (0.89 <= tilt) & (1.04 >= tilt)
         if "As_1e9" in names:
             valid &= 3.5 >= values[:, names.index("As_1e9")]
     if np.count_nonzero(valid) < n_models:
@@ -3001,7 +2906,8 @@ def draw_matter_emulator_focused_points(
     (output / "focused_definition.txt").write_text(
         f"Weighted bounded Fisher draws; count={n_models}; seed={seed}.\n"
         "Cosmological marginal of the full nuisance-marginalized Fisher.\n"
-        "0.2 < Omega_m < 0.5; 1e9 As <= 3.5; omegabh2 < 0.035; no selection on emulator error.\n"
+        "0.2 < Omega_m < 0.475; 0.89 <= ns <= 1.04; 1e9 As <= 3.5; "
+        "omegabh2 < 0.035; no selection on emulator error.\n"
         "All nuisance inputs keep the evaluate YAML overrides in precision evaluations.\n",
     )
     return destination

@@ -925,7 +925,6 @@ def _fom_screen_stages(
     single_step,  # True for the cheap test
     confirmation,  # True when fisher_confirmation_settings is supplied
     ladder,  # the list of ladder rungs, or None
-    mcmc=False,  # True to run MCMC (as run) (cheap test only)
 ):
     """List the settings of the Fisher FoM screen and their printed names.
 
@@ -935,29 +934,23 @@ def _fom_screen_stages(
     Highest when confirmation settings are supplied. A ladder replaces
     every setting after Default by its rungs (rung_1, rung_2, ...).
 
-    With mcmc, the cheap test runs "MCMC (as run)" (mcmc_as_run) right
-    after Default: the full Fisher matrix with the benchmark's non-Limber
-    early exit. Every stage builds its configuration from a copy, so the
-    order does not change any stage's settings.
+    Each stage takes its own copy of the settings. All derivatives set the
+    gg and gs non-Limber early-exit tolerances to zero for the entire stencil.
 
     Arguments:
       single_step = True for the cheap test.
       confirmation = True when fisher_confirmation_settings is supplied.
       ladder = the list of ladder rungs, or None.
-      mcmc = True to run MCMC (as run) (cheap test only).
     Returns:
       (stage folder names in run order, {stage: printed name}).
     """
     labels = {
-        "mcmc_as_run": "MCMC (as run)",
         "default_accuracy": "Default",
         "refined_accuracy": "Higher",
         "confirmation_accuracy": "Highest",
         "top_accuracy": "Highest+1",
     }
     stages = ["default_accuracy"]
-    if mcmc and single_step:
-        stages.append("mcmc_as_run")
     if ladder is not None:
         stages += [f"rung_{k}" for k in range(1, len(ladder) + 1)]
         labels.update({f"rung_{k}": f"Rung {k}" for k in range(1, len(ladder) + 1)})
@@ -1971,7 +1964,7 @@ def _matter_emulator_contours(
     record,  # Fisher result supplying the parameter covariance
     names,  # parameter names of the requested contour
     amplitude_max=3.5,  # upper bound for the plotted primordial amplitude
-    omega_m_bounds=(0.2, 0.5),  # matter-density bounds for the plotted contours
+    omega_m_bounds=(0.2, 0.475),  # matter-density bounds for the plotted contours
 ):
     """Compute portable contour vertices from the already-integrated Fisher draws."""
     import numpy as np
@@ -2037,6 +2030,7 @@ def _matter_emulator_contours(
         "parameters": all_names,
         "names": names,
         "panels": panels,
+        "omega_m_bounds": list(omega_m_bounds),
         "lower": [float(x) if np.isfinite(x) else None for x in lower],
         "upper": [float(x) if np.isfinite(x) else None for x in upper],
         **{
@@ -2056,7 +2050,7 @@ def plot_matter_emulator_fisher(
     local_points_file=None,  # path to the saved local cosmological points
     local_distances_file=None,  # path to their saved prediction distances
     amplitude_max=3.5,  # upper plotting and integration bound on 10^9 A_s
-    omega_m_bounds=(0.2, 0.5),  # comparison interval imposed before marginalization
+    omega_m_bounds=None,  # optional replacement for the recorded matter-density interval
     show=1,  # 1 (the default) saves the PNG and PDF and closes the figure
 ):
     """Plot direct emulator errors with bounded local Fisher marginals.
@@ -2109,7 +2103,10 @@ def plot_matter_emulator_fisher(
         contours = json.loads(contour_path.read_text())
         if names is not None and list(names) != contours["names"]:
             raise ValueError("Use the saved plot coordinates for frozen contours.")
-        if 3.5 != amplitude_max or tuple(omega_m_bounds) != (0.2, 0.5):
+        # Older saved contour vertices used the 0.2 to 0.5 comparison interval.
+        # Redrawing their figure keeps the original integration domain.
+        if 3.5 != amplitude_max or (omega_m_bounds is not None and
+                list(omega_m_bounds) != contours.get("omega_m_bounds", [0.2, 0.5])):
             raise ValueError("New bounds require the original bounded Fisher samples.")
         names = contours["names"]
         all_names = contours["parameters"]
@@ -2193,6 +2190,10 @@ def plot_matter_emulator_fisher(
         if any(name not in points.dtype.names for name in names):
             raise ValueError("Every comparison must contain the displayed parameters.")
     if contours is None:
+        if omega_m_bounds is None:
+            # The bounded Fisher archive records its own parameter intervals.
+            # Earlier comparisons imposed 0.2 to 0.5 on wider source priors.
+            omega_m_bounds = (0.2, 0.5)
         contours = _matter_emulator_contours(
             record,
             names,

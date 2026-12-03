@@ -332,3 +332,134 @@ def test_nmodels_current_info_keeps_example_settings(tmp_path):
     options = pushed["likelihood"]["toy.survey"]
     assert 1 == options["IA_model"], "the pushed side must keep the example's TATT model"
     assert 3.0 == options["accuracyboost"] and 4 == options["integration_accuracy"]
+
+
+def test_analysis_prior_and_focused_draw_boundaries(tmp_path):
+    """Apply the new matter and tilt bounds before drawing or taking stencils."""
+    from shared_test_units.emulator import (
+        _matter_emulator_configuration,
+        draw_matter_emulator_focused_points,
+    )
+
+    fiducial = {
+        "omegam": 0.3,
+        "ns": 0.96,
+        "As_1e9": 2.1,
+        "H0": 70.0,
+    }
+    source = tmp_path / "benchmark.yaml"
+    source.write_text(yaml_dump({
+        "sampler": {"evaluate": {"override": fiducial}},
+        "params": {
+            "omegam": {"prior": {"min": 0.1, "max": 0.5}},
+            "ns": {"prior": {"min": 0.87, "max": 1.07}},
+            "As_1e9": {"prior": {"min": 1.01, "max": 3.5}},
+            "H0": {"prior": {"min": 60, "max": 82}},
+            "omegab": 0.049,
+            "w": -1.0,
+        },
+        "likelihood": {"survey": {}},
+    }))
+    _, _, bounds, _, _ = _matter_emulator_configuration(source)
+    inside = np.nextafter(0.475, -np.inf)
+    assert bounds["omegam"][1] == inside
+    assert bounds["ns"] == (0.89, 1.04)
+
+    # The two ns endpoints are admissible. Adjacent floats outside either
+    # endpoint and the exact upper Omega_m bound are inadmissible.
+    values = np.array([
+        [inside, 0.89],
+        [0.3, 1.04],
+        [0.475, 0.97],
+        [0.3, np.nextafter(0.89, -np.inf)],
+        [0.3, np.nextafter(1.04, np.inf)],
+    ])
+    np.savez(
+        file=tmp_path / "bounded_samples.npz",
+        names=["omegam", "ns"],
+        lower=[0.1, 0.87],
+        upper=[0.5, 1.07],
+        weights=np.ones(len(values)),
+        values=values,
+        sampling_valid=True,
+    )
+    path = draw_matter_emulator_focused_points(output=tmp_path, n_models=2, seed=137)
+    first = path.read_bytes()
+    points = np.loadtxt(path)
+    assert sorted(points.tolist()) == sorted(values[:2].tolist())
+    draw_matter_emulator_focused_points(output=tmp_path, n_models=2, seed=137)
+    assert first == path.read_bytes()
+
+
+@pytest.mark.parametrize(
+    "change, message",
+    [
+        ("digest", "has changed"),
+        ("upper_matter", "outside Omega_m or ns"),
+        ("upper_tilt", "outside Omega_m or ns"),
+        ("lower_tilt", "outside Omega_m or ns"),
+        ("external", "outside the current prior"),
+        ("held", "changed a held parameter"),
+        ("source", "source record"),
+        ("seed", "source record"),
+    ],
+)
+def test_independent_stress_point_table(tmp_path, change, message):
+    """Refuse corrupted coordinates, source records and changed held rows."""
+    from shared_test_units.common import sha256_of
+    from shared_test_units.suites import _nmodels_table_points
+
+    slots = np.arange(50)
+    values = np.tile([0.3, 0.89, 2.], (50, 1))
+    values[0] = [np.nextafter(0.475, -np.inf), 1.04, 1.6]
+    values[2, 0] = 0.15  # The project controls the lower matter-density bound.
+    info = {"params": {
+        "omegam": {"prior": {"min": 0.1, "max": 0.5}},
+        "ns": {"prior": {"min": 0.87, "max": 1.07}},
+        "bias": {"prior": {"min": 0., "max": 3.}},
+    }, "prior": {"bias_cut": "lambda bias: 0. if bias < 2.5 else -np.inf"}}
+    record = {
+        "names": ["omegam", "ns", "bias"],
+        "values": values,
+        "held": slots % 2 == 1,
+        "source_rows": slots,
+        "original_seeds": 137 + slots,
+        "seeds": 137 + slots,
+        "replacement": slots == 0,
+        "source_sha256": "a" * 64,
+        "source_revision": "b" * 40,
+    }
+    record["seeds"][0] = 187
+    path = tmp_path / "points.npz"
+    np.savez(file=path, **record)
+    args = {
+        "path": path,
+        "expected_hash": sha256_of(path),
+        "info": info,
+        "fiducial": {"omegam": 0.3, "ns": 0.96, "bias": 2.},
+        "hold": ("bias",),
+        "amplitude_cut": None,
+    }
+    points, held = _nmodels_table_points(**args)
+    assert len(points) == 50 and sum(held) == 25
+    if change == "digest":
+        record["proposal"] = "altered source description"
+    elif change == "upper_matter":
+        values[0, 0] = 0.475
+    elif change == "upper_tilt":
+        values[0, 1] = np.nextafter(1.04, np.inf)
+    elif change == "lower_tilt":
+        values[0, 1] = np.nextafter(0.89, -np.inf)
+    elif change == "external":
+        values[0, 2] = 2.5
+    elif change == "held":
+        values[1, 2] = 1.99
+    elif change == "source":
+        record["source_revision"] = "pending"
+    elif change == "seed":
+        record["seeds"][0] = 138
+    np.savez(file=path, **record)
+    if change != "digest":
+        args["expected_hash"] = sha256_of(path)
+    with pytest.raises(ValueError, match=message):
+        _nmodels_table_points(**args)

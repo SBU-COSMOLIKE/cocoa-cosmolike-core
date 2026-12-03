@@ -775,6 +775,9 @@ def generate_nmodels_vectors(
         "vectors": vectors,
         "seed": np.array(RANDOM_MODEL_SEED),
     }
+    table = getattr(u, "NMODELS_POINT_TABLES", {}).get(example)
+    if table is not None:
+        stored["point_table_sha256"] = np.array(table[1])
     if current:
         ordinary, _ = suites.nmodels_current_info(u=u, example=example)
         pushed, _ = suites.nmodels_current_info(

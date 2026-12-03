@@ -399,16 +399,95 @@ def nmodels_current_info(
     return update_info(info), fiducial
 
 
+def _nmodels_table_points(
+    path,  # independently saved sample coordinates and per-row source seeds
+    expected_hash,  # SHA-256 of the project input table
+    info,  # current resolved priors and joint hard cuts
+    fiducial,  # reference values for any held parameters
+    hold,  # names and prefixes fixed on the alternating held rows
+    amplitude_cut,  # optional upper limit on relative clustering amplitude
+):
+    """Read the named stress points independently of their reference vectors.
+
+    Retained rows keep their original row seed. Replacements use sequential
+    fresh seeds beyond the original 50. The project pins the table digest,
+    including the revision and hash of the source used to select the rows.
+    """
+    import hashlib
+    import io
+    from pathlib import Path
+
+    import numpy as np
+    from cobaya.parameterization import Parameterization
+    from cobaya.prior import Prior
+    from .common import (
+        NMODELS_COUNT,
+        RANDOM_MODEL_SEED,
+        held_parameter,
+        largest_amplitude_ratio,
+    )
+
+    data = Path(path).read_bytes()
+    if expected_hash != hashlib.sha256(data).hexdigest():
+        raise ValueError(f"Random-model input table has changed: {path}")
+    prior = Prior(
+        parameterization=Parameterization(info_params=info["params"]),
+        info_prior=info.get("prior"),
+    )
+    slots = np.arange(NMODELS_COUNT)
+    original_seeds = RANDOM_MODEL_SEED + slots
+    with np.load(file=io.BytesIO(data), allow_pickle=False) as table:
+        names = table["names"].tolist()
+        values = table["values"]
+        held = table["held"]
+        if sorted(prior.params) != sorted(names):
+            raise ValueError(f"Random-model parameter names disagree with {path}")
+        if values.shape != (NMODELS_COUNT, len(names)) or not np.isfinite(values).all():
+            raise ValueError(f"Invalid random-model coordinates in {path}")
+        expected_held = (1 == slots % 2) & bool(hold)
+        if held.dtype != bool or not np.array_equal(held, expected_held):
+            raise ValueError(f"Random-model held groups disagree with {path}")
+        seeds = table["seeds"].copy()
+        if seeds.shape != slots.shape or not np.array_equal(table["source_rows"], slots):
+            raise ValueError(f"Random-model source rows disagree with {path}")
+        replaced = seeds != original_seeds
+        fresh = RANDOM_MODEL_SEED + NMODELS_COUNT + np.arange(replaced.sum())
+        if (not np.array_equal(seeds[replaced], fresh)
+                or not np.array_equal(table["original_seeds"], original_seeds)
+                or not np.array_equal(table["replacement"], replaced)
+                or not re.fullmatch("[0-9a-f]{40}", str(table["source_revision"]))
+                or not re.fullmatch("[0-9a-f]{64}", str(table["source_sha256"]))):
+            raise ValueError(f"Invalid random-model source record in {path}")
+
+    points = []
+    for index, row in enumerate(values):
+        point = dict(zip(names, row, strict=True))
+        if not (0.475 > point["omegam"] and 0.89 <= point["ns"] <= 1.04):
+            raise ValueError(f"Row {index + 1} outside Omega_m or ns bounds in {path}")
+        ordered = np.array([point[name] for name in prior.params])
+        if not np.isfinite(prior.logps(x=ordered)).all():
+            raise ValueError(f"Row {index + 1} outside the current prior in {path}")
+        if (amplitude_cut is not None
+                and largest_amplitude_ratio(point, fiducial) > amplitude_cut):
+            raise ValueError(f"Row {index + 1} exceeds the amplitude cut in {path}")
+        if held[index] and any(
+                point[name] != fiducial[name] for name in names
+                if held_parameter(name, hold)):
+            raise ValueError(f"Row {index + 1} changed a held parameter in {path}")
+        points.append(point)
+    return points, held.tolist()
+
+
 def nmodels_draw(
     u,  # the project's cocoa_test_utils module
     example,  # a key of u.EXAMPLES
 ):
     """Return the fixed N-random-models points of one example.
 
-    The current-prior projects sample every coordinate from the
-    resolved Cobaya prior. Historical suites use their recorded
-    box-draw, hold and amplitude settings. The check and explicit
-    reference generator share this function.
+    Projects with a pinned input table use its recorded sample coordinates.
+    Other projects sample their resolved Cobaya prior or use the recorded
+    stress design with held parameters. The test and reference
+    generator share this function.
 
     Arguments:
       u       = the project's cocoa_test_utils module.
@@ -417,6 +496,18 @@ def nmodels_draw(
     Returns:
       (points, held), sampled parameter dictionaries and hold flags.
     """
+    table = getattr(u, "NMODELS_POINT_TABLES", {}).get(example)
+    if table is not None:
+        filename, expected_hash = table
+        info, fiducial = nmodels_current_info(u=u, example=example)
+        return _nmodels_table_points(
+            path=os.path.join(u.TESTS_DIR, filename),
+            expected_hash=expected_hash,
+            info=info,
+            fiducial=fiducial,
+            hold=getattr(u, "NMODELS_HOLD", None),
+            amplitude_cut=getattr(u, "NMODELS_AMPLITUDE_CUT", None),
+        )
     if getattr(
         u,
         "NMODELS_CURRENT_PRIOR",
@@ -1006,9 +1097,9 @@ def accuracy_suite(
             frozen covariance. Storing the expensive half keeps the
             check to one model build and one evaluation per point.
 
-            Model m draws with seed RANDOM_MODEL_SEED + m. Current
-            checks use the full Cobaya prior and historical checks
-            use their recorded stress settings. The test verifies
+            A pinned project input table records each original or replacement
+            seed. Generated samples use RANDOM_MODEL_SEED + m for model m
+            with the project’s prior or stress settings. The test verifies
             that the points and reference settings match the saved
             file. Current checks also compare the precision matrix
             before calculating their ordinary predictions.
@@ -1091,6 +1182,13 @@ def accuracy_suite(
             regenerate = ("regenerate the stored vectors with "
                           "generate_frozen_reference.py --nmodels")
             self.assertEqual(int(stored["seed"]), seed)
+            table = getattr(u, "NMODELS_POINT_TABLES", {}).get(nm_example)
+            if table is not None:
+                self.assertEqual(
+                    str(stored.get("point_table_sha256", "")),
+                    table[1],
+                    msg=f"the reference used a different random-model table; {regenerate}",
+                )
             names = []
             for name in stored["names"]:
                 names.append(str(name))
