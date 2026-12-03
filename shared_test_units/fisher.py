@@ -1058,8 +1058,9 @@ def _top_accuracy_controls(
     """Return the controls of Highest+1 from those of Highest.
 
     CosmoLike accuracyboost reaches at least 4 and integration_accuracy
-    at least 3; CAMB AccuracyBoost reaches at least 4 and k_per_logint
-    at least 100. Larger values stay. 3PCF's global sampling and
+    rises by one level in magnitude, to at least 3. CAMB AccuracyBoost
+    reaches at least 4 and k_per_logint at least 100. Larger CAMB boosts
+    and grid counts stay. 3PCF's global sampling and
     integration boosts are multiplied by 4/3, as Highest multiplied
     Higher's by 3/2. The non-Limber radial boost is not changed.
 
@@ -1071,7 +1072,7 @@ def _top_accuracy_controls(
     """
     native = {
         "accuracyboost": max(float(options["accuracyboost"]), 4.),
-        "integration_accuracy": max(abs(int(options["integration_accuracy"])), 3),
+        "integration_accuracy": max(abs(int(options["integration_accuracy"])) + 1, 3),
     }
     if "threepcf_accuracy" in options:
         controls = dict(options["threepcf_accuracy"] or {})

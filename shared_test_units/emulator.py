@@ -1659,8 +1659,9 @@ def run_matter_emulator_prior_check(
             stage_rows = []
             mcmc_row = None
             highest = None
+            stage_inputs = {}
+            compared = {}
             for stage in stages:
-                stage_start = perf_counter()
                 # a copy: zero_early_exit below must not reach normal or
                 # refined, which later stages (MCMC as run, the rungs,
                 # Highest) copy again
@@ -1692,9 +1693,8 @@ def run_matter_emulator_prior_check(
                     current["theory"]["camb"]["extra_args"].update(camb_controls)
                     highest = current
                 if "top_accuracy" == stage:
-                    # Highest+1: the third setting raised to the floors
-                    # below; larger values stay, and the non-Limber radial
-                    # boost stays fixed
+                    # Highest+1 advances the integration level once more
+                    # while leaving the non-Limber radial grid unchanged.
                     current = copy.deepcopy(highest)
                     if fisher_top_settings is None:
                         native_controls, camb_controls = _top_accuracy_controls(
@@ -1713,10 +1713,60 @@ def run_matter_emulator_prior_check(
                     current = copy.deepcopy(normal)
                     current["likelihood"][likelihood_name].update(native_controls)
                     current["theory"]["camb"]["extra_args"].update(camb_controls)
+                if "default_accuracy" == stage:
+                    # Advance the numerical controls from their ordinary values.
+                    refined = copy.deepcopy(normal)
+                    options = refined["likelihood"][likelihood_name]
+                    boost = float(native_defaults["accuracyboost"])
+                    options["accuracyboost"] = max(boost, min(3., 2.*boost))
+                    options["integration_accuracy"] = abs(
+                        int(native_defaults["integration_accuracy"]),
+                    )+1
+                    if "threepcf_accuracy" in native_defaults:
+                        controls = dict(native_defaults["threepcf_accuracy"] or {})
+                        controls["accuracy_boost"] = 2.*float(
+                            controls.get("accuracy_boost", 1.),
+                        )
+                        controls["integration_accuracy_boost"] = 2.*float(
+                            controls.get("integration_accuracy_boost", 1.),
+                        )
+                        options["threepcf_accuracy"] = controls
+                    options.update(fisher_accuracy_likelihood or {})
+                    fine_camb = refined["theory"]["camb"]["extra_args"]
+                    fine_camb["AccuracyBoost"] = max(
+                        2.,
+                        float(fine_camb.get("AccuracyBoost", 1.)),
+                    )
+                    fine_camb["k_per_logint"] = max(
+                        50,
+                        int(fine_camb.get("k_per_logint", 0)),
+                    )
+                    fine_camb.update(fisher_accuracy_camb or {})
+                if "mcmc_as_run" != stage:
+                    zero_early_exit(current)
+                    # Compare the inherited options as well as the explicit
+                    # overrides. The native integrators use the magnitude
+                    # of the signed level. The as-run row is a separate
+                    # early-exit diagnostic, outside the convergence test.
+                    settings = dict(native_defaults)
+                    settings.update(current["likelihood"][likelihood_name])
+                    level = settings["integration_accuracy"]
+                    settings["integration_accuracy"] = abs(level)
+                    camb = {"AccuracyBoost": 1., "k_per_logint": 0}
+                    camb.update(current["theory"]["camb"]["extra_args"])
+                    for previous, controls in compared.items():
+                        if (settings, camb) == controls:
+                            raise ValueError(
+                                f"Fisher settings {previous} and {stage} have "
+                                "identical likelihood and CAMB controls."
+                            )
+                    compared[stage] = (settings, camb)
+                stage_inputs[stage] = current
+
+            for stage, current in stage_inputs.items():
+                stage_start = perf_counter()
                 error = None
                 try:
-                    if "mcmc_as_run" != stage:
-                        zero_early_exit(current)
                     model = get_model(info_or_yaml_or_file=current)
                     likelihood = model.likelihood[likelihood_name]
                     native_precision = np.asarray(get_precision())
@@ -1740,35 +1790,6 @@ def run_matter_emulator_prior_check(
                         model.close()
                         model = None
                         continue
-                if "default_accuracy" == stage:
-                    # Advance the numerical controls from their ordinary values.
-                    refined = copy.deepcopy(normal)
-                    options = refined["likelihood"][likelihood_name]
-                    boost = float(likelihood.accuracyboost)
-                    options["accuracyboost"] = max(boost, min(3., 2.*boost))
-                    options["integration_accuracy"] = abs(
-                        int(likelihood.integration_accuracy),
-                    )+1
-                    if hasattr(likelihood, "threepcf_accuracy"):
-                        controls = dict(likelihood.threepcf_accuracy or {})
-                        controls["accuracy_boost"] = 2.*float(
-                            controls.get("accuracy_boost", 1.),
-                        )
-                        controls["integration_accuracy_boost"] = 2.*float(
-                            controls.get("integration_accuracy_boost", 1.),
-                        )
-                        options["threepcf_accuracy"] = controls
-                    options.update(fisher_accuracy_likelihood or {})
-                    fine_camb = refined["theory"]["camb"]["extra_args"]
-                    fine_camb["AccuracyBoost"] = max(
-                        2.,
-                        float(fine_camb.get("AccuracyBoost", 1.)),
-                    )
-                    fine_camb["k_per_logint"] = max(
-                        50,
-                        int(fine_camb.get("k_per_logint", 0)),
-                    )
-                    fine_camb.update(fisher_accuracy_camb or {})
                 fisher_rows, fisher_covariance = None, None
                 if fisher_probe is not None:
                     if "xi" != fisher_probe or get_covariance is None:

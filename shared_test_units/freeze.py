@@ -33,6 +33,28 @@ import time
 # The ISO form the frozen-module headers and _meta blocks carry.
 STAMP_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
+# CAMB options in the project's examples that would otherwise inherit
+# version-dependent defaults. The freeze records each source value.
+_CAMB_FREEZE_PINS = (
+    "neutrino_hierarchy",
+    "MassiveNuMethod",
+    "meffsterile",
+    "TCMB",
+    "bbn_predictor",
+    "Alens",
+    "omk",
+    "recombination_model",
+    "reionization_model",
+    "non_linear_model",
+    "initial_power_model",
+    "lSampleBoost",
+    "lAccuracyBoost",
+    "DoLateRadTruncation",
+    "lens_margin",
+    "k_eta_fac",
+    "lens_k_eta_reference",
+)
+
 # The one-line explanation stored inside the manifest file itself.
 MANIFEST_COMMENT = ("SHA-256 of every file under tests/frozen/; "
                     "verified by every test before evaluating "
@@ -130,6 +152,26 @@ def write_manifest(u):
     print(f"manifest: {len(manifest['files'])} files pinned")
 
 
+def _read_freeze_source(
+    project_dir,  # directory containing the project examples
+    source,  # example YAML relative to the project
+):
+    """Read an example and require its explicit, version-sensitive CAMB settings."""
+    from cobaya.yaml import yaml_load_file
+
+    live = yaml_load_file(os.path.join(project_dir, source))
+    if "camb" in live["theory"]:
+        camb = live["theory"]["camb"] or {}
+        args = camb.get("extra_args") or {}
+        missing = sorted(set(_CAMB_FREEZE_PINS) - args.keys())
+        if missing:
+            raise ValueError(
+                f"{source}: missing explicit CAMB extra_args for "
+                f"the frozen configuration: {', '.join(missing)}"
+            )
+    return live
+
+
 def freeze_example(
     u,  # the project's cocoa_test_utils module
     example,  # a key of u.EXAMPLES
@@ -157,12 +199,12 @@ def freeze_example(
       example's evaluate block nor given a ref center to fall back on
       (the point would be undefined at that parameter).
     """
-    from cobaya.yaml import yaml_load_file, yaml_dump
+    from cobaya.yaml import yaml_dump
 
     project_dir = os.path.dirname(u.TESTS_DIR)
     data_relpath = frozen_data_relpath(u)
     cfg = u.EXAMPLES[example]
-    live = yaml_load_file(os.path.join(project_dir, cfg["provenance"]))
+    live = _read_freeze_source(project_dir=project_dir, source=cfg["provenance"])
     # The evaluate sampler's override block is the example's fiducial
     # point; keep it before stripping the sampler from the info.
     # dict(...) makes an independent copy, so the pop below cannot
@@ -183,10 +225,8 @@ def freeze_example(
     likelihood_block = live["likelihood"].pop(source_name)
     live["likelihood"][cfg["likelihood"]] = likelihood_block
     likelihood_block["path"] = data_relpath
-    # the frozen configuration stores NLA (IA_model 0);
-    # load_frozen_info switches a copy to TATT (IA_model 1) for the
-    # TATT variants
-    likelihood_block["IA_model"] = 0
+    # The snapshot keeps the example's IA model, including a class default.
+    # Named NLA and TATT checks select their own model in load_frozen_info.
     # a project may pin likelihood options of every frozen reference
     # (FROZEN_LIKELIHOOD_OVERRIDES in its cocoa_test_utils), for example
     # a more cautious accuracy level than its examples ship with; getattr
@@ -1041,6 +1081,12 @@ def freeze_main(
     # in the ISO form the frozen-module headers carry
     stamp = time.strftime(STAMP_FORMAT, time.gmtime())
 
+    # Check every source before removing any existing reference. Reduced
+    # configurations can share the same example YAML.
+    project_dir = os.path.dirname(u.TESTS_DIR)
+    for source in sorted({cfg["provenance"] for cfg in u.EXAMPLES.values()}):
+        _read_freeze_source(project_dir=project_dir, source=source)
+
     # The stored N-models vectors take hours to compute, so they are
     # read before frozen/ is removed and written back afterwards. The
     # check's fingerprint (nmodels_config_hash) guards only the
@@ -1083,7 +1129,6 @@ def freeze_main(
             f.write(kept_nmodels[file_name])
         print(f"kept the stored N-models vectors {file_name}", flush=True)
 
-    project_dir = os.path.dirname(u.TESTS_DIR)
     print("freezing ../data ...", flush=True)
     # the data copy is what lets users change ../data later without
     # touching the tests; .DS_Store (macOS Finder metadata) would
