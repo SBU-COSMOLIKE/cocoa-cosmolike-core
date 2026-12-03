@@ -318,9 +318,17 @@ def minimize(start, covariance, steps, pool, rng, fixed=-1):
     return best, -2*best_score
 
 
-def parser_for(mode, project, example, hybrid=True, mcmc_config=False, fiducial_example=None):
+def parser_for(
+    mode,                    # minimize, profile or nautilus
+    project,                 # survey project directory
+    example,                 # case number used in the default paths
+    hybrid=True,             # use the EMUL2 theory route
+    mcmc_config=False,       # take the hybrid model from its MCMC YAML
+    fiducial_example=None,   # evaluate YAML number supplying the initial point
+    parents=(),              # optional parser supplying the project's --case option
+):
     """Use the same public command options in every survey project."""
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, parents=parents)
     input_name = f"EXAMPLE_EMUL2_EVALUATE{example}.yaml"
     output_name = f"EXAMPLE_EMUL2_{mode.upper()}{example}"
     if not hybrid:
@@ -698,11 +706,15 @@ def run(mode, project, example=1, hybrid=True, mcmc_config=False, fiducial_examp
     Arguments:
         mode = "minimize", "profile" or "nautilus".
         project = project directory, a Path or string.
-        example = number in the default input EXAMPLE_EMUL2_EVALUATE<example>.yaml.
+        example = fixed number in the input and output names, or None to read
+            --case from the command line. The selected numbered YAML must exist
+            in the project, including when --input overrides it.
         hybrid = False for physical-theory Nautilus examples, whose default
             input is EXAMPLE_NAUTILUS<example>.yaml. Other modes use hybrid=True.
         mcmc_config = use mcmc/EXAMPLE_EMUL2_MCMC<example>.yaml for hybrid runs.
-        fiducial_example = evaluate number when two sampling models share a fiducial.
+        fiducial_example = evaluate YAML number for an explicit starting point.
+            A --case launcher can supply a function of the case number; a result
+            of None leaves the starting point to the sampled configuration.
     Side effects:
         Parses the command line and sets the module's _MODEL. Except with
         --check, writes a YAML Nautilus record (JSON for minimize/profile)
@@ -714,10 +726,37 @@ def run(mode, project, example=1, hybrid=True, mcmc_config=False, fiducial_examp
         raise ValueError("Physical-theory examples must select mode='nautilus'.")
     if mcmc_config and not hybrid:
         raise ValueError("The MCMC configuration option requires hybrid mode.")
-    parser = parser_for(mode=mode, project=Path(project), example=example,
-                        hybrid=hybrid, mcmc_config=mcmc_config,
-                        fiducial_example=fiducial_example)
+    parents = []
+    if example is None:
+        # Read only the case before constructing the case-specific defaults.
+        # The full parser below handles --help, all overrides and unknown flags.
+        selector = argparse.ArgumentParser(add_help=False)
+        case_option = selector.add_argument(
+            "--case",
+            type=int,
+            metavar="N",
+            help="case number of an existing project YAML (required)",
+        )
+        choice, _ = selector.parse_known_args()
+        example = choice.case
+        if callable(fiducial_example):
+            fiducial_example = None if example is None else fiducial_example(example)
+        case_option.required = True
+        parents.append(selector)
+    parser = parser_for(
+        mode=mode,
+        project=Path(project),
+        example=example,
+        hybrid=hybrid,
+        mcmc_config=mcmc_config,
+        fiducial_example=fiducial_example,
+        parents=parents,
+    )
     args = parser.parse_args()
+    if parents:
+        case_yaml = parser.get_default("input")
+        if 1 > args.case or not case_yaml.is_file():
+            parser.error(f"--case {args.case} has no numbered configuration at {case_yaml}")
     # getattr gives 1 for an option this mode does not define, so the check passes it.
     for key in ("nstw", "numpts", "factor", "nlive", "maxfeval", "neff", "nnetworks"):
         value = getattr(args, key, 1)
