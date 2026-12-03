@@ -988,39 +988,30 @@ def nonlimber_tolerance_suite(
 ):
     """Build the class of the non-Limber early-exit and hand-off checks.
 
-    The non-Limber real-space C_l (w_gg_tomo for w(theta), w_gammat_tomo
-    for gamma_t) are computed in blocks of 16 multipoles, and a lens bin
-    (gg) or lens-source pair (gs) whose C_l agrees with Limber within a
-    tolerance at the last multipole of a block takes the Limber values
-    from there: the early exit. Its switch multipole is an integer that
-    moves with the parameters, so a finite-difference derivative whose
-    stencil straddles a switch sees a step in the model, which a Fisher
-    matrix reads as information. init_nonlimber_tolerance sets the two
-    tolerances (core defaults Ntable.NL_tol_gg = 0.002 and
-    Ntable.NL_tol_gs = 0.01, NONLIMBER_TOL_CORE_DEFAULTS; 0 = no early
-    exit). A project's likelihood yamls set its production tolerances
-    (keys nonlimber_tolerance_gg/gs), which may differ from the core
-    defaults: 0 in a project where the exit's error across the prior is
-    too large. The Fourier entries C_gg_tomo_ells and C_gs_tomo_ells
-    never take the exit.
+    Real-space w_gg_tomo and w_gammat_tomo evaluate non-Limber C_l in
+    blocks of 16 multipoles. A gg bin or gs pair switches to Limber when
+    its last C_l in a block agrees within tolerance. The switch multipole
+    can move across a finite-difference stencil as parameters vary, giving
+    the Fisher matrix an artificial derivative. init_nonlimber_tolerance
+    sets gg and gs independently. Ntable.NL_tol_gg and Ntable.NL_tol_gs
+    default to 0.002 and 0.01 (NONLIMBER_TOL_CORE_DEFAULTS). Project YAML
+    keys nonlimber_tolerance_gg/gs set production values. Zero disables
+    the exit. The Fourier C_gg_tomo_ells and C_gs_tomo_ells always bypass
+    this exit.
 
-    A five-point fourth-difference diagnostic is computed with
-    cosmolike_notebook_utils.fisher.get_stencil_noise: the fourth
-    difference of the data vector at the five points p0 + k eps,
-    k = -2..2, whitened by the masked inverse covariance,
+    cosmolike_notebook_utils.fisher.get_stencil_noise uses five masked
+    vectors at p0 + k eps, k=-2..2. It reports the fourth difference
     sigma = sqrt(Delta4 m^T C^-1 Delta4 m/70), in sqrt(chi^2) units.
-    A smooth model gives sigma ~ eps^4 m''''; a step between two stencil
-    points gives sigma of the order of the step's whitened size. Calling
-    sigma independent per-evaluation noise requires an additional model
-    for the numerical errors; the statistic also contains smooth fourth-
-    order curvature. The engine comparison below holds the galaxy-shear
-    cap fixed, but does not separate these contributions. The columns are
-    w0 and wa (Cobaya names w = w0 and w0pwa = w0 + wa, so varying w0
-    at fixed wa moves both names together) and the bias of the highest
-    lens bin, with the notebooks' step h = 0.025 (absolute for wa = 0).
-    The data vector is the example's masked vector. A frozen example
-    keeps its recorded settings. An Evaluate input uses the settings
-    selected by its configuration loader.
+    Smooth fourth-order curvature contributes at order eps^4. A switch
+    between stencil points contributes roughly its whitened size.
+    Interpreting sigma as independent evaluation noise needs an error
+    model. Holding the galaxy-shear cap fixed compares engines while
+    retaining both contributions.
+
+    The three columns are w0, wa and the highest lens-bin bias, using
+    h=0.025 (absolute for wa=0). Cobaya uses w=w0 and w0pwa=w0+wa.
+    Varying w0 at fixed wa changes both inputs. Frozen examples retain
+    their recorded settings. Evaluate inputs use the configuration loader.
 
     One model is built for the class; every test restores the production
     settings (the tolerances, the FKEM cap and the gg engine the

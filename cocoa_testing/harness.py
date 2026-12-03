@@ -1,22 +1,12 @@
 """Shared harness machinery for the Cocoa project unit tests.
 
-Every Cocoa project repository (roman_real, desy1xplanck, des_y3,
-roman_fourier, roman_kl, ...) carries the same test architecture:
-frozen configurations pinned by a SHA-256 manifest, reference chi2
-values recorded at freeze time, race checks that share one model
-instance, accuracy advisory scans, baryonic-feedback checks, the
-CFASTPT-vs-FASTPT comparison, and the Halofit-vs-EE2 comparison.
-The machinery is identical from project to project; only the
-project DATA differs (the examples table, the TATT point, the
-accuracy knobs, the dataset names, the comparison contract). This
-module holds the machinery once. Each project's
-tests/cocoa_test_utils.py is a "shim", a thin module that adapts
-this shared code to one project: it holds the project's data,
-builds ONE CocoaTestHarness from it, and re-exports the harness's
-bound methods as module-level names. The test modules and the
-generator (generate_frozen_reference.py) import everything from
-their project's shim, never from this module directly. A WORKED
-EXAMPLE below shows the complete shim a new project writes.
+Each project checks its pinned configurations, reference chi2, repeated
+evaluations on one model, numerical accuracy, baryonic feedback,
+CFASTPT against FAST-PT, and Halofit against EuclidEmulator2.
+Its tests/cocoa_test_utils.py supplies the examples, TATT point,
+accuracy settings, datasets and comparison bounds. It builds one
+CocoaTestHarness and exports its bound methods to the project tests and
+generate_frozen_reference.py. A worked project example appears below.
 
 The candidate matter-spectrum prior check is a separate accuracy study:
 run_matter_emulator_prior_check reads the chosen current example, compares
@@ -25,19 +15,15 @@ revisions under chains/. It never refreshes a frozen regression reference.
 
 THE FROZEN-STATE DOCTRINE
 
-Everything a test evaluates is FROZEN: stored under the project's
-tests/frozen/ and pinned by a SHA-256 hash (a 64-character
-fingerprint that changes when any byte of the file changes) in
-tests/manifest_sha256.json. The live project configuration is never
-read, so a user can edit the examples, the likelihood default yaml
-files, or ../data without touching the tests. Frozen means the
-INPUTS and the recorded reference outputs. The code under test (the
-likelihood Python, the compiled cosmolike library, CAMB, the
-numerical dependencies) is deliberately current: a regression test
-compares today's behavior on the saved inputs against the saved
-result, and the manifest is an identity check on the stored bytes,
-not a judgment of their scientific correctness. The frozen state has
-three parts:
+The inputs and reference predictions live under tests/frozen/.
+tests/manifest_sha256.json records a SHA-256 digest for every file.
+The tests run the current likelihood, compiled CosmoLike, CAMB and
+numerical dependencies on these saved inputs. Editing a live example,
+likelihood default or survey file leaves the saved inputs unchanged.
+The manifest verifies their identity. The reference comparisons test
+the predictions made by the current code at the original sampled point.
+This distinction matters when the numerical libraries or native binary
+change between runs and the manifest itself still passes. Three types of file enter a check.
 
   - frozen/frozen_config_*.py: one auto-generated module per
     configuration holding (a) the complete cobaya configuration as a
@@ -62,26 +48,18 @@ a deliberate maintainer action: generate_frozen_reference.py
 
 WORKER ISOLATION
 
-Every test quantity is computed in its own worker subprocess:
-single_model_chi2, ten_in_a_row_chi2 and the baryon checks each
-spawn a fresh python that imports the project's cocoa_test_utils by
-file path, evaluates in-process, and hands the numbers back through
-a temporary json file, while its progress lines stream to the same
-terminal. The reason is the cosmolike C layer: it keeps the
-data-vector dimensions in C globals and aborts the whole process
-when a second configuration with different dimensions initializes
-after the first ("IP::set_mask: inconsistent mask"). In a project
-whose examples share one data set the isolation is preventive rather
-than required; every project keeps the one architecture so they all
-behave identically. Inside its one worker, the race check
-deliberately runs its 11 evaluations on ONE model instance, because
-leaked state inside that instance is exactly what it hunts; the
-baryon accuracy check builds its default and pushed models there one
-after the other, which the C layer accepts because both carry
-example1's dimensions. The environment variable COCOA_TESTS_WORKER
-separates the two roles: a process where it equals "1" is a worker
-and evaluates in-process; the parent sets it, together with
-OMP_NUM_THREADS, only in the environment copy it hands the worker.
+single_model_chi2, ten_in_a_row_chi2 and the baryon checks start a fresh
+Python process, import the project's cocoa_test_utils by filename and
+return their numbers in a temporary JSON file. Progress goes to the
+terminal. Native data-vector dimensions live in C globals. Installing
+a different-sized mask in the same process causes the native error
+"IP::set_mask: inconsistent mask".
+
+The race check runs all 11 evaluations on one model so state leaked
+between evaluations changes the comparison. The default and higher
+accuracy baryon models share example1's dimensions and can run in one
+child. The parent sets COCOA_TESTS_WORKER=1 and OMP_NUM_THREADS in the
+child's environment.
 
 THE ZERO-BASED COMPARISONS
 

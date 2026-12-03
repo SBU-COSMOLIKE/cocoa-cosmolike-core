@@ -990,37 +990,29 @@ def run_matter_emulator_prior_check(
 ):
     """Compare a candidate matter emulator with CAMB on random cosmologies.
 
-    Project tests call this routine with their ordinary Cobaya evaluate
-    example and native precision reader, as the other shared Cocoa tests
-    do. Each cosmology changes the theory state; cached=False forces the
-    likelihood to run. Random draws retain the example's nuisance override;
-    an explicit points_file may also specify the nuisance parameters.
-    Both routes, and every Fisher stage, use the benchmark's physics with
-    mnu=0.06 eV. Before any model is built, check_benchmark_physics
-    requires it to be the examples' (plain HMCode2020, nnu and
-    standard_neutrino_neff 3.046), and check_reference_physics requires
-    the same of the saved fisher_reference the comparison reads. The
-    EMUL2 candidate uses emulated distances and spectra. The
-    provider-only matter-spectrum comparison keeps CAMB distances on both
-    routes.
+    Evaluate the project's Cobaya example using its native masked
+    precision. Each cosmology updates the theory and cached=False forces a
+    new likelihood evaluation. Random draws keep the example's nuisance
+    point. points_file can supply nuisance values. Both routes and every
+    Fisher stage require plain HMCode2020, mnu=0.06 eV and
+    nnu=standard_neutrino_neff=3.046. check_benchmark_physics and
+    check_reference_physics verify the example and saved Fisher reference.
+    Full EMUL2 supplies distances and spectra. The matter-only diagnostic
+    uses CAMB distances for both predictions.
 
-    Draw from each project's cosmological box with 0.2 < Omega_m < 0.5,
-    w0 > -2, 1 < 10^9 A_s <= 3.5, H0 < 85 and omegab*(H0/100)^2 < 0.035
-    for both the mean and Fisher, narrowed by the one-parameter support
-    caps the benchmark carries (EMULATOR_BOX_CAPS: ns, w, w0pwa),
-    and keep fixed cosmological parameters fixed. The random draws are
-    uniform in that box restricted to the support cuts of the project's
-    EMUL2 example (its emulator_* priors) and, with sigma8_window, to CAMB
-    sigma8 inside the window, so every drawn point is scored. Focused points
-    outside the support or the window are redrawn (see focused_models).
-    Do not redraw failures. Points of a supplied table outside the support
-    cuts or the window are listed in the summary as not scored, never
-    counted as failures; a table with a point outside the test box (the
-    one-parameter caps included) is refused. The result is
-    delta_model.T @ precision @ delta_model, not a difference between two
-    chi-squared values against the measured data. A value below limit is
-    the requested agreement criterion at that point, not a proof that
-    importance weights have adequate effective sample size.
+    Both means and derivatives use the project box with 0.2 < Omega_m < 0.5,
+    w0 > -2, 1 < 10^9 A_s <= 3.5, H0 < 85 and omegab*(H0/100)^2 < 0.035.
+    EMULATOR_BOX_CAPS further limits ns, w and w0pwa. Fixed parameters stay
+    fixed. Broad draws are uniform subject to the EMUL2 support priors and
+    optional CAMB sigma8_window. Focused draws outside support or the window
+    are redrawn. Calculation failures are recorded without redrawing the
+    point. Supplied rows outside
+    support or the window are listed as unscored. Any row outside the test
+    box or its one-parameter caps rejects the table.
+
+    The score is delta_model.T @ precision @ delta_model. A value below
+    limit passes the pointwise agreement check. Effective sample size for
+    importance weighting requires a separate calculation.
 
     Arguments:
       project = project directory below Cocoa/projects.
@@ -1038,13 +1030,10 @@ def run_matter_emulator_prior_check(
         tolerances 0 in the likelihood options and in the interface, on every
         MPI rank), and restores the interface settings afterwards.
       validate_fisher_steps = explicitly compare h and h/2 and the full improved accuracy matrix.
-      save_fisher_contours = optional offline bounded integration after the screen,
-        saved as a reference in output/reference with two tables this run
-        draws: n_models broad points with seed (inside the test box, its
-        support caps included, the EMUL2 support cuts and, with
-        sigma8_window, the window) and 25 focused points from this Fisher
-        matrix. Supplied points_file and
-        local_points_file are not used; reference.json records the draws.
+      save_fisher_contours = offline bounded integration after the screen.
+        Write output/reference, including reference.json, n_models broad
+        draws with the stated seed, cuts and window, and 25 focused Fisher
+        draws. This mode ignores points_file and local_points_file.
       fisher_reference = optional directory of a saved bounded Fisher model
         and contour geometry. Its validity affects only the displayed contour.
         Its recorded physics must be the standard (check_reference_physics);
@@ -1066,13 +1055,11 @@ def run_matter_emulator_prior_check(
         after the full vector is checked against its likelihood.
       advisory = report prediction errors and finite FoM tolerance misses.
         Invalid sampling or an incomplete Fisher calculation still fails.
-      focused_models = additional draws from the bounded Fisher distribution
-        after a broad-prior test; zero skips this stage for diagnostics.
-        Rows of the focused table outside the support or the sigma8 window
-        are replaced by draws from a Gaussian with the bounded-sample
-        covariance and Fisher center of fisher_reference
-        (bounded_covariance.txt, reference.json), restricted to the prior
-        box, the support and the window; the summary says how many.
+      focused_models = count of additional bounded Fisher draws after the broad
+        test. Zero skips them. Replace rows outside support or sigma8_window by
+        Gaussian draws using the center in reference.json and covariance in
+        bounded_covariance.txt, restricted to the prior box, support and
+        window. The summary records the replacement count.
       mpi_comm = optional MPI communicator. Each rank owns one live model;
         point indices are distributed in rank order and only rank zero writes.
         Completed checkpoint rows are retained on resubmission.
