@@ -348,6 +348,7 @@ import shutil
 import tempfile
 
 from .common import (
+    _validate_test_threads,
     REQUIRED_OMP_THREADS,
     RACE_PERTURBATIONS,
     HIGH_ACCURACY_CAMB_EXTRA_ARGS,
@@ -1061,8 +1062,10 @@ class CocoaTestHarness:
           paths derived from worker_file.
 
         Raises:
+          ValueError when the configured race-worker count is invalid.
           TypeError when sequence_inputs is given but is not callable.
         """
+        _validate_test_threads()
         if sequence_inputs is not None and not callable(sequence_inputs):
             raise TypeError(
                 f"sequence_inputs must be callable, got {type(sequence_inputs).__name__}. "

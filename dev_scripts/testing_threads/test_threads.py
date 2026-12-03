@@ -1,4 +1,4 @@
-"""Check thread-count selection before importing the numerical libraries."""
+"""Check race-worker settings and independent serial imports in fresh processes."""
 
 import os
 from pathlib import Path
@@ -7,15 +7,39 @@ import sys
 import unittest
 
 
-class TestValidationThreads(unittest.TestCase):
-    """The default remains four; an explicit multi-threaded override is allowed."""
+# Construct the public project object without loading an interface or data.
+CONSTRUCT = """
+from cocoa_testing import CocoaTestHarness
 
-    def run_import(self, value):
-        """Import the shared test machinery in a process with the chosen override."""
+def construct():
+    return CocoaTestHarness(
+        worker_file="tests/cocoa_test_utils.py",
+        interface_module="cosmolike_example_interface",
+        examples={},
+        tatt_point={},
+        accuracy_knobs=[],
+        high_accuracy_likelihood={},
+        fastpt_low_settings={},
+        fastpt_high_settings={},
+        fastpt_points=[],
+    )
+"""
+
+
+class TestValidationThreads(unittest.TestCase):
+    """Check the chosen worker count before a race test can run."""
+
+    def run_python(
+        self,
+        value,    # requested worker count, or None for the default four
+        program,  # Python code to execute with this environment
+    ):
         environment = dict(os.environ)
         environment.pop("COCOA_TEST_OMP_THREADS", None)
         if value is not None:
             environment["COCOA_TEST_OMP_THREADS"] = value
+        # An invalid override must fail on Cocoa's explicit worker check.
+        environment["OMP_NUM_THREADS"] = value if value in ("1", "6") else "4"
         core = Path(__file__).resolve().parents[2]
         environment["PYTHONPATH"] = str(core)
         return subprocess.run(
@@ -23,7 +47,7 @@ class TestValidationThreads(unittest.TestCase):
                 sys.executable,
                 "-B",
                 "-c",
-                "import cocoa_testing as c; print(c.REQUIRED_OMP_THREADS)",
+                program,
             ],
             env=environment,
             capture_output=True,
@@ -33,9 +57,15 @@ class TestValidationThreads(unittest.TestCase):
 
     def test_default_and_override(self):
         """Use four by default and honor an explicit six-thread run."""
+        program = CONSTRUCT + """
+from cocoa_testing import REQUIRED_OMP_THREADS, assert_omp_threads
+construct()
+assert_omp_threads()
+print(REQUIRED_OMP_THREADS)
+"""
         for value, expected in [(None, "4"), ("6", "6")]:
             with self.subTest(value=value):
-                result = self.run_import(value=value)
+                result = self.run_python(value=value, program=program)
                 self.assertEqual(
                     result.returncode,
                     0,
@@ -44,7 +74,29 @@ class TestValidationThreads(unittest.TestCase):
                 self.assertEqual(result.stdout.strip(), expected)
 
     def test_invalid_count(self):
-        """A race test requires an integer count of at least two."""
+        """Reject invalid counts at all independent race-worker entry points."""
+        program = CONSTRUCT + """
+from cocoa_testing import assert_omp_threads, own_process
+
+@own_process("unused.py")
+def isolated(test):
+    raise AssertionError("the test body ran")
+
+def isolated_call():
+    return isolated(None)
+
+for check in (
+    construct,
+    assert_omp_threads,
+    isolated_call,
+):
+    try:
+        check()
+    except ValueError as error:
+        assert "choose an integer >= 2" in str(error), str(error)
+    else:
+        raise AssertionError("the invalid worker count was accepted")
+"""
         for value in [
             "0",
             "1",
@@ -54,9 +106,31 @@ class TestValidationThreads(unittest.TestCase):
             "",
         ]:
             with self.subTest(value=value):
-                result = self.run_import(value=value)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("choose an integer >= 2", result.stderr)
+                result = self.run_python(value=value, program=program)
+                self.assertEqual(
+                    result.returncode,
+                    0,
+                    result.stderr,
+                )
+
+    def test_serial_helpers(self):
+        """Loading standalone plots, forecasts and redshift checks permits one thread."""
+        program = """
+import cocoa_covariance_testing
+import cocoa_nz_cache_testing
+import cocoa_nz_figures
+import cocoa_nz_study
+import cocoa_nz_testing
+import cocoa_testing_figures
+import cocoa_testing_freeze
+import cocoa_testing_suites
+"""
+        result = self.run_python(value="1", program=program)
+        self.assertEqual(
+            result.returncode,
+            0,
+            result.stderr,
+        )
 
 
 if "__main__" == __name__:

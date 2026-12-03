@@ -18,12 +18,6 @@ import os
 # select another multi-threaded count before importing any native library.
 # Project entry points read the same override before setting OMP_NUM_THREADS.
 REQUIRED_OMP_THREADS = os.environ.get("COCOA_TEST_OMP_THREADS", "4")
-if (not REQUIRED_OMP_THREADS.isdecimal()
-        or 2 > int(REQUIRED_OMP_THREADS)):
-    raise ValueError(
-        f"COCOA_TEST_OMP_THREADS={REQUIRED_OMP_THREADS!r}; "
-        "choose an integer >= 2 so the race checks use multiple threads",
-    )
 
 # Reference tests: |chi2(now) - chi2(frozen reference)| must stay
 # below this. The bound is a chosen regression tolerance: wide enough
@@ -579,6 +573,16 @@ def require_cocoa_environment():
     os.chdir(os.environ["ROOTDIR"])
 
 
+def _validate_test_threads():
+    """Require multiple workers for checks that exercise native thread scheduling."""
+    if (not REQUIRED_OMP_THREADS.isdecimal()
+            or 2 > int(REQUIRED_OMP_THREADS)):
+        raise ValueError(
+            f"COCOA_TEST_OMP_THREADS={REQUIRED_OMP_THREADS!r}; "
+            "choose an integer >= 2 so the race checks use multiple threads",
+        )
+
+
 def assert_omp_threads():
     """Require the configured race-test thread count (four by default).
 
@@ -599,10 +603,12 @@ def assert_omp_threads():
       nothing when OMP_NUM_THREADS equals REQUIRED_OMP_THREADS.
 
     Raises:
-      RuntimeError naming the observed value and the required one.
+      ValueError when the configured race-worker count is invalid.
+      RuntimeError when OMP_NUM_THREADS differs from that count.
     """
     # .get returns None when the variable is unset, so the error can
     # show "None" rather than crash on a missing key
+    _validate_test_threads()
     observed = os.environ.get("OMP_NUM_THREADS")
     if observed != REQUIRED_OMP_THREADS:
         # !r prints the value in its python literal form: None and
@@ -750,6 +756,7 @@ def own_process(test_file):
               AssertionError in the parent when the child exits
               nonzero.
             """
+            _validate_test_threads()
             # .get returns None when the variable is absent: only
             # the child process, which carries the flag, runs the
             # body
