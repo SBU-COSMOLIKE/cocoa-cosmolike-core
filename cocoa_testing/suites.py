@@ -2092,13 +2092,14 @@ def _ladder_deltas_for(
     # offsets (bias moves only in the scramble, "other" never)
     table = LADDER_DELTAS.get(sector, {})
     out = {}
-    for n in names:
-        for key, d in table.items():
-            # the condition reads: when key is a string, compare it
-            # with n; otherwise key is a compiled pattern, so search
-            # n for it
-            if (key == n) if isinstance(key, str) else key.search(n):
-                out[n] = d
+    for name in names:
+        for key, delta in table.items():
+            if isinstance(key, str):
+                matches = key == name
+            else:
+                matches = key.search(name)
+            if matches:
+                out[name] = delta
                 break
     return out
 

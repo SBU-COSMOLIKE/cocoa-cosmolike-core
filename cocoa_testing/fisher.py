@@ -1468,23 +1468,27 @@ def compare_matter_emulator_fisher_accuracy(
     import numpy as np
     from cosmolike_notebook_utils import fisher as cf
 
-    base, refined = Path(base), Path(refined)
-    first, second = np.load(base/"fisher.npz"), np.load(refined/"fisher.npz")
+    base = Path(base)
+    refined = Path(refined)
+    first = np.load(base / "fisher.npz")
+    second = np.load(refined / "fisher.npz")
     score = matter_emulator_fisher_noise(second, reference=first)
     if not np.isfinite(tolerance) or 0. >= tolerance:
         raise ValueError("FoM convergence tolerance must be positive and finite.")
     names, pair = score["names"], score["pair"]
-    values = np.array(
-        [
-            cf.figure_of_merit(
-                record[key],
+    # The convergence table lists h and h/2 at the base accuracy first,
+    # followed by the same two steps at the refined accuracy.
+    figures_of_merit = []
+    for record in (first, second):
+        for key in ("fisher_coarse", "fisher_fine"):
+            matrix = record[key]
+            fom = cf.figure_of_merit(
+                matrix,
                 names=names,
                 pair=pair,
             )
-            for record in (first, second)
-            for key in ("fisher_coarse", "fisher_fine")
-        ],
-    )
+            figures_of_merit.append(fom)
+    values = np.array(figures_of_merit)
     changes = np.array(
         [
             values[1]/values[0]-1.,

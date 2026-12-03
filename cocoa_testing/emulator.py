@@ -55,7 +55,8 @@ def freeze_matter_emulator_reference(
     import numpy as np
     from cobaya.yaml import yaml_load_file
 
-    output, destination = Path(output), Path(destination)
+    output = Path(output)
+    destination = Path(destination)
     fisher_dir = output / "fisher"
     sample_path = fisher_dir / "bounded_samples.npz"
     with np.load(fisher_dir / "fisher.npz") as record, np.load(sample_path) as samples:
@@ -65,21 +66,26 @@ def freeze_matter_emulator_reference(
         if single_step:
             gate = (fisher_dir
                 / "refined_accuracy/selected_noise_definition.txt").read_text()
-            max_change = abs(
-                float(
-                    np.loadtxt(fisher_dir / "refined_accuracy/estimated_fom_shift.txt"),
-                ),
-            )
+            shift_path = fisher_dir / "refined_accuracy/estimated_fom_shift.txt"
+            saved_shift = np.loadtxt(shift_path)
+            shift = float(saved_shift)
+            max_change = abs(shift)
             quality = "approximate" if include_contours else "unreliable"
             quality_note = (
                 f"Saved Fisher reference {quality}, estimated FoM shift {max_change:.2%}."
             )
         else:
-            gate = (fisher_dir / "fom_convergence_status.txt").read_text().splitlines()[0]
+            status_path = fisher_dir / "fom_convergence_status.txt"
+            status_lines = status_path.read_text().splitlines()
+            gate = status_lines[0]
             compared = np.loadtxt(fisher_dir / "fom_convergence.txt", ndmin=2)
             max_change = float(np.max(np.abs(compared[:, 2])))
-            quality = "converged" if "passed=True" in gate else (
-                "approximate" if include_contours else "unreliable")
+            if "passed=True" in gate:
+                quality = "converged"
+            elif include_contours:
+                quality = "approximate"
+            else:
+                quality = "unreliable"
             quality_note = (
                 f"Saved Fisher reference {quality}, maximum FoM shift {max_change:.2%}."
             )
