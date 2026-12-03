@@ -1,6 +1,7 @@
 """The shared figures of the data-vector checks.
 
-Two figure families live here.
+The figures cover photo-z conventions, numerical accuracy, native integration
+and the response of cosmic shear to different matter-power scales.
 
 The photo-z convention figures: every project's
 tests/data_vector/generate_photoz_convention_figure.py evaluates the
@@ -1165,7 +1166,14 @@ def save_shear_responses(
     path,  # compressed output containing evaluated response curves
     samples,  # logarithmically spaced wavenumbers, before adding test coordinates
 ):
-    """Save the signed native responses and their native cumulative integrals."""
+    """Evaluate the frozen TATT shear model in project harness u and write an NPZ.
+
+    The samples argument sets the number of log-spaced wavenumbers in h/Mpc.
+    The grid also includes the three test wavenumbers. The file at path stores
+    signed responses and cumulative absolute fractions for source bins 1 and 2.
+    Power-spectrum arrays have shape (N_k, 3 multipoles), and correlation
+    arrays have shape (2 signs, N_k, 2 angles). Angles are in arcminutes.
+    """
     import ctypes
 
     from shared_test_units.freeze import configure_nmodels_threads
@@ -1220,7 +1228,11 @@ def save_shear_responses(
 
 
 def plot_shear_responses(path):
-    """Plot local and cumulative shear responses from the adjacent saved NPZ."""
+    """Write the PNG at path using the NPZ with the same stem.
+
+    Each signed curve is divided by its largest absolute value on the plotted
+    grid. The cumulative curves use the fractions stored in the NPZ.
+    """
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -1317,7 +1329,11 @@ def plot_shear_responses(path):
 def shear_response_main(
     u,  # project test harness
 ):
-    """Evaluate or redraw the shared shear scale-response figure from the CLI."""
+    """Run the project shear-response CLI with the supplied test harness u.
+
+    --plot evaluates the model and writes the NPZ and PNG. --redraw reads
+    the adjacent NPZ and writes the PNG without building a model.
+    """
     from pathlib import Path
     import argparse
 
