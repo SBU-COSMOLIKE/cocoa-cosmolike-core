@@ -17,10 +17,10 @@ The interpolation grids follow the likelihoods
 grid is the nested dyadic grid: raising the accuracy boost refines
 it by an integer factor with the same block endpoints, so a boost
 increase is a true refinement of the previous grid instead of a
-re-phasing of the linear-interpolation error. The 1D z grid has the
-likelihoods' segments, but its node count grows with the CAMB-side
-boost here and with the cosmolike accuracy boost there: the two
-grids coincide at boost 1.
+re-phasing of the linear-interpolation error. The 1D distance grid
+uses the likelihoods' redshift intervals. The scalar notebook mode
+sets its node count from the CAMB boost. With explicit_accuracy=True
+the CosmoLike boost sets that count, as in the likelihood.
 
 The tables live on three redshift grids. The power spectra use the
 2D grid z_interp_2D (140 nodes at boost 1, dz ~ 0.03 below z = 3).
@@ -60,6 +60,7 @@ def get_camb_cosmology(
     lens_potential_accuracy=1.0,  # CAMB lensing accuracy
     halofit_version='mead2020',  # CAMB halofit flavor for the nonlinear P(k)
     camb_grid_reference_boost=1.0,  # CAMB boost at the supplied k sampling
+    explicit_accuracy=False,  # use the supplied CAMB integration and grid settings
 ):
     """Run CAMB once and package the cosmology for ci.set_cosmology.
 
@@ -93,12 +94,17 @@ def get_camb_cosmology(
               one; 2 keeps CAMB's halofit everywhere. Any other value
               leaves lnPNL unset, and the function fails at its
               return.
-      lens_potential_accuracy = CAMB lensing accuracy (scaled by the
-              CAMB boost like the other CAMB settings).
+      lens_potential_accuracy = CAMB lensing accuracy. Scalar mode
+              multiplies this value by the CAMB boost. With
+              explicit_accuracy=True CAMB uses the supplied value.
       halofit_version = CAMB halofit flavor for the nonlinear P(k).
       camb_grid_reference_boost = CAMB boost at which kmax and
               k_per_logint have their supplied values. Increasing the
               effective CAMB boost above it refines the transfer k grid.
+      explicit_accuracy = supply CAMB's final boost, lensing accuracy
+              and transfer k sampling directly, with AccuracyBoost=1.
+              The CosmoLike boost then sets its distance and power grids
+              as it does in the project likelihood.
 
     Returns:
       (log10k_interp_2D, z_interp_2D, lnPL, lnPNL, G_growth, z_growth,
@@ -163,24 +169,30 @@ def get_camb_cosmology(
     # the overall boost hands one third of its excess over 1 to the
     # CAMB side (AccuracyBoost = 4 doubles it); the CAMB-side settings
     # then scale together
-    CAMBAccuracyBoost = CAMBAccuracyBoost*(1.0 + (AccuracyBoost-1.0)/3.0)
-    lens_potential_accuracy = lens_potential_accuracy*CAMBAccuracyBoost
-    grid_boost_delta = CAMBAccuracyBoost - camb_grid_reference_boost
-    kmax = kmax*(1.0 + 3*grid_boost_delta)
-    k_per_logint = int(k_per_logint) + int(30*grid_boost_delta)
+    if explicit_accuracy:
+        if 1.0 != AccuracyBoost:
+            raise ValueError("Explicit CAMB settings require AccuracyBoost=1.")
+        table_boost = CLAccuracyBoost
+    else:
+        CAMBAccuracyBoost = CAMBAccuracyBoost*(1.0 + (AccuracyBoost-1.0)/3.0)
+        lens_potential_accuracy = lens_potential_accuracy*CAMBAccuracyBoost
+        grid_boost_delta = CAMBAccuracyBoost - camb_grid_reference_boost
+        kmax = kmax*(1.0 + 3*grid_boost_delta)
+        k_per_logint = int(k_per_logint) + int(30*grid_boost_delta)
+        table_boost = CAMBAccuracyBoost
     # the interpolators extrapolate P(k) beyond kmax up to extrap_kmax
     # (1/Mpc), past the end of the k table at 10^2 = 100/Mpc
-    extrap_kmax=2.5e2*CAMBAccuracyBoost
+    extrap_kmax=2.5e2*table_boost
 
     # cosmolike aborts on non-monotone chi(z) grids (duplicate segment
     # endpoints), so interior segments drop their endpoint
     # (endpoint=False leaves z = 3 out of the first segment; the
     # second segment starts there). The [1070, 1100] segment brackets
     # last scattering, z ~ 1090, the source plane of CMB lensing.
-    # Same segments as likelihood/_cosmolike_prototype_base.py, but
-    # tmp grows here with the CAMB boost and there with the cosmolike
-    # accuracyboost: the two grids coincide at boost 1.
-    tmp=int(1000 + 250*CAMBAccuracyBoost)
+    # Same segments as likelihood/_cosmolike_prototype_base.py. Explicit
+    # settings use its CosmoLike boost for the distance grid; the scalar
+    # notebook setting uses the CAMB boost for this grid.
+    tmp=int(1000 + 250*table_boost)
     z_interp_1D = np.concatenate(
         (
             np.linspace(
