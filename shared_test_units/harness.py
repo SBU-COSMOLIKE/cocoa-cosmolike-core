@@ -135,7 +135,7 @@ through the shim's names):
         "cosmolike_core"))
     if _CORE_DIR not in sys.path:
         sys.path.insert(0, _CORE_DIR)
-    import cocoa_testing as _cct
+    import shared_test_units as _cct
 
     # ---- the project data --------------------------------------
     TATT_POINT = {"demo_A2_1": 0.05, ...}
@@ -412,7 +412,7 @@ _SEQUENCE_DRIVER = (
 
 # ---- setting sequences: the named settings changes --------------------------
 #
-# A setting sequence (setting_sequence_suite in cocoa_testing/suites.py)
+# A setting sequence (setting_sequence_suite in shared_test_units/suites.py)
 # changes cosmolike settings in one process and compares the result with
 # a process that saw only the final settings. Each operation below is one
 # settings change a notebook can make between evaluations. It receives
@@ -1034,7 +1034,7 @@ class CocoaTestHarness:
                          saved configurations and manifest.
     """
 
-    __module__ = "cocoa_testing"
+    __module__ = "shared_test_units"
 
     def __init__(
         self,
@@ -2298,7 +2298,7 @@ class CocoaTestHarness:
         Matching it therefore does not prove that a retained vector
         was produced by the current calculation; regenerating after
         such a change is a separate maintainer decision (see the
-        preservation note in cocoa_testing_freeze's freeze_main).
+        preservation note in shared_test_units.freeze's freeze_main).
 
         Arguments:
           example = a key of the project's EXAMPLES table.

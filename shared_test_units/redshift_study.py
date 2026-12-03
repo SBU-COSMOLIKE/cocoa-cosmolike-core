@@ -23,7 +23,7 @@ import time
 import numpy as np
 from cobaya.yaml import yaml_load_file
 
-from cocoa_nz_testing import _snapshot
+from shared_test_units.redshift import _snapshot
 
 
 def calculate(harness, native, project, output, part, boost=5.0, level=7,
@@ -199,7 +199,7 @@ def audit_and_plot(harness, native, project, output):
     Every piecewise-cubic segment is integrated independently, so narrow edge
     transitions cannot be missed by a quadrature rule spanning many cells.
     """
-    from cocoa_nz_testing import histogram_probability_audit
+    from shared_test_units.redshift import histogram_probability_audit
     from cosmolike_notebook_utils.plot_nz_reconstruction import plot_nz_four_reconstructions
 
     output = Path(output).resolve()

@@ -3,7 +3,7 @@
 Every project's test suite runs the same checks on its own survey:
 the test classes are therefore shared code, and this module is where
 they live. Each factory takes a project's cocoa_test_utils module
-(the shim that binds the shared harness in cocoa_testing/harness.py to that
+(the shim that binds the shared harness in shared_test_units/harness.py to that
 project's tables) and returns a ready test class closed over it. A
 project's test file binds the class to the module-level name pytest
 collects:
@@ -1017,7 +1017,7 @@ def accuracy_suite(
             each |delta| must also stay below it; with the limit
             None the check is advisory. Before the limit applies, the check
             draws the Omega_m - clustering-amplitude triangle of the
-            points (cocoa_testing_figures.random_models_triangle)
+            points (shared_test_units.figures.random_models_triangle)
             into the folder COCOA_ACCURACY_NMODELS_FIGURES names, or
             the system temporary folder. The ax99 in the method name
             sorts this check after the A-checks (unittest runs
@@ -1027,7 +1027,7 @@ def accuracy_suite(
             import math
 
             import numpy as np
-            from cocoa_testing import (
+            from shared_test_units import (
                 RANDOM_MODEL_SEED, report_random_model, report_random_model_summary,
             )
 
@@ -2973,7 +2973,7 @@ def setting_sequence_suite(
        (default: "steps"), "check": optional (check name, kwargs)}
 
     The operations, evaluators and checks are the SEQUENCE_OPS,
-    SEQUENCE_EVALUATORS and SEQUENCE_CHECKS tables in cocoa_testing/harness.py;
+    SEQUENCE_EVALUATORS and SEQUENCE_CHECKS tables in shared_test_units/harness.py;
     _sequence_worker documents the two legs. For "bitwise" the class
     runs the in-process leg once and one fresh leg per compared step,
     each in its own worker, and asserts exact float64 equality. For

@@ -1,6 +1,6 @@
 # Shared project checks
 
-Project tests import `cocoa_testing` for the model builder, prediction
+Project tests import `shared_test_units` for the model builder, prediction
 comparisons and Fisher calculations. Each project supplies its likelihood
 names, parameter points, reference files and native interface through
 `tests/cocoa_test_utils.py`. A test can therefore run the same change in
@@ -23,7 +23,7 @@ two projects while using each survey’s covariance and mask.
 | [figures.py](figures.py) | Photo-z and numerical accuracy plots |
 
 `CocoaTestHarness` loads each project configuration. The projection
-checks are also available from `cocoa_testing.suites`.
+checks are also available from `shared_test_units.suites`.
 `run_matter_emulator_prior_check` evaluates matched predictions at broad
 and focused draws. `compute_matter_emulator_fisher` computes the full
 Fisher matrix at baseline accuracy. The convergence check recomputes
@@ -50,6 +50,6 @@ comparisons, each theory predicts the same observables at the same point.
 The Fisher calculation instead measures the effect of local derivatives
 on parameter uncertainties. [Data-vector comparisons](../README.md#dv_checks)
 
-Older project revisions import the top-level `cocoa_testing_*`,
-`cocoa_nz_*` and `cocoa_covariance_testing` names. These import the
+Older project revisions import the top-level `shared_test_units_*`,
+`cocoa_nz_*` and `shared_test_units.covariance` names. These import the
 corresponding functions from this package.

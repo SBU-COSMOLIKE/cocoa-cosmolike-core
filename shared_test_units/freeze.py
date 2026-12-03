@@ -344,7 +344,7 @@ def _write_generated_vector(
     does not exist yet; the printed theory vector does not depend on
     which data vector it is compared against). Runs inside a worker
     subprocess: it builds a model, and two different-dimension builds
-    in one process abort (see cocoa_testing).
+    in one process abort (see shared_test_units).
 
     Arguments:
       u               = the project's cocoa_test_utils module.
@@ -674,7 +674,7 @@ def generate_nmodels_vectors(
     pushed accuracy settings at NMODELS_COUNT fixed points of the
     prior. The pushed half is the expensive one, so it is computed
     here once: the points come from the project's draw settings
-    (cocoa_testing_suites.nmodels_draw), one high-accuracy model
+    (shared_test_units.suites.nmodels_draw), one high-accuracy model
     evaluates them all, and frozen/nmodels_<example>.npz stores
 
       names, values = the parameter names and the (models x names)
@@ -703,7 +703,7 @@ def generate_nmodels_vectors(
       nothing; frozen/nmodels_<example>.npz is written.
     """
     import numpy as np
-    from cocoa_testing import RANDOM_MODEL_SEED
+    from shared_test_units import RANDOM_MODEL_SEED
     from . import suites
 
     points, held = suites.nmodels_draw(u, example)

@@ -24,7 +24,7 @@ The N-random-models figure: the N-random-models accuracy check
 (test_ax99_nmodels of every project's test_accuracy.py) evaluates N
 reproducible stress points (uniform draws of the box-prior
 parameters, with the project's cuts and holds; see
-cocoa_testing.nmodels_points) and scores each with the pushed
+shared_test_units.nmodels_points) and scores each with the pushed
 accuracy settings against its own default-settings vector.
 random_models_triangle draws each point's delta chi2 against two
 diagnostic coordinates, Omega_m and the clustering-amplitude proxy
@@ -457,7 +457,7 @@ def random_models_amplitude(
     """
     # the harness owns the definition, so the draw's cut and the
     # figure's axis can never disagree
-    from cocoa_testing import largest_amplitude_ratio
+    from shared_test_units import largest_amplitude_ratio
     return largest_amplitude_ratio(point, fiducial)
 
 
