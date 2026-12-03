@@ -1158,3 +1158,186 @@ def plot_native_integration(
             format="pdf",
         )
         plt.close(figure)
+
+
+def save_shear_responses(
+    u,  # project test harness
+    path,  # compressed output containing evaluated response curves
+    samples,  # logarithmically spaced wavenumbers, before adding test coordinates
+):
+    """Save the signed native responses and their native cumulative integrals."""
+    import ctypes
+
+    from shared_test_units.freeze import configure_nmodels_threads
+    from threadpoolctl import threadpool_info
+
+    u.require_cocoa_environment()
+    u.verify_frozen()
+    configure_nmodels_threads(u=u)
+    from .projection_suites import _interface
+
+    ci = _interface(u)
+    source_pair = (0, 1)
+    first, second = source_pair
+    test_k = np.array([0.05, 0.2, 1.0])
+    k = np.unique(np.r_[np.geomspace(0.01, 10.0, samples), test_k])
+    ell = np.array([3.0, 100.0, 1000.0])
+    bins = [5, 13]
+    info = u.load_frozen_info("example1", tatt=True)
+    with u.make_model(info) as model:
+        point = u.build_point(model, "example1", tatt=True)
+        u.evaluate_chi2(model, point)
+        camb = model.theory["camb.transfers"].get_CAMB_transfers()[1].Params
+        threads = ctypes.CDLL(ci.__file__).omp_get_max_threads()
+        blas = {lib["num_threads"] for lib in threadpool_info() if lib["user_api"] == "blas"}
+        print(
+            f"Frozen TATT shear: CAMB boost={camb.Accuracy.AccuracyBoost}, "
+            f"k_per_logint={camb.Transfer.k_per_logint}, kmax={camb.Transfer.kmax}, "
+            f"N_eff={camb.N_eff}, {camb.NonLinearModel.halofit_version}; "
+            f"OpenMP={threads}, BLAS={sorted(blas)}",
+            flush=True,
+        )
+        if threads != int(os.environ["OMP_NUM_THREADS"]) or blas != {1}:
+            raise RuntimeError("Unexpected thread allocation for the response calculation.")
+        c_ee, _ = ci.dlnC_ss_dlnk_tomo_limber(k=k, l=ell)
+        r_ee, _ = ci.rf_C_ss_tomo_limber(k=k, l=ell)
+        xi = ci.dlnxi_dlnk_pm_tomo_limber(k=k)
+        r_xi = ci.rf_xi_tomo_limber(k=k)
+        theta = np.asarray(ci.get_binning_real_space()).ravel()[bins]
+        np.savez_compressed(
+            file=path,
+            k=k,
+            ell=ell,
+            test_k=test_k,
+            source_pair=source_pair,
+            angular_indices=bins,
+            theta_arcmin=theta,
+            c_ee=np.asarray(c_ee)[:, :, first, second],
+            r_ee=np.asarray(r_ee)[:, :, first, second],
+            xi=np.array([np.asarray(x)[:, bins, first, second] for x in xi]),
+            r_xi=np.array([np.asarray(x)[:, bins, first, second] for x in r_xi]),
+        )
+
+
+def plot_shear_responses(path):
+    """Plot local and cumulative shear responses from the adjacent saved NPZ."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    with plt.rc_context():
+        # Figure style of the whole notebook: the shared plotting functions never change
+        # rcParams, so these lines set every font, tick and grid default.
+        matplotlib.rcParams['mathtext.fontset'] = 'stix'
+        matplotlib.rcParams['font.family'] = 'STIXGeneral'
+        matplotlib.rcParams['mathtext.rm'] = 'Bitstream Vera Sans'
+        matplotlib.rcParams['mathtext.it'] = 'Bitstream Vera Sans:italic'
+        matplotlib.rcParams['mathtext.bf'] = 'Bitstream Vera Sans:bold'
+        matplotlib.rcParams['xtick.bottom'] = True
+        matplotlib.rcParams['xtick.top'] = False
+        matplotlib.rcParams['ytick.right'] = False
+        matplotlib.rcParams['axes.edgecolor'] = 'black'
+        matplotlib.rcParams['axes.linewidth'] = '1.0'
+        matplotlib.rcParams['axes.labelsize'] = 'medium'
+        matplotlib.rcParams['axes.grid'] = True
+        matplotlib.rcParams['grid.linewidth'] = '0.0'
+        matplotlib.rcParams['grid.alpha'] = '0.18'
+        matplotlib.rcParams['grid.color'] = 'lightgray'
+        matplotlib.rcParams['legend.labelspacing'] = 0.77
+        matplotlib.rcParams['savefig.bbox'] = 'tight'
+        matplotlib.rcParams['savefig.format'] = 'pdf'
+
+        with np.load(path.with_suffix(".npz"), allow_pickle=False) as saved:
+            k = saved["k"]
+            ell = saved["ell"]
+            theta = saved["theta_arcmin"]
+            c_ee = saved["c_ee"].T
+            r_ee = saved["r_ee"].T
+            xi = saved["xi"].transpose(0, 2, 1).reshape(-1, len(k))
+            r_xi = saved["r_xi"].transpose(0, 2, 1).reshape(-1, len(k))
+            marked = np.flatnonzero(np.isin(k, saved["test_k"])).tolist()
+            pair = saved["source_pair"] + 1
+
+        fig, axes = plt.subplots(2, 2, figsize=(10.0, 5.6), sharex=True, sharey="row")
+        fig.subplots_adjust(hspace=0.12, wspace=0.12, top=0.77)
+        colors = ("#0072B2", "#E69F00", "#CC79A7", "#333333")
+        styles = ("-", "--", "-.", ":")
+        markers = ("o", "s", "^", "D")
+        titles = (r"Angular power spectrum $C_\ell^{EE}$", r"Shear correlations $\xi_\pm$")
+        harmonic_labels = [rf"$\ell={v:.0f}$" for v in ell]
+        real_labels = [
+            rf"$\xi_{{{sign}}}$, {v:.1f}′" for sign in ("+", "-") for v in theta
+        ]
+        for column, local, cumulative, labels in (
+            (0, c_ee, r_ee, harmonic_labels),
+            (1, xi, r_xi, real_labels),
+        ):
+            for i, label in enumerate(labels):
+                peak = np.max(np.abs(local[i]))
+                if not np.isfinite(peak) or 0.0 == peak or not np.isfinite(cumulative[i]).all():
+                    raise ValueError("Cannot display a zero or nonfinite shear response.")
+                color = colors[i]
+                style = styles[i]
+                if column:
+                    color = colors[i % 2]
+                    style = "-" if i < 2 else "--"
+                for ax, values in zip(axes[:, column], (local[i] / peak, cumulative[i])):
+                    ax.plot(
+                        k,
+                        values,
+                        color=color,
+                        linestyle=style,
+                        linewidth=2.4 - 0.2 * i,
+                        marker=markers[i],
+                        markevery=marked,
+                        markersize=4,
+                        label=label,
+                    )
+            axes[1, column].set_xscale("log")
+            axes[0, column].legend(
+                title=titles[column],
+                loc="lower center",
+                bbox_to_anchor=(0.5, 1.02),
+                ncol=2 if column else 3,
+                frameon=False,
+            )
+            axes[1, column].set_xlabel(r"Wavenumber $k$ or cutoff $k_{\max}$ [$h$ Mpc$^{-1}$]")
+        axes[0, 0].set_ylabel(r"$d\ln X/d\ln k$ (unit peak)")
+        axes[1, 0].set_ylabel("Cumulative absolute response")
+        axes[0, 0].axhline(0, color="0.7", linewidth=0.7, zorder=0)
+        axes[0, 1].axhline(0, color="0.7", linewidth=0.7, zorder=0)
+        fig.suptitle(
+            f"Cosmic shear · source bins {pair[0]} × {pair[1]}",
+            y=0.99,
+        )
+        fig.savefig(path, dpi=180)
+        plt.close(fig)
+
+
+def shear_response_main(
+    u,  # project test harness
+):
+    """Evaluate or redraw the shared shear scale-response figure from the CLI."""
+    from pathlib import Path
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Draw the scale-cut response diagnostics.")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--plot", type=Path, help="evaluate and save a PNG and its inputs")
+    mode.add_argument("--redraw", type=Path, help="draw the PNG from the adjacent NPZ")
+    parser.add_argument("--samples", type=int, default=497,
+                        help="log-spaced wavenumbers for --plot (default: 497)")
+    args = parser.parse_args()
+    destination = (args.plot or args.redraw).resolve()
+    if ".png" != destination.suffix.lower():
+        parser.error("Choose a .png figure destination.")
+    if args.samples < 3:
+        parser.error("--samples must be at least 3.")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if args.plot:
+        save_shear_responses(
+            u=u,
+            path=destination.with_suffix(".npz"),
+            samples=args.samples,
+        )
+    plot_shear_responses(destination)
