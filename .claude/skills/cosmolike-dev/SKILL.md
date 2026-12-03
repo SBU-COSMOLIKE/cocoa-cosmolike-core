@@ -16,22 +16,36 @@ description: >-
 
 ## Golden rules (check every change against these)
 
-1. Accuracy: every default passes |Δχ²| < 0.2 against the high-accuracy
-   reference; a change meant to be bitwise is tested bitwise; χ² is deterministic
-   across thread counts and repeated calls (BLAS threads = 1).
-2. Fisher: five-point stencil derivatives (never central differences), settings
-   above the MCMC ones (CAMB included) taken from a convergence test in tests/,
-   and the non-Limber early exit off (`ci.init_nonlimber_tolerance(0, 0)`).
-   Keep the project's ordinary non-Limber multipole cap for every Fisher
-   stencil (225 for LSST Y1), including the least expensive derivative stage.
-3. Fisher settings are for derivatives only. The converged Fisher setting is
-   used to compute derivatives of the data vector with respect to parameters
-   — Fisher matrices and FoM today, and any future application that depends
-   on such derivatives. Everything else, including every comparison of an
-   emulator (EMUL2 or a data-vector emulator) against CAMB — the E5 test,
-   EMUL2 accuracy checks, route comparisons, post-reweighting checks — runs
-   at the project's MCMC settings, never at Fisher settings; the
-   `tests/fisher_reference` benchmarks that drive E5 stay at MCMC accuracy.
+1. Runtime is critical for MCMC, evaluate, Nautilus, minimization and profiles.
+   Per configuration, save 25 focused and 25 broad-prior draws with **cosmology
+   and nuisance parameters varied together**. Use a fixed seed and reuse the
+   exact rows across candidates. Use posterior draws or a bounded Fisher
+   approximation for the focused sample. Preserve known failures separately.
+   At each focused point require $\Delta\chi^2=\delta d^\mathsf{T}C^{-1}\delta d
+   <0.2$ against a stable refined prediction with the same parameters, mask
+   and full retained-bin covariance. Report broad-prior errors and a measured
+   higher setting for postprocessing. Isolated broad-prior failures outside the
+   focused region do not justify raising the ordinary defaults. Fixed-nuisance
+   tests isolate mechanisms.
+   Try local probe controls before global boosts. Among accuracy-qualified
+   candidates choose the cheapest measured on the same machine: one warm-up,
+   then ten changing points, recording mean time, actual OpenMP
+   threads and one BLAS thread. Keep cross-machine timings descriptive and
+   configuration changes explicit; the test must not rewrite YAMLs. Check
+   bitwise equality when expected and determinism across calls and threads.
+2. Fisher convergence starts at the actual ordinary MCMC settings (native
+   and CAMB), with the ordinary non-Limber cap. Disable both non-Limber
+   early exits for every five-point derivative, including the baseline.
+   Build the full baseline once. Use a short global High/Higher/Highest
+   ladder with the approximate FoM formula and selected refined columns only.
+   The local-multiplier runtime search is for ordinary inference. When ordinary
+   settings change, rerun the cheap screen from the new baseline. Keep an existing E5 contour
+   calibration separate. The LSST Y1 and Roman real non-Limber cap is 225.
+3. Use the converged Fisher settings for derivatives. For E5 and every
+   emulator-versus-CAMB comparison, both predictions use the ordinary MCMC
+   settings. Keep the E5 benchmarks in `tests/fisher_reference` at that
+   accuracy. A higher setting for postprocessing is chosen by comparing
+   predictions under numerical refinement as described in rule 1.
 4. EMUL2 (`use_emulator: 2`) — the hybrid emulator — means CAMB is out of the
    game: no EMUL2 run, example, chain or sampler configuration involves CAMB
    (no CAMB background, distances, σ8 or growth; no emulator option that
@@ -399,7 +413,8 @@ stencils; a term linear in its amplitude uses an exact template. Two
 accuracy tiers stay separate. Exploration runs may use fast settings;
 final figures and quoted numbers use settings converged in a dedicated
 study in the project's `tests/studies/`, above the MCMC settings that
-pass |Delta chi2| < 0.2 and including CAMB's accuracy and k sampling.
+meet golden rule 1 in the focused region, and including CAMB's accuracy
+and k sampling.
 Convergence is judged on FoMs, marginalized errors and bias responses
 under refinement of the step, the non-Limber grid and every accuracy
 control; runtime is not a criterion. Numerical noise in a derivative
@@ -418,11 +433,10 @@ the GPU stack model, dependency-resolution patterns, and image-size diagnostics.
 
 ## Core principles
 
-1. **Correctness is non-negotiable, at the scale physics can see.** The
-   pass criterion of a frozen-reference test is |chi2 - reference| < 0.2
-   (`CHI2_TOLERANCE`): no physics is detectable below that (CAMB settings,
-   CAMB versus CLASS already move chi2 by that much). Keep this threshold
-   unchanged. Record chi2 and its difference to at least four decimals so
+1. **Check numerical accuracy and regression separately.** Choose ordinary
+   numerical settings with the prediction-distance test in golden rule 1.
+   A frozen-reference regression checks |chi2 - reference| < 0.2
+   (`CHI2_TOLERANCE`) against the stored result. Record chi2 and its difference to at least four decimals so
    drift below the threshold stays visible. Separately, an optimization or
    refactor that is not meant to change the physics is checked on the full
    unmasked data vector, not on chi2 alone (see the validation protocol).
