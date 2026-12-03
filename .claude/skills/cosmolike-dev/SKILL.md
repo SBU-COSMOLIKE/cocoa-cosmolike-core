@@ -203,8 +203,8 @@ with a clear message on mismatch. Every file-scope static outside
 the reset structs has a reset invoked by `initial_setup`. See
 pitfalls 13 and 14, and `references/state_invalidation.md` for the
 full rule, the audited failure classes, the setting-sequence test
-suite (every project binds it in
-`tests/data_vector/test_setting_sequences.py`) and the landed fixes,
+checks (LSST Y1 binds them as `TestSettingSequences` in
+`tests/data_vector/test_cache_consistency.py`) and the landed fixes,
 commit by commit.
 
 Before writing or reviewing any Python — a plotting function, a notebook

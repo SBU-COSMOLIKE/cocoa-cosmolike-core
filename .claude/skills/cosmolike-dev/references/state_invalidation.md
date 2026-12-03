@@ -176,8 +176,8 @@ lists the commit that closed it.
 
 The test design is the **setting-sequence suite**: a shared factory
 (`setting_sequence_suite` in `shared_test_units/suites.py`, next to
-`accuracy_suite` and `pair_quadrature_suite`) that each project binds
-in `tests/data_vector/test_setting_sequences.py` with the shared
+`accuracy_suite` and `pair_quadrature_suite`). LSST Y1 binds it as
+`TestSettingSequences` in `tests/data_vector/test_cache_consistency.py` with the shared
 catalog (`common_sequences`) plus its own sequences. For each
 sequence, one worker process builds the base configuration and
 applies the setting changes step by step, evaluating after each; one
