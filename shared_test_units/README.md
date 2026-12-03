@@ -130,6 +130,17 @@ imply close predictions. Checks comparing two physics prescriptions, such
 as two nonlinear matter-power models, can show real modeling differences.
 [Data-vector comparisons in the core guide](../README.md#dv_checks)
 
+In `accuracy_suite`, A0 varies one numerical setting at the frozen
+fiducial. The all-settings checks use the same probe, nuisance point and
+masked precision with the project's pushed settings. The worker checks
+the captured vector against its own likelihood score, then reports the
+finite squared distance between predictions. [Fiducial numerical checks](../README.md#dv_accuracy)
+
+In `nonlinear_suite`, both gravity-only HMCode2020 and HMCode2020 with
+feedback at $`\log_{10}(T_{\rm AGN}/{\rm K})=7.7`$ are measured against
+one EE2 reference at each cosmology. The distances quantify the impact
+of changing the physical prescription. [Nonlinear power comparison](../README.md#dv_halofit_ee2)
+
 For the LSST Y1 CFASTPT versus Python FAST-PT comparison, `--high=0`
 selects the frozen numerical settings and `--high=1` selects the comparison's
 higher settings. `--mask=frozen` uses the stored scale cuts. The allowed mask

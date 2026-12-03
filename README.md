@@ -564,11 +564,10 @@ The independent component references remain in LSST Y1's covariance tests.
 
 ## The shared data-vector checks <a name="dv_checks"></a>
 
-Every project runs the same families of data-vector checks from the
-shared machinery; a project README documents only its configurations,
-test numbers, measured values and deviations, and links here for the
-mechanism. Surveys without a family's subject (no baryon block, no
-TATT examples) simply do not instantiate it.
+Galaxy-survey projects select the shared checks that exercise their probes,
+intrinsic-alignment models and power-spectrum sources. The project guide
+identifies the inputs, expected results and any project-specific checks.
+[Shared testing package](shared_test_units/README.md)
 
 Most families report one number built the same way. Suppose two retained
 measurements have mean prediction $`d=(d_1,d_2)^T`$ and covariance
@@ -580,10 +579,8 @@ of model or setting gives $`\delta=d_{\rm alt}-d_{\rm base}`$, and
 \Delta\chi^2=\delta^T C^{-1}\delta
 ```
 
-measures the squared size of that change in the fixed statistical
-metric. This is not the change of a fit to observed data — that scalar
-is a different quantity — but a covariance-weighted distance between two
-predictions.
+measures the squared size of that change in the survey metric. A value of zero
+means the predictions agree on the directions retained by the precision.
 
 Three more terms recur in the table below. A **frozen reference** is a
 saved set of inputs and outputs used to detect changes: the tests
@@ -592,85 +589,58 @@ until its inputs change; several checks exist to catch a cache that did
 not follow a change. A **race** is an unintended dependence on
 concurrent execution, for example two OpenMP workers writing one table.
 
-### The test-file naming convention <a name="dv_naming"></a>
+### Finding a project check <a name="dv_naming"></a>
 
-A test file's name means the same thing in every project, so a reader
-who knows one suite knows them all:
+Start in the project's `tests/data_vector/` folder. A single file can
+collect several classes, one per probe or physical comparison. The
+following filenames are from LSST Y1.
 
-| file | meaning everywhere |
+| LSST Y1 file | What it checks |
 |---|---|
-| `test_exampleN.py` | the project's `EXAMPLE_EVALUATEN` configuration: the frozen-reference drift check and the race check, in NLA and in TATT (four tests). In the galaxy surveys `EXAMPLE1` is cosmic shear and `EXAMPLE2` is 3x2pt. |
-| `test_exampleN_2x2pt.py` | the `EXAMPLEN` 3x2pt configuration reduced to galaxy clustering plus galaxy-galaxy lensing: the same four checks |
-| `test_fastpt.py` | the frozen FAST-PT references and the [CFASTPT vs FAST-PT sweep](#dv_fastpt) |
-| `test_nonlinear.py` | the [Halofit vs EuclidEmulator2 checks](#dv_halofit_ee2) |
-| `test_ee2.py` | the [EE2 race check, plus the modification pin where the project carries it](#dv_ee2) |
-| `test_accuracy.py` | the advisory [accuracy scans](#dv_accuracy) and, where shipped, the [N-random-models check](#dv_nmodels) |
-| `test_accuracy_baryons.py` | the [baryonic-feedback accuracy checks](#dv_baryons) BF0-BF7 |
-| `test_baryons.py` | the [baryonic-feedback drift tests](#dv_baryons) BD1-BD7 |
-| `test_photoz_conventions.py` | the [photo-z convention checks](#dv_photoz) |
-| `test_nonlimber_ggl.py`, `test_nonlimber_gg.py` | the [non-Limber checks](#dv_nonlimber) |
-| `test_nonlimber_lowrank_gg.py` | the [low-rank engine comparison](#dv_thin_bins), where the project measures thin-bin clustering |
-| `test_pair_quadrature.py` | the [pair-quadrature ladder](#dv_thin_bins), where the project measures cross-bin pair spectra |
-| `test_cache_consistency.py` | the [sector-ladder cache check](#dv_cache_ladder) |
-| `test_setting_sequences.py` | the [setting-sequence checks](#dv_sequences): settings changed in one process against a fresh process |
-| `test_nz_cache_roundtrip.py` | the shared [n(z) selection cache round trips](shared_test_units/redshift_cache.py) |
-| `test_scale_cut_diagnostics.py` | the notebook scale-cut diagnostics, where the project ships them |
-| `test_emul2.py` | the hybrid-emulator advisories, where the project ships trained emulators |
+| `test_examples.py` | [Frozen scores and repeatability](#dv_frozen) for cosmic shear, 3×2pt and 2×2pt. |
+| `test_accuracy.py` | [Fiducial numerical refinement](#dv_accuracy), [50-point prediction distances](#dv_nmodels) and native integration settings. |
+| `test_matter_power.py` | [CFASTPT and FAST-PT](#dv_fastpt), [nonlinear power](#dv_halofit_ee2), [EE2 implementation](#dv_ee2) and [baryonic feedback](#dv_baryons). |
+| `test_nonlimber.py` | [Non-Limber projections](#dv_nonlimber), the [low-rank clustering calculation](#dv_thin_bins) and scale cuts. |
+| `test_projection_quadrature.py` | The native radial integration settings for each probe. |
+| `test_photoz_conventions.py` | [Photometric-redshift conventions](#dv_photoz). |
+| `test_nz_cache_roundtrip.py` | Changes to the [selected redshift distribution](shared_test_units/redshift_cache.py) and recovery of the original prediction. |
+| `test_cache_consistency.py` | [Cache updates](#dv_cache_ladder) and [sequences of settings](#dv_sequences) checked against a fresh process. |
+| `test_emul2.py` | Frozen hybrid-emulator scores, repeatability, actual theory suppliers and the comparison with CAMB. |
 
-`test_exampleN.py` always tests the project's `EXAMPLE_EVALUATEN`
-configuration, and what `EXAMPLE_EVALUATEN` is follows one of two
-conventions:
-
-- **Galaxy surveys**: `EXAMPLE1` is cosmic shear, `EXAMPLE2` the
-  flagship 3x2pt (or 6x2pt) combination, and `test_example2_2x2pt.py`
-  its 2x2pt reduction. Further examples extend the list (DES Y3 adds
-  its DES-Y1 configurations as `EXAMPLE3`/`EXAMPLE4`).
-- **Cluster surveys**: the examples lead with the cluster flagships -
-  `EXAMPLE1` is the 4x2pt + N combination, `EXAMPLE2` the 6x2pt + N
-  one, `EXAMPLE3` cosmic shear and `EXAMPLE4` the galaxy 3x2pt, with
-  `test_example4_2x2pt.py` its 2x2pt reduction. A future cluster
-  project follows this layout and inherits this explanation.
-
-One documented deviation remains: DES Y6 consolidates its example
-checks in one `test_examples.py`. A project README names which
-convention it follows next to its roster.
+The three Roman projects, DES Y3 and DES Y1×Planck also group frozen
+examples and power-spectrum checks in `test_examples.py` and
+`test_matter_power.py`. DES Y6 uses `test_fastpt.py`, `test_nonlinear.py`
+and `test_baryon_feedback.py`. DES Cluster's `test_examples.py` includes
+cluster probes and counts. The joint LSST Y1×DESI project uses
+`test_example1.py` for its frozen full-vector example. Each project's
+data-vector guide gives its collected class names and applicable masks.
 
 ### Frozen references and the race check <a name="dv_frozen"></a>
 
-The example configurations get four tests each: a chi2 drift check
-and a race-condition check, in both intrinsic-alignment models (where
-the project ships both).
+The shared example checks compare the score at a frozen fiducial and
+test repeatability after nine intervening cosmologies. Projects that
+run both NLA and TATT perform both checks for each model.
 
 | check | pass limit | a failure means |
 |-------|------------|-----------------|
 | drift | the recomputed chi2 must stay within 0.2 of the value stored in `frozen/reference_chi2.json` | code or data changed the numbers |
 | race condition | the fiducial evaluated on its own versus evaluated again after nine other cosmologies; the two must agree within 1e-4 | leftover state or an OpenMP race |
 
-A passing race check shows that this exercised history leaves no trace
-at the fiducial; it does not certify the absence of every possible race
-or history dependence.
+The repeatability worker also compares every entry of the two scored
+vectors. Two distinct vectors can have the same survey score.
 
-Everything the tests compare against lives under the project's
-`frozen/`: one snapshot of configurations, data and reference values,
-captured together when the references were generated and unchanged
-since. The tests read no option or parameter values from the live
-project folders - the frozen configuration modules write out every
-option and every parameter, including the ones that normally come from
-the default yaml files, so editing those files cannot change what the
-tests evaluate. The current code - the likelihood, the compiled
-interface and these shared modules - is deliberately exercised against
-that frozen state; that is what a drift check measures.
-A SHA-256 manifest (`tests/manifest_sha256.json`) pins
-every byte of the snapshot; each test verifies it first and refuses
-to run when a file under `frozen/` was edited, added or removed, naming the file.
-Maintainers refresh a snapshot only for a deliberate change, with
-`tests/generate_frozen_reference.py --overwrite` (it deletes and
-rebuilds `frozen/` from the current project and re-pins the
-manifest, keeping the stored N-model vectors, whose
-[own generator](#dv_nmodels) is their only writer), reviewing the printed chi2 values before committing them;
-the `_meta` block of `frozen/reference_chi2.json` records when the
-current references were generated. Each project README lists what its
-snapshot holds.
+The frozen example checks read their expanded Cobaya configurations,
+survey files and reference scores from `tests/frozen/`. This pins even
+the likelihood options normally supplied by class YAMLs. The loaded
+likelihood, compiled library and numerical dependencies come from the
+current installation. Each frozen example check verifies the snapshot
+against `tests/manifest_sha256.json` before evaluating the model.
+
+The project's `tests/generate_frozen_reference.py --overwrite` refreshes
+the snapshot deliberately. It retains the stored N-model predictions;
+their [generator](#dv_nmodels) refreshes them separately. Other studies
+can use current survey inputs or a dedicated benchmark. The project
+guide identifies which configuration a check evaluates.
 
 The TATT drift tests compare against synthetic data vectors generated
 at freeze time rather than the shipped survey vector: against the
@@ -682,19 +652,16 @@ generated vector, and the reference chi2 is zero by construction.
 
 ### The zero-baseline mechanism <a name="dv_zero_baseline"></a>
 
-Several families need a comparison that no stored vector can supply.
-They all use the same construction: the default-settings model writes
-its own theory vector during evaluation, that vector becomes the data
-of a temporary dataset (so the default chi2 against it is zero by
-construction, and nothing new is stored in `frozen/`), and the
-alternative evaluation at the same parameter point - pushed accuracy,
-another implementation - scores against it. The single reported number,
-delta chi2 = chi2(alternative) - 0, is then the quadratic distance
-defined [above](#dv_checks) between the two predictions, a pure
-response to what changed, with the full masked inverse covariance as
-the metric. The N-random-models check computes the same quadratic form
-directly from its two stored vectors instead of through a temporary
-dataset.
+Treat one prediction as synthetic data at the same cosmology and nuisance
+point. It fits itself exactly. The second prediction then has a score
+$`\delta^T C^{-1}\delta`$ due entirely to the model or setting being compared.
+
+The fiducial [accuracy checks](#dv_accuracy) form this distance directly
+from full-precision vectors and the masked survey precision. The
+[N-model check](#dv_nmodels) reads its pushed vectors from the frozen
+reference and evaluates the ordinary vectors at the same points.
+The [baryonic-feedback check](#dv_baryons) writes the ordinary prediction
+to a temporary dataset and scores the pushed model against it.
 
 ### The CFASTPT vs FAST-PT sweep <a name="dv_fastpt"></a>
 
@@ -735,20 +702,27 @@ comparison) and the 0.2 pass rule unchanged. Under a non-frozen mask
 the sweep regenerates its baseline: the cfastpt fiducial vector under
 that mask becomes the data vector, keeping the zero baseline.
 
-### Halofit vs EuclidEmulator2 <a name="dv_halofit_ee2"></a>
+### Nonlinear matter power from HMCode2020 and EuclidEmulator2 <a name="dv_halofit_ee2"></a>
 
-The likelihood can source the nonlinear matter power from CAMB's
-Halofit class, HMCode2020 by default (`halofit_version: mead2020`;
-`non_linear_emul: 2`), or from EuclidEmulator2
-(`non_linear_emul: 1`). The checks evaluate the project's data vectors
-with both sources at ten fixed cosmologies across the omegam/ns/As
-space (every other parameter at the frozen fiducial), reporting per
-cosmology the delta chi2 of the Halofit vector against the EE2 vector;
-the EE2 vector is that cosmology's fiducial, so the baseline is zero
-and no stored data vector enters the metric. The checks are advisory -
-no pass limit: the numbers say how much of the statistical error
-budget the Halofit-versus-emulator difference consumes under the
-chosen scale cuts. The `--mask` option applies.
+The nonlinear matter-power check compares three prescriptions for the
+nonlinear matter spectrum. CAMB supplies the common linear spectrum and
+background. Each prescription produces an observable data vector at the
+same ten cosmologies spanning matter fraction, spectral tilt and scalar
+amplitude. Other sampled parameters stay at the survey's frozen fiducial.
+
+| Prescription | Nonlinear power |
+|---|---|
+| EuclidEmulator2 (EE2) | Gravity-only boost of the linear spectrum; the predicted survey vector is the reference at that point. |
+| `mead2020` | Gravity-only HMCode2020 in CAMB. |
+| `mead2020_feedback` | HMCode2020 with baryonic feedback at $`\log_{10}(T_{\rm AGN}/{\rm K})=7.7`$. |
+
+For each HMCode prediction, the check reports its squared distance from
+the same EE2 vector using the chosen mask and survey precision. The
+scores must be finite and nonnegative, and switching on feedback must
+change a prediction. Their magnitude measures the effect of the
+prescription on the survey. No maximum distance is imposed. The
+project's `--mask` option selects its scale cuts.
+[Worker implementation](shared_test_units/harness.py)
 
 ### The EE2 modification tests <a name="dv_ee2"></a>
 
@@ -768,24 +742,34 @@ check with EE2 on, since EE2's compute is OpenMP-threaded.
 
 ### Accuracy checks <a name="dv_accuracy"></a>
 
-An advisory family, no pass/fail: each check reports the delta chi2
-between a high-accuracy and a default evaluation - the measured
-sensitivity of the prediction to those settings. The pushed evaluation
-is a comparison reference, not established truth: the delta equals the
-numerical error of the defaults only as far as the pushed settings are
-themselves converged, which each project's convergence evidence
-addresses separately. A first scan changes one accuracy setting at
-a time, so a large delta can be attributed to the setting causing it
-(with every other setting held at its default - the scan does not
-assign independent additive errors); the remaining checks push every
-setting at once on each configuration
-the project ships. The settings and what they control:
+The fiducial accuracy check measures the sensitivity of a survey prediction
+to numerical settings at one frozen cosmology and nuisance point. A0
+changes one setting at a time. The all-settings checks, A1–A6 in LSST Y1,
+use the project's pushed values together for each probe and
+intrinsic-alignment model. An ordinary vector is reused only for the
+same probe and model.
+
+Each evaluation runs in a fresh process. The worker captures the
+full-precision theory vector and verifies that it reproduces the
+likelihood score at that point. It requires the same vector shape and
+masked precision in both runs. The reported quantity is
+
+```math
+\delta=m_{\rm pushed}-m_{\rm ordinary},\qquad
+\Delta\chi^2=\delta^T C^{-1}\delta .
+```
+
+A malformed vector, changed precision, nonfinite value or negative
+distance fails the check. The magnitude is advisory: it measures the
+difference at the tested settings. A further independent refinement is
+needed to assess the remaining error in the pushed calculation.
+[Shared accuracy checks](shared_test_units/suites.py)
 
 | setting | what it controls |
 |---------|------------------|
 | `accuracyboost` (cosmolike) | sizes of cosmolike's internal lookup tables, including the dyadic z grid of the power-spectrum tables: every coarser grid's nodes are a subset of every finer grid's, so a higher boost tightens the same interpolation instead of moving the nodes |
 | `integration_accuracy` (cosmolike) | global quadrature level. Each integral family selects a base Gauss–Legendre rule from its ladder. [Projection rules](cosmolike/cosmo2D.c) |
-| `internal_accuracyboost` (cosmolike) | density of the C-FAST-PT convolution grid relative to the output table the likelihood interpolates; the default 1 keeps the two grids equal (the exact single-grid path) |
+| `internal_accuracyboost` (cosmolike) | density of the C-FAST-PT convolution grid relative to the output table the likelihood interpolates; a factor of 1 keeps the two grids equal (the exact single-grid path) |
 | `lmax` (cosmolike) | highest multipole of the internal harmonic-space tables transformed into the real-space correlation functions; arcminute scales need very high multipoles |
 | `kmax_boltzmann` (cosmolike) | the k cutoff of the power spectrum the likelihood requests from CAMB |
 | `AccuracyBoost` (CAMB) | CAMB's overall accuracy multiplier: denser sampling in every internal CAMB grid, the most expensive setting |
@@ -822,30 +806,17 @@ The outer cluster-count redshift rule has a base resolution of at least
 1,024 nodes before its factor is applied. At level `0`, a counts factor
 of `1.0` uses 1,024 nodes and a factor of `2.0` uses 2,048.
 
-These settings differ in kind: `accuracyboost`, `integration_accuracy`,
-`internal_accuracyboost`, `lmax` and the CAMB sampling settings refine
-the numerical representation of a fixed model, while `kmax_boltzmann`
-and CAMB `kmax` set a physical cutoff of the supplied spectrum. None of
-them changes the model itself.
-
-When several settings move the chi2, settle them in cost order: raise
-cosmolike `accuracyboost` first (cheap), then CAMB `k_per_logint`, and
-CAMB `AccuracyBoost` last (expensive at run time, and able to
-masquerade for the cheap settings). `kmax_boltzmann` and CAMB `kmax`
-are one physical cutoff seen from two sides; move them together.
-High-accuracy evaluations take minutes.
-
-Advisory results recorded before the native quadrature extension
-(2026-10-15) pushed `integration_accuracy` into ladders whose largest
-rule was 1,024 nodes; the same pushed level now selects 8,192-node
-rules, so a re-measured delta can differ from a dated record even with
-nothing else changed. Each project's dated measurements state what was
-measured then; re-measure before quoting them as current.
+The table densities and quadrature orders refine a fixed physical
+model. The two $`k_{\max}`$ settings control the range of the input spectrum:
+`kmax_boltzmann` requests coverage on the likelihood side, and CAMB
+must supply it. The one-setting scan keeps these two settings together
+when varying the cutoff. Individual distances share a reference and
+covariance; their sum need not equal the all-settings distance.
 
 ### The N-random-models check <a name="dv_nmodels"></a>
 
-This check repeats the accuracy measurement at 50 reproducible random
-points drawn across the prior. Per point it compares the masked theory
+This check repeats the accuracy measurement at reproducible points selected
+by the survey project. Per point it compares the masked theory
 vector at the default settings, $`v_{\rm def}`$, with a stored vector
 at the pushed settings (every setting of the accuracy checks raised at
 once), $`v_{\rm high}`$, through the covariance of the retained rows $`C`$:
@@ -854,58 +825,48 @@ once), $`v_{\rm high}`$, through the covariance of the retained rows $`C`$:
 \Delta\chi^2 = (v_{\rm high} - v_{\rm def})^T C^{-1} (v_{\rm high} - v_{\rm def}),
 ```
 
-the measured default-to-pushed difference at that point (the same
-quadratic form [the zero-baseline mechanism](#dv_zero_baseline)
-reports, computed directly from the two vectors). The draws are
-seeded, so every run draws exactly the same points and the numbers
-compare across reruns and machines: model $m$ uses the seed $137 + m$,
-and the count and the seed base are the same in every project.
+the squared distance between the ordinary and pushed predictions at that
+same physical point. The project adapter (`tests/cocoa_test_utils.py`)
+names the configurations in `NMODELS_EXAMPLES` and sets
+`NMODELS_LIMIT` when it requires a maximum distance.
 
-Current-prior checks draw every sampled cosmological and nuisance
-parameter from the numbered evaluation's priors with the specified
-likelihood. A point outside the joint prior cuts is redrawn with the same
-model's random stream. The saved file includes the accepted parameters,
-resolved ordinary and pushed configurations, and masked precision. The
-check verifies the accepted points, the pushed configuration and the
-precision before evaluating the ordinary predictions.
+Both the reference generator and the check obtain their points from
+the same source. If the project provides `NMODELS_POINT_TABLES`, they
+read the saved coordinates in file order. The table records the original
+seed for each row, the seed that produced the accepted point, any
+replacement and the group whose designated coordinates are held at their
+fiducial values. The loader verifies the file hash, source-row and seed
+records, current prior cuts, and the held values before evaluating a model.
 
-For checks using frozen configurations, the draw settings live in each
-project's `tests/cocoa_test_utils.py`,
-read by the check and by the generator alike: `NMODELS_EXAMPLES` names
-the configurations checked, and `NMODELS_LIMIT` sets a pass limit on
-the deltas (`None` keeps the check advisory: the deltas only have to
-be finite). The draw reads the prior boxes of the frozen
-configuration; a project whose examples tightened a box after the
-freeze passes the narrower box to the check (`NMODELS_BOX`) instead of
-refreezing. The draw consumes the same random numbers either way, so
-an override changes only that parameter's values. With a hold list
-(`NMODELS_HOLD`), every odd model resets the listed parameters to the
-fiducial after its draw, so half of the models measure what the other
-parameters do to the accuracy; alternating keeps each model's kind
-independent of the number of models. With an amplitude cut
-(`NMODELS_AMPLITUDE_CUT`), a draw whose clustering-amplitude ratio
-$(A_s/A_{s,\rm fid})(b_i/b_{i,\rm fid})^2$ exceeds the cut in any bin
-is replaced by the next draw of the same generator, so the points
-sample the box restricted to the cut, still reproducibly.
+Without a saved input table, the generator uses reproducible random
+streams for the selected configuration. A current-prior draw samples
+the configured Cobaya priors and applies their joint cuts. A frozen-input
+draw uses the stored prior bounds and any project-specific
+`NMODELS_BOX` overrides. With `NMODELS_HOLD`, alternate frozen-input
+rows hold the designated coordinates at the fiducial. An optional
+`NMODELS_AMPLITUDE_CUT` bounds the clustering-amplitude ratio in every lens
+bin. [Point selection and validation](shared_test_units/suites.py)
 
-The minimum, median and maximum describe the 50-point sample under the
-stated priors and draw rules. Errors elsewhere in the prior can exceed
-the measured maximum.
+The minimum, median and maximum describe the accepted points under those
+selection rules. The distance elsewhere in the prior can exceed the
+sample maximum.
 
-The pushed-settings vectors are the expensive half (one model build at
-the pushed settings, then one evaluation per point), so they are
-computed once by
+The pushed-settings vectors require one model build and one evaluation
+per point. From the activated `Cocoa/` directory:
+
+**Step :one:**: Generate the pushed reference for the selected project.
 
     python ./projects/<project>/tests/generate_frozen_reference.py --nmodels
 
-and stored in `tests/frozen/nmodels_<example>.npz`, which the manifest
+The command writes `tests/frozen/nmodels_<example>.npz`, which the manifest
 pins with the rest of `frozen/`. For checks using frozen configurations,
 the file also holds the draw settings and a SHA-256 fingerprint of the
 pushed configuration. The full refreeze (`--overwrite`) keeps existing
 `nmodels_*.npz` files rather than recomputing them; `--nmodels` is
 their only writer. The check itself costs one model build at the
 default settings and one evaluation per point. Before evaluating, it
-redraws the points and requires them to equal the stored ones exactly.
+loads the input table or regenerates the draws and requires exact equality
+with the coordinates stored alongside the pushed predictions.
 The frozen-configuration checks also require the fingerprint to match.
 An input mismatch prompts regeneration with
 `generate_frozen_reference.py --nmodels`. Without a stored file the
@@ -914,9 +875,8 @@ resolved likelihood and theory blocks (path entries left out); it does
 not hash code or the contents of the files those blocks name, so a
 changed implementation or a changed same-name input file calls for its
 own regeneration decision rather than relying on automatic detection.
-To measure the accuracy
-around another fiducial or prior, change the frozen state or the draw
-settings and regenerate.
+When the intended fiducial or prior changes, review the project input
+table or draw configuration before regenerating the pushed vectors.
 
 The report streams one block per model and ends with the min/median/max
 delta chi2. The check also draws each point's delta chi2 against two
@@ -937,8 +897,8 @@ and the delta chi2 axes are logarithmic. The figure goes into the
 folder
 `COCOA_ACCURACY_NMODELS_FIGURES` names, or into the system temporary
 folder when the variable is unset, so an ordinary run changes no
-project file; its name carries the example and the seed base
-(`accuracy_nmodels_<example>_seed137.png`).
+project file. Its name carries the example and seed base; a pinned input
+table records each accepted row's actual seed.
 Current-prior checks save the plotted values alongside the PNG and
 saturate the color scale at Δχ² = 1.
 
