@@ -72,6 +72,7 @@ Each consequential operation is visible on its own line.
 | Function calls | Named parameters identify meanings whenever the callee permits names. | Several unexplained positional arguments the reader must map by memory. |
 | Staging | Named intermediate variables separate selection, conversion and validation. | One nested expression doing several operations with different failure modes. |
 | Containers | A mapping or structured sequence with three or more items puts one item per line. | A packed literal that hides keys, values, shapes or units. |
+| Signatures | A function with two or more arguments puts one argument per line, each with a short comment (meaning, unit or shape), as in C. | Several arguments packed on one line with no comment. |
 | Names | Names state the scientific quantity, its representation, its unit or its role. | One-letter names outside conventional local mathematics; names that collide with physics symbols. |
 | Errors | Validation happens before mutation, expensive set-up, or any file write. | A late check that permits partial state, or a silent fallback. |
 
