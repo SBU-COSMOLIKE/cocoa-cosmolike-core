@@ -14408,13 +14408,10 @@ void C_gg_kwindow_white_noise_ells(
     }
     // Tabulate j_l(K chi) for l = 0 .. JROWS - 1 at every node of the
     // two bins, stored by order (J[l][q], contiguous in q so the double
-    // sum below reads rows). Per node, GSL evaluates two orders exactly
-    // and the standard recurrence j_{l-1} = (2l + 1)/x j_l - j_{l+1}
-    // fills the rest downward - the numerically stable direction, since
-    // j_l grows toward small l at fixed x. The seed order leff sits in
-    // the Airy tail l - x > 20 (x/2)^(1/3) + 20, where j_l(x) has
-    // fallen below about 1e-20 of its peak; orders above leff stay at
-    // the zero the table was initialized to.
+    // sum below reads rows). Below the turning point in order (l < x)
+    // the analytic j0 and j1 seed upward recurrence. Otherwise seed
+    // downward recurrence with two GSL values. Orders above the Airy
+    // tail cutoff leff remain zero.
     const int same = (bi == bj);
     double** Jt[2] = {NULL, NULL};
     for (int side=0; side<(same ? 1 : 2); side++) {
@@ -14427,28 +14424,47 @@ void C_gg_kwindow_white_noise_ells(
       }
       for (int q=0; q<nq[b]; q++) {
         const double x = K*(q0[b] + q)*h;
-        int leff = (int) floor(x + 20.0*cbrt(0.5*x) + 20.0);
-        if (leff > JROWS - 1) {
-          leff = JROWS - 1;
+        if (!(x > 0.0) || !isfinite(x)) {
+          log_fatal("invalid white-noise Bessel argument %.17g", x);
+          exit(EXIT_FAILURE);
         }
+        // Clip the order while it is still a double. A finite k cut
+        // can put the argument above the representable integer range.
+        const double tail = floor(x + 20.0*cbrt(0.5*x) + 20.0);
+        const int leff = (int) fmin(JROWS - 1.0, tail);
         for (int l=0; l<JROWS; l++) {
           col[l] = 0.0;
         }
-        gsl_sf_result r1;
-        gsl_sf_result r0;
-        const int st1 = gsl_sf_bessel_jl_e(leff + 1, x, &r1);
-        const int st0 = gsl_sf_bessel_jl_e(leff, x, &r0);
-        if (st0 != GSL_SUCCESS || st1 != GSL_SUCCESS) {
-          bessel_failed = 1;
-        }
-        double jp = r1.val;
-        double jc = r0.val;
-        col[leff] = jc;
-        for (int l=leff; l>=1; l--) {
-          const double jm = (2.0*l + 1.0)/x*jc - jp;
-          jp = jc;
-          jc = jm;
-          col[l - 1] = jm;
+        if (x > leff + 1.0) {
+          // All retained orders are in the oscillatory region. Starting
+          // from the analytic j0 and j1 avoids GSL's high-x iteration
+          // failure when seeding its high-order continued fraction.
+          col[0] = sin(x)/x;
+          if (leff >= 1) {
+            col[1] = (col[0] - cos(x))/x;
+          }
+          for (int l=1; l<leff; l++) {
+            col[l + 1] = ((2.0*l + 1.0)/x)*col[l] - col[l - 1];
+          }
+        } else {
+          // Near the turning point and in the decaying tail, use the
+          // stable downward recursion from the two GSL seeds.
+          gsl_sf_result r1;
+          gsl_sf_result r0;
+          const int st1 = gsl_sf_bessel_jl_e(leff + 1, x, &r1);
+          const int st0 = gsl_sf_bessel_jl_e(leff, x, &r0);
+          if (st0 != GSL_SUCCESS || st1 != GSL_SUCCESS) {
+            bessel_failed = 1;
+          }
+          double jp = r1.val;
+          double jc = r0.val;
+          col[leff] = jc;
+          for (int l=leff; l>=1; l--) {
+            const double jm = (2.0*l + 1.0)/x*jc - jp;
+            jp = jc;
+            jc = jm;
+            col[l - 1] = jm;
+          }
         }
         for (int l=0; l<JROWS; l++) {
           J[l][q] = col[l];
