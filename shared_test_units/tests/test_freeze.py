@@ -145,3 +145,30 @@ freeze_main(
     assert 0 != completed.returncode
     assert "example.yaml: missing explicit CAMB extra_args" in completed.stderr
     assert '{"example1_nla": 0.25}\n' == previous.read_text()
+
+
+def test_fiducial_prediction_distance_off_the_observed_minimum(tmp_path):
+    """Two predictions can fit the observed point equally well and still differ."""
+    import numpy as np
+    from shared_test_units.harness import _fiducial_prediction_distance
+
+    measured = np.array([4.0, -2.0])
+    offset = np.array([1.0, 0.5])
+    precision = np.array([[2.0, -0.5], [-0.5, 1.0]])
+    reference = tmp_path / "ordinary.npz"
+    # Symmetric displacements give the same observed chi2. The distance
+    # between their predictions is four times either observed chi2.
+    observed_chi2 = float(offset @ precision @ offset)
+    _fiducial_prediction_distance(
+        vector=measured - offset,
+        precision=precision,
+        reference_path=reference,
+        ordinary=True,
+    )
+    distance = _fiducial_prediction_distance(
+        vector=measured + offset,
+        precision=precision,
+        reference_path=reference,
+        ordinary=False,
+    )
+    assert 4.0 * observed_chi2 == distance

@@ -74,6 +74,63 @@ EMUL2_THEORY = {
 }
 
 
+def test_resolved_emul2_providers_refuse_hidden_backends():
+    """Check the active delegates and lazy CAMB fields without loading weights."""
+    from types import SimpleNamespace
+
+    from cobaya.component import get_component_class
+    from cobaya.parameterization import Parameterization
+    from cobaya.theory import Provider
+    from shared_test_units.emulator import check_emul2_providers
+
+    # Use the installed Cocoa theory classes. initialize=False leaves their
+    # trained weights unloaded. The seven project cases initialize real weights.
+    theories = {}
+    for name in ("emulmps", "emulbaosn"):
+        cls = get_component_class(
+            name=name,
+            kind="theory",
+            allow_external=False,
+        )
+        theories[name] = cls(name=name, initialize=False)
+    matter = theories["emulmps"]
+    matter._need_cold_power = True
+    matter.cold_power = "eisenstein_hu"
+    matter.lin_source = "emul"
+    matter.boost_source = "emul"
+    matter._use_camb = False
+    matter._camb_model = None
+    suppliers = {
+        "Pk_interpolator": matter,
+        "comoving_radial_distance": theories["emulbaosn"],
+    }
+    model = SimpleNamespace(
+        theory=theories,
+        parameterization=Parameterization({"H0": {"prior": [60, 75]}}),
+        output_params=[],
+    )
+    model.provider = Provider(model=model, requirement_providers=suppliers)
+    assert check_emul2_providers(model) == {
+        "Pk_interpolator": "emulmps",
+        "comoving_radial_distance": "emulbaosn",
+        "H0": "input",
+    }
+    for field, value in (
+        ("lin_source", "camb"),
+        ("boost_source", "camb"),
+        ("_use_camb", True),
+        ("_camb_model", object()),
+    ):
+        previous = getattr(matter, field)
+        setattr(matter, field, value)
+        with pytest.raises(ValueError, match="CAMB power source or nested CAMB"):
+            check_emul2_providers(model)
+        setattr(matter, field, previous)
+    suppliers["comoving_radial_distance"] = matter
+    with pytest.raises(ValueError, match="Expected emulbaosn"):
+        check_emul2_providers(model)
+
+
 @pytest.mark.parametrize(
     "theory,reason",
     [

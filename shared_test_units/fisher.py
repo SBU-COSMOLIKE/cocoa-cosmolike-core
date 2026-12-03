@@ -2237,9 +2237,6 @@ def plot_matter_emulator_fisher(
         r"$\Delta\chi^2\geq4$",
     ]
     with plt.rc_context():
-        plt.rcParams.update(
-            {"font.family": "DejaVu Sans", "mathtext.fontset": "dejavusans"},
-        )
         amplitude = "As_1e9" if "As_1e9" in names else names[0]
         horizontal = [name for name in names if name != amplitude]
         columns = min(2, len(horizontal))
@@ -2322,10 +2319,9 @@ def plot_matter_emulator_fisher(
                     linewidths=1.2,
                     zorder=4,
                 )
-            axis.set_xlabel("$" + labels.get(name, name) + "$", fontsize=14)
+            axis.set_xlabel("$" + labels.get(name, name) + "$")
             if 0 == panel % columns:
-                axis.set_ylabel("$" + labels.get(amplitude, amplitude) + "$", fontsize=15)
-            axis.tick_params(labelsize=11)
+                axis.set_ylabel("$" + labels.get(amplitude, amplitude) + "$")
             for variable, setter in ((name, axis.set_xlim), (amplitude, axis.set_ylim)):
                 if np.all(np.isfinite(ranges[variable])):
                     setter(*ranges[variable])
@@ -2433,13 +2429,15 @@ def plot_matter_emulator_fisher(
         if title is None:
             title = titles.get(
                 str(project_name),
-                str(project_name).replace("_", " ").upper(),
+                str(project_name) if " " in str(project_name) else
+                    str(project_name).replace("_", " ").upper(),
             )
-        figure.suptitle(
-            title,
-            fontsize=18,
-            y=0.995,
-        )
+        heading = figure.suptitle(title, y=0.995)
+        figure.canvas.draw()
+        renderer = figure.canvas.get_renderer()
+        transform = figure.transFigure.inverted()
+        title_bottom = heading.get_window_extent(renderer).transformed(transform).y0
+        padding = 6. / (72. * figure.get_figheight())
         if diagnostic:
             # Below the panels, so the label never covers data.
             figure.text(
@@ -2453,23 +2451,21 @@ def plot_matter_emulator_fisher(
         legend = figure.legend(
             handles=handles,
             loc="upper center",
-            bbox_to_anchor=(0.5, 0.96),
+            bbox_to_anchor=(0.5, title_bottom - padding),
+            borderaxespad=0.,
             ncol=min(4, 2 * columns),
             frameon=False,
-            fontsize=11,
         )
         # Reserve the legend's measured height, including the extra error
         # bands. A fixed top margin clips labels in the one-panel test.
         figure.canvas.draw()
         renderer = figure.canvas.get_renderer()
         legend_box = legend.get_window_extent(renderer=renderer)
-        legend_fraction = legend_box.transformed(figure.transFigure.inverted())
-        figure.tight_layout(rect=(
-            0,
-            0,
-            1,
-            legend_fraction.y0 - 0.025,
-        ))
+        legend_bottom = legend_box.transformed(transform).y0
+        figure.tight_layout()
+        # The heading and legend already have fixed positions in the figure.
+        # Reserve their measured height once, with a small gap above the data.
+        figure.subplots_adjust(top=legend_bottom - padding)
         figure.canvas.draw()
         for axis in axes.flat:
             if axis.get_visible() and legend_box.overlaps(axis.get_window_extent()):

@@ -21,6 +21,99 @@ from .fisher import (
 )
 
 
+def check_emul2_providers(model):
+    """Inspect the theory objects and observable assignments in a built EMUL2 model.
+
+    Use before and after a likelihood evaluation. The matter emulator can lazily
+    build its own CAMB model even when Cobaya lists no top-level CAMB theory.
+    A cold spectrum obtained from its Eisenstein–Hu transfer ratio is supported.
+    The five installed theory classes below cover the audited LSST examples. An
+    additional backend (such as a baryon emulator) or observable needs a
+    separate source review. Only requested and directly supplied products appear
+    in the returned mapping.
+
+    Return the resolved mapping of observables to theory names or model inputs.
+    Raise ValueError for an unexpected theory, missing supplier or CAMB route.
+    """
+    from cobaya.component import get_component_class
+
+    products = {
+        "emulmps": (
+            "Pk_interpolator",
+            "Pk_grid",
+            "sigma8",
+            "sigma8_z",
+            "sigma8_cb_z",
+            "sigma8_theta_cb_z",
+        ),
+        "emulbaosn": (
+            "comoving_radial_distance",
+            "angular_diameter_distance",
+            "Hubble",
+            "luminosity_distance",
+            "angular_diameter_distance_2",
+        ),
+        "emulrdrag": ("rdrag",),
+        "emultheta": (
+            "H0",
+            "omegam",
+            "omegab",
+        ),
+        "emulcmb": ("Cl",),
+    }
+    for name, theory in model.theory.items():
+        if name not in products or type(theory) is not get_component_class(
+            name=name,
+            kind="theory",
+            allow_external=False,
+        ):
+            identity = f"{type(theory).__module__}.{type(theory).__name__}"
+            raise ValueError(f"Unaudited EMUL2 theory {name}: {identity}")
+    matter = model.theory.get("emulmps")
+    if matter is None:
+        raise ValueError("EMUL2 requires a matter-power emulator.")
+    if ("emul" != matter.lin_source or "emul" != matter.boost_source
+            or matter._use_camb or matter._camb_model is not None):
+        raise ValueError(
+            "The matter emulator uses a CAMB power source or nested CAMB model."
+        )
+    if matter._need_cold_power and "eisenstein_hu" != matter.cold_power:
+        raise ValueError(
+            "The cold matter spectrum requires the Eisenstein–Hu transfer ratio."
+        )
+
+    # Cobaya routes requested quantities through the Provider. Some scalar outputs
+    # only appear on the theory's output_params when no other component requests them.
+    providers = model.provider.requirement_providers
+    resolved = {}
+    for name, quantities in products.items():
+        theory = model.theory.get(name)
+        for quantity in quantities:
+            if quantity in providers:
+                if theory is None or providers[quantity] is not theory:
+                    raise ValueError(f"Expected {name} to supply {quantity}.")
+                resolved[quantity] = name
+            elif quantity in model.parameterization.input_params():
+                if "emultheta" != name:
+                    raise ValueError(f"{quantity} is a model input; expected {name}.")
+                resolved[quantity] = "input"
+            elif quantity in model.output_params:
+                if theory is None or quantity not in theory.output_params:
+                    raise ValueError(f"Expected derived {quantity} from {name}.")
+                resolved[quantity] = name
+    for quantity in providers:
+        if quantity not in resolved:
+            raise ValueError(f"Unaudited EMUL2 observable {quantity}.")
+    for quantity in (
+        "Pk_interpolator",
+        "comoving_radial_distance",
+        "H0",
+    ):
+        if quantity not in resolved:
+            raise ValueError(f"The EMUL2 model is missing its supplier of {quantity}.")
+    return resolved
+
+
 def _write_matter_emulator_json(
     path,  # destination JSON path
     value,  # numerical results to serialize
@@ -996,6 +1089,7 @@ def run_matter_emulator_prior_check(
     emulator_code_dir=None,  # directory containing the emulator implementation
     emulator_data_dir=None,  # directory containing the emulator data
     sigma8_window=None,  # optional (lower, upper) bounds on CAMB sigma8
+    project_name=None,  # optional display label on the prediction-distance figure
 ):
     """Compare a candidate matter emulator with CAMB on random cosmologies.
 
@@ -1044,6 +1138,7 @@ def run_matter_emulator_prior_check(
         Write output/reference, including reference.json, n_models broad
         draws with the stated seed, cuts and window, and 25 focused Fisher
         draws. This mode ignores points_file and local_points_file.
+      project_name = optional figure title identifying the survey and probe.
       fisher_reference = optional directory of a saved bounded Fisher model
         and contour geometry. Its validity affects only the displayed contour.
         Its recorded physics must be the standard (check_reference_physics);
@@ -2776,7 +2871,7 @@ def run_matter_emulator_prior_check(
                     output=contour_file.parent,
                     points_file=output / "points.txt",
                     distances_file=output / "distances.txt",
-                    project_name=project.name,
+                    project_name=project.name if project_name is None else project_name,
                     local_points_file=output / "local/points.txt"
                         if local_input is not None else None,
                     local_distances_file=output

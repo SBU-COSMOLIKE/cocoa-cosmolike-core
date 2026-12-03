@@ -729,7 +729,7 @@ def _nmodels_figure(
     figure_dir,  # the folder of _nmodels_figure_dir
     seed,  # the seed base of the points
     limit,  # the delta chi2 of the dashed line
-    held=None,  # results retained from the earlier evaluation
+            held=None,  # flags for points with selected parameters held fixed
     case=None,  # None, or the check's label of the example
 ):
     """Draw the N-random-models figure of one example; return its path.
@@ -847,8 +847,8 @@ def accuracy_suite(
                         shear, NLA)").
       knob_scan       = the EXAMPLES key the one-knob-at-a-time scan
                         evaluates (the method
-                        test_a0_one_knob_at_a_time, reading the
-                        "<key>_nla" reference), a tuple of keys for
+                        test_a0_one_knob_at_a_time, computing an ordinary
+                        NLA prediction), a tuple of keys for
                         one scan per example (the first keeps that
                         name, each further key adds
                         test_a0_one_knob_at_a_time_<key>), or None
@@ -896,82 +896,58 @@ def accuracy_suite(
         # setUpClass once before the first test of the class
         @classmethod
         def setUpClass(cls):
-            """Check the environment and the frozen state once for all tests.
+            """Verify the frozen inputs and create private space for ordinary vectors."""
+            import tempfile
 
-            Runs once, before the first test of the class: it moves
-            to ROOTDIR (the Cocoa/ folder; the frozen configurations
-            name paths relative to it), verifies every frozen file
-            against the SHA-256 manifest (an edited frozen state must
-            fail loudly before any physics runs), and loads the
-            frozen reference chi2 values.
-
-            Arguments:
-              cls = this test class (the classmethod decorator passes
-                    the class itself, not an instance).
-
-            Returns:
-              nothing; cls.reference holds the dictionary of
-              frozen/reference_chi2.json: {"<example>_nla" or
-              "<example>_tatt": reference chi2} plus a "_meta" entry.
-
-            Raises:
-              RuntimeError when ROOTDIR is not set (start_cocoa.sh
-              was not sourced); AssertionError when a frozen file
-              differs from the manifest.
-            """
             u.require_cocoa_environment()
             u.verify_frozen()
-            cls.reference = u.load_reference()
+            scratch = tempfile.TemporaryDirectory(prefix="cocoa_fiducial_vectors_")
+            cls.addClassCleanup(scratch.cleanup)
+            cls.reference_dir = scratch.name
+            cls.reference_paths = {}
+
+        def _ordinary_vector(
+            self,
+            example,  # frozen configuration key
+            tatt,  # True selects the tidal-alignment and tidal-torquing model
+        ):
+            """Evaluate once per probe and IA model, including single-test runs."""
+            key = (example, tatt)
+            if key not in self.reference_paths:
+                suffix = "tatt" if tatt else "nla"
+                path = os.path.join(self.reference_dir, f"{example}_{suffix}.npz")
+                u._run_isolated(
+                    function="prediction",
+                    example=example,
+                    tatt=tatt,
+                    reference_path=path,
+                )
+                self.reference_paths[key] = path
+            return self.reference_paths[key]
 
         def _accuracy_check(
             self,
-            check,  # the advisory label (e.g. "A1") for the report
-            example,  # a key of u.EXAMPLES (non-emulated configurations only)
-            tatt,  # activate the tidal-alignment and tidal-torquing model
-            label,  # one line naming the probe and IA model
+            check,  # advisory check identifier
+            example,  # frozen configuration key
+            tatt,  # True selects the tidal-alignment and tidal-torquing model
+            label,  # probe and IA model shown in the report
         ):
-            """Evaluate one configuration at high accuracy and report.
+            """Compare ordinary and pushed predictions at the same frozen point.
 
-            u.single_model_chi2(..., high_accuracy=True) starts a
-            worker subprocess (a fresh python process, so no
-            cosmolike state of another model can reach it) that loads
-            the frozen configuration, applies the high-accuracy
-            settings on top of it, builds the cobaya model, evaluates
-            the chi2 at the frozen point, and hands it back as a
-            float. The default-settings value is the frozen
-            reference, so the printed difference is a refinement
-            comparison at the frozen point: the measured sensitivity
-            of the chi2 to pushing every numerical setting under the
-            same physical model. It estimates the defaults' numerical
-            error; the pushed settings are a finer calculation, not
-            the continuum answer.
-
-            Arguments:
-              check   = the advisory label (e.g. "A1") for the
-                        report.
-              example = a key of u.EXAMPLES (non-emulated
-                        configurations only).
-              tatt    = True evaluates the TATT variant against the
-                        TATT-generated data vector, False the NLA
-                        one.
-              label   = one line naming the probe and IA model.
-
-            Returns:
-              nothing; the delta is printed and nothing is asserted.
+            Both workers use the same mask, precision, physical parameters and
+            likelihood. Their dimensionless distance is delta.T @ precision @
+            delta, where delta is the difference of the two theory vectors.
             """
-            chi2_high = u.single_model_chi2(
-                example,
-                tatt,
+            distance = u._run_isolated(
+                function="prediction",
+                example=example,
+                tatt=tatt,
                 high_accuracy=True,
+                reference_path=self._ordinary_vector(example=example, tatt=tatt),
             )
-            # `"tatt" if tatt else "nla"` picks the reference-key
-            # suffix, the naming the frozen reference file uses
-            suffix = "tatt" if tatt else "nla"
-            default_ref = self.reference[f"{example}_{suffix}"]
-            u.report_accuracy(
-                f"{check}: {label}",
-                chi2_high,
-                default_ref,
+            print(
+                f"  {check}: {label}: prediction delta chi2 = {distance:.6g}",
+                flush=True,
             )
 
     # the A-check methods: one small closure per roster row, named
@@ -1012,38 +988,23 @@ def accuracy_suite(
 
     def make_scan(example):
         def test_a0_one_knob_at_a_time(self):
-            """K scan: each accuracy knob alone (check A0).
-
-            Advisory: each knob's chi2 and its difference to the
-            frozen default reference print as the scan runs, on the
-            NLA configuration the project binds for the scan. A knob
-            whose delta rivals the all-knobs delta is the driver; a
-            knob whose delta explodes (orders of magnitude beyond the
-            others) signals an interface breakdown, not a numerics
-            improvement.
-            """
-            default_ref = self.reference[f"{example}_nla"]
-            print("", flush=True)
-            # each entry is (label, likelihood overrides, camb
-            # overrides); the two _ discard the overrides, only the
-            # label is needed here (the worker looks the knob up
-            # again by its label)
+            """Report each knob's prediction distance from one ordinary NLA vector."""
+            reference = self._ordinary_vector(example=example, tatt=False)
             for (
                 label,
                 _,
                 _,
             ) in u.ACCURACY_KNOBS:
-                chi2 = u.single_model_chi2(
-                    example,
-                    False,
+                distance = u._run_isolated(
+                    function="prediction",
+                    example=example,
+                    tatt=False,
                     knob=label,
+                    reference_path=reference,
                 )
-                # with several scans, each line names its example
-                tag = f"{example}: " if 1 < len(scans) else ""
-                u.report_knob(
-                    tag + label,
-                    chi2,
-                    default_ref,
+                print(
+                    f"  {example}, {label}: prediction delta chi2 = {distance:.6g}",
+                    flush=True,
                 )
         return test_a0_one_knob_at_a_time
 
@@ -1716,7 +1677,7 @@ def nonlinear_suite(
     name,  # the class name to build
     cases,  # nonlinear-spectrum configurations to check
 ):
-    """Build the Halofit-vs-EuclidEmulator2 advisory class.
+    """Build the HMCode2020 and EuclidEmulator2 comparison class.
 
     Arguments:
       u     = the project's cocoa_test_utils module.
@@ -1733,18 +1694,13 @@ def nonlinear_suite(
     """
 
     class TestNonlinear(unittest.TestCase):
-        """Halofit scored against EE2, one advisory check per probe.
+        """Compare HMCode2020 predictions with gravity-only EE2.
 
-        Each check evaluates the probe's data vector with both
-        nonlinear-P(k) sources at the ten fixed cosmologies of
-        u.NONLINEAR_COMPARISON_POINTS and reports, per cosmology, the
-        chi2 of the Halofit vector against the EE2 vector (the EE2
-        vector is that cosmology's fiducial, so the baseline is zero
-        by construction). Advisory: the printed report is the
-        product, and the only assertion is structural. The checks
-        read the --mask option (conftest.py). setUpClass loads no
-        reference chi2: the frozen state only supplies the
-        configuration and the data files.
+        The two HMCode runs use gravity only and AGN feedback at
+        log10(T_AGN/K)=7.7. Each uses the same ten cosmologies, EE2
+        predictions and mask. The squared distances describe differences
+        between physical models. The test saves them for redrawing and
+        checks that every cosmology produced a finite, nonnegative score.
         """
 
         @classmethod
@@ -1760,18 +1716,44 @@ def nonlinear_suite(
         label,  # description of the nonlinear-spectrum comparison
     ):
         def test(self):
+            from pathlib import Path
+
+            import numpy as np
+
             mask = os.environ.get("COCOA_FASTPT_MASK", "frozen")
-            dchi2s = u.halofit_vs_ee2_dchi2s(example, mask=mask)
-            u.report_nonlinear_comparison(
-                f"{advisory}: {label}, NLA, mask {mask}): HALOFIT "
-                "vs EE2 at 10 fixed cosmologies",
-                dchi2s,
+            distances = u._H.nonlinear_model_distances(example=example, mask=mask)
+            points = u.NONLINEAR_COMPARISON_POINTS
+            columns = []
+            for key in ("omegam", "ns", "As_1e9"):
+                columns.append([point[key] for point in points])
+            for method in ("mead2020", "mead2020_feedback"):
+                scores = np.asarray(distances[method])
+                self.assertEqual(scores.shape, (len(points),))
+                self.assertTrue(
+                    np.all(np.isfinite(scores)), f"{method}: nonfinite distance",
+                )
+                self.assertTrue(np.all(0 <= scores), f"{method}: negative distance")
+                u.report_nonlinear_comparison(
+                    label=f"{advisory}: {label}, NLA, mask {mask}): {method} vs EE2",
+                    dchi2s=scores,
+                )
+                columns.append(scores)
+            # Separate masks and probes retain independent, reusable records.
+            chains = Path(u.TESTS_DIR).parent / "chains"
+            directory = chains / "nonlinear_comparison" / mask
+            directory.mkdir(parents=True, exist_ok=True)
+            path = directory / f"nonlinear_{example}.txt"
+            np.savetxt(
+                fname=path,
+                X=np.column_stack(columns),
+                header=(
+                    "omegam ns As_1e9 delta_chi2_hmcode2020 "
+                    "delta_chi2_hmcode2020_feedback"
+                ),
             )
-            self.assertEqual(len(dchi2s),
-                             len(u.NONLINEAR_COMPARISON_POINTS))
+            print(f"Nonlinear comparison table: {path}", flush=True)
         test.__name__ = method_name
-        test.__doc__ = (f"{advisory}: Halofit scored against EE2 at "
-                        "ten cosmologies, advisory.\n        ")
+        test.__doc__ = f"{advisory}: compare both HMCode2020 predictions with EE2."
         return test
 
     for row in cases:

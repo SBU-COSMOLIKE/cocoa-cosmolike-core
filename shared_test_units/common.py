@@ -1648,61 +1648,21 @@ def report_emul2_advisory(
     chi2,  # the emulator chi2 computed in this run
     frozen_ref,  # the frozen emulator reference chi2
     exact_ref,  # the non-emulated reference chi2
-    limit,  # maximum prediction distance permitted by the advisory
+    limit,  # historical score threshold retained for existing callers
 ):
-    """Print one EMUL2 accuracy check: measurements and an agreement verdict.
+    """Report the installed EMUL2 score and drift from its frozen score.
 
-    There is no pass/fail here. An emulator is an approximation, so
-    the useful outputs are the numbers themselves: the change against
-    the frozen emulator reference (nonzero: the installed emulator no
-    longer reproduces the chi2 it gave at freeze time), the
-    difference against the non-emulated reference calculation at the
-    same cosmology, and a verdict saying whether that difference
-    stays below the threshold. The non-emulated counterpart is itself
-    a numerical model (the frozen pipeline without the emulator), so
-    the number measures agreement between two calculations at this
-    one configuration, mask and covariance - not a general accuracy
-    certificate - and the printed verdict claims agreement or
-    disagreement at this configuration only. Emulated configuration
-    and non-emulated counterpart both evaluate the counterpart's
-    synthetic NLA vector (see load_frozen_info), and the
-    counterpart's own reference is 0.000000 there by construction, so
-    |emulator - non-emulated| is the disagreement at the same data
-    and nothing else.
-
-    Arguments:
-      label      = one line naming the emulated configuration.
-      chi2       = the emulator chi2 computed in this run.
-      frozen_ref = the frozen emulator reference chi2.
-      exact_ref  = the non-emulated reference chi2 (from the matching
-                   example's frozen reference).
-      limit      = the threshold on |chi2 - exact_ref| that separates
-                   the two printed verdicts.
-
-    Returns:
-      |chi2 - exact_ref|, the difference the printed verdict reports.
+    The last two arguments and the return value preserve the calling
+    convention used by older projects. The returned absolute difference
+    of observed-data scores does not measure emulator prediction accuracy.
     """
     drift = chi2 - frozen_ref
-    delta_exact = abs(chi2 - exact_ref)
-    if delta_exact < limit:
-        verdict = f"agrees at this configuration (|delta chi2| < {limit})"
-    else:
-        verdict = f"does not agree at this configuration (|delta chi2| >= {limit})"
-    # one multi-line f-string; the drift prints at :+.6f (fixed six
-    # decimals, sign always shown)
     print(
-        f"""
-{'-' * 66}
-EMUL2 ADVISORY: {label}
-  chi2 (this run, emulator)   = {chi2:.6f}
-  frozen emulator reference   = {frozen_ref:.6f}  (drift {drift:+.6f})
-  non-emulated reference      = {exact_ref:.6f}
-  |emulator - non-emulated|   = {delta_exact:.6f}   (threshold: {limit})
-  -> {verdict}
-{'-' * 66}""",
+        f"  {label}: EMUL2 chi2 = {chi2:.6f}, "
+        f"frozen EMUL2 chi2 = {frozen_ref:.6f}, drift = {drift:+.6f}",
         flush=True,
     )
-    return delta_exact
+    return abs(chi2 - exact_ref)
 
 
 def report_emul2_race(
@@ -1742,19 +1702,18 @@ EMUL2 ADVISORY: {label}
 
 def report_nonlinear_comparison(
     label,  # one line naming the example, probe, and mask
-    dchi2s,  # the per-cosmology list from halofit_vs_ee2_dchi2s
+    dchi2s,  # one squared prediction distance per fixed cosmology
 ):
-    """Print the Halofit-vs-EE2 sweep as a readable block (advisory).
+    """Print the nonlinear prescription's distances from EE2.
 
     One row per cosmology with its drawn parameters and the chi2 of
-    the Halofit vector against the EE2 vector, then the max and the
+    the selected prediction against the EE2 prediction, then the max and the
     median. There is no pass limit: the caller only checks that
     every cosmology produced a number.
 
     Arguments:
       label  = one line naming the example, probe, and mask.
-      dchi2s = the per-cosmology list from halofit_vs_ee2_dchi2s,
-               index-aligned with NONLINEAR_COMPARISON_POINTS.
+      dchi2s = squared distances in the order of NONLINEAR_COMPARISON_POINTS.
 
     Returns:
       nothing; the report goes to stdout.
@@ -1768,7 +1727,7 @@ def report_nonlinear_comparison(
             f"  cosmology {i:2d}: omegam = {cosmology['omegam']:.6f}"
             f"  ns = {cosmology['ns']:.6f}"
             f"  As_1e9 = {cosmology['As_1e9']:.6f}"
-            f"   dchi2(HALOFIT vs EE2) = {d:.4f}",
+            f"   delta chi2 = {d:.4f}",
             flush=True,
         )
     print(f"  max dchi2    = {max(dchi2s):.4f}   (advisory; no pass "

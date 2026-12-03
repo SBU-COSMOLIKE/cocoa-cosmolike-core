@@ -63,7 +63,11 @@ child's environment.
 
 THE ZERO-BASED COMPARISONS
 
-Three families of checks refuse to compare chi2 values taken against
+The numerical-accuracy checks compare the ordinary and refined theory vectors
+at fixed physical parameters using the survey precision. Their squared distance
+vanishes when the predictions agree, including away from an observed-data minimum.
+
+Other families of checks also avoid comparing chi2 values taken against
 shipped data far from its minimum, where the chi2 responds LINEARLY
 to tiny numerical changes and a harmless rounding-level shift reads
 as an alarming difference:
@@ -395,7 +399,7 @@ _WORKER_DRIVER = (
     "'cocoa_test_utils_worker', sys.argv[1])\n"
     "module = importlib.util.module_from_spec(spec)\n"
     "spec.loader.exec_module(module)\n"
-    "module._worker(*sys.argv[2:9])\n"
+    "module._worker(*sys.argv[2:])\n"
 )
 
 # The setting-sequence worker's driver: the same file-path import, then
@@ -408,6 +412,38 @@ _SEQUENCE_DRIVER = (
     "spec.loader.exec_module(module)\n"
     "module._sequence_worker(sys.argv[2], sys.argv[3])\n"
 )
+
+
+def _fiducial_prediction_distance(
+    vector,  # current theory vector in full probe order
+    precision,  # masked inverse survey covariance
+    reference_path,  # private ordinary prediction and precision file
+    ordinary,  # True saves the ordinary prediction before any refinement
+):
+    """Save the ordinary vector or measure a refinement in the same metric."""
+    import numpy as np
+
+    if 1 != vector.ndim or (vector.size, vector.size) != precision.shape:
+        raise ValueError("Prediction and masked precision have incompatible shapes.")
+    if not np.isfinite(vector).all() or not np.isfinite(precision).all():
+        raise ValueError("Nonfinite fiducial prediction or masked precision.")
+    if ordinary:
+        np.savez(
+            reference_path,
+            vector=vector,
+            precision=precision,
+        )
+        return 0.0
+
+    with np.load(reference_path, allow_pickle=False) as baseline:
+        if vector.shape != baseline["vector"].shape:
+            raise ValueError("The refinement changed the fiducial vector shape.")
+        np.testing.assert_array_equal(precision, baseline["precision"])
+        delta = vector - baseline["vector"]
+    distance = float(delta @ precision @ delta)
+    if not np.isfinite(distance) or 0 > distance:
+        raise ValueError(f"Invalid fiducial prediction distance {distance}.")
+    return distance
 
 
 # ---- setting sequences: the named settings changes --------------------------
@@ -1582,6 +1618,7 @@ class CocoaTestHarness:
         knob=None,  # None, or the label of one ACCURACY_KNOBS entry
         baryon=None,  # baryonic-feedback choice for this evaluation
         fastpt=False,  # perturbation-theory implementation selected for this run
+        reference_path=None,  # private ordinary-vector file for accuracy checks
     ):
         """Evaluate single_model_chi2's quantity in-process (worker side).
 
@@ -1604,7 +1641,11 @@ class CocoaTestHarness:
                     nonlinear power spectrum
                     (test_accuracy_baryons.py).
 
+          reference_path = accuracy checks save the ordinary prediction here, or
+                    compare a refinement with it at the same physical point.
+
         Returns:
+          the prediction distance when reference_path is supplied. Otherwise,
           the chi2 as a float, or None when, with a baryon method
           enabled, the evaluation returned a non-finite chi2. The
           usual cause is the method rejecting the frozen fiducial (a
@@ -1679,7 +1720,40 @@ class CocoaTestHarness:
                 return evaluate_chi2(model, point)
             except AssertionError:
                 return None
-        return evaluate_chi2(model, point)
+        chi2 = evaluate_chi2(model, point)
+        if reference_path is None:
+            return chi2
+
+        import importlib
+        import numpy as np
+
+        # Recover the scored vector at full precision. The model's text export
+        # rounds each entry. Include fixed and derived input parameters when
+        # asking the likelihood for the prediction again at the evaluated point.
+        like = model.likelihood[self.examples[example]["likelihood"]]
+        if hasattr(like, "last_datavector"):
+            vector = np.array(like.last_datavector, copy=True)
+        else:
+            sampled = model.parameterization.check_sampled(point)
+            inputs = model.parameterization.to_input(sampled_params_values=sampled)
+            vector = np.asarray(like.get_datavector(**inputs))
+        np.testing.assert_allclose(
+            -2.0 * like.compute_logp(datavector=vector),
+            chi2,
+            rtol=1.e-12,
+            atol=1.e-8,
+        )
+        ci = importlib.import_module(self.interface_module)
+        if getattr(like, "has_clusters", False):
+            precision = np.asarray(ci.get_inv_cov_masked_cluster())
+        else:
+            precision = np.asarray(ci.get_inv_cov_masked())
+        return _fiducial_prediction_distance(
+            vector=vector,
+            precision=precision,
+            reference_path=reference_path,
+            ordinary=not high_accuracy and knob is None,
+        )
 
     def _ten_in_a_row_impl(
         self,
@@ -2523,13 +2597,14 @@ class CocoaTestHarness:
 
     def _worker(
         self,
-        function,  # "single" or "single_fastpt"
+        function,  # worker action, including "single" or "prediction"
         example,  # a key of the project's EXAMPLES table
         tatt,  # "1" for the TATT variant, "0" for NLA
         high_accuracy,  # "1" for the pushed numerical settings, "0" not
         knob,  # an ACCURACY_KNOBS label evaluated alone
         baryon,  # baryonic-feedback choice for this evaluation
         result_path,  # file the result is written into as json
+        reference_path="",  # private ordinary-vector file for accuracy comparisons
     ):
         """Worker-side entry: run one evaluation and save the numbers.
 
@@ -2549,6 +2624,7 @@ class CocoaTestHarness:
           baryon        = a BARYON_METHODS label switching the bfmt
                           theory block on, or the empty string for
                           none.
+          reference_path = ordinary-vector file, used only for "prediction".
           result_path   = file the result is written into as json;
                           the parent reads it back. Progress prints
                           go to the inherited stdout, so the terminal
@@ -2568,7 +2644,7 @@ class CocoaTestHarness:
         # booleans
         tatt = "1" == tatt
         high_accuracy = "1" == high_accuracy
-        if function in ("single", "single_fastpt"):
+        if function in ("single", "single_fastpt", "prediction"):
             # `knob or None` turns the empty string (no knob) into
             # None: `or` hands back its second operand when the first
             # is empty. The fastpt flag rides in the function name
@@ -2580,6 +2656,7 @@ class CocoaTestHarness:
                 knob=knob or None,
                 baryon=baryon or None,
                 fastpt=("single_fastpt" == function),
+                reference_path=reference_path or None,
             )
         elif "bdelta" == function:
             value = self._baryon_accuracy_delta_impl(baryon,
@@ -2817,12 +2894,13 @@ class CocoaTestHarness:
 
     def _run_isolated(
         self,
-        function,  # "single", "race", "race_ee2", "bdelta", or "bdrift" (see _worker)
+        function,  # worker action implemented by _worker
         example,  # a key of the project's EXAMPLES table
         tatt,  # True for the TATT variant
         high_accuracy=False,  # True for the pushed numerical settings
         knob=None,  # an ACCURACY_KNOBS label evaluated alone, or None
         baryon=None,  # a BARYON_METHODS label, or None
+        reference_path=None,  # private ordinary-vector file for "prediction"
     ):
         """Spawn one worker subprocess and hand back its result.
 
@@ -2841,6 +2919,8 @@ class CocoaTestHarness:
           knob          = an ACCURACY_KNOBS label evaluated alone, or
                           None.
           baryon        = a BARYON_METHODS label, or None.
+          reference_path = a temporary file shared by one ordinary prediction and
+                           its refinements for a "prediction" worker.
 
         Returns:
           the json value the worker wrote: a float for "single"
@@ -2856,6 +2936,8 @@ class CocoaTestHarness:
         import subprocess
         import sys
 
+        if ("prediction" == function) != bool(reference_path):
+            raise ValueError("A prediction worker requires an ordinary-vector file.")
         # delete=False keeps the file when the with block closes it:
         # only a fresh unique NAME is needed here; the worker writes
         # the file and the finally below removes it
@@ -2890,6 +2972,7 @@ class CocoaTestHarness:
                 knob or "",
                 baryon or "",
                 result_path,
+                reference_path or "",
             ],
             env=environment,
         )
@@ -3673,11 +3756,12 @@ class CocoaTestHarness:
         label=None,  # the file-name tag of this block's printed vectors
         vectors_dir=None,  # the directory the per-cosmology vectors are printed into
         reference_label=None,  # None to only print vectors
-        mask="frozen",  # a fastpt_masks entry: "frozen"
+        mask="frozen",  # dataset supplying the analysis mask and covariance
+        prescription=None,  # CAMB halofit_version, or None for the frozen settings
     ):
         """Run the ten-cosmology sweep on ONE nonlinear-P(k) source.
 
-        The worker half of the Halofit-vs-EE2 advisory checks
+        The worker half of the nonlinear-power advisory checks
         (NL1/NL2). Builds the frozen NLA configuration with one
         nonlinear-P(k) source selected (non_linear_emul 1 =
         EuclidEmulator2, 2 = CAMB's HMCode2020) and evaluates
@@ -3706,9 +3790,11 @@ class CocoaTestHarness:
         Arguments:
           example = a key of the project's EXAMPLES table; NL1 uses
                     the cosmic-shear example, NL2 the 3x2pt one.
-          emul    = the likelihood's non_linear_emul: 1 evaluates
-                    with EuclidEmulator2, 2 with CAMB's HMCode2020
-                    (halofit_version mead2020).
+          emul    = 1 for EE2's boost below z=10 and CAMB above it,
+                    2 for CAMB's nonlinear spectrum at every redshift.
+          prescription = CAMB's halofit_version. The feedback calculation
+                    uses mead2020_feedback and log10(T_AGN/K) = 7.7.
+                    None keeps the source example's CAMB settings.
           label   = the file-name tag of this block's printed
                     vectors ("ee2", "halofit").
           vectors_dir = the directory the per-cosmology vectors are
@@ -3746,7 +3832,7 @@ class CocoaTestHarness:
                 f"mask {mask!r} is not offered by this project; the "
                 f"choices are {self.fastpt_masks}",
             )
-        code = "EE2" if 1 == emul else "HALOFIT"
+        code = "EE2" if 1 == emul else (prescription or "frozen CAMB")
         print(
             f"  building model ({example}, NLA, {code}, "
             f"mask {mask}) ...",
@@ -3756,6 +3842,23 @@ class CocoaTestHarness:
         likelihood_block = info["likelihood"][
             self.examples[example]["likelihood"]]
         likelihood_block["non_linear_emul"] = emul
+        if prescription is not None:
+            # EE2 multiplies linear CAMB power by its gravity-only boost
+            # below z=10 and uses gravity-only HMCode2020 above that range.
+            camb = info["theory"]["camb"]["extra_args"]
+            if likelihood_block.get("external_baryon_suppression", False):
+                raise ValueError(
+                    f"{example}: disable external_baryon_suppression when comparing "
+                    "nonlinear prescriptions."
+                )
+            if "HMCode_logT_AGN" in camb:
+                raise ValueError(
+                    f"{example}: the input already sets HMCode_logT_AGN; "
+                    "the comparison needs a gravity-only baseline."
+                )
+            camb["halofit_version"] = prescription
+            if "mead2020_feedback" == prescription:
+                camb["HMCode_logT_AGN"] = 7.7
         if "frozen" != mask:
             # the variant descriptor follows the fastpt_masks naming
             # rule; its data vector is never read by the metric
@@ -3852,6 +3955,7 @@ class CocoaTestHarness:
         vectors_dir,  # directory containing the stored prediction vectors
         reference_label,  # label of the reference prediction
         mask,  # data-vector entries selected for the comparison
+        prescription=None,  # optional CAMB halofit_version for this worker
     ):
         """Run one _nonlinear_comparison_block in a fresh subprocess.
 
@@ -3863,7 +3967,7 @@ class CocoaTestHarness:
         _nonlinear_comparison_block.
 
         Arguments:
-          example, emul, label, vectors_dir, reference_label, mask =
+          example, emul, label, vectors_dir, reference_label, mask, prescription =
                     forwarded to _nonlinear_comparison_block.
 
         Returns:
@@ -3889,7 +3993,8 @@ class CocoaTestHarness:
             f"result = u._nonlinear_comparison_block({example!r}, "
             f"emul={emul!r}, label={label!r}, "
             f"vectors_dir={vectors_dir!r}, "
-            f"reference_label={reference_label!r}, mask={mask!r})\n"
+            f"reference_label={reference_label!r}, mask={mask!r}, "
+            f"prescription={prescription!r})\n"
             f"with open({out_path!r}, 'w') as f:\n"
             "    json.dump(result, f)\n"
         )
@@ -3947,28 +4052,69 @@ class CocoaTestHarness:
           subprocess.CalledProcessError when a block's worker fails
           (_run_nonlinear_comparison_worker).
         """
-        vectors_dir = tempfile.mkdtemp(
-            prefix="cocoa_nonlinear_vectors_")
-        try:
+        results = self.nonlinear_model_distances(
+            example=example,
+            mask=mask,
+            prescriptions=(None,),
+        )
+        return results[None]
+
+    def nonlinear_model_distances(
+        self,
+        example,  # project example providing the fiducial and data covariance
+        mask="frozen",  # selected scale cuts
+        prescriptions=("mead2020", "mead2020_feedback"),  # nonlinear CAMB models
+    ):
+        """Compare the requested nonlinear spectra with one EE2 sweep.
+
+        The default evaluates ten shared cosmologies per prescription,
+        changing only the nonlinear power. Feedback uses log10(T_AGN/K)=7.7.
+        Each prediction difference is scored with the masked inverse
+        covariance. The returned lists follow NONLINEAR_COMPARISON_POINTS.
+        The legacy two-model check requests a single None to keep the
+        source example's CAMB settings.
+        """
+        reference = "mead2020"
+        if (None,) == prescriptions:
+            reference = None
+        results = {}
+        with tempfile.TemporaryDirectory(prefix="cocoa_nonlinear_") as directory:
             self._run_nonlinear_comparison_worker(
-                example,
+                example=example,
                 emul=1,
                 label="ee2",
-                vectors_dir=vectors_dir,
+                vectors_dir=directory,
                 reference_label=None,
                 mask=mask,
+                prescription=reference,
             )
-            halofit = self._run_nonlinear_comparison_worker(
-                example,
-                emul=2,
-                label="halofit",
-                vectors_dir=vectors_dir,
-                reference_label="ee2",
-                mask=mask,
-            )
-        finally:
-            shutil.rmtree(vectors_dir, ignore_errors=True)
-        return halofit["dchi2_vs_reference"]
+            for method in prescriptions:
+                result = self._run_nonlinear_comparison_worker(
+                    example=example,
+                    emul=2,
+                    label=method or "halofit",
+                    vectors_dir=directory,
+                    reference_label="ee2",
+                    mask=mask,
+                    prescription=method,
+                )
+                results[method] = result["dchi2_vs_reference"]
+            if "mead2020" in results and "mead2020_feedback" in results:
+                import numpy as np
+
+                for index in range(1, 1 + len(NONLINEAR_COMPARISON_POINTS)):
+                    suffix = f"_point{index:02d}.modelvector"
+                    plain = os.path.join(directory, "mead2020" + suffix)
+                    feedback = os.path.join(directory, "mead2020_feedback" + suffix)
+                    if not np.array_equal(
+                        _load_datavector(plain), _load_datavector(feedback),
+                    ):
+                        break
+                else:
+                    raise ValueError(
+                        "HMCode feedback changed none of the ten data vectors."
+                    )
+        return results
 
 
 # =============================================================================

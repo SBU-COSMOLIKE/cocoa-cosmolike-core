@@ -486,7 +486,7 @@ def random_models_triangle(
     path,  # the PNG path to write
     limit,  # the delta chi2 of the dashed line
     colorbarlabel,  # the text of the color bar
-    held=None,  # results retained from the earlier evaluation
+    held=None,  # flags for points with selected parameters fixed at the fiducial
     label=None,  # None, or the text naming the case
     color_ceiling=NMODELS_COLOR_CEILING,  # upper delta chi-squared color limit
     data_path=None,  # file containing the selected cosmological points
@@ -516,9 +516,8 @@ def random_models_triangle(
     Omega_m panel only.
 
     Models flagged in `held` are drawn as black-edged diamonds. The
-    fixed legend says only what was done - the hold list was reset to
-    the frozen point - and names no parameters, so the actual hold
-    list belongs in `label`. With the usual hold list (Omega_m, A_s
+    legend identifies this group; the accompanying explanation lists
+    the fixed parameters. With the usual hold list (Omega_m, A_s
     and the biases) the diamonds stack at Omega_m = fiducial and
     amplitude ratio 1, and the height of the stack is the error the
     other parameters cause.
@@ -626,13 +625,13 @@ def random_models_triangle(
             ~held_mask,
             "o",
             "white",
-            "all box-prior parameters drawn",
+            "Cosmology and nuisance parameters varied",
         ),
         (
             held_mask,
             "D",
             "black",
-            "hold list reset to the frozen point",
+            "Selected parameters fixed at the fiducial",
         ),
     ):
         indices = np.nonzero(mask)[0]
