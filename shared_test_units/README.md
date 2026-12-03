@@ -130,6 +130,29 @@ imply close predictions. Checks comparing two physics prescriptions, such
 as two nonlinear matter-power models, can show real modeling differences.
 [Data-vector comparisons in the core guide](../README.md#dv_checks)
 
+Choose ordinary MCMC, evaluate, Nautilus, minimization and profile settings
+using **25 focused and 25 broad-prior joint cosmology and nuisance draws**
+for each configuration. Save seeds and coordinates, reuse the same points
+across candidates, and keep known failures as separate checks. Compare each
+candidate with a stable higher-accuracy prediction at exactly the same
+parameters. The cheapest tested setting with $`\Delta\chi^2<0.2`$ at every
+focused point is suitable for ordinary use. Use posterior draws when
+available, or draw from the bounded Fisher approximation and retain the
+entire row. A nuisance parameter can amplify a small numerical error even
+when the cosmology lies near the center of a two-dimensional contour.
+
+Try inexpensive probe-specific controls before a global increase. After
+one warm-up, measure mean runtime over ten changing points for each
+accuracy-qualified candidate. Use the same inputs, installation and actual
+OpenMP thread count with one BLAS thread. Compare costs on that host and
+apply any YAML change explicitly.
+
+Also measure the error at broad-prior extremes. Report any misses, their
+coordinates and the cost and accuracy of a higher setting for reevaluating
+such points. A miss confined to the tails calls for checking the affected
+region before using it for inference. Repeated-call and thread-count checks
+address determinism separately.
+
 In `accuracy_suite`, A0 varies one numerical setting at the frozen
 fiducial. The all-settings checks use the same probe, nuisance point and
 masked precision with the project's pushed settings. The worker checks
@@ -164,10 +187,13 @@ domain requirements and prior cuts. The shared comparison uses
 $`0.2<\Omega_m<0.475`$ and $`0.89\le n_s\le1.04`$. A narrower
 project prior or training limit further restricts the allowed points.
 
-For LSST Y1, the E5 check reads a broad table of 50 saved points and a
-focused table of 25 per probe from `tests/fisher_reference/`. It evaluates
-fresh predictions at those points. Stored Fisher contours guide the focused
-study and its plot. E5 reads those contours directly.
+LSST Y1 stores its joint inputs in `tests/fisher_reference/` for shear
+and its `3x2pt/` subdirectory for the joint probe. The standard driver
+reads `prior_25_joint.txt` and `focused_25_joint.txt`. Both routes see the
+same complete coordinates. The bounded Fisher approximation supplies the
+focused draws and plotted contours. E5 reads these inputs directly.
+A comparison that varies cosmology while holding nuisances fixed measures
+only that restricted part of the emulator response.
 Its advisory report identifies large distances and invalid candidate
 predictions. Missing emulator installations can skip the test. Failure to
 produce a required CAMB prediction or any valid matched pair is an error.
@@ -184,8 +210,13 @@ physical model, fiducial and parameter list.
 
 **The full baseline.** Write $`J`$ for the matrix whose column $`i`$ is the
 derivative of the predicted data vector with respect to parameter $`i`$.
-The ordinary single-step screen obtains a full baseline Fisher matrix at
-the specified finite-difference spacing for each numerical column.
+The single-step screen obtains a full baseline Fisher matrix at the
+specified finite-difference spacing for each numerical column. Use the
+ordinary native and CAMB controls and keep the ordinary non-Limber cap.
+Disable both non-Limber early exits at every derivative stage, including
+the baseline. The short global High/Higher/Highest sequence refines only
+selected columns. Reserve the local-multiplier cost search for ordinary
+sampling. Each saved FoM ratio describes the baseline that produced it.
 
 ```math
 F_0=J^{\mathsf T}P J+F_{\rm prior}.

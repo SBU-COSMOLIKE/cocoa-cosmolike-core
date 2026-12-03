@@ -8,9 +8,6 @@ interface), so they run in seconds:
     sigma8, an exception), so the scoring run records the failure;
   - test_window_draws_cap: a window no candidate enters stops after
     20 n_models candidates;
-  - test_focused_redraws_stay_inside: Gaussian redraws of focused points
-    lie inside the prior box, omegabh2 < 0.035 and the emulator support
-    cuts written as prior lambdas;
   - test_nmodels_box_override_skips_unsampled: a box override for a
     parameter the example fixes, or gives a Gaussian prior, is skipped,
     and the overridden box is the one drawn from;
@@ -32,7 +29,6 @@ from cobaya.yaml import yaml_dump
 from shared_test_units import (
     CocoaTestHarness,
     _inside_sigma8_window,
-    _matter_emulator_focused_redraws,
     _matter_emulator_window_draws,
 )
 
@@ -118,68 +114,6 @@ def test_window_draws_cap():
             n_models=2,
         )
     assert 40 == len(calls)
-
-
-def test_focused_redraws_stay_inside():
-    """Every redraw is inside the box, omegabh2 < 0.035 and the support cuts."""
-    info = {"params": {
-        "omegab": {"prior": {"min": 0.03, "max": 0.07}},
-        "H0": {"prior": {"min": 55.0, "max": 85.0}},
-        "w": {"prior": {"min": -2.0, "max": -0.01}},
-        "w0pwa": {"prior": {"min": -3.0, "max": -0.4}},
-    }}
-    example = {"prior": {
-        "emulator_w_cap": "lambda w: 0.0 if w >= -1.35 else -np.inf",
-        "emulator_w0pwa_cap": "lambda w0pwa: 0.0 if w0pwa <= -0.7 else -np.inf",
-    }}
-    columns = [
-        "omegab",
-        "H0",
-        "w",
-        "w0pwa",
-    ]
-    # The mean sits on the support edges, so many draws are rejected.
-    mean = [
-        0.06,
-        80.0,
-        -1.35,
-        -0.7,
-    ]
-    covariance = np.diag([
-        0.01,
-        5.0,
-        0.3,
-        0.3,
-    ]) ** 2
-    base_point = {
-        "omegab": 0.05,
-        "H0": 67.0,
-        "w": -1.0,
-        "w0pwa": -1.0,
-        "ns": 0.97,
-    }
-    kept, draws = _matter_emulator_focused_redraws(
-        [],
-        40,
-        columns,
-        mean,
-        covariance,
-        base_point,
-        {},
-        info,
-        example,
-        lambda point: True,
-        np.random.default_rng([137, 2]),
-    )
-    assert 40 == len(kept)
-    assert 40 < draws
-    for point in kept:
-        for name in columns:
-            prior = info["params"][name]["prior"]
-            assert prior["min"] <= point[name] <= prior["max"]
-        assert 0.035 > point["omegab"] * (point["H0"] / 100) ** 2
-        assert -1.35 <= point["w"] and -0.7 >= point["w0pwa"]
-        assert 0.97 == point["ns"]
 
 
 class ToyHarness(CocoaTestHarness):
@@ -368,17 +302,17 @@ def test_analysis_prior_and_focused_draw_boundaries(tmp_path):
     # The two ns endpoints are admissible. Adjacent floats outside either
     # endpoint and the exact upper Omega_m bound are inadmissible.
     values = np.array([
-        [inside, 0.89],
-        [0.3, 1.04],
-        [0.475, 0.97],
-        [0.3, np.nextafter(0.89, -np.inf)],
-        [0.3, np.nextafter(1.04, np.inf)],
+        [inside, 0.89, -0.02],
+        [0.3, 1.04, 0.03],
+        [0.475, 0.97, 0.01],
+        [0.3, np.nextafter(0.89, -np.inf), 0.01],
+        [0.3, np.nextafter(1.04, np.inf), 0.01],
     ])
     np.savez(
         file=tmp_path / "bounded_samples.npz",
-        names=["omegam", "ns"],
-        lower=[0.1, 0.87],
-        upper=[0.5, 1.07],
+        names=["omegam", "ns", "DZ_source"],
+        lower=[0.1, 0.87, -0.1],
+        upper=[0.5, 1.07, 0.1],
         weights=np.ones(len(values)),
         values=values,
         sampling_valid=True,
@@ -386,9 +320,23 @@ def test_analysis_prior_and_focused_draw_boundaries(tmp_path):
     path = draw_matter_emulator_focused_points(output=tmp_path, n_models=2, seed=137)
     first = path.read_bytes()
     points = np.loadtxt(path)
+    # Dropping the nuisance column would break the joint draw and its
+    # correlation with cosmology, even if both cosmological rows survived.
+    assert "DZ_source" in path.read_text().splitlines()[0]
     assert sorted(points.tolist()) == sorted(values[:2].tolist())
     draw_matter_emulator_focused_points(output=tmp_path, n_models=2, seed=137)
     assert first == path.read_bytes()
+    base = {"ns": 0.96, "omegam": 0.3, "DZ_source": 0.0, "TATT_only": 0.05}
+    path = draw_matter_emulator_focused_points(
+        output=tmp_path,
+        n_models=2,
+        seed=137,
+        base_point=base,
+    )
+    full = np.genfromtxt(path, names=True)
+    assert set(full.dtype.names) == set(base)
+    assert np.all(full["TATT_only"] == 0.05)
+    np.testing.assert_array_equal(full["DZ_source"], points[:, 2])
 
 
 @pytest.mark.parametrize(

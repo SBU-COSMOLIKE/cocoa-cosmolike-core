@@ -3906,7 +3906,7 @@ NATIVE_TIE_FRACTION = 0.05
 # check runs only with this layout, so the selection never compares
 # timings taken with different thread counts.
 NATIVE_TIMING_THREADS = "8"
-# The class yamls whose shipped values the selection is compared with.
+# The class YAMLs whose ordinary values are printed beside the tail study.
 NATIVE_NONLIMBER_KEYS = (
     "lmax_nonlimber",
     "nonlimber_tolerance_gg",
@@ -4029,7 +4029,10 @@ def _check_power_grids(
                 np.testing.assert_array_equal(actual, expected)
 
 
-def _check_native_threads(ci):
+def _check_native_threads(
+    ci,  # the loaded survey interface
+    expected=int(NATIVE_TIMING_THREADS),  # OpenMP threads requested for this run
+):
     """Check the loaded project library and every loaded BLAS pool."""
     from ctypes import CDLL
     from threadpoolctl import threadpool_info
@@ -4037,7 +4040,6 @@ def _check_native_threads(ci):
     runtime = CDLL(ci.__file__)
     omp = runtime.omp_get_max_threads()
     limit = runtime.omp_get_thread_limit()
-    expected = int(NATIVE_TIMING_THREADS)
     if expected != omp or limit < expected or runtime.omp_get_dynamic():
         raise RuntimeError(
             f"Expected a fixed {expected}-thread native OpenMP configuration. "
@@ -4062,14 +4064,17 @@ def _native_trial(
     points,  # the (seed, point) pairs of _native_points
     stored_grids,  # {(seed, field, nonlinear): grid} shared by the trials of the family
     expected_precision,  # None in the first trial, else its masked C^-1
+    *,
+    inputs=None,  # optional pair of survey model configuration and warm-up point
+    expected_threads=int(NATIVE_TIMING_THREADS),  # desired OpenMP team size
+    timing_count=None,  # number of changing points in the mean native time
 ):
-    """Evaluate one likelihood at the ten points with one quadrature setting.
+    """Evaluate one likelihood at all supplied points with one quadrature setting.
 
-    The model is built from the family's frozen configuration (the MCMC
-    example settings of that likelihood) with the four NATIVE_KEYS set to
-    the setting under test. One evaluation at the frozen fiducial fills
-    the caches; Cobaya's timer discards that first call, so the timing
-    averages the ten points. The checks, in order:
+    The model uses the family's frozen configuration or its supplied
+    Fisher benchmark with the four NATIVE_KEYS set to the requested values.
+    One fiducial evaluation fills the caches. Cobaya excludes that first
+    call from its mean over the subsequent points. The checks, in order:
       1. the likelihood applied the four requested values;
       2. the masked inverse covariance equals the first trial's, so every
          trial is scored with the same metric;
@@ -4090,10 +4095,14 @@ def _native_trial(
                      one family.
       expected_precision = None in the family's first trial, else the
                      masked inverse covariance that trial returned.
+      inputs = optional (configuration, warm-up point) for a family whose
+               Fisher calibration samples parameters fixed in the example.
+      expected_threads = OpenMP thread count to check after evaluations.
+      timing_count = time the first such number of points, or all if omitted.
 
     Returns:
       (vectors, seconds, precision):
-        vectors   = array (10, n_data), the theory vectors (masked rows 0);
+        vectors   = array (n_points, n_data), the theory vectors (masked rows 0);
         seconds   = mean CosmoLike time per evaluation after the warm-up
                     [s] (Cobaya's likelihood timer; CAMB is a separate
                     component and is not included);
@@ -4109,10 +4118,14 @@ def _native_trial(
     ci = _interface(u)
     example = config["example"]
     like_name = u.EXAMPLES[example]["likelihood"]
-    info = u.load_frozen_info(
-        example=example,
-        tatt=config["tatt"],
-    )
+    if inputs is None:
+        info = u.load_frozen_info(
+            example=example,
+            tatt=config["tatt"],
+        )
+    else:
+        from copy import deepcopy
+        info = deepcopy(inputs[0])
     arguments = info["theory"]["camb"]["extra_args"]
     if arguments != expected_camb:
         changed = []
@@ -4133,6 +4146,12 @@ def _native_trial(
     # Read the cap and exits of this likelihood once the non-Limber scan is applied.
     filename = like_name.split(".")[-1] + ".yaml"
     nonlimber = _shipped_setting(u, filename, keys=NATIVE_NONLIMBER_KEYS)
+    if inputs is not None:
+        block = info["likelihood"][like_name]
+        nonlimber = tuple(
+            block.get(key, default)
+            for key, default in zip(NATIVE_NONLIMBER_KEYS, nonlimber, strict=True)
+        )
     info["likelihood"][like_name].update(zip(NATIVE_NONLIMBER_KEYS, nonlimber))
     # Cobaya times each component only when timing is on
     info["timing"] = True
@@ -4167,19 +4186,29 @@ def _native_trial(
         data = np.array(ci.get_dv_masked(), dtype="float64")
 
         # cached=False makes Cobaya recompute every component
-        warmup = u.build_point(
-            model=model,
-            example=example,
-            tatt=config["tatt"],
-        )
+        if inputs is None:
+            warmup = u.build_point(
+                model=model,
+                example=example,
+                tatt=config["tatt"],
+            )
+        else:
+            warmup = inputs[1]
+            sampled = set(model.parameterization.sampled_params())
+            assert set(warmup) == sampled, "Incomplete Fisher warm-up coordinates"
         result = model.logposterior(warmup, cached=False)
         assert np.isfinite(result.logpost), (
             f"{family} {setting}: the warm-up point scored a non-finite "
             "posterior")
-        _check_native_threads(ci)
+        _check_native_threads(ci=ci, expected=expected_threads)
 
+        if timing_count is None:
+            timing_count = len(points)
+        assert 0 < timing_count <= len(points)
         vectors = []
-        for seed, point in points:
+        for index, (seed, point) in enumerate(points, start=1):
+            if inputs is not None:
+                assert set(point) == sampled, f"Incomplete Fisher row {seed}"
             family_point = _family_point(
                 model=model,
                 point=point,
@@ -4188,6 +4217,11 @@ def _native_trial(
             result = model.logposterior(family_point, cached=False)
             assert np.isfinite(result.logpost), (
                 f"{family} {setting} seed {seed}: non-finite posterior")
+            if index == timing_count:
+                assert timing_count == like.timer.n_avg()
+                seconds = like.timer.get_time_avg()
+                assert np.isfinite(seconds) and 0 < seconds
+
             _check_power_grids(
                 model=model,
                 products=products,
@@ -4208,14 +4242,13 @@ def _native_trial(
             )
             vectors.append(vector)
 
-        _check_native_threads(ci)
+        _check_native_threads(ci=ci, expected=expected_threads)
         assert len(points) == like.timer.n_avg(), (
             f"{family} {setting}: the timer averaged {like.timer.n_avg()} "
             f"calls, expected {len(points)}")
-        seconds = like.timer.get_time_avg()
     print(
         f"  {family} {setting}: {seconds:.3f} s per evaluation "
-        f"({time.time() - start:.0f} s for the trial)",
+        f"(first {timing_count} changing points; {time.time() - start:.0f} s for trial)",
         flush=True,
     )
     return np.array(vectors), seconds, precision
@@ -4263,16 +4296,18 @@ def _write_family_table(
     distances,  # array (n_candidates, 10) of Δχ² against the reference
     seconds,  # array (n_candidates,) of times per evaluation [s]
     reference_seconds,  # time per evaluation of the reference [s]
+    candidates=NATIVE_CANDIDATES,  # quadrature settings in the saved row order
 ):
     """Save one likelihood's distances and timings before any pass rule.
 
     Arguments:
       family    = one of the project's probe and IA labels.
       points    = the (seed, point) pairs of _native_points.
-      distances = Δχ² of each candidate (rows, NATIVE_CANDIDATES order) at
+      distances = Δχ² of each candidate (rows, candidates order) at
                   each point (columns in the order printed by _native_points).
       seconds   = mean CosmoLike time per evaluation of each candidate [s].
       reference_seconds = the same for the reference.
+      candidates = quadrature controls, one tuple for each measured row.
 
     Returns:
       None. Writes native_integration_<family>.txt in the output directory.
@@ -4287,7 +4322,7 @@ def _write_family_table(
         columns.append(f"delta_chi2_seed{seed}")
     rows = []
     for setting, time_s, row in zip(
-        NATIVE_CANDIDATES,
+        candidates,
         seconds,
         distances,
         strict=True,
@@ -4320,6 +4355,7 @@ def native_integration_suite(
     survey,  # name printed in results
     families,  # example, IA flag and label for each survey probe
     select_points,  # project function returning ten (seed, parameter dictionary) pairs
+    candidates=NATIVE_CANDIDATES,  # controls compared on the broad stress sample
 ):
     """Build the project's native real-space quadrature check.
 
@@ -4328,18 +4364,20 @@ def native_integration_suite(
       survey = survey name printed in the measured tables.
       families = probe labels mapped to example keys and IA model choices.
       select_points = callable returning ten (seed, sampled-coordinate) pairs.
+      candidates = quadrature settings to compare on those points.
 
     Returns:
-      A unittest class that evaluates the candidates, writes distances and
-      timings, and compares the selected values with the shipped class YAMLs.
+      A unittest class that writes broad-prior distances and timings.
+      Large finite distances are advisory. Invalid model evaluations,
+      mismatched physical inputs and inconsistent scored vectors fail.
     """
     directory = os.path.join(os.path.dirname(u.TESTS_DIR), "chains", "native_integration")
 
     class TestNativeIntegrationAccuracy(unittest.TestCase):
-        """Select the cheapest converged quadrature setting and check it ships.
+        """Measure broad-prior errors and settings suitable for postprocessing.
 
         The check holds CAMB fixed and compares, at ten points away from the
-        fiducial, every candidate of NATIVE_CANDIDATES with the level-7
+        fiducial, every candidate with the level-7
         reference on six likelihoods: cosmic shear, 2x2pt and 3x2pt, each with
         NLA and TATT intrinsic alignments. Each distance is
 
@@ -4350,16 +4388,15 @@ def native_integration_suite(
         the candidate setting would score against data generated with the
         reference.
 
-        Selection: a candidate passes when Δχ² < 0.2 at all 60 points (ten
-        per likelihood); its cost is the sum over the six likelihoods of the
-        mean CosmoLike time per evaluation. The selected candidate is the
-        first passing one in NATIVE_CANDIDATES whose cost is within
-        NATIVE_TIE_FRACTION of the cheapest passing cost. The test fails when
-        no candidate passes, or when a class yaml ships other values.
+        A candidate covers this stress sample when Δχ² < 0.2 at every point.
+        Its measured cost is summed over the likelihoods; candidates within
+        NATIVE_TIE_FRACTION of the least expensive covering choice are tied.
+        This recommendation is for the tested tails. Ordinary defaults are
+        validated separately on focused cosmology and nuisance points.
         """
 
         def test_native_integration_accuracy(self):
-            """Measure every candidate, select one, compare with the class yamls."""
+            """Report numerical errors without imposing tail settings on chains."""
             if NATIVE_TIMING_THREADS != os.environ.get("COCOA_TEST_OMP_THREADS"):
                 self.skipTest(
                     "the native integration check times the candidates with "
@@ -4375,7 +4412,7 @@ def native_integration_suite(
             points = select_points()
 
             n_families = len(families)
-            n_candidates = len(NATIVE_CANDIDATES)
+            n_candidates = len(candidates)
             largest = np.zeros((n_candidates, n_families))
             seconds = np.zeros((n_candidates, n_families))
             reference_seconds = []
@@ -4403,7 +4440,7 @@ def native_integration_suite(
                 )
                 reference_seconds.append(reference_time)
                 distances = np.zeros((n_candidates, len(points)))
-                for row, setting in enumerate(NATIVE_CANDIDATES):
+                for row, setting in enumerate(candidates):
                     (
                         vectors,
                         candidate_time,
@@ -4450,6 +4487,7 @@ def native_integration_suite(
                     distances=distances,
                     seconds=seconds[:, column],
                     reference_seconds=reference_time,
+                    candidates=candidates,
                 )
 
             # selection: pass at all 60 points, then the cheapest summed time
@@ -4470,7 +4508,7 @@ def native_integration_suite(
 
             print("\n  candidate, largest Δχ² of each likelihood, summed time [s], "
                   "passes")
-            for row, setting in enumerate(NATIVE_CANDIDATES):
+            for row, setting in enumerate(candidates):
                 text = ""
                 for value in largest[row]:
                     text += f"{value:10.3g}"
@@ -4497,7 +4535,7 @@ def native_integration_suite(
                 f"{NATIVE_TIMING_THREADS} OpenMP threads, 1 BLAS thread\n"
                 "reference time per evaluation [s]: "
                 + " ".join(reference_text) + "\n"
-                f"selection: delta chi2 < {u.CHI2_TOLERANCE:g} at every point, "
+                f"tail recommendation: delta chi2 < {u.CHI2_TOLERANCE:g} at every point, "
                 "then the lowest summed time; candidates within "
                 f"{NATIVE_TIE_FRACTION:g} of it go to the first listed\n"
                 "integration_accuracy integration_accuracy_ss integration_accuracy_gs "
@@ -4507,7 +4545,7 @@ def native_integration_suite(
                 + " time_s_total passes selected"
             )
             summary = np.column_stack((
-                np.array(NATIVE_CANDIDATES, dtype=float),
+                np.array(candidates, dtype=float),
                 largest,
                 seconds,
                 total,
@@ -4523,26 +4561,390 @@ def native_integration_suite(
             plot_native_integration(
                 directory=directory,
                 families=families,
-                n_candidates=len(NATIVE_CANDIDATES),
+                n_candidates=len(candidates),
                 tolerance=u.CHI2_TOLERANCE,
             )
             print(f"  wrote the tables and figure in {directory}", flush=True)
 
-            self.assertIsNotNone(
-                chosen,
-                f"no candidate keeps Δχ² < {u.CHI2_TOLERANCE:g} at every point; "
-                "add a finer candidate to NATIVE_CANDIDATES",
-            )
-            selected = NATIVE_CANDIDATES[chosen]
-            print(f"  selected setting {dict(zip(NATIVE_KEYS, selected))}", flush=True)
+            if chosen is None:
+                print(
+                    "  Advisory: no candidate covers every broad-prior point. "
+                    "The saved errors do not select ordinary chain settings.",
+                    flush=True,
+                )
+            else:
+                selected = candidates[chosen]
+                print(
+                    f"  Tail postprocessing setting {dict(zip(NATIVE_KEYS, selected))}",
+                    flush=True,
+                )
             for name in NATIVE_CLASS_YAMLS:
                 shipped = _shipped_setting(u, name)
-                self.assertEqual(
-                    tuple(selected),
-                    shipped,
-                    f"likelihood/{name} ships {dict(zip(NATIVE_KEYS, shipped))}; "
-                    "the native integration check selects "
-                    f"{dict(zip(NATIVE_KEYS, selected))}: ship these values",
+                print(
+                    f"  likelihood/{name}: ordinary {dict(zip(NATIVE_KEYS, shipped))}; "
+                    "its accuracy is determined by the focused comparison.",
+                    flush=True,
                 )
 
     return TestNativeIntegrationAccuracy
+
+
+def _focused_native_inputs(
+    u,  # survey test inputs and compiled interface
+    family,  # probe and intrinsic-alignment label
+    config,  # the family's example and IA prescription
+    directory,  # folder containing the probe's Fisher benchmark and draws
+    table_hash,  # SHA-256 of the saved full-coordinate table
+):
+    """Resolve the benchmark and verify the joint Fisher rows and ordinary controls."""
+    import json
+    from pathlib import Path
+    from cobaya.yaml import yaml_load_file
+    from .freeze import _read_freeze_source
+    import numpy as np
+
+    u.require_cocoa_environment()
+    directory = Path(directory)
+    table = directory / "focused_nuisance_25.npz"
+    assert u.sha256_of(table) == table_hash, f"Changed Fisher draws in {table}"
+    info = yaml_load_file(str(directory / "benchmark.yaml"))
+    warmup = info.pop("sampler")["evaluate"]["override"]
+    info.pop("output", None)
+    case = u.EXAMPLES[config["example"]]
+    like = case["likelihood"]
+    assert set(info["likelihood"]) == {like}
+    assert set(info["theory"]) == {"camb"}
+    block = info["likelihood"][like]
+    assert 0 == block["use_emulator"] and 2 == block["non_linear_emul"]
+    block["IA_model"] = int(config["tatt"])
+    extra_key = "nla_extra_json"
+    if config["tatt"]:
+        extra_key = "tatt_extra_json"
+
+    with np.load(table, allow_pickle=False) as saved:
+        names = saved["names"].tolist()
+        values = saved["values"]
+        indices = saved["original_indices"]
+        extra = json.loads(saved[extra_key].item())
+        assert (25, len(names)) == values.shape
+        assert 25 == len(set(indices))
+        assert np.all(np.isfinite(values))
+        assert np.all(saved["weights"] > 0)
+        assert not set(names).intersection(extra)
+        assert set(warmup) == set(names).union(extra)
+        focused = directory / "focused_25.txt"
+        assert u.sha256_of(focused) == saved["original_E5_table_sha256"].item()
+        with focused.open() as stream:
+            coordinates = stream.readline().removeprefix("# ").split()
+        columns = [names.index(name) for name in coordinates]
+        np.testing.assert_array_equal(values[:, columns], np.loadtxt(focused))
+        points = []
+        for row_id, row in zip(indices, values, strict=True):
+            point = dict(zip(names, row, strict=True))
+            point.update(extra)
+            points.append((int(row_id), point))
+    warmup.update(extra)
+    class_file = like.split(".")[-1] + ".yaml"
+    project = Path(u.TESTS_DIR).parent
+    defaults = yaml_load_file(str(project / "likelihood" / class_file))
+    source = _read_freeze_source(
+        project_dir=str(project),
+        source=case["provenance"],
+    )
+    live = defaults | (source["likelihood"][like] or {})
+    benchmark = defaults | block
+    controls = (
+        "accuracyboost",
+        "internal_accuracyboost",
+        "lmax",
+        "kmax_boltzmann",
+        "nonlimber_accuracyboost",
+        "nonlimber_zmax",
+        *NATIVE_NONLIMBER_KEYS,
+    )
+    if "pk_z_refinement" in live or "pk_z_refinement" in benchmark:
+        controls += ("pk_z_refinement",)
+    for key in controls:
+        assert live[key] == benchmark[key], (
+            f"{family}: benchmark {key}={benchmark[key]}, ordinary {live[key]}"
+        )
+    ordinary = tuple(live[key] for key in NATIVE_KEYS)
+    common = {
+        "u": u,
+        "config": config,
+        "expected_camb": source["theory"]["camb"]["extra_args"],
+        "family": family,
+        "points": points,
+        "stored_grids": {},
+        "inputs": (info, warmup),
+        "expected_threads": int(u.REQUIRED_OMP_THREADS),
+    }
+    return common, ordinary
+
+
+def check_focused_native_accuracy(
+    u,  # survey test inputs and compiled interface
+    family,  # probe and intrinsic-alignment label
+    config,  # the family's example and IA prescription
+    directory,  # folder containing the probe's Fisher benchmark and draws
+    table_hash,  # SHA-256 of the saved full-coordinate table
+):
+    """Check ordinary quadrature against level seven in the Fisher region.
+
+    Each compact row contains the cosmology and nuisance parameters of
+    one draw from the probe's bounded Fisher distribution. Its original
+    row index identifies a failure. Extra alignment coefficients keep
+    their saved values for this IA model. A TATT evaluation on an NLA
+    calibration measures the TATT response at those same coordinates.
+
+    Both trials use the physical model of the calibration, including its
+    sampled dark-energy parameters. Ordinary quadrature comes from the
+    current likelihood class. The CAMB grids and survey precision must
+    agree between trials. Every prediction distance must be below the
+    project's tolerance.
+
+    Arguments:
+      u, family, config = survey test inputs, family label and IA model.
+      directory = the matching Fisher reference directory.
+      table_hash = expected SHA-256 of focused_nuisance_25.npz.
+
+    Returns:
+      None. A failed comparison reports the original Fisher sample index.
+    """
+    from pathlib import Path
+    import numpy as np
+
+    common, ordinary = _focused_native_inputs(
+        u=u,
+        family=family,
+        config=config,
+        directory=directory,
+        table_hash=table_hash,
+    )
+    indices = [row for row, _ in common["points"]]
+    project = Path(u.TESTS_DIR).parent
+    reference, _, precision = _native_trial(
+        setting=NATIVE_REFERENCE,
+        expected_precision=None,
+        **common,
+    )
+    model, _, _ = _native_trial(
+        setting=ordinary,
+        expected_precision=precision,
+        **common,
+    )
+    delta = model - reference
+    scores = np.sum((delta @ precision) * delta, axis=1)
+    assert np.isfinite(scores).all() and np.all(0 <= scores)
+    output = project / "chains" / "native_integration"
+    output.mkdir(parents=True, exist_ok=True)
+    np.savetxt(
+        fname=output / f"focused_{family}.txt",
+        X=np.column_stack((indices, scores)),
+        fmt=("%d", "%.17g"),
+        header=(
+            f"{family}; {NATIVE_KEYS}\nordinary {ordinary}; "
+            f"reference {NATIVE_REFERENCE}\n"
+            f"focused_nuisance_25.npz SHA-256 {table_hash}\n"
+            "original_fisher_row delta_chi2"
+        ),
+    )
+    worst = int(np.argmax(scores))
+    print(
+        f"{family}: ordinary {ordinary}, largest focused prediction "
+        f"distance {scores[worst]:.6g} at Fisher row {indices[worst]}",
+        flush=True,
+    )
+    assert scores[worst] < u.CHI2_TOLERANCE, (
+        f"{family}: Fisher row {indices[worst]} gives "
+        f"delta chi2 = {scores[worst]:.6g} at {ordinary}"
+    )
+
+
+def _cheapest_native_setting(
+    measured,  # setting to (focused maximum, broad maximum, native seconds)
+    tolerance,  # strict prediction-distance limit
+    include_broad,  # require the recommendation to cover both populations
+):
+    """Return the fastest qualifying measured setting, or None if all missed."""
+    from math import isfinite
+
+    best = None
+    for setting, (focused, broad, seconds) in measured.items():
+        if not isfinite(seconds) or seconds <= 0:
+            raise ValueError(f"{setting}: invalid measured likelihood time {seconds}")
+        if focused >= tolerance or (include_broad and broad >= tolerance):
+            continue
+        if best is None or seconds < measured[best][2]:
+            best = setting
+    return best
+
+
+def search_native_integration_cost(
+    u,  # survey test settings and likelihood interface
+    families,  # NLA and TATT variants of one likelihood class
+    active_keys,  # local quadratures entering this probe's retained vector
+    directory,  # benchmark and both named joint 25-point tables
+    table_hash,  # digest of the full-coordinate focused archive
+):
+    """Compare local refinements when the minimum quadrature misses a target.
+
+    The 25 focused rows determine ordinary accuracy. A separate recommendation
+    may also cover the 25 broad rows. Both IA models use the same quadrature
+    in a survey class. A stage compares all its settings before choosing the
+    fastest passing sum of the two mean likelihood times, each measured over
+    the first ten changing focused points after warm-up. The search stops when
+    both targets have a recommendation. The ten historical stress seeds in
+    native_integration_suite remain a separate diagnostic.
+    """
+    import json
+    from pathlib import Path
+    import numpy as np
+
+    assert int(NATIVE_TIMING_THREADS) == int(u.REQUIRED_OMP_THREADS)
+    directory = Path(directory)
+    with (directory / "focused_25.txt").open() as stream:
+        cosmology = stream.readline().removeprefix("# ").split()
+    with np.load(directory / "focused_nuisance_25.npz", allow_pickle=False) as saved:
+        fixed_nla = json.loads(saved["nla_extra_json"].item())
+    tables = []
+    metadata = []
+    for filename in ("focused_25_joint.txt", "prior_25_joint.txt"):
+        path = directory / filename
+        with path.open() as stream:
+            names = stream.readline().removeprefix("# ").split()
+        data = np.loadtxt(path)
+        assert (25, len(names)) == data.shape and len(set(names)) == len(names)
+        assert np.isfinite(data).all()
+        for i, name in enumerate(names):
+            if "focused_25_joint.txt" == filename and name in fixed_nla:
+                assert np.all(data[:, i] == fixed_nla[name])
+            else:
+                assert np.ptp(data[:, i]) > 0, f"{filename}: {name} stays fixed"
+        cosmo = [names.index(name) for name in cosmology]
+        nuisance = [i for i, name in enumerate(names) if name not in cosmology]
+        assert nuisance and 25 == len(np.unique(data[:, cosmo], axis=0))
+        assert 25 == len(np.unique(data[:, nuisance], axis=0))
+        rows = []
+        for row in data:
+            rows.append(dict(zip(names, row, strict=True)))
+        tables.append(rows)
+        metadata.append(f"{filename} SHA-256 {u.sha256_of(path)}")
+
+    prepared = {}
+    for family, config in families.items():
+        inputs, _ = _focused_native_inputs(
+            u=u,
+            family=family,
+            config=config,
+            directory=directory,
+            table_hash=table_hash,
+        )
+        focused = inputs["points"]
+        assert set(tables[0][0]) == set(tables[1][0])
+        assert set(tables[0][0]) == set(focused[0][1])
+        joint_points = []
+        for index, point in enumerate(tables[0] + tables[1]):
+            if index < 25:
+                # The NLA Fisher leaves three alignment coordinates fixed.
+                # Its paired TATT response uses the designated nonzero values.
+                if config["tatt"]:
+                    point = point | u.TATT_POINT
+                assert point == focused[index][1], f"Different Fisher row {index}"
+            # The broad table samples these same coordinates, so the TATT
+            # prediction uses the actual draw in every active parameter.
+            joint_points.append((index, point))
+        inputs["points"] = joint_points
+        inputs["timing_count"] = 10
+        prepared[family] = inputs
+    trials = {}
+    for family, inputs in prepared.items():
+        reference, _, precision = _native_trial(
+            setting=NATIVE_REFERENCE,
+            expected_precision=None,
+            **inputs,
+        )
+        trials[family] = (inputs, reference, precision)
+
+    unit = (0, 1, 1, 1)
+    stages = [[unit], []]
+    assert active_keys and len(set(active_keys)) == len(active_keys)
+    for key in active_keys:
+        assert key in NATIVE_KEYS[1:]
+        for factor in (2, 4):
+            setting = list(unit)
+            setting[NATIVE_KEYS.index(key)] = factor
+            stages[1].append(tuple(setting))
+    if len(active_keys) > 1:
+        combined = []
+        for factor in (2, 4):
+            setting = list(unit)
+            for key in active_keys:
+                setting[NATIVE_KEYS.index(key)] = factor
+            combined.append(tuple(setting))
+        stages.append(combined)
+    stages.append([(1, 1, 1, 1), (2, 1, 1, 1), (3, 1, 1, 1)])
+
+    output = Path(u.TESTS_DIR).parent / "chains" / "native_integration"
+    output.mkdir(parents=True, exist_ok=True)
+    measured = {}
+    ordinary = None
+    postprocessing = None
+    probe = next(iter(families.values()))["example"]
+    assert all(config["example"] == probe for config in families.values())
+    with (output / f"cost_{probe}.txt").open("w") as stream:
+        for line in metadata:
+            print("#", line, file=stream)
+        print("# reference", NATIVE_REFERENCE, "settings", NATIVE_KEYS, file=stream)
+        print("# focused TATT extras", u.TATT_POINT, file=stream)
+        print("# broad TATT uses every saved coordinate", file=stream)
+        print(
+            "# family L ss gs gg native_mean_first10_s max_focused max_broad",
+            file=stream,
+        )
+        for stage in stages:
+            for setting in stage:
+                peak_focus = peak_broad = total = 0.0
+                for family, (inputs, reference, precision) in trials.items():
+                    vectors, seconds, _ = _native_trial(
+                        setting=setting,
+                        expected_precision=precision,
+                        **inputs,
+                    )
+                    delta = vectors - reference
+                    scores = np.sum((delta @ precision) * delta, axis=1)
+                    assert np.isfinite(scores).all() and np.all(scores >= 0)
+                    focus = float(np.max(scores[:25]))
+                    broad = float(np.max(scores[25:]))
+                    peak_focus = max(peak_focus, focus)
+                    peak_broad = max(peak_broad, broad)
+                    total += seconds
+                    print(
+                        family, *setting, seconds, focus, broad,
+                        file=stream, flush=True,
+                    )
+                    suffix = "_".join(map(str, setting))
+                    np.savetxt(
+                        fname=output / f"cost_{family}_{suffix}.txt",
+                        X=np.column_stack((scores[:25], scores[25:])),
+                        header="focused_delta_chi2 broad_delta_chi2 (named row order)",
+                        fmt="%.17g",
+                    )
+                measured[setting] = (peak_focus, peak_broad, total)
+            # A later stage required by the tails can also contain a faster
+            # focused choice. Compare every setting already measured.
+            ordinary = _cheapest_native_setting(
+                measured=measured,
+                tolerance=u.CHI2_TOLERANCE,
+                include_broad=False,
+            )
+            postprocessing = _cheapest_native_setting(
+                measured=measured,
+                tolerance=u.CHI2_TOLERANCE,
+                include_broad=True,
+            )
+            if postprocessing is not None:
+                break
+        print("# ordinary", ordinary, "postprocessing", postprocessing, file=stream)
+    print(f"{probe}: ordinary {ordinary}, postprocessing {postprocessing}", flush=True)
+    assert ordinary is not None, f"{probe}: all measured settings miss the focused limit"

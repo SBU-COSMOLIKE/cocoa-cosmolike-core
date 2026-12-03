@@ -76,7 +76,6 @@ from .emulator import (
     _matter_emulator_support,
     _inside_sigma8_window,
     _matter_emulator_window_draws,
-    _matter_emulator_focused_redraws,
     STANDARD_HALOFIT,
     STANDARD_NEFF,
     _configuration_physics,

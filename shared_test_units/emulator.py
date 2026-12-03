@@ -126,6 +126,17 @@ def _write_matter_emulator_json(
     ) + "\n")
 
 
+def _reference_table_names(
+    broad_count,  # number of prior draws in this calibration
+    focused_count,  # number of bounded Fisher draws
+):
+    """Name the saved tables consumed by the corresponding benchmark drivers."""
+    # Projects using the 50/25 benchmark read this pair in their E5 drivers.
+    if (50, 25) == (broad_count, focused_count):
+        return "prior_50.txt", "focused_25.txt"
+    return f"prior_{broad_count}_joint.txt", f"focused_{focused_count}_joint.txt"
+
+
 def freeze_matter_emulator_reference(
     output,  # directory containing the computed reference outputs
     destination,  # directory receiving the frozen reference files
@@ -136,7 +147,7 @@ def freeze_matter_emulator_reference(
 ):
     """Copy compact Gaussian Fisher evidence from a completed CAMB calibration.
 
-    broad is the broad point table (prior_50.txt) and focused the table
+    broad is the joint prior table and focused the joint table that
     draw_matter_emulator_focused_points drew from this calibration's
     bounded Fisher samples. point_tables, when given, is the record of how
     both were drawn ({table name: text}); reference.json keeps it.
@@ -233,9 +244,18 @@ def freeze_matter_emulator_reference(
                 header=" ".join(names),
                 fmt="%.17g",
             )
-    for path, filename in ((broad, "prior_50.txt"), (focused, "focused_25.txt")):
-        if Path(path).resolve() != (destination / filename).resolve():
-            shutil.copyfile(path, destination / filename)
+    counts = []
+    for path in (broad, focused):
+        with Path(path).open() as stream:
+            count = sum(
+                1 for line in stream if line.strip() and not line.startswith("#")
+            )
+            counts.append(count)
+    filenames = _reference_table_names(broad_count=counts[0], focused_count=counts[1])
+    for path, filename in zip((broad, focused), filenames, strict=True):
+        target = destination / filename
+        if Path(path).resolve() != target.resolve():
+            shutil.copyfile(path, target)
     for name in (
         "numerical_settings.txt",
         "noise_definition.txt",
@@ -627,65 +647,6 @@ def _matter_emulator_window_draws(
     return kept, index - n_models
 
 
-def _matter_emulator_focused_redraws(
-    kept,  # accepted draws accumulated so far
-    count,  # number of parameter points requested
-    columns,  # parameter order in the saved sample table
-    mean,  # center of the sampled distribution
-    covariance,  # covariance of the Fisher-based sampling distribution
-    base_point,  # fiducial values of the sampled coordinates
-    fixed_coordinates,  # parameters kept at their fiducial values
-    info,  # Cobaya configuration supplying the parameter priors
-    example,  # configuration key in the project examples
-    inside,  # predicate checking whether a draw is inside the allowed region
-    rng,  # random number generator for the parameter draws
-):
-    """Fill the focused points up to count with Gaussian draws.
-
-    A draw of the columns from the normal distribution (mean, covariance)
-    is kept when it lies inside the prior box of info, omegabh2 < 0.035,
-    the support cuts of the EMUL2 example and inside(point) (the sigma8
-    window); the other parameters keep their base_point values.
-
-    Returns:
-      (kept, draws): the completed list and the number of Gaussian draws.
-      Raises ValueError after 20 count draws.
-    """
-    import numpy as np
-
-    priors = {
-        name: info["params"][name]["prior"]
-        for name in columns
-        if isinstance(info["params"].get(name), dict)
-              and "prior" in info["params"][name]
-    }
-    kept = list(kept)
-    draws = 0
-    while len(kept) < count:
-        if draws >= 20 * count:
-            raise ValueError(
-                "Could not redraw the focused points inside the prior box, "
-                f"the support and the sigma8 window in {draws} draws.",
-            )
-        draws += 1
-        values = rng.multivariate_normal(mean, covariance)
-        point = dict(base_point) | dict(zip(columns, (float(v) for v in values)))
-        trial = fixed_coordinates | point
-        if (all(
-            float(prior["min"]) <= point[name] <= float(prior["max"])
-            for name, prior in priors.items()
-        )
-                and _emulator_baryon_density_allowed(trial["omegab"], trial["H0"])
-                and _matter_emulator_support(
-                    example,
-                    [trial],
-                    info,
-                )[0][0]
-                and inside(point)):
-            kept.append(point)
-    return kept, draws
-
-
 # The physics every E5 benchmark, FoM screen and saved Fisher reference
 # shares with the examples: plain HMCode2020 (no feedback key) and
 # N_eff = 3.046 written explicitly as nnu and standard_neutrino_neff.
@@ -1052,7 +1013,7 @@ def run_matter_emulator_prior_check(
     project,  # project directory below Cocoa/projects
     configuration,  # existing evaluate YAML, including its nuisance point
     get_precision,  # the initialized native masked precision reader
-    n_models=50,  # number of random cosmologies; default 50
+    n_models=25,  # number of joint cosmology and nuisance draws
     seed=137,  # model i uses numpy.random.default_rng(seed + i)
     limit=1.0,  # strict upper bound on the prediction-distance statistic
     points_file=None,  # optional named-column text table of explicit parameter points
@@ -1095,9 +1056,9 @@ def run_matter_emulator_prior_check(
 
     Evaluate the project's Cobaya example using its native masked
     precision. Each cosmology updates the theory and cached=False forces a
-    new likelihood evaluation. Random draws keep the example's nuisance
-    point. points_file can supply nuisance values. Both routes and every
-    Fisher stage require plain HMCode2020, mnu=0.06 eV and
+    new likelihood evaluation. Random draws vary cosmology and nuisance
+    parameters together. points_file supplies saved joint draws. Both routes
+    and every Fisher stage require plain HMCode2020, mnu=0.06 eV and
     nnu=standard_neutrino_neff=3.046. check_benchmark_physics and
     check_reference_physics verify the example and saved Fisher reference.
     Full EMUL2 supplies distances and spectra. The matter-only diagnostic
@@ -1122,7 +1083,7 @@ def run_matter_emulator_prior_check(
       project = project directory below Cocoa/projects.
       configuration = existing evaluate YAML, including its nuisance point.
       get_precision = the initialized native masked precision reader.
-      n_models = number of random cosmologies; default 50.
+      n_models = number of joint prior draws; default 25.
       seed = model i uses numpy.random.default_rng(seed + i).
       limit = strict upper bound on the prediction-distance statistic.
       points_file = optional named-column text table of explicit parameter
@@ -1161,10 +1122,9 @@ def run_matter_emulator_prior_check(
       advisory = report prediction errors and finite FoM tolerance misses.
         Invalid sampling or an incomplete Fisher calculation still fails.
       focused_models = count of additional bounded Fisher draws after the broad
-        test. Zero skips them. Replace rows outside support or sigma8_window by
-        Gaussian draws using the center in reference.json and covariance in
-        bounded_covariance.txt, restricted to the prior box, support and
-        window. The summary records the replacement count.
+        test. Zero skips them. Supplied broad and focused rows are evaluated
+        as saved. Rows outside the support or sigma8 window are recorded and
+        an incomplete comparison fails.
       mpi_comm = optional MPI communicator. Each rank owns one live model;
         point indices are distributed in rank order and only rank zero writes.
         Completed checkpoint rows are retained on resubmission.
@@ -1254,8 +1214,8 @@ def run_matter_emulator_prior_check(
         here, so the result never depends on the user's environment.
       sigma8_window = optional (lower, upper) bounds on CAMB sigma8.
         Random draws outside it are discarded and drawn again (at most
-        20 n_models draws; a restart reuses the saved points); focused
-        points outside it are redrawn; points of a supplied table outside
+        20 n_models draws; a restart reuses the saved points). Fixed broad
+        and focused tables keep every submitted row. Points outside
         it are listed as outside the sigma8 window and not scored. A point
         whose CAMB evaluation fails is kept and recorded as FAILED, never
         redrawn. None (the default) applies no window.
@@ -1345,7 +1305,7 @@ def run_matter_emulator_prior_check(
             raise ValueError(
                 f"{local_points_file}: the focused table's folder has no "
                 "reference.json, so the physics of the Fisher matrix it was drawn "
-                "from is unknown. Use the focused_25.txt of a saved reference, or "
+                "from is unknown. Use a focused table from a saved reference, or "
                 f"regenerate one with {_fisher_reference_command(project)}.",
             )
         check_reference_physics(directory=focused_folder, project=project)
@@ -1358,16 +1318,6 @@ def run_matter_emulator_prior_check(
     # the comparison's physics: the copy is taken after the prescription
     # above is applied.
     fisher_settings = copy.deepcopy(info)
-    names = [
-        "As_1e9",
-        "ns",
-        "H0",
-        "omegab",
-        "omegam",
-        w_today,
-        "w0pwa",
-        "wa",
-    ]
     # The comparison runs the project's EMUL2 example: its H(z) and
     # r_drag networks, and its emulator support cuts. Random draws are
     # rejected outside that support, as outside omegabh2 < 0.035; points
@@ -1387,6 +1337,26 @@ def run_matter_emulator_prior_check(
         info,
     )[1])
 
+    # Resolve the likelihood's nuisance priors before drawing. The parameter
+    # order and distributions are Cobaya's, including Gaussian photo-z priors;
+    # copying only the cosmological box would leave nuisance parameters fixed.
+    draw_prior = None
+    if points_file is None or (fisher and save_fisher_contours):
+        from cobaya.input import update_info
+        from cobaya.parameterization import Parameterization
+        from cobaya.prior import Prior
+
+        draw_info = info
+        for name in base_point:
+            entry = info["params"].get(name)
+            if not isinstance(entry, dict) or "prior" not in entry:
+                draw_info = update_info(info)
+                break
+        draw_prior = Prior(
+            parameterization=Parameterization(info_params=draw_info["params"]),
+            info_prior=draw_info.get("prior"),
+        )
+
     def draw(index):
         """Draw random point index inside the support.
 
@@ -1404,22 +1374,14 @@ def run_matter_emulator_prior_check(
         )
         for _ in range(10_000):
             point = dict(base_point)
-            for name in names:
-                specification = info["params"].get(name)
-                if not isinstance(specification, dict):
-                    continue
-                prior = specification.get("prior")
-                if prior is None:
-                    continue
-                if "min" not in prior or "max" not in prior:
-                    raise ValueError(
-                        f"Cosmological prior for {name} is not a uniform box.",
-                    )
-                lower = float(prior["min"])
-                upper = float(prior["max"])
-                if lower >= upper:
-                    raise ValueError(f"Empty requested prior interval for {name}.")
-                point[name] = float(random.uniform(low=lower, high=upper))
+            row = draw_prior.sample(ignore_external=True, random_state=random)[0]
+            log_priors = draw_prior.logps(x=row)
+            if not np.isfinite(log_priors).all():
+                continue
+            if np.any(0.0 != np.asarray(log_priors[1:])):
+                raise ValueError("Broad draws require external priors to be hard cuts.")
+            for name, value in zip(draw_prior.params, row, strict=True):
+                point[name] = float(value)
             trial = fixed_baryon_coordinates | point
             if (_emulator_baryon_density_allowed(trial["omegab"], trial["H0"])
                     and _matter_emulator_support(
@@ -1943,6 +1905,7 @@ def run_matter_emulator_prior_check(
                         destination,
                         n_models=25,
                         seed=seed + 10000,
+                        base_point=base_point,
                     )
                     box = {}
                     for name, (lo, hi) in test_bounds.items():
@@ -1954,15 +1917,22 @@ def run_matter_emulator_prior_check(
                     if sigma8_window is not None:
                         window = (f"CAMB sigma8 inside {list(sigma8_window)} "
                                   f"({window_discarded} draws outside it discarded)")
+                    broad_name, focused_name = _reference_table_names(
+                        broad_count=n_models,
+                        focused_count=25,
+                    )
                     point_tables = {
-                        "prior_50.txt": (f"drawn by this reference: {n_models} uniform "
-                                         f"draws, generator seed {seed} + index (replacements [{seed}, 1, index]), inside "
-                                         f"the test box {box} (support caps included), "
-                                         "omegabh2 < 0.035, the EMUL2 support cuts "
-                                         f"{draw_cuts} and {window}"),
-                        "focused_25.txt": ("drawn by this reference: 25 draws from its "
-                                           "bounded Fisher samples, seed "
-                                           f"{seed + 10000}"),
+                        broad_name: (
+                            f"drawn by this reference: {n_models} prior draws, generator "
+                            f"seed {seed} + index (replacements [{seed}, 1, index]), "
+                            f"inside the test box {box} (support caps included), "
+                            f"omegabh2 < 0.035, EMUL2 support {draw_cuts} and {window}"
+                        ),
+                        focused_name: (
+                            "drawn by this reference: 25 joint bounded Fisher rows, "
+                            f"seed {seed + 10000}; EMUL2 support and the CAMB sigma8 "
+                            "window are checked by the comparison."
+                        ),
                     }
                     freeze_matter_emulator_reference(
                         output,
@@ -2663,8 +2633,7 @@ def run_matter_emulator_prior_check(
         )
         # Prior draws include points that fit the data very poorly. Compare their
         # CAMB likelihoods with the best saved point before interpreting an error
-        # as relevant to inference. Nuisance values are prescribed (constant for
-        # prior draws, supplied per row for explicit inputs); they are not fitted.
+        # as relevant to inference. Each row supplies its nuisance coordinates.
         # This is neither a profile likelihood nor a marginalized exclusion test.
         fit_penalty = np.full(n_models, np.nan)
         finite_reference = np.isfinite(loglikes["camb"])
@@ -2683,10 +2652,7 @@ def run_matter_emulator_prior_check(
                     distances,
                 ),
             ),
-            header=("index logL_CAMB "
-                    + ("fixed_nuisance_fit_penalty" if points_file is None
-                       else "prescribed_nuisance_fit_penalty")
-                    + " emulator_vector_error"),
+            header="index logL_CAMB prescribed_nuisance_fit_penalty emulator_vector_error",
         )
         n_scored = int(scored.sum())
         if use_emulator_switch:
@@ -2728,103 +2694,12 @@ def run_matter_emulator_prior_check(
     focused_failed = 0
     local_input = None
     setup_error = None
-    focused_note = ""
     if 0 == rank and 0 < focused_models and local_points_file is not None:
         try:
             local_input = local_points_file
             supplied = np.atleast_1d(np.genfromtxt(local_input, names=True))
             if len(supplied) != focused_models:
                 raise ValueError("Focused table row count differs from focused_models.")
-            for name in supplied.dtype.names:
-                if name not in names and name in base_point:
-                    if not np.all(supplied[name] == base_point[name]):
-                        raise ValueError(
-                            f"Focused precision points vary nuisance {name}; "
-                            "keep its evaluate YAML value fixed.",
-                        )
-            # Focused points outside the emulator support or the sigma8
-            # window are redrawn, so every kept point is scored. The bounded
-            # Fisher samples are not saved with the benchmark, so the redraws
-            # come from a Gaussian with their covariance (bounded_covariance.txt
-            # of fisher_reference) about the saved Fisher center
-            # (reference.json), restricted to the prior box, omegabh2 < 0.035,
-            # the support and the window.
-            columns = list(supplied.dtype.names)
-            rows = [
-                dict(base_point) | {name: float(row[name]) for name in columns}
-                for row in supplied
-            ]
-            in_support = _matter_emulator_support(
-                emul2_example,
-                [fixed_baryon_coordinates | row for row in rows],
-                info,
-            )[0]
-            model = window_model() if sigma8_window is not None else None
-            try:
-                def inside_focused_window(point):
-                    """Check sigma8 without replacing the broad support mask."""
-                    return model is None or _inside_sigma8_window(
-                        model,
-                        point,
-                        sigma8_window,
-                    )
-
-                in_window = [
-                    bool(good) and inside_focused_window(row)
-                    for good, row in zip(in_support, rows)
-                ]
-                kept = [row for row, good in zip(rows, in_window) if good]
-                gaussian_draws = 0
-                if len(kept) < focused_models:
-                    if fisher_reference is None or reference is None:
-                        raise ValueError(
-                            "Redrawing focused points outside the support or the "
-                            "sigma8 window needs the saved Fisher reference "
-                            "(fisher_reference).",
-                        )
-                    covariance_file = Path(fisher_reference) / "bounded_covariance.txt"
-                    with open(covariance_file) as stream:
-                        covariance_names = stream.readline().lstrip("#").split()
-                    select = [covariance_names.index(name) for name in columns]
-                    covariance = np.loadtxt(covariance_file)[np.ix_(select, select)]
-                    center = dict(zip(reference["names"], reference["center"]))
-                    kept, gaussian_draws = _matter_emulator_focused_redraws(
-                        kept,
-                        focused_models,
-                        columns,
-                        [
-                            float(center[name])
-                            for name in columns
-                        ],
-                        covariance,
-                        base_point,
-                        fixed_baryon_coordinates,
-                        info,
-                        emul2_example,
-                        inside_focused_window,
-                        np.random.default_rng([seed, 2]),
-                    )
-                    local_input = output / "focused_points.txt"
-                    np.savetxt(
-                        local_input,
-                        [
-                            [row[name] for name in columns]
-                            for row in kept
-                        ],
-                        header=" ".join(columns),
-                    )
-            finally:
-                if model is not None:
-                    model.close()
-            focused_note = (f"Focused points: {int((~in_support).sum())} outside the emulator "
-                            f"support and {int(in_support.sum()) - int(np.sum(in_window))} "
-                            f"outside the sigma8 window of {focused_models}, redrawn "
-                            f"({gaussian_draws} Gaussian draws).\n")
-            print(
-                focused_note,
-                end="",
-                flush=True,
-            )
         except Exception as error:
             local_input = None
             setup_error = f"{type(error).__name__}: {error}"
@@ -2856,7 +2731,6 @@ def run_matter_emulator_prior_check(
         if setup_error is not None:
             summary += f"Focused setup FAILED {setup_error}\n"
         elif local_input is not None:
-            summary += focused_note
             summary += f"Focused comparison: {focused_models} points; see local/summary.txt.\n"
         elif focused_models:
             summary += "Focused table unavailable; only the supplied broad points were compared.\n"
@@ -2883,14 +2757,19 @@ def run_matter_emulator_prior_check(
                 )
             except Exception as error:
                 summary += f"Fisher plot unavailable: {type(error).__name__}: {error}\n"
-        complete_reference = finite_reference[inside].all()
-        calculation_failed = (setup_error is not None
-            or focused_failed or not complete_reference
-                              or not np.any(finite & (0.0 <= distances)))
-        if not complete_reference:
-            summary += "CAMB reference evaluations incomplete; comparison cannot pass.\n"
-        if not np.any(finite & (0.0 <= distances)):
-            summary += "No finite nonnegative prediction distances were obtained.\n"
+        complete = scored & finite_reference
+        if sigma8_window is not None:
+            complete &= np.isfinite(camb_sigma8)
+        if not complete.all():
+            summary += (f"Incomplete reference: {int(complete.sum())}/{n_models} "
+                        f"requested rows eligible; missing indices "
+                        f"{np.flatnonzero(~complete).tolist()}.\n")
+        any_candidate = np.any(complete & finite & (0.0 <= distances))
+        if not any_candidate:
+            summary += "No eligible finite nonnegative prediction distances.\n"
+        calculation_failed = bool(
+            setup_error or focused_failed or not complete.all() or not any_candidate
+        )
         (output / "summary.txt").write_text(summary)
         print(summary, flush=True)
         # The matter-power-only diagnostic reports errors but never fails on them.
@@ -2898,7 +2777,7 @@ def run_matter_emulator_prior_check(
             result = int(calculation_failed)
         else:
             result = (
-                int((~passed & scored).sum())
+                int((~(passed & complete)).sum())
                     + int(setup_error is not None) + focused_failed
             )
     return result if mpi_comm is None else mpi_comm.bcast(result, root=0)
@@ -2908,21 +2787,21 @@ def draw_matter_emulator_focused_points(
     output,  # Fisher directory containing bounded_samples.npz
     n_models=25,  # number of additional parameter points
     seed=10137,  # random seed for weighted sampling without replacement
+    base_point=None,  # benchmark values for coordinates omitted from the Fisher
 ):
     """Save parameter draws from a validated bounded CAMB Fisher calculation.
 
-    Sample the full weighted Fisher distribution, then retain cosmological
-    coordinates only. This integrates over nuisance uncertainty in selecting
-    the cosmological region; it does not condition the Fisher on fixed
-    nuisance parameters. The subsequent precision comparison uses the YAML
-    nuisance values in both theories. The draws are deterministic for a given
-    archive and seed, and use no emulator errors or observed-data fit scores.
+    Sample the full weighted Fisher distribution and retain cosmological and
+    nuisance coordinates together. Their correlations determine which joint
+    physical points are tested by both theories. A given archive and seed fix
+    the draw. Sampling uses no emulator errors or observed-data fit scores.
     These are local Fisher draws, not samples from an inferred posterior.
 
     Arguments:
       output = Fisher directory containing bounded_samples.npz.
       n_models = number of additional parameter points.
       seed = random seed for weighted sampling without replacement.
+      base_point = benchmark coordinates for parameters absent from the Fisher.
     Returns:
       path of focused_points.txt; the file contains named parameter columns.
     """
@@ -2972,38 +2851,28 @@ def draw_matter_emulator_focused_points(
         replace=False,
         p=weights,
     )
-    cosmological = (
-        "As_1e9",
-        "ns",
-        "H0",
-        "omegab",
-        "omegam",
-        "w",
-        "w0",
-        "w0pwa",
-        "wa",
-    )
-    columns = []
-    selected_names = []
-    for index, name in enumerate(names):
-        if name in cosmological:
-            columns.append(index)
-            selected_names.append(name)
-    if not columns:
-        raise ValueError(
-            "The Fisher archive contains no supported cosmological parameters.",
-        )
+    rows = values[selected]
+    columns = names
+    if base_point is not None:
+        if not set(names).issubset(base_point):
+            raise ValueError("Fisher columns are missing from the benchmark point.")
+        columns = sorted(base_point)
+        result = []
+        for row in rows:
+            point = base_point | dict(zip(names, row, strict=True))
+            result.append([point[name] for name in columns])
+        rows = result
     destination = output / "focused_points.txt"
     np.savetxt(
         fname=destination,
-        X=values[np.ix_(selected, columns)],
-        header=" ".join(selected_names),
+        X=rows,
+        header=" ".join(columns),
     )
     (output / "focused_definition.txt").write_text(
         f"Weighted bounded Fisher draws; count={n_models}; seed={seed}.\n"
-        "Cosmological marginal of the full nuisance-marginalized Fisher.\n"
+        "Joint cosmology and nuisance draws from the bounded Fisher Gaussian.\n"
         "0.2 < Omega_m < 0.475; 0.89 <= ns <= 1.04; 1e9 As <= 3.5; "
         "omegabh2 < 0.035; no selection on emulator error.\n"
-        "All nuisance inputs keep the evaluate YAML overrides in precision evaluations.\n",
+        "Both theories evaluate every saved coordinate at the same value.\n",
     )
     return destination
