@@ -190,12 +190,7 @@ def _sweep_colorbar(
     # range onto the colormap's 0..1 axis (see _entry_colors)
     cb = fig.colorbar(
         matplotlib.cm.ScalarMappable(
-            norm = matplotlib.colors.Normalize(
-                np.min(param),
-                np.max(
-                    param,
-                ),
-            ),
+            norm = matplotlib.colors.Normalize(np.min(param), np.max(param)),
             cmap = cmap,
         ),
         ax = np.ravel(axes).tolist(),
@@ -1068,9 +1063,7 @@ def plot_N_cluster(
         # tick with its value v and index pos; "%g" % v writes v as a
         # plain number such as 200
         axes[0].yaxis.set_major_formatter(
-            matplotlib.ticker.FuncFormatter(
-                lambda v, pos: "%g" % v,
-            ),
+            matplotlib.ticker.FuncFormatter(lambda v, pos: "%g" % v),
         )
         axes[0].yaxis.set_minor_formatter(matplotlib.ticker.NullFormatter())
 
@@ -1117,9 +1110,7 @@ def plot_N_cluster(
                         [],
                         color = color[e],
                         markerfacecolor = 'None',
-                        marker = marker[e % len(
-                            marker,
-                        )],
+                        marker = marker[e % len(marker)],
                         linestyle = 'None',
                         markersize = markersize,
                     ),

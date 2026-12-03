@@ -363,10 +363,7 @@ def plot_C_ss_tomo_limber(
         # colormap, so bar and line colors agree
         cb = fig.colorbar(
             matplotlib.cm.ScalarMappable(
-                norm = matplotlib.colors.Normalize(
-                    param[0],
-                    param[-1],
-                ),
+                norm = matplotlib.colors.Normalize(param[0], param[-1]),
                 cmap = cmap,
             ),
             ax = axes.ravel().tolist(),
@@ -432,11 +429,7 @@ def plot_C_ss_tomo_limber(
                         axes[j,i].set_ylim(
                             [
                                 np.min(ylim[0]*np.array(clmin)),
-                                np.max(
-                                    ylim[1]*np.array(
-                                    clmax,
-                                ),
-                                ),
+                                np.max(ylim[1]*np.array(clmax)),
                             ],
                         )
                         axes[j,i].set_yscale('log')
@@ -769,10 +762,7 @@ def plot_xi(
         # colormap, so bar and line colors agree
         cb = fig.colorbar(
             matplotlib.cm.ScalarMappable(
-                norm = matplotlib.colors.Normalize(
-                    param[0],
-                    param[-1],
-                ),
+                norm = matplotlib.colors.Normalize(param[0], param[-1]),
                 cmap = cmap,
             ),
             ax = axes.ravel().tolist(),
@@ -844,11 +834,7 @@ def plot_xi(
                         axes[j,i].set_ylim(
                             [
                                 np.min(ylim[0]*np.array(ximin)),
-                                np.max(
-                                    ylim[1]*np.array(
-                                    ximax,
-                                ),
-                                ),
+                                np.max(ylim[1]*np.array(ximax)),
                             ],
                         )
                 else:
@@ -949,9 +935,7 @@ def plot_xi(
                                     theta*xip[:,i,j]*10**4*fac,
                                     color=curvecolor[x],
                                     linewidth=next(linewidthcycler),
-                                    linestyle=next(
-                                        linestylecycler,
-                                    ),
+                                    linestyle=next(linestylecycler),
                                 )
                             else:
                                 axes[j,i].plot(
@@ -959,9 +943,7 @@ def plot_xi(
                                     theta*xip[:,i,j]*10**4*fac,
                                     color=curvecolor[x],
                                     markerfacecolor='None',
-                                    marker=next(
-                                        markercycler,
-                                    ),
+                                    marker=next(markercycler),
                                     markeredgecolor=curvecolor[x],
                                     linestyle='None',
                                     markersize=markersize,
@@ -973,9 +955,7 @@ def plot_xi(
                                     theta*xim[:,i,j]*10**4*fac,
                                     color=curvecolor[x],
                                     linewidth=next(linewidthcycler),
-                                    linestyle=next(
-                                        linestylecycler,
-                                    ),
+                                    linestyle=next(linestylecycler),
                                 )
                             else:
                                 axes[j,i].plot(
@@ -983,9 +963,7 @@ def plot_xi(
                                     theta*xim[:,i,j]*10**4*fac,
                                     color=curvecolor[x],
                                     markerfacecolor='None',
-                                    marker=next(
-                                        markercycler,
-                                    ),
+                                    marker=next(markercycler),
                                     markeredgecolor=curvecolor[x],
                                     linestyle='None',
                                     markersize=markersize,
@@ -1011,9 +989,7 @@ def plot_xi(
                                     xip[:,i,j]/xip_ref[:,i,j]-1.0,
                                     color=curvecolor[x],
                                     linewidth=next(linewidthcycler),
-                                    linestyle=next(
-                                        linestylecycler,
-                                    ),
+                                    linestyle=next(linestylecycler),
                                 )
                             else:
                                 axes[j,i].plot(
@@ -1033,9 +1009,7 @@ def plot_xi(
                                     xim[:,i,j]/xim_ref[:,i,j]-1.0,
                                     color=curvecolor[x],
                                     linewidth=next(linewidthcycler),
-                                    linestyle=next(
-                                        linestylecycler,
-                                    ),
+                                    linestyle=next(linestylecycler),
                                 )
                             else:
                                 axes[j,i].plot(
@@ -1043,9 +1017,7 @@ def plot_xi(
                                     xim[:,i,j]/xim_ref[:,i,j]-1.0,
                                     color=curvecolor[x],
                                     markerfacecolor='None',
-                                    marker=next(
-                                        markercycler,
-                                    ),
+                                    marker=next(markercycler),
                                     markeredgecolor=curvecolor[x],
                                     linestyle='None',
                                     markersize=markersize,
@@ -1296,10 +1268,7 @@ def plot_C_gs_tomo_limber(
         # colormap, so bar and line colors agree
         cb = fig.colorbar(
             matplotlib.cm.ScalarMappable(
-                norm = matplotlib.colors.Normalize(
-                    param[0],
-                    param[-1],
-                ),
+                norm = matplotlib.colors.Normalize(param[0], param[-1]),
                 cmap = cmap,
             ),
             ax = axes.ravel().tolist(),
@@ -1373,11 +1342,7 @@ def plot_C_gs_tomo_limber(
                     axes[j,i].set_ylim(
                         [
                             np.min(ylim[0]*np.array(clmin)),
-                            np.max(
-                                ylim[1]*np.array(
-                                clmax,
-                            ),
-                            ),
+                            np.max(ylim[1]*np.array(clmax)),
                         ],
                     )
                     axes[j,i].set_yscale('log')
@@ -1718,10 +1683,7 @@ def plot_C_gg_tomo(
         # colormap, so bar and line colors agree
         cb = fig.colorbar(
             matplotlib.cm.ScalarMappable(
-                norm = matplotlib.colors.Normalize(
-                    param[0],
-                    param[-1],
-                ),
+                norm = matplotlib.colors.Normalize(param[0], param[-1]),
                 cmap = cmap,
             ),
             ax = axes.ravel().tolist(),
@@ -1780,11 +1742,7 @@ def plot_C_gg_tomo(
                 axes[i].set_yscale('log')
             else:
                 axes[i].set_ylim(
-                    [np.min(ylim[0]*np.array(clmin)), np.max(
-                        ylim[1]*np.array(
-                            clmax,
-                        ),
-                    )],
+                    [np.min(ylim[0]*np.array(clmin)), np.max(ylim[1]*np.array(clmax))],
                 )
                 axes[i].set_yscale('log')
             if True == forcelinearyscale:
@@ -2139,10 +2097,7 @@ def plot_gammat_tomo_limber(
         # colormap, so bar and line colors agree
         cb = fig.colorbar(
             matplotlib.cm.ScalarMappable(
-                norm = matplotlib.colors.Normalize(
-                    param[0],
-                    param[-1],
-                ),
+                norm = matplotlib.colors.Normalize(param[0], param[-1]),
                 cmap = cmap,
             ),
             ax = axes.ravel().tolist(),
@@ -2215,11 +2170,7 @@ def plot_gammat_tomo_limber(
                     axes[j,i].set_ylim(
                         [
                             np.min(ylim[0]*np.array(ximin)),
-                            np.max(
-                            ylim[1]*np.array(
-                                ximax,
-                            ),
-                        ),
+                            np.max(ylim[1]*np.array(ximax)),
                         ],
                     )
                     axes[j,i].set_yscale('log')
@@ -2577,10 +2528,7 @@ def plot_wtheta_tomo(
         # colormap, so bar and line colors agree
         cb = fig.colorbar(
             matplotlib.cm.ScalarMappable(
-                norm = matplotlib.colors.Normalize(
-                    param[0],
-                    param[-1],
-                ),
+                norm = matplotlib.colors.Normalize(param[0], param[-1]),
                 cmap = cmap,
             ),
             ax = axes.ravel().tolist(),
@@ -2638,11 +2586,7 @@ def plot_wtheta_tomo(
                 axes[i].set_yscale('log')
             else:
                 axes[i].set_ylim(
-                    [np.min(ylim[0]*np.array(ximin)),np.max(
-                        ylim[1]*np.array(
-                            ximax,
-                        ),
-                    )],
+                    [np.min(ylim[0]*np.array(ximin)),np.max(ylim[1]*np.array(ximax))],
                 )
                 axes[i].set_yscale('log')
         else:
@@ -2890,10 +2834,7 @@ def plot_baryon_suppression(
         # colormap, so bar and line colors agree
         cb = fig.colorbar(
             matplotlib.cm.ScalarMappable(
-                norm = matplotlib.colors.Normalize(
-                    param[0],
-                    param[-1],
-                ),
+                norm = matplotlib.colors.Normalize(param[0], param[-1]),
                 cmap = cmap,
             ),
             ax = ax,

@@ -427,17 +427,9 @@ def get_Fisher(
                 CV=CV,
                 AccuracyBoost=AccuracyBoost,
             )
-            for p in list(
-                range(
-                    len(
-                        CV,
-                    ),
-                ),
-            )
+            for p in list(range(len(CV)))
         ],
-    ).astype(
-        np.float64,
-    )
+    ).astype(np.float64)
     # fisher_from_derivatives contracts F = D^T (C^-1 D). The inverse
     # covariance weights coherent changes of the predictions: two
     # parameters with nearly parallel derivative columns move the
@@ -492,17 +484,9 @@ def get_Fisher2(
                 min_samples=min_samples,
                 fallback_mode=fallback_mode,
             )
-            for p in list(
-                range(
-                    len(
-                        CV,
-                    ),
-                ),
-            )
+            for p in list(range(len(CV)))
         ],
-    ).astype(
-        np.float64,
-    )
+    ).astype(np.float64)
     F = fisher_from_derivatives(D, invcov)
     if priors is not None:
         F = add_gaussian_priors(F=F, priors=priors)

@@ -400,12 +400,8 @@ def get_camb_cosmology(
         lnbt[10.0 > z_interp_2D, :] = tmp
         # halofit on every redshift first
         lnPNL = np.log(
-            PKNL.P(z_interp_2D, np.power(10.0, log10k_interp_2D)).flatten(
-                order='F',
-            ),
-        ) + np.log(
-            (H0/100.0)**3,
-        )
+            PKNL.P(z_interp_2D, np.power(10.0, log10k_interp_2D)).flatten(order='F'),
+        ) + np.log((H0/100.0)**3)
         # on z < 10.0, replace it with the linear spectrum times the
         # EE2 boost. np.where(cond, a, b) picks a where cond is True
         # and b where it is False, row by row: the (z < 10)[:, None]
@@ -428,12 +424,8 @@ def get_camb_cosmology(
         )
     elif 2 == non_linear_emul:
         lnPNL = np.log(
-            PKNL.P(z_interp_2D, np.power(10.0, log10k_interp_2D)).flatten(
-                order='F',
-            ),
-        ) + np.log(
-            (H0/100.0)**3,
-        )
+            PKNL.P(z_interp_2D, np.power(10.0, log10k_interp_2D)).flatten(order='F'),
+        ) + np.log((H0/100.0)**3)
     # only after the tables were evaluated (k in 1/Mpc): shift the k
     # grid to h/Mpc
     log10k_interp_2D = log10k_interp_2D - np.log10(H0/100.)
