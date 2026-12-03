@@ -22,6 +22,8 @@ description: >-
 2. Fisher: five-point stencil derivatives (never central differences), settings
    above the MCMC ones (CAMB included) taken from a convergence test in tests/,
    and the non-Limber early exit off (`ci.init_nonlimber_tolerance(0, 0)`).
+   Keep the project's ordinary non-Limber multipole cap for every Fisher
+   stencil (225 for LSST Y1), including the least expensive derivative stage.
 3. Fisher settings are for derivatives only. The converged Fisher setting is
    used to compute derivatives of the data vector with respect to parameters
    — Fisher matrices and FoM today, and any future application that depends
@@ -39,7 +41,10 @@ description: >-
    diagnostic that separates the matter-power emulator's error from the
    other emulators' errors — never as the accuracy verdict and never in a
    run. Emulator support is enforced by prior-block cuts and the
-   background_caps likelihood, never by narrowing the sampled priors.
+   background_caps likelihood. All projects intersect their own analysis
+   priors with 0.89 ≤ n_s ≤ 1.04 and Ω_m < 0.475. Preserve tighter priors.
+   For a derived Ω_m, enforce the cut on the provider value. Record the
+   bounds of the actual draws with saved comparisons and forecasts.
    Both routes use Cocoa's default nonlinear model, HMCode2020
    (`halofit_version: mead2020`), the hybrid emulator's model and the
    more precise one; Takahashi is not used for new work and remains only
