@@ -45,7 +45,11 @@ def _interface(u):
     return importlib.import_module(u._H.interface_module)
 
 
-def _make_evaluate_model(evaluate_inputs, example, tatt):
+def _make_evaluate_model(
+    evaluate_inputs,  # inputs needed to initialize the Evaluate configuration
+    example,  # configuration name passed through to the caller
+    tatt,  # select the TATT variant when the test supplies two IA models
+):
     """Build a single-survey model from the input and point of an Evaluate test.
 
     Arguments:
@@ -68,10 +72,17 @@ def _make_evaluate_model(evaluate_inputs, example, tatt):
     except KeyError:
         model.close()
         raise
-    return model, likelihood_name, sampled
+    return (
+        model,
+        likelihood_name,
+        sampled,
+    )
 
 
-def _native_space(u, ci):
+def _native_space(
+    u,  # the project's cocoa_test_utils module
+    ci,  # the imported interface module
+):
     """The binning space the project's frozen examples score in.
 
     A single-space interface binds the generic getter names
@@ -89,7 +100,11 @@ def _native_space(u, ci):
     Returns:
       "real" or "fourier".
     """
-    space = getattr(u, "BINNING_SPACE", None)
+    space = getattr(
+        u,
+        "BINNING_SPACE",
+        None,
+    )
     if space is None:
         space = ("real"
                  if hasattr(ci, "compute_data_vector_3x2pt_real_sizes")
@@ -97,7 +112,10 @@ def _native_space(u, ci):
     return space
 
 
-def _masked_vector_fn(u, ci):
+def _masked_vector_fn(
+    u,  # the project's cocoa_test_utils module
+    ci,  # the imported interface module
+):
     """The masked theory-vector getter matching _native_space.
 
     compute_data_vector_masked returns the theory vector of the
@@ -161,11 +179,17 @@ def _ggl_excluded(like):
     Returns:
       {(lens bin, source bin), ...} of the excluded pairs.
     """
-    raw = getattr(like, "ggl_exclude", None)
+    raw = getattr(
+        like,
+        "ggl_exclude",
+        None,
+    )
     if isinstance(raw, str):
-        return {(zl, zs)
-                for zl in range(int(like.lens_ntomo))
-                for zs in range(int(like.source_ntomo))}
+        return {
+            (zl, zs)
+            for zl in range(int(like.lens_ntomo))
+            for zs in range(int(like.source_ntomo))
+        }
     return {(int(a), int(b)) for a, b in (raw or [])}
 
 
@@ -187,7 +211,13 @@ def _fourier_nlen(like):
     return len(like.band_ells)
 
 
-def _chi2_method(u, example, number, label, tatt):
+def _chi2_method(
+    u,  # the project's cocoa_test_utils module
+    example,  # the key of u.EXAMPLES the method evaluates
+    number,  # the test number as a string, possibly x-prefixed
+    label,  # the opening of the printed report line, up to the IA model, e.g
+    tatt,  # True for the TATT variant of the frozen point
+):
     """Build one chi2-vs-frozen-reference test method.
 
     Arguments:
@@ -217,13 +247,18 @@ def _chi2_method(u, example, number, label, tatt):
         u.report_chi2_test(
             int(number.lstrip("x")),
             f"{label}, {ia_label}) chi2 vs frozen reference",
-            chi2, ref, u.CHI2_TOLERANCE)
+            chi2,
+            ref,
+            u.CHI2_TOLERANCE,
+        )
         # assertLess(a, b) passes when a < b and fails with msg
         # otherwise; in that message, :.6f prints fixed six decimals
         self.assertLess(
-            abs(chi2 - ref), u.CHI2_TOLERANCE,
+            abs(chi2 - ref),
+            u.CHI2_TOLERANCE,
             msg=f"chi2 = {chi2:.6f} vs frozen reference {ref:.6f} "
-                f"(|delta| >= {u.CHI2_TOLERANCE})")
+                f"(|delta| >= {u.CHI2_TOLERANCE})",
+        )
 
     # the method name carries the test number; pytest and unittest
     # find the method under this name on the built class
@@ -256,7 +291,13 @@ def _chi2_method(u, example, number, label, tatt):
     return test
 
 
-def _race_method(u, example, number, label, tatt):
+def _race_method(
+    u,  # project test utilities
+    example,  # configuration key in the project examples
+    number,  # identifier used in the test report
+    label,  # description of the probe and model under test
+    tatt,  # activate the tidal-alignment and tidal-torquing model
+):
     """Build one ten-in-a-row race-check test method.
 
     Arguments: as in _chi2_method.
@@ -278,11 +319,16 @@ def _race_method(u, example, number, label, tatt):
             int(number.lstrip("x")),
             f"{label}, {ia_label}) race check: "
             "10 cosmologies in a row",
-            fresh, tenth, u.RACE_TOLERANCE)
+            fresh,
+            tenth,
+            u.RACE_TOLERANCE,
+        )
         self.assertLess(
-            abs(tenth - fresh), u.RACE_TOLERANCE,
+            abs(tenth - fresh),
+            u.RACE_TOLERANCE,
             msg=f"10th-in-a-row chi2 = {tenth:.8f} vs fresh "
-                f"{fresh:.8f}")
+                f"{fresh:.8f}",
+        )
 
     test.__name__ = (f"test_{number}_no_race_condition_ten_in_a_row"
                      + ("_tatt" if tatt else ""))
@@ -308,7 +354,14 @@ def _race_method(u, example, number, label, tatt):
     return test
 
 
-def example_suite(u, name, example, label, numbers, tatt_numbers=None):
+def example_suite(
+    u,  # the project's cocoa_test_utils module
+    name,  # the class name to build
+    example,  # the key of u.EXAMPLES the class evaluates
+    label,  # the opening of every printed report line, up to the IA model, e.g
+    numbers,  # the (chi2 test, race test) numbers as strings, e.g
+    tatt_numbers=None,  # the same pair for the TATT variants
+):
     """Build one frozen-example test class (chi2 + race, maybe TATT).
 
     Arguments:
@@ -336,14 +389,36 @@ def example_suite(u, name, example, label, numbers, tatt_numbers=None):
     # each helper returns a ready method; the dict keys must equal
     # the methods' own __name__ for unittest to find and run them
     methods = [
-        _chi2_method(u, example, numbers[0], label, tatt=False),
-        _race_method(u, example, numbers[1], label, tatt=False),
+        _chi2_method(
+            u,
+            example,
+            numbers[0],
+            label,
+            tatt=False,
+        ),
+        _race_method(
+            u,
+            example,
+            numbers[1],
+            label,
+            tatt=False,
+        ),
     ]
     if tatt_numbers is not None:
-        methods.append(_chi2_method(u, example, tatt_numbers[0],
-                                    label, tatt=True))
-        methods.append(_race_method(u, example, tatt_numbers[1],
-                                    label, tatt=True))
+        methods.append(_chi2_method(
+            u,
+            example,
+            tatt_numbers[0],
+            label,
+            tatt=True,
+        ))
+        methods.append(_race_method(
+            u,
+            example,
+            tatt_numbers[1],
+            label,
+            tatt=True,
+        ))
 
     @classmethod
     def setUpClass(cls):
@@ -354,8 +429,10 @@ def example_suite(u, name, example, label, numbers, tatt_numbers=None):
 
     # the class docstring names the test-number range; int(...) of
     # the x-stripped strings recovers the printed numbers
-    spanned = [int(n.lstrip("x"))
-               for n in tuple(numbers) + tuple(tatt_numbers or ())]
+    spanned = [
+        int(n.lstrip("x"))
+        for n in tuple(numbers) + tuple(tatt_numbers or ())
+    ]
     doc = f"""Tests {min(spanned)}-{max(spanned)}, sharing one frozen-state verification.
 
     setUpClass runs once before the tests: it moves to ROOTDIR,
@@ -369,10 +446,17 @@ def example_suite(u, name, example, label, numbers, tatt_numbers=None):
     namespace = {"__doc__": doc, "setUpClass": setUpClass}
     for method in methods:
         namespace[method.__name__] = method
-    return type(name, (unittest.TestCase,), namespace)
+    return type(
+        name,
+        (unittest.TestCase,),
+        namespace,
+    )
 
 
-def nmodels_file(u, example):
+def nmodels_file(
+    u,  # the project's cocoa_test_utils module
+    example,  # a key of u.EXAMPLES
+):
     """Return the path of an example's stored N-random-models vectors.
 
     generate_frozen_reference.py --nmodels writes the file; the
@@ -388,7 +472,11 @@ def nmodels_file(u, example):
     return os.path.join(u.FROZEN_DIR, f"nmodels_{example}.npz")
 
 
-def nmodels_current_info(u, example, high_accuracy=False):
+def nmodels_current_info(
+    u,  # the project's cocoa_test_utils module
+    example,  # an EXAMPLES key whose provenance names the evaluation YAML
+    high_accuracy=False,  # use all the numerical refinements together
+):
     """Return the live evaluation of the current-prior N-models check.
 
     It keeps the example's survey files, parameter prescriptions,
@@ -440,7 +528,10 @@ def nmodels_current_info(u, example, high_accuracy=False):
     return update_info(info), fiducial
 
 
-def nmodels_draw(u, example):
+def nmodels_draw(
+    u,  # the project's cocoa_test_utils module
+    example,  # a key of u.EXAMPLES
+):
     """Return the fixed N-random-models points of one example.
 
     The current-prior projects sample every coordinate from the
@@ -455,20 +546,51 @@ def nmodels_draw(u, example):
     Returns:
       (points, held), sampled parameter dictionaries and hold flags.
     """
-    if getattr(u, "NMODELS_CURRENT_PRIOR", False):
+    if getattr(
+        u,
+        "NMODELS_CURRENT_PRIOR",
+        False,
+    ):
         from cocoa_testing import draw_nmodels_prior_rows
 
         info, _ = nmodels_current_info(u=u, example=example)
         names, values = draw_nmodels_prior_rows(info=info)
-        points = [dict(zip(names, row, strict=True)) for row in values]
+        points = [
+            dict(zip(
+                names,
+                row,
+                strict=True,
+            ))
+            for row in values
+        ]
         return points, [False] * len(points)
     return u.nmodels_points(
-        example, box_overrides=getattr(u, "NMODELS_BOX", None),
-        hold=getattr(u, "NMODELS_HOLD", None),
-        amplitude_cut=getattr(u, "NMODELS_AMPLITUDE_CUT", None))
+        example,
+        box_overrides=getattr(
+            u,
+            "NMODELS_BOX",
+            None,
+        ),
+        hold=getattr(
+            u,
+            "NMODELS_HOLD",
+            None,
+        ),
+        amplitude_cut=getattr(
+            u,
+            "NMODELS_AMPLITUDE_CUT",
+            None,
+        ),
+    )
 
 
-def nmodels_vectors(u, example, points, high_accuracy, expected_precision=None):
+def nmodels_vectors(
+    u,  # the project's cocoa_test_utils module
+    example,  # a key of u.EXAMPLES
+    points,  # the {sampled name: value} points
+    high_accuracy,  # True builds the model with the project's pushed accuracy settings
+    expected_precision=None,  # saved masked inverse covariance
+):
     """Return the masked theory vector of every point, from one model.
 
     One cobaya model is built for the whole list and each point costs
@@ -502,12 +624,24 @@ def nmodels_vectors(u, example, points, high_accuracy, expected_precision=None):
 
     ci = _interface(u)
     masked_vector = _masked_vector_fn(u, ci)
-    current = getattr(u, "NMODELS_CURRENT_PRIOR", False)
+    current = getattr(
+        u,
+        "NMODELS_CURRENT_PRIOR",
+        False,
+    )
     if current:
-        info, _ = nmodels_current_info(u=u, example=example, high_accuracy=high_accuracy)
+        info, _ = nmodels_current_info(
+            u=u,
+            example=example,
+            high_accuracy=high_accuracy,
+        )
         where = chdir(os.environ["ROOTDIR"])
     else:
-        info = u.load_frozen_info(example, tatt=False, high_accuracy=high_accuracy)
+        info = u.load_frozen_info(
+            example,
+            tatt=False,
+            high_accuracy=high_accuracy,
+        )
         where = nullcontext()
     if high_accuracy:
         label = "high-accuracy"
@@ -519,7 +653,12 @@ def nmodels_vectors(u, example, points, high_accuracy, expected_precision=None):
         print(f"  built in {time.time() - start:.0f} s", flush=True)
         inv_cov = np.array(ci.get_inv_cov_masked(), dtype="float64")
         if expected_precision is not None:
-            np.testing.assert_allclose(inv_cov, expected_precision, rtol=1e-10, atol=1e-12)
+            np.testing.assert_allclose(
+                inv_cov,
+                expected_precision,
+                rtol=1e-10,
+                atol=1e-12,
+            )
         if current:
             like_name = u.EXAMPLES[example]["likelihood"]
             like = model.likelihood[like_name]
@@ -527,7 +666,11 @@ def nmodels_vectors(u, example, points, high_accuracy, expected_precision=None):
             effective = {}
             for name in u.HIGH_ACCURACY_LIKELIHOOD:
                 effective[name] = getattr(like, name)
-                assert effective[name] == options[name], (example, name, effective[name])
+                assert effective[name] == options[name], (
+                    example,
+                    name,
+                    effective[name],
+                )
             print(f"  native controls {effective}", flush=True)
         sampled = set(model.parameterization.sampled_params())
         vectors = []
@@ -536,12 +679,15 @@ def nmodels_vectors(u, example, points, high_accuracy, expected_precision=None):
                 raise AssertionError(
                     "sampled-parameter set differs from the saved point:\n"
                     f"  new: {sorted(sampled - set(point))}\n"
-                    f"  gone: {sorted(set(point) - sampled)}")
+                    f"  gone: {sorted(set(point) - sampled)}",
+                )
             start = time.time()
             u.evaluate_chi2(model, point)
             vector = np.array(masked_vector(), dtype="float64")
             if vector.shape != (len(inv_cov),) or not np.isfinite(vector).all():
-                raise ValueError(f"{example} model {index + 1} returned an invalid vector.")
+                raise ValueError(
+                    f"{example} model {index + 1} returned an invalid vector.",
+                )
             vectors.append(vector)
             if current and index == 0:
                 from ctypes import CDLL
@@ -556,20 +702,32 @@ def nmodels_vectors(u, example, points, high_accuracy, expected_precision=None):
                 assert boost == requested["AccuracyBoost"]
                 assert spacing == requested["k_per_logint"]
                 assert params.Transfer.kmax >= requested["kmax"]
-                print(f"  CAMB boost={boost:g}, k_per_logint={spacing}, "
-                      f"requested/effective kmax={requested['kmax']:g}/"
-                      f"{params.Transfer.kmax:g}", flush=True)
+                print(
+                    f"  CAMB boost={boost:g}, k_per_logint={spacing}, "
+                    f"requested/effective kmax={requested['kmax']:g}/"
+                    f"{params.Transfer.kmax:g}",
+                    flush=True,
+                )
                 native_threads = CDLL(ci.__file__).omp_get_max_threads()
-                blas = {pool["num_threads"] for pool in threadpool_info()
-                        if pool["user_api"] == "blas"}
-                print(f"  native OpenMP={native_threads}, BLAS={sorted(blas)}", flush=True)
+                blas = {
+                    pool["num_threads"]
+                    for pool in threadpool_info()
+                    if pool["user_api"] == "blas"
+                }
+                print(
+                    f"  native OpenMP={native_threads}, BLAS={sorted(blas)}",
+                    flush=True,
+                )
                 expected_threads = int(os.environ["OMP_NUM_THREADS"])
                 assert native_threads == expected_threads and blas == {1}, (
                     f"{example}: measured OpenMP={native_threads}, BLAS={sorted(blas)}. "
                     f"Expected OpenMP={expected_threads} and BLAS=[1]."
                 )
-            print(f"  model {index + 1}/{len(points)}: {label} vector "
-                  f"({time.time() - start:.1f} s)", flush=True)
+            print(
+                f"  model {index + 1}/{len(points)}: {label} vector "
+                f"({time.time() - start:.1f} s)",
+                flush=True,
+            )
     return np.array(vectors), inv_cov
 
 
@@ -596,12 +754,22 @@ def _nmodels_figure_dir():
         raise AssertionError(
             f"COCOA_ACCURACY_NMODELS_FIGURES={figure_dir!r} is not an "
             "existing folder: create it, or unset the variable to write "
-            "the figure into the system temporary folder")
+            "the figure into the system temporary folder",
+        )
     return figure_dir
 
 
-def _nmodels_figure(u, example, points, deltas, figure_dir, seed, limit,
-                    held=None, case=None):
+def _nmodels_figure(
+    u,  # the project's cocoa_test_utils module
+    example,  # configuration key in the project examples
+    points,  # the drawn points, one {name: value} dict per model
+    deltas,  # the per-model delta chi2, in the same order
+    figure_dir,  # the folder of _nmodels_figure_dir
+    seed,  # the seed base of the points
+    limit,  # the delta chi2 of the dashed line
+    held=None,  # results retained from the earlier evaluation
+    case=None,  # None, or the check's label of the example
+):
     """Draw the N-random-models figure of one example; return its path.
 
     The file name carries the example and the seed base, so the figure
@@ -636,7 +804,11 @@ def _nmodels_figure(u, example, points, deltas, figure_dir, seed, limit,
         case = example
     color_ceiling = figures.NMODELS_COLOR_CEILING
     data_path = None
-    current = getattr(u, "NMODELS_CURRENT_PRIOR", False)
+    current = getattr(
+        u,
+        "NMODELS_CURRENT_PRIOR",
+        False,
+    )
     if current:
         _, fiducial = nmodels_current_info(u=u, example=example)
         label = case
@@ -676,15 +848,27 @@ def _nmodels_figure(u, example, points, deltas, figure_dir, seed, limit,
             matplotlib.rcParams['savefig.bbox'] = 'tight'
             matplotlib.rcParams['savefig.format'] = 'pdf'
         figures.random_models_triangle(
-            points=points, deltas=deltas,
-            fiducial=fiducial, path=path, limit=limit,
-            held=held, label=label,
-            colorbarlabel=r"$\Delta\chi^2$", color_ceiling=color_ceiling,
-            data_path=data_path, fisher_panel=fisher_panel)
+            points=points,
+            deltas=deltas,
+            fiducial=fiducial,
+            path=path,
+            limit=limit,
+            held=held,
+            label=label,
+            colorbarlabel=r"$\Delta\chi^2$",
+            color_ceiling=color_ceiling,
+            data_path=data_path,
+            fisher_panel=fisher_panel,
+        )
     return path
 
 
-def accuracy_suite(u, name, checks, knob_scan=None):
+def accuracy_suite(
+    u,  # the project's cocoa_test_utils module
+    name,  # the class name to build
+    checks,  # numerical accuracy cases used to create the test methods
+    knob_scan=None,  # the EXAMPLES key the one-knob-at-a-time scan evaluates
+):
     """Build the accuracy-advisory class (A-checks, K-scan, N-models).
 
     Arguments:
@@ -777,7 +961,13 @@ def accuracy_suite(u, name, checks, knob_scan=None):
             u.verify_frozen()
             cls.reference = u.load_reference()
 
-        def _accuracy_check(self, check, example, tatt, label):
+        def _accuracy_check(
+            self,
+            check,  # the advisory label (e.g. "A1") for the report
+            example,  # a key of u.EXAMPLES (non-emulated configurations only)
+            tatt,  # activate the tidal-alignment and tidal-torquing model
+            label,  # one line naming the probe and IA model
+        ):
             """Evaluate one configuration at high accuracy and report.
 
             u.single_model_chi2(..., high_accuracy=True) starts a
@@ -807,20 +997,37 @@ def accuracy_suite(u, name, checks, knob_scan=None):
             Returns:
               nothing; the delta is printed and nothing is asserted.
             """
-            chi2_high = u.single_model_chi2(example, tatt,
-                                            high_accuracy=True)
+            chi2_high = u.single_model_chi2(
+                example,
+                tatt,
+                high_accuracy=True,
+            )
             # `"tatt" if tatt else "nla"` picks the reference-key
             # suffix, the naming the frozen reference file uses
             suffix = "tatt" if tatt else "nla"
             default_ref = self.reference[f"{example}_{suffix}"]
-            u.report_accuracy(f"{check}: {label}", chi2_high,
-                              default_ref)
+            u.report_accuracy(
+                f"{check}: {label}",
+                chi2_high,
+                default_ref,
+            )
 
     # the A-check methods: one small closure per roster row, named
     # by the row's method_name so the collected ids do not change
-    def make_check(check_name, advisory, example, tatt, label):
+    def make_check(
+        check_name,  # test method name
+        advisory,  # identifier in the advisory report
+        example,  # configuration key in the project examples
+        tatt,  # activate the tidal-alignment and tidal-torquing model
+        label,  # probe and configuration shown in the report
+    ):
         def test(self):
-            self._accuracy_check(advisory, example, tatt, label)
+            self._accuracy_check(
+                advisory,
+                example,
+                tatt,
+                label,
+            )
         test.__name__ = check_name
         test.__doc__ = (f"{advisory}: {label}, default vs high "
                         "accuracy.\n        ")
@@ -828,7 +1035,11 @@ def accuracy_suite(u, name, checks, knob_scan=None):
 
     for row in checks:
         method = make_check(*row)
-        setattr(TestAccuracy, method.__name__, method)
+        setattr(
+            TestAccuracy,
+            method.__name__,
+            method,
+        )
 
     # the K scans: one method per bound example. A single key (a str)
     # builds the one scan most projects bind; a tuple builds one scan
@@ -855,28 +1066,57 @@ def accuracy_suite(u, name, checks, knob_scan=None):
             # overrides); the two _ discard the overrides, only the
             # label is needed here (the worker looks the knob up
             # again by its label)
-            for label, _, _ in u.ACCURACY_KNOBS:
-                chi2 = u.single_model_chi2(example, False,
-                                           knob=label)
+            for (
+                label,
+                _,
+                _,
+            ) in u.ACCURACY_KNOBS:
+                chi2 = u.single_model_chi2(
+                    example,
+                    False,
+                    knob=label,
+                )
                 # with several scans, each line names its example
                 tag = f"{example}: " if len(scans) > 1 else ""
-                u.report_knob(tag + label, chi2, default_ref)
+                u.report_knob(
+                    tag + label,
+                    chi2,
+                    default_ref,
+                )
         return test_a0_one_knob_at_a_time
 
     for k, example in enumerate(scans):
         method = make_scan(example)
         method.__name__ = ("test_a0_one_knob_at_a_time" if k == 0
                            else f"test_a0_one_knob_at_a_time_{example}")
-        setattr(TestAccuracy, method.__name__, method)
+        setattr(
+            TestAccuracy,
+            method.__name__,
+            method,
+        )
 
     # NMODELS_EXAMPLES is a tuple of (example key, display label)
     # pairs; the generator copies each pair into a plain tuple, and a
     # project without the constant yields no pairs and no check
-    nmodels_pairs = tuple(tuple(pair) for pair
-                          in getattr(u, "NMODELS_EXAMPLES", ()))
-    nmodels_limit = getattr(u, "NMODELS_LIMIT", None)
+    nmodels_pairs = tuple(
+        tuple(pair)
+        for pair
+                          in getattr(
+                              u,
+                              "NMODELS_EXAMPLES",
+                              (),
+                          )
+    )
+    nmodels_limit = getattr(
+        u,
+        "NMODELS_LIMIT",
+        None,
+    )
 
-    def make_nmodels(nm_example, nm_label):
+    def make_nmodels(
+        nm_example,  # configuration used for the cosmological draws
+        nm_label,  # description shown in the draw report
+    ):
         def test_ax99_nmodels(self):
             """N-random-models check at the fixed stress points.
 
@@ -926,28 +1166,53 @@ def accuracy_suite(u, name, checks, knob_scan=None):
                     f"no stored N-random-models vectors for "
                     f"{nm_example} (frozen/{os.path.basename(path)}); "
                     "generate them with generate_frozen_reference.py "
-                    "--nmodels")
+                    "--nmodels",
+                )
             # checked before the models run, which take minutes
             figure_dir = _nmodels_figure_dir()
             seed = RANDOM_MODEL_SEED
             points, held = nmodels_draw(u, nm_example)
             n_models = len(points)
-            print(f"\n  N-random-models check: {n_models} models, "
-                  f"{nm_label}, seed base {seed}", flush=True)
-            nmodels_box = getattr(u, "NMODELS_BOX", None)
-            nmodels_hold = getattr(u, "NMODELS_HOLD", None)
-            nmodels_cut = getattr(u, "NMODELS_AMPLITUDE_CUT", None)
+            print(
+                f"\n  N-random-models check: {n_models} models, "
+                f"{nm_label}, seed base {seed}",
+                flush=True,
+            )
+            nmodels_box = getattr(
+                u,
+                "NMODELS_BOX",
+                None,
+            )
+            nmodels_hold = getattr(
+                u,
+                "NMODELS_HOLD",
+                None,
+            )
+            nmodels_cut = getattr(
+                u,
+                "NMODELS_AMPLITUDE_CUT",
+                None,
+            )
             if nmodels_box is not None:
                 for box_name in nmodels_box:
                     box_low, box_high = nmodels_box[box_name]
-                    print(f"  box override: {box_name} drawn in "
-                          f"[{box_low}, {box_high}]", flush=True)
+                    print(
+                        f"  box override: {box_name} drawn in "
+                        f"[{box_low}, {box_high}]",
+                        flush=True,
+                    )
             if nmodels_cut is not None:
-                print("  amplitude cut: (A_s/A_s,fid)(b_i/b_i,fid)^2 <= "
-                      f"{nmodels_cut:g} in every bin", flush=True)
+                print(
+                    "  amplitude cut: (A_s/A_s,fid)(b_i/b_i,fid)^2 <= "
+                    f"{nmodels_cut:g} in every bin",
+                    flush=True,
+                )
             if nmodels_hold is not None:
-                print("  odd models hold at the fiducial: "
-                      f"{', '.join(nmodels_hold)}", flush=True)
+                print(
+                    "  odd models hold at the fiducial: "
+                    f"{', '.join(nmodels_hold)}",
+                    flush=True,
+                )
 
             # the stored vectors must belong to these points and to
             # today's high-accuracy configuration
@@ -959,9 +1224,11 @@ def accuracy_suite(u, name, checks, knob_scan=None):
             for name in stored["names"]:
                 names.append(str(name))
             self.assertEqual(
-                names, sorted(points[0]),
+                names,
+                sorted(points[0]),
                 msg="the stored points have other parameters than "
-                    f"today's draw; {regenerate}")
+                    f"today's draw; {regenerate}",
+            )
             values = np.zeros((n_models, len(names)))
             for index in range(n_models):
                 for column in range(len(names)):
@@ -970,36 +1237,60 @@ def accuracy_suite(u, name, checks, knob_scan=None):
                 np.array_equal(values, stored["values"]),
                 msg="the stored points differ from today's draw (the "
                     "prior, the draw settings or the fiducial "
-                    f"changed); {regenerate}")
+                    f"changed); {regenerate}",
+            )
             expected_precision = None
-            if getattr(u, "NMODELS_CURRENT_PRIOR", False):
-                pushed, _ = nmodels_current_info(u=u, example=nm_example, high_accuracy=True)
+            if getattr(
+                u,
+                "NMODELS_CURRENT_PRIOR",
+                False,
+            ):
+                pushed, _ = nmodels_current_info(
+                    u=u,
+                    example=nm_example,
+                    high_accuracy=True,
+                )
                 configuration = json.dumps(pushed, sort_keys=True)
-                self.assertEqual(str(stored["pushed_configuration"]), configuration,
-                                 msg=f"the pushed reference configuration changed; {regenerate}")
+                self.assertEqual(
+                    str(stored["pushed_configuration"]),
+                    configuration,
+                    msg=f"the pushed reference configuration changed; {regenerate}",
+                )
                 expected_precision = stored["precision"]
             else:
                 self.assertEqual(
                     str(stored["config_hash"]),
                     u.nmodels_config_hash(nm_example),
-                    msg=f"the pushed reference configuration changed; {regenerate}")
+                    msg=f"the pushed reference configuration changed; {regenerate}",
+                )
             high_vectors = stored["vectors"]
             stored.close()
             self.assertTrue(high_vectors.ndim == 2 and len(high_vectors) == n_models)
             self.assertTrue(np.isfinite(high_vectors).all())
 
             default_vectors, inv_cov = nmodels_vectors(
-                u, nm_example, points, high_accuracy=False,
-                expected_precision=expected_precision)
+                u,
+                nm_example,
+                points,
+                high_accuracy=False,
+                expected_precision=expected_precision,
+            )
             self.assertEqual(
-                high_vectors.shape, default_vectors.shape,
+                high_vectors.shape,
+                default_vectors.shape,
                 msg="the stored vectors have another length than "
-                    f"today's masked data vector; {regenerate}")
+                    f"today's masked data vector; {regenerate}",
+            )
             deltas = []
             for index in range(n_models):
                 difference = high_vectors[index] - default_vectors[index]
                 delta = float(difference @ inv_cov @ difference)
-                report_random_model(index, n_models, points[index], delta)
+                report_random_model(
+                    index,
+                    n_models,
+                    points[index],
+                    delta,
+                )
                 deltas.append(delta)
             # enumerate pairs each delta with its position, counted
             # from 0, so a broken model is named by number
@@ -1010,7 +1301,8 @@ def accuracy_suite(u, name, checks, knob_scan=None):
                 self.assertTrue(
                     math.isfinite(delta) and delta >= 0.0,
                     msg=f"model {index}: invalid delta chi2 "
-                        f"{delta!r}")
+                        f"{delta!r}",
+                )
             report_random_model_summary(deltas)
             if nmodels_hold is not None:
                 drawn_deltas = []
@@ -1023,9 +1315,11 @@ def accuracy_suite(u, name, checks, knob_scan=None):
                 print("  models drawn across the prior:", flush=True)
                 report_random_model_summary(drawn_deltas)
                 if len(held_deltas) > 0:
-                    print("  models holding "
-                          f"{', '.join(nmodels_hold)} at the fiducial:",
-                          flush=True)
+                    print(
+                        "  models holding "
+                        f"{', '.join(nmodels_hold)} at the fiducial:",
+                        flush=True,
+                    )
                     report_random_model_summary(held_deltas)
             # drawn before the limit applies, so a failing run still
             # shows where in the prior its deltas sit; an advisory
@@ -1035,25 +1329,37 @@ def accuracy_suite(u, name, checks, knob_scan=None):
             else:
                 figure_limit = u.CHI2_TOLERANCE
             figure_path = _nmodels_figure(
-                u, example=nm_example, points=points, deltas=deltas,
-                figure_dir=figure_dir, seed=seed,
-                limit=figure_limit, held=held, case=nm_label)
+                u,
+                example=nm_example,
+                points=points,
+                deltas=deltas,
+                figure_dir=figure_dir,
+                seed=seed,
+                limit=figure_limit,
+                held=held,
+                case=nm_label,
+            )
             print(f"  N-random-models figure: {figure_path}",
                   flush=True)
             if nmodels_limit is not None:
                 # the comprehension collects the (index, delta) pair
                 # of every model at or over the limit, so the failure
                 # message names each offending model and its seed
-                above = [(index, delta) for index, delta
+                above = [
+                    (index, delta)
+                    for index, delta
                          in enumerate(deltas)
-                         if abs(delta) >= nmodels_limit]
+                    if abs(delta) >= nmodels_limit
+                ]
                 self.assertFalse(
                     above,
                     msg="models with |delta chi2| >= "
                         f"{nmodels_limit}: " + ", ".join(
                             f"{index} (seed {seed + index}): "
                             f"{delta:+.4f}"
-                            for index, delta in above))
+                            for index, delta in above
+                        ),
+                )
 
         return test_ax99_nmodels
 
@@ -1061,7 +1367,11 @@ def accuracy_suite(u, name, checks, knob_scan=None):
         method = make_nmodels(nm_example, nm_label)
         method.__name__ = ("test_ax99_nmodels" if k == 0
                            else f"test_ax99_nmodels_{nm_example}")
-        setattr(TestAccuracy, method.__name__, method)
+        setattr(
+            TestAccuracy,
+            method.__name__,
+            method,
+        )
 
     # rename the class last; type(name, ...) is not needed because
     # the class statement above already built it, so only the two
@@ -1071,7 +1381,11 @@ def accuracy_suite(u, name, checks, knob_scan=None):
     return TestAccuracy
 
 
-def fastpt_reference_suite(u, name, cases):
+def fastpt_reference_suite(
+    u,  # the project's cocoa_test_utils module
+    name,  # the class name to build
+    cases,  # FAST-PT configurations and reference vectors to test
+):
     """Build the FASTPT frozen-reference class (TATT via python FAST-PT).
 
     Arguments:
@@ -1107,7 +1421,12 @@ def fastpt_reference_suite(u, name, cases):
             u.verify_frozen()
             cls.reference = u.load_reference()
 
-        def _run_fastpt_case(self, number, example, label):
+        def _run_fastpt_case(
+            self,
+            number,  # the test number shown in the report header
+            example,  # a key of u.EXAMPLES
+            label,  # one line naming the example and probe
+        ):
             """Evaluate one FASTPT TATT case against its frozen reference.
 
             Arguments:
@@ -1119,25 +1438,49 @@ def fastpt_reference_suite(u, name, cases):
               nothing; the assertion fails the test when
               |chi2 - ref| >= CHI2_TOLERANCE.
             """
-            chi2 = u.single_model_chi2(example, tatt=True, fastpt=True)
+            chi2 = u.single_model_chi2(
+                example,
+                tatt=True,
+                fastpt=True,
+            )
             ref = self.reference[f"{example}_tatt_fastpt"]
             cfastpt_ref = self.reference[f"{example}_tatt"]
-            u.report_fastpt_test(number, label, chi2, ref,
-                                 cfastpt_ref, u.CHI2_TOLERANCE)
+            u.report_fastpt_test(
+                number,
+                label,
+                chi2,
+                ref,
+                cfastpt_ref,
+                u.CHI2_TOLERANCE,
+            )
             frozen_diff = self.reference[
                 f"{example}_fastpt_minus_cfastpt"]
             # the + in :+.6f forces a sign, so the direction of the
             # frozen difference always shows
-            print("  frozen FASTPT - CFASTPT difference = "
-                  f"{frozen_diff:+.6f}", flush=True)
+            print(
+                "  frozen FASTPT - CFASTPT difference = "
+                f"{frozen_diff:+.6f}",
+                flush=True,
+            )
             self.assertLess(
-                abs(chi2 - ref), u.CHI2_TOLERANCE,
+                abs(chi2 - ref),
+                u.CHI2_TOLERANCE,
                 msg=f"FASTPT chi2 = {chi2:.6f} vs frozen reference "
-                    f"{ref:.6f} (|delta| >= {u.CHI2_TOLERANCE})")
+                    f"{ref:.6f} (|delta| >= {u.CHI2_TOLERANCE})",
+            )
 
-    def make_case(method_name, number, example, label):
+    def make_case(
+        method_name,  # Python method name generated for this check
+        number,  # identifier used in the test report
+        example,  # configuration key in the project examples
+        label,  # description of the FAST-PT reference comparison
+    ):
         def test(self):
-            self._run_fastpt_case(number, example, label)
+            self._run_fastpt_case(
+                number,
+                example,
+                label,
+            )
         test.__name__ = method_name
         test.__doc__ = (f"{example} TATT with python FAST-PT stays "
                         "on its reference.\n        ")
@@ -1145,13 +1488,21 @@ def fastpt_reference_suite(u, name, cases):
 
     for row in cases:
         method = make_case(*row)
-        setattr(TestFastptReference, method.__name__, method)
+        setattr(
+            TestFastptReference,
+            method.__name__,
+            method,
+        )
     TestFastptReference.__name__ = name
     TestFastptReference.__qualname__ = name
     return TestFastptReference
 
 
-def fastpt_sweep_suite(u, name, cases):
+def fastpt_sweep_suite(
+    u,  # the project's cocoa_test_utils module
+    name,  # the class name to build
+    cases,  # configurations and parameter sweeps to compare
+):
     """Build the CFASTPT-vs-FASTPT sweep class.
 
     Arguments:
@@ -1191,7 +1542,12 @@ def fastpt_sweep_suite(u, name, cases):
             u.require_cocoa_environment()
             u.verify_frozen()
 
-    def make_sweep(method_name, number, example, label):
+    def make_sweep(
+        method_name,  # Python method name generated for this check
+        number,  # identifier used in the test report
+        example,  # configuration key in the project examples
+        label,  # description of the numerical sweep
+    ):
         def test(self):
             # the conftest copies the --high command line option into
             # this variable; .get with the "0" default keeps a run
@@ -1200,22 +1556,37 @@ def fastpt_sweep_suite(u, name, cases):
             high = os.environ.get("COCOA_FASTPT_HIGH", "0") == "1"
             setting = "high accuracy" if high else "default settings"
             mask = os.environ.get("COCOA_FASTPT_MASK", "frozen")
-            (chi2_cfastpt, chi2_fastpt_low, chi2_fastpt_high,
-             dchi2_low, dchi2_high) = u.cfastpt_vs_fastpt_chi2s(
-                example, high=high, mask=mask)
+            (
+                chi2_cfastpt,
+                chi2_fastpt_low,
+                chi2_fastpt_high,
+                dchi2_low,
+                dchi2_high,
+            ) = u.cfastpt_vs_fastpt_chi2s(
+                example,
+                high=high,
+                mask=mask,
+            )
             largest = u.report_fastpt_comparison(
                 number,
                 f"{label}, TATT, camb/cosmolike {setting}, "
                 f"mask {mask}): CFASTPT vs FASTPT at 30 "
                 "hard-coded points",
-                chi2_cfastpt, chi2_fastpt_low, chi2_fastpt_high,
-                dchi2_low, dchi2_high, u.FASTPT_COMPARISON_TOLERANCE)
+                chi2_cfastpt,
+                chi2_fastpt_low,
+                chi2_fastpt_high,
+                dchi2_low,
+                dchi2_high,
+                u.FASTPT_COMPARISON_TOLERANCE,
+            )
             self.assertLess(
-                largest, u.FASTPT_COMPARISON_TOLERANCE,
+                largest,
+                u.FASTPT_COMPARISON_TOLERANCE,
                 msg="max chi2 of the FASTPT(low)-vs-CFASTPT "
                     f"data-vector difference = {largest:.6f} over "
                     f"the comparison points ({setting}); limit "
-                    f"{u.FASTPT_COMPARISON_TOLERANCE}")
+                    f"{u.FASTPT_COMPARISON_TOLERANCE}",
+            )
         test.__name__ = method_name
         test.__doc__ = (f"{example}: cfastpt and FASTPT agree at the "
                         "30 IA points.\n        ")
@@ -1223,13 +1594,22 @@ def fastpt_sweep_suite(u, name, cases):
 
     for row in cases:
         method = make_sweep(*row)
-        setattr(TestFastptSweep, method.__name__, method)
+        setattr(
+            TestFastptSweep,
+            method.__name__,
+            method,
+        )
     TestFastptSweep.__name__ = name
     TestFastptSweep.__qualname__ = name
     return TestFastptSweep
 
 
-def ee2_suite(u, name, race, original=None):
+def ee2_suite(
+    u,  # the project's cocoa_test_utils module
+    name,  # the class name to build
+    race,  # optional thread-consistency check specification
+    original=None,  # optional original prediction comparison
+):
     """Build the EuclidEmulator2 class (race check, maybe original).
 
     Arguments:
@@ -1264,7 +1644,12 @@ def ee2_suite(u, name, race, original=None):
             u.require_cocoa_environment()
             u.verify_frozen()
 
-    race_name, race_number, race_example, race_label = race
+    (
+        race_name,
+        race_number,
+        race_example,
+        race_label,
+    ) = race
 
     def race_test(self):
         """The fiducial with EE2 as 10th of 10 matches a fresh run.
@@ -1274,22 +1659,38 @@ def ee2_suite(u, name, race, original=None):
         the second fiducial value.
         """
         u.assert_omp_threads()
-        fresh, tenth = u.ten_in_a_row_chi2(race_example, tatt=False,
-                                           ee2=True)
+        fresh, tenth = u.ten_in_a_row_chi2(
+            race_example,
+            tatt=False,
+            ee2=True,
+        )
         u.report_race_test(
             race_number,
             f"{race_label} race check: 10 cosmologies in a row",
-            fresh, tenth, u.RACE_TOLERANCE)
+            fresh,
+            tenth,
+            u.RACE_TOLERANCE,
+        )
         self.assertLess(
-            abs(tenth - fresh), u.RACE_TOLERANCE,
+            abs(tenth - fresh),
+            u.RACE_TOLERANCE,
             msg=f"10th-in-a-row chi2 = {tenth:.8f} vs fresh "
-                f"{fresh:.8f}")
+                f"{fresh:.8f}",
+        )
 
     race_test.__name__ = race_name
-    setattr(TestEE2, race_name, race_test)
+    setattr(
+        TestEE2,
+        race_name,
+        race_test,
+    )
 
     if original is not None:
-        orig_name, orig_number, orig_example = original
+        (
+            orig_name,
+            orig_number,
+            orig_example,
+        ) = original
 
         def original_test(self):
             """The modified EE2 reproduces the original's data vectors.
@@ -1306,30 +1707,46 @@ def ee2_suite(u, name, race, original=None):
                 # commit; that is an installation limitation, not an
                 # EE2 regression
                 self.skipTest(str(error))
-            print(f"\n==== test {orig_number}: modified EE2 vs "
-                  f"original EE2 ({orig_example}, NLA, 10 "
-                  "cosmologies) ====", flush=True)
+            print(
+                f"\n==== test {orig_number}: modified EE2 vs "
+                f"original EE2 ({orig_example}, NLA, 10 "
+                "cosmologies) ====",
+                flush=True,
+            )
             for i, d in enumerate(dchi2s, start=1):
                 print(f"  cosmology {i:2d}: dchi2 = {d:.8f}",
                       flush=True)
             largest = max(dchi2s)
-            print(f"  max dchi2 = {largest:.8f}   (limit: < "
-                  f"{u.CHI2_TOLERANCE})", flush=True)
+            print(
+                f"  max dchi2 = {largest:.8f}   (limit: < "
+                f"{u.CHI2_TOLERANCE})",
+                flush=True,
+            )
             self.assertLess(
-                largest, u.CHI2_TOLERANCE,
+                largest,
+                u.CHI2_TOLERANCE,
                 msg=f"max dchi2 of the original-vs-modified EE2 data "
                     f"vectors = {largest:.8f} over the ten "
-                    f"cosmologies (limit {u.CHI2_TOLERANCE})")
+                    f"cosmologies (limit {u.CHI2_TOLERANCE})",
+            )
 
         original_test.__name__ = orig_name
-        setattr(TestEE2, orig_name, original_test)
+        setattr(
+            TestEE2,
+            orig_name,
+            original_test,
+        )
 
     TestEE2.__name__ = name
     TestEE2.__qualname__ = name
     return TestEE2
 
 
-def nonlinear_suite(u, name, cases):
+def nonlinear_suite(
+    u,  # the project's cocoa_test_utils module
+    name,  # the class name to build
+    cases,  # nonlinear-spectrum configurations to check
+):
     """Build the Halofit-vs-EuclidEmulator2 advisory class.
 
     Arguments:
@@ -1367,13 +1784,20 @@ def nonlinear_suite(u, name, cases):
             u.require_cocoa_environment()
             u.verify_frozen()
 
-    def make_check(method_name, advisory, example, label):
+    def make_check(
+        method_name,  # Python method name generated for this check
+        advisory,  # identifier in the advisory report
+        example,  # configuration key in the project examples
+        label,  # description of the nonlinear-spectrum comparison
+    ):
         def test(self):
             mask = os.environ.get("COCOA_FASTPT_MASK", "frozen")
             dchi2s = u.halofit_vs_ee2_dchi2s(example, mask=mask)
             u.report_nonlinear_comparison(
                 f"{advisory}: {label}, NLA, mask {mask}): HALOFIT "
-                "vs EE2 at 10 fixed cosmologies", dchi2s)
+                "vs EE2 at 10 fixed cosmologies",
+                dchi2s,
+            )
             self.assertEqual(len(dchi2s),
                              len(u.NONLINEAR_COMPARISON_POINTS))
         test.__name__ = method_name
@@ -1383,7 +1807,11 @@ def nonlinear_suite(u, name, cases):
 
     for row in cases:
         method = make_check(*row)
-        setattr(TestNonlinear, method.__name__, method)
+        setattr(
+            TestNonlinear,
+            method.__name__,
+            method,
+        )
     TestNonlinear.__name__ = name
     TestNonlinear.__qualname__ = name
     return TestNonlinear
@@ -1431,7 +1859,12 @@ def baryon_accuracy_suite(u):
             u.require_cocoa_environment()
             u.verify_frozen()
 
-        def _baryon_accuracy_check(self, name, baryon, label):
+        def _baryon_accuracy_check(
+            self,
+            name,  # the advisory label (BF1-BF7) for the report
+            baryon,  # a label of cocoa_test_utils.BARYON_METHODS
+            label,  # one line naming the feedback method
+        ):
             """Print the default-vs-high-accuracy delta with one method on.
 
             Arguments:
@@ -1452,12 +1885,16 @@ def baryon_accuracy_suite(u):
             # assertion demands a finite delta
             self.assertTrue(
                 delta == delta and abs(delta) != float("inf"),
-                f"{name}: non-finite delta")
-            print(f"""
+                f"{name}: non-finite delta",
+            )
+            print(
+                f"""
 {'-' * 66}
 ACCURACY: {name}: {label}
   delta chi2 (high-default) = {delta:+.6f}
-{'-' * 66}""", flush=True)
+{'-' * 66}""",
+                flush=True,
+            )
 
         def test_bf0_one_knob_at_a_time(self):
             """BF0: each accuracy knob alone, Akino SP(k) feedback on.
@@ -1472,7 +1909,11 @@ ACCURACY: {name}: {label}
             # each entry is (label, likelihood overrides, camb
             # overrides); the two _ discard the tables, which
             # baryon_accuracy_delta looks up again by label
-            for label, _, _ in u.ACCURACY_KNOBS:
+            for (
+                label,
+                _,
+                _,
+            ) in u.ACCURACY_KNOBS:
                 # each knob's chi2 against the on-the-fly vector is
                 # its delta (the default against that vector is zero)
                 delta = u.baryon_accuracy_delta("spk akino", knob=label)
@@ -1481,35 +1922,59 @@ ACCURACY: {name}: {label}
 
         def test_bf1_spk_power_law(self):
             """BF1: SP(k) with the power-law fb relation."""
-            self._baryon_accuracy_check("BF1", "spk power law",
-                                        "SP(k), power-law fb relation")
+            self._baryon_accuracy_check(
+                "BF1",
+                "spk power law",
+                "SP(k), power-law fb relation",
+            )
 
         def test_bf2_spk_akino(self):
             """BF2: SP(k) with the Akino et al. 2022 fb relation."""
-            self._baryon_accuracy_check("BF2", "spk akino",
-                                        "SP(k), Akino et al. 2022")
+            self._baryon_accuracy_check(
+                "BF2",
+                "spk akino",
+                "SP(k), Akino et al. 2022",
+            )
 
         def test_bf3_spk_double_power_law(self):
             """BF3: SP(k) with the double power-law fb relation."""
-            self._baryon_accuracy_check("BF3", "spk double power law",
-                                        "SP(k), double power-law fb relation")
+            self._baryon_accuracy_check(
+                "BF3",
+                "spk double power law",
+                "SP(k), double power-law fb relation",
+            )
 
         def test_bf4_bcemu(self):
             """BF4: BCEmu."""
-            self._baryon_accuracy_check("BF4", "bcemu", "BCEmu")
+            self._baryon_accuracy_check(
+                "BF4",
+                "bcemu",
+                "BCEmu",
+            )
 
         def test_bf5_flamingo(self):
             """BF5: FlamingoBaryonResponseEmulator."""
-            self._baryon_accuracy_check("BF5", "flamingo",
-                                        "FlamingoBaryonResponseEmulator")
+            self._baryon_accuracy_check(
+                "BF5",
+                "flamingo",
+                "FlamingoBaryonResponseEmulator",
+            )
 
         def test_bf6_baccoemu(self):
             """BF6: BACCOemu."""
-            self._baryon_accuracy_check("BF6", "baccoemu", "BACCOemu")
+            self._baryon_accuracy_check(
+                "BF6",
+                "baccoemu",
+                "BACCOemu",
+            )
 
         def test_bf7_bcemu2025(self):
             """BF7: BCemu2025."""
-            self._baryon_accuracy_check("BF7", "bcemu2025", "BCemu2025")
+            self._baryon_accuracy_check(
+                "BF7",
+                "bcemu2025",
+                "BCemu2025",
+            )
 
     return TestBaryonAccuracyAdvisory
 
@@ -1555,7 +2020,12 @@ def baryon_drift_suite(u):
             u.require_cocoa_environment()
             u.verify_frozen()
 
-        def _baryon_drift_check(self, name, baryon, label):
+        def _baryon_drift_check(
+            self,
+            name,  # the test label (BD1-BD7) for the report
+            baryon,  # a label of cocoa_test_utils.BARYON_METHODS
+            label,  # one line naming the feedback method
+        ):
             """Check one method's chi2 against its frozen feedback vector.
 
             Arguments:
@@ -1568,49 +2038,78 @@ def baryon_drift_suite(u):
               CHI2_TOLERANCE.
             """
             chi2 = u.baryon_drift_chi2(baryon)
-            print(f"""
+            print(
+                f"""
 {'-' * 66}
 DRIFT: {name}: {label}
   chi2 against the frozen feedback vector = {chi2:.6f}
   (zero at freeze time; tolerance {u.CHI2_TOLERANCE})
-{'-' * 66}""", flush=True)
+{'-' * 66}""",
+                flush=True,
+            )
             self.assertLessEqual(
-                chi2, u.CHI2_TOLERANCE,
+                chi2,
+                u.CHI2_TOLERANCE,
                 f"{name}: chi2 {chi2:.6f} exceeds the tolerance "
                 f"{u.CHI2_TOLERANCE}; cosmolike or the bfmt theory "
-                "block changed its prediction since the freeze")
+                "block changed its prediction since the freeze",
+            )
 
         def test_bd1_spk_power_law(self):
             """BD1: SP(k) with the power-law fb relation."""
-            self._baryon_drift_check("BD1", "spk power law",
-                                     "SP(k), power-law fb relation")
+            self._baryon_drift_check(
+                "BD1",
+                "spk power law",
+                "SP(k), power-law fb relation",
+            )
 
         def test_bd2_spk_akino(self):
             """BD2: SP(k) with the Akino et al. 2022 fb relation."""
-            self._baryon_drift_check("BD2", "spk akino",
-                                     "SP(k), Akino et al. 2022")
+            self._baryon_drift_check(
+                "BD2",
+                "spk akino",
+                "SP(k), Akino et al. 2022",
+            )
 
         def test_bd3_spk_double_power_law(self):
             """BD3: SP(k) with the double power-law fb relation."""
-            self._baryon_drift_check("BD3", "spk double power law",
-                                     "SP(k), double power-law fb relation")
+            self._baryon_drift_check(
+                "BD3",
+                "spk double power law",
+                "SP(k), double power-law fb relation",
+            )
 
         def test_bd4_bcemu(self):
             """BD4: BCEmu."""
-            self._baryon_drift_check("BD4", "bcemu", "BCEmu")
+            self._baryon_drift_check(
+                "BD4",
+                "bcemu",
+                "BCEmu",
+            )
 
         def test_bd5_flamingo(self):
             """BD5: FlamingoBaryonResponseEmulator."""
-            self._baryon_drift_check("BD5", "flamingo",
-                                     "FlamingoBaryonResponseEmulator")
+            self._baryon_drift_check(
+                "BD5",
+                "flamingo",
+                "FlamingoBaryonResponseEmulator",
+            )
 
         def test_bd6_baccoemu(self):
             """BD6: BACCOemu."""
-            self._baryon_drift_check("BD6", "baccoemu", "BACCOemu")
+            self._baryon_drift_check(
+                "BD6",
+                "baccoemu",
+                "BACCOemu",
+            )
 
         def test_bd7_bcemu2025(self):
             """BD7: BCemu2025."""
-            self._baryon_drift_check("BD7", "bcemu2025", "BCemu2025")
+            self._baryon_drift_check(
+                "BD7",
+                "bcemu2025",
+                "BCemu2025",
+            )
 
     return TestBaryonDrift
 
@@ -1623,9 +2122,14 @@ DRIFT: {name}: {label}
 # and the default again (the round trip).
 
 
-def photoz_conventions_suite(u, name, example="example1",
-                             interp_default=0, zmid_default=0,
-                             zmid_floor=1.0e-2):
+def photoz_conventions_suite(
+    u,  # the project's cocoa_test_utils module
+    name,  # the class name to build
+    example="example1",  # the key of u.EXAMPLES the sweep evaluates
+    interp_default=0,  # the project's photoz_interpolation_type default
+    zmid_default=0,  # the project's photoz_zmid_convention default
+    zmid_floor=1.0e-2,  # the dead-flag floor of the z-reading flip
+):
     """Build the runtime photo-z convention sweep class.
 
     The likelihood exposes two runtime knobs that control how the
@@ -1669,26 +2173,54 @@ def photoz_conventions_suite(u, name, example="example1",
     # interpolants at the default z reading, the other z reading at
     # the default interpolant, and the default pair again (the round
     # trip).
-    interp_names = {0: "cspline", 1: "linear", 2: "steffen"}
+    interp_names = {
+        0: "cspline",
+        1: "linear",
+        2: "steffen",
+    }
     zmid_names = {0: "Z_LOW", 1: "Z_MID"}
     default_tag = (f"{interp_names[interp_default]}/"
                    f"{zmid_names[zmid_default]} (default)")
-    alternatives = [(interp_names[i], i, zmid_default)
-                    for i in sorted(interp_names)
-                    if i != interp_default]
-    alternatives.append((zmid_names[1 - zmid_default], interp_default,
-                         1 - zmid_default))
-    settings = ((default_tag, interp_default, zmid_default),
-                *alternatives,
-                ("default again (round trip)", interp_default,
-                 zmid_default))
+    alternatives = [
+        (
+            interp_names[i],
+            i,
+            zmid_default,
+        )
+        for i in sorted(interp_names)
+        if i != interp_default
+    ]
+    alternatives.append((
+        zmid_names[1 - zmid_default],
+        interp_default,
+        1 - zmid_default,
+    ))
+    settings = (
+        (
+            default_tag,
+            interp_default,
+            zmid_default,
+        ),
+        *alternatives,
+        (
+            "default again (round trip)",
+            interp_default,
+            zmid_default,
+        ),
+    )
     # The alternatives must be seen (an n(z) cache that failed to
     # rebuild would give exactly zero); the floors are orders of
     # magnitude below the measured deltas, so they only catch a dead
     # flag, never normal numerical drift. The z-reading flip shifts
     # every distribution by dz/2, hence its larger floor.
-    floors = {tag: (zmid_floor if tag in zmid_names.values() else 1.0e-8)
-              for tag, _, _ in alternatives}
+    floors = {
+        tag: (zmid_floor if tag in zmid_names.values() else 1.0e-8)
+        for (
+            tag,
+            _,
+            _,
+        ) in alternatives
+    }
 
     class TestPhotozConventions(unittest.TestCase):
         """The five-setting sweep, sharing one frozen-state verification."""
@@ -1711,12 +2243,19 @@ def photoz_conventions_suite(u, name, example="example1",
             vectors_dir = tempfile.mkdtemp(prefix="photoz_conventions_")
             # addCleanup registers a call unittest makes after the
             # test, pass or fail: here it removes the temporary folder
-            self.addCleanup(shutil.rmtree, vectors_dir,
-                            ignore_errors=True)
+            self.addCleanup(
+                shutil.rmtree,
+                vectors_dir,
+                ignore_errors=True,
+            )
 
             results = {}
             icov = None
-            for tag, interp, zmid in settings:
+            for (
+                tag,
+                interp,
+                zmid,
+            ) in settings:
                 print(f"  building model ({example}, NLA, {tag}) ...",
                       flush=True)
                 info = u.load_frozen_info(example, tatt=False)
@@ -1729,12 +2268,17 @@ def photoz_conventions_suite(u, name, example="example1",
                 likelihood_block["print_datavector"] = True
                 likelihood_block["print_datavector_file"] = vector_path
                 model = u.make_model(info)
-                point = u.build_point(model, example, tatt=False)
+                point = u.build_point(
+                    model,
+                    example,
+                    tatt=False,
+                )
                 chi2 = u.evaluate_chi2(model, point)
                 if not os.path.isfile(vector_path):
                     raise RuntimeError(
                         f"print_datavector wrote no file at "
-                        f"{vector_path}")
+                        f"{vector_path}",
+                    )
                 results[tag] = (chi2, u._load_datavector(vector_path))
                 if icov is None:
                     # all five settings share one dataset (mask,
@@ -1746,26 +2290,37 @@ def photoz_conventions_suite(u, name, example="example1",
             reference_key = f"{example}_nla"
 
             print(f"\n  chi2 report ({example}, NLA):")
-            print(f"    default: chi2 = {chi2_default:.6f} "
-                  f"(frozen reference "
-                  f"{self.reference[reference_key]:.6f})")
-            for tag, _, _ in alternatives:
+            print(
+                f"    default: chi2 = {chi2_default:.6f} "
+                f"(frozen reference "
+                f"{self.reference[reference_key]:.6f})",
+            )
+            for (
+                tag,
+                _,
+                _,
+            ) in alternatives:
                 chi2, dv = results[tag]
                 delta = dv - dv_default
                 dchi2 = float(delta @ icov @ delta)
-                print(f"    {tag:8s}: chi2 = {chi2:.6f}, "
-                      f"delta^T C^-1 delta vs default = {dchi2:.6e}")
+                print(
+                    f"    {tag:8s}: chi2 = {chi2:.6f}, "
+                    f"delta^T C^-1 delta vs default = {dchi2:.6e}",
+                )
                 self.assertGreater(
-                    dchi2, floors[tag],
+                    dchi2,
+                    floors[tag],
                     f"{tag}: the flag change was not seen by the n(z) "
                     "cache (delta chi2 at or below the dead-flag "
-                    "floor)")
+                    "floor)",
+                )
 
             # the default must agree with the frozen reference within
             # the band the reference tests demand
             self.assertLess(
                 abs(chi2_default - self.reference[reference_key]),
-                u.CHI2_TOLERANCE)
+                u.CHI2_TOLERANCE,
+            )
 
             # round trip: after all the flips, the default settings
             # must reproduce the first vector identically: the cache
@@ -1775,15 +2330,24 @@ def photoz_conventions_suite(u, name, example="example1",
                 np.array_equal(dv_return, dv_default),
                 "returning to the default settings did not reproduce "
                 "the default data vector bit for bit; the n(z) cache "
-                "did not rebuild cleanly on the way back")
+                "did not rebuild cleanly on the way back",
+            )
 
     TestPhotozConventions.__name__ = name
     TestPhotozConventions.__qualname__ = name
     return TestPhotozConventions
 
 
-def nonlimber_suite(u, name, kind, measured, default=0, rtol=0.05,
-                    floor=1.0e-6, example="example2"):
+def nonlimber_suite(
+    u,  # the project's cocoa_test_utils module
+    name,  # the class name to build
+    kind,  # projected observable, clustering or galaxy-galaxy lensing
+    measured,  # the delta chi2 measured for this project's frozen fiducial
+    default=0,  # the project's adopt_limber_* default (0 non-Limber, 1 Limber)
+    rtol=0.05,  # the relative band around `measured`
+    floor=1.0e-6,  # the dead-flag floor on the delta chi2
+    example="example2",  # the key of u.EXAMPLES the sweep evaluates
+):
     """Build one Limber-vs-non-Limber class (clustering or ggl).
 
     The likelihood key adopt_limber_gg (clustering) or adopt_limber_gs
@@ -1863,12 +2427,19 @@ def nonlimber_suite(u, name, kind, measured, default=0, rtol=0.05,
                 lk_name = u.EXAMPLES[example]["likelihood"]
                 info["likelihood"][lk_name][flag_key] = flag
                 model = u.make_model(info)
-                point = u.build_point(model, example, tatt=False)
+                point = u.build_point(
+                    model,
+                    example,
+                    tatt=False,
+                )
                 start = time.perf_counter()
                 chi2s[tag] = u.evaluate_chi2(model, point)
                 elapsed = time.perf_counter() - start
-                print(f"    chi2 = {chi2s[tag]:.6f}  ({elapsed:.1f} s, "
-                      "first evaluation of the model)", flush=True)
+                print(
+                    f"    chi2 = {chi2s[tag]:.6f}  ({elapsed:.1f} s, "
+                    "first evaluation of the model)",
+                    flush=True,
+                )
                 # full-precision model vector (the printed one keeps
                 # 9 digits)
                 vectors[tag] = np.array(masked_vector())
@@ -1892,10 +2463,12 @@ def nonlimber_suite(u, name, kind, measured, default=0, rtol=0.05,
                         # the kept (lens, source) pairs, lens bin
                         # outer, for the per-pair report labels
                         excluded = _ggl_excluded(like)
-                        pairs = [(zl, zs)
-                                 for zl in range(int(like.lens_ntomo))
-                                 for zs in range(int(like.source_ntomo))
-                                 if (zl, zs) not in excluded]
+                        pairs = [
+                            (zl, zs)
+                            for zl in range(int(like.lens_ntomo))
+                            for zs in range(int(like.source_ntomo))
+                            if (zl, zs) not in excluded
+                        ]
 
             # tags = {flag value: report tag} of the first two
             # settings, so tags[0] names the non-Limber run and
@@ -1933,10 +2506,12 @@ def nonlimber_suite(u, name, kind, measured, default=0, rtol=0.05,
                                   "block alone):")
 
             print(f"\n  delta chi2 report ({example}, NLA):")
-            print(f"    {settings[0][0]}: chi2 = "
-                  f"{chi2s[settings[0][0]]:.6f} "
-                  f"(frozen reference "
-                  f"{self.reference[reference_key]:.6f})")
+            print(
+                f"    {settings[0][0]}: chi2 = "
+                f"{chi2s[settings[0][0]]:.6f} "
+                f"(frozen reference "
+                f"{self.reference[reference_key]:.6f})",
+            )
             print(f"    {settings[1][0]}: chi2 = "
                   f"{chi2s[settings[1][0]]:.6f}")
             print(f"    delta^T C^-1 delta = {dchi2:.4f} "
@@ -1972,27 +2547,33 @@ def nonlimber_suite(u, name, kind, measured, default=0, rtol=0.05,
                           f"{contribution:.4f}")
 
             self.assertGreater(
-                dchi2, floor,
+                dchi2,
+                floor,
                 f"non-Limber {probe} did not change the data vector: "
                 f"the {flag_key} flag did not reach the C code, or "
-                f"the {probe} cache did not rebuild")
+                f"the {probe} cache did not rebuild",
+            )
 
             outside = np.concatenate((delta[:b0], delta[b1:]))
             self.assertTrue(
                 np.all(outside == 0.0),
                 f"entries outside the {probe} block changed with "
-                f"{flag_key}")
+                f"{flag_key}",
+            )
 
             self.assertTrue(
                 np.array_equal(vectors[settings[-1][0]], dv_default),
                 "returning to the default did not reproduce the first "
                 f"data vector bit for bit; the {probe} cache did not "
-                "rebuild cleanly")
+                "rebuild cleanly",
+            )
 
             self.assertLess(
-                abs(dchi2/measured - 1.0), rtol,
+                abs(dchi2/measured - 1.0),
+                rtol,
                 f"delta chi2 = {dchi2:.4f} differs from the measured "
-                f"{measured:.4f} by more than {rtol:.0%}")
+                f"{measured:.4f} by more than {rtol:.0%}",
+            )
 
             # last, so that an out-of-date frozen snapshot does not
             # hide the four checks above
@@ -2002,21 +2583,34 @@ def nonlimber_suite(u, name, kind, measured, default=0, rtol=0.05,
                 u.CHI2_TOLERANCE,
                 f"{settings[0][0]}: chi2 = "
                 f"{chi2s[settings[0][0]]:.6f} vs frozen reference "
-                f"{self.reference[reference_key]:.6f}")
+                f"{self.reference[reference_key]:.6f}",
+            )
 
     def test(self):
         self._run_sweep()
     test.__name__ = f"test_nonlimber_{kind}"
     test.__doc__ = (f"Limber vs non-Limber {probe}: the five checks "
                     "of the factory docstring.\n        ")
-    setattr(TestNonLimber, test.__name__, test)
+    setattr(
+        TestNonLimber,
+        test.__name__,
+        test,
+    )
     TestNonLimber.__name__ = name
     TestNonLimber.__qualname__ = name
     return TestNonLimber
 
 
-def lowrank_gg_suite(u, name, measured, rtol=0.10, floor=1.0e-8,
-                     example="example2", default=0, overrides=None):
+def lowrank_gg_suite(
+    u,  # the project's cocoa_test_utils module
+    name,  # the class name to build
+    measured,  # the engine delta chi2 measured for this project's frozen fiducial
+    rtol=0.10,  # the relative band around `measured`
+    floor=1.0e-8,  # the dead-flag floor on the delta chi2
+    example="example2",  # the key of u.EXAMPLES the sweep evaluates
+    default=0,  # the project's nonlimber_lowrank_gg default
+    overrides=None,  # optional {likelihood key: value} applied to all three builds, e.g
+):
     """Build one FKEM-vs-low-rank-SVD clustering class.
 
     The likelihood key nonlimber_lowrank_gg picks the non-Limber
@@ -2076,7 +2670,8 @@ def lowrank_gg_suite(u, name, measured, rtol=0.10, floor=1.0e-8,
     if default not in (0, 1):
         raise ValueError(
             f"lowrank_gg_suite: default = {default!r}; the project's "
-            "nonlimber_lowrank_gg default is 0 (FKEM) or 1 (low-rank SVD)")
+            "nonlimber_lowrank_gg default is 0 (FKEM) or 1 (low-rank SVD)",
+        )
     names = {0: "FKEM", 1: "low-rank SVD"}
     settings = (
         (f"{names[default]} (default)", default),
@@ -2119,13 +2714,20 @@ def lowrank_gg_suite(u, name, measured, rtol=0.10, floor=1.0e-8,
                 for key, value in (overrides or {}).items():
                     info["likelihood"][lk_name][key] = value
                 model = u.make_model(info)
-                point = u.build_point(model, example, tatt=False)
+                point = u.build_point(
+                    model,
+                    example,
+                    tatt=False,
+                )
                 chi2s[tag] = u.evaluate_chi2(model, point)
                 start = time.perf_counter()
                 u.evaluate_chi2(model, point)
                 steady[tag] = time.perf_counter() - start
-                print(f"    chi2 = {chi2s[tag]:.6f}  (steady-state "
-                      f"evaluation {steady[tag]:.2f} s)", flush=True)
+                print(
+                    f"    chi2 = {chi2s[tag]:.6f}  (steady-state "
+                    f"evaluation {steady[tag]:.2f} s)",
+                    flush=True,
+                )
                 vectors[tag] = np.array(masked_vector())
                 if icov is None:
                     # all settings share one data set (mask,
@@ -2150,40 +2752,52 @@ def lowrank_gg_suite(u, name, measured, rtol=0.10, floor=1.0e-8,
             b0 = int(sizes[0]) + int(sizes[1])
             b1 = b0 + int(sizes[2]) + ggx
 
-            print(f"\n  engine report ({example}, NLA"
-                  f"{', ' + str(overrides) if overrides else ''}):")
-            print(f"    {settings[0][0]}: chi2 = "
-                  f"{chi2s[settings[0][0]]:.6f} (frozen reference "
-                  f"{self.reference[reference_key]:.6f}), "
-                  f"{steady[settings[0][0]]:.2f} s")
-            print(f"    {settings[1][0]}: chi2 = "
-                  f"{chi2s[settings[1][0]]:.6f}, "
-                  f"{steady[settings[1][0]]:.2f} s")
+            print(
+                f"\n  engine report ({example}, NLA"
+                f"{', ' + str(overrides) if overrides else ''}):",
+            )
+            print(
+                f"    {settings[0][0]}: chi2 = "
+                f"{chi2s[settings[0][0]]:.6f} (frozen reference "
+                f"{self.reference[reference_key]:.6f}), "
+                f"{steady[settings[0][0]]:.2f} s",
+            )
+            print(
+                f"    {settings[1][0]}: chi2 = "
+                f"{chi2s[settings[1][0]]:.6f}, "
+                f"{steady[settings[1][0]]:.2f} s",
+            )
             print(f"    delta^T C^-1 delta = {dchi2:.6e} "
                   f"(measured {measured:.6e})")
 
             self.assertGreater(
-                dchi2, floor,
+                dchi2,
+                floor,
                 "switching the engine did not change the data vector: "
                 "the nonlimber_lowrank_gg flag did not reach the C "
-                "code, or the clustering cache did not rebuild")
+                "code, or the clustering cache did not rebuild",
+            )
 
             outside = np.concatenate((delta[:b0], delta[b1:]))
             self.assertTrue(
                 np.all(outside == 0.0),
                 "entries outside the clustering block changed with "
-                "nonlimber_lowrank_gg")
+                "nonlimber_lowrank_gg",
+            )
 
             self.assertTrue(
                 np.array_equal(vectors[settings[-1][0]], dv_default),
                 "returning to the default engine did not reproduce "
                 "the first data vector bit for bit; the clustering "
-                "cache did not rebuild cleanly")
+                "cache did not rebuild cleanly",
+            )
 
             self.assertLess(
-                abs(dchi2/measured - 1.0), rtol,
+                abs(dchi2/measured - 1.0),
+                rtol,
                 f"engine delta chi2 = {dchi2:.6e} differs from the "
-                f"measured {measured:.6e} by more than {rtol:.0%}")
+                f"measured {measured:.6e} by more than {rtol:.0%}",
+            )
 
             # last, so that an out-of-date frozen snapshot does not
             # hide the four checks above
@@ -2193,14 +2807,19 @@ def lowrank_gg_suite(u, name, measured, rtol=0.10, floor=1.0e-8,
                 u.CHI2_TOLERANCE,
                 f"{settings[0][0]}: chi2 = "
                 f"{chi2s[settings[0][0]]:.6f} vs frozen reference "
-                f"{self.reference[reference_key]:.6f}")
+                f"{self.reference[reference_key]:.6f}",
+            )
 
     def test(self):
         self._run_sweep()
     test.__name__ = "test_nonlimber_lowrank_gg"
     test.__doc__ = ("FKEM vs low-rank SVD clustering: the five "
                     "checks of the factory docstring.")
-    setattr(TestLowrank, test.__name__, test)
+    setattr(
+        TestLowrank,
+        test.__name__,
+        test,
+    )
     TestLowrank.__name__ = name
     TestLowrank.__qualname__ = name
     return TestLowrank
@@ -2261,7 +2880,8 @@ def _cube_diagonal_at_one_ell(cube):
     if array.ndim != 3:
         raise ValueError(
             f"a C_l cube for one multipole has shape {array.shape}; "
-            "a three-dimensional array was expected")
+            "a three-dimensional array was expected",
+        )
     if array.shape[0] == 1:
         matrix = array[0]
     elif array.shape[1] == 1:
@@ -2269,16 +2889,27 @@ def _cube_diagonal_at_one_ell(cube):
     else:
         raise ValueError(
             f"a C_l cube for one multipole has shape {array.shape}; "
-            "no axis of length 1 holds the multipole")
+            "no axis of length 1 holds the multipole",
+        )
     return np.diag(matrix).copy()
 
 
-def nonlimber_tolerance_suite(u, name, example, bias_parameter,
-                              expected_defaults, change_bound=None,
-                              noise_bound=None, handoff_margin=None,
-                              svd_rule=None, svd_margin=None,
-                              expected_lmax_nonlimber=None, *,
-                              evaluate_inputs=None, interface=None):
+def nonlimber_tolerance_suite(
+    u,  # the project's cocoa_test_utils module
+    name,  # the class name to build
+    example,  # key of the configuration in u.EXAMPLES
+    bias_parameter,  # the sampled linear-bias parameter of the highest lens bin, e.g
+    expected_defaults,  # expected numerical settings in the likelihood
+    change_bound=None,  # upper bound of the real-space delta^T C^-1 delta of test 3
+    noise_bound=None,  # upper bound of sigma at tolerance 0 and the production cap
+    handoff_margin=None,  # relative margin of test 5
+    svd_rule=None,  # "not_larger", "bound" or None (record only)
+    svd_margin=None,  # relative margin of the "not_larger" rule
+    expected_lmax_nonlimber=None,  # expected upper non-Limber multipole
+    *,
+    evaluate_inputs=None,  # inputs needed to initialize the Evaluate configuration
+    interface=None,  # the compiled survey module when evaluate_inputs is supplied
+):
     """Build the class of the non-Limber early-exit and hand-off checks.
 
     The non-Limber real-space C_l (w_gg_tomo for w(theta), w_gammat_tomo
@@ -2416,7 +3047,8 @@ def nonlimber_tolerance_suite(u, name, example, bias_parameter,
         raise ValueError(
             f"nonlimber_tolerance_suite: expected_defaults = "
             f"{expected_defaults!r}; give the pair (gg, gs) of the "
-            "production tolerances")
+            "production tolerances",
+        )
     expected_defaults = (float(expected_defaults[0]),
                          float(expected_defaults[1]))
     for value in expected_defaults:
@@ -2424,16 +3056,27 @@ def nonlimber_tolerance_suite(u, name, example, bias_parameter,
             raise ValueError(
                 f"nonlimber_tolerance_suite: expected_defaults = "
                 f"{expected_defaults!r}; each tolerance is finite and "
-                ">= 0")
-    if svd_rule not in (None, "not_larger", "bound"):
+                ">= 0",
+            )
+    if svd_rule not in (
+        None,
+        "not_larger",
+        "bound",
+    ):
         raise ValueError(
             f"nonlimber_tolerance_suite: svd_rule = {svd_rule!r}; use "
-            "'not_larger', 'bound' or None")
+            "'not_larger', 'bound' or None",
+        )
     if svd_rule == "not_larger" and svd_margin is None:
         raise ValueError(
             "nonlimber_tolerance_suite: svd_rule = 'not_larger' needs "
-            "svd_margin (the relative margin of sigma_SVD over sigma_FKEM)")
-    columns = ("w0", "wa", bias_parameter)
+            "svd_margin (the relative margin of sigma_SVD over sigma_FKEM)",
+        )
+    columns = (
+        "w0",
+        "wa",
+        bias_parameter,
+    )
     reference_key = f"{example}_nla"
     if evaluate_inputs is None:
         evaluate_chi2 = u.evaluate_chi2
@@ -2458,69 +3101,163 @@ def nonlimber_tolerance_suite(u, name, example, bias_parameter,
                 info = u.load_frozen_info(example, tatt=False)
                 lk_name = u.EXAMPLES[example]["likelihood"]
                 cls.model = u.make_model(info)
-                cls.point = u.build_point(cls.model, example, tatt=False)
+                cls.point = u.build_point(
+                    cls.model,
+                    example,
+                    tatt=False,
+                )
             else:
                 cls.ci = interface
-                cls.model, lk_name, cls.point = _make_evaluate_model(
-                    evaluate_inputs=evaluate_inputs, example=example, tatt=False)
+                (
+                    cls.model,
+                    lk_name,
+                    cls.point,
+                ) = _make_evaluate_model(
+                    evaluate_inputs=evaluate_inputs,
+                    example=example,
+                    tatt=False,
+                )
                 cls.addClassCleanup(cls.model.close)
             # staticmethod: a plain function stored on the class would be
             # bound to the instance (called with self) when a test method
             # reads it as self.masked_vector
             cls.masked_vector = staticmethod(_masked_vector_fn(u, cls.ci))
             cls.like = cls.model.likelihood[lk_name]
-            for key in ("w", "w0pwa", bias_parameter):
+            for key in (
+                "w",
+                "w0pwa",
+                bias_parameter,
+            ):
                 if key not in cls.point:
                     raise ValueError(
                         f"the frozen point of {example} has no sampled "
                         f"parameter {key!r}; the w0, wa and bias columns "
                         "need w, w0pwa and the bias of the highest lens "
-                        "bin")
+                        "bin",
+                    )
             # the settings the likelihood applied at initialize, read
             # back with the defaults of its own getattr calls
             cls.production = {
-                "gg_tol": float(getattr(cls.like, "nonlimber_tolerance_gg",
-                                        0.002)),
-                "gs_tol": float(getattr(cls.like, "nonlimber_tolerance_gs",
-                                        0.01)),
-                "lmax_nonlimber": int(getattr(cls.like, "lmax_nonlimber",
-                                              150)),
-                "lowrank_flag": int(getattr(cls.like,
-                                            "nonlimber_lowrank_gg", 0)),
-                "lowrank_rank": int(getattr(cls.like,
-                                            "nonlimber_lowrank_rank", 5)),
-                "lowrank_lmax": int(getattr(cls.like,
-                                            "nonlimber_lowrank_lmax", 150)),
-                "accuracy_boost": float(getattr(cls.like, "accuracyboost",
-                                                1.0)),
+                "gg_tol": float(getattr(
+                    cls.like,
+                    "nonlimber_tolerance_gg",
+                    0.002,
+                )),
+                "gs_tol": float(getattr(
+                    cls.like,
+                    "nonlimber_tolerance_gs",
+                    0.01,
+                )),
+                "lmax_nonlimber": int(getattr(
+                    cls.like,
+                    "lmax_nonlimber",
+                    150,
+                )),
+                "lowrank_flag": int(getattr(
+                    cls.like,
+                    "nonlimber_lowrank_gg",
+                    0,
+                )),
+                "lowrank_rank": int(getattr(
+                    cls.like,
+                    "nonlimber_lowrank_rank",
+                    5,
+                )),
+                "lowrank_lmax": int(getattr(
+                    cls.like,
+                    "nonlimber_lowrank_lmax",
+                    150,
+                )),
+                "accuracy_boost": float(getattr(
+                    cls.like,
+                    "accuracyboost",
+                    1.0,
+                )),
                 "integration_accuracy": int(getattr(
-                    cls.like, "integration_accuracy", 0)),
+                    cls.like,
+                    "integration_accuracy",
+                    0,
+                )),
                 "probe_integration_factors": {
-                    "integration_accuracy_ss": float(getattr(
-                        cls.like, "integration_accuracy_ss", 1.0)),
-                    "integration_accuracy_gs": float(getattr(
-                        cls.like, "integration_accuracy_gs", 1.0)),
-                    "integration_accuracy_gg": float(getattr(
-                        cls.like, "integration_accuracy_gg", 1.0)),
-                    "integration_accuracy_gk": float(getattr(
-                        cls.like, "integration_accuracy_gk", 1.0)),
-                    "integration_accuracy_ks": float(getattr(
-                        cls.like, "integration_accuracy_ks", 1.0)),
-                    "integration_accuracy_kk": float(getattr(
-                        cls.like, "integration_accuracy_kk", 1.0)),
-                    "integration_accuracy_cg": float(getattr(
-                        cls.like, "integration_accuracy_cg", 1.0)),
-                    "integration_accuracy_cc": float(getattr(
-                        cls.like, "integration_accuracy_cc", 1.0)),
-                    "integration_accuracy_cs": float(getattr(
-                        cls.like, "integration_accuracy_cs", 1.0)),
-                    "integration_accuracy_n": float(getattr(
-                        cls.like, "integration_accuracy_n", 1.0)),
+                    "integration_accuracy_ss": float(
+                        getattr(
+                            cls.like,
+                            "integration_accuracy_ss",
+                            1.0,
+                        ),
+                    ),
+                    "integration_accuracy_gs": float(
+                        getattr(
+                            cls.like,
+                            "integration_accuracy_gs",
+                            1.0,
+                        ),
+                    ),
+                    "integration_accuracy_gg": float(
+                        getattr(
+                            cls.like,
+                            "integration_accuracy_gg",
+                            1.0,
+                        ),
+                    ),
+                    "integration_accuracy_gk": float(
+                        getattr(
+                            cls.like,
+                            "integration_accuracy_gk",
+                            1.0,
+                        ),
+                    ),
+                    "integration_accuracy_ks": float(
+                        getattr(
+                            cls.like,
+                            "integration_accuracy_ks",
+                            1.0,
+                        ),
+                    ),
+                    "integration_accuracy_kk": float(
+                        getattr(
+                            cls.like,
+                            "integration_accuracy_kk",
+                            1.0,
+                        ),
+                    ),
+                    "integration_accuracy_cg": float(
+                        getattr(
+                            cls.like,
+                            "integration_accuracy_cg",
+                            1.0,
+                        ),
+                    ),
+                    "integration_accuracy_cc": float(
+                        getattr(
+                            cls.like,
+                            "integration_accuracy_cc",
+                            1.0,
+                        ),
+                    ),
+                    "integration_accuracy_cs": float(
+                        getattr(
+                            cls.like,
+                            "integration_accuracy_cs",
+                            1.0,
+                        ),
+                    ),
+                    "integration_accuracy_n": float(
+                        getattr(
+                            cls.like,
+                            "integration_accuracy_n",
+                            1.0,
+                        ),
+                    ),
                 },
             }
             # the emulator path of the likelihoods replaces the yaml
             # accuracy by a fixed low one (boost 0.35, level -1)
-            if int(getattr(cls.like, "use_emulator", 0)) == 1:
+            if int(getattr(
+                cls.like,
+                "use_emulator",
+                0,
+            )) == 1:
                 cls.production["accuracy_boost"] = 0.35
                 cls.production["integration_accuracy"] = -1
             cls.space = _native_space(u, cls.ci)
@@ -2531,8 +3268,11 @@ def nonlimber_tolerance_suite(u, name, example, bias_parameter,
             # each setting is measured once whatever the test order
             cls.measurements = {}
             cls.zero_vector = None
-            print(f"  production settings: {cls.production}; "
-                  f"{cls.space} space, chi2 = {cls.chi2:.6f}", flush=True)
+            print(
+                f"  production settings: {cls.production}; "
+                f"{cls.space} space, chi2 = {cls.chi2:.6f}",
+                flush=True,
+            )
 
         @classmethod
         def _restore_production(cls):
@@ -2548,16 +3288,23 @@ def nonlimber_tolerance_suite(u, name, example, bias_parameter,
                 integration_accuracy=production["integration_accuracy"],
                 **production["probe_integration_factors"],
             )
-            cls.ci.init_nonlimber_tolerance(gg_tol=production["gg_tol"],
-                                            gs_tol=production["gs_tol"])
+            cls.ci.init_nonlimber_tolerance(
+                gg_tol=production["gg_tol"],
+                gs_tol=production["gs_tol"],
+            )
             cls.ci.init_lmax_nonlimber(lmax=production["lmax_nonlimber"])
             cls.ci.init_lowrank_nonlimber_gg(
                 flag=production["lowrank_flag"],
                 nrank=production["lowrank_rank"],
-                lmax=production["lowrank_lmax"])
+                lmax=production["lowrank_lmax"],
+            )
 
         @classmethod
-        def _vector_at(cls, param, AccuracyBoost=1.0):
+        def _vector_at(
+            cls,
+            param,  # 1D array (3,): w0, wa and the bias
+            AccuracyBoost=1.0,  # unused: the frozen accuracy settings hold
+        ):
             """Evaluate the masked vector at (w0, wa, b) (the dv form).
 
             Arguments:
@@ -2592,7 +3339,12 @@ def nonlimber_tolerance_suite(u, name, example, bias_parameter,
             return np.array(cls.masked_vector())
 
         @classmethod
-        def _measure(cls, engine, lmax, tolerance):
+        def _measure(
+            cls,
+            engine,  # projection implementation evaluated at this tolerance
+            lmax,  # largest multipole computed by the projection
+            tolerance,  # the pair (gg_tol, gs_tol), e.g
+        ):
             """Measure sigma of the three columns at one setting.
 
             Arguments:
@@ -2614,26 +3366,38 @@ def nonlimber_tolerance_suite(u, name, example, bias_parameter,
             import numpy as np
             from cosmolike_notebook_utils.fisher import get_stencil_noise
 
-            key = (engine, lmax, tolerance)
+            key = (
+                engine,
+                lmax,
+                tolerance,
+            )
             if key in cls.measurements:
                 return cls.measurements[key]
             production = cls.production
-            fiducial = np.array([
-                cls.point["w"],
-                cls.point["w0pwa"] - cls.point["w"],
-                cls.point[bias_parameter],
-            ], dtype=np.float64)
+            fiducial = np.array(
+                [
+                    cls.point["w"],
+                    cls.point["w0pwa"] - cls.point["w"],
+                    cls.point[bias_parameter],
+                ],
+                dtype=np.float64,
+            )
             start = time.perf_counter()
             try:
                 cls.ci.init_nonlimber_tolerance(gg_tol=tolerance[0],
                                                 gs_tol=tolerance[1])
                 if engine == "FKEM":
                     cls.ci.init_lowrank_nonlimber_gg(
-                        flag=0, nrank=production["lowrank_rank"],
-                        lmax=production["lowrank_lmax"])
+                        flag=0,
+                        nrank=production["lowrank_rank"],
+                        lmax=production["lowrank_lmax"],
+                    )
                 else:
                     cls.ci.init_lowrank_nonlimber_gg(
-                        flag=1, nrank=NONLIMBER_TOL_SVD_RANK, lmax=lmax)
+                        flag=1,
+                        nrank=NONLIMBER_TOL_SVD_RANK,
+                        lmax=lmax,
+                    )
                 # SVD replaces only gg. Give gs the same FKEM cap in
                 # both runs so its contribution to the fourth difference
                 # cannot change when the gg engine is compared.
@@ -2641,8 +3405,13 @@ def nonlimber_tolerance_suite(u, name, example, bias_parameter,
                 sigma = {}
                 for index, column in enumerate(columns):
                     result = get_stencil_noise(
-                        cls._vector_at, index=index, h=NONLIMBER_TOL_STEP,
-                        CV=fiducial, AccuracyBoost=1.0, invcov=cls.icov)
+                        cls._vector_at,
+                        index=index,
+                        h=NONLIMBER_TOL_STEP,
+                        CV=fiducial,
+                        AccuracyBoost=1.0,
+                        invcov=cls.icov,
+                    )
                     sigma[column] = result["sigma"]
                 # get_stencil_noise evaluates the center last, so the
                 # last vector is the fiducial one at this setting
@@ -2673,9 +3442,12 @@ def nonlimber_tolerance_suite(u, name, example, bias_parameter,
             label = f"{tolerance[0]}/{tolerance[1]}"
             if tolerance[0] == 0.0 and tolerance[1] == 0.0:
                 label = "0"
-            print(f"  measured {engine} cap {lmax}, tolerance {label}: "
+            print(
+                f"  measured {engine} cap {lmax}, tolerance {label}: "
                   + ", ".join(f"{c} {sigma[c]:.3e}" for c in columns)
-                  + f" ({record['seconds']:.0f} s)", flush=True)
+                  + f" ({record['seconds']:.0f} s)",
+                flush=True,
+            )
             return record
 
         def _noise_table(self, rows):
@@ -2684,8 +3456,10 @@ def nonlimber_tolerance_suite(u, name, example, bias_parameter,
                 f"{c:>16s}" for c in columns)
             print(header)
             for label, record in rows:
-                values = "".join(f"{record['sigma'][c]:16.3e}"
-                                 for c in columns)
+                values = "".join(
+                    f"{record['sigma'][c]:16.3e}"
+                    for c in columns
+                )
                 print(f"    {label:34s}{values}")
 
         def _check_default_tolerances(self):
@@ -2697,33 +3471,46 @@ def nonlimber_tolerance_suite(u, name, example, bias_parameter,
             """
             import numpy as np
 
-            print(f"\n  chi2 = {self.chi2:.6f}; production tolerances "
-                  f"(gg, gs) = ({self.production['gg_tol']}, "
-                  f"{self.production['gs_tol']}), expected "
-                  f"{expected_defaults}")
+            print(
+                f"\n  chi2 = {self.chi2:.6f}; production tolerances "
+                f"(gg, gs) = ({self.production['gg_tol']}, "
+                f"{self.production['gs_tol']}), expected "
+                f"{expected_defaults}",
+            )
             self.assertEqual(
                 (self.production["gg_tol"], self.production["gs_tol"]),
                 expected_defaults,
                 "the likelihood applied other production tolerances than "
-                "the ones this project's test file expects")
+                "the ones this project's test file expects",
+            )
             if expected_lmax_nonlimber is not None:
                 self.assertEqual(
                     self.production["lmax_nonlimber"],
                     expected_lmax_nonlimber,
                     "the likelihood applied a different FKEM cap from "
-                    "the one this project's test file expects")
+                    "the one this project's test file expects",
+                )
             if evaluate_inputs is None:
                 reference = self.reference[reference_key]
-                print(f"  frozen reference {reference:.6f}, "
-                      f"difference {self.chi2 - reference:+.6f}")
+                print(
+                    f"  frozen reference {reference:.6f}, "
+                    f"difference {self.chi2 - reference:+.6f}",
+                )
                 self.assertLess(
-                    abs(self.chi2 - reference), u.CHI2_TOLERANCE,
-                    f"chi2 = {self.chi2:.6f} vs frozen reference {reference:.6f}")
+                    abs(self.chi2 - reference),
+                    u.CHI2_TOLERANCE,
+                    f"chi2 = {self.chi2:.6f} vs frozen reference {reference:.6f}",
+                )
             else:
                 data = np.asarray(self.ci.get_dv_masked())
                 residual = self.vector - data
                 quadratic = float(residual @ self.icov @ residual)
-                np.testing.assert_allclose(self.chi2, quadratic, rtol=1e-12, atol=1e-9)
+                np.testing.assert_allclose(
+                    self.chi2,
+                    quadratic,
+                    rtol=1e-12,
+                    atol=1e-9,
+                )
                 boost = self.production["accuracy_boost"]
                 divisor = max(1.0, 1.0 + 2.0 * (boost - 1.0))
                 expected = np.asarray(expected_defaults) / divisor
@@ -2744,7 +3531,8 @@ def nonlimber_tolerance_suite(u, name, example, bias_parameter,
                 np.array_equal(restored, explicit),
                 "init_nonlimber_tolerance() with its default arguments "
                 f"did not give the vector of the core defaults {core}: "
-                "the binding defaults differ from the core's")
+                "the binding defaults differ from the core's",
+            )
 
         if evaluate_inputs is None:
             test_1_default_reproduces_frozen_reference = _check_default_tolerances
@@ -2780,41 +3568,63 @@ def nonlimber_tolerance_suite(u, name, example, bias_parameter,
                 zero = np.array(cls.masked_vector())
                 cls.ci.init_nonlimber_tolerance(
                     gg_tol=production["gg_tol"],
-                    gs_tol=production["gs_tol"])
+                    gs_tol=production["gs_tol"],
+                )
                 back = np.array(cls.masked_vector())
             finally:
                 cls._restore_production()
-            cls.zero_vector = (fiducial, early, zero, back)
+            cls.zero_vector = (
+                fiducial,
+                early,
+                zero,
+                back,
+            )
             return cls.zero_vector
 
         def test_2_tolerance_round_trip_is_bitwise(self):
             """A detour through other tolerances gives the vector back bitwise."""
             import numpy as np
 
-            (fiducial, early, zero, back) = self._tolerance_zero_vectors()
-            self.assertTrue(np.array_equal(fiducial, self.vector),
-                            "re-evaluating the fiducial changed the vector")
+            (
+                fiducial,
+                early,
+                zero,
+                back,
+            ) = self._tolerance_zero_vectors()
+            self.assertTrue(
+                np.array_equal(fiducial, self.vector),
+                "re-evaluating the fiducial changed the vector",
+            )
             self.assertTrue(
                 np.array_equal(back, self.vector),
                 "returning to the production tolerances did not give the "
                 "production vector back bit for bit: a real-space cache "
-                "did not rebuild")
+                "did not rebuild",
+            )
 
         def test_3_tolerance_zero_change(self):
             """Tolerance 0 changes only the non-Limber blocks, by little."""
             import numpy as np
 
-            (fiducial, early, zero, back) = self._tolerance_zero_vectors()
+            (
+                fiducial,
+                early,
+                zero,
+                back,
+            ) = self._tolerance_zero_vectors()
             delta = zero - early
             dchi2 = float(delta @ self.icov @ delta)
             if self.space != "real":
-                print(f"\n  Fourier space: tolerance 0 changes "
-                      f"{int(np.count_nonzero(delta))} entries "
-                      f"(delta^T C^-1 delta = {dchi2:.3e})")
+                print(
+                    f"\n  Fourier space: tolerance 0 changes "
+                    f"{int(np.count_nonzero(delta))} entries "
+                    f"(delta^T C^-1 delta = {dchi2:.3e})",
+                )
                 self.assertTrue(
                     np.array_equal(zero, self.vector),
                     "a Fourier data vector changed with the early-exit "
-                    "tolerance, which only the real-space path reads")
+                    "tolerance, which only the real-space path reads",
+                )
                 return
             covariance = np.array(self.ci.get_cov_masked())
             sigma = np.sqrt(np.abs(np.diag(covariance)))
@@ -2827,55 +3637,101 @@ def nonlimber_tolerance_suite(u, name, example, bias_parameter,
             # each block's own delta^T C^-1 delta, the entries outside it
             # set to zero (so the cross terms between blocks are left out)
             block_scores = {}
-            for label, begin, end in (("gamma_t", xi_end, gs_end),
-                                      ("w(theta)", gs_end, gg_end)):
+            for (
+                label,
+                begin,
+                end,
+            ) in (
+                (
+                    "gamma_t",
+                    xi_end,
+                    gs_end,
+                ),
+                (
+                    "w(theta)",
+                    gs_end,
+                    gg_end,
+                ),
+            ):
                 block = np.zeros_like(delta)
                 block[begin:end] = delta[begin:end]
                 block_scores[label] = float(block @ self.icov @ block)
-            print(f"\n  tolerance 0 against the core defaults "
-                  f"{NONLIMBER_TOL_CORE_DEFAULTS} (gg, gs): "
-                  f"delta^T C^-1 delta = {dchi2:.4e}, max |delta|/sigma "
-                  f"= {worst:.4e}; blocks: gamma_t "
-                  f"{block_scores['gamma_t']:.3e}, w(theta) "
-                  f"{block_scores['w(theta)']:.3e}; bound {change_bound}")
+            print(
+                f"\n  tolerance 0 against the core defaults "
+                f"{NONLIMBER_TOL_CORE_DEFAULTS} (gg, gs): "
+                f"delta^T C^-1 delta = {dchi2:.4e}, max |delta|/sigma "
+                f"= {worst:.4e}; blocks: gamma_t "
+                f"{block_scores['gamma_t']:.3e}, w(theta) "
+                f"{block_scores['w(theta)']:.3e}; bound {change_bound}",
+            )
             self.assertGreater(
-                dchi2, NONLIMBER_TOL_CHANGE_FLOOR,
+                dchi2,
+                NONLIMBER_TOL_CHANGE_FLOOR,
                 "tolerance 0 did not change the real-space vector: the "
                 "setter did not reach the C code, or a cache did not "
-                "rebuild")
-            self.assertTrue(np.all(delta[:xi_end] == 0.0),
-                            "cosmic shear changed with the tolerance")
-            self.assertTrue(np.all(delta[gg_end:] == 0.0),
-                            "entries after the clustering block changed")
-            if int(getattr(self.like, "adopt_limber_gs", 1)) == 1:
-                self.assertTrue(np.all(delta[xi_end:gs_end] == 0.0),
-                                "Limber gamma_t changed with the tolerance")
+                "rebuild",
+            )
+            self.assertTrue(
+                np.all(delta[:xi_end] == 0.0),
+                "cosmic shear changed with the tolerance",
+            )
+            self.assertTrue(
+                np.all(delta[gg_end:] == 0.0),
+                "entries after the clustering block changed",
+            )
+            if int(getattr(
+                self.like,
+                "adopt_limber_gs",
+                1,
+            )) == 1:
+                self.assertTrue(
+                    np.all(delta[xi_end:gs_end] == 0.0),
+                    "Limber gamma_t changed with the tolerance",
+                )
             if change_bound is not None:
                 self.assertLess(
-                    dchi2, change_bound,
-                    f"delta^T C^-1 delta = {dchi2:.4e} >= {change_bound}")
+                    dchi2,
+                    change_bound,
+                    f"delta^T C^-1 delta = {dchi2:.4e} >= {change_bound}",
+                )
 
         def test_4_stencil_noise_without_early_exit(self):
             """Real space: the stencil noise at the core defaults and at 0."""
             if self.space != "real":
-                self.skipTest("the Fourier data vectors never take the "
-                              "early exit (test 3: identical vectors)")
+                self.skipTest(
+                    "the Fourier data vectors never take the "
+                    "early exit (test 3: identical vectors)",
+                )
             lmax = self.production["lmax_nonlimber"]
             core = NONLIMBER_TOL_CORE_DEFAULTS
-            default = self._measure("FKEM", lmax, core)
-            zero = self._measure("FKEM", lmax, (0.0, 0.0))
-            print(f"\n  stencil noise sigma (h = {NONLIMBER_TOL_STEP}, FKEM "
-                  f"cap {lmax}), bound at tolerance 0: {noise_bound}")
-            self._noise_table([
-                (f"tolerance {core[0]}/{core[1]} (gg/gs)", default),
-                ("tolerance 0", zero),
-            ])
+            default = self._measure(
+                "FKEM",
+                lmax,
+                core,
+            )
+            zero = self._measure(
+                "FKEM",
+                lmax,
+                (0.0, 0.0),
+            )
+            print(
+                f"\n  stencil noise sigma (h = {NONLIMBER_TOL_STEP}, FKEM "
+                f"cap {lmax}), bound at tolerance 0: {noise_bound}",
+            )
+            self._noise_table(
+                [
+                    (f"tolerance {core[0]}/{core[1]} (gg/gs)", default),
+                    ("tolerance 0", zero),
+                ],
+            )
             if noise_bound is not None:
                 for column in columns:
                     self.assertLess(
-                        zero["sigma"][column], noise_bound,
+                        zero["sigma"][column],
+                        noise_bound,
                         f"{column}: sigma = {zero['sigma'][column]:.3e} "
-                        f"at tolerance 0 is not below {noise_bound}")
+                        f"at tolerance 0 is not below {noise_bound}",
+                    )
 
         def test_5_fkem_handoff_adds_no_jump(self):
             """FKEM at caps 150 and 200 with tolerance 0."""
@@ -2883,23 +3739,33 @@ def nonlimber_tolerance_suite(u, name, example, bias_parameter,
 
             records = {}
             for lmax in NONLIMBER_TOL_FKEM_LMAX:
-                records[lmax] = self._measure("FKEM", lmax, (0.0, 0.0))
+                records[lmax] = self._measure(
+                    "FKEM",
+                    lmax,
+                    (0.0, 0.0),
+                )
             low = NONLIMBER_TOL_FKEM_LMAX[0]
             high = NONLIMBER_TOL_FKEM_LMAX[-1]
-            print(f"\n  FKEM hand-off, tolerance 0 (margin "
-                  f"{handoff_margin}, bound {noise_bound}):")
+            print(
+                f"\n  FKEM hand-off, tolerance 0 (margin "
+                f"{handoff_margin}, bound {noise_bound}):",
+            )
             rows = []
             for lmax in NONLIMBER_TOL_FKEM_LMAX:
                 rows.append((f"FKEM cap {lmax}", records[lmax]))
             self._noise_table(rows)
             for lmax in NONLIMBER_TOL_FKEM_LMAX:
                 dev = records[lmax]["dev"]
-                print(f"    |C_FKEM/C_Limber - 1| at l = {lmax - 1}, per "
-                      "lens bin: " + ", ".join(f"{abs(d):.2e}" for d in dev))
+                print(
+                    f"    |C_FKEM/C_Limber - 1| at l = {lmax - 1}, per "
+                    "lens bin: " + ", ".join(f"{abs(d):.2e}" for d in dev),
+                )
             delta = records[high]["center"] - records[low]["center"]
-            print(f"    fiducial vector, cap {high} against {low}: "
-                  f"delta^T C^-1 delta = "
-                  f"{float(delta @ self.icov @ delta):.4e}")
+            print(
+                f"    fiducial vector, cap {high} against {low}: "
+                f"delta^T C^-1 delta = "
+                f"{float(delta @ self.icov @ delta):.4e}",
+            )
             for column in columns:
                 at_low = records[low]["sigma"][column]
                 at_high = records[high]["sigma"][column]
@@ -2915,23 +3781,36 @@ def nonlimber_tolerance_suite(u, name, example, bias_parameter,
                         f"{column}: sigma = {at_low:.3e} at cap {low} "
                         f"exceeds (1 + {handoff_margin}) times its "
                         f"{at_high:.3e} at cap {high}: the low-cap fourth "
-                        "difference exceeds the regression bound")
+                        "difference exceeds the regression bound",
+                    )
                 if noise_bound is not None:
                     self.assertLess(
-                        at_low, noise_bound,
+                        at_low,
+                        noise_bound,
                         f"{column}: sigma = {at_low:.3e} at cap {low} is "
-                        f"not below {noise_bound}")
+                        f"not below {noise_bound}",
+                    )
 
         def test_6_svd_noise(self):
             """The low-rank engine's noise at caps 150 and 200, next to FKEM."""
             fkem = {}
             svd = {}
             for lmax in NONLIMBER_TOL_SVD_LMAX:
-                fkem[lmax] = self._measure("FKEM", lmax, (0.0, 0.0))
-                svd[lmax] = self._measure("SVD", lmax, (0.0, 0.0))
-            print(f"\n  SVD (rank {NONLIMBER_TOL_SVD_RANK}) against FKEM, "
-                  f"tolerance 0 (rule {svd_rule}, margin {svd_margin}, "
-                  f"bound {noise_bound}):")
+                fkem[lmax] = self._measure(
+                    "FKEM",
+                    lmax,
+                    (0.0, 0.0),
+                )
+                svd[lmax] = self._measure(
+                    "SVD",
+                    lmax,
+                    (0.0, 0.0),
+                )
+            print(
+                f"\n  SVD (rank {NONLIMBER_TOL_SVD_RANK}) against FKEM, "
+                f"tolerance 0 (rule {svd_rule}, margin {svd_margin}, "
+                f"bound {noise_bound}):",
+            )
             rows = []
             for lmax in NONLIMBER_TOL_SVD_LMAX:
                 rows.append((f"FKEM cap {lmax}", fkem[lmax]))
@@ -2948,12 +3827,15 @@ def nonlimber_tolerance_suite(u, name, example, bias_parameter,
                             + NONLIMBER_TOL_NOISE_FLOOR,
                             f"{column}, cap {lmax}: sigma_SVD = "
                             f"{value:.3e} > (1 + {svd_margin}) sigma_FKEM "
-                            f"= {other:.3e}")
+                            f"= {other:.3e}",
+                        )
                     if svd_rule == "bound":
                         self.assertLess(
-                            value, noise_bound,
+                            value,
+                            noise_bound,
                             f"{column}, cap {lmax}: sigma_SVD = "
-                            f"{value:.3e} is not below {noise_bound}")
+                            f"{value:.3e} is not below {noise_bound}",
+                        )
 
         def test_7_invalid_tolerance_is_refused(self):
             """A negative or nonfinite tolerance stops with its name.
@@ -2975,24 +3857,57 @@ def nonlimber_tolerance_suite(u, name, example, bias_parameter,
             environment = dict(os.environ)
             environment["PYTHONPATH"] = os.pathsep.join(sys.path)
             cases = (
-                ("-0.001", "0.01", "gg_tol"),
-                ("0.002", "-0.001", "gs_tol"),
-                ("nan", "0.01", "gg_tol"),
+                (
+                    "-0.001",
+                    "0.01",
+                    "gg_tol",
+                ),
+                (
+                    "0.002",
+                    "-0.001",
+                    "gs_tol",
+                ),
+                (
+                    "nan",
+                    "0.01",
+                    "gg_tol",
+                ),
             )
-            for gg_tol, gs_tol, refused in cases:
+            for (
+                gg_tol,
+                gs_tol,
+                refused,
+            ) in cases:
                 completed = subprocess.run(
-                    [sys.executable, "-c", code, gg_tol, gs_tol],
-                    capture_output=True, text=True, env=environment,
-                    timeout=300)
+                    [
+                        sys.executable,
+                        "-c",
+                        code,
+                        gg_tol,
+                        gs_tol,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    env=environment,
+                    timeout=300,
+                )
                 output = completed.stdout + completed.stderr
-                print(f"\n  gg_tol = {gg_tol}, gs_tol = {gs_tol}: return "
-                      f"code {completed.returncode}")
-                self.assertNotEqual(completed.returncode, 0,
-                                    f"gg_tol = {gg_tol}, gs_tol = {gs_tol} "
-                                    "was accepted")
+                print(
+                    f"\n  gg_tol = {gg_tol}, gs_tol = {gs_tol}: return "
+                    f"code {completed.returncode}",
+                )
+                self.assertNotEqual(
+                    completed.returncode,
+                    0,
+                    f"gg_tol = {gg_tol}, gs_tol = {gs_tol} "
+                    "was accepted",
+                )
                 self.assertNotIn("accepted", completed.stdout)
-                self.assertIn(f"invalid {refused}", output,
-                              f"the refusal does not name {refused}")
+                self.assertIn(
+                    f"invalid {refused}",
+                    output,
+                    f"the refusal does not name {refused}",
+                )
 
         def test_8_accuracy_boost_divides_tolerance(self):
             """The tolerance in use is the setting over 1 + 2 (AB - 1).
@@ -3006,39 +3921,60 @@ def nonlimber_tolerance_suite(u, name, example, bias_parameter,
             settings = NONLIMBER_TOL_CORE_DEFAULTS
             rows = []
             try:
-                for boost in (1.0, 2.0, 3.0):
+                for boost in (
+                    1.0,
+                    2.0,
+                    3.0,
+                ):
                     self.ci.init_accuracy_boost(
                         accuracy_boost=boost,
                         integration_accuracy=production[
                             "integration_accuracy"],
                         **production["probe_integration_factors"],
                     )
-                    self.ci.init_nonlimber_tolerance(gg_tol=settings[0],
-                                                     gs_tol=settings[1])
+                    self.ci.init_nonlimber_tolerance(
+                        gg_tol=settings[0],
+                        gs_tol=settings[1],
+                    )
                     effective = self.ci.get_nonlimber_tolerance()
                     self.ci.init_nonlimber_tolerance(gg_tol=0.0, gs_tol=0.0)
                     zero = self.ci.get_nonlimber_tolerance()
-                    rows.append((boost, effective, zero))
+                    rows.append((
+                        boost,
+                        effective,
+                        zero,
+                    ))
             finally:
                 self._restore_production()
             print("\n  tolerances in use (gg, gs) against the accuracy boost:")
-            for boost, effective, zero in rows:
-                print(f"    boost {boost}: setting {settings} -> "
-                      f"({effective[0]:.6g}, {effective[1]:.6g}); setting "
-                      f"0 -> {tuple(zero)}")
+            for (
+                boost,
+                effective,
+                zero,
+            ) in rows:
+                print(
+                    f"    boost {boost}: setting {settings} -> "
+                    f"({effective[0]:.6g}, {effective[1]:.6g}); setting "
+                    f"0 -> {tuple(zero)}",
+                )
                 divisor = 1.0
                 if boost > 1.0:
                     divisor = 1.0 + 2.0*(boost - 1.0)
                 for index in range(2):
                     self.assertAlmostEqual(
-                        effective[index], settings[index]/divisor,
+                        effective[index],
+                        settings[index]/divisor,
                         delta=1.0e-15*settings[index],
                         msg=f"boost {boost}: tolerance in use "
                             f"{effective[index]} != {settings[index]}/"
-                            f"{divisor}")
-                    self.assertEqual(zero[index], 0.0,
-                                     f"boost {boost}: a setting of 0 became "
-                                     f"{zero[index]}")
+                            f"{divisor}",
+                    )
+                    self.assertEqual(
+                        zero[index],
+                        0.0,
+                        f"boost {boost}: a setting of 0 became "
+                        f"{zero[index]}",
+                    )
 
         def test_8_boosted_vector_moves_toward_tolerance_zero(self):
             """At AB = 2 the scaled tolerance brings the vector closer to 0's.
@@ -3080,29 +4016,36 @@ def nonlimber_tolerance_suite(u, name, example, bias_parameter,
                             continue
                         self.ci.init_nonlimber_tolerance(
                             gg_tol=core[0]*factor,
-                            gs_tol=core[1]*factor)
+                            gs_tol=core[1]*factor,
+                        )
                         vector = np.array(self.masked_vector())
                         delta = vector - zero
                         distances[(boost, label)] = float(
                             delta @ self.icov @ delta)
             finally:
                 self._restore_production()
-            print(f"\n  delta^T C^-1 delta to the tolerance-0 vector of the "
-                  f"same boost: boost 1: {distances[(1.0, 'scaled')]:.4e}; "
-                  f"boost 2, scaled tolerance: "
-                  f"{distances[(2.0, 'scaled')]:.4e}, unscaled: "
-                  f"{distances[(2.0, 'unscaled')]:.4e}")
+            print(
+                f"\n  delta^T C^-1 delta to the tolerance-0 vector of the "
+                f"same boost: boost 1: {distances[(1.0, 'scaled')]:.4e}; "
+                f"boost 2, scaled tolerance: "
+                f"{distances[(2.0, 'scaled')]:.4e}, unscaled: "
+                f"{distances[(2.0, 'unscaled')]:.4e}",
+            )
             if self.space == "real":
                 self.assertLessEqual(
                     distances[(2.0, "scaled")],
                     distances[(2.0, "unscaled")]*(1.0 + 1.0e-9),
                     "the scaled tolerance did not bring the vector closer "
-                    "to the one without early exit")
+                    "to the one without early exit",
+                )
             else:
                 for key in distances:
-                    self.assertEqual(distances[key], 0.0,
-                                     f"a Fourier vector changed with the "
-                                     f"tolerance at {key}")
+                    self.assertEqual(
+                        distances[key],
+                        0.0,
+                        f"a Fourier vector changed with the "
+                        f"tolerance at {key}",
+                    )
 
         def test_9_production_state_restored(self):
             """After the suite the fiducial vector is the first one, bitwise."""
@@ -3112,7 +4055,8 @@ def nonlimber_tolerance_suite(u, name, example, bias_parameter,
             self.assertTrue(
                 np.array_equal(vector, self.vector),
                 "the fiducial vector after the suite differs from the one "
-                "before it: a setting was not restored")
+                "before it: a setting was not restored",
+            )
 
     TestNonLimberTolerance.__name__ = name
     TestNonLimberTolerance.__qualname__ = name
@@ -3125,7 +4069,11 @@ def nonlimber_tolerance_suite(u, name, example, bias_parameter,
 # grid of the example notebooks, (first, last, count) of log-spaced
 # values, then one cut far above every scale the angular bins resolve,
 # where the UV fraction must be small in every bin.
-W_GG_SCALE_CUT_KMAX_RANGE = (0.05, 1.0, 12)
+W_GG_SCALE_CUT_KMAX_RANGE = (
+    0.05,
+    1.0,
+    12,
+)
 W_GG_SCALE_CUT_KMAX_HIGH = 20.0
 W_GG_SCALE_CUT_ALPHA = 0.05
 
@@ -3155,7 +4103,11 @@ W_GG_SCALE_CUT_NONLIMBER_RTOL = 1.0e-4
 W_GG_SCALE_CUT_PARTITION_RTOL = 1.0e-12
 # the cuts of the partition check: below, inside and above the range
 # where the notebooks' cuts bite
-W_GG_SCALE_CUT_PARTITION_KMAX = (0.1, 0.3, 1.0)
+W_GG_SCALE_CUT_PARTITION_KMAX = (
+    0.1,
+    0.3,
+    1.0,
+)
 
 # The Limber cross-check compares the driver's w_IR with a reference
 # built from the exact windowed Limber C_l at every integer multipole.
@@ -3186,13 +4138,25 @@ def _w_gg_scale_cut_kmax():
       followed by W_GG_SCALE_CUT_KMAX_HIGH.
     """
     import numpy as np
-    (first, last, count) = W_GG_SCALE_CUT_KMAX_RANGE
-    grid = np.geomspace(first, last, count)
+    (
+        first,
+        last,
+        count,
+    ) = W_GG_SCALE_CUT_KMAX_RANGE
+    grid = np.geomspace(
+        first,
+        last,
+        count,
+    )
     return np.append(grid, W_GG_SCALE_CUT_KMAX_HIGH)
 
 
-def _w_gg_legendre_kernel(theta_min_arcmin, theta_max_arcmin, ntheta,
-                          lmax):
+def _w_gg_legendre_kernel(
+    theta_min_arcmin,  # lower edge of the angular range, arcmin
+    theta_max_arcmin,  # upper edge of the angular range, arcmin
+    ntheta,  # number of angular bins
+    lmax,  # one past the last multipole of the sum
+):
     """The bin-averaged Legendre kernel of w(theta), coded independently.
 
     w(theta_i) = sum_l Pl[i, l] C_l, with Pl[i, l] the average of
@@ -3225,8 +4189,11 @@ def _w_gg_legendre_kernel(theta_min_arcmin, theta_max_arcmin, ntheta,
     """
     import numpy as np
     arcmin = np.pi/10800.0   # one arcmin in radians
-    ln_edges = np.linspace(np.log(theta_min_arcmin*arcmin),
-                           np.log(theta_max_arcmin*arcmin), ntheta + 1)
+    ln_edges = np.linspace(
+        np.log(theta_min_arcmin*arcmin),
+        np.log(theta_max_arcmin*arcmin),
+        ntheta + 1,
+    )
     edges = np.exp(ln_edges)
     x_lo = np.cos(edges[:-1])   # cosine of each bin's smaller angle
     x_hi = np.cos(edges[1:])    # cosine of each bin's larger angle
@@ -3250,7 +4217,11 @@ def _w_gg_legendre_kernel(theta_min_arcmin, theta_max_arcmin, ntheta,
     return kernel
 
 
-def w_gg_scale_cut_suite(u, name, example="example2"):
+def w_gg_scale_cut_suite(
+    u,  # the project's cocoa_test_utils module
+    name,  # the class name to build
+    example="example2",  # the key of u.EXAMPLES the checks evaluate
+):
     """Build the class that checks the UV-fraction scale cut of w(theta).
 
     The cut (arXiv:2603.13031) splits each clustering spectrum as
@@ -3341,7 +4312,11 @@ def w_gg_scale_cut_suite(u, name, example="example2"):
             for key, value in W_GG_SCALE_CUT_ENGINES[engine].items():
                 info["likelihood"][lk_name][key] = value
             model = u.make_model(info)
-            point = u.build_point(model, example, tatt=False)
+            point = u.build_point(
+                model,
+                example,
+                tatt=False,
+            )
             u.evaluate_chi2(model, point)
             ci = _interface(u)
             cls._engine = engine
@@ -3367,8 +4342,11 @@ def w_gg_scale_cut_suite(u, name, example="example2"):
             full = np.array(ci.w_gg_kwindow_tomo(kmax=-1.0, keep_ir=1))
             elapsed = time.perf_counter() - start
             nbin = full.shape[0]
-            print(f"    {engine}: driver {elapsed:.3f} s, {nbin} lens "
-                  f"bins x {full.shape[1]} angular bins", flush=True)
+            print(
+                f"    {engine}: driver {elapsed:.3f} s, {nbin} lens "
+                f"bins x {full.shape[1]} angular bins",
+                flush=True,
+            )
             for s in range(nbin):
                 reference = wgg[:, s, s]
                 if engine == "Limber":
@@ -3377,18 +4355,24 @@ def w_gg_scale_cut_suite(u, name, example="example2"):
                         f"{engine}, lens bin {s}: the window-off driver "
                         "differs from w_gg_tomo (max |difference| = "
                         f"{np.max(np.abs(full[s] - reference)):.3e}); "
-                        "its fill no longer repeats w_gg_tomo's")
+                        "its fill no longer repeats w_gg_tomo's",
+                    )
                 else:
                     scale = np.max(np.abs(reference))
                     worst = float(np.max(np.abs(full[s] - reference))/scale)
-                    print(f"    {engine}, lens bin {s}: max |w - w_gg_tomo|"
-                          f"/max|w_gg_tomo| = {worst:.2e}", flush=True)
+                    print(
+                        f"    {engine}, lens bin {s}: max |w - w_gg_tomo|"
+                        f"/max|w_gg_tomo| = {worst:.2e}",
+                        flush=True,
+                    )
                     self.assertLess(
-                        worst, W_GG_SCALE_CUT_NONLIMBER_RTOL,
+                        worst,
+                        W_GG_SCALE_CUT_NONLIMBER_RTOL,
                         f"{engine}, lens bin {s}: the window-off driver "
                         f"differs from w_gg_tomo by {worst:.3e} of the "
                         f"bin's largest |w| (limit "
-                        f"{W_GG_SCALE_CUT_NONLIMBER_RTOL:.0e})")
+                        f"{W_GG_SCALE_CUT_NONLIMBER_RTOL:.0e})",
+                    )
 
             # 2. the partition
             for kmax in W_GG_SCALE_CUT_PARTITION_KMAX:
@@ -3397,13 +4381,17 @@ def w_gg_scale_cut_suite(u, name, example="example2"):
                 scale = np.abs(w_ir) + np.abs(w_uv)
                 residual = np.abs(w_ir + w_uv - full)
                 worst = float(np.max(residual/scale))
-                print(f"    {engine}, k_max = {kmax}: max |w_IR + w_UV - w|"
-                      f"/(|w_IR| + |w_UV|) = {worst:.3e}", flush=True)
+                print(
+                    f"    {engine}, k_max = {kmax}: max |w_IR + w_UV - w|"
+                    f"/(|w_IR| + |w_UV|) = {worst:.3e}",
+                    flush=True,
+                )
                 self.assertTrue(
                     np.all(residual <= W_GG_SCALE_CUT_PARTITION_RTOL*scale),
                     f"{engine}, k_max = {kmax}: w_IR + w_UV misses w by "
                     f"{worst:.3e} of |w_IR| + |w_UV| (limit "
-                    f"{W_GG_SCALE_CUT_PARTITION_RTOL:.0e})")
+                    f"{W_GG_SCALE_CUT_PARTITION_RTOL:.0e})",
+                )
 
             # 4. and 5., on the cut grid
             kmax = _w_gg_scale_cut_kmax()
@@ -3411,36 +4399,48 @@ def w_gg_scale_cut_suite(u, name, example="example2"):
             cuts = ci.w_gg_scale_cuts_tomo(kmax=kmax,
                                            alpha=W_GG_SCALE_CUT_ALPHA)
             elapsed = time.perf_counter() - start
-            print(f"    {engine}: w_gg_scale_cuts_tomo, {len(kmax)} cuts in "
-                  f"{elapsed:.2f} s", flush=True)
+            print(
+                f"    {engine}: w_gg_scale_cuts_tomo, {len(kmax)} cuts in "
+                f"{elapsed:.2f} s",
+                flush=True,
+            )
             uv = np.array(cuts["uv_fraction"])[:, :, -1]
-            print(f"    {engine}, k_max = {W_GG_SCALE_CUT_KMAX_HIGH}: max UV "
-                  f"fraction = {float(np.max(uv)):.3e}", flush=True)
+            print(
+                f"    {engine}, k_max = {W_GG_SCALE_CUT_KMAX_HIGH}: max UV "
+                f"fraction = {float(np.max(uv)):.3e}",
+                flush=True,
+            )
             self.assertTrue(
                 np.all(uv < W_GG_SCALE_CUT_ALPHA),
                 f"{engine}, k_max = {W_GG_SCALE_CUT_KMAX_HIGH} h/Mpc: UV "
                 f"fraction up to {float(np.max(uv)):.3e}, not below "
-                f"alpha = {W_GG_SCALE_CUT_ALPHA}")
+                f"alpha = {W_GG_SCALE_CUT_ALPHA}",
+            )
 
             theta_min = np.array(cuts["theta_min"])   # (nbin, nk)
             mask = np.array(cuts["mask"])             # (nbin, ntheta, nk)
             for s in range(theta_min.shape[0]):
-                print(f"    {engine}, lens bin {s}: theta_min [arcmin] = "
+                print(
+                    f"    {engine}, lens bin {s}: theta_min [arcmin] = "
                       + " ".join(f"{t:.3g}" for t in theta_min[s]),
-                      flush=True)
+                    flush=True,
+                )
             self.assertTrue(
                 np.all(np.diff(theta_min, axis=1) <= 0.0),
                 f"{engine}: theta_min grows with k_max in some lens bin: "
-                f"{theta_min}")
+                f"{theta_min}",
+            )
             # a suffix in theta: along the theta axis a mask row only
             # steps from 0 to 1; nested in k_max: a larger cut keeps at
             # least the bins of a smaller one
             self.assertTrue(
                 np.all(np.diff(mask, axis=1) >= 0.0),
-                f"{engine}: a mask row is not a suffix in theta")
+                f"{engine}: a mask row is not a suffix in theta",
+            )
             self.assertTrue(
                 np.all(np.diff(mask, axis=2) >= 0.0),
-                f"{engine}: a smaller k_max keeps a bin a larger k_max cuts")
+                f"{engine}: a smaller k_max keeps a bin a larger k_max cuts",
+            )
 
             # the cut leaves the model as it was: the next ordinary
             # evaluation gives the data vector of the build bit for bit
@@ -3451,7 +4451,8 @@ def w_gg_scale_cut_suite(u, name, example="example2"):
                 f"{engine}: the data vector after the cut differs from "
                 "the one before (max |difference| = "
                 f"{np.max(np.abs(after - self._dv)):.3e}); the cut left "
-                "state behind")
+                "state behind",
+            )
 
         def test_engine_fkem(self):
             """FKEM: checks 1, 2, 4 and 5, and the untouched model."""
@@ -3474,25 +4475,41 @@ def w_gg_scale_cut_suite(u, name, example="example2"):
             kernel = _w_gg_legendre_kernel(
                 theta_min_arcmin=float(like.theta_min_arcmin),
                 theta_max_arcmin=float(like.theta_max_arcmin),
-                ntheta=int(like.ntheta), lmax=lmax)
+                ntheta=int(like.ntheta),
+                lmax=lmax,
+            )
 
             # the exact windowed Limber C_l at l = 1 .. lmax - 1; column
             # 0 (l = 0) stays zero, as in the driver
             start = time.perf_counter()
             cl = None
-            for first in range(1, lmax, W_GG_SCALE_CUT_ELL_CHUNK):
+            for first in range(
+                1,
+                lmax,
+                W_GG_SCALE_CUT_ELL_CHUNK,
+            ):
                 last = min(first + W_GG_SCALE_CUT_ELL_CHUNK, lmax)
-                ells = np.arange(first, last, dtype=float)
+                ells = np.arange(
+                    first,
+                    last,
+                    dtype=float,
+                )
                 (autos, pairs) = ci.C_gg_kwindow_tomo_ells(
-                    kmax=kmax, keep_ir=1, ells=ells)
+                    kmax=kmax,
+                    keep_ir=1,
+                    ells=ells,
+                )
                 autos = np.array(autos)
                 if cl is None:
                     cl = np.zeros((autos.shape[0], lmax))
                 cl[:, first:last] = autos
             reference = cl @ kernel.T   # (nbin, ntheta)
             elapsed = time.perf_counter() - start
-            print(f"    reference: exact C_l at {lmax - 1} multipoles, "
-                  f"{elapsed:.1f} s", flush=True)
+            print(
+                f"    reference: exact C_l at {lmax - 1} multipoles, "
+                f"{elapsed:.1f} s",
+                flush=True,
+            )
 
             w_ir = np.array(ci.w_gg_kwindow_tomo(kmax=kmax, keep_ir=1))
             # the cancellation-free scale of the Legendre sum: the
@@ -3502,14 +4519,19 @@ def w_gg_scale_cut_suite(u, name, example="example2"):
             scale = np.abs(cl) @ np.abs(kernel).T
             relative = np.abs(w_ir - reference)/scale
             worst = float(np.max(relative))
-            print(f"    k_max = {kmax}: max |w_IR - reference|"
-                  f"/sum_l |Pl C_l| = {worst:.3e}", flush=True)
+            print(
+                f"    k_max = {kmax}: max |w_IR - reference|"
+                f"/sum_l |Pl C_l| = {worst:.3e}",
+                flush=True,
+            )
             self.assertLess(
-                worst, W_GG_SCALE_CUT_LIMBER_RTOL,
+                worst,
+                W_GG_SCALE_CUT_LIMBER_RTOL,
                 f"k_max = {kmax}: the driver's w_IR differs from the "
                 f"exact-C_l reference by {worst:.3e} of the sum of "
                 f"absolute Legendre terms (limit "
-                f"{W_GG_SCALE_CUT_LIMBER_RTOL:.0e})")
+                f"{W_GG_SCALE_CUT_LIMBER_RTOL:.0e})",
+            )
 
         def test_engine_svd(self):
             """Low-rank SVD: checks 1, 2, 4 and 5, and the untouched model."""
@@ -3529,7 +4551,11 @@ def w_gg_scale_cut_suite(u, name, example="example2"):
 # 50 h/Mpc, not 20: the lensing kernel of the lowest source bin reaches
 # k > 20 h/Mpc at the highest band (roman_fourier, l = 3398: UV fraction
 # up to 7.5e-2 at 20, 5.1e-3 at 50).
-SS_GS_SCALE_CUT_KMAX_RANGE = (0.05, 1.0, 12)
+SS_GS_SCALE_CUT_KMAX_RANGE = (
+    0.05,
+    1.0,
+    12,
+)
 SS_GS_SCALE_CUT_KMAX_HIGH = 50.0
 SS_GS_SCALE_CUT_ALPHA = 0.05
 
@@ -3551,7 +4577,11 @@ SS_GS_SCALE_CUT_GS_ENGINES = {
 SS_GS_SCALE_CUT_PARTITION_RTOL = 1.0e-12
 # the cuts of the partition check: below, inside and above the range
 # where the notebooks' cuts bite
-SS_GS_SCALE_CUT_PARTITION_KMAX = (0.1, 0.3, 1.0)
+SS_GS_SCALE_CUT_PARTITION_KMAX = (
+    0.1,
+    0.3,
+    1.0,
+)
 
 # The Limber cross-check of C_ss compares the driver's IR part, with the
 # intrinsic alignment switched off, against an independent numpy Limber
@@ -3580,12 +4610,24 @@ def _ss_gs_scale_cut_kmax():
       followed by SS_GS_SCALE_CUT_KMAX_HIGH.
     """
     import numpy as np
-    (first, last, count) = SS_GS_SCALE_CUT_KMAX_RANGE
-    grid = np.geomspace(first, last, count)
+    (
+        first,
+        last,
+        count,
+    ) = SS_GS_SCALE_CUT_KMAX_RANGE
+    grid = np.geomspace(
+        first,
+        last,
+        count,
+    )
     return np.append(grid, SS_GS_SCALE_CUT_KMAX_HIGH)
 
 
-def _source_bin_values(values, suffix, nbin):
+def _source_bin_values(
+    values,  # {parameter name: value}
+    suffix,  # the name part before the bin number, e.g
+    nbin,  # the number of source bins
+):
     """One nuisance value per source bin, read from a parameter table.
 
     The likelihoods name a per-source-bin nuisance <survey><suffix><i>,
@@ -3615,7 +4657,15 @@ def _source_bin_values(values, suffix, nbin):
     return out
 
 
-def _ss_limber_reference(ci, like, values, kmax, ells, pairs, nz_nodes):
+def _ss_limber_reference(
+    ci,  # the compiled interface (reads the n(z) file)
+    like,  # the likelihood object
+    values,  # {parameter name: value} of the evaluated point
+    kmax,  # largest wavenumber used in the reference calculation
+    ells,  # numpy array (nell,), the band centers
+    pairs,  # numpy array (nspec, 2) of source bins (i, j) per row
+    nz_nodes,  # number of uniform redshift nodes of the integral
+):
     """The Limber C_ss^IR of pure lensing, coded independently in numpy.
 
     With the intrinsic alignment off, the shear spectrum of source bins
@@ -3671,20 +4721,29 @@ def _ss_limber_reference(ci, like, values, kmax, ells, pairs, nz_nodes):
         lens_multihisto_file=like.lens_file,
         lens_ntomo=int(like.lens_ntomo),
         source_multihisto_file=like.source_file,
-        source_ntomo=int(like.source_ntomo))
+        source_ntomo=int(like.source_ntomo),
+    )
     table = np.array(tables[1], dtype=float)
     nbin = table.shape[1] - 1
     z_left = table[:, 0]
     cell = (z_left[-1] - z_left[0])/(len(z_left) - 1)
     centers = z_left + 0.5*cell
-    shifts = _source_bin_values(values, "_DZ_S", nbin)
+    shifts = _source_bin_values(
+        values,
+        "_DZ_S",
+        nbin,
+    )
 
     # the line-of-sight nodes, from the table's lower edge (cosmolike's
     # Limber range starts there) to its upper edge plus the largest
     # positive shift
     z_low = max(float(z_left[0]), 1.0e-6)
     z_high = float(z_left[-1]) + cell + max(0.0, float(np.max(shifts)))
-    z = np.linspace(z_low, z_high, nz_nodes)
+    z = np.linspace(
+        z_low,
+        z_high,
+        nz_nodes,
+    )
     # CAMB gives distances only at the redshifts the likelihood requested
     # (its 1D grid z_interp_1D); a cubic spline through them gives chi on
     # the reference nodes
@@ -3696,30 +4755,60 @@ def _ss_limber_reference(ci, like, values, kmax, ells, pairs, nz_nodes):
     for b in range(nbin):
         heights = table[:, b + 1]
         density = heights/(np.sum(heights)*cell)
-        spline = CubicSpline(centers, density, bc_type="natural")
+        spline = CubicSpline(
+            centers,
+            density,
+            bc_type="natural",
+        )
         z_true = z - shifts[b]
         inside = (z_true > centers[0]) & (z_true < centers[-1])
         nz[b, inside] = spline(z_true[inside])
 
     # tail integrals int_z^z_high: the full integral minus the running
     # one from z_low (cumulative_trapezoid with initial=0 starts at 0)
-    total_n = trapezoid(nz, x=z, axis=1)
-    total_q = trapezoid(nz/chi, x=z, axis=1)
-    tail_n = total_n[:, None] - cumulative_trapezoid(nz, x=z, axis=1,
-                                                     initial=0.0)
-    tail_q = total_q[:, None] - cumulative_trapezoid(nz/chi, x=z, axis=1,
-                                                     initial=0.0)
+    total_n = trapezoid(
+        nz,
+        x=z,
+        axis=1,
+    )
+    total_q = trapezoid(
+        nz/chi,
+        x=z,
+        axis=1,
+    )
+    tail_n = total_n[:, None] - cumulative_trapezoid(
+        nz,
+        x=z,
+        axis=1,
+        initial=0.0,
+    )
+    tail_q = total_q[:, None] - cumulative_trapezoid(
+        nz/chi,
+        x=z,
+        axis=1,
+        initial=0.0,
+    )
     efficiency = tail_n - chi*tail_q
     kernel = 1.5*omegam/c_over_H0**2*chi*(1.0 + z)*efficiency
 
     extrap_kmax = 2.5e2*float(like.accuracyboost)
     p_nonlinear = provider.get_Pk_interpolator(
-        ("delta_tot", "delta_tot"), nonlinear=True,
-        extrap_kmin=1e-6, extrap_kmax=extrap_kmax)
+        ("delta_tot", "delta_tot"),
+        nonlinear=True,
+        extrap_kmin=1e-6,
+        extrap_kmax=extrap_kmax,
+    )
     p_linear = provider.get_Pk_interpolator(
-        ("delta_tot", "delta_tot"), nonlinear=False,
-        extrap_kmin=1e-6, extrap_kmax=extrap_kmax)
-    growth_k = float(getattr(like, "growth_k", 0.05))   # 1/Mpc
+        ("delta_tot", "delta_tot"),
+        nonlinear=False,
+        extrap_kmin=1e-6,
+        extrap_kmax=extrap_kmax,
+    )
+    growth_k = float(getattr(
+        like,
+        "growth_k",
+        0.05,
+    ))   # 1/Mpc
     growth = np.sqrt(p_linear.P(z, growth_k)/p_linear.P(0.0, growth_k))
     threshold = kmax/growth   # h/Mpc, per node
 
@@ -3731,7 +4820,11 @@ def _ss_limber_reference(ci, like, values, kmax, ells, pairs, nz_nodes):
         # P is read only on the kept nodes (k <= k_max/D, well inside
         # CAMB's range); the others contribute zero to the IR part
         power = np.zeros(nz_nodes)
-        power[keep] = (p_nonlinear.P(z[keep], k[keep]*h, grid=False)
+        power[keep] = (p_nonlinear.P(
+            z[keep],
+            k[keep]*h,
+            grid=False,
+        )
                        *h**3)
         for s in range(len(pairs)):
             (i, j) = (int(pairs[s][0]), int(pairs[s][1]))
@@ -3740,7 +4833,11 @@ def _ss_limber_reference(ci, like, values, kmax, ells, pairs, nz_nodes):
     return out
 
 
-def fourier_ss_gs_scale_cut_suite(u, name, example="example2"):
+def fourier_ss_gs_scale_cut_suite(
+    u,  # the project's cocoa_test_utils module
+    name,  # the class name to build
+    example="example2",  # the key of u.EXAMPLES the checks evaluate
+):
     """Build the class that checks the UV-fraction cut of C_ss and C_gs.
 
     The cut (arXiv:2603.13031) splits each Fourier spectrum as
@@ -3839,7 +4936,11 @@ def fourier_ss_gs_scale_cut_suite(u, name, example="example2"):
                 for key, value in overrides.items():
                     info["likelihood"][lk_name][key] = value
             model = u.make_model(info)
-            point = u.build_point(model, example, tatt=False)
+            point = u.build_point(
+                model,
+                example,
+                tatt=False,
+            )
             u.evaluate_chi2(model, point)
             ci = _interface(u)
             cls._engine = engine
@@ -3860,7 +4961,12 @@ def fourier_ss_gs_scale_cut_suite(u, name, example="example2"):
             values.update(self._point)
             return values
 
-        def _partition(self, probe, driver, full):
+        def _partition(
+            self,
+            probe,  # "ss" or "gs" plus the engine, for the messages
+            driver,  # the binding (C_ss_kwindow_tomo or C_gs_kwindow_tomo)
+            full,  # numpy array (nspec, nell), the window-off spectra
+        ):
             """Check 2 for one probe: C_IR + C_UV = C at three cuts.
 
             Arguments:
@@ -3881,15 +4987,23 @@ def fourier_ss_gs_scale_cut_suite(u, name, example="example2"):
                 nonzero = scale > 0.0
                 ratio[nonzero] = residual[nonzero]/scale[nonzero]
                 worst = float(np.max(ratio))
-                print(f"    {probe}, k_max = {kmax}: max |C_IR + C_UV - C|"
-                      f"/(|C_IR| + |C_UV|) = {worst:.3e}", flush=True)
+                print(
+                    f"    {probe}, k_max = {kmax}: max |C_IR + C_UV - C|"
+                    f"/(|C_IR| + |C_UV|) = {worst:.3e}",
+                    flush=True,
+                )
                 self.assertTrue(
                     np.all(residual <= SS_GS_SCALE_CUT_PARTITION_RTOL*scale),
                     f"{probe}, k_max = {kmax}: C_IR + C_UV misses C by "
                     f"{worst:.3e} of |C_IR| + |C_UV| (limit "
-                    f"{SS_GS_SCALE_CUT_PARTITION_RTOL:.0e})")
+                    f"{SS_GS_SCALE_CUT_PARTITION_RTOL:.0e})",
+                )
 
-        def _cut_grid(self, probe, cutter):
+        def _cut_grid(
+            self,
+            probe,  # "ss" or "gs" plus the engine, for the messages
+            cutter,  # the binding (ss_scale_cuts_tomo or gs_scale_cuts_tomo)
+        ):
             """Checks 4 and 5 for one probe on the cut grid.
 
             Arguments:
@@ -3911,33 +5025,42 @@ def fourier_ss_gs_scale_cut_suite(u, name, example="example2"):
                   flush=True)
 
             uv = np.array(cuts["uv_fraction"])[:, :, -1]
-            print(f"    {probe}, k_max = {SS_GS_SCALE_CUT_KMAX_HIGH}: max "
-                  f"UV fraction = {float(np.max(uv)):.3e}", flush=True)
+            print(
+                f"    {probe}, k_max = {SS_GS_SCALE_CUT_KMAX_HIGH}: max "
+                f"UV fraction = {float(np.max(uv)):.3e}",
+                flush=True,
+            )
             self.assertTrue(
                 np.all(uv < SS_GS_SCALE_CUT_ALPHA),
                 f"{probe}, k_max = {SS_GS_SCALE_CUT_KMAX_HIGH} h/Mpc: UV "
                 f"fraction up to {float(np.max(uv)):.3e}, not below "
-                f"alpha = {SS_GS_SCALE_CUT_ALPHA}")
+                f"alpha = {SS_GS_SCALE_CUT_ALPHA}",
+            )
 
             lmax = np.array(cuts["lmax"])     # (nspec, nk)
             mask = np.array(cuts["mask"])     # (nspec, nell, nk)
             pairs = np.array(cuts["pairs"])   # (nspec, 2)
             for s in range(lmax.shape[0]):
-                print(f"    {probe}, pair ({pairs[s][0]}, {pairs[s][1]}): "
-                      "l_max = " + " ".join(f"{v:.0f}" for v in lmax[s]),
-                      flush=True)
+                print(
+                    f"    {probe}, pair ({pairs[s][0]}, {pairs[s][1]}): "
+                    "l_max = " + " ".join(f"{v:.0f}" for v in lmax[s]),
+                    flush=True,
+                )
             self.assertTrue(
                 np.all(np.diff(lmax, axis=1) >= 0.0),
-                f"{probe}: l_max decreases with k_max in some pair: {lmax}")
+                f"{probe}: l_max decreases with k_max in some pair: {lmax}",
+            )
             # a prefix in l: along the l axis a mask row only steps from
             # 1 to 0; nested in k_max: a larger cut keeps at least the
             # bands of a smaller one
             self.assertTrue(
                 np.all(np.diff(mask, axis=1) <= 0.0),
-                f"{probe}: a mask row is not a prefix in l")
+                f"{probe}: a mask row is not a prefix in l",
+            )
             self.assertTrue(
                 np.all(np.diff(mask, axis=2) >= 0.0),
-                f"{probe}: a smaller k_max keeps a band a larger k_max cuts")
+                f"{probe}: a smaller k_max keeps a band a larger k_max cuts",
+            )
             return cuts
 
         def _model_untouched(self, probe):
@@ -3955,7 +5078,8 @@ def fourier_ss_gs_scale_cut_suite(u, name, example="example2"):
                 f"{probe}: the data vector after the cut differs from "
                 "the one before (max |difference| = "
                 f"{np.max(np.abs(after - self._dv)):.3e}); the cut left "
-                "state behind")
+                "state behind",
+            )
 
         def _ggl_checks(self, engine):
             """Checks 1, 2, 4 and 5 of C_gs and the untouched model."""
@@ -3969,15 +5093,19 @@ def fourier_ss_gs_scale_cut_suite(u, name, example="example2"):
             start = time.perf_counter()
             full = np.array(ci.C_gs_kwindow_tomo(kmax=-1.0, keep_ir=1))
             elapsed = time.perf_counter() - start
-            print(f"    {probe}: driver {elapsed:.3f} s, {full.shape[0]} "
-                  f"pairs x {full.shape[1]} band centers", flush=True)
+            print(
+                f"    {probe}: driver {elapsed:.3f} s, {full.shape[0]} "
+                f"pairs x {full.shape[1]} band centers",
+                flush=True,
+            )
 
             cuts = self._cut_grid(probe, ci.gs_scale_cuts_tomo)
             pairs = np.array(cuts["pairs"])
             self.assertTrue(
                 np.array_equal(np.array(cuts["full"]), full),
                 f"{probe}: the cut's full spectra differ from the "
-                "window-off driver")
+                "window-off driver",
+            )
 
             # 1. window off against the gs block of the masked data
             # vector: the block follows cosmic shear, one row of nell
@@ -3988,11 +5116,16 @@ def fourier_ss_gs_scale_cut_suite(u, name, example="example2"):
             nell = full.shape[1]
             nspec = full.shape[0]
             self.assertEqual(
-                int(sizes[1]), nspec*nell,
+                int(sizes[1]),
+                nspec*nell,
                 f"{probe}: the gs block has {int(sizes[1])} entries, the "
-                f"driver {nspec} x {nell}")
-            calibration = _source_bin_values(self._point_values(), "_M",
-                                             int(like.source_ntomo))
+                f"driver {nspec} x {nell}",
+            )
+            calibration = _source_bin_values(
+                self._point_values(),
+                "_M",
+                int(like.source_ntomo),
+            )
             block = self._dv[start_gs:start_gs + nspec*nell]
             block = block.reshape((nspec, nell))
             expected = np.zeros_like(full)
@@ -4000,20 +5133,30 @@ def fourier_ss_gs_scale_cut_suite(u, name, example="example2"):
                 zs = int(pairs[s][1])
                 expected[s] = full[s]*(1.0 + calibration[zs])
             kept = block != 0.0
-            print(f"    {probe}: window off vs the gs block, "
-                  f"{int(kept.sum())} kept entries", flush=True)
+            print(
+                f"    {probe}: window off vs the gs block, "
+                f"{int(kept.sum())} kept entries",
+                flush=True,
+            )
             self.assertGreater(
-                int(kept.sum()), 0,
+                int(kept.sum()),
+                0,
                 f"{probe}: the gs block is masked entirely, so the "
-                "window-off check compares nothing")
+                "window-off check compares nothing",
+            )
             self.assertTrue(
                 np.array_equal(block[kept], expected[kept]),
                 f"{probe}: the window-off driver differs from the gs "
                 "block of the data vector (max |difference| = "
                 f"{np.max(np.abs(block[kept] - expected[kept])):.3e}); "
-                "its calls no longer repeat the data vector's")
+                "its calls no longer repeat the data vector's",
+            )
 
-            self._partition(probe, ci.C_gs_kwindow_tomo, full)
+            self._partition(
+                probe,
+                ci.C_gs_kwindow_tomo,
+                full,
+            )
             self._model_untouched(probe)
 
         def test_ggl_fkem(self):
@@ -4036,15 +5179,19 @@ def fourier_ss_gs_scale_cut_suite(u, name, example="example2"):
             start = time.perf_counter()
             full = np.array(ci.C_ss_kwindow_tomo(kmax=-1.0, keep_ir=1))
             elapsed = time.perf_counter() - start
-            print(f"    {probe}: driver {elapsed:.3f} s, {full.shape[0]} "
-                  f"pairs x {full.shape[1]} band centers", flush=True)
+            print(
+                f"    {probe}: driver {elapsed:.3f} s, {full.shape[0]} "
+                f"pairs x {full.shape[1]} band centers",
+                flush=True,
+            )
 
             cuts = self._cut_grid(probe, ci.ss_scale_cuts_tomo)
             pairs = np.array(cuts["pairs"])
             self.assertTrue(
                 np.array_equal(np.array(cuts["full"]), full),
                 f"{probe}: the cut's full spectra differ from the "
-                "window-off driver")
+                "window-off driver",
+            )
 
             # 1. window off against C_ss_tomo_limber at the band centers:
             # (EE, BB) cubes (nell, nbin, nbin), the pair (i, j) with
@@ -4059,9 +5206,14 @@ def fourier_ss_gs_scale_cut_suite(u, name, example="example2"):
                     np.array_equal(full[s], ee[:, i, j]),
                     f"{probe}, pair ({i}, {j}): the window-off driver "
                     "differs from C_ss_tomo_limber (max |difference| = "
-                    f"{np.max(np.abs(full[s] - ee[:, i, j])):.3e})")
+                    f"{np.max(np.abs(full[s] - ee[:, i, j])):.3e})",
+                )
 
-            self._partition(probe, ci.C_ss_kwindow_tomo, full)
+            self._partition(
+                probe,
+                ci.C_ss_kwindow_tomo,
+                full,
+            )
             self._model_untouched(probe)
 
         def test_shear_limber_reference(self):
@@ -4074,56 +5226,85 @@ def fourier_ss_gs_scale_cut_suite(u, name, example="example2"):
             # the reference models CAMB's halofit P_NL without baryons,
             # what the likelihood hands cosmolike in these settings
             self.assertEqual(
-                int(like.use_emulator), 0,
+                int(like.use_emulator),
+                0,
                 "the Limber reference needs the CAMB path (use_emulator "
-                "= 0)")
+                "= 0)",
+            )
             self.assertEqual(
-                int(like.non_linear_emul), 2,
+                int(like.non_linear_emul),
+                2,
                 "the Limber reference needs CAMB's halofit "
-                "(non_linear_emul = 2)")
+                "(non_linear_emul = 2)",
+            )
             self.assertFalse(
-                bool(getattr(like, "external_baryon_suppression", False)),
-                "the Limber reference has no baryon suppression")
+                bool(getattr(
+                    like,
+                    "external_baryon_suppression",
+                    False,
+                )),
+                "the Limber reference has no baryon suppression",
+            )
 
             # the intrinsic alignment off: pure lensing (the next
             # evaluation of the model restores it)
             nbin = int(like.source_ntomo)
             zeros = np.zeros(nbin)
-            ci.set_nuisance_ia(A1=zeros, A2=zeros, B_TA=zeros)
+            ci.set_nuisance_ia(
+                A1=zeros,
+                A2=zeros,
+                B_TA=zeros,
+            )
 
             kmax = SS_GS_SCALE_CUT_LIMBER_KMAX
             c_ir = np.array(ci.C_ss_kwindow_tomo(kmax=kmax, keep_ir=1))
-            cuts = ci.ss_scale_cuts_tomo(kmax=np.array([kmax]),
-                                         alpha=SS_GS_SCALE_CUT_ALPHA)
+            cuts = ci.ss_scale_cuts_tomo(
+                kmax=np.array([kmax]),
+                alpha=SS_GS_SCALE_CUT_ALPHA,
+            )
             kept = np.array(cuts["mask"])[:, :, 0] > 0.5
             pairs = np.array(cuts["pairs"])
             ells = np.ravel(cuts["ell"])
 
             start = time.perf_counter()
             reference = _ss_limber_reference(
-                ci=ci, like=like, values=self._point_values(), kmax=kmax,
-                ells=ells, pairs=pairs,
-                nz_nodes=SS_GS_SCALE_CUT_REFERENCE_NZ)
+                ci=ci,
+                like=like,
+                values=self._point_values(),
+                kmax=kmax,
+                ells=ells,
+                pairs=pairs,
+                nz_nodes=SS_GS_SCALE_CUT_REFERENCE_NZ,
+            )
             elapsed = time.perf_counter() - start
-            print(f"    reference: numpy Limber integral on "
-                  f"{SS_GS_SCALE_CUT_REFERENCE_NZ} nodes, {elapsed:.1f} s",
-                  flush=True)
+            print(
+                f"    reference: numpy Limber integral on "
+                f"{SS_GS_SCALE_CUT_REFERENCE_NZ} nodes, {elapsed:.1f} s",
+                flush=True,
+            )
 
             relative = np.abs(c_ir - reference)/np.abs(reference)
             worst_kept = float(np.max(relative[kept]))
             worst_all = float(np.max(relative))
-            print(f"    k_max = {kmax}: max |C_IR - reference|/|reference| "
-                  f"= {worst_kept:.3e} on the {int(kept.sum())} kept bands "
-                  f"({worst_all:.3e} on all bands)", flush=True)
+            print(
+                f"    k_max = {kmax}: max |C_IR - reference|/|reference| "
+                f"= {worst_kept:.3e} on the {int(kept.sum())} kept bands "
+                f"({worst_all:.3e} on all bands)",
+                flush=True,
+            )
             self.assertGreater(
-                int(kept.sum()), 0,
+                int(kept.sum()),
+                0,
                 f"k_max = {kmax}: the cut keeps no band, so the "
-                "cross-check compares nothing")
+                "cross-check compares nothing",
+            )
             self.assertLess(
-                worst_kept, SS_GS_SCALE_CUT_LIMBER_RTOL,
+                worst_kept,
+                SS_GS_SCALE_CUT_LIMBER_RTOL,
                 f"k_max = {kmax}: the driver's C_IR differs from the "
                 f"numpy Limber integral by {worst_kept:.3e} on a kept "
-                f"band (limit {SS_GS_SCALE_CUT_LIMBER_RTOL:.0e})")
+                f"band (limit {SS_GS_SCALE_CUT_LIMBER_RTOL:.0e})",
+            )
 
             self._model_untouched("ss reference")
 
@@ -4169,7 +5350,13 @@ PAIR_QUADRATURE_FLOOR = 1.0e-6
 PAIR_QUADRATURE_DEEP_FLAG = "COCOA_PAIR_QUADRATURE_DEEP"
 
 
-def _pair_block_scores(delta, icov, sigma, pair, used):
+def _pair_block_scores(
+    delta,  # theory-vector difference
+    icov,  # the masked inverse covariance
+    sigma,  # the square root of the covariance diagonal, per entry
+    pair,  # boolean mask of the appended gg-cross entries
+    used,  # boolean mask of the entries the likelihood keeps
+):
     """The delta chi2 of a vector difference, whole and pair block alone.
 
     The pair and outside scores zero the complementary entries and
@@ -4195,17 +5382,40 @@ def _pair_block_scores(delta, icov, sigma, pair, used):
       every entry outside the pair block).
     """
     import numpy as np
-    in_pairs = np.where(pair, delta, 0.0)
-    outside = np.where(pair, 0.0, delta)
+    in_pairs = np.where(
+        pair,
+        delta,
+        0.0,
+    )
+    outside = np.where(
+        pair,
+        0.0,
+        delta,
+    )
     kept = pair & used & (sigma > 0.0)
     band = float(np.max(np.abs(delta[kept])/sigma[kept])) if np.any(kept) else 0.0
-    return (float(delta @ icov @ delta), float(in_pairs @ icov @ in_pairs),
-            band, float(outside @ icov @ outside))
+    return (
+        float(delta @ icov @ delta),
+        float(in_pairs @ icov @ in_pairs),
+        band,
+        float(outside @ icov @ outside),
+    )
 
 
-def pair_quadrature_suite(u, name, example, fisher_level=1,
-                          reference_level=30, check_level=62,
-                          deep_levels=(2, 3, 6, 14)):
+def pair_quadrature_suite(
+    u,  # the project's cocoa_test_utils module
+    name,  # the class name to build
+    example,  # the key of u.EXAMPLES
+    fisher_level=1,  # the integration_accuracy the project's Fisher runs use
+    reference_level=30,  # the level of the reference vector
+    check_level=62,  # the finer level that shows the reference is converged (deep tier)
+    deep_levels=(
+        2,
+        3,
+        6,
+        14,
+    ),  # the further levels of the deep sweep
+):
     """Build the pair-quadrature accuracy class of one layout.
 
     The class evaluates the frozen fiducial of `example` at several
@@ -4270,12 +5480,14 @@ def pair_quadrature_suite(u, name, example, fisher_level=1,
             f"pair_quadrature_suite: fisher_level = {fisher_level}, "
             f"reference_level = {reference_level}, check_level = "
             f"{check_level}; they must satisfy 0 <= fisher_level < "
-            "reference_level < check_level")
+            "reference_level < check_level",
+        )
     for level in deep_levels:
         if not (0 <= level < reference_level):
             raise ValueError(
                 f"pair_quadrature_suite: deep level {level} must lie in "
-                f"[0, reference_level = {reference_level})")
+                f"[0, reference_level = {reference_level})",
+            )
 
     class TestPairQuadrature(unittest.TestCase):
         """The cross-pair Gauss-Legendre ladder on one frozen layout."""
@@ -4303,18 +5515,26 @@ def pair_quadrature_suite(u, name, example, fisher_level=1,
             if not hasattr(ci, "compute_data_vector_3x2pt_fourier_sizes"):
                 raise ValueError(
                     f"{example}: the pair quadrature suite needs a Fourier "
-                    "project (compute_data_vector_3x2pt_fourier_sizes)")
+                    "project (compute_data_vector_3x2pt_fourier_sizes)",
+                )
             masked_vector = _masked_vector_fn(u, ci)
             lk_name = u.EXAMPLES[example]["likelihood"]
             vectors = {}
             icov = sigma = pair = used = None
             for level in levels:
-                print(f"  building model ({example}, NLA, "
-                      f"integration_accuracy = {level}) ...", flush=True)
+                print(
+                    f"  building model ({example}, NLA, "
+                    f"integration_accuracy = {level}) ...",
+                    flush=True,
+                )
                 info = u.load_frozen_info(example, tatt=False)
                 info["likelihood"][lk_name]["integration_accuracy"] = level
                 model = u.make_model(info)
-                point = u.build_point(model, example, tatt=False)
+                point = u.build_point(
+                    model,
+                    example,
+                    tatt=False,
+                )
                 u.evaluate_chi2(model, point)
                 vectors[level] = np.array(masked_vector())
                 if icov is None:
@@ -4322,8 +5542,14 @@ def pair_quadrature_suite(u, name, example, fisher_level=1,
                     # masked rows of the covariance are zero; the clip
                     # keeps a round-off negative diagonal entry out of
                     # the square root (the kept mask drops sigma = 0)
-                    sigma = np.sqrt(np.clip(np.diag(
-                        np.array(ci.get_cov_masked())), 0.0, None))
+                    sigma = np.sqrt(
+                        np.clip(
+                            np.diag(
+                        np.array(ci.get_cov_masked())),
+                            0.0,
+                            None,
+                        ),
+                    )
                     sizes = ci.compute_data_vector_3x2pt_fourier_sizes()
                     # the cross-pair list is installed by the first
                     # model build, so this check cannot run earlier
@@ -4332,14 +5558,29 @@ def pair_quadrature_suite(u, name, example, fisher_level=1,
                         raise ValueError(
                             f"{example}: the frozen dataset installs no "
                             "gg-cross pair list, so there is no pair "
-                            "block to test")
+                            "block to test",
+                        )
                     start = int(sizes[0]) + int(sizes[1]) + int(sizes[2])
                     pair = np.zeros(len(vectors[level]), dtype=bool)
                     pair[start:start + ggx] = True
                     used = icov.diagonal() > 0.0
-            return vectors, icov, sigma, pair, used
+            return (
+                vectors,
+                icov,
+                sigma,
+                pair,
+                used,
+            )
 
-        def _report(self, vectors, icov, sigma, pair, used, levels):
+        def _report(
+            self,
+            vectors,  # prediction vectors included in the check
+            icov,  # inverse data covariance
+            sigma,  # uncertainty per measured data entry
+            pair,  # tomographic pair being tested
+            used,  # integration settings used in each comparison
+            levels,  # integration accuracy levels compared
+        ):
             """Score every level against the reference and print the table.
 
             Returns:
@@ -4348,92 +5589,161 @@ def pair_quadrature_suite(u, name, example, fisher_level=1,
             """
             ref = vectors[reference_level]
             scores = {}
-            print(f"\n  pair-quadrature report ({example}, reference "
-                  f"level {reference_level} = "
-                  f"{128 + 64*abs(reference_level)} nodes per panel):")
-            print("    level  nodes  dchi2 whole   dchi2 pairs   "
-                  "max |dd|/sigma  dchi2 outside")
+            print(
+                f"\n  pair-quadrature report ({example}, reference "
+                f"level {reference_level} = "
+                f"{128 + 64*abs(reference_level)} nodes per panel):",
+            )
+            print(
+                "    level  nodes  dchi2 whole   dchi2 pairs   "
+                "max |dd|/sigma  dchi2 outside",
+            )
             for level in levels:
                 if level == reference_level:
                     continue
-                score = _pair_block_scores(vectors[level] - ref, icov,
-                                           sigma, pair, used)
+                score = _pair_block_scores(
+                    vectors[level] - ref,
+                    icov,
+                    sigma,
+                    pair,
+                    used,
+                )
                 scores[level] = score
-                print(f"    {level:5d}  {128 + 64*abs(level):5d}  "
-                      f"{score[0]:.3e}     {score[1]:.3e}     "
-                      f"{score[2]:.3e}       {score[3]:.3e}")
+                print(
+                    f"    {level:5d}  {128 + 64*abs(level):5d}  "
+                    f"{score[0]:.3e}     {score[1]:.3e}     "
+                    f"{score[2]:.3e}       {score[3]:.3e}",
+                )
             return scores
 
-        def _assert_fisher(self, scores, level):
+        def _assert_fisher(
+            self,
+            scores,  # measured prediction distances for the quadrature settings
+            level,  # integration accuracy level being tested
+        ):
             """Assert the Fisher tolerances at one level."""
             self.assertLess(
-                scores[level][1], PAIR_QUADRATURE_FISHER_DCHI2,
+                scores[level][1],
+                PAIR_QUADRATURE_FISHER_DCHI2,
                 f"{example}: level {level} leaves pair-block delta chi2 "
                 f"= {scores[level][1]:.3e}, above the Fisher tolerance "
                 f"{PAIR_QUADRATURE_FISHER_DCHI2:.1e}; a Fisher run needs "
-                "a higher integration_accuracy")
+                "a higher integration_accuracy",
+            )
             self.assertLess(
-                scores[level][2], PAIR_QUADRATURE_FISHER_BAND,
+                scores[level][2],
+                PAIR_QUADRATURE_FISHER_BAND,
                 f"{example}: level {level} moves a pair band by "
                 f"{scores[level][2]:.3e} of its error, above "
-                f"{PAIR_QUADRATURE_FISHER_BAND:.0e}")
+                f"{PAIR_QUADRATURE_FISHER_BAND:.0e}",
+            )
 
         def test_pair_quadrature(self):
             """Default, next and Fisher levels against the reference (checks 1-5)."""
             import numpy as np
-            levels = sorted({0, 1, fisher_level}) + [-1, reference_level]
-            vectors, icov, sigma, pair, used = self._vectors(levels)
-            scores = self._report(vectors, icov, sigma, pair, used,
-                                  [level for level in levels if level != -1])
+            levels = sorted({
+                0,
+                1,
+                fisher_level,
+            }) + [-1, reference_level]
+            (
+                vectors,
+                icov,
+                sigma,
+                pair,
+                used,
+            ) = self._vectors(levels)
+            scores = self._report(
+                vectors,
+                icov,
+                sigma,
+                pair,
+                used,
+                [level for level in levels if level != -1],
+            )
 
             self.assertFalse(
                 np.array_equal(vectors[0][pair], vectors[reference_level][pair]),
                 f"{example}: the pair block is identical at levels 0 and "
                 f"{reference_level}: integration_accuracy does not reach "
-                "the pair rule")
+                "the pair rule",
+            )
             self.assertTrue(
                 np.array_equal(vectors[-1], vectors[1]),
                 f"{example}: integration_accuracy = -1 does not reproduce "
-                "level 1; the pair rule must read only abs(level)")
+                "level 1; the pair rule must read only abs(level)",
+            )
             self.assertLess(
-                abs(scores[0][0]), u.CHI2_TOLERANCE,
+                abs(scores[0][0]),
+                u.CHI2_TOLERANCE,
                 f"{example}: the default level misses the MCMC rule on the "
-                f"whole vector: delta chi2 = {scores[0][0]:.3e}")
+                f"whole vector: delta chi2 = {scores[0][0]:.3e}",
+            )
             self.assertLess(
-                abs(scores[0][1]), u.CHI2_TOLERANCE,
+                abs(scores[0][1]),
+                u.CHI2_TOLERANCE,
                 f"{example}: the default level misses the MCMC rule on the "
-                f"pair block: delta chi2 = {scores[0][1]:.3e}")
+                f"pair block: delta chi2 = {scores[0][1]:.3e}",
+            )
             if max(scores[0][1], scores[1][1]) > PAIR_QUADRATURE_FLOOR:
                 self.assertLessEqual(
-                    scores[1][1], scores[0][1],
+                    scores[1][1],
+                    scores[0][1],
                     f"{example}: level 1 ({scores[1][1]:.3e}) is worse "
-                    f"than level 0 ({scores[0][1]:.3e}) in the pair block")
+                    f"than level 0 ({scores[0][1]:.3e}) in the pair block",
+                )
             self._assert_fisher(scores, fisher_level)
 
         @unittest.skipUnless(
             os.environ.get(PAIR_QUADRATURE_DEEP_FLAG) == "1",
-            f"set {PAIR_QUADRATURE_DEEP_FLAG}=1 for the full ladder sweep")
+            f"set {PAIR_QUADRATURE_DEEP_FLAG}=1 for the full ladder sweep",
+        )
         def test_pair_quadrature_ladder(self):
             """The full ladder sweep (checks 6-8)."""
             import json
-            levels = (sorted({0, 1, fisher_level, *deep_levels})
+            levels = (sorted({
+                0,
+                1,
+                fisher_level,
+                *deep_levels,
+            })
                       + [reference_level, check_level])
-            vectors, icov, sigma, pair, used = self._vectors(levels)
-            scores = self._report(vectors, icov, sigma, pair, used, levels)
+            (
+                vectors,
+                icov,
+                sigma,
+                pair,
+                used,
+            ) = self._vectors(levels)
+            scores = self._report(
+                vectors,
+                icov,
+                sigma,
+                pair,
+                used,
+                levels,
+            )
 
             self.assertLess(
-                scores[check_level][1], PAIR_QUADRATURE_REFERENCE_DCHI2,
+                scores[check_level][1],
+                PAIR_QUADRATURE_REFERENCE_DCHI2,
                 f"{example}: the reference (level {reference_level}) and "
                 f"level {check_level} differ by pair-block delta chi2 = "
                 f"{scores[check_level][1]:.3e}; the reference is not "
-                "converged")
-            sweep = [level for level in levels
-                     if level not in (reference_level, check_level)]
+                "converged",
+            )
+            sweep = [
+                level
+                for level in levels
+                if level not in (reference_level, check_level)
+            ]
             for level in sweep:
                 self.assertLess(
-                    abs(scores[level][0]), u.CHI2_TOLERANCE,
+                    abs(scores[level][0]),
+                    u.CHI2_TOLERANCE,
                     f"{example}: level {level} misses the MCMC rule: "
-                    f"delta chi2 = {scores[level][0]:.3e}")
+                    f"delta chi2 = {scores[level][0]:.3e}",
+                )
                 if level >= fisher_level:
                     self._assert_fisher(scores, level)
             for fine in sweep:
@@ -4441,27 +5751,41 @@ def pair_quadrature_suite(u, name, example, fisher_level=1,
                     continue
                 if max(scores[0][1], scores[fine][1]) > PAIR_QUADRATURE_FLOOR:
                     self.assertLessEqual(
-                        scores[fine][1], scores[0][1],
+                        scores[fine][1],
+                        scores[0][1],
                         f"{example}: level {fine} ({scores[fine][1]:.3e}) "
                         f"is worse than the default level 0 "
-                        f"({scores[0][1]:.3e}) in the pair block")
+                        f"({scores[0][1]:.3e}) in the pair block",
+                    )
 
             folder = os.environ.get("COCOA_PAIR_QUADRATURE_RESULTS")
             if folder:
                 os.makedirs(folder, exist_ok=True)
                 path = os.path.join(folder, f"pair_quadrature_{example}.json")
                 with open(path, "w") as handle:
-                    json.dump({
-                        "example": example,
-                        "reference_level": reference_level,
-                        "check_level": check_level,
-                        "nodes_per_panel": {str(level): 128 + 64*abs(level)
-                                            for level in levels},
-                        "columns": ["dchi2_whole", "dchi2_pairs",
-                                    "max_band_over_sigma", "dchi2_outside"],
-                        "scores": {str(level): list(score)
-                                   for level, score in scores.items()},
-                    }, handle, indent=1)
+                    json.dump(
+                        {
+                            "example": example,
+                            "reference_level": reference_level,
+                            "check_level": check_level,
+                            "nodes_per_panel": {
+                                str(level): 128 + 64*abs(level)
+                                for level in levels
+                            },
+                            "columns": [
+                                "dchi2_whole",
+                                "dchi2_pairs",
+                                "max_band_over_sigma",
+                                "dchi2_outside",
+                            ],
+                            "scores": {
+                                str(level): list(score)
+                                for level, score in scores.items()
+                            },
+                        },
+                        handle,
+                        indent=1,
+                    )
                 print(f"  wrote {path}")
 
     TestPairQuadrature.__name__ = name
@@ -4501,12 +5825,26 @@ LADDER_SECTORS = (
 # or a compiled pattern matched against the names. The offsets are
 # small moves inside the priors that still change the data vector
 # visibly.
-LADDER_PHASES = ("cosmo", "ia", "dz_source", "dz_lens", "m")
+LADDER_PHASES = (
+    "cosmo",
+    "ia",
+    "dz_source",
+    "dz_lens",
+    "m",
+)
 LADDER_DELTAS = {
-    "cosmo": {"omegam": 0.002, "H0": 0.2, "As_1e9": 0.02},
-    "ia": {re.compile(r"_A1_1$"): 0.05, re.compile(r"_A1_2$"): 0.05,
-           re.compile(r"_A2_1$"): 0.05, re.compile(r"_A2_2$"): 0.05,
-           re.compile(r"_BTA_1$"): 0.05},
+    "cosmo": {
+        "omegam": 0.002,
+        "H0": 0.2,
+        "As_1e9": 0.02,
+    },
+    "ia": {
+        re.compile(r"_A1_1$"): 0.05,
+        re.compile(r"_A1_2$"): 0.05,
+        re.compile(r"_A2_1$"): 0.05,
+        re.compile(r"_A2_2$"): 0.05,
+        re.compile(r"_BTA_1$"): 0.05,
+    },
     "dz_source": {re.compile(r"_DZ_S"): 0.001},
     "dz_lens": {re.compile(r"_DZ_L"): 0.001},
     # The n(z) coefficients are in units of a standard-normal draw. The
@@ -4544,7 +5882,10 @@ def _ladder_sector_of(name):
     return "other"
 
 
-def _ladder_deltas_for(sector, names):
+def _ladder_deltas_for(
+    sector,  # a LADDER_SECTORS name
+    names,  # the sampled-parameter names that belong to the sector
+):
     """Return {parameter: per-step delta} for one sector's sampled names.
 
     Arguments:
@@ -4570,9 +5911,20 @@ def _ladder_deltas_for(sector, names):
     return out
 
 
-def cache_ladder_suite(u, name, example="example2",
-                       required_sectors=("cosmo", "dz_source", "m"),
-                       phases=LADDER_PHASES, *, evaluate_inputs=None, interface=None):
+def cache_ladder_suite(
+    u,  # the project's cocoa_test_utils module
+    name,  # the class name to build
+    example="example2",  # the key of u.EXAMPLES the ladder evaluates
+    required_sectors=(
+        "cosmo",
+        "dz_source",
+        "m",
+    ),  # sectors requiring at least one sampled parameter
+    phases=LADDER_PHASES,  # the sectors of the ladder, in forward order
+    *,
+    evaluate_inputs=None,  # inputs needed to initialize the Evaluate configuration
+    interface=None,  # the compiled survey module when evaluate_inputs is supplied
+):
     """Build the sector-wise cache-invalidation class (the ladder).
 
     cosmolike keeps the result of every expensive stage in memory and
@@ -4634,7 +5986,11 @@ def cache_ladder_suite(u, name, example="example2",
             if evaluate_inputs is None:
                 u.verify_frozen()
 
-        def _point_at(self, fid, steps):
+        def _point_at(
+            self,
+            fid,  # the fiducial {parameter name: value} point
+            steps,  # {sector name: step count}
+        ):
             """Return the ladder point with each sector at its step count.
 
             Arguments:
@@ -4652,7 +6008,11 @@ def cache_ladder_suite(u, name, example="example2",
                     point[n] = fid[n] + step * d
             return point
 
-        def _mpairs(self, like, np_):
+        def _mpairs(
+            self,
+            like,  # the likelihood object
+            np_,  # the numpy module
+        ):
             """Per data-vector entry, the source bins of its (1+m) factors.
 
             Cosmic shear scales by both bins' factors (1+m_i)(1+m_j),
@@ -4675,17 +6035,23 @@ def cache_ladder_suite(u, name, example="example2",
             """
             ci = _interface(u) if evaluate_inputs is None else interface
             real = _native_space(u, ci) == "real"
-            sizes = [int(x) for x in
+            sizes = [
+                int(x)
+                for x in
                      (ci.compute_data_vector_3x2pt_real_sizes()
                       if real else
-                      ci.compute_data_vector_3x2pt_fourier_sizes())]
+                      ci.compute_data_vector_3x2pt_fourier_sizes())
+            ]
             nlen = int(like.ntheta) if real else _fourier_nlen(like)
             nsrc = int(like.source_ntomo)
             # sspairs = every source pair (i, j) with i <= j, in
             # data-vector order (the two for clauses nest like two C
             # loops, i outer)
-            sspairs = [(i, j) for i in range(nsrc)
-                       for j in range(i, nsrc)]
+            sspairs = [
+                (i, j)
+                for i in range(nsrc)
+                for j in range(i, nsrc)
+            ]
             # excluded = the set of (lens, source) pairs the
             # likelihood drops from gamma_t ("all" excludes every
             # pair)
@@ -4694,10 +6060,12 @@ def cache_ladder_suite(u, name, example="example2",
             # lens bin outer, source bin inner
             gglpairs = []
             if sizes[1] > 0:
-                gglpairs = [(zl, zs)
-                            for zl in range(int(like.lens_ntomo))
-                            for zs in range(nsrc)
-                            if (zl, zs) not in excluded]
+                gglpairs = [
+                    (zl, zs)
+                    for zl in range(int(like.lens_ntomo))
+                    for zs in range(nsrc)
+                    if (zl, zs) not in excluded
+                ]
             # start with -1 ("no factor") everywhere; the loops below
             # fill the shear and gamma_t rows block by block
             # an appended gg-cross block carries no factor: its rows
@@ -4749,29 +6117,48 @@ def cache_ladder_suite(u, name, example="example2",
                     lk_name = u.EXAMPLES[example]["likelihood"]
                     info = u.load_frozen_info(example, tatt=tatt)
                     model = u.make_model(info)
-                    fid = dict(u.build_point(model, example, tatt=tatt))
+                    fid = dict(u.build_point(
+                        model,
+                        example,
+                        tatt=tatt,
+                    ))
                 else:
-                    model, lk_name, fid = _make_evaluate_model(
-                        evaluate_inputs=evaluate_inputs, example=example, tatt=tatt)
+                    (
+                        model,
+                        lk_name,
+                        fid,
+                    ) = _make_evaluate_model(
+                        evaluate_inputs=evaluate_inputs,
+                        example=example,
+                        tatt=tatt,
+                    )
                     self.addCleanup(model.close)
                 # sector_deltas = {sector: {parameter: per-step
                 # delta}}; the inner comprehension lists the
                 # fiducial's names that belong to sector s
                 self.sector_deltas = {
                     s: _ladder_deltas_for(
-                        s, [n for n in fid
-                            if _ladder_sector_of(n) == s])
-                    for s, _ in LADDER_SECTORS}
+                        s, [
+                            n
+                            for n in fid
+                            if _ladder_sector_of(n) == s
+                        ])
+                    for s, _ in LADDER_SECTORS
+                }
                 for s in required_sectors:
                     self.assertTrue(
                         self.sector_deltas[s],
-                        f"no sampled parameters in sector {s}")
+                        f"no sampled parameters in sector {s}",
+                    )
                 # a sector nothing samples drops out of the ladder:
                 # lenses that are the source sample carry no separate
                 # DZ_L shifts, and a configuration may fix every IA
                 # amplitude
-                active = tuple(s for s in phases
-                               if self.sector_deltas[s])
+                active = tuple(
+                    s
+                    for s in phases
+                    if self.sector_deltas[s]
+                )
 
                 walk = (active if order == "forward"
                         else tuple(reversed(active)))
@@ -4786,7 +6173,8 @@ def cache_ladder_suite(u, name, example="example2",
                         values = np.array([point[name] for name in names])
                         self.assertTrue(
                             np.isfinite(model.prior.logps_internal(values)),
-                            f"the ladder endpoint {point} must lie in the sampled prior")
+                            f"the ladder endpoint {point} must lie in the sampled prior",
+                        )
                 evaluate_chi2(model, self._point_at(fid, steps))
                 # compute_data_vector_masked returns the theory
                 # vector of the state the last evaluation left in
@@ -4799,7 +6187,8 @@ def cache_ladder_suite(u, name, example="example2",
                         m_prev = {
                             n: fid[n] + steps["m"] * d
                             for n, d in
-                            self.sector_deltas["m"].items()}
+                            self.sector_deltas["m"].items()
+                        }
                         steps[sector] = r
                         point = self._point_at(fid, steps)
                         evaluate_chi2(model, point)
@@ -4808,14 +6197,17 @@ def cache_ladder_suite(u, name, example="example2",
                             np.array_equal(dv, prev),
                             f"{order}: {sector} step {r} left the "
                             "data vector unchanged (dead sector flag, "
-                            "or a sector cache that did not rebuild)")
+                            "or a sector cache that did not rebuild)",
+                        )
                         if sector == "m":
                             # check 2: the expected ratio dv/prev of
                             # every entry is the product of
                             # (1+m_new)/(1+m_old) over the source
                             # bins mfac names for it
-                            m_now = {n: point[n]
-                                     for n in self.sector_deltas["m"]}
+                            m_now = {
+                                n: point[n]
+                                for n in self.sector_deltas["m"]
+                            }
                             # M1..M5 in bin order
                             mp = sorted(m_prev)
                             ratio = np.ones(dv.size)
@@ -4836,10 +6228,12 @@ def cache_ladder_suite(u, name, example="example2",
                             rel = np.abs(
                                 dv[nz]/(prev[nz]*ratio[nz]) - 1.0)
                             self.assertLess(
-                                rel.max(), LADDER_RESCALE_RTOL,
+                                rel.max(),
+                                LADDER_RESCALE_RTOL,
                                 f"{order}: M step {r} is not the "
                                 "analytic (1+m_i)(1+m_j) rescale "
-                                f"(max {rel.max():.2e})")
+                                f"(max {rel.max():.2e})",
+                            )
                         prev = dv
 
                 final_point = self._point_at(fid, steps)
@@ -4853,11 +6247,14 @@ def cache_ladder_suite(u, name, example="example2",
                         np.array(masked_vector()),
                         final_dv),
                     f"{order}: a no-op re-evaluation changed the "
-                    "data vector")
+                    "data vector",
+                )
 
                 # scramble: every sector at once, bias included
-                scr = {s: LADDER_SCRAMBLE_STEP
-                       for s in self.sector_deltas}
+                scr = {
+                    s: LADDER_SCRAMBLE_STEP
+                    for s in self.sector_deltas
+                }
                 evaluate_chi2(model, self._point_at(fid, scr))
 
                 # return: the ladder's final point must reproduce
@@ -4868,22 +6265,29 @@ def cache_ladder_suite(u, name, example="example2",
                     np.array_equal(back_dv, final_dv),
                     f"{order}: returning after the scramble did not "
                     "reproduce the data vector bit for bit (a "
-                    "sector cache that did not rebuild)")
+                    "sector cache that did not rebuild)",
+                )
                 self.assertEqual(
-                    back_chi2, final_chi2,
+                    back_chi2,
+                    final_chi2,
                     f"{order}: chi2 after the scramble return "
-                    "differs")
+                    "differs",
+                )
                 results[order] = final_dv
-                print(f"  {order} ladder "
-                      f"({'TATT' if tatt else 'NLA'}): "
-                      f"final chi2 = {final_chi2:.6f}", flush=True)
+                print(
+                    f"  {order} ladder "
+                    f"({'TATT' if tatt else 'NLA'}): "
+                    f"final chi2 = {final_chi2:.6f}",
+                    flush=True,
+                )
 
             self.assertTrue(
                 np.array_equal(results["forward"],
                                results["mirrored"]),
                 "the mirrored-order ladder landed on a different "
                 "data vector: the answer depends on the invalidation "
-                "history")
+                "history",
+            )
 
         def test_cache_consistency_nla(self):
             """The ladder checks 1-5 hold for the NLA configuration."""
@@ -4891,7 +6295,11 @@ def cache_ladder_suite(u, name, example="example2",
 
         def test_cache_consistency_tatt(self):
             """The ladder checks 1-5 hold for the TATT configuration."""
-            if evaluate_inputs is None and not getattr(u, "TATT_POINT", None):
+            if evaluate_inputs is None and not getattr(
+                u,
+                "TATT_POINT",
+                None,
+            ):
                 self.skipTest(
                     "the project declares no TATT parameters")
             self._run_ladder(tatt=True)
@@ -4903,8 +6311,15 @@ def cache_ladder_suite(u, name, example="example2",
 
 # ---- the setting-sequence checks --------------------------------------------
 
-def nonlimber_endpoint_suite(u, name, example, project_endpoint,
-                            tatt=True, cluster=False, galaxy_lensing=True):
+def nonlimber_endpoint_suite(
+    u,  # the project's cocoa_test_utils module
+    name,  # name assigned to the returned unittest class
+    example,  # frozen example containing the lens and source samples
+    project_endpoint,  # endpoint explicitly selected by the project YAML
+    tatt=True,  # whether this example has a TATT variant
+    cluster=False,  # whether to read the joint cluster vector
+    galaxy_lensing=True,  # whether the likelihood supports adopt_limber_gs
+):
     """Check endpoint validation, reset behavior and cached projections.
 
     The endpoint sets the largest redshift of the FFTLog distance grid.
@@ -4953,23 +6368,37 @@ def nonlimber_endpoint_suite(u, name, example, project_endpoint,
                 overrides["cluster_adopt_limber_cg"] = 0
                 evaluator = "cluster"
             steps = []
-            for endpoint in [5.0, 4.5, 4.0]:
+            for endpoint in [
+                5.0,
+                4.5,
+                4.0,
+            ]:
                 operation = ("call", {
                     "name": "init_nonlimber_zmax",
                     "zmax": endpoint,
                 })
                 steps.append([operation])
-            sequences.append({
-                "name": f"endpoint_{suffix}_engine{engine}",
-                "base": example,
-                "tatt": use_tatt,
-                "overrides": overrides,
-                "steps": steps,
-                "evaluate": evaluator,
-                "compare": [1, 2, 3],
-                "expect": "bitwise",
-            })
-    numerical = setting_sequence_suite(u=u, name=name, sequences=sequences)
+            sequences.append(
+                {
+                    "name": f"endpoint_{suffix}_engine{engine}",
+                    "base": example,
+                    "tatt": use_tatt,
+                    "overrides": overrides,
+                    "steps": steps,
+                    "evaluate": evaluator,
+                    "compare": [
+                        1,
+                        2,
+                        3,
+                    ],
+                    "expect": "bitwise",
+                },
+            )
+    numerical = setting_sequence_suite(
+        u=u,
+        name=name,
+        sequences=sequences,
+    )
 
     class TestEndpoint(numerical):
         """The radial endpoint is a validated, resettable numerical setting."""
@@ -5010,15 +6439,28 @@ def nonlimber_endpoint_suite(u, name, example, project_endpoint,
             directory = Path(os.environ["ROOTDIR"]) / "projects" / project
             filename = directory / "interface" / (module_name + ".py")
             spec = importlib.util.spec_from_file_location(
-                name=module_name, location=filename)
+                name=module_name,
+                location=filename,
+            )
             wrapper = importlib.util.module_from_spec(spec=spec)
             spec.loader.exec_module(module=wrapper)
-            for endpoint in [4.0, 4.5, 5.0]:
+            for endpoint in [
+                4.0,
+                4.5,
+                5.0,
+            ]:
                 wrapper.configure(nonlimber_zmax=endpoint)
                 self.assertEqual(wrapper._CONFIG["nonlimber_zmax"], endpoint)
                 self.assertEqual(native.get_nonlimber_zmax(), endpoint)
-            for value in [3.999, 3.0, 0.0, -1.0,
-                          float("nan"), float("inf"), -float("inf")]:
+            for value in [
+                3.999,
+                3.0,
+                0.0,
+                -1.0,
+                float("nan"),
+                float("inf"),
+                -float("inf"),
+            ]:
                 with self.subTest(value=value):
                     with self.assertRaisesRegex(ValueError, "finite value >= 4.0"):
                         wrapper.configure(nonlimber_zmax=value)
@@ -5041,7 +6483,11 @@ def nonlimber_endpoint_suite(u, name, example, project_endpoint,
                 block["cluster_adopt_limber_cg"] = 0
             model = u.make_model(info=info)
             try:
-                point = u.build_point(model=model, example=example, tatt=False)
+                point = u.build_point(
+                    model=model,
+                    example=example,
+                    tatt=False,
+                )
                 u.evaluate_chi2(model=model, point=point)
                 ci = _interface(u)
                 evaluate = _masked_vector_fn(u, ci)
@@ -5074,26 +6520,53 @@ def nonlimber_endpoint_suite(u, name, example, project_endpoint,
                 "ci.initial_setup()\n"
                 "ci.init_nonlimber_zmax(zmax=float(sys.argv[3]))\n"
             )
-            for value in ["3.999", "3", "0", "-1", "nan", "inf", "-inf"]:
+            for value in [
+                "3.999",
+                "3",
+                "0",
+                "-1",
+                "nan",
+                "inf",
+                "-inf",
+            ]:
                 with self.subTest(value=value):
                     command = [
-                        sys.executable, "-B", "-c", code,
-                        directory, module, value,
+                        sys.executable,
+                        "-B",
+                        "-c",
+                        code,
+                        directory,
+                        module,
+                        value,
                     ]
-                    result = subprocess.run(args=command, capture_output=True,
-                                            text=True, check=False)
+                    result = subprocess.run(
+                        args=command,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
                     self.assertNotEqual(result.returncode, 0)
-                    self.assertIn("must be finite and >= 4.0",
-                                  result.stdout + result.stderr)
+                    self.assertIn(
+                        "must be finite and >= 4.0",
+                        result.stdout + result.stderr,
+                    )
 
     TestEndpoint.__name__ = name
     TestEndpoint.__qualname__ = name
     return TestEndpoint
 
 
-def common_sequences(space, shear_example=None, lens_example=None,
-                     nsource=0, nlens=0, tatt=False, rebuild_example=None,
-                     baryons=None, lens_bins=True):
+def common_sequences(
+    space,  # "real" or "fourier", the examples' binning space
+    shear_example=None,  # an EXAMPLES key whose evaluation computes cosmic shear
+    lens_example=None,  # an EXAMPLES key with lens bins in its vector
+    nsource=0,  # number of source redshift bins
+    nlens=0,  # number of lens redshift bins
+    tatt=False,  # True when shear_example has a TATT variant
+    rebuild_example=None,  # the EXAMPLES key S10 builds after lens_example
+    baryons=None,  # baryonic-feedback choices for the checks
+    lens_bins=True,  # False skips S2
+):
     """The setting sequences every project with these examples can run.
 
     Each sequence reproduces one class of notebook-safety gap (the
@@ -5132,73 +6605,135 @@ def common_sequences(space, shear_example=None, lens_example=None,
         lens = ["C_gg_tomo", "C_gs_tomo_limber"]
     sequences = []
     if shear_example is not None:
-        sequences.append({
-            "name": "S1_source_bins", "base": shear_example,
-            "steps": [[("source_bins", {"nbin": nsource - 1})],
-                      [("source_bins", {"nbin": nsource + 1})],
-                      [("source_bins", {"nbin": nsource})]],
-            "evaluate": shear, "fresh": "base_first", "compare": [2, 3],
-            "expect": "bitwise"})
-        sequences.append({
-            "name": "S8_runmode_round_trip", "base": shear_example,
-            "steps": [[("call", {"name": "init_cosmo_runmode",
+        sequences.append(
+            {
+                "name": "S1_source_bins",
+                "base": shear_example,
+                "steps": [
+                    [("source_bins", {"nbin": nsource - 1})],
+                    [("source_bins", {"nbin": nsource + 1})],
+                    [("source_bins", {"nbin": nsource})],
+                ],
+                "evaluate": shear,
+                "fresh": "base_first",
+                "compare": [2, 3],
+                "expect": "bitwise",
+            },
+        )
+        sequences.append(
+            {
+                "name": "S8_runmode_round_trip",
+                "base": shear_example,
+                "steps": [
+                    [("call", {"name": "init_cosmo_runmode",
                                  "is_linear": True})],
-                      [("call", {"name": "init_cosmo_runmode",
-                                 "is_linear": False})]],
-            "evaluate": "masked", "compare": [1, 2], "expect": "bitwise"})
+                    [("call", {"name": "init_cosmo_runmode",
+                                 "is_linear": False})],
+                ],
+                "evaluate": "masked",
+                "compare": [1, 2],
+                "expect": "bitwise",
+            },
+        )
         if tatt:
-            sequences.append({
-                "name": "S6_ia_model_round_trip", "base": shear_example,
-                "tatt": True,
-                "steps": [[("ia_model", {"model": 0})],
+            sequences.append(
+                {
+                    "name": "S6_ia_model_round_trip",
+                    "base": shear_example,
+                    "tatt": True,
+                    "steps": [[("ia_model", {"model": 0})],
                           [("ia_model", {"model": 1})]],
-                "evaluate": "masked", "compare": [1, 2],
-                "expect": "bitwise"})
+                    "evaluate": "masked",
+                    "compare": [1, 2],
+                    "expect": "bitwise",
+                },
+            )
     if lens_example is not None:
-        recount = [("call", {"name": "init_adopt_limber_gg",
+        recount = [
+            ("call", {"name": "init_adopt_limber_gg",
                              "adopt_limber_gg": 0}),
-                   ("lens_bins", {"nbin": nlens - 1})]
+            ("lens_bins", {"nbin": nlens - 1}),
+        ]
     if lens_example is not None and lens_bins:
-        sequences.append({
-            "name": "S2_lens_bins", "base": lens_example,
-            "steps": [recount, [("lens_bins", {"nbin": nlens + 1})]],
-            "evaluate": lens, "fresh": "base_first", "compare": [1, 2],
-            "expect": "bitwise"})
+        sequences.append(
+            {
+                "name": "S2_lens_bins",
+                "base": lens_example,
+                "steps": [recount, [("lens_bins", {"nbin": nlens + 1})]],
+                "evaluate": lens,
+                "fresh": "base_first",
+                "compare": [1, 2],
+                "expect": "bitwise",
+            },
+        )
         if space == "real":
-            sequences.append({
-                "name": "S2_lens_bins_without_recount", "base": lens_example,
-                "steps": [recount,
-                          [("lens_bins", {"nbin": nlens + 1,
-                                          "recount": False})]],
-                "evaluate": "w_gg_tomo", "fresh": "base_first",
-                "expect": "fatal:call init_ntomo_powerspectra"})
+            sequences.append(
+                {
+                    "name": "S2_lens_bins_without_recount",
+                    "base": lens_example,
+                    "steps": [
+                        recount,
+                        [("lens_bins", {"nbin": nlens + 1,
+                                          "recount": False})],
+                    ],
+                    "evaluate": "w_gg_tomo",
+                    "fresh": "base_first",
+                    "expect": "fatal:call init_ntomo_powerspectra",
+                },
+            )
     if lens_example is not None:
-        sequences.append({
-            "name": "S7_bias_model_round_trip", "base": lens_example,
-            "steps": [[("bias_b1", {"code": 2})], [("bias_b1", {})]],
-            "evaluate": "masked", "compare": [1, 2], "expect": "bitwise"})
-        sequences.append({
-            "name": "S11_init_data_twice", "base": lens_example,
-            "steps": [[("init_data", {"drop": 40})],
+        sequences.append(
+            {
+                "name": "S7_bias_model_round_trip",
+                "base": lens_example,
+                "steps": [[("bias_b1", {"code": 2})], [("bias_b1", {})]],
+                "evaluate": "masked",
+                "compare": [1, 2],
+                "expect": "bitwise",
+            },
+        )
+        sequences.append(
+            {
+                "name": "S11_init_data_twice",
+                "base": lens_example,
+                "steps": [[("init_data", {"drop": 40})],
                       [("init_data", {"drop": 120})]],
-            "evaluate": "chi2", "compare": [1, 2], "expect": "bitwise"})
-        sequences.append({
-            "name": "S12_binning_change_after_init_data",
-            "base": lens_example, "steps": [[("halve_binning", {})]],
-            "evaluate": "masked", "expect": "fatal:re-run init_data"})
-        sequences.append({
-            "name": "S12_probe_change_after_init_data",
-            "base": lens_example,
-            "steps": [[("call", {"name": "init_probes",
+                "evaluate": "chi2",
+                "compare": [1, 2],
+                "expect": "bitwise",
+            },
+        )
+        sequences.append(
+            {
+                "name": "S12_binning_change_after_init_data",
+                "base": lens_example,
+                "steps": [[("halve_binning", {})]],
+                "evaluate": "masked",
+                "expect": "fatal:re-run init_data",
+            },
+        )
+        sequences.append(
+            {
+                "name": "S12_probe_change_after_init_data",
+                "base": lens_example,
+                "steps": [[("call", {"name": "init_probes",
                                  "possible_probes": "xi"})]],
-            "evaluate": "masked", "expect": "fatal:re-run init_data"})
+                "evaluate": "masked",
+                "expect": "fatal:re-run init_data",
+            },
+        )
         if baryons is not None:
             load = ("baryons", {"sim": baryons[0], "allsims": baryons[1]})
-            sequences.append({
-                "name": "S9_baryons_load_and_reset", "base": lens_example,
-                "steps": [[load], [("call", {"name": "reset_bary_struct"})]],
-                "evaluate": "masked", "compare": [1, 2],
-                "expect": "bitwise"})
+            sequences.append(
+                {
+                    "name": "S9_baryons_load_and_reset",
+                    "base": lens_example,
+                    "steps": [[load], [("call", {"name": "reset_bary_struct"})]],
+                    "evaluate": "masked",
+                    "compare": [1, 2],
+                    "expect": "bitwise",
+                },
+            )
         if rebuild_example is not None:
             # the first model turns settings on (linear P(k), a baryon
             # scenario); the rebuild then constructs a second model in
@@ -5211,14 +6746,23 @@ def common_sequences(space, shear_example=None, lens_example=None,
                 setup.append(("baryons", {"sim": baryons[0],
                                           "allsims": baryons[1]}))
             setup.append(("rebuild", {"example": rebuild_example}))
-            sequences.append({
-                "name": "S10_second_model_after_initial_setup",
-                "base": lens_example, "steps": [setup],
-                "evaluate": "masked", "expect": "bitwise"})
+            sequences.append(
+                {
+                    "name": "S10_second_model_after_initial_setup",
+                    "base": lens_example,
+                    "steps": [setup],
+                    "evaluate": "masked",
+                    "expect": "bitwise",
+                },
+            )
     return sequences
 
 
-def setting_sequence_suite(u, name, sequences):
+def setting_sequence_suite(
+    u,  # the project's cocoa_test_utils module
+    name,  # the class name to build
+    sequences,  # the list of sequence dictionaries
+):
     """Build the class that changes settings in one process.
 
     A notebook changes cosmolike settings between evaluations without
@@ -5267,46 +6811,70 @@ def setting_sequence_suite(u, name, sequences):
     def make_test(sequence):
         def test(self):
             import numpy as np
-            print(f"\n  sequence {sequence['name']} (base "
-                  f"{sequence['base']}, {len(sequence['steps'])} steps)",
-                  flush=True)
-            code, output, inprocess = u._H.run_sequence_leg(
+            print(
+                f"\n  sequence {sequence['name']} (base "
+                f"{sequence['base']}, {len(sequence['steps'])} steps)",
+                flush=True,
+            )
+            (
+                code,
+                output,
+                inprocess,
+            ) = u._H.run_sequence_leg(
                 sequence, "inprocess")
             expect = sequence["expect"]
             if expect.startswith("fatal:"):
                 text = expect[len("fatal:"):]
                 self.assertNotEqual(
-                    code, 0,
+                    code,
+                    0,
                     f"{sequence['name']}: the sequence ran to the end; it "
-                    f"must stop with an error naming '{text}'")
+                    f"must stop with an error naming '{text}'",
+                )
                 self.assertIn(
-                    text, output,
+                    text,
+                    output,
                     f"{sequence['name']}: the process stopped (exit code "
                     f"{code}) without the message '{text}':\n"
-                    f"{output[-3000:]}")
+                    f"{output[-3000:]}",
+                )
                 return
             self.assertEqual(
-                code, 0,
+                code,
+                0,
                 f"{sequence['name']}: the in-process leg failed (exit code "
-                f"{code}):\n{output[-3000:]}")
+                f"{code}):\n{output[-3000:]}",
+            )
             compare = sequence.get("compare", [len(sequence["steps"])])
             for upto in compare:
-                code, output, fresh = u._H.run_sequence_leg(
-                    sequence, "fresh", upto=upto)
+                (
+                    code,
+                    output,
+                    fresh,
+                ) = u._H.run_sequence_leg(
+                    sequence,
+                    "fresh",
+                    upto=upto,
+                )
                 self.assertEqual(
-                    code, 0,
+                    code,
+                    0,
                     f"{sequence['name']}: the fresh leg of step {upto} "
-                    f"failed (exit code {code}):\n{output[-3000:]}")
+                    f"failed (exit code {code}):\n{output[-3000:]}",
+                )
                 key = f"v{upto}"
                 same = np.array_equal(inprocess[key], fresh[key])
-                print(f"    step {upto}: {inprocess[key].size} entries, "
-                      f"in-process {'==' if same else '!='} fresh",
-                      flush=True)
+                print(
+                    f"    step {upto}: {inprocess[key].size} entries, "
+                    f"in-process {'==' if same else '!='} fresh",
+                    flush=True,
+                )
                 self.assertTrue(
                     same,
                     f"{sequence['name']}: after step {upto} the in-process "
                     "vector differs from a fresh process at the same "
-                    "settings: a cached table did not follow the change")
+                    "settings: a cached table did not follow the change",
+                )
 
         test.__name__ = f"test_{sequence['name']}"
         test.__doc__ = f"Setting sequence {sequence['name']}."
@@ -5314,7 +6882,11 @@ def setting_sequence_suite(u, name, sequences):
 
     for sequence in sequences:
         test = make_test(sequence)
-        setattr(TestSettingSequences, test.__name__, test)
+        setattr(
+            TestSettingSequences,
+            test.__name__,
+            test,
+        )
     TestSettingSequences.__name__ = name
     TestSettingSequences.__qualname__ = name
     return TestSettingSequences

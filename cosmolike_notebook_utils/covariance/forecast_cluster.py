@@ -44,8 +44,14 @@ from .survey_cluster import observable_layout, selected_windows, all_pairs_spect
 from .transform_cluster import localize_covariance
 
 
-def _own_profile_response(interface, settings, geometry, catalogs, coarse_ell,
-                          transform):
+def _own_profile_response(
+    interface,  # initialized fixed-selection, massless cluster model
+    settings,  # resolved mapping
+    geometry,  # [4,nstate] a,chi,f_K,dchi in the core length unit c/H0
+    catalogs,  # selected_windows result on these same states
+    coarse_ell,  # [nk] angular modes
+    transform,  # angular transform matrix for the selected observable
+):
     """Project J11/n for the selected halo's fixed-profile abundance response.
 
     J11 integrates dn*S*b*(M/rho)*u. Divide by the reference selected
@@ -98,7 +104,11 @@ def _own_profile_response(interface, settings, geometry, catalogs, coarse_ell,
     # state, and np.flatnonzero returns the positions of the True flags.
     nstate = geometry.shape[1]
     nrichness = catalogs['nrichness']
-    response = np.zeros((nrichness, nstate, len(coarse_ell)))
+    response = np.zeros((
+        nrichness,
+        nstate,
+        len(coarse_ell),
+    ))
     active = np.flatnonzero(np.any(catalogs['density'] > 0.0, axis=0))
 
     # Selected clusters occupy only part of the radial range; elsewhere
@@ -106,7 +116,11 @@ def _own_profile_response(interface, settings, geometry, catalogs, coarse_ell,
     # Process 16 active shells together: C gets many independent mass sums,
     # while high boosts do not allocate profiles for every shell at once.
     # Batch size affects storage, not quadrature or floating-point sum order.
-    for start in range(0, len(active), 16):
+    for start in range(
+        0,
+        len(active),
+        16,
+    ):
         states = active[start:start+16]
         # Limber wavenumber k=(ell+1/2)/f_K for every coarse ell on each shell
         # of the batch: [1,nk] divided by [nbatch,1] (f_K is geometry row 2)
@@ -114,7 +128,9 @@ def _own_profile_response(interface, settings, geometry, catalogs, coarse_ell,
         wave = (coarse_ell[None, :]+0.5)/geometry[2, states, None]
         samples = interface.covariance_cluster_halo_samples(
             a=np.ascontiguousarray(geometry[0, states]),
-            k=np.ascontiguousarray(wave), lnm=lnm, dlnm=dlnm,
+            k=np.ascontiguousarray(wave),
+            lnm=lnm,
+            dlnm=dlnm,
         )
         # **samples passes the weight, bias and profile arrays of that dict
         # as keyword arguments of the same names.
@@ -122,27 +138,46 @@ def _own_profile_response(interface, settings, geometry, catalogs, coarse_ell,
         number = moments['density']
         if np.any(number <= 0.0):
             raise ValueError(
-                "selected mass rule has an empty bin; check cluster_lnm_bounds"
+                "selected mass rule has an empty bin; check cluster_lnm_bounds",
             )
 
         # J11 is [state,richness,k] and number [state,richness]; the added
         # None axis divides every k of a profile by its own abundance n.
         # transpose(1, 0, 2) reorders to [richness,state,k], as in response.
         own = moments['J11']/number[:, :, None]
-        response[:, states] = own.transpose(1, 0, 2)
+        response[:, states] = own.transpose(
+            1,
+            0,
+            2,
+        )
 
     # All richness bins share the same angular operator and k samples.
     # One C contraction integrates every (richness,state) profile row.
     right = np.ascontiguousarray(response.reshape(nrichness*nstate, -1))
     projected = interface.covariance_project(
-        left=transform, right=right, weight=np.ones(len(coarse_ell)),
+        left=transform,
+        right=right,
+        weight=np.ones(len(coarse_ell)),
     )
     # projected is [nbin,nrichness*nstate]; reshape splits its columns back
     # into [nbin,nrichness,nstate], and transpose puts richness first.
-    return projected.reshape(len(transform), nrichness, nstate).transpose(1, 0, 2)
+    return projected.reshape(
+        len(transform),
+        nrichness,
+        nstate,
+    ).transpose(
+        1,
+        0,
+        2,
+    )
 
 
-def _count_area(table, geometry, density, area_sr):
+def _count_area(
+    table,  # [n,2] float
+    geometry,  # radial integration geometry of the forecast
+    density,  # [ncount,nstate] selected abundance of every count bin
+    area_sr,  # two-point footprint area in steradians
+):
     """Return the survey solid angle of the cluster counts at each radial state.
 
     A radial state is one node of the forecast's line-of-sight grid (one
@@ -179,23 +214,38 @@ def _count_area(table, geometry, density, area_sr):
             or np.any(np.diff(table[:, 0]) <= 0.0)
             or np.any(table[:, 1] < 0.0)
             or np.any(table[:, 1]*deg2_to_sr > 4.0*np.pi)):
-        raise ValueError("cluster_area_table must be [n,2] with n >= 2, z strictly "
-                         "increasing and 0 <= area <= full sky in deg^2")
+        raise ValueError(
+            "cluster_area_table must be [n,2] with n >= 2, z strictly "
+            "increasing and 0 <= area <= full sky in deg^2",
+        )
     # z = 1/a - 1 per state; active[s] is True when at least one count bin
     # has clusters on state s (np.any over the count-bin axis 0).
     z = 1.0/geometry[0]-1.0
     active = np.any(density > 0.0, axis=0)
     if np.any(active & ((z < table[0, 0]) | (z > table[-1, 0]))):
-        raise ValueError("cluster_area_table must cover the redshift of every "
-                         "state where a count bin has clusters")
+        raise ValueError(
+            "cluster_area_table must cover the redshift of every "
+            "state where a count bin has clusters",
+        )
     # np.interp is piecewise-linear interpolation of the table at each z.
     area = np.full(z.shape, float(area_sr))
-    area[active] = np.interp(z[active], table[:, 0], table[:, 1])*deg2_to_sr
+    area[active] = np.interp(
+        z[active],
+        table[:, 0],
+        table[:, 1],
+    )*deg2_to_sr
     return area
 
 
-def _count_variance(interface, area, area_sr, variance, distance, long_power,
-                    mask_ell_max):
+def _count_variance(
+    interface,  # compiled project with covariance_ssc_mask_variance
+    area,  # [nstate] count footprint (_count_area), in sr
+    area_sr,  # two-point footprint area in steradians
+    variance,  # [nstate] sigma_b^2 of the two-point footprint, in c/H0
+    distance,  # [nstate] f_K in c/H0
+    long_power,  # [nstate,mask_ell_max+1] linear power of the long modes
+    mask_ell_max,  # last multipole of the footprint spectrum
+):
     """Return the long-mode variance seen by the counts of each shell, sigma_b^2(chi).
 
     sigma_b^2 is the variance of the mean matter density contrast inside
@@ -239,7 +289,8 @@ def _count_variance(interface, area, area_sr, variance, distance, long_power,
             result[nodes] = 0.0
             continue
         result[nodes] = interface.covariance_ssc_mask_variance(
-            mask_cl=cap_mask(area_sr=value, ell_max=mask_ell_max), area_sr=value,
+            mask_cl=cap_mask(area_sr=value, ell_max=mask_ell_max),
+            area_sr=value,
             distance=np.ascontiguousarray(distance[nodes]),
             power=np.ascontiguousarray(long_power[nodes]),
         )
@@ -252,12 +303,17 @@ def _count_variance(interface, area, area_sr, variance, distance, long_power,
         if np.any(result[nodes] < variance[nodes]*(1.0-1.e-12)):
             raise ValueError(
                 "count/two-point SSC window approximation violates the "
-                "Cauchy bound; these footprints require a mask cross-spectrum"
+                "Cauchy bound; these footprints require a mask cross-spectrum",
             )
     return result
 
 
-def compute_forecast(interface, settings, progress=None, backend=None):
+def compute_forecast(
+    interface,  # caller's initialized galaxy/source/cluster interface
+    settings,  # resolved survey and numerical covariance settings
+    progress=None,  # optional callable receiving stage and elapsed seconds
+    backend=None,  # None uses notebook wrappers
+):
     """Return the joint angular forecast with separate G, SSC and cNG.
 
     Arguments:
@@ -347,9 +403,11 @@ def compute_forecast(interface, settings, progress=None, backend=None):
     # the cluster forecast's Limber spectra carry no RSD: its Kaiser term
     # enters only through the exact projection, so rsd alone would be dropped
     if rsd and not nonlimber:
-        raise ValueError("cluster forecast: gaussian.rsd needs "
-                         "gaussian.nonlimber, because the Kaiser term enters "
-                         "through the exact projection")
+        raise ValueError(
+            "cluster forecast: gaussian.rsd needs "
+            "gaussian.nonlimber, because the Kaiser term enters "
+            "through the exact projection",
+        )
 
     # The approximation's limits travel with the result, so every saved
     # forecast states which terms it omits (see the module docstring).
@@ -367,13 +425,15 @@ def compute_forecast(interface, settings, progress=None, backend=None):
             'count-two-point SSC with the two-point footprint variance')
         resolved['omitted_terms'].append(
             'cross-spectrum of distinct count and two-point masks; '
-            'different count areas use spherical caps')
+            'different count areas use spherical caps',
+        )
     if not nonlimber:
         resolved['omitted_terms'].append('all-pairs non-Limber corrections')
     if not rsd:
         resolved['omitted_terms'].append('redshift-space distortions')
     resolved['omitted_terms'].append(
-        'tidal, nonlinear-bias and environmental-selection responses')
+        'tidal, nonlinear-bias and environmental-selection responses',
+    )
 
     # The halo-model tables are built for massless neutrinos, where the
     # CDM-plus-baryon density rho_cb equals the total matter density rho_m.
@@ -396,8 +456,10 @@ def compute_forecast(interface, settings, progress=None, backend=None):
 
     # The halo tables use only the table nodes through the first one at or
     # above ell_max (non_gaussian_multipoles), not the whole boosted grid.
-    coarse_ell = non_gaussian_multipoles(samples=settings['ng_ell'],
-                                        ell_max=settings['ell_max'])
+    coarse_ell = non_gaussian_multipoles(
+        samples=settings['ng_ell'],
+        ell_max=settings['ell_max'],
+    )
 
     # The Y operator localizes the cluster-lensing rows, so it must act on
     # the same angular bins as this forecast. np.bool_ is listed because a
@@ -410,7 +472,7 @@ def compute_forecast(interface, settings, progress=None, backend=None):
         nbin = len(resolved['edges_rad'])-1
         if operator.shape != (nbin, nbin):
             raise ValueError(
-                "Y operator shape differs from bins; initialize matching binning"
+                "Y operator shape differs from bins; initialize matching binning",
             )
 
     # Everything above used the notebook interface. The direct bindings
@@ -423,7 +485,10 @@ def compute_forecast(interface, settings, progress=None, backend=None):
     # checkpoint is a closure: it reads started and progress and writes into
     # stages, all variables of this call, so each stage passes only its name
     # and its own start time.
-    def checkpoint(name, since):
+    def checkpoint(
+        name,  # covariance stage reported to the progress callback
+        since,  # start time of this covariance stage
+    ):
         """Record a completed stage and report time since the forecast began.
 
         Stage times describe this ordinary run; they are not benchmarks.
@@ -435,11 +500,19 @@ def compute_forecast(interface, settings, progress=None, backend=None):
     # --- 1. One radial rule for every catalog and every internal spectrum ---
     # The covariance of AB and CD needs AC, BD, AD and BC, even when those
     # spectra are excluded from the measured vector. Keep all field pairs.
-    ell = np.arange(2, settings['ell_max']+1, dtype=float)
+    ell = np.arange(
+        2,
+        settings['ell_max']+1,
+        dtype=float,
+    )
     snapshot = limber_spectra(
         interface=interface,
-        ell=ell, a_edges=settings['a_edges'], nquad=settings['radial_nquad'],
-        nwindow=settings['nwindow'], include_ia=False, include_rsd=False,
+        ell=ell,
+        a_edges=settings['a_edges'],
+        nquad=settings['radial_nquad'],
+        nwindow=settings['nwindow'],
+        include_ia=False,
+        include_rsd=False,
         linear=False,
     )
 
@@ -461,8 +534,11 @@ def compute_forecast(interface, settings, progress=None, backend=None):
     catalogs = selected_windows(interface=interface, geometry=geometry)
     ncount = len(catalogs['number_per_sr'])
     layout = observable_layout(
-        nlens=nlens, nsource=nsource, ncluster_z=catalogs['ncluster_z'],
-        nrichness=catalogs['nrichness'], cg_lens_bin=settings['cg_lens_bin'],
+        nlens=nlens,
+        nsource=nsource,
+        ncluster_z=catalogs['ncluster_z'],
+        nrichness=catalogs['nrichness'],
+        cg_lens_bin=settings['cg_lens_bin'],
         nbin=len(resolved['edges_rad'])-1,
         excluded_gammat=settings['excluded_gammat'],
     )
@@ -471,9 +547,17 @@ def compute_forecast(interface, settings, progress=None, backend=None):
     # Spectra of every field pair, clusters included. observed_spectra treats
     # the first nlens+ncount fields as scalars and applies the spin-2 shear
     # factor to the source legs only.
-    spectra = all_pairs_spectra(interface=interface, ell=ell, snapshot=snapshot,
-                                catalogs=catalogs)
-    signal = observed_spectra(spectra=spectra, ell=ell, nlens=nlens+ncount)
+    spectra = all_pairs_spectra(
+        interface=interface,
+        ell=ell,
+        snapshot=snapshot,
+        catalogs=catalogs,
+    )
+    signal = observed_spectra(
+        spectra=spectra,
+        ell=ell,
+        nlens=nlens+ncount,
+    )
     ordinary_noise = noise_powers(
         lens_density=settings['lens_density_arcmin2'],
         source_density=settings['source_density_arcmin2'],
@@ -481,8 +565,13 @@ def compute_forecast(interface, settings, progress=None, backend=None):
     )
     # Exclusive cluster catalogs add Poisson shot noise 1/nbar_i (nbar_i
     # per steradian), placed between galaxy and source noise in field order.
-    noise = np.concatenate((ordinary_noise[:nlens], 1.0/catalogs['number_per_sr'],
-                             ordinary_noise[nlens:]))
+    noise = np.concatenate(
+        (
+            ordinary_noise[:nlens],
+            1.0/catalogs['number_per_sr'],
+            ordinary_noise[nlens:],
+        ),
+    )
     checkpoint('all_pairs_limber_spectra', started)
 
     # Non-Limber: below nonlimber_lmax every pair with a galaxy or cluster
@@ -499,12 +588,17 @@ def compute_forecast(interface, settings, progress=None, backend=None):
         cutoff = min(int(settings['nonlimber_lmax']), int(settings['ell_max']))
         low = interface.covariance_cluster_nonlimber(
             a_edges=np.ascontiguousarray(settings['a_edges'], dtype=float),
-            nquad=settings['radial_nquad'], nwindow=settings['nwindow'],
-            include_rsd=rsd, nonlimber_lmax=cutoff,
+            nquad=settings['radial_nquad'],
+            nwindow=settings['nwindow'],
+            include_rsd=rsd,
+            nonlimber_lmax=cutoff,
             nonlimber_nchi=settings['nonlimber_nchi'],
         )
-        correction = observed_spectra(spectra=low['correction'], ell=low['ell'],
-                                      nlens=nlens+ncount)
+        correction = observed_spectra(
+            spectra=low['correction'],
+            ell=low['ell'],
+            nlens=nlens+ncount,
+        )
         checkpoint('all_pairs_nonlimber_correction', tick)
 
     # --- 2. Bin-averaged full-sky angular transforms and Gaussian covariance ---
@@ -514,7 +608,8 @@ def compute_forecast(interface, settings, progress=None, backend=None):
     # dropped to match the spectra.
     tick = time.perf_counter()
     kernels = interface.covariance_realspace_operator(
-        edges_rad=resolved['edges_rad'], ell_max=settings['ell_max'],
+        edges_rad=resolved['edges_rad'],
+        ell_max=settings['ell_max'],
         nquad=settings['angle_nquad'],
     )[:, :, 2:]
     # The [:, :, 2:] slice is a strided view into the full operator; the C
@@ -577,7 +672,9 @@ def compute_forecast(interface, settings, progress=None, backend=None):
             # [nselected,nell], one row per mean.
             data = np.ascontiguousarray(observed[:, fields[:, 0], fields[:, 1]].T)
             values[selected] = interface.covariance_project(
-                left=data, right=kernels[probe], weight=np.ones(len(ell)),
+                left=data,
+                right=kernels[probe],
+                weight=np.ones(len(ell)),
             )
         return values
 
@@ -595,8 +692,13 @@ def compute_forecast(interface, settings, progress=None, backend=None):
     # Gaussian blocks of all two-point rows in one C call; the pair areas
     # supply the pure-noise term on each bin, as in gaussian.realspace_block.
     gaussian = interface.covariance_gaussian_real(
-        spectra=signal, noise=noise, rows=rows, operators=kernels,
-        ell_min=2, area_sr=resolved['area_sr'], pair_area_sr2=pair_area,
+        spectra=signal,
+        noise=noise,
+        rows=rows,
+        operators=kernels,
+        ell_min=2,
+        area_sr=resolved['area_sr'],
+        pair_area_sr2=pair_area,
     )
     # Release the large all-pairs spectra before the halo-table stage; no
     # later stage reads them.
@@ -607,9 +709,16 @@ def compute_forecast(interface, settings, progress=None, backend=None):
     # The expensive matter calculation is independent of catalog labels.
     # Reuse the exact galaxy/shear pipeline, then attach cluster windows.
     tick = time.perf_counter()
-    compressed = compress_operators(operators=kernels, ell=ell, coarse_ell=coarse_ell)
+    compressed = compress_operators(
+        operators=kernels,
+        ell=ell,
+        coarse_ell=coarse_ell,
+    )
 
-    def report_matter(completed, total):
+    def report_matter(
+        completed,  # number of covariance terms already evaluated
+        total,  # total number of covariance terms requested
+    ):
         """Report the common halo-table progress in whole-forecast seconds."""
         if progress is not None:
             progress(f'Matter shell {completed}/{total}', time.perf_counter()-started)
@@ -617,15 +726,23 @@ def compute_forecast(interface, settings, progress=None, backend=None):
     # compressed is [4,nbin,ncoarse]; the reshape stacks the four probes into
     # one [4*nbin,ncoarse] operator, so all probes share one matter pass.
     matter = _matter_covariance_tables(
-        interface=interface, settings=resolved, geometry=geometry,
-        coarse_ell=coarse_ell, transform=compressed.reshape(4*nbin, -1),
-        mask_nell=len(mask), progress=report_matter,
+        interface=interface,
+        settings=resolved,
+        geometry=geometry,
+        coarse_ell=coarse_ell,
+        transform=compressed.reshape(4*nbin, -1),
+        mask_nell=len(mask),
+        progress=report_matter,
     )
     # Only cluster-lensing rows carry the own-profile term, so it needs the
     # gamma_t operators (probe 2) alone.
     own = _own_profile_response(
-        interface=interface, settings=resolved, geometry=geometry, catalogs=catalogs,
-        coarse_ell=coarse_ell, transform=np.ascontiguousarray(compressed[2]),
+        interface=interface,
+        settings=resolved,
+        geometry=geometry,
+        catalogs=catalogs,
+        coarse_ell=coarse_ell,
+        transform=np.ascontiguousarray(compressed[2]),
     )
     checkpoint('shared_halo_tables', tick)
 
@@ -645,8 +762,13 @@ def compute_forecast(interface, settings, progress=None, backend=None):
     # Joint windows [nfield,nstate] in field order galaxies, clusters,
     # sources: galaxy density, cluster window times its bias, source lensing.
     # mean_window is a copy with the source legs zeroed, since U=0 for shear.
-    windows = np.concatenate((base[0, :nlens], catalogs['window']*catalogs['bias'],
-                               base[1, nlens:]))
+    windows = np.concatenate(
+        (
+            base[0, :nlens],
+            catalogs['window']*catalogs['bias'],
+            base[1, nlens:],
+        ),
+    )
     mean_window = windows.copy()
     mean_window[nlens+ncount:] = 0.0
 
@@ -655,7 +777,11 @@ def compute_forecast(interface, settings, progress=None, backend=None):
     # response of its own probe, [nrow,nbin,nstate]. The Limber measure is
     # dchi*W_A*W_B/f_K^2; dchi enters later as the projection weight.
     pair = windows[rows[:, 1]]*windows[rows[:, 2]]
-    projected_response = matter['response'].reshape(4, nbin, nstate)
+    projected_response = matter['response'].reshape(
+        4,
+        nbin,
+        nstate,
+    )
     shell = pair[:, None, :]*projected_response[rows[:, 0]]/distance**2
 
     # Cluster-lensing rows also respond through the selected halo's own
@@ -663,7 +789,11 @@ def compute_forecast(interface, settings, progress=None, backend=None):
     # term carries no large-scale bias. Base windows omit cluster fields,
     # so source field second sits in base column second-ncount, and
     # category % nrichness is the richness bin of the profile.
-    for row, (probe, first, second) in enumerate(rows):
+    for row, (
+        probe,
+        first,
+        second,
+    ) in enumerate(rows):
         if probe == 2 and nlens <= first < nlens+ncount:
             category = first-nlens
             source = second-ncount
@@ -685,8 +815,10 @@ def compute_forecast(interface, settings, progress=None, backend=None):
     # count/two-point crosses; count-count SSC is replaced below if its
     # area differs. The area table alone cannot give a mask cross-spectrum.
     variance = interface.covariance_ssc_mask_variance(
-        mask_cl=mask, area_sr=resolved['area_sr'],
-        distance=np.ascontiguousarray(distance), power=matter['long_power'],
+        mask_cl=mask,
+        area_sr=resolved['area_sr'],
+        distance=np.ascontiguousarray(distance),
+        power=matter['long_power'],
     )
     # Count footprint Omega(z) on every shell: the two-point area unless
     # cluster_area_table is set. count_statistics multiplies by one area,
@@ -695,14 +827,20 @@ def compute_forecast(interface, settings, progress=None, backend=None):
     count_area = np.full(nstate, resolved['area_sr'])
     if settings.get('cluster_area_table') is not None:
         count_area = _count_area(
-            table=settings['cluster_area_table'], geometry=geometry,
-            density=catalogs['density'], area_sr=resolved['area_sr'],
+            table=settings['cluster_area_table'],
+            geometry=geometry,
+            density=catalogs['density'],
+            area_sr=resolved['area_sr'],
         )
     scale = count_area/resolved['area_sr']
     counts = count_statistics(
-        interface=interface, distance=distance, dchi=dchi,
-        density=catalogs['density']*scale, derivative=catalogs['derivative']*scale,
-        area_sr=resolved['area_sr'], background_variance=variance,
+        interface=interface,
+        distance=distance,
+        dchi=dchi,
+        density=catalogs['density']*scale,
+        derivative=catalogs['derivative']*scale,
+        area_sr=resolved['area_sr'],
+        background_variance=variance,
     )
 
     # Two-point and count responses stacked into one [ndata,nstate] table in
@@ -715,7 +853,9 @@ def compute_forecast(interface, settings, progress=None, backend=None):
     response[two_point] = shell
     response[count_positions] = counts['shell_response']
     ssc = interface.covariance_project(
-        left=response, right=response, weight=dchi*variance,
+        left=response,
+        right=response,
+        weight=dchi*variance,
     )
     # Entries (i,j) and (j,i) multiply in different orders and can differ by
     # roundoff. np.triu keeps the upper triangle with the diagonal; adding
@@ -728,13 +868,17 @@ def compute_forecast(interface, settings, progress=None, backend=None):
     # The count-two-point blocks above keep the two-point variance.
     if np.any(count_area != resolved['area_sr']):
         count_variance = _count_variance(
-            interface=interface, area=count_area, area_sr=resolved['area_sr'],
-            variance=variance, distance=distance,
+            interface=interface,
+            area=count_area,
+            area_sr=resolved['area_sr'],
+            variance=variance,
+            distance=distance,
             long_power=matter['long_power'],
             mask_ell_max=settings['mask_ell_max'],
         )
         count_ssc = interface.covariance_project(
-            left=counts['shell_response'], right=counts['shell_response'],
+            left=counts['shell_response'],
+            right=counts['shell_response'],
             weight=np.ascontiguousarray(dchi*count_variance),
         )
         count_ssc = np.triu(count_ssc)+np.triu(count_ssc, k=1).T
@@ -746,8 +890,11 @@ def compute_forecast(interface, settings, progress=None, backend=None):
     # functions are omitted by this stated approximation (settings
     # count_cross_model and omitted_terms), not shown to vanish.
     connected = project_connected(
-        interface=interface, rows=rows, pair_window=pair,
-        projected=matter['projected'], measure=dchi/(resolved['area_sr']*distance**6),
+        interface=interface,
+        rows=rows,
+        pair_window=pair,
+        projected=matter['projected'],
+        measure=dchi/(resolved['area_sr']*distance**6),
     )
 
     # np.ix_(p, p) addresses the sub-block at rows p and columns p, so each
@@ -784,7 +931,9 @@ def compute_forecast(interface, settings, progress=None, backend=None):
         positions = layout['cluster_lensing_positions']
         for name, matrix in components.items():
             transformed = localize_covariance(
-                interface=interface, covariance=matrix, indices=positions,
+                interface=interface,
+                covariance=matrix,
+                indices=positions,
                 operator=operator,
             )
             # A*C*A^T is symmetric. Its two multiplication orders can
@@ -795,7 +944,8 @@ def compute_forecast(interface, settings, progress=None, backend=None):
         # Localize the means as y=T*x: with these operands covariance_project
         # returns sum_j x[row,j]*T[i,j] at [row,i].
         localized_mean = interface.covariance_project(
-            left=np.ascontiguousarray(joint_signal[positions]), right=operator,
+            left=np.ascontiguousarray(joint_signal[positions]),
+            right=operator,
             weight=np.ones(nbin),
         )
         joint_signal[positions] = localized_mean
@@ -815,23 +965,28 @@ def compute_forecast(interface, settings, progress=None, backend=None):
     # and the upper edges edges[1:].
     edges = settings['theta_edges_arcmin']
     components.update(layout)
-    components.update({
-        'signal': means,
-        'mean_counts': counts['mean'],
-        'joint_signal': joint_signal,
-        'valid_indices': valid,
-        'geometry': geometry,
-        'coarse_ell': coarse_ell,
-        'pair_area_sr2': pair_area,
-        'coordinate': np.sqrt(edges[:-1]*edges[1:]),
-        'coordinate_label': r'$\theta\;[\mathrm{arcmin}]$',
-        'settings': resolved,
-        'stages_s': stages,
-    })
+    components.update(
+        {
+            'signal': means,
+            'mean_counts': counts['mean'],
+            'joint_signal': joint_signal,
+            'valid_indices': valid,
+            'geometry': geometry,
+            'coarse_ell': coarse_ell,
+            'pair_area_sr2': pair_area,
+            'coordinate': np.sqrt(edges[:-1]*edges[1:]),
+            'coordinate_label': r'$\theta\;[\mathrm{arcmin}]$',
+            'settings': resolved,
+            'stages_s': stages,
+        },
+    )
     return components
 
 
-def save_forecast(result, filename):
+def save_forecast(
+    result,  # compute_forecast output, including its resolved settings
+    filename,  # destination .npz path outside the likelihood data folder
+):
     """Save joint arrays, row positions and explicit model limits together.
 
     Arguments:
@@ -863,7 +1018,9 @@ def save_forecast(result, filename):
     # nonstandard JSON. **arrays passes each entry as a keyword argument,
     # so its key becomes the array name inside the .npz file.
     arrays['settings_json'] = json.dumps(
-        result['settings'], default=_json_array, allow_nan=False,
+        result['settings'],
+        default=_json_array,
+        allow_nan=False,
     )
     arrays['stages_json'] = json.dumps(result['stages_s'], allow_nan=False)
     np.savez(file=filename, **arrays)

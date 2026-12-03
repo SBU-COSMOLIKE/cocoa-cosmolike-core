@@ -16,8 +16,12 @@ tests their use, not the core's redshift-distribution or IA physics.
 import numpy as np
 
 
-def lensing_efficiency(distance, source_distance, source_density,
-                        redshift_weights):
+def lensing_efficiency(
+    distance,  # foreground distance in an arbitrary length unit
+    source_distance,  # [nnode] distances in the same unit, all >= distance
+    source_density,  # normalized n(z) at these quadrature nodes
+    redshift_weights,  # positive dz integration weights
+):
     """Directly sum the lensing geometry against supplied source samples.
 
     g(chi) = sum over nodes of dz n(z) (1 - chi/chi'), the flat-space
@@ -35,7 +39,12 @@ def lensing_efficiency(distance, source_distance, source_density,
     return np.sum(redshift_weights*source_density*(1-distance/source_distance))
 
 
-def power_at_nodes(archive, ell, geometry, linear):
+def power_at_nodes(
+    archive,  # saved matter power and geometry arrays
+    ell,  # [nell] multipoles
+    geometry,  # [4,nnode], rows a, chi, f_K, dchi in c/H0 units
+    linear,  # True selects the linear total-matter table
+):
     """Interpolate the supplied CAMB table at each Limber wavenumber.
 
     The Limber wavenumber is k=(ell+1/2)/f_K. ln P is interpolated
@@ -66,8 +75,16 @@ def power_at_nodes(archive, ell, geometry, linear):
     query_k = np.log10((ell[:, None]+0.5)/geometry[2]/distance_unit)
     iz = np.searchsorted(redshift, query_z)-1
     ik = np.searchsorted(log10k, query_k)-1
-    iz = np.clip(iz, 0, len(redshift)-2)
-    ik = np.clip(ik, 0, len(log10k)-2)
+    iz = np.clip(
+        iz,
+        0,
+        len(redshift)-2,
+    )
+    ik = np.clip(
+        ik,
+        0,
+        len(log10k)-2,
+    )
     fraction_z = (query_z-redshift[iz])/(redshift[iz+1]-redshift[iz])
     fraction_k = (query_k-log10k[ik])/(log10k[ik+1]-log10k[ik])
     low = (1-fraction_z)*logpower[iz, ik]+fraction_z*logpower[iz+1, ik]
@@ -76,8 +93,15 @@ def power_at_nodes(archive, ell, geometry, linear):
     return result/distance_unit**3
 
 
-def limber_matrix(ell, geometry, windows, nlens, power, rsd=None,
-                  distance_unit=1.0):
+def limber_matrix(
+    ell,  # [nell] multipoles >= 1
+    geometry,  # [4,nnode], a, chi, f_K, dchi in the supplied length unit
+    windows,  # radial projection windows
+    nlens,  # number of lens fields, which precede the source fields
+    power,  # [nell,nnode] matter power in the cube of that length unit
+    rsd=None,  # optional [nell,nlens,nnode] additional lens window
+    distance_unit=1.0,  # conversion used for the comoving distance coordinates
+):
     """Integrate every field pair without pair exclusions or positivity cuts.
 
     Arguments:
@@ -97,7 +121,11 @@ def limber_matrix(ell, geometry, windows, nlens, power, rsd=None,
     """
     nfield = windows.shape[1]
     nnode = windows.shape[2]
-    fields = np.zeros((len(ell), nfield, nnode))
+    fields = np.zeros((
+        len(ell),
+        nfield,
+        nnode,
+    ))
     # Core C_ell conventions, as in spectra_cov.c: a lens field is density
     # plus ell(ell+1)/(ell+1/2)^2 times its magnification window; a source
     # field is lensing plus signed IA, times the spin-2 factor
@@ -116,5 +144,11 @@ def limber_matrix(ell, geometry, windows, nlens, power, rsd=None,
     dimensional_power = power*distance_unit**3
     # e labels ell, f/g label fields, and p labels radial nodes. NumPy
     # contracts all field pairs independently of the C triangular loop.
-    return np.einsum("efp,egp,ep,p->efg", fields, fields,
-                     dimensional_power, measure, optimize=False)
+    return np.einsum(
+        "efp,egp,ep,p->efg",
+        fields,
+        fields,
+        dimensional_power,
+        measure,
+        optimize=False,
+    )

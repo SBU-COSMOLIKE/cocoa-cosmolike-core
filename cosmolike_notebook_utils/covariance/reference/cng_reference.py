@@ -20,7 +20,10 @@ from itertools import combinations, permutations
 import numpy as np
 
 
-def alpha(first, second):
+def alpha(
+    first,  # first wavevector
+    second,  # second wavevector
+):
     """Return the EdS mode coupling alpha(q1,q2) = (q1+q2).q1/|q1|^2.
 
     Both arguments are wavevectors; the first must not vanish.
@@ -28,7 +31,10 @@ def alpha(first, second):
     return np.dot(first+second, first)/np.dot(first, first)
 
 
-def beta(first, second):
+def beta(
+    first,  # first wavevector
+    second,  # second wavevector
+):
     """Return the symmetric EdS beta(q1,q2) = |q1+q2|^2 q1.q2/(2|q1|^2|q2|^2).
 
     Neither wavevector may vanish.
@@ -38,7 +44,12 @@ def beta(first, second):
             /(2*np.dot(first, first)*np.dot(second, second)))
 
 
-def second_order(first, second, velocity=False, symmetric=True):
+def second_order(
+    first,  # first wavevector
+    second,  # second wavevector
+    velocity=False,  # use the velocity-divergence perturbation kernel
+    symmetric=True,  # symmetrize over the input momenta
+):
     """Return F2 (density) or G2 (velocity) from the n=2 recursion.
 
     Arguments: two nonzero wavevectors; velocity selects G; symmetric
@@ -71,7 +82,11 @@ def third_order(vectors):
     total = 0.0
     # permutations yields the six orderings of the three vector indices.
     for order in permutations(range(3)):
-        first, second, third = vectors[list(order)]
+        (
+            first,
+            second,
+            third,
+        ) = vectors[list(order)]
         right = second+third
         left = first+second
         value = 0.0
@@ -79,19 +94,34 @@ def third_order(vectors):
         # the m=1 term pairs G1(first)=1 with F2/G2(second, third), the
         # m=2 term pairs G2(first, second) with F1=G1=1 of third.
         if np.dot(right, right) != 0.0:
-            f2 = second_order(first=second, second=third, symmetric=False)
-            g2 = second_order(first=second, second=third, velocity=True,
-                              symmetric=False)
+            f2 = second_order(
+                first=second,
+                second=third,
+                symmetric=False,
+            )
+            g2 = second_order(
+                first=second,
+                second=third,
+                velocity=True,
+                symmetric=False,
+            )
             value += 7*alpha(first, right)*f2+2*beta(first, right)*g2
         if np.dot(left, left) != 0.0:
-            g2 = second_order(first=first, second=second, velocity=True,
-                              symmetric=False)
+            g2 = second_order(
+                first=first,
+                second=second,
+                velocity=True,
+                symmetric=False,
+            )
             value += g2*(7*alpha(left, third)+2*beta(left, third))
         total += value/18
     return total/6
 
 
-def tree_bispectrum(vectors, power):
+def tree_bispectrum(
+    vectors,  # wavevectors entering the tree-level spectrum
+    power,  # linear power spectrum evaluated at the Fourier momenta
+):
     """Sum the three tree-level bispectrum contractions for a closed triangle.
 
     Arguments: three wavevectors summing to zero; scalar callable power(k).
@@ -105,7 +135,10 @@ def tree_bispectrum(vectors, power):
     return result
 
 
-def tree_trispectrum(vectors, power):
+def tree_trispectrum(
+    vectors,  # wavevectors entering the tree-level spectrum
+    power,  # linear power spectrum evaluated at the Fourier momenta
+):
     """Enumerate the 4 third-order and 12 second-order Wick contractions.
 
     Arguments: four wavevectors summing to zero, scalar callable power(k).
@@ -143,7 +176,10 @@ def tree_trispectrum(vectors, power):
     return result
 
 
-def angle_rule(nquad, npanel):
+def angle_rule(
+    nquad,  # quadrature nodes per integration panel
+    npanel,  # 1 gives one panel over (0,pi)
+):
     """Return GL angles in (0,pi), with panels halving toward pi.
 
     GL is Gauss-Legendre. The panel edges are 0, pi/2, 3pi/4, ...,
@@ -166,10 +202,17 @@ def angle_rule(nquad, npanel):
         theta.extend(values)
         measure.extend(weights*width/(2*np.pi))
         corner.extend(2*np.sin((np.pi-values)/2)**2)
-    return np.array(theta), np.array(measure), np.array(corner)
+    return (
+        np.array(theta),
+        np.array(measure),
+        np.array(corner),
+    )
 
 
-def paired_f3_average(paired_k, other_k):
+def paired_f3_average(
+    paired_k,  # magnitude of the opposite wavevector pair
+    other_k,  # magnitude of the remaining wavevector
+):
     """Return the closed planar average of F3(k,-k,q); the order of K,Q matters.
 
     paired_k is K, the magnitude of the opposite pair (k,-k); other_k is
@@ -182,7 +225,13 @@ def paired_f3_average(paired_k, other_k):
     return -(21*ratio2-12+7/ratio2)/252
 
 
-def reduced_averages(first_k, second_k, power, nquad=64, npanel=12):
+def reduced_averages(
+    first_k,  # first wavenumber magnitude
+    second_k,  # second wavenumber magnitude
+    power,  # linear power for the angular average
+    nquad=64,  # quadrature nodes per integration panel
+    npanel=12,  # number of integration panels
+):
     """Reduced planar P/B/T averages for comparison with explicit diagrams.
 
     Arguments: positive K,Q (first_k, second_k); scalar/vector callable
@@ -192,7 +241,11 @@ def reduced_averages(first_k, second_k, power, nquad=64, npanel=12):
     This reduced algebra is checked against the explicit diagrams above.
     Agreement with C alone would not be an independent physics validation.
     """
-    theta, weights, corner = angle_rule(nquad=nquad, npanel=npanel)
+    (
+        theta,
+        weights,
+        corner,
+    ) = angle_rule(nquad=nquad, npanel=npanel)
     pk = power(first_k)
     pq = power(second_k)
     # mu = cos(theta). s2 = |k+q|^2 = (K-Q)^2 + 2KQ(1+cos(theta)) avoids
@@ -213,10 +266,19 @@ def reduced_averages(first_k, second_k, power, nquad=64, npanel=12):
     average_t = 12*paired_f3_average(paired_k=first_k, other_k=second_k)*pk**2*pq
     average_t += 12*paired_f3_average(paired_k=second_k, other_k=first_k)*pq**2*pk
     average_t += 8*np.dot(weights, ps*bracket**2)
-    return np.array([average_p, average_b, average_t])
+    return np.array([
+        average_p,
+        average_b,
+        average_t,
+    ])
 
 
-def direct_averages(first_k, second_k, power, nquad=96):
+def direct_averages(
+    first_k,  # first wavenumber magnitude
+    second_k,  # second wavenumber magnitude
+    power,  # linear power for the angular average
+    nquad=96,  # quadrature nodes per integration panel
+):
     """Integrate the explicit triangle and Wick sums on one single-panel GL rule.
 
     The rule is one Gauss-Legendre panel over (0,pi), without the graded
@@ -229,16 +291,31 @@ def direct_averages(first_k, second_k, power, nquad=96):
     Returns: [<P(|k+q|)>, <B(k,q,-k-q)>, <T(k,-k,q,-q)>], the same rows as
         reduced_averages.
     """
-    theta, weights, unused = angle_rule(nquad=nquad, npanel=1)
+    (
+        theta,
+        weights,
+        unused,
+    ) = angle_rule(nquad=nquad, npanel=1)
     first = np.array([first_k, 0.0])
     result = np.zeros(3)
     for angle, weight in zip(theta, weights):
         second = second_k*np.array([np.cos(angle), np.sin(angle)])
         result[0] += weight*power(np.linalg.norm(first+second))
         result[1] += weight*tree_bispectrum(
-            vectors=np.array([first, second, -first-second]), power=power
+            vectors=np.array([
+                first,
+                second,
+                -first-second,
+            ]),
+            power=power,
         )
         result[2] += weight*tree_trispectrum(
-            vectors=np.array([first, -first, second, -second]), power=power
+            vectors=np.array([
+                first,
+                -first,
+                second,
+                -second,
+            ]),
+            power=power,
         )
     return result

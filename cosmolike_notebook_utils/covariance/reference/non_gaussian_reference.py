@@ -16,8 +16,18 @@ from itertools import combinations
 
 import numpy as np
 
-def partition_terms(first_k, second_k, power, count, volume, bias,
-                    profile_k, profile_q, tree_reference, nquad=128):
+def partition_terms(
+    first_k,  # first wavenumber magnitude
+    second_k,  # second wavenumber magnitude
+    power,  # scalar callable P(k), in length^3
+    count,  # [nmass] halos per unit volume in each mass sample
+    volume,  # [nmass] M/rho of each sample, in length^3
+    bias,  # [nmass] linear halo bias
+    profile_k,  # halo profiles evaluated at the first wavenumber
+    profile_q,  # halo profiles evaluated at the second wavenumber
+    tree_reference,  # the cng_reference module, supplied explicitly
+    nquad=128,  # Gauss-Legendre nodes over (0,pi)
+):
     """Average explicit halo partitions for a discrete mass population.
 
     At each in-plane angle theta between K and Q the legs are (K,-K,Q,-Q).
@@ -43,9 +53,17 @@ def partition_terms(first_k, second_k, power, count, volume, bias,
     Discrete mass samples make the moment definition exact for this test;
     they do not specify a cosmological mass-function calibration.
     """
-    profiles = np.array([profile_k, profile_k, profile_q, profile_q])
+    profiles = np.array([
+        profile_k,
+        profile_k,
+        profile_q,
+        profile_q,
+    ])
 
-    def moment(legs, biased):
+    def moment(
+        legs,  # which Fourier legs enter the halo moment
+        biased,  # include halo bias in the mass weighting
+    ):
         """Integrate one halo's labelled legs over the supplied population."""
         integrand = count*volume**len(legs)
         if biased:
@@ -54,15 +72,29 @@ def partition_terms(first_k, second_k, power, count, volume, bias,
             integrand = integrand*profiles[leg]
         return np.sum(integrand)
 
-    theta, weights, unused = tree_reference.angle_rule(nquad=nquad, npanel=1)
+    (
+        theta,
+        weights,
+        unused,
+    ) = tree_reference.angle_rule(nquad=nquad, npanel=1)
     result = np.zeros(5)
     for angle, weight in zip(theta, weights):
         first = np.array([first_k, 0.0])
         second = second_k*np.array([np.cos(angle), np.sin(angle)])
-        legs = np.array([first, -first, second, -second])
+        legs = np.array([
+            first,
+            -first,
+            second,
+            -second,
+        ])
         terms = np.zeros(5)
         # 1h: all four legs in one halo, with no bias factor.
-        terms[0] = moment(legs=[0, 1, 2, 3], biased=False)
+        terms[0] = moment(legs=[
+            0,
+            1,
+            2,
+            3,
+        ], biased=False)
         # 2h(1+3): one isolated leg and the other three in a second halo,
         # linked by P at the isolated leg's wavenumber.
         for isolated in range(4):
@@ -76,7 +108,11 @@ def partition_terms(first_k, second_k, power, count, volume, bias,
         # 2h(2+2): fix leg 0 in the first pair, giving exactly the three
         # unlabelled partitions {01|23}, {02|13}, {03|12}, without double
         # counting. {01|23} has zero internal momentum: the SSC channel.
-        for partner in (1, 2, 3):
+        for partner in (
+            1,
+            2,
+            3,
+        ):
             left = [0, partner]
             right = []
             for index in range(4):
@@ -99,7 +135,11 @@ def partition_terms(first_k, second_k, power, count, volume, bias,
             internal = legs[pair[0]]+legs[pair[1]]
             if np.dot(internal, internal) == 0.0:
                 continue
-            triangle = np.array([internal, legs[singles[0]], legs[singles[1]]])
+            triangle = np.array([
+                internal,
+                legs[singles[0]],
+                legs[singles[1]],
+            ])
             terms[3] += (moment(legs=pair, biased=True)
                          *moment(legs=[singles[0]], biased=True)
                          *moment(legs=[singles[1]], biased=True)

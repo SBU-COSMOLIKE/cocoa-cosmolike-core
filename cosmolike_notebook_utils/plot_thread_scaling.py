@@ -34,9 +34,13 @@ def _timing_arrays(records):
     A duplicate is an error even if its value equals the existing record.
     Neither a missing parameter point nor a failed measurement is imputed.
     """
-    if not isinstance(records, (list, tuple)) or len(records) not in (30, 60, 120):
+    if not isinstance(records, (list, tuple)) or len(records) not in (
+        30,
+        60,
+        120,
+    ):
         raise ValueError(
-            "provide 30, 60 or 120 records: one, two or four complete workloads"
+            "provide 30, 60 or 120 records: one, two or four complete workloads",
         )
     workload_count = len(records) // 30
     names = []
@@ -44,7 +48,12 @@ def _timing_arrays(records):
     for record in records:
         if not isinstance(record, dict):
             raise ValueError("every timing record must be a dictionary")
-        required = ("workload", "threads", "repetition", "seconds")
+        required = (
+            "workload",
+            "threads",
+            "repetition",
+            "seconds",
+        )
         if any(name not in record for name in required):
             raise ValueError("timing records need workload, threads, repetition, seconds")
         workload = record["workload"]
@@ -54,7 +63,11 @@ def _timing_arrays(records):
         if not isinstance(workload, str) or not workload.strip():
             raise ValueError("workload must be a nonempty string")
         if (isinstance(threads, bool) or not isinstance(threads, Integral)
-                or threads not in (1, 4, 8)):
+                or threads not in (
+                    1,
+                    4,
+                    8,
+                )):
             raise ValueError("threads must be one of the integers 1, 4, 8")
         if (isinstance(repetition, bool) or not isinstance(repetition, Integral)
                 or repetition not in range(10)):
@@ -62,7 +75,11 @@ def _timing_arrays(records):
         if (isinstance(elapsed, bool) or not isinstance(elapsed, Real)
                 or not np.isfinite(elapsed) or elapsed <= 0):
             raise ValueError("seconds must be positive finite measured numbers")
-        key = (workload, int(threads), int(repetition))
+        key = (
+            workload,
+            int(threads),
+            int(repetition),
+        )
         if key in entries:
             raise ValueError("duplicate workload/thread/repetition record")
         entries[key] = float(elapsed)
@@ -70,20 +87,37 @@ def _timing_arrays(records):
             names.append(workload)
     if len(names) != workload_count:
         raise ValueError("each named workload needs exactly thirty measurements")
-    seconds = np.empty((workload_count, 3, 10), dtype=np.float64)
+    seconds = np.empty((
+        workload_count,
+        3,
+        10,
+    ), dtype=np.float64)
     for workload_index, workload in enumerate(names):
-        for thread_index, threads in enumerate((1, 4, 8)):
+        for thread_index, threads in enumerate((
+            1,
+            4,
+            8,
+        )):
             for repetition in range(10):
-                key = (workload, threads, repetition)
+                key = (
+                    workload,
+                    threads,
+                    repetition,
+                )
                 if key not in entries:
                     raise ValueError(
-                        "each workload needs all ten parameter points at 1, 4, 8 threads"
+                        "each workload needs all ten parameter points at 1, 4, 8 threads",
                     )
                 seconds[workload_index, thread_index, repetition] = entries[key]
     return names, seconds
 
 
-def plot_thread_scaling(records, *, title=None, figsize=(15, 6.5)):
+def plot_thread_scaling(
+    records,  # thirty dictionaries per workload
+    *,
+    title=None,  # optional provenance label, such as "Controlled test arrays"
+    figsize=(15, 6.5),  # width and height in inches; STIX style is set by the caller
+):
     """Plot complete OpenMP timing series, including separate NLA/TATT workloads.
 
     Arguments:
@@ -127,7 +161,11 @@ def plot_thread_scaling(records, *, title=None, figsize=(15, 6.5)):
     # form avoids overflowing their sum while retaining very small times.
     medians = ordered[:, :, 4] + 0.5 * (ordered[:, :, 5] - ordered[:, :, 4])
     baseline = medians[:, 0]
-    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+    with np.errstate(
+        over="ignore",
+        under="ignore",
+        invalid="ignore",
+    ):
         speedup = baseline[:, None, None] / seconds
         median_speedup = baseline[:, None] / medians
     if (not np.all(np.isfinite(speedup)) or np.any(speedup <= 0)
@@ -139,45 +177,101 @@ def plot_thread_scaling(records, *, title=None, figsize=(15, 6.5)):
     if not np.all(np.isfinite(upper_bounds)):
         raise ValueError("elapsed-time or speedup plotting range overflows")
 
-    figure, axes = plt.subplots(nrows=1, ncols=2, figsize=figsize,
-                                constrained_layout=True)
-    thread_counts = np.asarray([1.0, 4.0, 8.0])
-    jitter = np.linspace(-0.075, 0.075, 10)
-    colors = ("#17629c", "#b34b00", "#08756c", "#813c8b")
-    markers = ("o", "s", "^", "v")
-    line_styles = ("solid", "dashdot", "dashed", "dotted")
-    workload_offsets = np.linspace(-0.11 * (len(names) - 1),
-                                    0.11 * (len(names) - 1), len(names))
+    figure, axes = plt.subplots(
+        nrows=1,
+        ncols=2,
+        figsize=figsize,
+        constrained_layout=True,
+    )
+    thread_counts = np.asarray([
+        1.0,
+        4.0,
+        8.0,
+    ])
+    jitter = np.linspace(
+        -0.075,
+        0.075,
+        10,
+    )
+    colors = (
+        "#17629c",
+        "#b34b00",
+        "#08756c",
+        "#813c8b",
+    )
+    markers = (
+        "o",
+        "s",
+        "^",
+        "v",
+    )
+    line_styles = (
+        "solid",
+        "dashdot",
+        "dashed",
+        "dotted",
+    )
+    workload_offsets = np.linspace(
+        -0.11 * (len(names) - 1),
+        0.11 * (len(names) - 1),
+        len(names),
+    )
     handles = []
     for workload in range(len(names)):
         centers = thread_counts + workload_offsets[workload]
         positions = centers[:, None] + jitter[None, :]
-        for panel, (values, summary) in enumerate((
-            (seconds[workload], medians[workload]),
-            (speedup[workload], median_speedup[workload]),
-        )):
+        for panel, (values, summary) in enumerate(
+            (
+                (seconds[workload], medians[workload]),
+                (speedup[workload], median_speedup[workload]),
+            ),
+        ):
             axis = axes[panel]
-            axis.scatter(positions.ravel(), values.ravel(), s=24,
-                         marker=markers[workload], color=colors[workload],
-                         alpha=0.65, edgecolors="none", zorder=3)
+            axis.scatter(
+                positions.ravel(),
+                values.ravel(),
+                s=24,
+                marker=markers[workload],
+                color=colors[workload],
+                alpha=0.65,
+                edgecolors="none",
+                zorder=3,
+            )
             lower = np.min(values, axis=1)
             upper = np.max(values, axis=1)
             ranges = np.vstack((summary - lower, upper - summary))
             artist = axis.errorbar(
-                centers, summary, yerr=ranges, marker="D", markersize=6,
-                color=colors[workload], linestyle=line_styles[workload],
-                linewidth=1.8, capsize=5, elinewidth=1.4, zorder=4,
+                centers,
+                summary,
+                yerr=ranges,
+                marker="D",
+                markersize=6,
+                color=colors[workload],
+                linestyle=line_styles[workload],
+                linewidth=1.8,
+                capsize=5,
+                elinewidth=1.4,
+                zorder=4,
                 label=names[workload],
             )
             if panel == 0:
                 handles.append(artist)
-    ideal, = axes[1].plot(thread_counts, thread_counts, color="0.25",
-                          linestyle="dashed", linewidth=1.5,
-                          label="Ideal linear speedup")
+    ideal, = axes[1].plot(
+        thread_counts,
+        thread_counts,
+        color="0.25",
+        linestyle="dashed",
+        linewidth=1.5,
+        label="Ideal linear speedup",
+    )
     handles.append(ideal)
     labels = ["Elapsed time [s]", r"Speedup: median($T_1$) / $T_n$"]
     for index, axis in enumerate(axes):
-        axis.set_xticks(thread_counts, labels=["1", "4", "8"])
+        axis.set_xticks(thread_counts, labels=[
+            "1",
+            "4",
+            "8",
+        ])
         axis.set_xlim(0.55, 8.45)
         axis.set_ylim(0.0, upper_bounds[index])
         axis.set_ylabel(labels[index], fontsize=23)
@@ -189,7 +283,13 @@ def plot_thread_scaling(records, *, title=None, figsize=(15, 6.5)):
     )
     if title:
         explanation = title + "\n" + explanation
-    figure.legend(handles=handles, loc="outside upper center", ncol=3,
-                  frameon=False, fontsize=18, title=explanation,
-                  title_fontsize=17)
+    figure.legend(
+        handles=handles,
+        loc="outside upper center",
+        ncol=3,
+        frameon=False,
+        fontsize=18,
+        title=explanation,
+        title_fontsize=17,
+    )
     return figure, axes

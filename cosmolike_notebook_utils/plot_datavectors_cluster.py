@@ -93,10 +93,18 @@ from .plot_datavectors import (_align_log_ticklabels, _glued_supylabel,
 
 # one line style per richness curve of a panel, cycled when a panel
 # holds more curves than styles
-_RICHNESS_LINESTYLES = ['solid', 'dashed', 'dashdot', 'dotted']
+_RICHNESS_LINESTYLES = [
+    'solid',
+    'dashed',
+    'dashdot',
+    'dotted',
+]
 
 
-def _select_bins(nbins, which):
+def _select_bins(
+    nbins,  # number of bins on the axis
+    which,  # None (every bin), one index, or a sequence of indices
+):
     """The list of bin indices a richness selection stands for.
 
     Arguments:
@@ -117,7 +125,12 @@ def _select_bins(nbins, which):
     return sel
 
 
-def _entry_colors(nentry, param, cmap, bar = None):
+def _entry_colors(
+    nentry,  # number of list entries (curves of the sweep)
+    param,  # the parameter values, one per entry, or None
+    cmap,  # colormap name
+    bar = None,  # the colorbar _sweep_colorbar returned
+):
     """One color per list entry.
 
     With param the color is read at the entry's own position on the
@@ -150,7 +163,14 @@ def _entry_colors(nentry, param, cmap, bar = None):
     return [cm(norm(p)) for p in param]
 
 
-def _sweep_colorbar(fig, axes, param, colorbarlabel, cmap, colorbarshrink):
+def _sweep_colorbar(
+    fig,  # Matplotlib figure containing the panels
+    axes,  # Matplotlib axes used for the panels
+    param,  # the parameter values coloring the curves
+    colorbarlabel,  # its label (LaTeX string), or None
+    cmap,  # colormap for the parameter sweep
+    colorbarshrink,  # scale factor for the colorbar length
+):
     """The colorbar of a parameter sweep, next to the panels.
 
     Arguments:
@@ -169,18 +189,39 @@ def _sweep_colorbar(fig, axes, param, colorbarlabel, cmap, colorbarshrink):
     # spans these values", with Normalize mapping the parameter
     # range onto the colormap's 0..1 axis (see _entry_colors)
     cb = fig.colorbar(
-        matplotlib.cm.ScalarMappable(norm = matplotlib.colors.Normalize(np.min(param), np.max(param)), cmap = cmap),
+        matplotlib.cm.ScalarMappable(
+            norm = matplotlib.colors.Normalize(
+                np.min(param),
+                np.max(
+                    param,
+                ),
+            ),
+            cmap = cmap,
+        ),
         ax = np.ravel(axes).tolist(),
         orientation = 'vertical',
         aspect = 50,
         pad = 0.03,
-        shrink = colorbarshrink)
+        shrink = colorbarshrink,
+    )
     if not (colorbarlabel is None):
-        cb.set_label(label = colorbarlabel, size = 20, weight = 'bold', labelpad = 2)
+        cb.set_label(
+            label = colorbarlabel,
+            size = 20,
+            weight = 'bold',
+            labelpad = 2,
+        )
     return cb
 
 
-def _proxy_legend(fig, axes, handles, labels, legendloc, legendfontsize):
+def _proxy_legend(
+    fig,  # Matplotlib figure containing the panels
+    axes,  # Matplotlib axes used for the panels
+    handles,  # Matplotlib artists used in the legend
+    labels,  # text labels associated with the plotted curves
+    legendloc,  # None lays the entries in rows right above the panels
+    legendfontsize,  # entry font size in points, or None
+):
     """One figure legend built from proxy handles.
 
     A proxy handle is a matplotlib Line2D with no data points: it
@@ -222,17 +263,49 @@ def _proxy_legend(fig, axes, handles, labels, legendloc, legendfontsize):
         handletextpad=0.4,
         handlelength=2.2,
         columnspacing=1.0,
-        frameon=False)
+        frameon=False,
+    )
 
 
-def _plot_cluster_panels(X, Y, X_ref, Y_ref, data, bintext, curvelabel, xlabel, ylabel,
-                         ylabelglued, xlim, param, colorbarlabel, marker,
-                         linestyle, linewidth, ylim, cmap, legend, legendloc,
-                         richnesslegend, datalabel, yaxislabelsize,
-                         yaxisticklabelsize, xaxisticklabelsize, xaxislabelsize,
-                         bintextpos, bintextsize, figsize, show, colorbar,
-                         colorbarshrink, markersize, rescale, alphatextpos,
-                         ydecades, legendfontsize):
+def _plot_cluster_panels(
+    X,  # list of 1D arrays, one per list entry: the x axis of that entry
+    Y,  # list of 4D arrays
+    X_ref,  # sample coordinates of the reference prediction
+    Y_ref,  # reference observable values
+    data,  # measured data points and their uncertainties
+    bintext,  # n_col x n_row nested list of the panel labels
+    curvelabel,  # one legend label per richness curve
+    xlabel,  # horizontal-axis label
+    ylabel,  # vertical-axis label
+    ylabelglued,  # vertical-axis label for the joined panels
+    xlim,  # x-axis range
+    param,  # parameter values indexing the plotted curves
+    colorbarlabel,  # text labeling the parameter colorbar
+    marker,  # marker symbols for the plotted curves
+    linestyle,  # line styles for the curves
+    linewidth,  # line widths for the curves
+    ylim,  # limits on the displayed vertical coordinate
+    cmap,  # colormap for the parameter sweep
+    legend,  # curve labels used in the legend
+    legendloc,  # position of the legend
+    richnesslegend,  # show the legend identifying richness bins
+    datalabel,  # legend label for the measured data
+    yaxislabelsize,  # vertical-axis label size
+    yaxisticklabelsize,  # vertical-axis tick label size
+    xaxisticklabelsize,  # horizontal-axis tick label size
+    xaxislabelsize,  # horizontal-axis label size
+    bintextpos,  # position of the bin annotation in panel coordinates
+    bintextsize,  # text size of the bin annotations
+    figsize,  # figure dimensions in inches
+    show,  # display the finished figure
+    colorbar,  # colorbar identifying the parameter values
+    colorbarshrink,  # scale factor for the colorbar length
+    markersize,  # marker size for the plotted samples
+    rescale,  # enable the per-panel power-of-ten scaling
+    alphatextpos,  # angular-bin label position in panel coordinates
+    ydecades,  # number of decades shown on the vertical axis
+    legendfontsize,  # legend text size
+):
     """The panel grid every theta / ell cluster plotter draws.
 
     The public functions only slice their arrays into the layout
@@ -273,7 +346,11 @@ def _plot_cluster_panels(X, Y, X_ref, Y_ref, data, bintext, curvelabel, xlabel, 
       None after drawing, or (fig, axes) when show is None; axes is
       1D for a single row of panels, 2D (row, column) otherwise.
     """
-    ncurve, ncol, nrow = Y[0].shape[1:]
+    (
+        ncurve,
+        ncol,
+        nrow,
+    ) = Y[0].shape[1:]
     nentry = len(Y)
 
     # every check runs before a figure exists: malformed input prints
@@ -355,7 +432,8 @@ def _plot_cluster_panels(X, Y, X_ref, Y_ref, data, bintext, curvelabel, xlabel, 
             sharex = True,
             sharey = False,
             squeeze = False,
-            gridspec_kw = {'wspace': 0.25, 'hspace': 0.05})
+            gridspec_kw = {'wspace': 0.25, 'hspace': 0.05},
+        )
     else:
         fig, axes = plt.subplots(
             nrows = nrow,
@@ -364,24 +442,40 @@ def _plot_cluster_panels(X, Y, X_ref, Y_ref, data, bintext, curvelabel, xlabel, 
             sharex = True,
             sharey = True,
             squeeze = False,
-            gridspec_kw = {'wspace': 0, 'hspace': 0})
+            gridspec_kw = {'wspace': 0, 'hspace': 0},
+        )
 
     bar = None
     if not (param is None or colorbar is None):
-        bar = _sweep_colorbar(fig, axes, param, colorbarlabel, cmap, colorbarshrink)
+        bar = _sweep_colorbar(
+            fig,
+            axes,
+            param,
+            colorbarlabel,
+            cmap,
+            colorbarshrink,
+        )
 
     # color follows the list entry, line style the richness curve;
     # with one entry the color follows the richness curve, with one
     # richness curve the styles follow the entries (module docstring)
     cm = plt.get_cmap(cmap)
-    entrycolor = _entry_colors(nentry, param, cmap, bar)
+    entrycolor = _entry_colors(
+        nentry,
+        param,
+        cmap,
+        bar,
+    )
     curvecolor = [cm(c/ncurve) for c in range(ncurve)]
     if linestyle is None:
         linestyle = _RICHNESS_LINESTYLES if ncurve > 1 else ['solid']
     if linewidth is None:
         linewidth = [1.0]
 
-    def style(e, c):
+    def style(
+        e,  # index of the parameter-sweep entry
+        c,  # index of the richness curve
+    ):
         """Returns the line keywords of list entry e, richness curve c.
 
         A dict with the color and either the line style and width or
@@ -392,15 +486,19 @@ def _plot_cluster_panels(X, Y, X_ref, Y_ref, data, bintext, curvelabel, xlabel, 
         k = c if ncurve > 1 else e
         color = entrycolor[e] if nentry > 1 else curvecolor[c]
         if marker is None:
-            return dict(color = color,
-                        linewidth = linewidth[k % len(linewidth)],
-                        linestyle = linestyle[k % len(linestyle)])
-        return dict(color = color,
-                    markerfacecolor = 'None',
-                    marker = marker[k % len(marker)],
-                    markeredgecolor = color,
-                    linestyle = 'None',
-                    markersize = markersize)
+            return dict(
+                color = color,
+                linewidth = linewidth[k % len(linewidth)],
+                linestyle = linestyle[k % len(linestyle)],
+            )
+        return dict(
+            color = color,
+            markerfacecolor = 'None',
+            marker = marker[k % len(marker)],
+            markeredgecolor = color,
+            linestyle = 'None',
+            markersize = markersize,
+        )
 
     # axes[j,i] is the panel at row j and column i
     for i in range(ncol):
@@ -447,39 +545,57 @@ def _plot_cluster_panels(X, Y, X_ref, Y_ref, data, bintext, curvelabel, xlabel, 
                     ax.set_ylabel("frac. diff.", fontsize=yaxislabelsize)
             # which='both' also sizes the minor tick numbers a log
             # axis prints when a panel spans less than a decade
-            ax.tick_params(axis='y', which='both', labelsize=yaxisticklabelsize)
-            ax.tick_params(axis='x', which='both', labelsize=xaxisticklabelsize)
+            ax.tick_params(
+                axis='y',
+                which='both',
+                labelsize=yaxisticklabelsize,
+            )
+            ax.tick_params(
+                axis='x',
+                which='both',
+                labelsize=xaxisticklabelsize,
+            )
 
             if j == nrow-1:
                 ax.set_xlabel(xlabel, fontsize=xaxislabelsize)
 
             # transform=transAxes puts the text in panel fractions: (0, 0)
             # is the panel's lower-left corner, (1, 1) its upper-right
-            ax.text(bintextpos[0], bintextpos[1],
+            ax.text(
+                bintextpos[0],
+                bintextpos[1],
                 bintext[i][j],
                 horizontalalignment = 'center',
                 verticalalignment = 'center',
                 fontsize = bintextsize,
                 usetex = True,
-                transform = ax.transAxes)
+                transform = ax.transAxes,
+            )
 
             if excluded:
-                ax.text(0.5, 0.5, "excluded",
+                ax.text(
+                    0.5,
+                    0.5,
+                    "excluded",
                     horizontalalignment = 'center',
                     verticalalignment = 'center',
                     fontsize = bintextsize,
-                    transform = ax.transAxes)
+                    transform = ax.transAxes,
+                )
                 continue
 
             if not (rescale is None):
                 expo = int(alpha[i,j])
-                ax.text(alphatextpos[0], alphatextpos[1],
+                ax.text(
+                    alphatextpos[0],
+                    alphatextpos[1],
                     "$\\alpha=1$" if expo == 0 else f"$\\alpha=10^{{{expo}}}$",
                     horizontalalignment = 'left',
                     verticalalignment = 'center',
                     fontsize = bintextsize,
                     usetex = True,
-                    transform = ax.transAxes)
+                    transform = ax.transAxes,
+                )
 
             # 10**alpha = 1 unless rescale is on for this panel
             fac = 10.0**alpha[i,j]
@@ -488,17 +604,29 @@ def _plot_cluster_panels(X, Y, X_ref, Y_ref, data, bintext, curvelabel, xlabel, 
                     ref = Y_ref[:,c,i,j]
                     # a zero of the reference (the last angular bin of
                     # Sigma) has no ratio: NaN breaks the line there
-                    ref = np.where(ref != 0, ref, np.nan)
+                    ref = np.where(
+                        ref != 0,
+                        ref,
+                        np.nan,
+                    )
                 for e, y in enumerate(Y):
                     if Y_ref is None:
                         tmp = np.abs(y[:,c,i,j])*fac
                         # zeros cannot sit on a log axis: NaN skips them
-                        tmp = np.where(tmp > 0, tmp, np.nan)
+                        tmp = np.where(
+                            tmp > 0,
+                            tmp,
+                            np.nan,
+                        )
                     else:
                         tmp = y[:,c,i,j]/ref - 1
                     # **style(e, c) unpacks the returned dict into keyword
                     # arguments: ax.plot(x, y, color = ..., linestyle = ...)
-                    ax.plot(X[e], tmp, **style(e, c))
+                    ax.plot(
+                        X[e],
+                        tmp,
+                        **style(e, c),
+                    )
 
                 if not (data is None):
                     d = np.asarray(data[1])[:,c,i,j]
@@ -525,18 +653,26 @@ def _plot_cluster_panels(X, Y, X_ref, Y_ref, data, bintext, curvelabel, xlabel, 
                     # are drawn. With a sweep the data are black, else
                     # they take the color of their richness curve.
                     keep = np.isfinite(d)
-                    ax.errorbar(np.asarray(data[0])[keep], d[keep],
-                                yerr = None if err is None else err[keep],
-                                fmt = 'o',
-                                color = 'black' if nentry > 1 else curvecolor[c],
-                                markersize = markersize,
-                                capsize = 2,
-                                elinewidth = 0.8)
+                    ax.errorbar(
+                        np.asarray(data[0])[keep],
+                        d[keep],
+                        yerr = None if err is None else err[keep],
+                        fmt = 'o',
+                        color = 'black' if nentry > 1 else curvecolor[c],
+                        markersize = markersize,
+                        capsize = 2,
+                        elinewidth = 0.8,
+                    )
 
     if not (rescale is None):
         # the minus sign otherwise staggers the stacked y numbers
         _align_log_ticklabels(axes[:,0])
-        _glued_supylabel(fig, axes[:,0], ylabelglued, yaxislabelsize)
+        _glued_supylabel(
+            fig,
+            axes[:,0],
+            ylabelglued,
+            yaxislabelsize,
+        )
 
     if glued:
         # glued panels put a neighbor's edge tick number on the same
@@ -552,16 +688,45 @@ def _plot_cluster_panels(X, Y, X_ref, Y_ref, data, bintext, curvelabel, xlabel, 
         if nrow > 1:
             if Y_ref is None:
                 _hide_glued_edge_ticklabels(
-                    [(axes[j,0], j == nrow-1, j == 0) for j in range(nrow)],
-                    yglued[0], yglued[1])
+                    [
+                        (
+                            axes[j,0],
+                            j == nrow-1,
+                            j == 0,
+                        )
+                        for j in range(nrow)
+                    ],
+                    yglued[0],
+                    yglued[1],
+                )
             else:
                 _hide_glued_edge_ticklabels(
-                    [(axes[j,0], j == nrow-1, j == 0) for j in range(nrow)],
-                    ylim[0]-1.0, ylim[1]-1.0, log = False)
+                    [
+                        (
+                            axes[j,0],
+                            j == nrow-1,
+                            j == 0,
+                        )
+                        for j in range(nrow)
+                    ],
+                    ylim[0]-1.0,
+                    ylim[1]-1.0,
+                    log = False,
+                )
         if ncol > 1:
             _hide_glued_edge_ticklabels(
-                [(axes[nrow-1,i], i == 0, i == ncol-1) for i in range(ncol)],
-                xlim[0], xlim[1], axis = "x")
+                [
+                    (
+                        axes[nrow-1,i],
+                        i == 0,
+                        i == ncol-1,
+                    )
+                    for i in range(ncol)
+                ],
+                xlim[0],
+                xlim[1],
+                axis = "x",
+            )
 
     # the legend keys what the line properties mean, not the plotted
     # lines: Line2D([], []) is a line with no data points, it never
@@ -571,7 +736,11 @@ def _plot_cluster_panels(X, Y, X_ref, Y_ref, data, bintext, curvelabel, xlabel, 
     handles, labels = [], []
     if not (legend is None):
         for e in range(nentry):
-            handles.append(matplotlib.lines.Line2D([], [], **style(e, 0)))
+            handles.append(matplotlib.lines.Line2D(
+                [],
+                [],
+                **style(e, 0),
+            ))
             labels.append(legend[e])
     if not (richnesslegend is None) and ncurve > 1:
         for c in range(ncurve):
@@ -582,14 +751,33 @@ def _plot_cluster_panels(X, Y, X_ref, Y_ref, data, bintext, curvelabel, xlabel, 
                 key['color'] = 'black'
                 if not (marker is None):
                     key['markeredgecolor'] = 'black'
-            handles.append(matplotlib.lines.Line2D([], [], **key))
+            handles.append(matplotlib.lines.Line2D(
+                [],
+                [],
+                **key,
+            ))
             labels.append(curvelabel[c])
     if not (data is None or datalabel is None):
-        handles.append(matplotlib.lines.Line2D([], [], color = 'black',
-                           marker = 'o', linestyle = 'None', markersize = markersize))
+        handles.append(
+            matplotlib.lines.Line2D(
+                [],
+                [],
+                color = 'black',
+                marker = 'o',
+                linestyle = 'None',
+                markersize = markersize,
+            ),
+        )
         labels.append(datalabel)
     if handles:
-        _proxy_legend(fig, axes, handles, labels, legendloc, legendfontsize)
+        _proxy_legend(
+            fig,
+            axes,
+            handles,
+            labels,
+            legendloc,
+            legendfontsize,
+        )
 
     # a single row is returned 1D, as the galaxy row plotters do
     axes = axes[0,:] if nrow == 1 else axes
@@ -601,13 +789,35 @@ def _plot_cluster_panels(X, Y, X_ref, Y_ref, data, bintext, curvelabel, xlabel, 
         return (fig, axes)
 
 
-def plot_N_cluster(N, N_ref = None, param = None, colorbarlabel = None, richness_edges = None,
-                   data = None, marker = None, linestyle = None, linewidth = None,
-                   ylim = [0.75,1.25], cmap = 'gist_rainbow', legend = None, legendloc = None,
-                   datalabel = None, yaxislabelsize = 16, yaxisticklabelsize = 10,
-                   xaxisticklabelsize = 14, bintextpos = [0.8, 0.85], bintextsize = 15,
-                   figsize = (16, 5), show = 1, colorbar = 1, colorbarshrink = 1.0,
-                   markersize = 4, ylabel = r"$N$", legendfontsize = None, xaxislabelsize = 16):
+def plot_N_cluster(
+    N,  # list of 2D arrays
+    N_ref = None,  # None, or one 2D array used as the ratio reference
+    param = None,  # list of parameter values
+    colorbarlabel = None,  # colorbar label (LaTeX string), or None
+    richness_edges = None,  # the n_richness + 1 edges of the richness
+    data = None,  # measured data points and their uncertainties
+    marker = None,  # list of matplotlib markers cycled across curves
+    linestyle = None,  # line styles for the curves
+    linewidth = None,  # line widths for the curves
+    ylim = [0.75,1.25],  # without N_ref, multipliers on the min/max of the counts
+    cmap = 'gist_rainbow',  # colormap for the parameter sweep
+    legend = None,  # one label per curve, or None
+    legendloc = None,  # position of the legend
+    datalabel = None,  # legend label for the measured data
+    yaxislabelsize = 16,  # vertical-axis label size
+    yaxisticklabelsize = 10,  # vertical-axis tick label size
+    xaxisticklabelsize = 14,  # axis-label and tick-number font sizes in points
+    bintextpos = [0.8, 0.85],  # position of the bin annotation in panel coordinates
+    bintextsize = 15,  # text size of the bin annotations
+    figsize = (16, 5),  # matplotlib layout knobs
+    show = 1,  # 1 draws the figure; None returns (fig, axes)
+    colorbar = 1,  # None suppresses the colorbar even with param set
+    colorbarshrink = 1.0,  # scale factor for the colorbar length
+    markersize = 4,  # marker size for the plotted samples
+    ylabel = r"$N$",  # y-axis label without N_ref
+    legendfontsize = None,  # entry font size in points; None
+    xaxislabelsize = 16,  # horizontal-axis label size
+):
     """One panel per cluster redshift bin of the cluster counts.
 
     The x axis is the richness: each curve is a staircase with one
@@ -709,14 +919,27 @@ def plot_N_cluster(N, N_ref = None, param = None, colorbarlabel = None, richness
         sharex = True,
         sharey = True,
         squeeze = False,
-        gridspec_kw = {'wspace': 0, 'hspace': 0})
+        gridspec_kw = {'wspace': 0, 'hspace': 0},
+    )
     axes = axes[0,:]
 
     bar = None
     if not (param is None or colorbar is None):
-        bar = _sweep_colorbar(fig, axes, param, colorbarlabel, cmap, colorbarshrink)
+        bar = _sweep_colorbar(
+            fig,
+            axes,
+            param,
+            colorbarlabel,
+            cmap,
+            colorbarshrink,
+        )
 
-    color = _entry_colors(nentry, param, cmap, bar)
+    color = _entry_colors(
+        nentry,
+        param,
+        cmap,
+        bar,
+    )
     if linestyle is None:
         linestyle = ['solid']
     if linewidth is None:
@@ -747,20 +970,37 @@ def plot_N_cluster(N, N_ref = None, param = None, colorbarlabel = None, richness
             ax.minorticks_off()
 
         if i == 0:
-            ax.set_ylabel(ylabel if N_ref is None else "frac. diff.", fontsize=yaxislabelsize)
-        ax.tick_params(axis='y', which='both', labelsize=yaxisticklabelsize)
-        ax.tick_params(axis='x', which='both', labelsize=xaxisticklabelsize)
-        ax.set_xlabel("richness bin" if richness_edges is None else r"$\lambda$", fontsize=xaxislabelsize)
+            ax.set_ylabel(
+                ylabel if N_ref is None else "frac. diff.",
+                fontsize=yaxislabelsize,
+            )
+        ax.tick_params(
+            axis='y',
+            which='both',
+            labelsize=yaxisticklabelsize,
+        )
+        ax.tick_params(
+            axis='x',
+            which='both',
+            labelsize=xaxisticklabelsize,
+        )
+        ax.set_xlabel(
+            "richness bin" if richness_edges is None else r"$\lambda$",
+            fontsize=xaxislabelsize,
+        )
 
         # transform=transAxes puts the text in panel fractions: (0, 0)
         # is the panel's lower-left corner, (1, 1) its upper-right
-        ax.text(bintextpos[0], bintextpos[1],
+        ax.text(
+            bintextpos[0],
+            bintextpos[1],
             "$(" + str(i+1) + ")$",
             horizontalalignment = 'center',
             verticalalignment = 'center',
             fontsize = bintextsize,
             usetex = True,
-            transform = ax.transAxes)
+            transform = ax.transAxes,
+        )
 
         for e, n in enumerate(N):
             tmp = n[:,i] if N_ref is None else n[:,i]/N_ref[:,i] - 1
@@ -768,19 +1008,25 @@ def plot_N_cluster(N, N_ref = None, param = None, colorbarlabel = None, richness
                 # stairs draws one horizontal step per bin between
                 # consecutive edges; baseline=None leaves out the
                 # vertical drops to zero at both ends
-                ax.stairs(tmp, edges,
-                          baseline = None,
-                          color = color[e],
-                          linewidth = linewidth[e % len(linewidth)],
-                          linestyle = linestyle[e % len(linestyle)])
+                ax.stairs(
+                    tmp,
+                    edges,
+                    baseline = None,
+                    color = color[e],
+                    linewidth = linewidth[e % len(linewidth)],
+                    linestyle = linestyle[e % len(linestyle)],
+                )
             else:
-                ax.plot(center, tmp,
-                        color = color[e],
-                        markerfacecolor = 'None',
-                        marker = marker[e % len(marker)],
-                        markeredgecolor = color[e],
-                        linestyle = 'None',
-                        markersize = markersize)
+                ax.plot(
+                    center,
+                    tmp,
+                    color = color[e],
+                    markerfacecolor = 'None',
+                    marker = marker[e % len(marker)],
+                    markeredgecolor = color[e],
+                    linestyle = 'None',
+                    markersize = markersize,
+                )
 
         if not (data is None):
             d = np.asarray(data[0])[:,i]
@@ -789,13 +1035,16 @@ def plot_N_cluster(N, N_ref = None, param = None, colorbarlabel = None, richness
                 d = d/N_ref[:,i] - 1
                 err = None if err is None else err/np.abs(N_ref[:,i])
             keep = np.isfinite(d)
-            ax.errorbar(center[keep], d[keep],
-                        yerr = None if err is None else err[keep],
-                        fmt = 'o',
-                        color = 'black',
-                        markersize = markersize,
-                        capsize = 3,
-                        elinewidth = 0.8)
+            ax.errorbar(
+                center[keep],
+                d[keep],
+                yerr = None if err is None else err[keep],
+                fmt = 'o',
+                color = 'black',
+                markersize = markersize,
+                capsize = 3,
+                elinewidth = 0.8,
+            )
 
     if N_ref is None and np.log10(yrange[1]/yrange[0]) <= 3.0:
         # counts read best as plain numbers: ticks at 1, 2 and 5
@@ -805,11 +1054,24 @@ def plot_N_cluster(N, N_ref = None, param = None, colorbarlabel = None, richness
         # their y axis, so setting the first one sets them all. Over
         # more than three decades the 1-2-5 ticks would crowd the
         # axis, so the default powers-of-ten labels stay.
-        axes[0].yaxis.set_major_locator(matplotlib.ticker.LogLocator(base = 10.0, subs = (1.0, 2.0, 5.0)))
+        axes[0].yaxis.set_major_locator(
+            matplotlib.ticker.LogLocator(
+                base = 10.0,
+                subs = (
+                    1.0,
+                    2.0,
+                    5.0,
+                ),
+            ),
+        )
         # FuncFormatter calls the one-line function (lambda) for each
         # tick with its value v and index pos; "%g" % v writes v as a
         # plain number such as 200
-        axes[0].yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, pos: "%g" % v))
+        axes[0].yaxis.set_major_formatter(
+            matplotlib.ticker.FuncFormatter(
+                lambda v, pos: "%g" % v,
+            ),
+        )
         axes[0].yaxis.set_minor_formatter(matplotlib.ticker.NullFormatter())
 
     # the row is glued horizontally, so the clash is between the x
@@ -819,8 +1081,19 @@ def plot_N_cluster(N, N_ref = None, param = None, colorbarlabel = None, richness
     for ax in axes:
         ax.get_xticklabels()
     _hide_glued_edge_ticklabels(
-        [(axes[i], i == 0, i == ncluster-1) for i in range(ncluster)],
-        edges[0], edges[-1], axis = "x", log = not (richness_edges is None))
+        [
+            (
+                axes[i],
+                i == 0,
+                i == ncluster-1,
+            )
+            for i in range(ncluster)
+        ],
+        edges[0],
+        edges[-1],
+        axis = "x",
+        log = not (richness_edges is None),
+    )
 
     # proxy handles (lines without data points) key the curves and
     # the data, since a staircase has no single line to point at
@@ -828,20 +1101,51 @@ def plot_N_cluster(N, N_ref = None, param = None, colorbarlabel = None, richness
     if not (legend is None):
         for e in range(nentry):
             if marker is None:
-                handles.append(matplotlib.lines.Line2D([], [], color = color[e],
-                                   linewidth = linewidth[e % len(linewidth)],
-                                   linestyle = linestyle[e % len(linestyle)]))
+                handles.append(
+                    matplotlib.lines.Line2D(
+                        [],
+                        [],
+                        color = color[e],
+                        linewidth = linewidth[e % len(linewidth)],
+                        linestyle = linestyle[e % len(linestyle)],
+                    ),
+                )
             else:
-                handles.append(matplotlib.lines.Line2D([], [], color = color[e],
-                                   markerfacecolor = 'None', marker = marker[e % len(marker)],
-                                   linestyle = 'None', markersize = markersize))
+                handles.append(
+                    matplotlib.lines.Line2D(
+                        [],
+                        [],
+                        color = color[e],
+                        markerfacecolor = 'None',
+                        marker = marker[e % len(
+                            marker,
+                        )],
+                        linestyle = 'None',
+                        markersize = markersize,
+                    ),
+                )
             labels.append(legend[e])
     if not (data is None or datalabel is None):
-        handles.append(matplotlib.lines.Line2D([], [], color = 'black',
-                           marker = 'o', linestyle = 'None', markersize = markersize))
+        handles.append(
+            matplotlib.lines.Line2D(
+                [],
+                [],
+                color = 'black',
+                marker = 'o',
+                linestyle = 'None',
+                markersize = markersize,
+            ),
+        )
         labels.append(datalabel)
     if handles:
-        _proxy_legend(fig, axes, handles, labels, legendloc, legendfontsize)
+        _proxy_legend(
+            fig,
+            axes,
+            handles,
+            labels,
+            legendloc,
+            legendfontsize,
+        )
 
     # warn=False: outside a notebook, showing a figure on a
     # non-interactive backend would otherwise warn
@@ -851,8 +1155,17 @@ def plot_N_cluster(N, N_ref = None, param = None, colorbarlabel = None, richness
         return (fig, axes)
 
 
-def _lensing_panels(theta_y, y_ref, data, richness, richnesslabel, thetashow,
-                    ylabel, ylabelglued, **options):
+def _lensing_panels(
+    theta_y,  # angular separations of the cluster lensing samples
+    y_ref,  # None, or one such pair used as the ratio reference
+    data,  # None, or (theta, values, errors) in the same layout
+    richness,  # cluster richness bins selected for the plot
+    richnesslabel,  # labels for the cluster richness bins
+    thetashow,  # angular coordinates included in the figure
+    ylabel,  # vertical-axis label
+    ylabelglued,  # vertical-axis label for the joined panels
+    **options,  # every other keyword argument
+):
     """Slices cluster lensing arrays into panels and draws them.
 
     Shared by plot_gammat_cluster_tomo and plot_sigma_cluster_tomo,
@@ -876,7 +1189,12 @@ def _lensing_panels(theta_y, y_ref, data, richness, richnesslabel, thetashow,
       problem), otherwise what _plot_cluster_panels returns.
     """
     (theta, y) = theta_y[0]
-    ntheta, nrichness, ncluster, nsource = np.shape(y)
+    (
+        ntheta,
+        nrichness,
+        ncluster,
+        nsource,
+    ) = np.shape(y)
 
     if ntheta != len(theta):
         print("Bad Input (theta)")
@@ -900,35 +1218,70 @@ def _lensing_panels(theta_y, y_ref, data, richness, richnesslabel, thetashow,
     Y = [np.asarray(g)[:,sel,:,:] for (t, g) in theta_y]
     Y_ref = None if y_ref is None else np.asarray(y_ref[1])[:,sel,:,:]
     if not (data is None):
-        data = (data[0], np.asarray(data[1])[:,sel,:,:],
-                None if data[2] is None else np.asarray(data[2])[:,sel,:,:])
+        data = (
+            data[0],
+            np.asarray(data[1])[:,sel,:,:],
+            None if data[2] is None else np.asarray(data[2])[:,sel,:,:],
+        )
     if richnesslabel is None:
         richnesslabel = [r"$\lambda$ bin %d" % (nl+1) for nl in range(nrichness)]
 
     # bintext[i][j] = "(i+1,j+1)" labels the panel of cluster z bin i
     # (column) and source bin j (row): labels count bins from 1
     return _plot_cluster_panels(
-        X = [np.asarray(t) for (t, g) in theta_y], Y = Y,
-        X_ref = None if y_ref is None else np.asarray(y_ref[0]), Y_ref = Y_ref,
+        X = [np.asarray(t) for (t, g) in theta_y],
+        Y = Y,
+        X_ref = None if y_ref is None else np.asarray(y_ref[0]),
+        Y_ref = Y_ref,
         data = data,
-        bintext = [["$(" + str(i+1) + "," + str(j+1) + ")$" for j in range(nsource)]
-                   for i in range(ncluster)],
+        bintext = [
+            ["$(" + str(i+1) + "," + str(j+1) + ")$" for j in range(nsource)]
+            for i in range(ncluster)
+        ],
         curvelabel = [richnesslabel[nl] for nl in sel],
-        xlabel = r"$\theta$ [arcmin]", ylabel = ylabel, ylabelglued = ylabelglued,
-        xlim = thetashow, **options)
+        xlabel = r"$\theta$ [arcmin]",
+        ylabel = ylabel,
+        ylabelglued = ylabelglued,
+        xlim = thetashow,
+        **options,
+    )
 
 
-def plot_gammat_cluster_tomo(theta_gammat, gammat_ref = None, param = None, colorbarlabel = None,
-                             richness = None, data = None, marker = None,
-                             linestyle = None, linewidth = None, ylim = [0.75,1.25],
-                             cmap = 'gist_rainbow', legend = None, legendloc = None,
-                             richnesslabel = None, richnesslegend = 1, datalabel = None,
-                             yaxislabelsize = 16, yaxisticklabelsize = 10, xaxisticklabelsize = 20,
-                             bintextpos = [0.85, 0.85], bintextsize = 15, figsize = (16, 13),
-                             show = 1, colorbar = 1, colorbarshrink = 0.5, markersize = 3,
-                             thetashow = None, rescale = None, alphatextpos = [0.05, 0.12],
-                             ydecades = 4, ylabel = r"$\alpha\,|\gamma_{t}(\theta)|$",
-                             legendfontsize = None, xaxislabelsize = 16):
+def plot_gammat_cluster_tomo(
+    theta_gammat,  # list of (theta, gammat) pairs, one per list entry
+    gammat_ref = None,  # None, or one (theta, gammat) pair used as the ratio reference
+    param = None,  # list of parameter values
+    colorbarlabel = None,  # colorbar label (LaTeX string), or None
+    richness = None,  # which richness bins are drawn, counted from 0: None
+    data = None,  # measured data points and their uncertainties
+    marker = None,  # list of matplotlib markers
+    linestyle = None,  # line styles for the curves
+    linewidth = None,  # line widths for the curves
+    ylim = [0.75,1.25],  # without gammat_ref, multipliers on each panel's min/max
+    cmap = 'gist_rainbow',  # colormap for the parameter sweep
+    legend = None,  # one label per list entry, or None
+    legendloc = None,  # None (the default) lays the legend right above the panels
+    richnesslabel = None,  # labels for the cluster richness bins
+    richnesslegend = 1,  # None suppresses that legend, which
+    datalabel = None,  # legend label for the measured data
+    yaxislabelsize = 16,  # vertical-axis label size
+    yaxisticklabelsize = 10,  # vertical-axis tick label size
+    xaxisticklabelsize = 20,  # axis-label and tick-number font sizes in points
+    bintextpos = [0.85, 0.85],  # position of the bin annotation in panel coordinates
+    bintextsize = 15,  # text size of the bin annotations
+    figsize = (16, 13),  # matplotlib layout knobs
+    show = 1,  # 1 draws the figure; None returns (fig, axes)
+    colorbar = 1,  # None suppresses the colorbar even with param set
+    colorbarshrink = 0.5,  # scale factor for the colorbar length
+    markersize = 3,  # marker size for the plotted samples
+    thetashow = None,  # x-axis range in arcmin
+    rescale = None,  # 1 multiplies each panel by its own power of ten
+    alphatextpos = [0.05, 0.12],  # angular-bin label position in panel coordinates
+    ydecades = 4,  # with rescale
+    ylabel = r"$\alpha\,|\gamma_{t}(\theta)|$",  # with rescale, the single global y-axis label of the glued grid
+    legendfontsize = None,  # legend text size
+    xaxislabelsize = 16,  # horizontal-axis label size
+):
     """Panel grid of the cluster tangential shear gamma_t(theta).
 
     One panel per (cluster z bin, source bin) pair: columns are
@@ -1020,31 +1373,78 @@ def plot_gammat_cluster_tomo(theta_gammat, gammat_ref = None, param = None, colo
       (one per cluster z bin) with a single source bin.
     """
     return _lensing_panels(
-        theta_gammat, gammat_ref, data, richness, richnesslabel, thetashow,
-        ylabel = r"$|\gamma_{t}(\theta)|$", ylabelglued = ylabel,
-        param = param, colorbarlabel = colorbarlabel, marker = marker,
-        linestyle = linestyle, linewidth = linewidth, ylim = ylim, cmap = cmap,
-        legend = legend, legendloc = legendloc, richnesslegend = richnesslegend,
-        datalabel = datalabel, yaxislabelsize = yaxislabelsize,
+        theta_gammat,
+        gammat_ref,
+        data,
+        richness,
+        richnesslabel,
+        thetashow,
+        ylabel = r"$|\gamma_{t}(\theta)|$",
+        ylabelglued = ylabel,
+        param = param,
+        colorbarlabel = colorbarlabel,
+        marker = marker,
+        linestyle = linestyle,
+        linewidth = linewidth,
+        ylim = ylim,
+        cmap = cmap,
+        legend = legend,
+        legendloc = legendloc,
+        richnesslegend = richnesslegend,
+        datalabel = datalabel,
+        yaxislabelsize = yaxislabelsize,
         yaxisticklabelsize = yaxisticklabelsize,
-        xaxisticklabelsize = xaxisticklabelsize, xaxislabelsize = xaxislabelsize,
-        bintextpos = bintextpos, bintextsize = bintextsize, figsize = figsize,
-        show = show, colorbar = colorbar, colorbarshrink = colorbarshrink,
-        markersize = markersize, rescale = rescale, alphatextpos = alphatextpos,
-        ydecades = ydecades, legendfontsize = legendfontsize)
+        xaxisticklabelsize = xaxisticklabelsize,
+        xaxislabelsize = xaxislabelsize,
+        bintextpos = bintextpos,
+        bintextsize = bintextsize,
+        figsize = figsize,
+        show = show,
+        colorbar = colorbar,
+        colorbarshrink = colorbarshrink,
+        markersize = markersize,
+        rescale = rescale,
+        alphatextpos = alphatextpos,
+        ydecades = ydecades,
+        legendfontsize = legendfontsize,
+    )
 
 
-def plot_sigma_cluster_tomo(theta_sigma, sigma_ref = None, param = None, colorbarlabel = None,
-                            richness = None, data = None, marker = None,
-                            linestyle = None, linewidth = None, ylim = [0.75,1.25],
-                            cmap = 'gist_rainbow', legend = None, legendloc = None,
-                            richnesslabel = None, richnesslegend = 1, datalabel = None,
-                            yaxislabelsize = 16, yaxisticklabelsize = 10, xaxisticklabelsize = 20,
-                            bintextpos = [0.85, 0.85], bintextsize = 15, figsize = (16, 13),
-                            show = 1, colorbar = 1, colorbarshrink = 0.5, markersize = 3,
-                            thetashow = None, rescale = None, alphatextpos = [0.05, 0.12],
-                            ydecades = 4, ylabel = r"$\alpha\,|\Sigma(\theta)|$",
-                            legendfontsize = None, xaxislabelsize = 16):
+def plot_sigma_cluster_tomo(
+    theta_sigma,  # list of (theta, sigma) pairs, one per list entry
+    sigma_ref = None,  # None, or one (theta, sigma) pair used as the ratio reference
+    param = None,  # parameter values indexing the plotted curves
+    colorbarlabel = None,  # text labeling the parameter colorbar
+    richness = None,  # cluster richness bins selected for the plot
+    data = None,  # measured data points and their uncertainties
+    marker = None,  # marker symbols for the plotted curves
+    linestyle = None,  # line styles for the curves
+    linewidth = None,  # line widths for the curves
+    ylim = [0.75,1.25],  # limits on the displayed vertical coordinate
+    cmap = 'gist_rainbow',  # colormap for the parameter sweep
+    legend = None,  # curve labels used in the legend
+    legendloc = None,  # position of the legend
+    richnesslabel = None,  # labels for the cluster richness bins
+    richnesslegend = 1,  # show the legend identifying richness bins
+    datalabel = None,  # legend label for the measured data
+    yaxislabelsize = 16,  # vertical-axis label size
+    yaxisticklabelsize = 10,  # vertical-axis tick label size
+    xaxisticklabelsize = 20,  # horizontal-axis tick label size
+    bintextpos = [0.85, 0.85],  # position of the bin annotation in panel coordinates
+    bintextsize = 15,  # text size of the bin annotations
+    figsize = (16, 13),  # figure dimensions in inches
+    show = 1,  # display the finished figure
+    colorbar = 1,  # colorbar identifying the parameter values
+    colorbarshrink = 0.5,  # scale factor for the colorbar length
+    markersize = 3,  # marker size for the plotted samples
+    thetashow = None,  # angular coordinates included in the figure
+    rescale = None,  # 1 glues the absolute panels with a per-panel power of ten alpha
+    alphatextpos = [0.05, 0.12],  # angular-bin label position in panel coordinates
+    ydecades = 4,  # number of decades shown on the vertical axis
+    ylabel = r"$\alpha\,|\Sigma(\theta)|$",  # vertical-axis label
+    legendfontsize = None,  # legend text size
+    xaxislabelsize = 16,  # horizontal-axis label size
+):
     """Panel grid of the cluster lensing statistic Sigma(theta).
 
     Sigma = Y gamma_t is cluster lensing as the data vector holds
@@ -1106,21 +1506,47 @@ def plot_sigma_cluster_tomo(theta_sigma, sigma_ref = None, param = None, colorba
       (one per cluster z bin) with a single source bin.
     """
     return _lensing_panels(
-        theta_sigma, sigma_ref, data, richness, richnesslabel, thetashow,
-        ylabel = r"$|\Sigma(\theta)|$", ylabelglued = ylabel,
-        param = param, colorbarlabel = colorbarlabel, marker = marker,
-        linestyle = linestyle, linewidth = linewidth, ylim = ylim, cmap = cmap,
-        legend = legend, legendloc = legendloc, richnesslegend = richnesslegend,
-        datalabel = datalabel, yaxislabelsize = yaxislabelsize,
+        theta_sigma,
+        sigma_ref,
+        data,
+        richness,
+        richnesslabel,
+        thetashow,
+        ylabel = r"$|\Sigma(\theta)|$",
+        ylabelglued = ylabel,
+        param = param,
+        colorbarlabel = colorbarlabel,
+        marker = marker,
+        linestyle = linestyle,
+        linewidth = linewidth,
+        ylim = ylim,
+        cmap = cmap,
+        legend = legend,
+        legendloc = legendloc,
+        richnesslegend = richnesslegend,
+        datalabel = datalabel,
+        yaxislabelsize = yaxislabelsize,
         yaxisticklabelsize = yaxisticklabelsize,
-        xaxisticklabelsize = xaxisticklabelsize, xaxislabelsize = xaxislabelsize,
-        bintextpos = bintextpos, bintextsize = bintextsize, figsize = figsize,
-        show = show, colorbar = colorbar, colorbarshrink = colorbarshrink,
-        markersize = markersize, rescale = rescale, alphatextpos = alphatextpos,
-        ydecades = ydecades, legendfontsize = legendfontsize)
+        xaxisticklabelsize = xaxisticklabelsize,
+        xaxislabelsize = xaxislabelsize,
+        bintextpos = bintextpos,
+        bintextsize = bintextsize,
+        figsize = figsize,
+        show = show,
+        colorbar = colorbar,
+        colorbarshrink = colorbarshrink,
+        markersize = markersize,
+        rescale = rescale,
+        alphatextpos = alphatextpos,
+        ydecades = ydecades,
+        legendfontsize = legendfontsize,
+    )
 
 
-def _richness_pairs(nrichness, pairs):
+def _richness_pairs(
+    nrichness,  # number of richness bins
+    pairs,  # tomographic bin pairs to display
+):
     """The richness pairs a cluster-clustering figure draws.
 
     Arguments:
@@ -1135,12 +1561,24 @@ def _richness_pairs(nrichness, pairs):
     if pairs is None:
         return [(nl, nl) for nl in range(nrichness)]
     sel = [(int(p[0]), int(p[1])) for p in pairs]
-    if len(sel) == 0 or min(min(p) for p in sel) < 0 or max(max(p) for p in sel) >= nrichness:
+    if (
+        len(sel) == 0 or min(min(p) for p in sel) < 0
+            or max(max(p) for p in sel) >= nrichness
+    ):
         return None
     return sel
 
 
-def _cc_panels(X, y, X_ref, y_ref, data, pairs, richnesslabel, **options):
+def _cc_panels(
+    X,  # list of 1D arrays, the x axis (theta or ell) of each list entry
+    y,  # list of 4D arrays
+    X_ref,  # sample coordinates of the reference prediction
+    y_ref,  # reference observable values
+    data,  # None, or (x, values, errors) in the same layout
+    pairs,  # tomographic bin pairs to display
+    richnesslabel,  # labels for the cluster richness bins
+    **options,  # every other keyword argument
+):
     """Slices cluster-clustering arrays into one row of panels.
 
     Shared by plot_wcc_tomo and plot_C_cc_tomo_limber.
@@ -1162,7 +1600,12 @@ def _cc_panels(X, y, X_ref, y_ref, data, pairs, richnesslabel, **options):
       0 on malformed input caught here (a printed message names the
       problem), otherwise what _plot_cluster_panels returns.
     """
-    nx, nrichness, nrichness2, ncluster = np.shape(y[0])
+    (
+        nx,
+        nrichness,
+        nrichness2,
+        ncluster,
+    ) = np.shape(y[0])
     if nrichness != nrichness2:
         print("Bad Input (number of richness bins 1/2)")
         return 0
@@ -1185,30 +1628,63 @@ def _cc_panels(X, y, X_ref, y_ref, data, pairs, richnesslabel, **options):
         return np.stack([a[:,p,q,:] for (p, q) in sel], axis = 1)[:,:,:,None]
 
     if not (data is None):
-        data = (data[0], panels(data[1]), None if data[2] is None else panels(data[2]))
+        data = (
+            data[0],
+            panels(data[1]),
+            None if data[2] is None else panels(data[2]),
+        )
     if richnesslabel is None:
         richnesslabel = [r"$\lambda$ bins $(%d,%d)$" % (p+1, q+1) for (p, q) in sel]
 
     # bintext[i] = ["(i+1)"]: the label of cluster z bin i (column),
     # in a list of one because the figure has a single row
     return _plot_cluster_panels(
-        X = X, Y = [panels(a) for a in y],
-        X_ref = X_ref, Y_ref = None if y_ref is None else panels(y_ref), data = data,
+        X = X,
+        Y = [panels(a) for a in y],
+        X_ref = X_ref,
+        Y_ref = None if y_ref is None else panels(y_ref),
+        data = data,
         bintext = [["$(" + str(i+1) + ")$"] for i in range(ncluster)],
-        curvelabel = richnesslabel, **options)
+        curvelabel = richnesslabel,
+        **options,
+    )
 
 
-def plot_wcc_tomo(theta_wcc, theta_wcc_ref = None, param = None, colorbarlabel = None,
-                  pairs = None, data = None, marker = None,
-                  linestyle = None, linewidth = None, ylim = [0.75,1.25],
-                  cmap = 'gist_rainbow', legend = None, legendloc = None,
-                  richnesslabel = None, richnesslegend = 1, datalabel = None,
-                  yaxislabelsize = 16, yaxisticklabelsize = 10, xaxisticklabelsize = 20,
-                  bintextpos = [0.85, 0.85], bintextsize = 15, figsize = (16, 5),
-                  show = 1, colorbar = 1, colorbarshrink = 1.0, markersize = 3,
-                  thetashow = None, rescale = None, alphatextpos = [0.05, 0.12],
-                  ydecades = 4, ylabel = r"$\alpha\,|w_{cc}(\theta)|$",
-                  legendfontsize = None, xaxislabelsize = 16):
+def plot_wcc_tomo(
+    theta_wcc,  # list of (theta, wcc) pairs, one per list entry
+    theta_wcc_ref = None,  # None, or one (theta, wcc) pair used as the ratio reference
+    param = None,  # parameter values indexing the plotted curves
+    colorbarlabel = None,  # text labeling the parameter colorbar
+    pairs = None,  # which richness pairs are drawn
+    data = None,  # measured data points and their uncertainties
+    marker = None,  # marker symbols for the plotted curves
+    linestyle = None,  # line styles for the curves
+    linewidth = None,  # line widths for the curves
+    ylim = [0.75,1.25],  # limits on the displayed vertical coordinate
+    cmap = 'gist_rainbow',  # colormap for the parameter sweep
+    legend = None,  # curve labels used in the legend
+    legendloc = None,  # position of the legend
+    richnesslabel = None,  # one label per drawn pair for the legend of the line styles
+    richnesslegend = 1,  # None suppresses that legend, which
+    datalabel = None,  # legend label for the measured data
+    yaxislabelsize = 16,  # vertical-axis label size
+    yaxisticklabelsize = 10,  # vertical-axis tick label size
+    xaxisticklabelsize = 20,  # horizontal-axis tick label size
+    bintextpos = [0.85, 0.85],  # position of the bin annotation in panel coordinates
+    bintextsize = 15,  # text size of the bin annotations
+    figsize = (16, 5),  # figure dimensions in inches
+    show = 1,  # display the finished figure
+    colorbar = 1,  # colorbar identifying the parameter values
+    colorbarshrink = 1.0,  # scale factor for the colorbar length
+    markersize = 3,  # marker size for the plotted samples
+    thetashow = None,  # x-axis range in arcmin
+    rescale = None,  # 1 multiplies each panel by its own power of ten
+    alphatextpos = [0.05, 0.12],  # angular-bin label position in panel coordinates
+    ydecades = 4,  # number of decades shown on the vertical axis
+    ylabel = r"$\alpha\,|w_{cc}(\theta)|$",  # vertical-axis label
+    legendfontsize = None,  # legend text size
+    xaxislabelsize = 16,  # horizontal-axis label size
+):
     """One panel per cluster z bin of the cluster clustering w_cc.
 
     The panels show the auto-correlation of each cluster redshift
@@ -1273,25 +1749,50 @@ def plot_wcc_tomo(theta_wcc, theta_wcc_ref = None, param = None, colorbarlabel =
         thetashow = [np.min(theta), np.max(theta)]
 
     return _cc_panels(
-        [np.asarray(t) for (t, w) in theta_wcc], [w for (t, w) in theta_wcc],
+        [np.asarray(t) for (t, w) in theta_wcc],
+        [w for (t, w) in theta_wcc],
         None if theta_wcc_ref is None else np.asarray(theta_wcc_ref[0]),
         None if theta_wcc_ref is None else theta_wcc_ref[1],
-        data, pairs, richnesslabel,
-        xlabel = r"$\theta$ [arcmin]", ylabel = r"$|w_{cc}(\theta)|$",
-        ylabelglued = ylabel, xlim = thetashow,
-        param = param, colorbarlabel = colorbarlabel, marker = marker,
-        linestyle = linestyle, linewidth = linewidth, ylim = ylim, cmap = cmap,
-        legend = legend, legendloc = legendloc, richnesslegend = richnesslegend,
-        datalabel = datalabel, yaxislabelsize = yaxislabelsize,
+        data,
+        pairs,
+        richnesslabel,
+        xlabel = r"$\theta$ [arcmin]",
+        ylabel = r"$|w_{cc}(\theta)|$",
+        ylabelglued = ylabel,
+        xlim = thetashow,
+        param = param,
+        colorbarlabel = colorbarlabel,
+        marker = marker,
+        linestyle = linestyle,
+        linewidth = linewidth,
+        ylim = ylim,
+        cmap = cmap,
+        legend = legend,
+        legendloc = legendloc,
+        richnesslegend = richnesslegend,
+        datalabel = datalabel,
+        yaxislabelsize = yaxislabelsize,
         yaxisticklabelsize = yaxisticklabelsize,
-        xaxisticklabelsize = xaxisticklabelsize, xaxislabelsize = xaxislabelsize,
-        bintextpos = bintextpos, bintextsize = bintextsize, figsize = figsize,
-        show = show, colorbar = colorbar, colorbarshrink = colorbarshrink,
-        markersize = markersize, rescale = rescale, alphatextpos = alphatextpos,
-        ydecades = ydecades, legendfontsize = legendfontsize)
+        xaxisticklabelsize = xaxisticklabelsize,
+        xaxislabelsize = xaxislabelsize,
+        bintextpos = bintextpos,
+        bintextsize = bintextsize,
+        figsize = figsize,
+        show = show,
+        colorbar = colorbar,
+        colorbarshrink = colorbarshrink,
+        markersize = markersize,
+        rescale = rescale,
+        alphatextpos = alphatextpos,
+        ydecades = ydecades,
+        legendfontsize = legendfontsize,
+    )
 
 
-def _cg_pairs(y, pairs):
+def _cg_pairs(
+    y,  # list of 4D arrays
+    pairs,  # None (every pair that is not identically zero in every entry)
+):
     """The (cluster z bin, lens bin) pairs a cluster x galaxy figure draws.
 
     Arguments:
@@ -1305,15 +1806,24 @@ def _cg_pairs(y, pairs):
       list of (int, int), or None when no pair is left or a pair
       falls outside the array.
     """
-    nx, nrichness, ncluster, nlens = np.shape(y[0])
+    (
+        nx,
+        nrichness,
+        ncluster,
+        nlens,
+    ) = np.shape(y[0])
     if pairs is None:
         # the wrappers fill only the pairs of the dataset (its
         # cg_lens_bins) and leave the others identically zero. The
         # comprehension runs i over cluster z bins (outer loop) and g
         # over lens bins (inner loop), and keeps (i, g) when at least
         # one list entry is nonzero somewhere in that pair.
-        sel = [(i, g) for i in range(ncluster) for g in range(nlens)
-               if any(np.any(np.asarray(a)[:,:,i,g]) for a in y)]
+        sel = [
+            (i, g)
+            for i in range(ncluster)
+            for g in range(nlens)
+            if any(np.any(np.asarray(a)[:,:,i,g]) for a in y)
+        ]
     else:
         sel = [(int(p[0]), int(p[1])) for p in pairs]
         if any(i < 0 or i >= ncluster or g < 0 or g >= nlens for (i, g) in sel):
@@ -1321,7 +1831,17 @@ def _cg_pairs(y, pairs):
     return sel if len(sel) > 0 else None
 
 
-def _cg_panels(X, y, X_ref, y_ref, data, richness, pairs, richnesslabel, **options):
+def _cg_panels(
+    X,  # list of 1D arrays, the x axis (theta or ell) of each list entry
+    y,  # list of 4D arrays
+    X_ref,  # sample coordinates of the reference prediction
+    y_ref,  # reference observable values
+    data,  # None, or (x, values, errors) in the same layout
+    richness,  # cluster richness bins selected for the plot
+    pairs,  # tomographic bin pairs to display
+    richnesslabel,  # labels for the cluster richness bins
+    **options,  # every other keyword argument
+):
     """Slices cluster x galaxy arrays into one row of panels.
 
     Shared by plot_wcg_tomo and plot_C_cg_tomo_limber.
@@ -1343,7 +1863,12 @@ def _cg_panels(X, y, X_ref, y_ref, data, richness, pairs, richnesslabel, **optio
       0 on malformed input caught here (a printed message names the
       problem), otherwise what _plot_cluster_panels returns.
     """
-    nx, nrichness, ncluster, nlens = np.shape(y[0])
+    (
+        nx,
+        nrichness,
+        ncluster,
+        nlens,
+    ) = np.shape(y[0])
     sel = _select_bins(nrichness, richness)
     if sel is None:
         print("Bad Input (richness bin outside the array)")
@@ -1367,30 +1892,64 @@ def _cg_panels(X, y, X_ref, y_ref, data, richness, pairs, richnesslabel, **optio
         return np.stack([a[:,:,i,g] for (i, g) in cg], axis = 2)[:,:,:,None]
 
     if not (data is None):
-        data = (data[0], panels(data[1]), None if data[2] is None else panels(data[2]))
+        data = (
+            data[0],
+            panels(data[1]),
+            None if data[2] is None else panels(data[2]),
+        )
     if richnesslabel is None:
         richnesslabel = [r"$\lambda$ bin %d" % (nl+1) for nl in range(nrichness)]
 
     # bintext[k] = ["(i+1,g+1)"] for the k-th drawn pair (i, g): one
     # label per column, in a list of one because there is one row
     return _plot_cluster_panels(
-        X = X, Y = [panels(a) for a in y],
-        X_ref = X_ref, Y_ref = None if y_ref is None else panels(y_ref), data = data,
+        X = X,
+        Y = [panels(a) for a in y],
+        X_ref = X_ref,
+        Y_ref = None if y_ref is None else panels(y_ref),
+        data = data,
         bintext = [["$(" + str(i+1) + "," + str(g+1) + ")$"] for (i, g) in cg],
-        curvelabel = [richnesslabel[nl] for nl in sel], **options)
+        curvelabel = [richnesslabel[nl] for nl in sel],
+        **options,
+    )
 
 
-def plot_wcg_tomo(theta_wcg, theta_wcg_ref = None, param = None, colorbarlabel = None,
-                  richness = None, pairs = None, data = None, marker = None,
-                  linestyle = None, linewidth = None, ylim = [0.75,1.25],
-                  cmap = 'gist_rainbow', legend = None, legendloc = None,
-                  richnesslabel = None, richnesslegend = 1, datalabel = None,
-                  yaxislabelsize = 16, yaxisticklabelsize = 10, xaxisticklabelsize = 20,
-                  bintextpos = [0.85, 0.85], bintextsize = 15, figsize = (16, 5),
-                  show = 1, colorbar = 1, colorbarshrink = 1.0, markersize = 3,
-                  thetashow = None, rescale = None, alphatextpos = [0.05, 0.12],
-                  ydecades = 4, ylabel = r"$\alpha\,|w_{cg}(\theta)|$",
-                  legendfontsize = None, xaxislabelsize = 16):
+def plot_wcg_tomo(
+    theta_wcg,  # list of (theta, wcg) pairs, one per list entry
+    theta_wcg_ref = None,  # None, or one (theta, wcg) pair used as the ratio reference
+    param = None,  # parameter values indexing the plotted curves
+    colorbarlabel = None,  # text labeling the parameter colorbar
+    richness = None,  # which richness bins are drawn, counted from 0: None
+    pairs = None,  # which (cluster z bin, lens bin) pairs get a panel
+    data = None,  # measured data points and their uncertainties
+    marker = None,  # marker symbols for the plotted curves
+    linestyle = None,  # line styles for the curves
+    linewidth = None,  # line widths for the curves
+    ylim = [0.75,1.25],  # limits on the displayed vertical coordinate
+    cmap = 'gist_rainbow',  # colormap for the parameter sweep
+    legend = None,  # curve labels used in the legend
+    legendloc = None,  # position of the legend
+    richnesslabel = None,  # labels for the cluster richness bins
+    richnesslegend = 1,  # show the legend identifying richness bins
+    datalabel = None,  # legend label for the measured data
+    yaxislabelsize = 16,  # vertical-axis label size
+    yaxisticklabelsize = 10,  # vertical-axis tick label size
+    xaxisticklabelsize = 20,  # horizontal-axis tick label size
+    bintextpos = [0.85, 0.85],  # position of the bin annotation in panel coordinates
+    bintextsize = 15,  # text size of the bin annotations
+    figsize = (16, 5),  # figure dimensions in inches
+    show = 1,  # display the finished figure
+    colorbar = 1,  # colorbar identifying the parameter values
+    colorbarshrink = 1.0,  # scale factor for the colorbar length
+    markersize = 3,  # marker size for the plotted samples
+    thetashow = None,  # x-axis range in arcmin
+    rescale = None,  # 1 multiplies each panel by its own power of ten
+    alphatextpos = [0.05, 0.12],  # angular-bin label position in panel coordinates
+    ydecades = 4,  # number of decades shown on the vertical axis
+    ylabel = r"$\alpha\,|w_{cg}(\theta)|$",  # vertical-axis label
+    legendfontsize = None,  # legend text size
+    xaxislabelsize = 16,  # horizontal-axis label size
+):
     """One panel per (cluster z, lens) pair of cluster x galaxy w_cg.
 
     Only the pairs the dataset holds get a panel (one row), and the
@@ -1452,35 +2011,82 @@ def plot_wcg_tomo(theta_wcg, theta_wcg_ref = None, param = None, colorbarlabel =
         thetashow = [np.min(theta), np.max(theta)]
 
     return _cg_panels(
-        [np.asarray(t) for (t, w) in theta_wcg], [w for (t, w) in theta_wcg],
+        [np.asarray(t) for (t, w) in theta_wcg],
+        [w for (t, w) in theta_wcg],
         None if theta_wcg_ref is None else np.asarray(theta_wcg_ref[0]),
         None if theta_wcg_ref is None else theta_wcg_ref[1],
-        data, richness, pairs, richnesslabel,
-        xlabel = r"$\theta$ [arcmin]", ylabel = r"$|w_{cg}(\theta)|$",
-        ylabelglued = ylabel, xlim = thetashow,
-        param = param, colorbarlabel = colorbarlabel, marker = marker,
-        linestyle = linestyle, linewidth = linewidth, ylim = ylim, cmap = cmap,
-        legend = legend, legendloc = legendloc, richnesslegend = richnesslegend,
-        datalabel = datalabel, yaxislabelsize = yaxislabelsize,
+        data,
+        richness,
+        pairs,
+        richnesslabel,
+        xlabel = r"$\theta$ [arcmin]",
+        ylabel = r"$|w_{cg}(\theta)|$",
+        ylabelglued = ylabel,
+        xlim = thetashow,
+        param = param,
+        colorbarlabel = colorbarlabel,
+        marker = marker,
+        linestyle = linestyle,
+        linewidth = linewidth,
+        ylim = ylim,
+        cmap = cmap,
+        legend = legend,
+        legendloc = legendloc,
+        richnesslegend = richnesslegend,
+        datalabel = datalabel,
+        yaxislabelsize = yaxislabelsize,
         yaxisticklabelsize = yaxisticklabelsize,
-        xaxisticklabelsize = xaxisticklabelsize, xaxislabelsize = xaxislabelsize,
-        bintextpos = bintextpos, bintextsize = bintextsize, figsize = figsize,
-        show = show, colorbar = colorbar, colorbarshrink = colorbarshrink,
-        markersize = markersize, rescale = rescale, alphatextpos = alphatextpos,
-        ydecades = ydecades, legendfontsize = legendfontsize)
+        xaxisticklabelsize = xaxisticklabelsize,
+        xaxislabelsize = xaxislabelsize,
+        bintextpos = bintextpos,
+        bintextsize = bintextsize,
+        figsize = figsize,
+        show = show,
+        colorbar = colorbar,
+        colorbarshrink = colorbarshrink,
+        markersize = markersize,
+        rescale = rescale,
+        alphatextpos = alphatextpos,
+        ydecades = ydecades,
+        legendfontsize = legendfontsize,
+    )
 
 
-def plot_C_cs_tomo_limber(ell, C_cs, C_cs_ref = None, param = None, colorbarlabel = None,
-                          lmin = 30, lmax = 1500, richness = None, marker = None,
-                          linestyle = None, linewidth = None, ylim = [0.75,1.25],
-                          cmap = 'gist_rainbow', legend = None, legendloc = None,
-                          richnesslabel = None, richnesslegend = 1,
-                          yaxislabelsize = 16, yaxisticklabelsize = 10, xaxisticklabelsize = 20,
-                          bintextpos = [0.85, 0.85], bintextsize = 15, figsize = (16, 13),
-                          show = 1, colorbar = 1, colorbarshrink = 0.5, markersize = 3,
-                          rescale = None, alphatextpos = [0.05, 0.12], ydecades = 4,
-                          ylabel = r"$\alpha\,|C_{\ell}^{cs}|$", legendfontsize = None,
-                          xaxislabelsize = 16):
+def plot_C_cs_tomo_limber(
+    ell,  # 1D array of multipoles, shared by every C_cs entry
+    C_cs,  # list of 4D arrays
+    C_cs_ref = None,  # None, or one such array used as the ratio reference
+    param = None,  # parameter values indexing the plotted curves
+    colorbarlabel = None,  # text labeling the parameter colorbar
+    lmin = 30,  # minimum multipole shown
+    lmax = 1500,  # maximum multipole shown
+    richness = None,  # cluster richness bins selected for the plot
+    marker = None,  # marker symbols for the plotted curves
+    linestyle = None,  # line styles for the curves
+    linewidth = None,  # line widths for the curves
+    ylim = [0.75,1.25],  # limits on the displayed vertical coordinate
+    cmap = 'gist_rainbow',  # colormap for the parameter sweep
+    legend = None,  # curve labels used in the legend
+    legendloc = None,  # position of the legend
+    richnesslabel = None,  # labels for the cluster richness bins
+    richnesslegend = 1,  # show the legend identifying richness bins
+    yaxislabelsize = 16,  # vertical-axis label size
+    yaxisticklabelsize = 10,  # vertical-axis tick label size
+    xaxisticklabelsize = 20,  # horizontal-axis tick label size
+    bintextpos = [0.85, 0.85],  # position of the bin annotation in panel coordinates
+    bintextsize = 15,  # text size of the bin annotations
+    figsize = (16, 13),  # figure dimensions in inches
+    show = 1,  # display the finished figure
+    colorbar = 1,  # colorbar identifying the parameter values
+    colorbarshrink = 0.5,  # scale factor for the colorbar length
+    markersize = 3,  # marker size for the plotted samples
+    rescale = None,  # 1 glues the absolute panels with a per-panel power of ten alpha
+    alphatextpos = [0.05, 0.12],  # angular-bin label position in panel coordinates
+    ydecades = 4,  # number of decades shown on the vertical axis
+    ylabel = r"$\alpha\,|C_{\ell}^{cs}|$",  # vertical-axis label
+    legendfontsize = None,  # legend text size
+    xaxislabelsize = 16,  # horizontal-axis label size
+):
     """Panel grid of the cluster-lensing angular power spectra C_cs.
 
     The harmonic-space counterpart of plot_gammat_cluster_tomo, on
@@ -1515,7 +2121,12 @@ def plot_C_cs_tomo_limber(ell, C_cs, C_cs_ref = None, param = None, colorbarlabe
       the 2D array of panels, [source bin, cluster z bin], or 1D
       (one per cluster z bin) with a single source bin.
     """
-    nell, nrichness, ncluster, nsource = np.shape(C_cs[0])
+    (
+        nell,
+        nrichness,
+        ncluster,
+        nsource,
+    ) = np.shape(C_cs[0])
     if nell != len(ell):
         print("Bad Input (number of ell)")
         return 0
@@ -1535,38 +2146,84 @@ def plot_C_cs_tomo_limber(ell, C_cs, C_cs_ref = None, param = None, colorbarlabe
     # labels column i and row j as "(i+1,j+1)", counted from 1.
     ell = np.asarray(ell)
     return _plot_cluster_panels(
-        X = [ell for Cl in C_cs], Y = [np.asarray(Cl)[:,sel,:,:] for Cl in C_cs],
+        X = [ell for Cl in C_cs],
+        Y = [np.asarray(Cl)[:,sel,:,:] for Cl in C_cs],
         X_ref = None if C_cs_ref is None else ell,
         Y_ref = None if C_cs_ref is None else np.asarray(C_cs_ref)[:,sel,:,:],
         data = None,
-        bintext = [["$(" + str(i+1) + "," + str(j+1) + ")$" for j in range(nsource)]
-                   for i in range(ncluster)],
+        bintext = [
+            ["$(" + str(i+1) + "," + str(j+1) + ")$" for j in range(nsource)]
+            for i in range(ncluster)
+        ],
         curvelabel = [richnesslabel[nl] for nl in sel],
-        xlabel = r"$\ell$", ylabel = r"$|C_{\ell}^{cs}|$", ylabelglued = ylabel,
+        xlabel = r"$\ell$",
+        ylabel = r"$|C_{\ell}^{cs}|$",
+        ylabelglued = ylabel,
         xlim = [lmin, lmax],
-        param = param, colorbarlabel = colorbarlabel, marker = marker,
-        linestyle = linestyle, linewidth = linewidth, ylim = ylim, cmap = cmap,
-        legend = legend, legendloc = legendloc, richnesslegend = richnesslegend,
-        datalabel = None, yaxislabelsize = yaxislabelsize,
+        param = param,
+        colorbarlabel = colorbarlabel,
+        marker = marker,
+        linestyle = linestyle,
+        linewidth = linewidth,
+        ylim = ylim,
+        cmap = cmap,
+        legend = legend,
+        legendloc = legendloc,
+        richnesslegend = richnesslegend,
+        datalabel = None,
+        yaxislabelsize = yaxislabelsize,
         yaxisticklabelsize = yaxisticklabelsize,
-        xaxisticklabelsize = xaxisticklabelsize, xaxislabelsize = xaxislabelsize,
-        bintextpos = bintextpos, bintextsize = bintextsize, figsize = figsize,
-        show = show, colorbar = colorbar, colorbarshrink = colorbarshrink,
-        markersize = markersize, rescale = rescale, alphatextpos = alphatextpos,
-        ydecades = ydecades, legendfontsize = legendfontsize)
+        xaxisticklabelsize = xaxisticklabelsize,
+        xaxislabelsize = xaxislabelsize,
+        bintextpos = bintextpos,
+        bintextsize = bintextsize,
+        figsize = figsize,
+        show = show,
+        colorbar = colorbar,
+        colorbarshrink = colorbarshrink,
+        markersize = markersize,
+        rescale = rescale,
+        alphatextpos = alphatextpos,
+        ydecades = ydecades,
+        legendfontsize = legendfontsize,
+    )
 
 
-def plot_C_cc_tomo_limber(ell, C_cc, C_cc_ref = None, param = None, colorbarlabel = None,
-                          lmin = 30, lmax = 1500, pairs = None, marker = None,
-                          linestyle = None, linewidth = None, ylim = [0.75,1.25],
-                          cmap = 'gist_rainbow', legend = None, legendloc = None,
-                          richnesslabel = None, richnesslegend = 1,
-                          yaxislabelsize = 16, yaxisticklabelsize = 10, xaxisticklabelsize = 20,
-                          bintextpos = [0.85, 0.85], bintextsize = 15, figsize = (16, 5),
-                          show = 1, colorbar = 1, colorbarshrink = 1.0, markersize = 3,
-                          rescale = None, alphatextpos = [0.05, 0.12], ydecades = 4,
-                          ylabel = r"$\alpha\,|C_{\ell}^{cc}|$", legendfontsize = None,
-                          xaxislabelsize = 16):
+def plot_C_cc_tomo_limber(
+    ell,  # 1D array of multipoles, shared by every C_cc entry
+    C_cc,  # list of 4D arrays
+    C_cc_ref = None,  # None, or one such array used as the ratio reference
+    param = None,  # parameter values indexing the plotted curves
+    colorbarlabel = None,  # text labeling the parameter colorbar
+    lmin = 30,  # minimum multipole shown
+    lmax = 1500,  # maximum multipole shown
+    pairs = None,  # which richness pairs are drawn
+    marker = None,  # marker symbols for the plotted curves
+    linestyle = None,  # line styles for the curves
+    linewidth = None,  # line widths for the curves
+    ylim = [0.75,1.25],  # limits on the displayed vertical coordinate
+    cmap = 'gist_rainbow',  # colormap for the parameter sweep
+    legend = None,  # curve labels used in the legend
+    legendloc = None,  # position of the legend
+    richnesslabel = None,  # one label per drawn pair for the legend of the line styles
+    richnesslegend = 1,  # show the legend identifying richness bins
+    yaxislabelsize = 16,  # vertical-axis label size
+    yaxisticklabelsize = 10,  # vertical-axis tick label size
+    xaxisticklabelsize = 20,  # horizontal-axis tick label size
+    bintextpos = [0.85, 0.85],  # position of the bin annotation in panel coordinates
+    bintextsize = 15,  # text size of the bin annotations
+    figsize = (16, 5),  # figure dimensions in inches
+    show = 1,  # display the finished figure
+    colorbar = 1,  # colorbar identifying the parameter values
+    colorbarshrink = 1.0,  # scale factor for the colorbar length
+    markersize = 3,  # marker size for the plotted samples
+    rescale = None,  # enable the per-panel power-of-ten scaling
+    alphatextpos = [0.05, 0.12],  # angular-bin label position in panel coordinates
+    ydecades = 4,  # number of decades shown on the vertical axis
+    ylabel = r"$\alpha\,|C_{\ell}^{cc}|$",  # vertical-axis label
+    legendfontsize = None,  # legend text size
+    xaxislabelsize = 16,  # horizontal-axis label size
+):
     """One panel per cluster z bin of the cluster-clustering spectra.
 
     The harmonic-space counterpart of plot_wcc_tomo: the panels
@@ -1610,33 +2267,82 @@ def plot_C_cc_tomo_limber(ell, C_cc, C_cc_ref = None, param = None, colorbarlabe
 
     ell = np.asarray(ell)
     return _cc_panels(
-        [ell for Cl in C_cc], C_cc, None if C_cc_ref is None else ell, C_cc_ref,
-        None, pairs, richnesslabel,
-        xlabel = r"$\ell$", ylabel = r"$|C_{\ell}^{cc}|$",
-        ylabelglued = ylabel, xlim = [lmin, lmax],
-        param = param, colorbarlabel = colorbarlabel, marker = marker,
-        linestyle = linestyle, linewidth = linewidth, ylim = ylim, cmap = cmap,
-        legend = legend, legendloc = legendloc, richnesslegend = richnesslegend,
-        datalabel = None, yaxislabelsize = yaxislabelsize,
+        [ell for Cl in C_cc],
+        C_cc,
+        None if C_cc_ref is None else ell,
+        C_cc_ref,
+        None,
+        pairs,
+        richnesslabel,
+        xlabel = r"$\ell$",
+        ylabel = r"$|C_{\ell}^{cc}|$",
+        ylabelglued = ylabel,
+        xlim = [lmin, lmax],
+        param = param,
+        colorbarlabel = colorbarlabel,
+        marker = marker,
+        linestyle = linestyle,
+        linewidth = linewidth,
+        ylim = ylim,
+        cmap = cmap,
+        legend = legend,
+        legendloc = legendloc,
+        richnesslegend = richnesslegend,
+        datalabel = None,
+        yaxislabelsize = yaxislabelsize,
         yaxisticklabelsize = yaxisticklabelsize,
-        xaxisticklabelsize = xaxisticklabelsize, xaxislabelsize = xaxislabelsize,
-        bintextpos = bintextpos, bintextsize = bintextsize, figsize = figsize,
-        show = show, colorbar = colorbar, colorbarshrink = colorbarshrink,
-        markersize = markersize, rescale = rescale, alphatextpos = alphatextpos,
-        ydecades = ydecades, legendfontsize = legendfontsize)
+        xaxisticklabelsize = xaxisticklabelsize,
+        xaxislabelsize = xaxislabelsize,
+        bintextpos = bintextpos,
+        bintextsize = bintextsize,
+        figsize = figsize,
+        show = show,
+        colorbar = colorbar,
+        colorbarshrink = colorbarshrink,
+        markersize = markersize,
+        rescale = rescale,
+        alphatextpos = alphatextpos,
+        ydecades = ydecades,
+        legendfontsize = legendfontsize,
+    )
 
 
-def plot_C_cg_tomo_limber(ell, C_cg, C_cg_ref = None, param = None, colorbarlabel = None,
-                          lmin = 30, lmax = 1500, richness = None, pairs = None, marker = None,
-                          linestyle = None, linewidth = None, ylim = [0.75,1.25],
-                          cmap = 'gist_rainbow', legend = None, legendloc = None,
-                          richnesslabel = None, richnesslegend = 1,
-                          yaxislabelsize = 16, yaxisticklabelsize = 10, xaxisticklabelsize = 20,
-                          bintextpos = [0.85, 0.85], bintextsize = 15, figsize = (16, 5),
-                          show = 1, colorbar = 1, colorbarshrink = 1.0, markersize = 3,
-                          rescale = None, alphatextpos = [0.05, 0.12], ydecades = 4,
-                          ylabel = r"$\alpha\,|C_{\ell}^{cg}|$", legendfontsize = None,
-                          xaxislabelsize = 16):
+def plot_C_cg_tomo_limber(
+    ell,  # 1D array of multipoles, shared by every C_cg entry
+    C_cg,  # list of 4D arrays
+    C_cg_ref = None,  # None, or one such array used as the ratio reference
+    param = None,  # parameter values indexing the plotted curves
+    colorbarlabel = None,  # text labeling the parameter colorbar
+    lmin = 30,  # minimum multipole shown
+    lmax = 1500,  # maximum multipole shown
+    richness = None,  # which richness bins are drawn, counted from 0: None
+    pairs = None,  # which (cluster z bin, lens bin) pairs get a panel
+    marker = None,  # marker symbols for the plotted curves
+    linestyle = None,  # line styles for the curves
+    linewidth = None,  # line widths for the curves
+    ylim = [0.75,1.25],  # limits on the displayed vertical coordinate
+    cmap = 'gist_rainbow',  # colormap for the parameter sweep
+    legend = None,  # curve labels used in the legend
+    legendloc = None,  # position of the legend
+    richnesslabel = None,  # labels for the cluster richness bins
+    richnesslegend = 1,  # show the legend identifying richness bins
+    yaxislabelsize = 16,  # vertical-axis label size
+    yaxisticklabelsize = 10,  # vertical-axis tick label size
+    xaxisticklabelsize = 20,  # horizontal-axis tick label size
+    bintextpos = [0.85, 0.85],  # position of the bin annotation in panel coordinates
+    bintextsize = 15,  # text size of the bin annotations
+    figsize = (16, 5),  # figure dimensions in inches
+    show = 1,  # display the finished figure
+    colorbar = 1,  # colorbar identifying the parameter values
+    colorbarshrink = 1.0,  # scale factor for the colorbar length
+    markersize = 3,  # marker size for the plotted samples
+    rescale = None,  # enable the per-panel power-of-ten scaling
+    alphatextpos = [0.05, 0.12],  # angular-bin label position in panel coordinates
+    ydecades = 4,  # number of decades shown on the vertical axis
+    ylabel = r"$\alpha\,|C_{\ell}^{cg}|$",  # vertical-axis label
+    legendfontsize = None,  # legend text size
+    xaxislabelsize = 16,  # horizontal-axis label size
+):
     """One panel per (cluster z, lens) pair of the cluster x galaxy spectra.
 
     The harmonic-space counterpart of plot_wcg_tomo: only the pairs
@@ -1682,17 +2388,42 @@ def plot_C_cg_tomo_limber(ell, C_cg, C_cg_ref = None, param = None, colorbarlabe
 
     ell = np.asarray(ell)
     return _cg_panels(
-        [ell for Cl in C_cg], C_cg, None if C_cg_ref is None else ell, C_cg_ref,
-        None, richness, pairs, richnesslabel,
-        xlabel = r"$\ell$", ylabel = r"$|C_{\ell}^{cg}|$",
-        ylabelglued = ylabel, xlim = [lmin, lmax],
-        param = param, colorbarlabel = colorbarlabel, marker = marker,
-        linestyle = linestyle, linewidth = linewidth, ylim = ylim, cmap = cmap,
-        legend = legend, legendloc = legendloc, richnesslegend = richnesslegend,
-        datalabel = None, yaxislabelsize = yaxislabelsize,
+        [ell for Cl in C_cg],
+        C_cg,
+        None if C_cg_ref is None else ell,
+        C_cg_ref,
+        None,
+        richness,
+        pairs,
+        richnesslabel,
+        xlabel = r"$\ell$",
+        ylabel = r"$|C_{\ell}^{cg}|$",
+        ylabelglued = ylabel,
+        xlim = [lmin, lmax],
+        param = param,
+        colorbarlabel = colorbarlabel,
+        marker = marker,
+        linestyle = linestyle,
+        linewidth = linewidth,
+        ylim = ylim,
+        cmap = cmap,
+        legend = legend,
+        legendloc = legendloc,
+        richnesslegend = richnesslegend,
+        datalabel = None,
+        yaxislabelsize = yaxislabelsize,
         yaxisticklabelsize = yaxisticklabelsize,
-        xaxisticklabelsize = xaxisticklabelsize, xaxislabelsize = xaxislabelsize,
-        bintextpos = bintextpos, bintextsize = bintextsize, figsize = figsize,
-        show = show, colorbar = colorbar, colorbarshrink = colorbarshrink,
-        markersize = markersize, rescale = rescale, alphatextpos = alphatextpos,
-        ydecades = ydecades, legendfontsize = legendfontsize)
+        xaxisticklabelsize = xaxisticklabelsize,
+        xaxislabelsize = xaxislabelsize,
+        bintextpos = bintextpos,
+        bintextsize = bintextsize,
+        figsize = figsize,
+        show = show,
+        colorbar = colorbar,
+        colorbarshrink = colorbarshrink,
+        markersize = markersize,
+        rescale = rescale,
+        alphatextpos = alphatextpos,
+        ydecades = ydecades,
+        legendfontsize = legendfontsize,
+    )

@@ -11,7 +11,14 @@ import numpy as np
 from matplotlib import pyplot as plt
 
 
-def _finish(fig, axes, handles, labels, legendfontsize, show):
+def _finish(
+    fig,  # Matplotlib figure containing the panels
+    axes,  # Matplotlib axes used for the panels
+    handles,  # Matplotlib artists used in the legend
+    labels,  # text labels associated with the plotted curves
+    legendfontsize,  # legend text size
+    show,  # display the finished figure
+):
     """Place a shared legend outside all data rectangles and verify clearance.
 
     Disjoint display-coordinate rectangles are a stronger check than sampling
@@ -20,8 +27,12 @@ def _finish(fig, axes, handles, labels, legendfontsize, show):
     """
     if handles:
         legend = fig.legend(
-            handles=handles, labels=labels, loc="upper center",
-            bbox_to_anchor=(0.5, 1.0), ncol=len(handles), frameon=False,
+            handles=handles,
+            labels=labels,
+            loc="upper center",
+            bbox_to_anchor=(0.5, 1.0),
+            ncol=len(handles),
+            frameon=False,
             fontsize=legendfontsize,
         )
         fig.canvas.draw()
@@ -51,9 +62,16 @@ def _range(values):
 
 
 def plot_noise_contributions(
-    contributions, names, selected, *, figsize=(10, 3.8), show=1,
-    legendfontsize=12, xaxisticklabelsize=11, yaxisticklabelsize=11,
-    yaxislabelsize=13,
+    contributions,  # nonnegative R_squared * variance * noise arrays [npar]
+    names,  # display labels [npar], in the same order; no sorting is inferred
+    selected,  # boolean [npar]; these columns are measured at new settings
+    *,
+    figsize=(10, 3.8),  # figure size in inches
+    show=1,  # display the finished figure
+    legendfontsize=12,  # shared outside legend size
+    xaxisticklabelsize=11,  # horizontal-axis tick label size
+    yaxisticklabelsize=11,  # vertical-axis tick label size
+    yaxislabelsize=13,  # font size of the percentage-share axis label
 ):
     """Show each parameter's measured share of the baseline noise estimate.
 
@@ -84,33 +102,74 @@ def plot_noise_contributions(
         print(f"Bad Input (noise contributions): {error}")
         return 0
     fig, axis = plt.subplots(figsize=figsize)
-    fig.subplots_adjust(left=0.10, right=0.98, bottom=0.28, top=0.80)
+    fig.subplots_adjust(
+        left=0.10,
+        right=0.98,
+        bottom=0.28,
+        top=0.80,
+    )
     positions = np.arange(values.size)
     handles = []
     labels = []
-    for mask, color, hatch, label in (
-        (keep, "#0072B2", None, "Selected for new settings"),
-        (~keep, "#E69F00", "///", "Measured only at the baseline"),
+    for (
+        mask,
+        color,
+        hatch,
+        label,
+    ) in (
+        (
+            keep,
+            "#0072B2",
+            None,
+            "Selected for new settings",
+        ),
+        (
+            ~keep,
+            "#E69F00",
+            "///",
+            "Measured only at the baseline",
+        ),
     ):
         if np.any(mask):
             bars = axis.bar(
-                x=positions[mask], height=percentages[mask], width=0.72,
-                color=color, edgecolor="black", linewidth=0.6, hatch=hatch,
+                x=positions[mask],
+                height=percentages[mask],
+                width=0.72,
+                color=color,
+                edgecolor="black",
+                linewidth=0.6,
+                hatch=hatch,
             )
             handles.append(bars)
             labels.append(label)
-    axis.set_xticks(ticks=positions, labels=names, rotation=45, ha="right")
+    axis.set_xticks(
+        ticks=positions,
+        labels=names,
+        rotation=45,
+        ha="right",
+    )
     axis.set_ylabel("Share of baseline noise estimate [%]", fontsize=yaxislabelsize)
     axis.tick_params(axis="x", labelsize=xaxisticklabelsize)
     axis.tick_params(axis="y", labelsize=yaxisticklabelsize)
     axis.set_ylim(0.0, 1.10 * float(np.max(percentages)))
     return _finish(
-        fig=fig, axes=np.asarray([axis]), handles=handles, labels=labels,
-        legendfontsize=legendfontsize, show=show,
+        fig=fig,
+        axes=np.asarray([axis]),
+        handles=handles,
+        labels=labels,
+        legendfontsize=legendfontsize,
+        show=show,
     )
 
 
-def _ratio_panel(ratios, labels, legend, figsize, show, legendfontsize):
+def _ratio_panel(
+    ratios,  # ratios of the tested derivatives or information
+    labels,  # text labels associated with the plotted curves
+    legend,  # curve labels used in the legend
+    figsize,  # figure dimensions in inches
+    show,  # display the finished figure
+    legendfontsize,  # legend text size
+):
     """Draw two differently interpreted ratios on the same percent scale."""
     try:
         values = np.asarray(ratios, dtype=float)
@@ -120,7 +179,7 @@ def _ratio_panel(ratios, labels, legend, figsize, show, legendfontsize):
                 or np.any(values[np.isfinite(values)] <= 0.0)
                 or not np.any(np.isfinite(values))):
             raise ValueError(
-                "two positive ratio rows, matching labels; NaN means unavailable"
+                "two positive ratio rows, matching labels; NaN means unavailable",
             )
         with np.errstate(over="ignore", invalid="ignore"):
             differences = 100.0 * (values - 1.0)
@@ -130,33 +189,79 @@ def _ratio_panel(ratios, labels, legend, figsize, show, legendfontsize):
         print(f"Bad Input (FoM ratios): {error}")
         return 0
     fig, axis = plt.subplots(figsize=figsize)
-    fig.subplots_adjust(left=0.10, right=0.98, bottom=0.30, top=0.80)
+    fig.subplots_adjust(
+        left=0.10,
+        right=0.98,
+        bottom=0.30,
+        top=0.80,
+    )
     positions = np.arange(values.shape[1])
     handles = []
-    for index, (color, marker, width, style) in enumerate((
-        ("#0072B2", "o", 2.4, "solid"),
-        ("#E69F00", "s", 1.8, "dashed"),
-    )):
+    for index, (
+        color,
+        marker,
+        width,
+        style,
+    ) in enumerate(
+        (
+            (
+                "#0072B2",
+                "o",
+                2.4,
+                "solid",
+            ),
+            (
+                "#E69F00",
+                "s",
+                1.8,
+                "dashed",
+            ),
+        ),
+    ):
         line, = axis.plot(
-            positions, differences[index], color=color, marker=marker,
-            linewidth=width, linestyle=style, markersize=5,
+            positions,
+            differences[index],
+            color=color,
+            marker=marker,
+            linewidth=width,
+            linestyle=style,
+            markersize=5,
         )
         handles.append(line)
-    axis.axhline(y=0.0, color="0.45", linewidth=0.8, zorder=0)
-    axis.set_xticks(ticks=positions, labels=labels, rotation=40, ha="right")
+    axis.axhline(
+        y=0.0,
+        color="0.45",
+        linewidth=0.8,
+        zorder=0,
+    )
+    axis.set_xticks(
+        ticks=positions,
+        labels=labels,
+        rotation=40,
+        ha="right",
+    )
     axis.set_ylabel("FoM change from baseline [%]", fontsize=13)
     axis.tick_params(axis="both", labelsize=11)
     limits = _range(values=differences)
     if limits is not None:
         axis.set_ylim(*limits)
     return _finish(
-        fig=fig, axes=np.asarray([axis]), handles=handles, labels=legend,
-        legendfontsize=legendfontsize, show=show,
+        fig=fig,
+        axes=np.asarray([axis]),
+        handles=handles,
+        labels=legend,
+        legendfontsize=legendfontsize,
+        show=show,
     )
 
 
 def plot_accuracy_screen(
-    ratios, labels, *, figsize=(11, 4), show=1, legendfontsize=11,
+    ratios,  # ratios of the tested derivatives or information
+    labels,  # numerical-setting labels [ncase]
+    *,
+    figsize=(11, 4),  # figure size in inches
+    show=1,  # display the finished figure
+    legendfontsize=11,  # font size of the shared outside legend
 ):
     """Compare a diagonal-noise expectation with selected derivative changes.
 
@@ -171,14 +276,22 @@ def plot_accuracy_screen(
     Returns: 0 for bad input, None after showing, or (fig, axes) for show=None.
     """
     return _ratio_panel(
-        ratios=ratios, labels=labels,
+        ratios=ratios,
+        labels=labels,
         legend=("Diagonal-noise expectation", "Selected derivative replacement"),
-        figsize=figsize, show=show, legendfontsize=legendfontsize,
+        figsize=figsize,
+        show=show,
+        legendfontsize=legendfontsize,
     )
 
 
 def plot_full_checks(
-    ratios, labels, *, figsize=(9, 4), show=1, legendfontsize=12,
+    ratios,  # [2,ncase]: full h and h/2 FoMs divided by one fixed baseline
+    labels,  # baseline/candidate display labels [ncase]
+    *,
+    figsize=(9, 4),  # figure size in inches
+    show=1,  # display the finished figure
+    legendfontsize=12,  # shared outside legend font size
 ):
     """Display full recalculations at both finite-difference step lengths.
 
@@ -192,13 +305,21 @@ def plot_full_checks(
     Returns: 0 for bad input, None after showing, or (fig, axes) for show=None.
     """
     return _ratio_panel(
-        ratios=ratios, labels=labels, legend=("All derivatives at h", "All at h/2"),
-        figsize=figsize, show=show, legendfontsize=legendfontsize,
+        ratios=ratios,
+        labels=labels,
+        legend=("All derivatives at h", "All at h/2"),
+        figsize=figsize,
+        show=show,
+        legendfontsize=legendfontsize,
     )
 
 
 def plot_xi_preflight(
-    distances, labels, *, figsize=(11, 4), show=1,
+    distances,  # nonnegative Delta_xi^T C_xi^-1 Delta_xi [ncase]
+    labels,  # [ncase] labels naming N_ell, N_theta and ell_max
+    *,
+    figsize=(11, 4),  # figure size in inches
+    show=1,  # display the finished figure
 ):
     """Show saved covariance-weighted distances of fiducial xi vectors.
 
@@ -219,7 +340,7 @@ def plot_xi_preflight(
         positive = values > 0.0
         if not np.any(positive):
             raise ValueError(
-                "all distances are exactly zero; a logarithmic plot is undefined"
+                "all distances are exactly zero; a logarithmic plot is undefined",
             )
     except (TypeError, ValueError) as error:
         print(f"Bad Input (xi preflight): {error}")
@@ -232,16 +353,39 @@ def plot_xi_preflight(
     for index in positions:
         kept_labels.append(labels[index])
     fig, axis = plt.subplots(figsize=figsize)
-    fig.subplots_adjust(left=0.10, right=0.98, bottom=0.31, top=0.96)
-    axis.plot(positions, values[positive], color="#0072B2", marker="o",
-              linewidth=2.4, linestyle="solid", markersize=5)
+    fig.subplots_adjust(
+        left=0.10,
+        right=0.98,
+        bottom=0.31,
+        top=0.96,
+    )
+    axis.plot(
+        positions,
+        values[positive],
+        color="#0072B2",
+        marker="o",
+        linewidth=2.4,
+        linestyle="solid",
+        markersize=5,
+    )
     axis.set_yscale("log")
-    axis.set_xticks(ticks=positions, labels=kept_labels, rotation=40, ha="right")
-    axis.set_xlabel(r"Quadrature settings: $N_\ell$ / $N_\theta$ / $\ell_{\max}$",
-                    fontsize=13)
+    axis.set_xticks(
+        ticks=positions,
+        labels=kept_labels,
+        rotation=40,
+        ha="right",
+    )
+    axis.set_xlabel(
+        r"Quadrature settings: $N_\ell$ / $N_\theta$ / $\ell_{\max}$",
+        fontsize=13,
+    )
     axis.set_ylabel(r"$\Delta\xi^{\mathsf{T}} C_\xi^{-1}\Delta\xi$", fontsize=14)
     axis.tick_params(axis="both", labelsize=11)
     return _finish(
-        fig=fig, axes=np.asarray([axis]), handles=[], labels=[],
-        legendfontsize=12, show=show,
+        fig=fig,
+        axes=np.asarray([axis]),
+        handles=[],
+        labels=[],
+        legendfontsize=12,
+        show=show,
     )

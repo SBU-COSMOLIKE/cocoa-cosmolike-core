@@ -33,7 +33,10 @@ import time
 import numpy as np
 
 
-def pair_coloring(nbins, pairs):
+def pair_coloring(
+    nbins,  # the number of bins to color (the lens bins, for example)
+    pairs,  # the cross pairs, 0-based (i, j)
+):
     """Return a color per bin: the smallest one its lower-numbered partners lack.
 
     The partners of a bin are the bins it forms a cross pair with. The bins
@@ -84,7 +87,10 @@ def pair_coloring(nbins, pairs):
     return color
 
 
-def bins_of_color(color, c):
+def bins_of_color(
+    color,  # the color of every bin (pair_coloring)
+    c,  # the color
+):
     """Return the 0-based bins of color c, as an int array.
 
     Arguments:
@@ -101,7 +107,10 @@ def bins_of_color(color, c):
     return np.array(members, dtype=int)
 
 
-def task_owners(n_tasks, n_ranks):
+def task_owners(
+    n_tasks,  # the number of jobs, at least 1
+    n_ranks,  # the number of MPI ranks
+):
     """Return the rank of each task: k mod n_ranks, the last one on the last rank.
 
     Round robin (job k on rank k mod n_ranks) spreads the jobs evenly. The
@@ -149,7 +158,11 @@ def peak_rss_mb():
     return peak*1024.0/1.0e6
 
 
-def run_owned_jobs(comm, jobs, evaluate):
+def run_owned_jobs(
+    comm,  # the MPI communicator (MPI.COMM_WORLD)
+    jobs,  # the job list
+    evaluate,  # a function job -> result, run on the owning rank
+):
     """Evaluate this rank's share of a job list and gather every result on rank 0.
 
     Job k runs on the rank task_owners gives it: k mod N (N = the number of
@@ -184,8 +197,11 @@ def run_owned_jobs(comm, jobs, evaluate):
         if owners[k] == rank:
             job_start = time.time()
             mine[jobs[k]] = evaluate(jobs[k])
-            print(f"[rank {rank}] {k + 1}/{len(jobs)} {jobs[k]}: "
-                  f"{time.time() - job_start:.1f} s", flush=True)
+            print(
+                f"[rank {rank}] {k + 1}/{len(jobs)} {jobs[k]}: "
+                f"{time.time() - job_start:.1f} s",
+                flush=True,
+            )
 
     timing = {
         "jobs": len(mine),

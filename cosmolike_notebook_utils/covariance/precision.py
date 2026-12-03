@@ -20,7 +20,10 @@ from scipy.linalg import solve_triangular
 from cosmolike_notebook_utils.fisher import symmetric_matrix
 
 
-def whiten_covariance(covariance, factor):
+def whiten_covariance(
+    covariance,  # finite symmetric [ndata,ndata] covariance
+    factor,  # lower Cholesky factor of the analytic covariance
+):
     """Apply L^-1 C L^-T using two triangular solves.
 
     Arguments:
@@ -33,12 +36,23 @@ def whiten_covariance(covariance, factor):
     """
     if covariance.shape != factor.shape:
         raise ValueError("Sample and analytic covariances have different sizes.")
-    left = solve_triangular(factor, covariance, lower=True)
-    result = solve_triangular(factor, left.T, lower=True).T
+    left = solve_triangular(
+        factor,
+        covariance,
+        lower=True,
+    )
+    result = solve_triangular(
+        factor,
+        left.T,
+        lower=True,
+    ).T
     return 0.5 * (result + result.T)
 
 
-def _restore_precision(whitened, factor):
+def _restore_precision(
+    whitened,  # symmetric precision in the coordinates L^-1 d
+    factor,  # lower Cholesky factor of analytic covariance M=L L^T
+):
     """Map a dimensionless precision back to the original measurement units.
 
     Arguments:
@@ -47,12 +61,25 @@ def _restore_precision(whitened, factor):
     Returns:
       L^-T whitened L^-1; no eigenvalue repair is performed.
     """
-    left = solve_triangular(factor.T, whitened, lower=False)
-    result = solve_triangular(factor.T, left.T, lower=False).T
+    left = solve_triangular(
+        factor.T,
+        whitened,
+        lower=False,
+    )
+    result = solve_triangular(
+        factor.T,
+        left.T,
+        lower=False,
+    ).T
     return 0.5 * (result + result.T)
 
 
-def precision_expansion(analytic, sample, independent_count, order=2):
+def precision_expansion(
+    analytic,  # positive definite joint model covariance, fixed independently
+    sample,  # unbiased full sample covariance from independent realizations
+    independent_count,  # number of independent Gaussian summary vectors >2
+    order=2,  # 1 or 2, the expansion truncation order
+):
     """Estimate the first- or second-order joint precision expansion.
 
     With S=L^-1 sample L^-T and nu=N-1, the unbiased estimate of
@@ -72,7 +99,11 @@ def precision_expansion(analytic, sample, independent_count, order=2):
     Raises:
       ValueError for invalid matrices, count, order or a negative sample mode.
     """
-    model = symmetric_matrix(analytic, name="Analytic covariance", positive=True)
+    model = symmetric_matrix(
+        analytic,
+        name="Analytic covariance",
+        positive=True,
+    )
     measured = symmetric_matrix(sample, name="Sample covariance")
     if (isinstance(independent_count, bool)
             or int(independent_count) != independent_count or independent_count <= 2):
@@ -103,7 +134,11 @@ def precision_expansion(analytic, sample, independent_count, order=2):
     return precision, diagnostics
 
 
-def split_precision_expansion(analytic, sample_first, sample_second):
+def split_precision_expansion(
+    analytic,  # positive definite model fixed independently of both groups
+    sample_first,  # unbiased covariance of the first independent group
+    sample_second,  # unbiased covariance of the second independent group
+):
     """Use independent sample groups for an unbiased quadratic product.
 
     Independence gives E[(S1 S2+S2 S1)/2]=(E[S])^2 even when the
@@ -121,7 +156,11 @@ def split_precision_expansion(analytic, sample_first, sample_second):
       ValueError for invalid shapes, symmetry, analytic positivity or a
       materially negative sample-covariance mode. Rank deficiency is allowed.
     """
-    model = symmetric_matrix(analytic, name="Analytic covariance", positive=True)
+    model = symmetric_matrix(
+        analytic,
+        name="Analytic covariance",
+        positive=True,
+    )
     first = symmetric_matrix(sample_first, name="First sample covariance")
     second = symmetric_matrix(sample_second, name="Second sample covariance")
     factor = np.linalg.cholesky(model)
@@ -137,7 +176,7 @@ def split_precision_expansion(analytic, sample_first, sample_second):
         if eigenvalues[0] < -tolerance:
             raise ValueError(
                 f"{name} sample covariance has a negative mode; "
-                "check its construction."
+                "check its construction.",
             )
     average = 0.5 * (first + second)
     quadratic = 0.5 * (first @ second + second @ first)
@@ -146,7 +185,11 @@ def split_precision_expansion(analytic, sample_first, sample_second):
 
 
 def component_precision_expansion(
-    analytic, component_model, component_sample, independent_count, order=2,
+    analytic,  # positive definite model M[ndata,ndata]
+    component_model,  # positive semidefinite Bm with A=M-Bm also positive semidefinite
+    component_sample,  # unbiased Bhat from independent Gaussian B-only summary vectors
+    independent_count,  # integer number of B-only realizations greater2
+    order=2,  # 1 or 2, the Taylor truncation order
 ):
     """Apply Friedrich--Eifler Eq12 to a separately simulated covariance B.
 
@@ -179,7 +222,9 @@ def component_precision_expansion(
       ValueError for invalid components, shapes, sample count or order.
     """
     model = symmetric_matrix(
-        values=analytic, name="Analytic covariance", positive=True,
+        values=analytic,
+        name="Analytic covariance",
+        positive=True,
     )
     baseline = symmetric_matrix(
         values=component_model, name="Modeled B covariance",
@@ -224,7 +269,7 @@ def component_precision_expansion(
     polynomial = 0.5 * (polynomial + polynomial.T)
     diagnostics = {
         "estimated_residual_spectral_radius": float(
-            np.max(np.abs(np.linalg.eigvalsh(residual)))
+            np.max(np.abs(np.linalg.eigvalsh(residual))),
         ),
         "minimum_polynomial_eigenvalue": float(
             np.linalg.eigvalsh(polynomial)[0]

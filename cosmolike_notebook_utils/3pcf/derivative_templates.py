@@ -12,7 +12,12 @@ from matplotlib import ticker
 from .fisher_accuracy import _finish, _range
 
 
-def compare_templates(target, mimic, covariance, two_point):
+def compare_templates(
+    target,  # target derivative template
+    mimic,  # template used to approximate the target
+    covariance,  # symmetric positive definite [nrow,nrow] covariance
+    two_point,  # boolean [nrow], True for xi and False for Map3
+):
     """Fit one supplied parameter response with another, for xi and jointly.
 
     Arguments:
@@ -53,7 +58,12 @@ def compare_templates(target, mimic, covariance, two_point):
     # tiny Map3 variances with much larger xi variances in a symmetry test.
     error = np.sqrt(np.diag(matrix))
     correlation = matrix / error[:, None] / error[None, :]
-    if not np.allclose(correlation, correlation.T, rtol=1.e-12, atol=1.e-14):
+    if not np.allclose(
+        correlation,
+        correlation.T,
+        rtol=1.e-12,
+        atol=1.e-14,
+    ):
         raise ValueError("Covariance is not symmetric in row-error units.")
     templates = responses / error[None, :]
     factor = np.linalg.cholesky(correlation)
@@ -65,9 +75,21 @@ def compare_templates(target, mimic, covariance, two_point):
     conditional = conditional - whitened23.T @ whitened23
     factor_conditional = np.linalg.cholesky(conditional)
     result = {"templates": templates.copy()}
-    for name, selected, selected_factor in (
-        ("two_point", second, factor22),
-        ("joint", np.ones(nrow, dtype=bool), factor),
+    for (
+        name,
+        selected,
+        selected_factor,
+    ) in (
+        (
+            "two_point",
+            second,
+            factor22,
+        ),
+        (
+            "joint",
+            np.ones(nrow, dtype=bool),
+            factor,
+        ),
     ):
         whitened = np.linalg.solve(selected_factor, templates[:, selected].T)
         target_norm2 = float(whitened[:, 0] @ whitened[:, 0])
@@ -101,8 +123,12 @@ def compare_templates(target, mimic, covariance, two_point):
 
 
 def plot_derivative_templates(
-    panels, parameter_labels, *, figsize=(12, 6), show=1,
-    legendfontsize=11,
+    panels,  # sequence of dictionaries with coordinate[n]
+    parameter_labels,  # two display labels including parameter scales
+    *,
+    figsize=(12, 6),  # width/height in inches
+    show=1,  # None returns (fig, axes); otherwise show the figure
+    legendfontsize=11,  # legend text size
 ):
     """Draw scaled derivatives above the residuals of xi and joint fits.
 
@@ -136,34 +162,83 @@ def plot_derivative_templates(
                     or not np.all(np.isfinite(templates))
                     or not np.all(np.isfinite(residuals))):
                 raise ValueError("use increasing positive angles and finite [2,n] curves")
-            checked.append((coordinate, templates, residuals))
+            checked.append((
+                coordinate,
+                templates,
+                residuals,
+            ))
             str(panel["title"])
             str(panel["coordinate_label"])
-    except (KeyError, TypeError, ValueError) as error:
+    except (
+        KeyError,
+        TypeError,
+        ValueError,
+    ) as error:
         print(f"Bad Input (derivative templates): {error}")
         return 0
 
     fig, axes = plt.subplots(
-        nrows=2, ncols=len(panels), figsize=figsize, sharey="row", squeeze=False,
+        nrows=2,
+        ncols=len(panels),
+        figsize=figsize,
+        sharey="row",
+        squeeze=False,
     )
-    fig.subplots_adjust(left=0.09, right=0.99, bottom=0.12, top=0.87,
-                        hspace=0.12, wspace=0.08)
+    fig.subplots_adjust(
+        left=0.09,
+        right=0.99,
+        bottom=0.12,
+        top=0.87,
+        hspace=0.12,
+        wspace=0.08,
+    )
     handles = []
     for column, (panel, values) in enumerate(zip(panels, checked)):
-        coordinate, templates, residuals = values
+        (
+            coordinate,
+            templates,
+            residuals,
+        ) = values
         for row, curves in enumerate((templates, residuals)):
             axis = axes[row, column]
-            for index, (color, width, marker, style) in enumerate((
-                ("#0072B2", 2.4, "o", "solid"),
-                ("#E69F00", 1.8, "s", "dashed"),
-            )):
+            for index, (
+                color,
+                width,
+                marker,
+                style,
+            ) in enumerate(
+                (
+                    (
+                        "#0072B2",
+                        2.4,
+                        "o",
+                        "solid",
+                    ),
+                    (
+                        "#E69F00",
+                        1.8,
+                        "s",
+                        "dashed",
+                    ),
+                ),
+            ):
                 line, = axis.plot(
-                    coordinate, curves[index], color=color, linewidth=width,
-                    marker=marker, linestyle=style, markersize=4,
+                    coordinate,
+                    curves[index],
+                    color=color,
+                    linewidth=width,
+                    marker=marker,
+                    linestyle=style,
+                    markersize=4,
                 )
                 if column == 0:
                     handles.append(line)
-            axis.axhline(y=0.0, color="0.6", linewidth=0.7, zorder=0)
+            axis.axhline(
+                y=0.0,
+                color="0.6",
+                linewidth=0.7,
+                zorder=0,
+            )
             axis.set_xscale("log")
             if coordinate.size <= 5:
                 # Sparse aperture radii read directly as 7,14,25,40 arcmin;
@@ -185,6 +260,10 @@ def plot_derivative_templates(
     axes[1, 0].set_ylabel(r"$r_i/\sigma_i$", fontsize=14)
     labels = list(parameter_labels) + ["Residual: fit xi", "Residual: fit jointly"]
     return _finish(
-        fig=fig, axes=axes, handles=handles, labels=labels,
-        legendfontsize=legendfontsize, show=show,
+        fig=fig,
+        axes=axes,
+        handles=handles,
+        labels=labels,
+        legendfontsize=legendfontsize,
+        show=show,
     )

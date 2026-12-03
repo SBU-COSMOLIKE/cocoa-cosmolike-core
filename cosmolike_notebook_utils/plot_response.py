@@ -45,11 +45,43 @@ _LINESTYLES = [
     "-",                  # solid
     (0, (6, 2)),          # long dash
     (0, (1, 1)),          # dotted
-    (0, (3, 1, 1, 1)),    # dense dash-dot
+    (0, (
+        3,
+        1,
+        1,
+        1,
+    )),    # dense dash-dot
     (0, (10, 3)),         # very long dash
-    (0, (5, 1, 1, 1, 1, 1)),             # dash-dot-dot
-    (0, (6, 2, 1, 2, 1, 2, 1, 2)),       # dash-dot-dot-dot
-    (0, (6, 2, 1, 2, 1, 2, 1, 2, 1, 2))  # dash-dot-dot-dot-dot
+    (0, (
+        5,
+        1,
+        1,
+        1,
+        1,
+        1,
+    )),             # dash-dot-dot
+    (0, (
+        6,
+        2,
+        1,
+        2,
+        1,
+        2,
+        1,
+        2,
+    )),       # dash-dot-dot-dot
+    (0, (
+        6,
+        2,
+        1,
+        2,
+        1,
+        2,
+        1,
+        2,
+        1,
+        2,
+    )),  # dash-dot-dot-dot-dot
 ]
 
 
@@ -68,7 +100,11 @@ def _luminance(rgb):
     Returns:
       the weighted channel sum, a float in [0, 1].
     """
-    r, g, b = rgb[:3]
+    (
+        r,
+        g,
+        b,
+    ) = rgb[:3]
     return 0.2126*r + 0.7152*g + 0.0722*b
 
 
@@ -96,15 +132,33 @@ def _style_factor(ls):
     # 6 is the "on" length of the long dash (0, (6, 2)): a mean "on"
     # segment of 6 widths or more counts as solid (factor 1), and one
     # of 3 or less doubles the width
-    return float(np.clip(6.0 / mean_on, 1.0, 2.0))
+    return float(np.clip(
+        6.0 / mean_on,
+        1.0,
+        2.0,
+    ))
 
 
-def plot_response_function(k, resp, labels, ylabel, idx = None, normalize = True,
-                           ncolors = None, ntomo = 8, xtickformat = "2g",
-                           cmap = 'berlin', figsize = (20, 4), fontsize = 16,
-                           show = 1, yaxislabelsize = None, xaxislabelsize = None, 
-                           yaxisticklabelsize = None, xaxisticklabelsize = None, 
-                           legendfontsize = None):
+def plot_response_function(
+    k,  # wavenumbers in h/Mpc (the x axis)
+    resp,  # 4D response array
+    labels,  # one LaTeX legend label per plotted slice
+    ylabel,  # y-axis label (LaTeX string)
+    idx = None,  # position of each label's slice on the array's second axis
+    normalize = True,  # normalization applied to the plotted response
+    ncolors = None,  # how many colors the colormap is split into
+    ntomo = 8,  # number of tomographic bins
+    xtickformat = "2g",  # "2g" for two-significant-digit x tick labels
+    cmap = 'berlin',  # matplotlib colormap name
+    figsize = (20, 4),  # figure size in inches (width, height)
+    fontsize = 16,  # one size for every text element
+    show = 1,  # a true value calls plt.show() at the end
+    yaxislabelsize = None,  # vertical-axis label size
+    xaxislabelsize = None,  # horizontal-axis label size
+    yaxisticklabelsize = None,  # vertical-axis tick label size
+    xaxisticklabelsize = None,  # horizontal-axis tick label size
+    legendfontsize = None,  # legend text size
+):
     """Plot the response of a data vector to the matter power spectrum vs k.
 
     One curve per (label, tomographic bin) pair, all in one panel.
@@ -182,7 +236,11 @@ def plot_response_function(k, resp, labels, ylabel, idx = None, normalize = True
         ncolors = len(labels)
     # a colormap called on numbers in [0, 1] returns one RGBA row per
     # number: ncolors evenly spaced colors, label j taking row j
-    colors = plt.get_cmap(cmap)(np.linspace(0, 1, ncolors))
+    colors = plt.get_cmap(cmap)(np.linspace(
+        0,
+        1,
+        ncolors,
+    ))
     resp = np.asarray(resp)
     # never plot more bins than the array holds: the default ntomo is a
     # ceiling, and each project's bin count comes from the array itself
@@ -210,9 +268,22 @@ def plot_response_function(k, resp, labels, ylabel, idx = None, normalize = True
             if i == 0:
                 # label only the first dash pattern, so the legend
                 # shows one entry per slice instead of ntomo copies
-                plt.plot(k, y, color=c, label=labels[j], ls=ls, linewidth=lw)
+                plt.plot(
+                    k,
+                    y,
+                    color=c,
+                    label=labels[j],
+                    ls=ls,
+                    linewidth=lw,
+                )
             else:
-                plt.plot(k, y, color=c, ls=ls, linewidth=lw)
+                plt.plot(
+                    k,
+                    y,
+                    color=c,
+                    ls=ls,
+                    linewidth=lw,
+                )
     plt.xlabel("k [h/Mpc]", fontsize=xaxislabelsize)
     ax = plt.gca()
     ax.set_xscale("log")
@@ -225,8 +296,16 @@ def plot_response_function(k, resp, labels, ylabel, idx = None, normalize = True
         ax.xaxis.set_major_formatter(
             mticker.FuncFormatter(lambda x, _: f"{x:.2g}"))
     ax.xaxis.set_minor_formatter(mticker.NullFormatter())
-    ax.tick_params(axis="x", which="major", labelsize=xaxisticklabelsize)
-    ax.tick_params(axis="y", which="major", labelsize=yaxisticklabelsize)
+    ax.tick_params(
+        axis="x",
+        which="major",
+        labelsize=xaxisticklabelsize,
+    )
+    ax.tick_params(
+        axis="y",
+        which="major",
+        labelsize=yaxisticklabelsize,
+    )
     plt.xlim(k[0], k[-1])
     plt.ylabel(ylabel, fontsize=yaxislabelsize)
     plt.legend(fontsize=legendfontsize)

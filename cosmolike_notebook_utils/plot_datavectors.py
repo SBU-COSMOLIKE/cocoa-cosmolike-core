@@ -70,7 +70,13 @@ import matplotlib
 from matplotlib import pyplot as plt
 
 
-def _hide_glued_edge_ticklabels(panels, lo, hi, axis = "y", log = True):
+def _hide_glued_edge_ticklabels(
+    panels,  # axes corresponding to the observable panels
+    lo,  # lower limit of the displayed range
+    hi,  # upper limit of the displayed range
+    axis = "y",  # "y" (default) or "x": which axis the glue direction runs along
+    log = True,  # True measures the 10% fraction in log10 of the tick value
+):
     """Hides tick labels near interior boundaries of a glued grid.
 
     Glued panels put a neighbor's edge tick label on the same spot,
@@ -88,7 +94,11 @@ def _hide_glued_edge_ticklabels(panels, lo, hi, axis = "y", log = True):
                value (log-scaled axes); False measures it linearly.
     """
     span = (np.log10(hi) - np.log10(lo)) if log else (hi - lo)
-    for ax, free_lo, free_hi in panels:
+    for (
+        ax,
+        free_lo,
+        free_hi,
+    ) in panels:
         axis_obj = ax.yaxis if axis == "y" else ax.xaxis
         for t in axis_obj.get_major_ticks():
             v = t.get_loc()
@@ -106,7 +116,12 @@ def _hide_glued_edge_ticklabels(panels, lo, hi, axis = "y", log = True):
                 t.label1.set_visible(False)
 
 
-def _glued_supylabel(fig, leftcol, ylabel, yaxislabelsize):
+def _glued_supylabel(
+    fig,  # Matplotlib figure containing the panels
+    leftcol,  # the panels whose tick labels set the clearance
+    ylabel,  # the label text
+    yaxislabelsize,  # its font size in points
+):
     """One global y label placed against the measured tick-label edge.
 
     A draw realizes the tick labels of the leftmost panels so their
@@ -154,8 +169,11 @@ def _align_log_ticklabels(axs):
         # a draw realizes the labels so their widths can be measured
         fig.canvas.draw()
         renderer = fig.canvas.get_renderer()
-        labels = [t for t in ax.get_yticklabels()
-                  if t.get_text() and t.get_visible()]
+        labels = [
+            t
+            for t in ax.get_yticklabels()
+            if t.get_text() and t.get_visible()
+        ]
         if not labels:
             continue
         widest = max(t.get_window_extent(renderer).width for t in labels)
@@ -169,15 +187,40 @@ def _align_log_ticklabels(axs):
             t.set_horizontalalignment('left')
 
 
-def plot_C_ss_tomo_limber(ell, C_ss, C_ss_ref = None, param = None, colorbarlabel = None, lmin = 30, lmax = 1500, colorbarshrink=0.3,
-                          cmap = 'gist_rainbow', ylim = [0.75,1.25], linestyle = None, linewidth = None,
-                          legend = None, legendloc = None, yaxislabelsize = 16, yaxisticklabelsize = 10, 
-                          xaxisticklabelsize = 20, bintextpos = [0.2, 0.85], bintextsize = 13, figsize = (18, 18),
-                          show = 1, colorbar=1, wspace=0.25, hspace=0.05, 
-                          marker = None, markersize = 3, rescale = None,
-                          alphatextpos = [0.05, 0.12], ydecades = 4,
-                          ylabel = r"$\alpha\,\ell (\ell+1) C_{\ell}^{EE}/(2 \pi)$",
-                          legendfontsize = None, xaxislabelsize = 16):
+def plot_C_ss_tomo_limber(
+    ell,  # 1D array of multipoles, shared by every C_ss entry
+    C_ss,  # list of 3D arrays (n_ell, n_bins, n_bins), one per curve
+    C_ss_ref = None,  # None, or one 3D array used as the ratio reference
+    param = None,  # list of parameter values
+    colorbarlabel = None,  # colorbar label (LaTeX string), or None
+    lmin = 30,  # minimum multipole shown
+    lmax = 1500,  # maximum multipole shown
+    colorbarshrink=0.3,  # scale factor for the colorbar length
+    cmap = 'gist_rainbow',  # colormap for the parameter sweep
+    ylim = [0.75,1.25],  # without C_ss_ref, multipliers on each panel's min/max
+    linestyle = None,  # line styles for the curves
+    linewidth = None,  # line widths for the curves
+    legend = None,  # one label per curve, or None
+    legendloc = None,  # position of the legend
+    yaxislabelsize = 16,  # vertical-axis label size
+    yaxisticklabelsize = 10,  # vertical-axis tick label size
+    xaxisticklabelsize = 20,  # horizontal-axis tick label size
+    bintextpos = [0.2, 0.85],  # position of the bin annotation in panel coordinates
+    bintextsize = 13,  # text size of the bin annotations
+    figsize = (18, 18),  # figure dimensions in inches
+    show = 1,  # 1 draws the figure; None returns (fig, axes)
+    colorbar=1,  # None suppresses the colorbar even with param set
+    wspace=0.25,  # horizontal space between neighboring panels
+    hspace=0.05,  # vertical space between neighboring panels
+    marker = None,  # marker symbols for the plotted curves
+    markersize = 3,  # marker size for the plotted samples
+    rescale = None,  # 1 multiplies each panel by its own power of ten
+    alphatextpos = [0.05, 0.12],  # angular-bin label position in panel coordinates
+    ydecades = 4,  # with rescale
+    ylabel = r"$\alpha\,\ell (\ell+1) C_{\ell}^{EE}/(2 \pi)$",  # with rescale, the single global y-axis label of the glued grid
+    legendfontsize = None,  # legend text size
+    xaxislabelsize = 16,  # horizontal-axis label size
+):
     """Triangle plot of tomographic angular power spectra.
 
     One panel per tomographic bin pair (i, j), lower triangle only.
@@ -237,7 +280,11 @@ def plot_C_ss_tomo_limber(ell, C_ss, C_ss_ref = None, param = None, colorbarlabe
 
     # each C_ss entry is a 3D array; unpacking .shape reads its three
     # sizes (number of ell values, bins, bins) in one line
-    nell, ntomo, ntomo2 = C_ss[0].shape
+    (
+        nell,
+        ntomo,
+        ntomo2,
+    ) = C_ss[0].shape
     if ntomo != ntomo2:
         print("Bad Input (ntomo)")
         return 0
@@ -246,7 +293,11 @@ def plot_C_ss_tomo_limber(ell, C_ss, C_ss_ref = None, param = None, colorbarlabe
         print("Bad Input (number of ell)")
         return 0
     if not (C_ss_ref is None):
-        nell2, ntomo3, ntomo4 = C_ss_ref.shape
+        (
+            nell2,
+            ntomo3,
+            ntomo4,
+        ) = C_ss_ref.shape
         if (ntomo3 != ntomo4) or (nell != nell2):
             print(f"notomo = {ntomo}, ntomo_REF = {ntomo3}")
             print(f"Nell = {nell}, Nell_REF = {nell2}")
@@ -287,15 +338,17 @@ def plot_C_ss_tomo_limber(ell, C_ss, C_ss_ref = None, param = None, colorbarlabe
             figsize = figsize,
             sharex = True,
             sharey = False,
-            gridspec_kw = {'wspace': wspace, 'hspace': hspace})
+            gridspec_kw = {'wspace': wspace, 'hspace': hspace},
+        )
     else:
         fig, axes = plt.subplots(
-            nrows = ntomo, 
-            ncols = ntomo, 
-            figsize = figsize, 
-            sharex = True, 
-            sharey = True, 
-            gridspec_kw = {'wspace': 0, 'hspace': 0})
+            nrows = ntomo,
+            ncols = ntomo,
+            figsize = figsize,
+            sharex = True,
+            sharey = True,
+            gridspec_kw = {'wspace': 0, 'hspace': 0},
+        )
     
     cm = plt.get_cmap(cmap)
     # one color per curve. Without a colorbar the curves are spread
@@ -309,14 +362,26 @@ def plot_C_ss_tomo_limber(ell, C_ss, C_ss_ref = None, param = None, colorbarlabe
         # range onto the colormap's 0..1 axis; the curves use the same
         # colormap, so bar and line colors agree
         cb = fig.colorbar(
-            matplotlib.cm.ScalarMappable(norm = matplotlib.colors.Normalize(param[0], param[-1]), cmap = cmap), 
-            ax = axes.ravel().tolist(), 
-            orientation = 'vertical', 
-            aspect = 50, 
-            pad = -0.16, 
-            shrink = colorbarshrink)
+            matplotlib.cm.ScalarMappable(
+                norm = matplotlib.colors.Normalize(
+                    param[0],
+                    param[-1],
+                ),
+                cmap = cmap,
+            ),
+            ax = axes.ravel().tolist(),
+            orientation = 'vertical',
+            aspect = 50,
+            pad = -0.16,
+            shrink = colorbarshrink,
+        )
         if not (colorbarlabel is None):
-            cb.set_label(label = colorbarlabel, size = 18, weight = 'bold', labelpad = 2)
+            cb.set_label(
+                label = colorbarlabel,
+                size = 18,
+                weight = 'bold',
+                labelpad = 2,
+            )
         if len(param) != len(C_ss):
             print("Bad Input")
             return 0
@@ -364,7 +429,16 @@ def plot_C_ss_tomo_limber(ell, C_ss, C_ss_ref = None, param = None, colorbarlabe
                         axes[j,i].set_ylim(yglued)
                         axes[j,i].set_yscale('log')
                     else:
-                        axes[j,i].set_ylim([np.min(ylim[0]*np.array(clmin)), np.max(ylim[1]*np.array(clmax))])
+                        axes[j,i].set_ylim(
+                            [
+                                np.min(ylim[0]*np.array(clmin)),
+                                np.max(
+                                    ylim[1]*np.array(
+                                    clmax,
+                                ),
+                                ),
+                            ],
+                        )
                         axes[j,i].set_yscale('log')
                 else:
                     # with a reference every curve is value/reference - 1, so ylim
@@ -379,7 +453,10 @@ def plot_C_ss_tomo_limber(ell, C_ss, C_ss_ref = None, param = None, colorbarlabe
                     if C_ss_ref is None:
                         # with rescale the y label is global: one fig.supylabel
                         if rescale is None:
-                            axes[j,i].set_ylabel(r"$\ell (\ell+1) C_{\ell}^{EE}/(2 \pi)$", fontsize=yaxislabelsize)
+                            axes[j,i].set_ylabel(
+                                r"$\ell (\ell+1) C_{\ell}^{EE}/(2 \pi)$",
+                                fontsize=yaxislabelsize,
+                            )
                     else:
                         axes[j,i].set_ylabel("frac. diff.", fontsize=yaxislabelsize)
                 for item in (axes[j,i].get_yticklabels()):
@@ -392,58 +469,96 @@ def plot_C_ss_tomo_limber(ell, C_ss, C_ss_ref = None, param = None, colorbarlabe
                 
                 # transform=transAxes puts the text in panel fractions: (0, 0)
                 # is the panel's lower-left corner, (1, 1) its upper-right
-                axes[j,i].text(bintextpos[0], bintextpos[1], 
-                    "$(" +  str(i+1) + "," +  str(j+1) + ")$", 
-                    horizontalalignment = 'center', 
+                axes[j,i].text(
+                    bintextpos[0],
+                    bintextpos[1],
+                    "$(" +  str(i+1) + "," +  str(j+1) + ")$",
+                    horizontalalignment = 'center',
                     verticalalignment = 'center',
                     fontsize = bintextsize,
                     usetex = True,
-                    transform = axes[j,i].transAxes)
+                    transform = axes[j,i].transAxes,
+                )
                 
                 if not (rescale is None):
                     expo = int(alpha[i,j])
-                    axes[j,i].text(alphatextpos[0], alphatextpos[1],
+                    axes[j,i].text(
+                        alphatextpos[0],
+                        alphatextpos[1],
                         "$\\alpha=1$" if expo == 0 else f"$\\alpha=10^{{{expo}}}$",
                         horizontalalignment = 'left',
                         verticalalignment = 'center',
                         fontsize = bintextsize,
                         usetex = True,
-                        transform = axes[j,i].transAxes)
+                        transform = axes[j,i].transAxes,
+                    )
 
                 for x, Cl in enumerate(C_ss):
                     if C_ss_ref is None:
                         # 10**alpha = 1 unless rescale is on
-                        tmp = ell * (ell + 1) * Cl[:,i,j] / (2 * math.pi) * 10.0**alpha[i,j]
+                        tmp = (
+                            ell * (ell + 1) * Cl[:,i,j] / (2 * math.pi) * 10.0**alpha[i,j]
+                        )
                     else:
                         tmp = Cl[:,i,j] / C_ss_ref[:,i,j] - 1
                     if marker is None:
-                        axes[j,i].plot(ell, tmp, 
-                                       color=curvecolor[x], 
-                                       linewidth=next(linewidthcycler), 
-                                       linestyle=next(linestylecycler))
+                        axes[j,i].plot(
+                            ell,
+                            tmp,
+                            color=curvecolor[x],
+                            linewidth=next(linewidthcycler),
+                            linestyle=next(linestylecycler),
+                        )
                     else:
-                        axes[j,i].plot(ell, tmp, 
-                                       color=curvecolor[x], 
-                                       markerfacecolor='None', 
-                                       marker=next(markercycler), 
-                                       markeredgecolor=curvecolor[x], 
-                                       linestyle='None', 
-                                       markersize=markersize)
+                        axes[j,i].plot(
+                            ell,
+                            tmp,
+                            color=curvecolor[x],
+                            markerfacecolor='None',
+                            marker=next(markercycler),
+                            markeredgecolor=curvecolor[x],
+                            linestyle='None',
+                            markersize=markersize,
+                        )
     
     if not (rescale is None):
         # the minus sign otherwise staggers the stacked y numbers
         _align_log_ticklabels(axes[:,0])
         _hide_glued_edge_ticklabels(
-            [(axes[j,0], j == ntomo-1, j == 0) for j in range(ntomo)],
-            yglued[0], yglued[1])
-        _glued_supylabel(fig, axes[:,0], ylabel, yaxislabelsize)
+            [
+                (
+                    axes[j,0],
+                    j == ntomo-1,
+                    j == 0,
+                )
+                for j in range(ntomo)
+            ],
+            yglued[0],
+            yglued[1],
+        )
+        _glued_supylabel(
+            fig,
+            axes[:,0],
+            ylabel,
+            yaxislabelsize,
+        )
 
     if not (C_ss_ref is None):
         # the ratio triangle is glued too: same boundary-label
         # pruning, on the shared linear range ylim - 1
         _hide_glued_edge_ticklabels(
-            [(axes[j,0], j == ntomo-1, j == 0) for j in range(ntomo)],
-            ylim[0]-1.0, ylim[1]-1.0, log = False)
+            [
+                (
+                    axes[j,0],
+                    j == ntomo-1,
+                    j == 0,
+                )
+                for j in range(ntomo)
+            ],
+            ylim[0]-1.0,
+            ylim[1]-1.0,
+            log = False,
+        )
 
     if not (legend is None):
         if len(legend) != len(C_ss):
@@ -461,7 +576,8 @@ def plot_C_ss_tomo_limber(ell, C_ss, C_ss_ref = None, param = None, colorbarlabe
             handlelength=1.5,
             columnspacing=0.35,
             scatteryoffsets=[0],
-            frameon=False)
+            frameon=False,
+        )
 
     # warn=False: outside a notebook, showing a figure on a
     # non-interactive backend would otherwise warn
@@ -470,12 +586,39 @@ def plot_C_ss_tomo_limber(ell, C_ss, C_ss_ref = None, param = None, colorbarlabe
     else:
         return (fig, axes)
 
-def plot_xi(pm, xi, xi_ref = None, param = None, colorbarlabel = None, marker = None, colorbarshrink=0.3,
-                linestyle = None, linewidth = None, ylim = [0.88,1.12], 
-                cmap = 'gist_rainbow', legend = None, legendloc = None, yaxislabelsize = 16, 
-                yaxisticklabelsize = 10, xaxisticklabelsize = 20, bintextpos = [[0.8, 0.875],[0.2,0.875]],
-                bintextsize = 15, figsize = (18, 18), show = 1, thetashow=[3,250], colorbar=1, wspace=0.25,hspace=0.05,
-                markersize = 3, rescale = None, alphatextpos = [0.05, 0.12], ydecades = None, ylabel = None, legendfontsize = None, xaxislabelsize = 16):
+def plot_xi(
+    pm,  # +1 for xi_plus, -1 for xi_minus
+    xi,  # list of (theta, xi_plus, xi_minus) tuples, one per curve
+    xi_ref = None,  # None, or one such tuple used as the ratio reference
+    param = None,  # list of parameter values
+    colorbarlabel = None,  # colorbar label (LaTeX string), or None
+    marker = None,  # list of matplotlib markers cycled across curves
+    colorbarshrink=0.3,  # scale factor for the colorbar length
+    linestyle = None,  # line styles for the curves
+    linewidth = None,  # line widths for the curves
+    ylim = [0.88,1.12],  # without xi_ref, multipliers on each panel's min/max
+    cmap = 'gist_rainbow',  # colormap for the parameter sweep
+    legend = None,  # one label per curve, or None
+    legendloc = None,  # position of the legend
+    yaxislabelsize = 16,  # vertical-axis label size
+    yaxisticklabelsize = 10,  # vertical-axis tick label size
+    xaxisticklabelsize = 20,  # axis-label and tick-number font sizes in points
+    bintextpos = [[0.8, 0.875],[0.2,0.875]],  # two axes-fraction
+    bintextsize = 15,  # text size of the bin annotations
+    figsize = (18, 18),  # figure dimensions in inches
+    show = 1,  # 1 draws the figure; None returns (fig, axes)
+    thetashow=[3,250],  # x-axis range in arcmin
+    colorbar=1,  # None suppresses the colorbar even with param set
+    wspace=0.25,  # horizontal space between neighboring panels
+    hspace=0.05,  # matplotlib layout knobs
+    markersize = 3,  # marker size in points, used with marker
+    rescale = None,  # 1 multiplies each panel by its own power of ten
+    alphatextpos = [0.05, 0.12],  # angular-bin label position in panel coordinates
+    ydecades = None,  # accepted for a uniform signature
+    ylabel = None,  # with rescale, the single global y-axis label
+    legendfontsize = None,  # legend text size
+    xaxislabelsize = 16,  # horizontal-axis label size
+):
     """Triangle plot of the real-space shear correlation functions.
 
     One panel per tomographic bin pair (i, j), lower triangle only.
@@ -539,8 +682,16 @@ def plot_xi(pm, xi, xi_ref = None, param = None, colorbarlabel = None, marker = 
     
     # unpack the first curve's tuple to size the panels; every other
     # entry must share the same theta grid and bin count
-    (theta, xip, xim) = xi[0]
-    (ntheta, ntomo, ntomo2) = xip.shape    
+    (
+        theta,
+        xip,
+        xim,
+    ) = xi[0]
+    (
+        ntheta,
+        ntomo,
+        ntomo2,
+    ) = xip.shape
 
     if ntomo != ntomo2:
         print("Bad Input (ntomo)")
@@ -567,8 +718,14 @@ def plot_xi(pm, xi, xi_ref = None, param = None, colorbarlabel = None, marker = 
         panlo, panhi = [], []
         for i in range(ntomo):
             for j in range(i, ntomo):
-                D = [theta*(xip if pm > 0 else xim)[:,i,j]*10**4
-                     for (theta, xip, xim) in xi]
+                D = [
+                    theta*(xip if pm > 0 else xim)[:,i,j]*10**4
+                    for (
+                        theta,
+                        xip,
+                        xim,
+                    ) in xi
+                ]
                 pmax = max(np.max(np.abs(d)) for d in D)
                 if pmax == 0:
                     continue
@@ -587,17 +744,17 @@ def plot_xi(pm, xi, xi_ref = None, param = None, colorbarlabel = None, marker = 
             figsize = figsize,
             sharex = True,
             sharey = False,
-            gridspec_kw = {'wspace': wspace, 'hspace': hspace}
+            gridspec_kw = {'wspace': wspace, 'hspace': hspace},
         )
     else:
         fig, axes = plt.subplots(
-            nrows = ntomo, 
-            ncols = ntomo, 
-            figsize = figsize, 
-            sharex = True, 
-            sharey = "row" if rowylim else True, 
-            gridspec_kw = {'wspace': 0.0, 'hspace': 0.0}
-        )    
+            nrows = ntomo,
+            ncols = ntomo,
+            figsize = figsize,
+            sharex = True,
+            sharey = "row" if rowylim else True,
+            gridspec_kw = {'wspace': 0.0, 'hspace': 0.0},
+        )
 
     cm = plt.get_cmap(cmap)
     # one color per curve. Without a colorbar the curves are spread
@@ -611,15 +768,26 @@ def plot_xi(pm, xi, xi_ref = None, param = None, colorbarlabel = None, marker = 
         # range onto the colormap's 0..1 axis; the curves use the same
         # colormap, so bar and line colors agree
         cb = fig.colorbar(
-            matplotlib.cm.ScalarMappable(norm = matplotlib.colors.Normalize(param[0], param[-1]), cmap = cmap), 
-            ax = axes.ravel().tolist(), 
-            orientation = 'vertical', 
-            aspect = 50, 
-            pad = -0.16, 
-            shrink = colorbarshrink
+            matplotlib.cm.ScalarMappable(
+                norm = matplotlib.colors.Normalize(
+                    param[0],
+                    param[-1],
+                ),
+                cmap = cmap,
+            ),
+            ax = axes.ravel().tolist(),
+            orientation = 'vertical',
+            aspect = 50,
+            pad = -0.16,
+            shrink = colorbarshrink,
         )
         if not (colorbarlabel is None):
-            cb.set_label(label = colorbarlabel, size = 20, weight = 'bold', labelpad = 2)
+            cb.set_label(
+                label = colorbarlabel,
+                size = 20,
+                weight = 'bold',
+                labelpad = 2,
+            )
         if len(param) != len(xi):
             print("Bad Input")
             return 0
@@ -655,7 +823,11 @@ def plot_xi(pm, xi, xi_ref = None, param = None, colorbarlabel = None, marker = 
                 # the per-panel y-range is [ylim[0]*min, ylim[1]*max]
                 ximin = []
                 ximax = []
-                for (theta, xip, xim) in xi:
+                for (
+                    theta,
+                    xip,
+                    xim,
+                ) in xi:
                     if pm > 0:
                         ximin.append(np.min(theta*xip[:,i,j]*10**4))
                         ximax.append(np.max(theta*xip[:,i,j]*10**4))
@@ -669,7 +841,16 @@ def plot_xi(pm, xi, xi_ref = None, param = None, colorbarlabel = None, marker = 
                     if not (rescale is None):
                         axes[j,i].set_ylim(yglued)
                     else:
-                        axes[j,i].set_ylim([np.min(ylim[0]*np.array(ximin)), np.max(ylim[1]*np.array(ximax))])
+                        axes[j,i].set_ylim(
+                            [
+                                np.min(ylim[0]*np.array(ximin)),
+                                np.max(
+                                    ylim[1]*np.array(
+                                    ximax,
+                                ),
+                                ),
+                            ],
+                        )
                 else:
                     # with a reference every curve is value/reference - 1, so ylim
                     # (multipliers around 1) is drawn as the band ylim - 1 around 0
@@ -684,14 +865,26 @@ def plot_xi(pm, xi, xi_ref = None, param = None, colorbarlabel = None, marker = 
                         if not (rescale is None):
                             pass
                         elif pm > 0:
-                            axes[j,i].set_ylabel(r"$\theta \xi_{+} \times 10^4$", fontsize=yaxislabelsize)
+                            axes[j,i].set_ylabel(
+                                r"$\theta \xi_{+} \times 10^4$",
+                                fontsize=yaxislabelsize,
+                            )
                         else:
-                            axes[j,i].set_ylabel(r"$\theta \xi_{-} \times 10^4$", fontsize=yaxislabelsize)
+                            axes[j,i].set_ylabel(
+                                r"$\theta \xi_{-} \times 10^4$",
+                                fontsize=yaxislabelsize,
+                            )
                     else:
                         if pm > 0:
-                            axes[j,i].set_ylabel(r"frac. diff. ($\xi_{+})$", fontsize=yaxislabelsize)
+                            axes[j,i].set_ylabel(
+                                r"frac. diff. ($\xi_{+})$",
+                                fontsize=yaxislabelsize,
+                            )
                         else:
-                            axes[j,i].set_ylabel(r"frac. diff. ($\xi_{-})$", fontsize=yaxislabelsize)
+                            axes[j,i].set_ylabel(
+                                r"frac. diff. ($\xi_{-})$",
+                                fontsize=yaxislabelsize,
+                            )
 
                 if j == ntomo-1:
                     axes[j,i].set_xlabel(r"$\theta$ [arcmin]", fontsize=xaxislabelsize)
@@ -705,99 +898,211 @@ def plot_xi(pm, xi, xi_ref = None, param = None, colorbarlabel = None, marker = 
                 # upper-right; xi_plus and xi_minus carry their own
                 # positions in the nested bintextpos list
                 if pm > 0:
-                    axes[j,i].text(bintextpos[0][0], 
-                                   bintextpos[0][1], 
-                                   "$(" +  str(i+1) + "," +  str(j+1) + ")$", 
-                                   horizontalalignment='center', 
-                                   verticalalignment='center',
-                                   fontsize=bintextsize,
-                                   usetex=True,
-                                   transform=axes[j,i].transAxes)
+                    axes[j,i].text(
+                        bintextpos[0][0],
+                        bintextpos[0][1],
+                        "$(" +  str(i+1) + "," +  str(j+1) + ")$",
+                        horizontalalignment='center',
+                        verticalalignment='center',
+                        fontsize=bintextsize,
+                        usetex=True,
+                        transform=axes[j,i].transAxes,
+                    )
                 else:
-                    axes[j,i].text(bintextpos[1][0], 
-                                   bintextpos[1][1], 
-                                   "$(" +  str(i+1) + "," +  str(j+1) + ")$", 
-                                   horizontalalignment='center', 
-                                   verticalalignment='center',
-                                   fontsize=bintextsize,
-                                   usetex=True,
-                                   transform=axes[j,i].transAxes)
+                    axes[j,i].text(
+                        bintextpos[1][0],
+                        bintextpos[1][1],
+                        "$(" +  str(i+1) + "," +  str(j+1) + ")$",
+                        horizontalalignment='center',
+                        verticalalignment='center',
+                        fontsize=bintextsize,
+                        usetex=True,
+                        transform=axes[j,i].transAxes,
+                    )
 
                 if not (rescale is None):
                     expo = int(alpha[i,j])
-                    axes[j,i].text(alphatextpos[0], alphatextpos[1],
+                    axes[j,i].text(
+                        alphatextpos[0],
+                        alphatextpos[1],
                         "$\\alpha=1$" if expo == 0 else f"$\\alpha=10^{{{expo}}}$",
                         horizontalalignment = 'left',
                         verticalalignment = 'center',
                         fontsize = bintextsize,
                         usetex = True,
-                        transform = axes[j,i].transAxes)
+                        transform = axes[j,i].transAxes,
+                    )
 
                 # 10**alpha = 1 unless rescale is on for this panel
                 fac = 10.0**alpha[i,j]
 
                 if xi_ref is None:
-                    for x, (theta, xip, xim) in enumerate(xi):
+                    for x, (
+                        theta,
+                        xip,
+                        xim,
+                    ) in enumerate(xi):
                         if pm > 0:
                             if marker is None:
-                                axes[j,i].plot(theta, theta*xip[:,i,j]*10**4*fac, color=curvecolor[x], 
-                                               linewidth=next(linewidthcycler), linestyle=next(linestylecycler))
+                                axes[j,i].plot(
+                                    theta,
+                                    theta*xip[:,i,j]*10**4*fac,
+                                    color=curvecolor[x],
+                                    linewidth=next(linewidthcycler),
+                                    linestyle=next(
+                                        linestylecycler,
+                                    ),
+                                )
                             else:
-                                axes[j,i].plot(theta, theta*xip[:,i,j]*10**4*fac, color=curvecolor[x], 
-                                               markerfacecolor='None', marker=next(markercycler), 
-                                               markeredgecolor=curvecolor[x], linestyle='None', markersize=markersize)
+                                axes[j,i].plot(
+                                    theta,
+                                    theta*xip[:,i,j]*10**4*fac,
+                                    color=curvecolor[x],
+                                    markerfacecolor='None',
+                                    marker=next(
+                                        markercycler,
+                                    ),
+                                    markeredgecolor=curvecolor[x],
+                                    linestyle='None',
+                                    markersize=markersize,
+                                )
                         else:
                             if marker is None:   
-                                axes[j,i].plot(theta, theta*xim[:,i,j]*10**4*fac, color=curvecolor[x], 
-                                    linewidth=next(linewidthcycler), linestyle=next(linestylecycler))
+                                axes[j,i].plot(
+                                    theta,
+                                    theta*xim[:,i,j]*10**4*fac,
+                                    color=curvecolor[x],
+                                    linewidth=next(linewidthcycler),
+                                    linestyle=next(
+                                        linestylecycler,
+                                    ),
+                                )
                             else:
-                                axes[j,i].plot(theta, theta*xim[:,i,j]*10**4*fac, color=curvecolor[x], 
-                                               markerfacecolor='None', marker=next(markercycler), 
-                                               markeredgecolor=curvecolor[x], linestyle='None', markersize=markersize)
+                                axes[j,i].plot(
+                                    theta,
+                                    theta*xim[:,i,j]*10**4*fac,
+                                    color=curvecolor[x],
+                                    markerfacecolor='None',
+                                    marker=next(
+                                        markercycler,
+                                    ),
+                                    markeredgecolor=curvecolor[x],
+                                    linestyle='None',
+                                    markersize=markersize,
+                                )
                 else:
-                    (theta_ref, xip_ref, xim_ref) = xi_ref
-                    for x, (theta, xip, xim) in enumerate(xi):
+                    (
+                        theta_ref,
+                        xip_ref,
+                        xim_ref,
+                    ) = xi_ref
+                    for x, (
+                        theta,
+                        xip,
+                        xim,
+                    ) in enumerate(xi):
                         if not np.array_equal(theta, theta_ref):
                             print("inconsistent theta bins")
                             return 0
                         if pm > 0:
                             if marker is None:
-                                axes[j,i].plot(theta, xip[:,i,j]/xip_ref[:,i,j]-1.0, color=curvecolor[x], 
-                                               linewidth=next(linewidthcycler), linestyle=next(linestylecycler))
+                                axes[j,i].plot(
+                                    theta,
+                                    xip[:,i,j]/xip_ref[:,i,j]-1.0,
+                                    color=curvecolor[x],
+                                    linewidth=next(linewidthcycler),
+                                    linestyle=next(
+                                        linestylecycler,
+                                    ),
+                                )
                             else:
-                                axes[j,i].plot(theta, xip[:,i,j]/xip_ref[:,i,j]-1.0, 
-                                               color=curvecolor[x], markerfacecolor='None',
-                                               marker=next(markercycler),  markeredgecolor=curvecolor[x], 
-                                               linestyle='None', markersize=markersize)
+                                axes[j,i].plot(
+                                    theta,
+                                    xip[:,i,j]/xip_ref[:,i,j]-1.0,
+                                    color=curvecolor[x],
+                                    markerfacecolor='None',
+                                    marker=next(markercycler),
+                                    markeredgecolor=curvecolor[x],
+                                    linestyle='None',
+                                    markersize=markersize,
+                                )
                         else:
                             if marker is None:   
-                                lines = axes[j,i].plot(theta, xim[:,i,j]/xim_ref[:,i,j]-1.0, color=curvecolor[x], 
-                                                       linewidth=next(linewidthcycler), linestyle=next(linestylecycler))
+                                lines = axes[j,i].plot(
+                                    theta,
+                                    xim[:,i,j]/xim_ref[:,i,j]-1.0,
+                                    color=curvecolor[x],
+                                    linewidth=next(linewidthcycler),
+                                    linestyle=next(
+                                        linestylecycler,
+                                    ),
+                                )
                             else:
-                                axes[j,i].plot(theta, xim[:,i,j]/xim_ref[:,i,j]-1.0, color=curvecolor[x], 
-                                               markerfacecolor='None', marker=next(markercycler), 
-                                               markeredgecolor=curvecolor[x], 
-                                               linestyle='None', markersize=markersize)    
+                                axes[j,i].plot(
+                                    theta,
+                                    xim[:,i,j]/xim_ref[:,i,j]-1.0,
+                                    color=curvecolor[x],
+                                    markerfacecolor='None',
+                                    marker=next(
+                                        markercycler,
+                                    ),
+                                    markeredgecolor=curvecolor[x],
+                                    linestyle='None',
+                                    markersize=markersize,
+                                )
     if not (rescale is None):
         _hide_glued_edge_ticklabels(
-            [(axes[j,0], j == ntomo-1, j == 0) for j in range(ntomo)],
-            yglued[0], yglued[1], log = False)
+            [
+                (
+                    axes[j,0],
+                    j == ntomo-1,
+                    j == 0,
+                )
+                for j in range(ntomo)
+            ],
+            yglued[0],
+            yglued[1],
+            log = False,
+        )
         if ylabel is None:
             ylabel = (r"$\alpha\,\theta \xi_{+} \times 10^4$" if pm > 0
                       else r"$\alpha\,\theta \xi_{-} \times 10^4$")
-        _glued_supylabel(fig, axes[:,0], ylabel, yaxislabelsize)
+        _glued_supylabel(
+            fig,
+            axes[:,0],
+            ylabel,
+            yaxislabelsize,
+        )
 
     if not (xi_ref is None):
         # the ratio triangle is glued too: same boundary-label
         # pruning, on the shared linear range ylim - 1
         if rowylim:
             for j in range(ntomo):
-                _hide_glued_edge_ticklabels([(axes[j,0], j == ntomo-1, j == 0)],
-                    ylim[j][0]-1.0, ylim[j][1]-1.0, log = False)
+                _hide_glued_edge_ticklabels(
+                    [(
+                        axes[j,0],
+                        j == ntomo-1,
+                        j == 0,
+                    )],
+                    ylim[j][0]-1.0,
+                    ylim[j][1]-1.0,
+                    log = False,
+                )
         else:
             _hide_glued_edge_ticklabels(
-                [(axes[j,0], j == ntomo-1, j == 0) for j in range(ntomo)],
-                ylim[0]-1.0, ylim[1]-1.0, log = False)
+                [
+                    (
+                        axes[j,0],
+                        j == ntomo-1,
+                        j == 0,
+                    )
+                    for j in range(ntomo)
+                ],
+                ylim[0]-1.0,
+                ylim[1]-1.0,
+                log = False,
+            )
 
     if not (legend is None):
         if len(legend) != len(xi):
@@ -805,16 +1110,18 @@ def plot_xi(pm, xi, xi_ref = None, param = None, colorbarlabel = None, marker = 
             return 0
         # legendloc None (the default) puts the legend inside the
         # empty upper triangle; an (x, y) pair places it anywhere
-        fig.legend(legend,
-                   loc=(0.6, 0.78) if legendloc is None else legendloc,
-                   ncols=(2 if len(legend) > 4 else 1) if legendloc is None else 1,
-                   fontsize=legendfontsize,
-                   borderpad=0.1,
-                   handletextpad=0.4,
-                   handlelength=1.5,
-                   columnspacing=0.35,
-                   scatteryoffsets=[0],
-                   frameon=False)  
+        fig.legend(
+            legend,
+            loc=(0.6, 0.78) if legendloc is None else legendloc,
+            ncols=(2 if len(legend) > 4 else 1) if legendloc is None else 1,
+            fontsize=legendfontsize,
+            borderpad=0.1,
+            handletextpad=0.4,
+            handlelength=1.5,
+            columnspacing=0.35,
+            scatteryoffsets=[0],
+            frameon=False,
+        )
     # warn=False: outside a notebook, showing a figure on a
     # non-interactive backend would otherwise warn
     if not (show is None):
@@ -823,13 +1130,38 @@ def plot_xi(pm, xi, xi_ref = None, param = None, colorbarlabel = None, marker = 
         return (fig, axes)
 
 
-def plot_C_gs_tomo_limber(ell, C_gs, C_gs_ref = None, param = None, colorbarlabel = None, lmin = 30, lmax = 1500, 
-                          cmap = 'gist_rainbow', ylim = [0.75,1.25], linestyle = None, linewidth = None,
-                          legend = None, legendloc = None, yaxislabelsize = 16, yaxisticklabelsize = 10, 
-                          xaxisticklabelsize = 20, bintextpos = [0.2, 0.85], bintextsize = 15, figsize = (20, 12),
-                          show = 1, colorbar=1, colorbarshrink = 0.5, marker = None, 
-                          markersize = 3, rescale = None, alphatextpos = [0.05, 0.12],
-                          ydecades = 4, ylabel = r"$\alpha\,|C_{\ell}^{gs}|$", legendfontsize = None, xaxislabelsize = 16):
+def plot_C_gs_tomo_limber(
+    ell,  # 1D array of multipoles, shared by every C_gs entry
+    C_gs,  # list of 3D arrays (n_ell, n_lens, n_source), one per curve
+    C_gs_ref = None,  # None, or one 3D array used as the ratio reference
+    param = None,  # parameter values indexing the plotted curves
+    colorbarlabel = None,  # text labeling the parameter colorbar
+    lmin = 30,  # minimum multipole shown
+    lmax = 1500,  # maximum multipole shown
+    cmap = 'gist_rainbow',  # colormap for the parameter sweep
+    ylim = [0.75,1.25],  # limits on the displayed vertical coordinate
+    linestyle = None,  # line styles for the curves
+    linewidth = None,  # line widths for the curves
+    legend = None,  # curve labels used in the legend
+    legendloc = None,  # None (the default) lays the legend right above the panels
+    yaxislabelsize = 16,  # vertical-axis label size
+    yaxisticklabelsize = 10,  # vertical-axis tick label size
+    xaxisticklabelsize = 20,  # horizontal-axis tick label size
+    bintextpos = [0.2, 0.85],  # position of the bin annotation in panel coordinates
+    bintextsize = 15,  # text size of the bin annotations
+    figsize = (20, 12),  # figure dimensions in inches
+    show = 1,  # 1 draws the figure; None returns (fig, axes)
+    colorbar=1,  # None suppresses the colorbar even with param set
+    colorbarshrink = 0.5,  # scale factor for the colorbar length
+    marker = None,  # marker symbols for the plotted curves
+    markersize = 3,  # marker size for the plotted samples
+    rescale = None,  # 1 multiplies each panel by its own power of ten
+    alphatextpos = [0.05, 0.12],  # angular-bin label position in panel coordinates
+    ydecades = 4,  # with rescale
+    ylabel = r"$\alpha\,|C_{\ell}^{gs}|$",  # with rescale, the single global y-axis label of the glued grid
+    legendfontsize = None,  # legend text size
+    xaxislabelsize = 16,  # horizontal-axis label size
+):
     """Panel grid of galaxy-galaxy lensing angular power spectra.
 
     One panel per (lens, source) bin pair: rows are source bins,
@@ -883,13 +1215,21 @@ def plot_C_gs_tomo_limber(ell, C_gs, C_gs_ref = None, param = None, colorbarlabe
       None after drawing, or (fig, axes) when show is None.
     """
 
-    nell, nlens, nsource = C_gs[0].shape
+    (
+        nell,
+        nlens,
+        nsource,
+    ) = C_gs[0].shape
     if nell != len(ell):
         print("Bad Input (number of ell)")
         return 0
     
     if not (C_gs_ref is None):
-        nell2, nlens2, nsource2 = C_gs_ref.shape
+        (
+            nell2,
+            nlens2,
+            nsource2,
+        ) = C_gs_ref.shape
         if (nlens != nlens2) or (nell != nell2) or (nsource != nsource2):
             print("Bad Input")
             print(f"Nlens = {nlens}, Nlens_REF = {nlens2}")
@@ -931,7 +1271,8 @@ def plot_C_gs_tomo_limber(ell, C_gs, C_gs_ref = None, param = None, colorbarlabe
             figsize = figsize,
             sharex = True,
             sharey = False,
-            gridspec_kw = {'wspace': 0.275, 'hspace': 0.135})
+            gridspec_kw = {'wspace': 0.275, 'hspace': 0.135},
+        )
     else:
         fig, axes = plt.subplots(
             nrows = nsource,
@@ -939,7 +1280,8 @@ def plot_C_gs_tomo_limber(ell, C_gs, C_gs_ref = None, param = None, colorbarlabe
             figsize = figsize,
             sharex = True,
             sharey = True,
-            gridspec_kw = {'wspace': 0, 'hspace': 0})
+            gridspec_kw = {'wspace': 0, 'hspace': 0},
+        )
 
     cm = plt.get_cmap(cmap)
     # one color per curve. Without a colorbar the curves are spread
@@ -953,14 +1295,26 @@ def plot_C_gs_tomo_limber(ell, C_gs, C_gs_ref = None, param = None, colorbarlabe
         # range onto the colormap's 0..1 axis; the curves use the same
         # colormap, so bar and line colors agree
         cb = fig.colorbar(
-            matplotlib.cm.ScalarMappable(norm = matplotlib.colors.Normalize(param[0], param[-1]), cmap = cmap), 
-            ax = axes.ravel().tolist(), 
-            orientation = 'vertical', 
-            aspect = 50, 
-            pad = 0.03, 
-            shrink = colorbarshrink)
+            matplotlib.cm.ScalarMappable(
+                norm = matplotlib.colors.Normalize(
+                    param[0],
+                    param[-1],
+                ),
+                cmap = cmap,
+            ),
+            ax = axes.ravel().tolist(),
+            orientation = 'vertical',
+            aspect = 50,
+            pad = 0.03,
+            shrink = colorbarshrink,
+        )
         if not (colorbarlabel is None):
-            cb.set_label(label = colorbarlabel, size = 20, weight = 'bold', labelpad = 2)
+            cb.set_label(
+                label = colorbarlabel,
+                size = 20,
+                weight = 'bold',
+                labelpad = 2,
+            )
         if len(param) != len(C_gs):
             print("Bad Input")
             return 0
@@ -1016,7 +1370,16 @@ def plot_C_gs_tomo_limber(ell, C_gs, C_gs_ref = None, param = None, colorbarlabe
                 elif excluded:
                     axes[j,i].set_yticks([])
                 else:
-                    axes[j,i].set_ylim([np.min(ylim[0]*np.array(clmin)), np.max(ylim[1]*np.array(clmax))])
+                    axes[j,i].set_ylim(
+                        [
+                            np.min(ylim[0]*np.array(clmin)),
+                            np.max(
+                                ylim[1]*np.array(
+                                clmax,
+                            ),
+                            ),
+                        ],
+                    )
                     axes[j,i].set_yscale('log')
             else:
                 # with a reference every curve is value/reference - 1, so ylim
@@ -1031,7 +1394,10 @@ def plot_C_gs_tomo_limber(ell, C_gs, C_gs_ref = None, param = None, colorbarlabe
                 if C_gs_ref is None:
                     # with rescale the y label is global: one fig.supylabel
                     if rescale is None:
-                        axes[j,i].set_ylabel(r"$|C_{\ell}^{gs}|$", fontsize=yaxislabelsize)
+                        axes[j,i].set_ylabel(
+                            r"$|C_{\ell}^{gs}|$",
+                            fontsize=yaxislabelsize,
+                        )
                 else:
                     axes[j,i].set_ylabel("frac. diff.", fontsize=yaxislabelsize)
             for item in (axes[j,i].get_yticklabels()):
@@ -1044,31 +1410,41 @@ def plot_C_gs_tomo_limber(ell, C_gs, C_gs_ref = None, param = None, colorbarlabe
             
             # transform=transAxes puts the text in panel fractions: (0, 0)
             # is the panel's lower-left corner, (1, 1) its upper-right
-            axes[j,i].text(bintextpos[0], bintextpos[1], 
-                "$(" +  str(i+1) + "," +  str(j+1) + ")$", 
-                horizontalalignment = 'center', 
+            axes[j,i].text(
+                bintextpos[0],
+                bintextpos[1],
+                "$(" +  str(i+1) + "," +  str(j+1) + ")$",
+                horizontalalignment = 'center',
                 verticalalignment = 'center',
                 fontsize = bintextsize,
                 usetex = True,
-                transform = axes[j,i].transAxes)
+                transform = axes[j,i].transAxes,
+            )
             
             if excluded:
-                axes[j,i].text(0.5, 0.5, "excluded",
+                axes[j,i].text(
+                    0.5,
+                    0.5,
+                    "excluded",
                     horizontalalignment = 'center',
                     verticalalignment = 'center',
                     fontsize = bintextsize,
-                    transform = axes[j,i].transAxes)
+                    transform = axes[j,i].transAxes,
+                )
                 continue
 
             if not (rescale is None):
                 expo = int(alpha[i,j])
-                axes[j,i].text(alphatextpos[0], alphatextpos[1],
+                axes[j,i].text(
+                    alphatextpos[0],
+                    alphatextpos[1],
                     "$\\alpha=1$" if expo == 0 else f"$\\alpha=10^{{{expo}}}$",
                     horizontalalignment = 'left',
                     verticalalignment = 'center',
                     fontsize = bintextsize,
                     usetex = True,
-                    transform = axes[j,i].transAxes)
+                    transform = axes[j,i].transAxes,
+                )
 
             for x, Cl in enumerate(C_gs):
                 if C_gs_ref is None:
@@ -1080,35 +1456,63 @@ def plot_C_gs_tomo_limber(ell, C_gs, C_gs_ref = None, param = None, colorbarlabe
                 else:
                     tmp = Cl[:,i,j] / C_gs_ref[:,i,j] - 1
                 if marker is None:
-                    axes[j,i].plot(ell,
-                                   tmp,
-                                   color=curvecolor[x],
-                                   linewidth=next(linewidthcycler),
-                                   linestyle=next(linestylecycler))
+                    axes[j,i].plot(
+                        ell,
+                        tmp,
+                        color=curvecolor[x],
+                        linewidth=next(linewidthcycler),
+                        linestyle=next(linestylecycler),
+                    )
                 else:
-                    axes[j,i].plot(ell,
-                                   tmp,
-                                   color=curvecolor[x],
-                                   markerfacecolor='None',
-                                   marker=next(markercycler),
-                                   markeredgecolor=curvecolor[x],
-                                   linestyle='None',
-                                   markersize=markersize)
+                    axes[j,i].plot(
+                        ell,
+                        tmp,
+                        color=curvecolor[x],
+                        markerfacecolor='None',
+                        marker=next(markercycler),
+                        markeredgecolor=curvecolor[x],
+                        linestyle='None',
+                        markersize=markersize,
+                    )
 
     if not (rescale is None):
         # the minus sign otherwise staggers the stacked y numbers
         _align_log_ticklabels(axes[:,0])
         _hide_glued_edge_ticklabels(
-            [(axes[j,0], j == nsource-1, j == 0) for j in range(nsource)],
-            yglued[0], yglued[1])
-        _glued_supylabel(fig, axes[:,0], ylabel, yaxislabelsize)
+            [
+                (
+                    axes[j,0],
+                    j == nsource-1,
+                    j == 0,
+                )
+                for j in range(nsource)
+            ],
+            yglued[0],
+            yglued[1],
+        )
+        _glued_supylabel(
+            fig,
+            axes[:,0],
+            ylabel,
+            yaxislabelsize,
+        )
 
     if not (C_gs_ref is None):
         # the ratio grid is glued too: same boundary-label pruning,
         # on the shared linear range ylim - 1
         _hide_glued_edge_ticklabels(
-            [(axes[j,0], j == nsource-1, j == 0) for j in range(nsource)],
-            ylim[0]-1.0, ylim[1]-1.0, log = False)
+            [
+                (
+                    axes[j,0],
+                    j == nsource-1,
+                    j == 0,
+                )
+                for j in range(nsource)
+            ],
+            ylim[0]-1.0,
+            ylim[1]-1.0,
+            log = False,
+        )
 
     if not (legend is None):
         if len(legend) != len(C_gs):
@@ -1130,7 +1534,7 @@ def plot_C_gs_tomo_limber(ell, C_gs, C_gs_ref = None, param = None, colorbarlabe
             legendanchor = None
             ncols = 1
         fig.legend(
-            legend, 
+            legend,
             loc=legendloc,
             bbox_to_anchor=legendanchor,
             ncols=ncols,
@@ -1140,7 +1544,8 @@ def plot_C_gs_tomo_limber(ell, C_gs, C_gs_ref = None, param = None, colorbarlabe
             handlelength=1.5,
             columnspacing=0.35,
             scatteryoffsets=[0],
-            frameon=False)
+            frameon=False,
+        )
 
     if not (show is None):
         fig.show(warn=False)
@@ -1148,13 +1553,41 @@ def plot_C_gs_tomo_limber(ell, C_gs, C_gs_ref = None, param = None, colorbarlabe
         return (fig, axes)
 
 
-def plot_C_gg_tomo(ell, C_gg, C_gg_ref = None, param = None, colorbarlabel = None, lmin = 30, lmax = 1500, 
-                   cmap = 'gist_rainbow', ylim = [0.75,1.25], linestyle = None, linewidth = None,
-                   legend = None, legendloc = None, yaxislabelsize = 16, yaxisticklabelsize = 10, 
-                   xaxisticklabelsize = 20, bintextpos = [0.2, 0.85], bintextsize = 15, figsize = (20, 12), 
-                   show = 1, forcelinearyscale=False, overwriteylabel=None, forcelinearxscale=False,
-                   marker = None, markersize=3, colorbar=1, colorbarshrink = 1.0, rescale = None,
-                   alphatextpos = [0.05, 0.12], ydecades = 4, ylabel = r"$\alpha\,C_{\ell}^{gg}$", legendfontsize = None, xaxislabelsize = 16):
+def plot_C_gg_tomo(
+    ell,  # 1D array of multipoles, shared by every C_gg entry
+    C_gg,  # list of 3D arrays (n_ell, n_lens, n_lens), one per curve
+    C_gg_ref = None,  # None, or one 3D array used as the ratio reference
+    param = None,  # parameter values indexing the plotted curves
+    colorbarlabel = None,  # text labeling the parameter colorbar
+    lmin = 30,  # minimum multipole shown
+    lmax = 1500,  # maximum multipole shown
+    cmap = 'gist_rainbow',  # colormap for the parameter sweep
+    ylim = [0.75,1.25],  # limits on the displayed vertical coordinate
+    linestyle = None,  # line styles for the curves
+    linewidth = None,  # line widths for the curves
+    legend = None,  # curve labels used in the legend
+    legendloc = None,  # None (the default) lays the legend right above the panels
+    yaxislabelsize = 16,  # vertical-axis label size
+    yaxisticklabelsize = 10,  # vertical-axis tick label size
+    xaxisticklabelsize = 20,  # horizontal-axis tick label size
+    bintextpos = [0.2, 0.85],  # position of the bin annotation in panel coordinates
+    bintextsize = 15,  # text size of the bin annotations
+    figsize = (20, 12),  # figure dimensions in inches
+    show = 1,  # 1 draws the figure; None returns (fig, axes)
+    forcelinearyscale=False,  # use a linear vertical axis
+    overwriteylabel=None,  # y-axis label replacing the default
+    forcelinearxscale=False,  # use a linear horizontal axis
+    marker = None,  # marker symbols for the plotted curves
+    markersize=3,  # marker size for the plotted samples
+    colorbar=1,  # None suppresses the colorbar even with param set
+    colorbarshrink = 1.0,  # scale factor for the colorbar length
+    rescale = None,  # 1 multiplies each panel by its own power of ten
+    alphatextpos = [0.05, 0.12],  # angular-bin label position in panel coordinates
+    ydecades = 4,  # with rescale
+    ylabel = r"$\alpha\,C_{\ell}^{gg}$",  # with rescale, the single global y-axis label of the glued row
+    legendfontsize = None,  # legend text size
+    xaxislabelsize = 16,  # horizontal-axis label size
+):
     """One panel per lens bin of galaxy-clustering angular spectra.
 
     The panels show the auto-correlation C_gg of each lens bin.
@@ -1202,7 +1635,11 @@ def plot_C_gg_tomo(ell, C_gg, C_gg_ref = None, param = None, colorbarlabel = Non
       None after drawing, or (fig, axes) when show is None.
     """
 
-    nell, nlens1, nlens2 = C_gg[0].shape   
+    (
+        nell,
+        nlens1,
+        nlens2,
+    ) = C_gg[0].shape
     if nlens1 != nlens2:
         print("Bad Input (number of nlens1/nlens2)")
         return 0
@@ -1210,7 +1647,11 @@ def plot_C_gg_tomo(ell, C_gg, C_gg_ref = None, param = None, colorbarlabel = Non
         print("Bad Input (number of ell)")
         return 0
     if not (C_gg_ref is None):
-        nell2, nlens3, nlens4 = C_gg_ref.shape
+        (
+            nell2,
+            nlens3,
+            nlens4,
+        ) = C_gg_ref.shape
         if nlens3 != nlens4:
             print("Bad Input (number of nlens3/nlens4)")
             return 0
@@ -1252,15 +1693,17 @@ def plot_C_gg_tomo(ell, C_gg, C_gg_ref = None, param = None, colorbarlabel = Non
             figsize = figsize,
             sharex = True,
             sharey = False,
-            gridspec_kw = {'wspace': 0.275, 'hspace': 0.135})
+            gridspec_kw = {'wspace': 0.275, 'hspace': 0.135},
+        )
     else:
         fig, axes = plt.subplots(
-            nrows = 1, 
-            ncols = nlens1, 
-            figsize = figsize, 
-            sharex = True, 
-            sharey = True, 
-            gridspec_kw = {'wspace': 0, 'hspace': 0})
+            nrows = 1,
+            ncols = nlens1,
+            figsize = figsize,
+            sharex = True,
+            sharey = True,
+            gridspec_kw = {'wspace': 0, 'hspace': 0},
+        )
     
     cm = plt.get_cmap(cmap)
     # one color per curve. Without a colorbar the curves are spread
@@ -1274,14 +1717,26 @@ def plot_C_gg_tomo(ell, C_gg, C_gg_ref = None, param = None, colorbarlabel = Non
         # range onto the colormap's 0..1 axis; the curves use the same
         # colormap, so bar and line colors agree
         cb = fig.colorbar(
-            matplotlib.cm.ScalarMappable(norm = matplotlib.colors.Normalize(param[0], param[-1]), cmap = cmap), 
-            ax = axes.ravel().tolist(), 
-            orientation = 'vertical', 
-            aspect = 50, 
-            pad = 0.03, 
-            shrink = colorbarshrink)
+            matplotlib.cm.ScalarMappable(
+                norm = matplotlib.colors.Normalize(
+                    param[0],
+                    param[-1],
+                ),
+                cmap = cmap,
+            ),
+            ax = axes.ravel().tolist(),
+            orientation = 'vertical',
+            aspect = 50,
+            pad = 0.03,
+            shrink = colorbarshrink,
+        )
         if not (colorbarlabel is None):
-            cb.set_label(label = colorbarlabel, size = 20, weight = 'bold', labelpad = 2)
+            cb.set_label(
+                label = colorbarlabel,
+                size = 20,
+                weight = 'bold',
+                labelpad = 2,
+            )
         if len(param) != len(C_gg):
             print("Bad Input")
             return 0
@@ -1324,7 +1779,13 @@ def plot_C_gg_tomo(ell, C_gg, C_gg_ref = None, param = None, colorbarlabel = Non
                 axes[i].set_ylim(yglued)
                 axes[i].set_yscale('log')
             else:
-                axes[i].set_ylim([np.min(ylim[0]*np.array(clmin)), np.max(ylim[1]*np.array(clmax))])
+                axes[i].set_ylim(
+                    [np.min(ylim[0]*np.array(clmin)), np.max(
+                        ylim[1]*np.array(
+                            clmax,
+                        ),
+                    )],
+                )
                 axes[i].set_yscale('log')
             if forcelinearyscale == True:
                 axes[i].set_yscale('linear')
@@ -1360,23 +1821,29 @@ def plot_C_gg_tomo(ell, C_gg, C_gg_ref = None, param = None, colorbarlabel = Non
         
         # transform=transAxes puts the text in panel fractions: (0, 0)
         # is the panel's lower-left corner, (1, 1) its upper-right
-        axes[i].text(bintextpos[0], bintextpos[1], 
-            "$(" +  str(i+1) + ")$", 
-            horizontalalignment = 'center', 
+        axes[i].text(
+            bintextpos[0],
+            bintextpos[1],
+            "$(" +  str(i+1) + ")$",
+            horizontalalignment = 'center',
             verticalalignment = 'center',
             fontsize = bintextsize,
             usetex = True,
-            transform = axes[i].transAxes)
+            transform = axes[i].transAxes,
+        )
         
         if not (rescale is None):
             expo = int(alpha[i])
-            axes[i].text(alphatextpos[0], alphatextpos[1],
+            axes[i].text(
+                alphatextpos[0],
+                alphatextpos[1],
                 "$\\alpha=1$" if expo == 0 else f"$\\alpha=10^{{{expo}}}$",
                 horizontalalignment = 'left',
                 verticalalignment = 'center',
                 fontsize = bintextsize,
                 usetex = True,
-                transform = axes[i].transAxes)
+                transform = axes[i].transAxes,
+            )
 
         for x, Cl in enumerate(C_gg):
             if C_gg_ref is None:
@@ -1386,20 +1853,24 @@ def plot_C_gg_tomo(ell, C_gg, C_gg_ref = None, param = None, colorbarlabel = Non
                 tmp = Cl[:,i,i] / C_gg_ref[:,i,i] - 1
             
             if marker is None:
-                axes[i].plot(ell, 
-                             tmp, 
-                             color=curvecolor[x], 
-                             linewidth=next(linewidthcycler), 
-                             linestyle=next(linestylecycler))
+                axes[i].plot(
+                    ell,
+                    tmp,
+                    color=curvecolor[x],
+                    linewidth=next(linewidthcycler),
+                    linestyle=next(linestylecycler),
+                )
             else:
-                axes[i].plot(ell, 
-                             tmp, 
-                             color=curvecolor[x], 
-                             markerfacecolor='None',
-                             marker=next(markercycler),
-                             markeredgecolor=curvecolor[x],
-                             linestyle='None',
-                             markersize=markersize)
+                axes[i].plot(
+                    ell,
+                    tmp,
+                    color=curvecolor[x],
+                    markerfacecolor='None',
+                    marker=next(markercycler),
+                    markeredgecolor=curvecolor[x],
+                    linestyle='None',
+                    markersize=markersize,
+                )
     
     if not (rescale is None):
         if forcelinearyscale != True:
@@ -1408,18 +1879,43 @@ def plot_C_gg_tomo(ell, C_gg, C_gg_ref = None, param = None, colorbarlabel = Non
         # the row is glued horizontally, so the clash is between the
         # x tick labels at interior panel boundaries
         _hide_glued_edge_ticklabels(
-            [(axes[i], i == 0, i == nlens1-1) for i in range(nlens1)],
-            lmin, lmax, axis = "x", log = (forcelinearxscale != True))
-        _glued_supylabel(fig, [axes[0]],
+            [
+                (
+                    axes[i],
+                    i == 0,
+                    i == nlens1-1,
+                )
+                for i in range(nlens1)
+            ],
+            lmin,
+            lmax,
+            axis = "x",
+            log = (forcelinearxscale != True),
+        )
+        _glued_supylabel(
+            fig,
+            [axes[0]],
             ylabel if overwriteylabel is None else overwriteylabel,
-            yaxislabelsize)
+            yaxislabelsize,
+        )
 
     if not (C_gg_ref is None):
         # the ratio row is glued too: prune the x tick labels at
         # interior panel boundaries
         _hide_glued_edge_ticklabels(
-            [(axes[i], i == 0, i == nlens1-1) for i in range(nlens1)],
-            lmin, lmax, axis = "x", log = (forcelinearxscale != True))
+            [
+                (
+                    axes[i],
+                    i == 0,
+                    i == nlens1-1,
+                )
+                for i in range(nlens1)
+            ],
+            lmin,
+            lmax,
+            axis = "x",
+            log = (forcelinearxscale != True),
+        )
 
     if not (legend is None):
         if len(legend) != len(C_gg):
@@ -1441,7 +1937,7 @@ def plot_C_gg_tomo(ell, C_gg, C_gg_ref = None, param = None, colorbarlabel = Non
             legendanchor = None
             ncols = 1
         fig.legend(
-            legend, 
+            legend,
             loc=legendloc,
             bbox_to_anchor=legendanchor,
             ncols=ncols,
@@ -1451,7 +1947,8 @@ def plot_C_gg_tomo(ell, C_gg, C_gg_ref = None, param = None, colorbarlabel = Non
             handlelength=1.5,
             columnspacing=0.35,
             scatteryoffsets=[0],
-            frameon=False)
+            frameon=False,
+        )
 
     if not (show is None):
         fig.show(warn=False)
@@ -1459,14 +1956,36 @@ def plot_C_gg_tomo(ell, C_gg, C_gg_ref = None, param = None, colorbarlabel = Non
         return (fig, axes)
 
 
-def plot_gammat_tomo_limber(theta_gammat, gammat_ref = None, param = None, colorbarlabel = None, marker = None,
-                            linestyle = None, linewidth = None, ylim = [0.75,1.25],
-                            cmap = 'gist_rainbow', legend = None, legendloc = None, yaxislabelsize = 16,
-                            yaxisticklabelsize = 10,  xaxisticklabelsize = 20, bintextpos = [0.2, 0.85],
-                            bintextsize = 15, figsize = (12, 12), show = 1, colorbar=1,
-                     colorbarshrink = 0.5, markersize = 3, 
-                     thetashow = None, rescale = None, alphatextpos = [0.05, 0.12],
-                     ydecades = 4, ylabel = r"$\alpha\,|\gamma_{t}(\theta)|$", legendfontsize = None, xaxislabelsize = 16):
+def plot_gammat_tomo_limber(
+    theta_gammat,  # angular separations of the tangential shear samples
+    gammat_ref = None,  # None, or one (theta, gammat) pair used as the ratio reference
+    param = None,  # parameter values indexing the plotted curves
+    colorbarlabel = None,  # text labeling the parameter colorbar
+    marker = None,  # list of matplotlib markers cycled across curves
+    linestyle = None,  # line styles for the curves
+    linewidth = None,  # line widths for the curves
+    ylim = [0.75,1.25],  # limits on the displayed vertical coordinate
+    cmap = 'gist_rainbow',  # colormap for the parameter sweep
+    legend = None,  # curve labels used in the legend
+    legendloc = None,  # None (the default) lays the legend right above the panels
+    yaxislabelsize = 16,  # vertical-axis label size
+    yaxisticklabelsize = 10,  # vertical-axis tick label size
+    xaxisticklabelsize = 20,  # horizontal-axis tick label size
+    bintextpos = [0.2, 0.85],  # position of the bin annotation in panel coordinates
+    bintextsize = 15,  # text size of the bin annotations
+    figsize = (12, 12),  # figure dimensions in inches
+    show = 1,  # 1 draws the figure; None returns (fig, axes)
+    colorbar=1,  # None suppresses the colorbar even with param set
+    colorbarshrink = 0.5,  # scale factor for the colorbar length
+    markersize = 3,  # marker size for the plotted samples
+    thetashow = None,  # x-axis range in arcmin
+    rescale = None,  # 1 multiplies each panel by its own power of ten
+    alphatextpos = [0.05, 0.12],  # angular-bin label position in panel coordinates
+    ydecades = 4,  # with rescale
+    ylabel = r"$\alpha\,|\gamma_{t}(\theta)|$",  # with rescale, the single global y-axis label of the glued grid
+    legendfontsize = None,  # legend text size
+    xaxislabelsize = 16,  # horizontal-axis label size
+):
     """Panel grid of the real-space tangential shear gamma_t(theta).
 
     One panel per (lens, source) bin pair: rows are source bins,
@@ -1523,7 +2042,11 @@ def plot_gammat_tomo_limber(theta_gammat, gammat_ref = None, param = None, color
     """
 
     (theta, gammat) = theta_gammat[0]
-    ntheta, nlens, nsource = gammat.shape
+    (
+        ntheta,
+        nlens,
+        nsource,
+    ) = gammat.shape
 
     if ntheta != len(theta):
         print("Bad Input (theta)")
@@ -1536,7 +2059,11 @@ def plot_gammat_tomo_limber(theta_gammat, gammat_ref = None, param = None, color
 
     if not (gammat_ref is None):
         (theta1, gammat2) = gammat_ref
-        ntheta2, nlens2, nsource2 = gammat2.shape
+        (
+            ntheta2,
+            nlens2,
+            nsource2,
+        ) = gammat2.shape
         if (nlens != nlens2) or (ntheta != ntheta2) or (nsource != nsource2):
             print("Bad Input")
             print(f"Nlens = {nlens}, Nlens_REF = {ntheta2}")
@@ -1566,7 +2093,10 @@ def plot_gammat_tomo_limber(theta_gammat, gammat_ref = None, param = None, color
                 alpha[i,j] = -np.floor(np.log10(pmax))
                 # the glued floor only counts positive minima: a curve
                 # touching zero cannot set a log-axis lower limit
-                lo = min(np.min(np.abs(g[:,i,j])) for (t, g) in theta_gammat)*10.0**alpha[i,j]
+                lo = (
+                    min(np.min(np.abs(g[:,i,j])) for (t, g) in theta_gammat)
+                        *10.0**alpha[i,j]
+                )
                 if lo > 0:
                     panlo.append(lo)
                 panhi.append(pmax*10.0**alpha[i,j])
@@ -1584,15 +2114,17 @@ def plot_gammat_tomo_limber(theta_gammat, gammat_ref = None, param = None, color
             figsize = figsize,
             sharex = True,
             sharey = False,
-            gridspec_kw = {'wspace': 0.25, 'hspace': 0.05})
+            gridspec_kw = {'wspace': 0.25, 'hspace': 0.05},
+        )
     else:
         fig, axes = plt.subplots(
-            nrows = nsource, 
-            ncols = nlens, 
-            figsize = figsize, 
-            sharex = True, 
-            sharey = "row" if rowylim else True, 
-            gridspec_kw = {'wspace': 0, 'hspace': 0})
+            nrows = nsource,
+            ncols = nlens,
+            figsize = figsize,
+            sharex = True,
+            sharey = "row" if rowylim else True,
+            gridspec_kw = {'wspace': 0, 'hspace': 0},
+        )
     
     cm = plt.get_cmap(cmap)
     # one color per curve. Without a colorbar the curves are spread
@@ -1606,14 +2138,26 @@ def plot_gammat_tomo_limber(theta_gammat, gammat_ref = None, param = None, color
         # range onto the colormap's 0..1 axis; the curves use the same
         # colormap, so bar and line colors agree
         cb = fig.colorbar(
-            matplotlib.cm.ScalarMappable(norm = matplotlib.colors.Normalize(param[0], param[-1]), cmap = cmap), 
-            ax = axes.ravel().tolist(), 
-            orientation = 'vertical', 
-            aspect = 50, 
-            pad = 0.03, 
-            shrink = colorbarshrink)
+            matplotlib.cm.ScalarMappable(
+                norm = matplotlib.colors.Normalize(
+                    param[0],
+                    param[-1],
+                ),
+                cmap = cmap,
+            ),
+            ax = axes.ravel().tolist(),
+            orientation = 'vertical',
+            aspect = 50,
+            pad = 0.03,
+            shrink = colorbarshrink,
+        )
         if not (colorbarlabel is None):
-            cb.set_label(label = colorbarlabel, size = 20, weight = 'bold', labelpad = 2)
+            cb.set_label(
+                label = colorbarlabel,
+                size = 20,
+                weight = 'bold',
+                labelpad = 2,
+            )
         if len(param) != len(theta_gammat):
             print("Bad Input")
             return 0
@@ -1668,7 +2212,16 @@ def plot_gammat_tomo_limber(theta_gammat, gammat_ref = None, param = None, color
                 elif excluded:
                     axes[j,i].set_yticks([])
                 else:
-                    axes[j,i].set_ylim([np.min(ylim[0]*np.array(ximin)),np.max(ylim[1]*np.array(ximax))])
+                    axes[j,i].set_ylim(
+                        [
+                            np.min(ylim[0]*np.array(ximin)),
+                            np.max(
+                            ylim[1]*np.array(
+                                ximax,
+                            ),
+                        ),
+                        ],
+                    )
                     axes[j,i].set_yscale('log')
             else:
                 # with a reference every curve is value/reference - 1, so ylim
@@ -1683,7 +2236,10 @@ def plot_gammat_tomo_limber(theta_gammat, gammat_ref = None, param = None, color
                 if gammat_ref is None:
                     # with rescale the y label is global: one fig.supylabel
                     if rescale is None:
-                        axes[j,i].set_ylabel(r"$|\gamma_{t}(\theta)|$", fontsize=yaxislabelsize)
+                        axes[j,i].set_ylabel(
+                            r"$|\gamma_{t}(\theta)|$",
+                            fontsize=yaxislabelsize,
+                        )
                 else:
                     axes[j,i].set_ylabel("frac. diff.", fontsize=yaxislabelsize)
             for item in (axes[j,i].get_yticklabels()):
@@ -1696,31 +2252,41 @@ def plot_gammat_tomo_limber(theta_gammat, gammat_ref = None, param = None, color
             
             # transform=transAxes puts the text in panel fractions: (0, 0)
             # is the panel's lower-left corner, (1, 1) its upper-right
-            axes[j,i].text(bintextpos[0], bintextpos[1], 
-                "$(" +  str(i+1) + "," +  str(j+1) + ")$", 
-                horizontalalignment = 'center', 
+            axes[j,i].text(
+                bintextpos[0],
+                bintextpos[1],
+                "$(" +  str(i+1) + "," +  str(j+1) + ")$",
+                horizontalalignment = 'center',
                 verticalalignment = 'center',
                 fontsize = bintextsize,
                 usetex = True,
-                transform = axes[j,i].transAxes)
+                transform = axes[j,i].transAxes,
+            )
 
             if excluded:
-                axes[j,i].text(0.5, 0.5, "excluded",
+                axes[j,i].text(
+                    0.5,
+                    0.5,
+                    "excluded",
                     horizontalalignment = 'center',
                     verticalalignment = 'center',
                     fontsize = bintextsize,
-                    transform = axes[j,i].transAxes)
+                    transform = axes[j,i].transAxes,
+                )
                 continue
 
             if not (rescale is None):
                 expo = int(alpha[i,j])
-                axes[j,i].text(alphatextpos[0], alphatextpos[1],
+                axes[j,i].text(
+                    alphatextpos[0],
+                    alphatextpos[1],
                     "$\\alpha=1$" if expo == 0 else f"$\\alpha=10^{{{expo}}}$",
                     horizontalalignment = 'left',
                     verticalalignment = 'center',
                     fontsize = bintextsize,
                     usetex = True,
-                    transform = axes[j,i].transAxes)
+                    transform = axes[j,i].transAxes,
+                )
 
             for x, (theta, gammat) in enumerate(theta_gammat):
                 if gammat_ref is None:
@@ -1731,40 +2297,76 @@ def plot_gammat_tomo_limber(theta_gammat, gammat_ref = None, param = None, color
                     tmp = gammat[:,i,j]/gammat2[:,i,j] - 1
                 
                 if marker is None:
-                    axes[j,i].plot(theta, 
-                                   tmp, 
-                                   color=curvecolor[x], 
-                                   linewidth=next(linewidthcycler), 
-                                   linestyle=next(linestylecycler))
+                    axes[j,i].plot(
+                        theta,
+                        tmp,
+                        color=curvecolor[x],
+                        linewidth=next(linewidthcycler),
+                        linestyle=next(linestylecycler),
+                    )
                 else:
-                    axes[j,i].plot(theta, 
-                                   tmp, 
-                                   color=curvecolor[x], 
-                                   markerfacecolor='None', 
-                                   marker=next(markercycler),
-                                   markeredgecolor=curvecolor[x], 
-                                   linestyle='None', 
-                                   markersize=markersize)                    
+                    axes[j,i].plot(
+                        theta,
+                        tmp,
+                        color=curvecolor[x],
+                        markerfacecolor='None',
+                        marker=next(markercycler),
+                        markeredgecolor=curvecolor[x],
+                        linestyle='None',
+                        markersize=markersize,
+                    )
     
     if not (rescale is None):
         # the minus sign otherwise staggers the stacked y numbers
         _align_log_ticklabels(axes[:,0])
         _hide_glued_edge_ticklabels(
-            [(axes[j,0], j == nsource-1, j == 0) for j in range(nsource)],
-            yglued[0], yglued[1])
-        _glued_supylabel(fig, axes[:,0], ylabel, yaxislabelsize)
+            [
+                (
+                    axes[j,0],
+                    j == nsource-1,
+                    j == 0,
+                )
+                for j in range(nsource)
+            ],
+            yglued[0],
+            yglued[1],
+        )
+        _glued_supylabel(
+            fig,
+            axes[:,0],
+            ylabel,
+            yaxislabelsize,
+        )
 
     if not (gammat_ref is None):
         # the ratio grid is glued too: same boundary-label pruning,
         # on the shared linear range ylim - 1
         if rowylim:
             for j in range(nsource):
-                _hide_glued_edge_ticklabels([(axes[j,0], j == nsource-1, j == 0)],
-                    ylim[j][0]-1.0, ylim[j][1]-1.0, log = False)
+                _hide_glued_edge_ticklabels(
+                    [(
+                        axes[j,0],
+                        j == nsource-1,
+                        j == 0,
+                    )],
+                    ylim[j][0]-1.0,
+                    ylim[j][1]-1.0,
+                    log = False,
+                )
         else:
             _hide_glued_edge_ticklabels(
-                [(axes[j,0], j == nsource-1, j == 0) for j in range(nsource)],
-                ylim[0]-1.0, ylim[1]-1.0, log = False)
+                [
+                    (
+                        axes[j,0],
+                        j == nsource-1,
+                        j == 0,
+                    )
+                    for j in range(nsource)
+                ],
+                ylim[0]-1.0,
+                ylim[1]-1.0,
+                log = False,
+            )
 
     if not (legend is None):
         if len(legend) != len(theta_gammat):
@@ -1786,7 +2388,7 @@ def plot_gammat_tomo_limber(theta_gammat, gammat_ref = None, param = None, color
             legendanchor = None
             ncols = 1
         fig.legend(
-            legend, 
+            legend,
             loc=legendloc,
             bbox_to_anchor=legendanchor,
             ncols=ncols,
@@ -1796,7 +2398,8 @@ def plot_gammat_tomo_limber(theta_gammat, gammat_ref = None, param = None, color
             handlelength=1.5,
             columnspacing=0.35,
             scatteryoffsets=[0],
-            frameon=False)
+            frameon=False,
+        )
 
     if not (show is None):
         fig.show(warn=False)
@@ -1804,14 +2407,36 @@ def plot_gammat_tomo_limber(theta_gammat, gammat_ref = None, param = None, color
         return (fig, axes)
 
 
-def plot_wtheta_tomo(theta_wtheta, theta_wtheta_ref = None, param = None, colorbarlabel = None, marker = None, 
-                     linestyle = None, linewidth = None, ylim = [0.75,1.25],
-                     cmap = 'gist_rainbow', legend = None, legendloc = None, yaxislabelsize = 16, 
-                     yaxisticklabelsize = 10,  xaxisticklabelsize = 20, bintextpos = [0.2, 0.85], 
-                     bintextsize = 15, figsize = (12, 12), show = 1, colorbar=1,
-                     colorbarshrink = 1.0, markersize = 3, 
-                     thetashow = None, rescale = None, alphatextpos = [0.05, 0.12],
-                     ydecades = 4, ylabel = r"$\alpha\,|w_{t}(\theta)|$", legendfontsize = None, xaxislabelsize = 16):
+def plot_wtheta_tomo(
+    theta_wtheta,  # angular separations of the clustering samples
+    theta_wtheta_ref = None,  # optional reference (theta, wtheta) pair
+    param = None,  # parameter values indexing the plotted curves
+    colorbarlabel = None,  # text labeling the parameter colorbar
+    marker = None,  # list of matplotlib markers cycled across curves
+    linestyle = None,  # line styles for the curves
+    linewidth = None,  # line widths for the curves
+    ylim = [0.75,1.25],  # limits on the displayed vertical coordinate
+    cmap = 'gist_rainbow',  # colormap for the parameter sweep
+    legend = None,  # curve labels used in the legend
+    legendloc = None,  # None (the default) lays the legend right above the panels
+    yaxislabelsize = 16,  # vertical-axis label size
+    yaxisticklabelsize = 10,  # vertical-axis tick label size
+    xaxisticklabelsize = 20,  # horizontal-axis tick label size
+    bintextpos = [0.2, 0.85],  # position of the bin annotation in panel coordinates
+    bintextsize = 15,  # text size of the bin annotations
+    figsize = (12, 12),  # figure dimensions in inches
+    show = 1,  # 1 draws the figure; None returns (fig, axes)
+    colorbar=1,  # None suppresses the colorbar even with param set
+    colorbarshrink = 1.0,  # scale factor for the colorbar length
+    markersize = 3,  # marker size for the plotted samples
+    thetashow = None,  # x-axis range in arcmin
+    rescale = None,  # 1 multiplies each panel by its own power of ten
+    alphatextpos = [0.05, 0.12],  # angular-bin label position in panel coordinates
+    ydecades = 4,  # with rescale
+    ylabel = r"$\alpha\,|w_{t}(\theta)|$",  # with rescale, the single global y-axis label of the glued row
+    legendfontsize = None,  # legend text size
+    xaxislabelsize = 16,  # horizontal-axis label size
+):
     """One panel per lens bin of the clustering correlation w(theta).
 
     Without theta_wtheta_ref each curve is |w(theta)| on a log scale;
@@ -1861,7 +2486,11 @@ def plot_wtheta_tomo(theta_wtheta, theta_wtheta_ref = None, param = None, colorb
     """
 
     (theta, wtheta) = theta_wtheta[0]
-    ntheta, nlens1, nlens2 = wtheta.shape
+    (
+        ntheta,
+        nlens1,
+        nlens2,
+    ) = wtheta.shape
     if nlens1 != nlens2:
         print("Bad Input (number of nlens1/nlens2)")
         return 0
@@ -1877,7 +2506,11 @@ def plot_wtheta_tomo(theta_wtheta, theta_wtheta_ref = None, param = None, colorb
 
     if not (theta_wtheta_ref is None):
         (theta1, wtheta2) = theta_wtheta_ref
-        ntheta2, nlens3, nlens4 = wtheta2.shape
+        (
+            ntheta2,
+            nlens3,
+            nlens4,
+        ) = wtheta2.shape
         if nlens3 != nlens4:
             print("Bad Input (number of nlens3/nlens4)")
             return 0
@@ -1919,15 +2552,17 @@ def plot_wtheta_tomo(theta_wtheta, theta_wtheta_ref = None, param = None, colorb
             figsize = figsize,
             sharex = True,
             sharey = False,
-            gridspec_kw = {'wspace': 0.25, 'hspace': 0.05})
+            gridspec_kw = {'wspace': 0.25, 'hspace': 0.05},
+        )
     else:
         fig, axes = plt.subplots(
-            nrows = 1, 
-            ncols = nlens1, 
-            figsize = figsize, 
-            sharex = True, 
-            sharey = True, 
-            gridspec_kw = {'wspace': 0, 'hspace': 0})
+            nrows = 1,
+            ncols = nlens1,
+            figsize = figsize,
+            sharex = True,
+            sharey = True,
+            gridspec_kw = {'wspace': 0, 'hspace': 0},
+        )
     
     cm = plt.get_cmap(cmap)
     # one color per curve. Without a colorbar the curves are spread
@@ -1941,14 +2576,26 @@ def plot_wtheta_tomo(theta_wtheta, theta_wtheta_ref = None, param = None, colorb
         # range onto the colormap's 0..1 axis; the curves use the same
         # colormap, so bar and line colors agree
         cb = fig.colorbar(
-            matplotlib.cm.ScalarMappable(norm = matplotlib.colors.Normalize(param[0], param[-1]), cmap = cmap), 
-            ax = axes.ravel().tolist(), 
-            orientation = 'vertical', 
-            aspect = 50, 
-            pad = 0.03, 
-            shrink = colorbarshrink)
+            matplotlib.cm.ScalarMappable(
+                norm = matplotlib.colors.Normalize(
+                    param[0],
+                    param[-1],
+                ),
+                cmap = cmap,
+            ),
+            ax = axes.ravel().tolist(),
+            orientation = 'vertical',
+            aspect = 50,
+            pad = 0.03,
+            shrink = colorbarshrink,
+        )
         if not (colorbarlabel is None):
-            cb.set_label(label = colorbarlabel, size = 20, weight = 'bold', labelpad = 2)
+            cb.set_label(
+                label = colorbarlabel,
+                size = 20,
+                weight = 'bold',
+                labelpad = 2,
+            )
         if len(param) != len(theta_wtheta):
             print("Bad Input")
             return 0
@@ -1990,7 +2637,13 @@ def plot_wtheta_tomo(theta_wtheta, theta_wtheta_ref = None, param = None, colorb
                 axes[i].set_ylim(yglued)
                 axes[i].set_yscale('log')
             else:
-                axes[i].set_ylim([np.min(ylim[0]*np.array(ximin)),np.max(ylim[1]*np.array(ximax))])
+                axes[i].set_ylim(
+                    [np.min(ylim[0]*np.array(ximin)),np.max(
+                        ylim[1]*np.array(
+                            ximax,
+                        ),
+                    )],
+                )
                 axes[i].set_yscale('log')
         else:
             # with a reference every curve is value/reference - 1, so ylim
@@ -2017,23 +2670,29 @@ def plot_wtheta_tomo(theta_wtheta, theta_wtheta_ref = None, param = None, colorb
         
         # transform=transAxes puts the text in panel fractions: (0, 0)
         # is the panel's lower-left corner, (1, 1) its upper-right
-        axes[i].text(bintextpos[0], bintextpos[1], 
-            "$(" +  str(i+1) + ")$", 
-            horizontalalignment = 'center', 
+        axes[i].text(
+            bintextpos[0],
+            bintextpos[1],
+            "$(" +  str(i+1) + ")$",
+            horizontalalignment = 'center',
             verticalalignment = 'center',
             fontsize = bintextsize,
             usetex = True,
-            transform = axes[i].transAxes)
+            transform = axes[i].transAxes,
+        )
 
         if not (rescale is None):
             expo = int(alpha[i])
-            axes[i].text(alphatextpos[0], alphatextpos[1],
+            axes[i].text(
+                alphatextpos[0],
+                alphatextpos[1],
                 "$\\alpha=1$" if expo == 0 else f"$\\alpha=10^{{{expo}}}$",
                 horizontalalignment = 'left',
                 verticalalignment = 'center',
                 fontsize = bintextsize,
                 usetex = True,
-                transform = axes[i].transAxes)
+                transform = axes[i].transAxes,
+            )
 
         for x, (theta, wtheta) in enumerate(theta_wtheta):
             if theta_wtheta_ref is None:
@@ -2044,20 +2703,24 @@ def plot_wtheta_tomo(theta_wtheta, theta_wtheta_ref = None, param = None, colorb
                 tmp = wtheta[:,i,i]/wtheta2[:,i,i] - 1
             
             if marker is None:
-                axes[i].plot(theta, 
-                               tmp, 
-                               color=curvecolor[x], 
-                               linewidth=next(linewidthcycler), 
-                               linestyle=next(linestylecycler))
+                axes[i].plot(
+                    theta,
+                    tmp,
+                    color=curvecolor[x],
+                    linewidth=next(linewidthcycler),
+                    linestyle=next(linestylecycler),
+                )
             else:
-                axes[i].plot(theta, 
-                               tmp, 
-                               color=curvecolor[x], 
-                               markerfacecolor='None', 
-                               marker=next(markercycler),
-                               markeredgecolor=curvecolor[x], 
-                               linestyle='None', 
-                               markersize=markersize)                    
+                axes[i].plot(
+                    theta,
+                    tmp,
+                    color=curvecolor[x],
+                    markerfacecolor='None',
+                    marker=next(markercycler),
+                    markeredgecolor=curvecolor[x],
+                    linestyle='None',
+                    markersize=markersize,
+                )
     
     if not (rescale is None):
         # the minus sign otherwise staggers the stacked y numbers
@@ -2065,16 +2728,41 @@ def plot_wtheta_tomo(theta_wtheta, theta_wtheta_ref = None, param = None, colorb
         # the row is glued horizontally, so the clash is between the
         # x tick labels at interior panel boundaries
         _hide_glued_edge_ticklabels(
-            [(axes[i], i == 0, i == nlens1-1) for i in range(nlens1)],
-            thetashow[0], thetashow[1], axis = "x")
-        _glued_supylabel(fig, [axes[0]], ylabel, yaxislabelsize)
+            [
+                (
+                    axes[i],
+                    i == 0,
+                    i == nlens1-1,
+                )
+                for i in range(nlens1)
+            ],
+            thetashow[0],
+            thetashow[1],
+            axis = "x",
+        )
+        _glued_supylabel(
+            fig,
+            [axes[0]],
+            ylabel,
+            yaxislabelsize,
+        )
 
     if not (theta_wtheta_ref is None):
         # the ratio row is glued too: prune the x tick labels at
         # interior panel boundaries
         _hide_glued_edge_ticklabels(
-            [(axes[i], i == 0, i == nlens1-1) for i in range(nlens1)],
-            thetashow[0], thetashow[1], axis = "x")
+            [
+                (
+                    axes[i],
+                    i == 0,
+                    i == nlens1-1,
+                )
+                for i in range(nlens1)
+            ],
+            thetashow[0],
+            thetashow[1],
+            axis = "x",
+        )
 
     if not (legend is None):
         if len(legend) != len(theta_wtheta):
@@ -2096,7 +2784,7 @@ def plot_wtheta_tomo(theta_wtheta, theta_wtheta_ref = None, param = None, colorb
             legendanchor = None
             ncols = 1
         fig.legend(
-            legend, 
+            legend,
             loc=legendloc,
             bbox_to_anchor=legendanchor,
             ncols=ncols,
@@ -2106,20 +2794,36 @@ def plot_wtheta_tomo(theta_wtheta, theta_wtheta_ref = None, param = None, colorb
             handlelength=1.5,
             columnspacing=0.35,
             scatteryoffsets=[0],
-            frameon=False)
+            frameon=False,
+        )
     if not (show is None):
         fig.show(warn=False)
     else:
         return (fig, axes)
 
 
-def plot_baryon_suppression(log10k, sup, param = None, colorbarlabel = None, 
-                            zlabels = None, cmap = 'gist_rainbow', ylim = None, 
-                            linewidth = None, legendloc = None, title = None, 
-                            titlesize = 16, yaxislabelsize = 16, yaxisticklabelsize = 14, 
-                            xaxisticklabelsize = 14, xaxislabelsize = 16, 
-                            legendfontsize = None, figsize = (10, 6), show = 1, 
-                            colorbar = 1, colorbarshrink = 1.0):
+def plot_baryon_suppression(
+    log10k,  # 1D array, log10 of k (the block's own unit, 1/Mpc)
+    sup,  # list of 2D arrays (n_z, n_k), one per parameter value
+    param = None,  # list of parameter values
+    colorbarlabel = None,  # colorbar label, or None
+    zlabels = None,  # one label per redshift slice for the linestyle legend
+    cmap = 'gist_rainbow',  # colormap for the parameter sweep
+    ylim = None,  # explicit (lo, hi), or None for matplotlib's choice
+    linewidth = None,  # list cycled across curves, or None
+    legendloc = None,  # position of the legend
+    title = None,  # panel title (e.g. "method: vary parameter"), or None
+    titlesize = 16,  # panel title text size
+    yaxislabelsize = 16,  # vertical-axis label size
+    yaxisticklabelsize = 14,  # vertical-axis tick label size
+    xaxisticklabelsize = 14,  # horizontal-axis tick label size
+    xaxislabelsize = 16,  # horizontal-axis label size
+    legendfontsize = None,  # legend text size
+    figsize = (10, 6),  # layout knobs as in plot_C_ss_tomo_limber
+    show = 1,  # 1 draws the figure; None returns (fig, ax)
+    colorbar = 1,  # None suppresses the colorbar even with param set
+    colorbarshrink = 1.0,  # scale factor for the colorbar length
+):
     """One panel of baryonic feedback suppression curves S(k).
 
     Made for parameter sweeps of the bfmt theory block: each entry of
@@ -2185,14 +2889,26 @@ def plot_baryon_suppression(log10k, sup, param = None, colorbarlabel = None,
         # range onto the colormap's 0..1 axis; the curves use the same
         # colormap, so bar and line colors agree
         cb = fig.colorbar(
-            matplotlib.cm.ScalarMappable(norm = matplotlib.colors.Normalize(param[0], param[-1]), cmap = cmap),
+            matplotlib.cm.ScalarMappable(
+                norm = matplotlib.colors.Normalize(
+                    param[0],
+                    param[-1],
+                ),
+                cmap = cmap,
+            ),
             ax = ax,
             orientation = 'vertical',
             aspect = 30,   # bar length over bar width: larger = thinner
             pad = 0.02,    # gap to the panel, as a fraction of the axes
-            shrink = colorbarshrink)
+            shrink = colorbarshrink,
+        )
         if not (colorbarlabel is None):
-            cb.set_label(label = colorbarlabel, size = 18, weight = 'bold', labelpad = 2)
+            cb.set_label(
+                label = colorbarlabel,
+                size = 18,
+                weight = 'bold',
+                labelpad = 2,
+            )
         if len(param) != len(sup):
             print("Bad Input")
             return 0
@@ -2215,7 +2931,12 @@ def plot_baryon_suppression(log10k, sup, param = None, colorbarlabel = None,
     # one linestyle per redshift slice; iz % len(zstyles) is the
     # remainder of the division, so a fifth slice wraps around and
     # reuses the solid style
-    zstyles = ['solid', 'dashed', 'dashdot', 'dotted']
+    zstyles = [
+        'solid',
+        'dashed',
+        'dashdot',
+        'dotted',
+    ]
     # enumerate yields (position, entry) pairs, so x counts the
     # curves and curvecolor[x] is the color of curve x
     for x, S in enumerate(sup):
@@ -2224,11 +2945,13 @@ def plot_baryon_suppression(log10k, sup, param = None, colorbarlabel = None,
         for iz in range(nz):
             # S[iz] is row iz of the 2D array: this parameter value's
             # suppression at one redshift, over all k
-            ax.plot(k,
-                    S[iz],
-                    color = curvecolor[x],
-                    linewidth = lw,
-                    linestyle = zstyles[iz % len(zstyles)])
+            ax.plot(
+                k,
+                S[iz],
+                color = curvecolor[x],
+                linewidth = lw,
+                linestyle = zstyles[iz % len(zstyles)],
+            )
 
     # feedback acts over decades in k, so the x axis is logarithmic;
     # S is of order one, so the y axis stays linear
@@ -2257,15 +2980,25 @@ def plot_baryon_suppression(log10k, sup, param = None, colorbarlabel = None,
         # legend key for one style (a "proxy handle" in matplotlib
         # terms). The comprehension builds one such key per redshift
         # slice, in slice order.
-        handles = [matplotlib.lines.Line2D([], [], color = 'black',
-                       linestyle = zstyles[iz % len(zstyles)]) for iz in range(nz)]
+        handles = [
+            matplotlib.lines.Line2D(
+                [],
+                [],
+                color = 'black',
+                linestyle = zstyles[iz % len(zstyles)],
+            )
+            for iz in range(nz)
+        ]
         # ax.legend pairs handles with labels position by position;
         # the conditional expression falls back to matplotlib's
         # 'best' corner search when no location was passed
-        ax.legend(handles, zlabels,
-                  loc = 'best' if legendloc is None else legendloc,
-                  fontsize = legendfontsize,
-                  frameon = False)
+        ax.legend(
+            handles,
+            zlabels,
+            loc = 'best' if legendloc is None else legendloc,
+            fontsize = legendfontsize,
+            frameon = False,
+        )
 
     # warn=False: outside a notebook, showing a figure on a
     # non-interactive backend would otherwise warn

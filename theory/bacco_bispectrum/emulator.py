@@ -24,17 +24,24 @@ def installed_bacco_weights():
         raise FileNotFoundError("Enable BACCOemu through Cocoa's installation keys.")
     directory = Path(spec.origin).parent / "bispectrum_baryonic_boost"
     result = {}
-    for kind, filename in (("P", "powerspectra_ratio_bcm_emu_folded.pkl"),
-                           ("B", "bispectra_ratio_bcm_emu_folded.pkl")):
+    for kind, filename in (
+        ("P", "powerspectra_ratio_bcm_emu_folded.pkl"),
+        ("B", "bispectra_ratio_bcm_emu_folded.pkl"),
+    ):
         path = directory / filename
         if not path.is_file():
             raise FileNotFoundError(f"Cocoa setup must supply {path} before evaluation.")
-        result[kind] = {"path": str(path),
-                        "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+        result[kind] = {
+            "path": str(path),
+            "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        }
     return result
 
 
-def checked_bacco_triangles(sides, k_range):
+def checked_bacco_triangles(
+    sides,  # positive side lengths [ntriangle,3] in h/Mpc; any leg order
+    k_range,  # minimum and maximum side accepted by the installed weights
+):
     """Check triangles before BACCO's float32 conversion can drop a row.
 
     Arguments:
@@ -89,12 +96,17 @@ class BaccoColdResponses:
         import baccoemu
 
         self.power = baccoemu.Matter_powerspectrum(
-            linear=False, no_wiggles=False, nonlinear_boost=False,
-            compute_sigma8=False, baryonic_model_name="Burger2025",
-            baryonic_emu_path=self.weights["P"]["path"], verbose=False,
+            linear=False,
+            no_wiggles=False,
+            nonlinear_boost=False,
+            compute_sigma8=False,
+            baryonic_model_name="Burger2025",
+            baryonic_emu_path=self.weights["P"]["path"],
+            verbose=False,
         )
         self.bispectrum = baccoemu.Matter_bispectrum(
-            baryonic_emu_path=self.weights["B"]["path"], verbose=False,
+            baryonic_emu_path=self.weights["B"]["path"],
+            verbose=False,
         )
         self._coordinates = dict(coordinates)
         for emulator in (self.power, self.bispectrum):
@@ -110,7 +122,12 @@ class BaccoColdResponses:
                         or not bounds[0] <= value <= bounds[1]):
                     raise ValueError(f"BACCO {name} is outside {bounds}.")
 
-    def evaluate(self, z, k, sides):
+    def evaluate(
+        self,
+        z,  # finite scalar redshift, inside both installed calibration boxes
+        k,  # positive power wavenumbers [nk] in h/Mpc, inside P side bounds
+        sides,  # bispectrum triangles [ntriangle,3] in h/Mpc, inside B bounds
+    ):
         """Evaluate both responses at one redshift without extending their domain.
 
         Arguments:
@@ -139,22 +156,45 @@ class BaccoColdResponses:
                 or np.any(wave < bounds[0]) or np.any(wave > bounds[1])):
             raise ValueError("BACCO power k must stay inside the installed side bounds.")
         triangles = checked_bacco_triangles(
-            sides=sides, k_range=self.bispectrum.emulator["baryon"]["k_range"],
+            sides=sides,
+            k_range=self.bispectrum.emulator["baryon"]["k_range"],
         )
-        returned_k, power, flags_p = self.power.get_baryonic_boost(
-            k=wave, check_k_extrapolation=True, **coordinates,
+        (
+            returned_k,
+            power,
+            flags_p,
+        ) = self.power.get_baryonic_boost(
+            k=wave,
+            check_k_extrapolation=True,
+            **coordinates,
         )
-        returned_sides, bispectrum, flags_b = self.bispectrum.get_baryonic_boost(
-            k1=triangles[:, 0], k2=triangles[:, 1], k3=triangles[:, 2],
-            check_k_extrapolation=True, **coordinates,
+        (
+            returned_sides,
+            bispectrum,
+            flags_b,
+        ) = self.bispectrum.get_baryonic_boost(
+            k1=triangles[:, 0],
+            k2=triangles[:, 1],
+            k3=triangles[:, 2],
+            check_k_extrapolation=True,
+            **coordinates,
         )
         if (np.any(flags_p) or np.any(flags_b)
-                or not np.allclose(returned_k, wave, rtol=2.e-7, atol=0.0)
+                or not np.allclose(
+                    returned_k,
+                    wave,
+                    rtol=2.e-7,
+                    atol=0.0,
+                )
                 or not np.array_equal(returned_sides, triangles)):
             raise ValueError("BACCO changed the requested rows or extrapolated.")
         result = []
         for values, size in ((power, wave.size), (bispectrum, triangles.shape[0])):
-            array = np.array(values, dtype=float, copy=True).reshape(-1)
+            array = np.array(
+                values,
+                dtype=float,
+                copy=True,
+            ).reshape(-1)
             if array.shape != (size,) or not np.all(np.isfinite(array)):
                 raise ValueError("BACCO returned the wrong number of finite responses.")
             if np.any(array <= 0.0):

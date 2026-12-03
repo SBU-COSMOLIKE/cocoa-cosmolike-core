@@ -46,7 +46,11 @@ def has_oneloop_bias(settings):
     return False
 
 
-def observable_rows(nlens, nsource, excluded_gammat=()):
+def observable_rows(
+    nlens,  # number of lens redshift bins
+    nsource,  # number of source redshift bins
+    excluded_gammat=(),  # zero-based (lens,source) pairs absent from the measured vector
+):
     """Return (probe,A,B) rows in Cocoa's xi+,xi-,gamma_t,w order.
 
     Field IDs put lenses before sources. Exclusions select measured
@@ -78,21 +82,38 @@ def observable_rows(nlens, nsource, excluded_gammat=()):
     for probe in (0, 1):
         for first in range(nsource):
             for second in range(first, nsource):
-                rows.append((probe, nlens+first, nlens+second))
+                rows.append((
+                    probe,
+                    nlens+first,
+                    nlens+second,
+                ))
 
     # Galaxy-galaxy lensing: every measured (lens, source) pair.
     for lens in range(nlens):
         for source in range(nsource):
             if (lens, source) not in excluded:
-                rows.append((2, lens, nlens+source))
+                rows.append((
+                    2,
+                    lens,
+                    nlens+source,
+                ))
 
     # Clustering: the auto-correlation of each lens bin only.
     for lens in range(nlens):
-        rows.append((3, lens, lens))
+        rows.append((
+            3,
+            lens,
+            lens,
+        ))
     return np.array(rows, dtype=np.int32)
 
 
-def compress_operators(operators, ell, coarse_ell, source_factor=None):
+def compress_operators(
+    operators,  # float [4,ntheta,nell] bin-averaged angular kernels
+    ell,  # increasing [nell] integer multipoles, beginning at two
+    coarse_ell,  # [ncoarse] samples uniform in ln(ell+1/2), covering ell
+    source_factor=None,  # optional [nell] transfer per source leg
+):
     """Project linear interpolation weights instead of a dense trispectrum.
 
     If T(l,l') is interpolated linearly in x=ln(l+1/2) from its samples
@@ -127,7 +148,12 @@ def compress_operators(operators, ell, coarse_ell, source_factor=None):
     grid = np.log(np.asarray(coarse_ell)+0.5)
     query = np.log(np.asarray(ell)+0.5)
     step = (grid[-1]-grid[0])/(len(grid)-1)
-    if not np.allclose(np.diff(grid), step, rtol=1.e-12, atol=0):
+    if not np.allclose(
+        np.diff(grid),
+        step,
+        rtol=1.e-12,
+        atol=0,
+    ):
         raise ValueError("coarse_ell must be uniform in ln(ell+1/2)")
     if query[0] < grid[0] or query[-1] > grid[-1]:
         raise ValueError("the coarse grid must cover every integer multipole")
@@ -145,25 +171,46 @@ def compress_operators(operators, ell, coarse_ell, source_factor=None):
         spin = np.asarray(source_factor, dtype=float)
         if spin.shape != np.shape(ell) or not np.all(np.isfinite(spin)):
             raise ValueError("source_factor must be finite and match ell")
-    result = np.empty((4, operators.shape[1], len(grid)))
+    result = np.empty((
+        4,
+        operators.shape[1],
+        len(grid),
+    ))
 
     # A source leg carries one shear factor; galaxy density carries none,
     # so xi+, xi-, gamma_t and w have 2, 2, 1 and 0 source legs.
     # Accumulate both interpolation endpoints with their signed kernels.
     # np.bincount(index, weights=...) adds each multipole's weight into the
     # coarse node named by its index: a scatter-add over multipoles.
-    for probe, source_legs in enumerate((2, 2, 1, 0)):
+    for probe, source_legs in enumerate((
+        2,
+        2,
+        1,
+        0,
+    )):
         for angular_bin, kernel in enumerate(operators[probe]):
             values = kernel*spin**source_legs
-            lower = np.bincount(left, weights=values*(1.0-fraction),
-                                minlength=len(grid))
-            upper = np.bincount(left+1, weights=values*fraction,
-                                minlength=len(grid))
+            lower = np.bincount(
+                left,
+                weights=values*(1.0-fraction),
+                minlength=len(grid),
+            )
+            upper = np.bincount(
+                left+1,
+                weights=values*fraction,
+                minlength=len(grid),
+            )
             result[probe, angular_bin] = lower+upper
     return result
 
 
-def project_connected(interface, rows, pair_window, projected, measure):
+def project_connected(
+    interface,  # compiled project exposing covariance_project_connected
+    rows,  # int [nobservable,3] from observable_rows
+    pair_window,  # float [nobservable,nradial], each W_A W_B, in (c/H0)^-2
+    projected,  # float [4*ntheta,4*ntheta,nradial], in (c/H0)^9
+    measure,  # float [nradial], dchi/(area*f_K^6), in (c/H0)^-5
+):
     """Integrate all tomographic pairs after the shared angular transform.
 
     projected is [4*ntheta,4*ntheta,nradial], the angularly transformed
@@ -200,8 +247,15 @@ def project_connected(interface, rows, pair_window, projected, measure):
     )
 
 
-def _matter_covariance_tables(interface, settings, geometry, coarse_ell,
-                             transform, mask_nell, progress=None):
+def _matter_covariance_tables(
+    interface,  # initialized project exposing covariance halo components
+    settings,  # resolved halo_mass_nquad
+    geometry,  # float [4,nstate], rows a, chi, f_K, dchi; lengths in c/H0
+    coarse_ell,  # positive float [nk] samples of the angular modes
+    transform,  # float [ntransform,nk] compressed measurement operators
+    mask_nell,  # number of integer mask multipoles, starting at zero
+    progress=None,  # optional callable receiving completed and total shells
+):
     """Project shared matter trispectra and responses before catalog weights.
 
     A foreground shell has one matter trispectrum regardless of which
@@ -234,14 +288,23 @@ def _matter_covariance_tables(interface, settings, geometry, coarse_ell,
 
     # Output tables, filled one radial shell (node) at a time below.
     nnode = geometry.shape[1]
-    projected = np.empty((len(transform), len(transform), nnode))
+    projected = np.empty((
+        len(transform),
+        len(transform),
+        nnode,
+    ))
     response = np.empty((len(transform), nnode))
     long_power = np.empty((nnode, mask_nell))
 
     # The tree terms depend on the angle only through 1+cos(theta), which
     # angular_rule returns as corner; the angles themselves go unused.
-    unused, angle_weight, corner = angular_rule(
-        nquad=settings["tree_nquad"], npanel=settings["tree_npanel"],
+    (
+        unused,
+        angle_weight,
+        corner,
+    ) = angular_rule(
+        nquad=settings["tree_nquad"],
+        npanel=settings["tree_npanel"],
         interface=interface,
     )
     # (first, second) list the K<=Q pairs of the upper triangle row by row,
@@ -252,8 +315,10 @@ def _matter_covariance_tables(interface, settings, geometry, coarse_ell,
     # |K+Q|^2 = (K-Q)^2+2KQ(1+cos theta) keeps precision when K and Q are
     # nearly opposite; corner holds 1+cos theta from angular_rule.
     modes = coarse_ell+0.5
-    magnitude = np.sqrt((modes[first, None]-modes[second, None])**2
-                        +2*modes[first, None]*modes[second, None]*corner)
+    magnitude = np.sqrt(
+        (modes[first, None]-modes[second, None])**2
+                        +2*modes[first, None]*modes[second, None]*corner,
+    )
     # Every shell reads P_lin at k = magnitude/f_K, so log10(k) is this
     # shared table plus the per-shell scalar -log10(f_K). Taking the
     # logarithms once here lets the shell loop call the shifted-log
@@ -267,8 +332,11 @@ def _matter_covariance_tables(interface, settings, geometry, coarse_ell,
     unit_weight = np.ones(len(coarse_ell))
     # Keep the factors exp(-step) and exp(+step) of the centered slope
     # below; [[0, 2]] selects the first and last of the three samples.
-    shift = np.exp(np.array([-settings["response_step"], 0.0,
-                             settings["response_step"]]))
+    shift = np.exp(np.array([
+        -settings["response_step"],
+        0.0,
+        settings["response_step"],
+    ]))
     shift = shift[[0, 2]]
 
     # diagonal holds the positions of the K=Q pairs in (first, second); the
@@ -283,14 +351,20 @@ def _matter_covariance_tables(interface, settings, geometry, coarse_ell,
     # are held at once, rather than the entire refined radial grid.
     # This grouping changes scheduling only, never the integration nodes.
     batch_size = 8
-    for begin in range(0, nnode, batch_size):
+    for begin in range(
+        0,
+        nnode,
+        batch_size,
+    ):
         end = min(begin+batch_size, nnode)
         scale_factor = geometry[0, begin:end].copy()
         # wave[row, i] = (ell_i+1/2)/f_K for shell begin+row: the None axes
         # broadcast the [nk] modes against the batch's distances, [nbatch,nk].
         wave = modes[None, :]/geometry[2, begin:end, None]
         single, moments = interface.covariance_halo_moments(
-            a=scale_factor, k=wave, lnm_edges=settings["lnm_edges"],
+            a=scale_factor,
+            k=wave,
+            lnm_edges=settings["lnm_edges"],
             nquad=settings["halo_mass_nquad"],
         )
 
@@ -303,9 +377,11 @@ def _matter_covariance_tables(interface, settings, geometry, coarse_ell,
         # one row for the C call; the result is folded back to that shape.
         shifted_k = wave[:, :, None]*shift
         shifted_single, unused = interface.covariance_halo_moments(
-            a=scale_factor, k=shifted_k.reshape(end-begin, -1),
+            a=scale_factor,
+            k=shifted_k.reshape(end-begin, -1),
             lnm_edges=settings["lnm_edges"],
-            nquad=settings["halo_mass_nquad"], pair_moments=False,
+            nquad=settings["halo_mass_nquad"],
+            pair_moments=False,
         )
         shifted_single = shifted_single.reshape(shifted_k.shape)
 
@@ -320,7 +396,11 @@ def _matter_covariance_tables(interface, settings, geometry, coarse_ell,
             # Tree-level terms couple the two external wavevectors through
             # P(|K+Q|). Reuse the common relative-angle geometry from above,
             # changing only its physical length scale at this distance.
-            linear = interface.covariance_power(a=a, k=k, linear=True)
+            linear = interface.covariance_power(
+                a=a,
+                k=k,
+                linear=True,
+            )
             # pk is [2,npair]: P(K) and P(Q) for every upper-triangle pair.
             pk = np.array([linear[first], linear[second]])
             # The fused call evaluates P(|K+Q|) block by block inside C,
@@ -328,13 +408,19 @@ def _matter_covariance_tables(interface, settings, geometry, coarse_ell,
             # its values and the three averages are bit-for-bit those of
             # covariance_power_logk followed by covariance_tree_averages.
             angular = interface.covariance_tree_averages_logk(
-                k=np.array([k[first], k[second]]), pk=pk, corner=corner,
-                weight=angle_weight, a=a, log10s=log_magnitude,
+                k=np.array([k[first], k[second]]),
+                pk=pk,
+                corner=corner,
+                weight=angle_weight,
+                a=a,
+                log10s=log_magnitude,
                 shift=-np.log10(distance),
             )
             terms = interface.covariance_halo_trispectrum(
-                pk=pk, i11=np.array([single[row, first], single[row, second]]),
-                moments=np.ascontiguousarray(moments[:, row]), tree=angular,
+                pk=pk,
+                i11=np.array([single[row, first], single[row, second]]),
+                moments=np.ascontiguousarray(moments[:, row]),
+                tree=angular,
             )
 
             # Both axes use the same matter field, so T(K,Q)=T(Q,K).
@@ -344,17 +430,23 @@ def _matter_covariance_tables(interface, settings, geometry, coarse_ell,
             trispectrum[first, second] = total
             trispectrum[second, first] = total
             half = interface.covariance_project(
-                left=transform, right=trispectrum, weight=unit_weight
+                left=transform,
+                right=trispectrum,
+                weight=unit_weight,
             )
             projected[:, :, node] = interface.covariance_project(
-                left=half, right=transform, weight=unit_weight
+                left=half,
+                right=transform,
+                weight=unit_weight,
             )
 
             # Centered difference: d ln(I11^2 P)/d ln k is the log ratio of
             # the samples at k*exp(+step) and k*exp(-step), divided by their
             # logarithmic separation of twice the step.
             shifted_power = interface.covariance_power(
-                a=a, k=shifted_k[row], linear=True
+                a=a,
+                k=shifted_k[row],
+                linear=True,
             )
             two_halo = shifted_single[row]**2*shifted_power
             slope = np.log(two_halo[:, 1]/two_halo[:, 0])
@@ -368,27 +460,38 @@ def _matter_covariance_tables(interface, settings, geometry, coarse_ell,
             # two-halo power P_2h=I11^2 P_lin. Takada & Hu corrected Eq. 44
             # sets the coefficients 47/21 and 1/3:
             #   68/21-(1/3)dln(k^3 P_2h)/dlnk = 47/21-(1/3)dlnP_2h/dlnk.
-            target = interface.covariance_power(a=a, k=k, linear=False)
+            target = interface.covariance_power(
+                a=a,
+                k=k,
+                linear=False,
+            )
             dimensional = interface.covariance_halo_response(
-                inputs=np.array([
-                    linear,
-                    target,
-                    single[row],
-                    moments[0, row, diagonal],
-                    moments[1, row, diagonal],
-                    slope,
-                ]),
-                growth_coefficient=47.0/21.0, dilation_coefficient=1.0/3.0,
+                inputs=np.array(
+                    [
+                        linear,
+                        target,
+                        single[row],
+                        moments[0, row, diagonal],
+                        moments[1, row, diagonal],
+                        slope,
+                    ],
+                ),
+                growth_coefficient=47.0/21.0,
+                dilation_coefficient=1.0/3.0,
                 fractional=True,
             )[1]
             response[:, node] = interface.covariance_project(
-                left=transform, right=dimensional[None, :], weight=unit_weight
+                left=transform,
+                right=dimensional[None, :],
+                weight=unit_weight,
             )[:, 0]
 
             # The footprint weights much longer wavelengths than the measured
             # angular bins. Its background variance uses linear matter power.
             long_power[node] = interface.covariance_power(
-                a=a, k=mask_modes/distance, linear=True
+                a=a,
+                k=mask_modes/distance,
+                linear=True,
             )
             # Report every 32nd shell, which keeps the progress output short.
             if progress is not None and node % 32 == 0:
@@ -400,7 +503,13 @@ def _matter_covariance_tables(interface, settings, geometry, coarse_ell,
     }
 
 
-def realspace_covariance(interface, settings, rows, noise, progress=None):
+def realspace_covariance(
+    interface,  # initialized project interface
+    settings,  # resolved survey/integration mapping
+    rows,  # int32 [nobservable,3], (probe,A,B) from observable_rows
+    noise,  # float64 [nfield], independent observed white-noise powers
+    progress=None,  # optional callable taking (stage, elapsed_seconds)
+):
     """Compute angular-bin G, SSC, cNG and total covariances.
 
     Arguments:
@@ -416,12 +525,22 @@ def realspace_covariance(interface, settings, rows, noise, progress=None):
         No files or likelihood covariance are changed.
     """
     return _survey_covariance(
-        interface=interface, settings=settings, rows=rows, noise=noise,
-        progress=progress, space="real",
+        interface=interface,
+        settings=settings,
+        rows=rows,
+        noise=noise,
+        progress=progress,
+        space="real",
     )
 
 
-def fourier_covariance(interface, settings, rows, noise, progress=None):
+def fourier_covariance(
+    interface,  # initialized project interface
+    settings,  # resolved survey and numerical covariance settings
+    rows,  # int32 [nobservable,3], (type,A,B)
+    noise,  # float64 [nfield], independent observed white-noise powers
+    progress=None,  # optional callable taking (stage, elapsed_seconds)
+):
     """Compute E-mode bandpower G, SSC, cNG and total covariances.
 
     The supplied mean spectra use the core Fourier shear normalization.
@@ -450,12 +569,23 @@ def fourier_covariance(interface, settings, rows, noise, progress=None):
         No files or likelihood covariance are changed.
     """
     return _survey_covariance(
-        interface=interface, settings=settings, rows=rows, noise=noise,
-        progress=progress, space="fourier",
+        interface=interface,
+        settings=settings,
+        rows=rows,
+        noise=noise,
+        progress=progress,
+        space="fourier",
     )
 
 
-def _survey_covariance(interface, settings, rows, noise, progress, space):
+def _survey_covariance(
+    interface,  # project interface with cosmology and catalogs initialized
+    settings,  # resolved integration and physical choices
+    rows,  # int32 [nobservable,3] from observable_rows(...)
+    noise,  # float [nlens+nsource] white powers from noise_powers(...)
+    progress,  # optional callable receiving a stage name and elapsed seconds
+    space,  # "real" for spin angular bins, "fourier" for integer bands
+):
     """Compute separate G, SSC and cNG matrices and return elapsed stages.
 
     Arguments:
@@ -532,7 +662,10 @@ def _survey_covariance(interface, settings, rows, noise, progress, space):
     started = time.perf_counter()
     stages = {}
 
-    def checkpoint(name, since):
+    def checkpoint(
+        name,  # covariance stage reported to the progress callback
+        since,  # start time of this covariance stage
+    ):
         """Record a completed stage and report time since assembly began."""
         stages[name] = time.perf_counter()-since
         if progress is not None:
@@ -562,16 +695,24 @@ def _survey_covariance(interface, settings, rows, noise, progress, space):
     # one at or above ell_max, and every integer multipole 2..ell_max for
     # the Gaussian and mean-signal sums.
     coarse_ell = non_gaussian_multipoles(samples=settings["ng_ell"], ell_max=ell_max)
-    ell = np.arange(2, ell_max+1, dtype=float)
+    ell = np.arange(
+        2,
+        ell_max+1,
+        dtype=float,
+    )
 
     # Zero-IA Limber spectra of every field pair, with the radial geometry
     # [4,nradial] and the base windows [3,nfield,nradial]: density, lensing
     # (magnification for lens fields) and signed NLA.
     snapshot = limber_spectra(
         interface=interface,
-        ell=ell, a_edges=settings["a_edges"],
-        nquad=settings["radial_nquad"], nwindow=settings["nwindow"],
-        include_ia=False, include_rsd=False, linear=False,
+        ell=ell,
+        a_edges=settings["a_edges"],
+        nquad=settings["radial_nquad"],
+        nwindow=settings["nwindow"],
+        include_ia=False,
+        include_rsd=False,
+        linear=False,
     )
     geometry = snapshot["geometry"]
     base = snapshot["windows"]
@@ -596,7 +737,11 @@ def _survey_covariance(interface, settings, rows, noise, progress, space):
     # Settings without a gaussian entry use zero-IA Limber Gaussian spectra,
     # without redshift-space distortions.
     model = settings.get("gaussian",
-                         {"nonlimber": False, "ia": "none", "rsd": False})
+                         {
+                             "nonlimber": False,
+                             "ia": "none",
+                             "rsd": False,
+                         })
     # A supplied model states all three choices: a missing key is an
     # error, not a silent default. Each check names the missing entry
     # and the accepted values, so the three messages replace the bare
@@ -605,17 +750,20 @@ def _survey_covariance(interface, settings, rows, noise, progress, space):
         raise KeyError(
             "settings['gaussian'] has no 'rsd' entry; the Gaussian model "
             "must say whether its spectra include redshift-space "
-            "distortions: add 'rsd': True or 'rsd': False")
+            "distortions: add 'rsd': True or 'rsd': False",
+        )
     if "nonlimber" not in model:
         raise KeyError(
             "settings['gaussian'] has no 'nonlimber' entry; the Gaussian model "
             "must say whether its low multipoles use the non-Limber "
-            "projection: add 'nonlimber': True or 'nonlimber': False")
+            "projection: add 'nonlimber': True or 'nonlimber': False",
+        )
     if "ia" not in model:
         raise KeyError(
             "settings['gaussian'] has no 'ia' entry; the Gaussian model "
             "must name its intrinsic-alignment model: add 'ia': 'none', "
-            "'ia': 'NLA' or 'ia': 'TATT'")
+            "'ia': 'NLA' or 'ia': 'TATT'",
+        )
     rsd = model["rsd"]
     # One-loop galaxy bias in the Gaussian spectra: on when any lens bin has
     # a nonzero quadratic or tidal bias (initialize_forecast installed them
@@ -624,9 +772,14 @@ def _survey_covariance(interface, settings, rows, noise, progress, space):
     oneloop = has_oneloop_bias(settings)
     if model["ia"] != "none" or rsd or oneloop:
         snapshot = limber_spectra(
-            interface=interface, ell=ell, a_edges=settings["a_edges"],
-            nquad=settings["radial_nquad"], nwindow=settings["nwindow"],
-            include_ia=model["ia"] != "none", include_rsd=rsd, linear=False,
+            interface=interface,
+            ell=ell,
+            a_edges=settings["a_edges"],
+            nquad=settings["radial_nquad"],
+            nwindow=settings["nwindow"],
+            include_ia=model["ia"] != "none",
+            include_rsd=rsd,
+            linear=False,
             include_oneloop=oneloop,
         )
     if model["nonlimber"]:
@@ -642,10 +795,15 @@ def _survey_covariance(interface, settings, rows, noise, progress, space):
         if oneloop:
             options["include_oneloop"] = True
         low = interface.covariance_spectra(
-            ell=ell[selected], a_edges=np.ascontiguousarray(settings["a_edges"]),
-            nquad=settings["radial_nquad"], nwindow=settings["nwindow"],
-            include_ia=model["ia"] != "none", include_rsd=rsd, linear=False,
-            nonlimber_lmax=cutoff, nonlimber_nchi=settings["nonlimber_nchi"],
+            ell=ell[selected],
+            a_edges=np.ascontiguousarray(settings["a_edges"]),
+            nquad=settings["radial_nquad"],
+            nwindow=settings["nwindow"],
+            include_ia=model["ia"] != "none",
+            include_rsd=rsd,
+            linear=False,
+            nonlimber_lmax=cutoff,
+            nonlimber_nchi=settings["nonlimber_nchi"],
             **options,
         )
         # Without IA, Gaussian and SSC share one array: copy it before the
@@ -662,10 +820,22 @@ def _survey_covariance(interface, settings, rows, noise, progress, space):
         # The core angular transforms carry an additional source-leg
         # factor relative to unit-normalized Wigner kernels. Preserve that
         # real-space convention in the mean, G, SSC and cNG together.
-        signal = observed_spectra(snapshot["spectra"], ell=ell, nlens=nlens)
-        ssc_signal = observed_spectra(lensing_spectra, ell=ell, nlens=nlens)
+        signal = observed_spectra(
+            snapshot["spectra"],
+            ell=ell,
+            nlens=nlens,
+        )
+        ssc_signal = observed_spectra(
+            lensing_spectra,
+            ell=ell,
+            nlens=nlens,
+        )
         if b_signal is not None:
-            b_signal = observed_spectra(b_signal, ell=ell, nlens=nlens)
+            b_signal = observed_spectra(
+                b_signal,
+                ell=ell,
+                nlens=nlens,
+            )
     else:
         # A Fourier band averages the core C_ell directly. Do not apply
         # the conversion used only to match the real-space transforms.
@@ -684,16 +854,19 @@ def _survey_covariance(interface, settings, rows, noise, progress, space):
     # survey's own mask spectrum when mask_cl is given (zero-padded to
     # mask_ell_max), else the spectrum of a spherical cap of area area_sr.
     # SSC and the real-space noise pair areas below both read it.
-    mask = footprint_mask(area_sr=settings["area_sr"],
-                          ell_max=settings["mask_ell_max"],
-                          mask_cl=settings.get("mask_cl"))
+    mask = footprint_mask(
+        area_sr=settings["area_sr"],
+        ell_max=settings["mask_ell_max"],
+        mask_cl=settings.get("mask_cl"),
+    )
     # Fourier space keeps this empty array: it has no pair-area term.
     pair_area = np.empty(0)
     if space == "real":
         # Bin-averaged spin kernels [4,nbin,ell_max+1] for xi+, xi-, gamma_t
         # and w, with columns ell = 0..ell_max.
         operators = interface.covariance_realspace_operator(
-            edges_rad=settings["edges_rad"], ell_max=ell_max,
+            edges_rad=settings["edges_rad"],
+            ell_max=ell_max,
             nquad=settings["angle_nquad"],
         )
 
@@ -734,7 +907,8 @@ def _survey_covariance(interface, settings, rows, noise, progress, space):
         bands = interface.covariance_bandpower_operator(
             first=np.ascontiguousarray(first_band, dtype=np.int32),
             last=np.ascontiguousarray(last_band, dtype=np.int32),
-            ell_min=2, nell=len(ell),
+            ell_min=2,
+            nell=len(ell),
         )
         # All Fourier fields use the same band average. Keep four operator
         # slots so the common SSC/cNG projection can attach two, one or no
@@ -742,7 +916,11 @@ def _survey_covariance(interface, settings, rows, noise, progress, space):
         # the real-space xi- position, stays unused in Fourier space.
         # bands[None, :, :] adds a leading axis; np.repeat copies the band
         # operator into each slot, giving [4,nband,nell].
-        kernels = np.repeat(bands[None, :, :], repeats=4, axis=0)
+        kernels = np.repeat(
+            bands[None, :, :],
+            repeats=4,
+            axis=0,
+        )
 
     # nbin counts angular bins or bands per observable row; the data vector
     # holds nbin consecutive entries for each row.
@@ -762,18 +940,25 @@ def _survey_covariance(interface, settings, rows, noise, progress, space):
         if b_signal is not None:
             b_options["b_spectra"] = np.ascontiguousarray(b_signal)
         gaussian = interface.covariance_gaussian_real(
-            spectra=signal, noise=np.ascontiguousarray(noise),
-            rows=np.ascontiguousarray(rows, dtype=np.int32), operators=kernels,
-            ell_min=2, area_sr=settings["area_sr"], pair_area_sr2=pair_area,
+            spectra=signal,
+            noise=np.ascontiguousarray(noise),
+            rows=np.ascontiguousarray(rows, dtype=np.int32),
+            operators=kernels,
+            ell_min=2,
+            area_sr=settings["area_sr"],
+            pair_area_sr2=pair_area,
             **b_options,
         )
     else:
         # Every Fourier observable uses the same band operator, so each row
         # contributes only its field pair (A,B).
         gaussian = interface.covariance_gaussian_fourier(
-            spectra=signal, noise=np.ascontiguousarray(noise),
+            spectra=signal,
+            noise=np.ascontiguousarray(noise),
             pairs=np.ascontiguousarray(rows[:, 1:], dtype=np.int32),
-            operators=bands, ell_min=2, area_sr=settings["area_sr"],
+            operators=bands,
+            ell_min=2,
+            area_sr=settings["area_sr"],
         )
     checkpoint("gaussian_blocks", tick)
 
@@ -802,11 +987,14 @@ def _survey_covariance(interface, settings, rows, noise, progress, space):
             sign = 1.0 if probe == 0 else -1.0
             gaussian_power += sign*b_signal[:, fields[:, 0], fields[:, 1]].T
         gaussian_signal[selected] = interface.covariance_project(
-            left=np.ascontiguousarray(gaussian_power), right=kernels[probe],
+            left=np.ascontiguousarray(gaussian_power),
+            right=kernels[probe],
             weight=np.ones(len(ell)),
         )
         observable_signal[selected] = interface.covariance_project(
-            left=spectra, right=kernels[probe], weight=np.ones(len(ell))
+            left=spectra,
+            right=kernels[probe],
+            weight=np.ones(len(ell)),
         )
 
     checkpoint("observable_signal", tick)
@@ -819,7 +1007,9 @@ def _survey_covariance(interface, settings, rows, noise, progress, space):
     # integrations for thousands of observable pairs.
     tick = time.perf_counter()
     compressed = compress_operators(
-        operators=kernels, ell=ell, coarse_ell=coarse_ell,
+        operators=kernels,
+        ell=ell,
+        coarse_ell=coarse_ell,
         source_factor=source_factor,
     )
     # Rows are probe-major with angular bins inside: the 4*nbin axis order
@@ -828,14 +1018,21 @@ def _survey_covariance(interface, settings, rows, noise, progress, space):
 
     # A closure over progress and started: each completed shell count is
     # reported as a stage with the survey's total elapsed time.
-    def report_matter(completed, total):
+    def report_matter(
+        completed,  # number of covariance terms already evaluated
+        total,  # total number of covariance terms requested
+    ):
         """Translate shared-table progress into the survey's elapsed time."""
         if progress is not None:
             progress(f"Matter shell {completed}/{total}", time.perf_counter()-started)
 
     matter = _matter_covariance_tables(
-        interface=interface, settings=settings, geometry=geometry,
-        coarse_ell=coarse_ell, transform=transform, mask_nell=len(mask),
+        interface=interface,
+        settings=settings,
+        geometry=geometry,
+        coarse_ell=coarse_ell,
+        transform=transform,
+        mask_nell=len(mask),
         progress=report_matter,
     )
     projected = matter["projected"]
@@ -863,7 +1060,11 @@ def _survey_covariance(interface, settings, rows, noise, progress, space):
 
     # shell [ndata,nnode], bins inside observables, at each radial node:
     # Phi_AB = W_A W_B (dP/d delta_b)/f_K^2 - (U_A+U_B) C_AB.
-    response = response.reshape(4, nbin, nnode)
+    response = response.reshape(
+        4,
+        nbin,
+        nnode,
+    )
     # response[rows[:, 0]] picks each row's probe, [nobservable,nbin,nnode];
     # the None axes spread one radial weight over all nbin bins, and one
     # bin's mean signal over all radial nodes.
@@ -874,8 +1075,10 @@ def _survey_covariance(interface, settings, rows, noise, progress, space):
     # sigma_b^2 at each node: the cap's long-mode background variance from
     # linear power. Its unit is length, because it multiplies a radial delta.
     variance = interface.covariance_ssc_mask_variance(
-        mask_cl=mask, area_sr=settings["area_sr"],
-        distance=np.ascontiguousarray(geometry[2]), power=long_power,
+        mask_cl=mask,
+        area_sr=settings["area_sr"],
+        distance=np.ascontiguousarray(geometry[2]),
+        power=long_power,
     )
 
     # Shared responses on both sides with positive radial weights
@@ -883,13 +1086,17 @@ def _survey_covariance(interface, settings, rows, noise, progress, space):
     # entry preserves that positive semidefinite SSC construction before
     # the separate cNG term is added.
     ssc = interface.covariance_project(
-        left=shell, right=shell, weight=geometry[3]*variance
+        left=shell,
+        right=shell,
+        weight=geometry[3]*variance,
     )
     # The projection rounds the (i,j) and (j,i) sums separately; copying
     # the upper triangle onto the lower one makes ssc exactly symmetric.
     ssc = np.triu(ssc)+np.triu(ssc, k=1).T
     cng = project_connected(
-        interface=interface, rows=rows, pair_window=pair_window,
+        interface=interface,
+        rows=rows,
+        pair_window=pair_window,
         projected=projected,
         measure=geometry[3]/(geometry[2]**6*settings["area_sr"]),
     )

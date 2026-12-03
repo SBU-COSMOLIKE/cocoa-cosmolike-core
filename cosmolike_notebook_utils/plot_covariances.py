@@ -20,7 +20,10 @@ import numpy as np
 from matplotlib import pyplot as plt
 
 
-def _matrix(values, name):
+def _matrix(
+    values,  # square array-like matrix; signed entries are kept
+    name,  # label used in the error messages
+):
     """Check the matrix before creating a figure; preserve signed entries.
 
     Arguments:
@@ -44,7 +47,11 @@ def _matrix(values, name):
     return matrix
 
 
-def _blocks(size, block_sizes, block_labels):
+def _blocks(
+    size,  # matrix dimension ndata
+    block_sizes,  # None, or positive integer counts in matrix order that sum to size
+    block_labels,  # one label per count; None when block_sizes is None
+):
     """Resolve contiguous matrix groups; labels sit at group centers.
 
     Arguments:
@@ -59,7 +66,11 @@ def _blocks(size, block_sizes, block_labels):
     if block_sizes is None:
         if block_labels is not None:
             raise ValueError("block_labels requires block_sizes")
-        return None, None, None
+        return (
+            None,
+            None,
+            None,
+        )
     counts = np.asarray(a=block_sizes)
     # dtype.kind "i" or "u" means signed or unsigned integers: float counts
     # are refused rather than rounded.
@@ -73,10 +84,17 @@ def _blocks(size, block_sizes, block_labels):
     # a pixel after the group's last index.
     edges = np.concatenate((np.array([0]), np.cumsum(counts)))-0.5
     centers = (edges[1:]+edges[:-1])/2.0
-    return edges, centers, block_labels
+    return (
+        edges,
+        centers,
+        block_labels,
+    )
 
 
-def _decorate(axis, blocks):
+def _decorate(
+    axis,  # Matplotlib axes holding the matrix image
+    blocks,  # (edges, centers, labels) from _blocks
+):
     """Mark estimator/tomographic boundaries without altering matrix order.
 
     Arguments:
@@ -84,19 +102,40 @@ def _decorate(axis, blocks):
         blocks = (edges, centers, labels) from _blocks; with edges None
             both axes are labeled by data-vector index instead.
     """
-    edges, centers, labels = blocks
+    (
+        edges,
+        centers,
+        labels,
+    ) = blocks
     if edges is None:
         axis.set_xlabel(xlabel="Data-vector index")
         axis.set_ylabel(ylabel="Data-vector index")
         return
     for boundary in edges[1:-1]:
-        axis.axvline(x=boundary, color="0.25", linewidth=0.6)
-        axis.axhline(y=boundary, color="0.25", linewidth=0.6)
-    axis.set_xticks(ticks=centers, labels=labels, rotation=45, ha="right")
+        axis.axvline(
+            x=boundary,
+            color="0.25",
+            linewidth=0.6,
+        )
+        axis.axhline(
+            y=boundary,
+            color="0.25",
+            linewidth=0.6,
+        )
+    axis.set_xticks(
+        ticks=centers,
+        labels=labels,
+        rotation=45,
+        ha="right",
+    )
     axis.set_yticks(ticks=centers, labels=labels)
 
 
-def _finish(figure, axes, show):
+def _finish(
+    figure,  # Matplotlib figure containing the panels
+    axes,  # Matplotlib axes used for the panels
+    show,  # None returns (figure, axes)
+):
     """Keep the same display/return convention as the data-vector plotters.
 
     Arguments:
@@ -110,8 +149,14 @@ def _finish(figure, axes, show):
     return figure, axes
 
 
-def plot_trispectrum_terms(k_hmpc, components, redshift, linthresh=1.0,
-                          figsize=(9, 6), show=1):
+def plot_trispectrum_terms(
+    k_hmpc,  # positive increasing [nk] wavenumbers in h/Mpc
+    components,  # ordered mapping of labels to finite [nk] arrays
+    redshift,  # finite nonnegative redshift shared by these arrays
+    linthresh=1.0,  # linear region of the symmetric logarithmic scale
+    figsize=(9, 6),  # figure size in inches
+    show=1,  # 1 to display; None to return the figure and axis
+):
     """Show signed halo contributions to the matter trispectrum diagonal.
 
     Arguments:
@@ -165,26 +210,58 @@ def plot_trispectrum_terms(k_hmpc, components, redshift, linthresh=1.0,
     # rather than adding a large linear margin to a many-decade range.
     axis.set_xscale(value="log")
     axis.set_yscale(value="symlog", linthresh=linthresh)
-    styles = ["solid", "dashed", "dashdot", "dotted"]
+    styles = [
+        "solid",
+        "dashed",
+        "dashdot",
+        "dotted",
+    ]
     for index, (name, term) in enumerate(curves.items()):
         # Matplotlib takes plotting coordinates as positional x,y arguments.
-        axis.plot(wave, term, label=name, linewidth=1.8,
-                  linestyle=styles[index % len(styles)])
-    axis.plot(wave, total, label="Total", color="black", linewidth=2.0)
+        axis.plot(
+            wave,
+            term,
+            label=name,
+            linewidth=1.8,
+            linestyle=styles[index % len(styles)],
+        )
+    axis.plot(
+        wave,
+        total,
+        label="Total",
+        color="black",
+        linewidth=2.0,
+    )
     axis.set_xlabel(xlabel=r"$k\;[h/\mathrm{Mpc}]$", fontsize=17)
     axis.set_ylabel(ylabel=r"$\overline{T}(k,k)\;[(\mathrm{Mpc}/h)^9]$",
                     fontsize=17)
     axis.set_title(label=f"Matter trispectrum diagonal, z = {redshift:g}")
     axis.tick_params(axis="both", labelsize=14)
     handles, labels = axis.get_legend_handles_labels()
-    figure.legend(handles=handles, labels=labels, loc="outside upper center",
-                  ncol=len(curves)+1, frameon=False)
-    return _finish(figure=figure, axes=axis, show=show)
+    figure.legend(
+        handles=handles,
+        labels=labels,
+        loc="outside upper center",
+        ncol=len(curves)+1,
+        frameon=False,
+    )
+    return _finish(
+        figure=figure,
+        axes=axis,
+        show=show,
+    )
 
 
-def plot_correlation(covariance, covariance_ref=None, block_sizes=None,
-                     block_labels=None, labels=("Calculation", "Reference"),
-                     cmap="RdBu_r", figsize=(7, 6), show=1):
+def plot_correlation(
+    covariance,  # covariance matrix to display
+    covariance_ref=None,  # reference covariance on the same data-vector rows
+    block_sizes=None,  # number of data entries in each observable block
+    block_labels=None,  # observable names in data-vector block order
+    labels=("Calculation", "Reference"),  # two display names, calculation then reference
+    cmap="RdBu_r",  # colormap for the parameter sweep
+    figsize=(7, 6),  # figure dimensions in inches
+    show=1,  # display the finished figure
+):
     """Plot correlations, optionally comparing two matrix triangles.
 
     Arguments:
@@ -212,8 +289,11 @@ def plot_correlation(covariance, covariance_ref=None, block_sizes=None,
     eigenvalues too.
     """
     values = _matrix(values=covariance, name="covariance")
-    blocks = _blocks(size=len(values), block_sizes=block_sizes,
-                     block_labels=block_labels)
+    blocks = _blocks(
+        size=len(values),
+        block_sizes=block_sizes,
+        block_labels=block_labels,
+    )
     if len(labels) != 2:
         raise ValueError("labels needs calculation and reference names")
     diagonal = np.diag(v=values)
@@ -233,21 +313,43 @@ def plot_correlation(covariance, covariance_ref=None, block_sizes=None,
 
     limit = max(1.0, float(np.max(np.abs(result))))
     figure, axis = plt.subplots(figsize=figsize, constrained_layout=True)
-    artist = axis.imshow(X=result, origin="lower", cmap=cmap,
-                         vmin=-limit, vmax=limit, interpolation="nearest")
+    artist = axis.imshow(
+        X=result,
+        origin="lower",
+        cmap=cmap,
+        vmin=-limit,
+        vmax=limit,
+        interpolation="nearest",
+    )
     _decorate(axis=axis, blocks=blocks)
     title = labels[0]
     if covariance_ref is not None:
         title = f"Lower: {labels[0]}   |   Upper: {labels[1]}"
     axis.set_title(label=title)
-    figure.colorbar(mappable=artist, ax=axis, label=r"$C_{ij}/\sqrt{C_{ii}C_{jj}}$")
-    return _finish(figure=figure, axes=axis, show=show)
+    figure.colorbar(
+        mappable=artist,
+        ax=axis,
+        label=r"$C_{ij}/\sqrt{C_{ii}C_{jj}}$",
+    )
+    return _finish(
+        figure=figure,
+        axes=axis,
+        show=show,
+    )
 
 
-def plot_covariance_components(total, components, block_sizes=None,
-                               block_labels=None, normalization="diagonal",
-                               denominator_floor=1.e-12, bins=50,
-                               percent=False, figsize=None, show=1):
+def plot_covariance_components(
+    total,  # finite symmetric [ndata,ndata] matrix with positive diagonal
+    components,  # ordered mapping of display name to component matrix
+    block_sizes=None,  # number of data entries in each observable block
+    block_labels=None,  # observable names in data-vector block order
+    normalization="diagonal",  # 'diagonal' gives component_ij/sqrt(total_ii total_jj)
+    denominator_floor=1.e-12,  # for element ratios
+    bins=50,  # histogram bin count
+    percent=False,  # express the component as a percentage
+    figsize=None,  # inches or None to size by component count
+    show=1,  # 1 to display, None to return figure and map/histogram axes
+):
     """Compare covariance components with maps and a shared histogram.
 
     Arguments:
@@ -288,8 +390,11 @@ def plot_covariance_components(total, components, block_sizes=None,
         raise ValueError("components must contain at least one named matrix")
     if not isinstance(bins, (int, np.integer)) or bins < 1:
         raise ValueError("bins must be a positive integer")
-    blocks = _blocks(size=len(values), block_sizes=block_sizes,
-                     block_labels=block_labels)
+    blocks = _blocks(
+        size=len(values),
+        block_sizes=block_sizes,
+        block_labels=block_labels,
+    )
     diagonal = np.diag(v=values)
     scale = np.sqrt(diagonal[:, None]*diagonal[None, :])
     denominator = scale
@@ -309,7 +414,12 @@ def plot_covariance_components(total, components, block_sizes=None,
         # Divide only where the ratio is defined; the other entries keep
         # their NaN fill, which masked_invalid hides in the maps and
         # compressed() drops from the histogram. The matrices are unchanged.
-        np.divide(matrix, denominator, out=ratio, where=valid)
+        np.divide(
+            matrix,
+            denominator,
+            out=ratio,
+            where=valid,
+        )
         if percent:
             ratio *= 100.0
         ratios[name] = np.ma.masked_invalid(a=ratio)
@@ -322,42 +432,78 @@ def plot_covariance_components(total, components, block_sizes=None,
         figsize = (5*len(components), 8)
 
     figure = plt.figure(figsize=figsize, constrained_layout=True)
-    grid = figure.add_gridspec(nrows=2, ncols=len(components),
-                               height_ratios=[1.0, 0.55])
+    grid = figure.add_gridspec(
+        nrows=2,
+        ncols=len(components),
+        height_ratios=[1.0, 0.55],
+    )
     histogram = figure.add_subplot(grid[1, :])
     panels = []
     # set_bad acts on a private copy, never on the registered RdBu_r that
     # other figures use; masked (undefined) ratios draw light grey.
     colormap = plt.get_cmap(name="RdBu_r").copy()
     colormap.set_bad(color="0.8")
-    edges = np.linspace(start=-limit, stop=limit, num=bins+1)
+    edges = np.linspace(
+        start=-limit,
+        stop=limit,
+        num=bins+1,
+    )
     masked_count = int(np.count_nonzero(~valid))
     for index, (name, ratio) in enumerate(ratios.items()):
         axis = figure.add_subplot(grid[0, index])
-        artist = axis.imshow(X=ratio, origin="lower", cmap=colormap,
-                             vmin=-limit, vmax=limit, interpolation="nearest")
+        artist = axis.imshow(
+            X=ratio,
+            origin="lower",
+            cmap=colormap,
+            vmin=-limit,
+            vmax=limit,
+            interpolation="nearest",
+        )
         _decorate(axis=axis, blocks=blocks)
         axis.set_title(label=f"{name} ({masked_count} masked)")
         panels.append(axis)
-        histogram.hist(x=ratio.compressed(), bins=edges, histtype="step",
-                       linewidth=1.5, label=name)
+        histogram.hist(
+            x=ratio.compressed(),
+            bins=edges,
+            histtype="step",
+            linewidth=1.5,
+            label=name,
+        )
     label = r"$C^{\rm component}_{ij}/\sqrt{C^{\rm total}_{ii}C^{\rm total}_{jj}}$"
     if normalization == "element":
         label = r"$C^{\rm component}_{ij}/C^{\rm total}_{ij}$"
     if percent:
         label = "100 × "+label+" [%]"
-    figure.colorbar(mappable=artist, ax=panels, label=label, shrink=0.8)
+    figure.colorbar(
+        mappable=artist,
+        ax=panels,
+        label=label,
+        shrink=0.8,
+    )
     histogram.set_xlabel(xlabel=label)
     histogram.set_ylabel(ylabel="Matrix entries")
-    histogram.legend(loc="lower center", bbox_to_anchor=(0.5, 1.02),
-                     ncol=len(components), frameon=False)
-    return _finish(figure=figure, axes={"maps": panels, "histogram": histogram},
-                   show=show)
+    histogram.legend(
+        loc="lower center",
+        bbox_to_anchor=(0.5, 1.02),
+        ncol=len(components),
+        frameon=False,
+    )
+    return _finish(
+        figure=figure,
+        axes={"maps": panels, "histogram": histogram},
+        show=show,
+    )
 
 
-def plot_covariance_diagonal(theta_arcmin, covariances, panel_labels,
-                             covariance_ref=None, figsize=None, show=1,
-                             coordinate_label=r"$\theta$ [arcmin]"):
+def plot_covariance_diagonal(
+    theta_arcmin,  # angular coordinates in arcminutes
+    covariances,  # ordered mapping of name to [ndata,ndata] covariance
+    panel_labels,  # estimator/tomographic labels
+    covariance_ref=None,  # optional matching reference matrix
+    figsize=None,  # figure dimensions in inches
+    show=1,  # display the finished figure
+    coordinate_label=r"$\theta$ [arcmin]",  # horizontal axis label, including the supplied units
+):
     """Plot standard deviations or their fractional changes by estimator.
 
     Arguments:
@@ -406,7 +552,7 @@ def plot_covariance_diagonal(theta_arcmin, covariances, panel_labels,
         if values.shape != (size, size) or np.any(np.diag(values) <= 0):
             raise ValueError(f"{name} needs matching shape and positive diagonal")
         diagonals[name] = np.sqrt(np.diag(values)).reshape(
-            (len(panel_labels), len(theta))
+            (len(panel_labels), len(theta)),
         )
     if covariance_ref is not None:
         reference = _matrix(values=covariance_ref, name="covariance_ref")
@@ -419,19 +565,33 @@ def plot_covariance_diagonal(theta_arcmin, covariances, panel_labels,
             diagonals[name] = 100.0*(diagonals[name]/baseline-1.0)
     if figsize is None:
         figsize = (5*len(panel_labels), 4)
-    figure, axes = plt.subplots(nrows=1, ncols=len(panel_labels),
-                                figsize=figsize, squeeze=False,
-                                constrained_layout=True)
+    figure, axes = plt.subplots(
+        nrows=1,
+        ncols=len(panel_labels),
+        figsize=figsize,
+        squeeze=False,
+        constrained_layout=True,
+    )
     panels = axes[0]
     for index, label in enumerate(panel_labels):
         axis = panels[index]
-        styles = ["solid", "dashed", "dashdot", "dotted"]
+        styles = [
+            "solid",
+            "dashed",
+            "dashdot",
+            "dotted",
+        ]
         for curve, (name, diagonal) in enumerate(diagonals.items()):
             # Plot coordinates use Matplotlib's positional x,y convention.
             # Distinct dashes keep nearly coincident curves visible, such
             # as one covariance at two accuracy boosts.
-            axis.plot(theta, diagonal[index], label=name,
-                      linestyle=styles[curve % len(styles)], linewidth=1.6)
+            axis.plot(
+                theta,
+                diagonal[index],
+                label=name,
+                linestyle=styles[curve % len(styles)],
+                linewidth=1.6,
+            )
         axis.set_xscale(value="log")
         axis.set_title(label=label)
         axis.set_xlabel(xlabel=coordinate_label)
@@ -439,9 +599,22 @@ def plot_covariance_diagonal(theta_arcmin, covariances, panel_labels,
             axis.set_yscale(value="log")
             axis.set_ylabel(ylabel=r"$\sqrt{C_{ii}}$")
         else:
-            axis.axhline(y=0, color="0.4", linewidth=0.7)
+            axis.axhline(
+                y=0,
+                color="0.4",
+                linewidth=0.7,
+            )
             axis.set_ylabel(ylabel=r"$100(\sigma_i/\sigma_i^{\rm ref}-1)$ [%]")
     handles, labels = panels[0].get_legend_handles_labels()
-    figure.legend(handles=handles, labels=labels, loc="outside upper center",
-                  ncol=len(covariances), frameon=False)
-    return _finish(figure=figure, axes=panels, show=show)
+    figure.legend(
+        handles=handles,
+        labels=labels,
+        loc="outside upper center",
+        ncol=len(covariances),
+        frameon=False,
+    )
+    return _finish(
+        figure=figure,
+        axes=panels,
+        show=show,
+    )

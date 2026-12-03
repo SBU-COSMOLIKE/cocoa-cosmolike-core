@@ -89,7 +89,9 @@ class bihalofit(Theory):
             raise ValueError("variance_source must be local or shared.")
         if self.variance_source == "shared":
             if not isinstance(self.variance_module, str) or not self.variance_module:
-                raise ValueError("Shared variance requires a variance_module import name.")
+                raise ValueError(
+                    "Shared variance requires a variance_module import name.",
+                )
         if self.variance_growth not in ("factorized", "evolving"):
             raise ValueError("variance_growth must be factorized or evolving.")
         if self.variance_source == "local" and self.variance_growth != "factorized":
@@ -116,33 +118,55 @@ class bihalofit(Theory):
                 num=self.baseline_nu,
             )
         if self.baseline_v is None:
-            self.baseline_v = np.linspace(start=0.0, stop=1.0, num=self.baseline_nv)
+            self.baseline_v = np.linspace(
+                start=0.0,
+                stop=1.0,
+                num=self.baseline_nv,
+            )
         self._producer = BiHalofitProducer(
-            z=self.baseline_z, logk=self.baseline_logk,
-            logu=self.baseline_logu, v=self.baseline_v,
-            boost=self.baseline_boost, domain=self.baseline_domain,
-            block_size=self.block_size)
+            z=self.baseline_z,
+            logk=self.baseline_logk,
+            logu=self.baseline_logu,
+            v=self.baseline_v,
+            boost=self.baseline_boost,
+            domain=self.baseline_domain,
+            block_size=self.block_size,
+        )
         redshift = self.background_z
         if redshift is None:
-            redshift = np.linspace(start=0.0, stop=self.baseline_z[-1], num=self.background_nz)
+            redshift = np.linspace(
+                start=0.0,
+                stop=self.baseline_z[-1],
+                num=self.background_nz,
+            )
         self._background_z = _axis(values=redshift, name="background_z")
         if self._background_z[0] != 0.0:
             raise ValueError("bihalofit background_z must begin at zero.")
         if self._background_z[-1] < self._producer.z[-1]:
             raise ValueError("Background must cover all baseline redshifts.")
         if self.power_k is None:
-            log10k = np.linspace(start=-5.0, stop=3.0, num=self.power_nk)
+            log10k = np.linspace(
+                start=-5.0,
+                stop=3.0,
+                num=self.power_nk,
+            )
             self._power_k = 10.0**log10k
         else:
             self._power_k = _axis(values=self.power_k, name="power_k")
         if self._power_k[0] <= 0.0:
             raise ValueError("bihalofit power_k must be positive.")
-        self.fit_nz = _integer(value=self.fit_nz, name="fit_nz", minimum=4)
+        self.fit_nz = _integer(
+            value=self.fit_nz,
+            name="fit_nz",
+            minimum=4,
+        )
         if not np.isfinite(self.kmax_boltzmann) or self.kmax_boltzmann <= 0.0:
             raise ValueError("kmax_boltzmann must be finite and positive.")
-        fit_z = fit_redshifts(zmax=self._background_z[-1],
-                             fit_nz=self.fit_nz,
-                             source_readers=self.source_readers)
+        fit_z = fit_redshifts(
+            zmax=self._background_z[-1],
+            fit_nz=self.fit_nz,
+            source_readers=self.source_readers,
+        )
         # Use the same uniform background axis as the projection. The
         # coefficient fit interpolates it with its usual uniform reader.
         self._omega_z = self._background_z
@@ -185,27 +209,44 @@ class bihalofit(Theory):
         """Name the baseline and matching background products for consumers."""
         return ["matter_bispectrum", "matter_bispectrum_background"]
 
-    def calculate(self, state, want_derived=True, **params_values_dict):
+    def calculate(
+        self,
+        state,  # Cobaya state receiving the calculated theory result
+        want_derived=True,  # request for derived theory parameters
+        **params_values_dict,  # cosmological parameter values supplied by Cobaya
+    ):
         """Build from one provider state and save independently owned arrays."""
         if self.use_emulator == 2:
-            hubble = np.asarray(self.provider.get_Hubble(
-                z=self._omega_z, units="km/s/Mpc"), dtype=np.float64)
+            hubble = np.asarray(
+                self.provider.get_Hubble(
+                    z=self._omega_z,
+                    units="km/s/Mpc",
+                ),
+                dtype=np.float64,
+            )
             if (hubble.shape != self._omega_z.shape
                     or np.any(~np.isfinite(hubble)) or np.any(hubble <= 0.0)):
                 raise ValueError("The provider must supply positive H(z).")
             little_h = float(self.provider.get_param("H0")) / 100.0
         else:
-            hubble = np.asarray(self.provider.get_Hubble(
-                z=np.asarray([0.0]), units="km/s/Mpc"), dtype=np.float64)
+            hubble = np.asarray(
+                self.provider.get_Hubble(
+                    z=np.asarray([0.0]),
+                    units="km/s/Mpc",
+                ),
+                dtype=np.float64,
+            )
             if hubble.size != 1 or not np.isfinite(hubble[0]) or hubble[0] <= 0.0:
                 raise ValueError("The provider must supply one positive H0.")
             little_h = float(hubble[0]) / 100.0
         physical_k = little_h * self._power_k
         interpolator = self.provider.get_Pk_interpolator(
-            var_pair=("delta_tot", "delta_tot"), nonlinear=False,
+            var_pair=("delta_tot", "delta_tot"),
+            nonlinear=False,
             extrap_kmin=float(physical_k[0]),
             extrap_kmax=max(float(self.kmax_boltzmann),
-                            1.01 * float(physical_k[-1])))
+                            1.01 * float(physical_k[-1])),
+        )
         linear0 = np.asarray(interpolator.P(z=0.0, k=physical_k),
                              dtype=np.float64) * little_h**3
         # Only sigma8 at z = 0 enters the fit; growth comes from P(z, k).
@@ -222,15 +263,23 @@ class bihalofit(Theory):
             omega_nu_h2 = self.provider.get_param("mnu")*(3.046/3.0)**0.75/94.0708
             matter = omega_m * (1.0 + self._omega_z)**3 * (hubble[0] / hubble)**2
         else:
-            omega_b = np.asarray(self.provider.get_Omega_b(z=self._omega_z),
-                                 dtype=np.float64)
-            omega_cdm = np.asarray(self.provider.get_Omega_cdm(z=self._omega_z),
-                                   dtype=np.float64)
+            omega_b = np.asarray(
+                self.provider.get_Omega_b(z=self._omega_z),
+                dtype=np.float64,
+            )
+            omega_cdm = np.asarray(
+                self.provider.get_Omega_cdm(z=self._omega_z),
+                dtype=np.float64,
+            )
             omega_nu = np.asarray(
                 self.provider.get_Omega_nu_massive(z=self._omega_z),
-                dtype=np.float64)
-            for name, fraction in (("baryons", omega_b), ("CDM", omega_cdm),
-                                   ("massive neutrinos", omega_nu)):
+                dtype=np.float64,
+            )
+            for name, fraction in (
+                ("baryons", omega_b),
+                ("CDM", omega_cdm),
+                ("massive neutrinos", omega_nu),
+            ):
                 if (fraction.shape != self._omega_z.shape
                         or np.any(~np.isfinite(fraction))
                         or np.any(fraction < 0.0)):
@@ -240,8 +289,12 @@ class bihalofit(Theory):
             omega_nu_h2 = float(omega_nu[0]) * little_h**2
         # D(z) = sqrt(P(z, k)/P(0, k)) at k = growth_k, D(0) = 1, the growth
         # the des_3pcf likelihood gives the Map3 model.
-        power = np.asarray(interpolator.P(
-            z=self._background_z, k=np.array([self.growth_k])))[:, 0]
+        power = np.asarray(
+            interpolator.P(
+                z=self._background_z,
+                k=np.array([self.growth_k]),
+            ),
+        )[:, 0]
         tables = {
             "k": self._power_k,
             "p_linear0": linear0,
@@ -277,12 +330,20 @@ class bihalofit(Theory):
             }
             metadata = {"omega_nu_h2": omega_nu_h2}
             snapshot, variance_record = self._variance_engine.prepare(
-                tables=tables, parameters=parameters, metadata=metadata,
-                z=self._fit_z, accuracy=self.variance_accuracy,
+                tables=tables,
+                parameters=parameters,
+                metadata=metadata,
+                z=self._fit_z,
+                accuracy=self.variance_accuracy,
                 growth_mode=self.variance_growth,
             )
             variance = {}
-            for name in ("z", "rnl", "neff", "sigma8"):
+            for name in (
+                "z",
+                "rnl",
+                "neff",
+                "sigma8",
+            ):
                 variance[name] = snapshot[name]
         normalization = 1.0
         if self.variance_source == "local":
@@ -292,7 +353,11 @@ class bihalofit(Theory):
             variance_tables["omega_m_z"] = tables["omega_m_z"][
                 np.searchsorted(self._omega_z, self._background_z)
             ]
-            variance, normalization, variance_record = ReferenceVariance().prepare(
+            (
+                variance,
+                normalization,
+                variance_record,
+            ) = ReferenceVariance().prepare(
                 tables=variance_tables,
                 fit_nz=self.fit_nz,
                 table_boost=self.table_boost,
@@ -300,10 +365,15 @@ class bihalofit(Theory):
             )
             tables["p_linear0"] = tables["p_linear0"] * normalization
         baseline = self._producer.prepare(
-            tables=tables, fit_nz=self.fit_nz, table_boost=self.table_boost,
+            tables=tables,
+            fit_nz=self.fit_nz,
+            table_boost=self.table_boost,
             source_readers=self.source_readers,
-            variance_nodes=self.variance_nodes, slope_nodes=self.slope_nodes,
-            radius_rtol=self.radius_rtol, variance=variance)
+            variance_nodes=self.variance_nodes,
+            slope_nodes=self.slope_nodes,
+            radius_rtol=self.radius_rtol,
+            variance=variance,
+        )
         # The reference fit's finite k integral has a documented scalar
         # normalization. Record it explicitly for the matching linear-IA
         # spectrum; ordinary CAMB power for two-point TATT is unchanged.

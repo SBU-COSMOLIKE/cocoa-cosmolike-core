@@ -21,8 +21,15 @@ import numpy as np
 from .survey import observable_rows
 
 
-def observable_layout(nlens, nsource, ncluster_z, nrichness, cg_lens_bin,
-                      nbin, excluded_gammat=()):
+def observable_layout(
+    nlens,  # number of lens redshift bins
+    nsource,  # number of source redshift bins
+    ncluster_z,  # number of cluster redshift bins
+    nrichness,  # number of cluster richness bins
+    cg_lens_bin,  # integer [ncluster_z]
+    nbin,  # positive integer number of angular bins per two-point row
+    excluded_gammat=(),  # measured galaxy-source exclusions, as in survey.observable_rows
+):
     """Describe all measured rows and the insertion positions of counts.
 
     Internal fields put galaxies first, then clusters, then sources. The
@@ -52,9 +59,13 @@ def observable_layout(nlens, nsource, ncluster_z, nrichness, cg_lens_bin,
     """
     # --- 1. INPUT CHECKS ---
 
-    for name, value in (("nlens", nlens), ("nsource", nsource),
-                        ("ncluster_z", ncluster_z), ("nrichness", nrichness),
-                        ("nbin", nbin)):
+    for name, value in (
+        ("nlens", nlens),
+        ("nsource", nsource),
+        ("ncluster_z", ncluster_z),
+        ("nrichness", nrichness),
+        ("nbin", nbin),
+    ):
         if not isinstance(value, (int, np.integer)) or value < 1:
             raise ValueError(f"{name}={value} must be a positive integer")
 
@@ -64,15 +75,18 @@ def observable_layout(nlens, nsource, ncluster_z, nrichness, cg_lens_bin,
     if (matched.shape != (ncluster_z,) or matched.dtype.kind not in "iu"
             or np.any(matched < 0) or np.any(matched >= nlens)):
         raise ValueError(
-            "cg_lens_bin needs one valid integer galaxy bin per cluster z bin"
+            "cg_lens_bin needs one valid integer galaxy bin per cluster z bin",
         )
 
     # --- 2. GALAXY/SHEAR ROWS, THEN CLUSTER-GALAXY ROWS ---
 
     # observable_rows numbers galaxies 0..nlens-1 and sources from nlens.
     ncount = ncluster_z*nrichness
-    rows = observable_rows(nlens=nlens, nsource=nsource,
-                           excluded_gammat=excluded_gammat)
+    rows = observable_rows(
+        nlens=nlens,
+        nsource=nsource,
+        excluded_gammat=excluded_gammat,
+    )
 
     # Inserting cluster fields shifts every source ID. It does not change
     # the galaxy/shear measurement order or remove crossed Gaussian inputs.
@@ -85,7 +99,11 @@ def observable_layout(nlens, nsource, ncluster_z, nrichness, cg_lens_bin,
     for redshift, galaxy in enumerate(matched):
         for richness in range(nrichness):
             cluster = nlens+redshift*nrichness+richness
-            rows.append([3, cluster, int(galaxy)])
+            rows.append([
+                3,
+                cluster,
+                int(galaxy),
+            ])
     # Counts follow the cluster-galaxy rows, as in the joint DES order
     # ss, gs, gg, cg, N (counts), cc, cs.
     insertion = len(rows)*nbin
@@ -99,7 +117,11 @@ def observable_layout(nlens, nsource, ncluster_z, nrichness, cg_lens_bin,
             for second in range(first, nrichness):
                 cluster_first = nlens+redshift*nrichness+first
                 cluster_second = nlens+redshift*nrichness+second
-                rows.append([3, cluster_first, cluster_second])
+                rows.append([
+                    3,
+                    cluster_first,
+                    cluster_second,
+                ])
 
     # --- 4. CLUSTER-SHEAR ROWS: REDSHIFT, THEN SOURCE, THEN RICHNESS ---
 
@@ -109,7 +131,11 @@ def observable_layout(nlens, nsource, ncluster_z, nrichness, cg_lens_bin,
         for source in range(nsource):
             for richness in range(nrichness):
                 cluster = nlens+redshift*nrichness+richness
-                rows.append([2, cluster, nlens+ncount+source])
+                rows.append([
+                    2,
+                    cluster,
+                    nlens+ncount+source,
+                ])
 
     # --- 5. POSITIONS IN THE FULL VECTOR, COUNTS INCLUDED ---
 
@@ -130,7 +156,10 @@ def observable_layout(nlens, nsource, ncluster_z, nrichness, cg_lens_bin,
     }
 
 
-def selected_windows(interface, geometry):
+def selected_windows(
+    interface,  # initialized cluster project exposing phi_cluster
+    geometry,  # float [4,nstate] (a,chi,f_K,dchi), lengths in c/H0
+):
     """Return absolute cluster densities and normalized projected windows.
 
     At each distance chi, n_i=phi_i(z)*n_richness(a) is the number per
@@ -202,11 +231,13 @@ def selected_windows(interface, geometry):
     # length-one axis. An empty catalog would divide by zero below.
     unity = np.ones(shape=(1, len(a)))
     per_sr = interface.covariance_project(
-        left=density, right=unity, weight=geometry[2]**2*geometry[3],
+        left=density,
+        right=unity,
+        weight=geometry[2]**2*geometry[3],
     )[:, 0]
     if np.any(per_sr <= 0.0):
         raise ValueError(
-            "a selected catalog is empty: check its bins and radial coverage"
+            "a selected catalog is empty: check its bins and radial coverage",
         )
     # q_i = f_K^2 n_i/nbar_i, so each window integrates to one over dchi.
     window = density*geometry[2]**2/per_sr[:, None]
@@ -224,7 +255,12 @@ def selected_windows(interface, geometry):
     }
 
 
-def all_pairs_spectra(interface, ell, snapshot, catalogs):
+def all_pairs_spectra(
+    interface,  # initialized cluster project exposing covariance_power
+    ell,  # float [nell] multipoles >= 2
+    snapshot,  # covariance_limber_spectra output on these exact multipoles
+    catalogs,  # selected_windows output on the snapshot's radial geometry
+):
     """Add every cluster cross spectrum to a galaxy/shear Limber snapshot.
 
     The hybrid model uses b_c b_g P_nonlinear and b_c b_c' P_nonlinear
@@ -251,7 +287,12 @@ def all_pairs_spectra(interface, ell, snapshot, catalogs):
     # Unpacking the [4,nnode] geometry assigns its rows a, chi, f_K and
     # dchi; chi itself is not needed here.
     geometry = snapshot['geometry']
-    a, unused, distance, dchi = geometry
+    (
+        a,
+        unused,
+        distance,
+        dchi,
+    ) = geometry
     nlens = snapshot['nlens']
     # windows is [3,nfield,nnode], roles density, lensing/magnification, NLA.
     # Galaxies take their density row and sources their lensing row, so
@@ -274,9 +315,17 @@ def all_pairs_spectra(interface, ell, snapshot, catalogs):
     # blocks below cover every entry. With an index vector p,
     # result[:, p[:, None], p] is the whole [nell,len(p),len(p)] sub-block
     # (rows p, columns p), not its diagonal.
-    result = np.empty((len(ell), nbase+ncount, nbase+ncount))
-    base_positions = np.concatenate((np.arange(nlens),
-                                      np.arange(nlens+ncount, nbase+ncount)))
+    result = np.empty((
+        len(ell),
+        nbase+ncount,
+        nbase+ncount,
+    ))
+    base_positions = np.concatenate(
+        (
+            np.arange(nlens),
+            np.arange(nlens+ncount, nbase+ncount),
+        ),
+    )
     cluster_positions = np.arange(nlens, nlens+ncount)
     result[:, base_positions[:, None], base_positions] = snapshot['spectra']
 
@@ -286,16 +335,28 @@ def all_pairs_spectra(interface, ell, snapshot, catalogs):
     # 1024 multipoles at a time so a large accuracy boost does not retain
     # all profile samples at once. This block size changes memory use,
     # not integration nodes, sum order or the physical approximation.
-    for start in range(0, len(ell), 1024):
+    for start in range(
+        0,
+        len(ell),
+        1024,
+    ):
         modes = np.ascontiguousarray(ell[start:start+1024])
         # The C projection reads the nonlinear matter power as
         # [nmode,nnode] and the selected profiles as [nrichness,nmode,nnode].
         power = np.empty((len(modes), len(a)))
-        profile = np.empty((nrichness, len(modes), len(a)))
+        profile = np.empty((
+            nrichness,
+            len(modes),
+            len(a),
+        ))
         for node, scale in enumerate(a):
             # Limber: each multipole samples k=(ell+1/2)/f_K on this shell.
             wave = np.ascontiguousarray((modes+0.5)/distance[node])
-            power[:, node] = interface.covariance_power(a=scale, k=wave, linear=False)
+            power[:, node] = interface.covariance_power(
+                a=scale,
+                k=wave,
+                linear=False,
+            )
             # pcm_1h_richness returns [k,1,nrichness]; store [nrichness,k].
             own = interface.pcm_1h_richness(k=wave, a=np.array([scale]))
             profile[:, :, node] = np.asarray(own)[:, 0, :].T
@@ -303,10 +364,16 @@ def all_pairs_spectra(interface, ell, snapshot, catalogs):
         # projected holds cluster_base [nmode,ncount,nbase] and
         # cluster_cluster [nmode,ncount,ncount] for this batch.
         projected = interface.covariance_cluster_spectra(
-            ell=modes, distance=np.ascontiguousarray(distance),
-            dchi=np.ascontiguousarray(dchi), base=base_window,
-            window=catalogs['window'], bias=catalogs['bias'], power=power,
-            profile=profile, richness=richness, nlens=nlens,
+            ell=modes,
+            distance=np.ascontiguousarray(distance),
+            dchi=np.ascontiguousarray(dchi),
+            base=base_window,
+            window=catalogs['window'],
+            bias=catalogs['bias'],
+            power=power,
+            profile=profile,
+            richness=richness,
+            nlens=nlens,
         )
 
         # block is a view of this batch's multipoles, so writing into it
@@ -315,7 +382,11 @@ def all_pairs_spectra(interface, ell, snapshot, catalogs):
         block = result[start:start+len(modes)]
         block[:, cluster_positions[:, None], base_positions] = projected['cluster_base']
         block[:, base_positions[:, None], cluster_positions] = (
-            projected['cluster_base'].transpose(0, 2, 1)
+            projected['cluster_base'].transpose(
+                0,
+                2,
+                1,
+            )
         )
         block[:, cluster_positions[:, None], cluster_positions] = (
             projected['cluster_cluster']

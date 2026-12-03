@@ -14,11 +14,19 @@ import yaml
 
 
 def covariance_accuracy(
-    accuracy_boost=1, *, ell_max=100000, mask_ell_max=32768,
-    ng_ell_intervals=127, non_gaussian_accuracyboost=1,
-    window_accuracyboost=1, response_step=0.00005,
-    core_accuracyboost=1, power_accuracyboost=8, integration_accuracy=0,
-    nonlimber_lmax=1000, nonlimber_accuracyboost=1,
+    accuracy_boost=1,  # 1, 2, 4 or 8; refines tables and multipole cutoffs
+    *,
+    ell_max=100000,  # base real-space signal cutoff. Fourier band edges stay fixed
+    mask_ell_max=32768,  # base cutoff of the survey-footprint spectrum
+    ng_ell_intervals=127,  # base intervals in ln(ell+1/2), from 2 to ell_max
+    non_gaussian_accuracyboost=1,  # refines only that interpolation grid
+    window_accuracyboost=1,  # multiplies 16384 lensing-window intervals
+    response_step=0.00005,  # base half-width of the centered ln(k) derivative
+    core_accuracyboost=1,  # multiplies the shared core reader table boost
+    power_accuracyboost=8,  # subdivisions of each CAMB log-k interval
+    integration_accuracy=0,  # independent quadrature level, 0 through 7
+    nonlimber_lmax=1000,  # base gg/gs correction cutoff, multiplied by the global boost
+    nonlimber_accuracyboost=1,  # 1, 2, 4 or 8
 ):
     """Resolve project-specific base controls and one overall refinement.
 
@@ -88,8 +96,19 @@ def covariance_accuracy(
     # A bool passes isinstance(int), so booleans are rejected explicitly:
     # accuracy_boost=True silently meaning 1 would hide a user mistake.
     if isinstance(accuracy_boost, (bool, np.bool_)) or not isinstance(
-        accuracy_boost, (int, float, np.integer, np.floating)
-    ) or accuracy_boost not in (1, 2, 4, 8):
+        accuracy_boost,
+        (
+            int,
+            float,
+            np.integer,
+            np.floating,
+        ),
+    ) or accuracy_boost not in (
+        1,
+        2,
+        4,
+        8,
+    ):
         raise ValueError("accuracy_boost must be one of the integers 1, 2, 4, 8")
 
     # --- 2. INTERNAL TABLE BOOSTS: POSITIVE INTEGERS ---
@@ -106,14 +125,25 @@ def covariance_accuracy(
     }
     for name, value in internal.items():
         if isinstance(value, (bool, np.bool_)) or not isinstance(
-            value, (int, float, np.integer, np.floating)
+            value,
+            (
+                int,
+                float,
+                np.integer,
+                np.floating,
+            ),
         ) or not np.isfinite(value) or value < 1 or value != int(value):
             raise ValueError(f"{name} must be a positive integer")
         internal[name] = int(value)
 
     # The non-Limber boost is stricter than the shared rule above: its
     # dyadic grid refinement only nests for the four power-of-two levels.
-    if nonlimber_accuracyboost not in (1, 2, 4, 8):
+    if nonlimber_accuracyboost not in (
+        1,
+        2,
+        4,
+        8,
+    ):
         raise ValueError("nonlimber_accuracyboost must be 1, 2, 4 or 8")
 
     # --- 3. MULTIPOLE CUTOFFS AND INTERVAL COUNTS: INTEGERS ONLY ---
@@ -126,12 +156,23 @@ def covariance_accuracy(
         raise ValueError("nonlimber_lmax must be an integer >= 2")
 
     if isinstance(integration_accuracy, (bool, np.bool_)) or not isinstance(
-        integration_accuracy, (int, np.integer)
-    ) or integration_accuracy not in (0, 1, 2, 3, 4, 5, 6, 7):
+        integration_accuracy,
+        (int, np.integer),
+    ) or integration_accuracy not in (
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+    ):
         raise ValueError("integration_accuracy must be an integer from 0 to 7")
 
     for name, value in (
-        ("ell_max", ell_max), ("mask_ell_max", mask_ell_max),
+        ("ell_max", ell_max),
+        ("mask_ell_max", mask_ell_max),
         ("ng_ell_intervals", ng_ell_intervals),
     ):
         if isinstance(value, (bool, np.bool_)) or not isinstance(
@@ -162,14 +203,16 @@ def covariance_accuracy(
     ng_ell[intervals*boost] = float(ell_max)
 
     parameters = dict(internal)
-    parameters.update({
-        "ell_max": int(ell_max),
-        "mask_ell_max": int(mask_ell_max),
-        "ng_ell_intervals": int(ng_ell_intervals),
-        "response_step": float(response_step),
-        "nonlimber_lmax": int(nonlimber_lmax),
-        "integration_accuracy": int(integration_accuracy),
-    })
+    parameters.update(
+        {
+            "ell_max": int(ell_max),
+            "mask_ell_max": int(mask_ell_max),
+            "ng_ell_intervals": int(ng_ell_intervals),
+            "response_step": float(response_step),
+            "nonlimber_lmax": int(nonlimber_lmax),
+            "integration_accuracy": int(integration_accuracy),
+        },
+    )
     # With twenty graded tree-angle panels, the panel next to theta=pi has
     # width pi/2^19 (about 6e-6 rad); each integration level adds one panel
     # and halves that width. The window and non-Limber sample counts are
@@ -192,13 +235,31 @@ def covariance_accuracy(
     # Resolve the integration ladder once, before calling any C kernel.
     # Select quadrature independently of interpolation refinement so each
     # source of numerical error can be checked without changing the other.
-    nodes = (96, 128, 256, 512, 1024, 2048, 4096, 8192)[integration_accuracy]
-    for name in ("radial_nquad", "angle_nquad", "halo_mass_nquad", "tree_nquad"):
+    nodes = (
+        96,
+        128,
+        256,
+        512,
+        1024,
+        2048,
+        4096,
+        8192,
+    )[integration_accuracy]
+    for name in (
+        "radial_nquad",
+        "angle_nquad",
+        "halo_mass_nquad",
+        "tree_nquad",
+    ):
         result[name] = nodes
     return result
 
 
-def load_covariance_accuracy(filename, accuracy_boost=None, **overrides):
+def load_covariance_accuracy(
+    filename,  # path to covariance/default.yaml
+    accuracy_boost=None,  # optional overall boost; None uses the YAML value
+    **overrides,  # optional internal controls overriding that file
+):
     """Read a project's YAML baseline and resolve optional explicit refinements.
 
     Arguments:
@@ -221,7 +282,10 @@ def load_covariance_accuracy(filename, accuracy_boost=None, **overrides):
     return covariance_accuracy(**settings)
 
 
-def non_gaussian_multipoles(samples, ell_max):
+def non_gaussian_multipoles(
+    samples,  # finite 1D array
+    ell_max,  # last measured/integrated signal multipole, at least two
+):
     """Retain only the supplied table nodes needed to bracket the signal.
 
     Arguments:
@@ -254,7 +318,12 @@ def non_gaussian_multipoles(samples, ell_max):
     # covariance_accuracy builds nested grids only in this coordinate; a
     # grid from any other recipe would break the nesting guarantee.
     steps = np.diff(np.log(grid+0.5))
-    if not np.allclose(steps, steps[0], rtol=1.e-12, atol=0.0):
+    if not np.allclose(
+        steps,
+        steps[0],
+        rtol=1.e-12,
+        atol=0.0,
+    ):
         raise ValueError("ng_ell samples must be uniform in ln(ell+1/2)")
 
     # --- 3. KEEP THE NODES THROUGH THE FIRST ONE AT OR ABOVE ell_max ---

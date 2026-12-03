@@ -12,7 +12,11 @@ steradian, it gives the expected number of unclustered pairs.
 import mpmath as mp
 
 
-def cap_pair_area(area_sr, lower, upper):
+def cap_pair_area(
+    area_sr,  # cap solid angle in steradians, 0 < area_sr < 2*pi
+    lower,  # lower angular-bin edge
+    upper,  # upper angular-bin edge
+):
     """Return the ordered pair area of a spherical cap in one separation bin.
 
     Two copies of the cap, of angular radius R, have centers theta apart.

@@ -20,7 +20,10 @@ non-Limber density/tidal responses remains a separate physics calculation.
 import numpy as np
 
 
-def cap_mask(area_sr, ell_max):
+def cap_mask(
+    area_sr,  # unmasked survey solid angle in steradians
+    ell_max,  # maximum multipole for the covariance
+):
     """Return raw spherical-cap C_L, with C_0=area_sr^2/(4*pi).
 
     Arguments: area_sr in (0,4*pi], ell_max >= 0; other values raise
@@ -48,7 +51,12 @@ def cap_mask(area_sr, ell_max):
     return np.pi*integral**2
 
 
-def mask_variance(mask_cl, area_sr, distance, power):
+def mask_variance(
+    mask_cl,  # angular power spectrum of the survey mask
+    area_sr,  # unmasked survey solid angle in steradians
+    distance,  # comoving distances of the radial nodes
+    power,  # matter power sampled at the mask multipoles
+):
     """Return the Limber background strength in units of length.
 
     The shell weight s_b = sum_L (2L+1) C_L P((L+1/2)/f_K)/(area_sr*f_K)^2
@@ -64,10 +72,20 @@ def mask_variance(mask_cl, area_sr, distance, power):
     """
     ell = np.arange(len(mask_cl))
     weights = (2*ell+1)*mask_cl/area_sr**2
-    return np.einsum("pl,l->p", power, weights)/distance**2
+    return np.einsum(
+        "pl,l->p",
+        power,
+        weights,
+    )/distance**2
 
 
-def shell_response(distance, signal, pair_window, mean_window, response_power):
+def shell_response(
+    distance,  # comoving distances of the radial nodes
+    signal,  # angular signal spectra
+    pair_window,  # radial window of the paired observables
+    mean_window,  # radial window of the mean observable
+    response_power,  # response of the matter power to the background mode
+):
     """Differentiate the projected, survey-mean-normalized spectrum.
 
     Phi_AB(chi) is defined by delta C_AB = int dchi Phi_AB delta_b(chi):
@@ -89,7 +107,11 @@ def shell_response(distance, signal, pair_window, mean_window, response_power):
     return local-mean_window*signal[:, None]
 
 
-def project_limber(response, radial_weights, sigma2):
+def project_limber(
+    response,  # matter or projected response to the background mode
+    radial_weights,  # weights of the radial integration nodes
+    sigma2,  # variance of the background mode
+):
     """Integrate Phi_i Phi_j dchi s_b, the long-mode Limber SSC covariance.
 
     Arguments: response [nrow,nnode] in inverse length, radial_weights
@@ -98,11 +120,21 @@ def project_limber(response, radial_weights, sigma2):
     The contraction is NumPy's einsum, written independently of the C
     projection loop.
     """
-    return np.einsum("ip,p,p,jp->ij", response, radial_weights, sigma2,
-                     response, optimize=False)
+    return np.einsum(
+        "ip,p,p,jp->ij",
+        response,
+        radial_weights,
+        sigma2,
+        response,
+        optimize=False,
+    )
 
 
-def project_correlated(response, radial_weights, background):
+def project_correlated(
+    response,  # matter or projected response to the background mode
+    radial_weights,  # weights of the radial integration nodes
+    background,  # covariance of the background modes across radial shells
+):
     """Project a general dimensionless inter-shell covariance K(chi,chi').
 
     The result is sum_pq Phi_ip dchi_p K_pq dchi_q Phi_jq, with

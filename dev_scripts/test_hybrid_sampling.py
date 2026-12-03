@@ -57,10 +57,20 @@ import yaml
 # horizon (emulrdrag).
 EMUL2_THEORY = {
     "emulbaosn": {
-        "provides": ["comoving_radial_distance", "angular_diameter_distance", "Hubble"],
-        "extra_args": {"ord": [None, ["omegam", "H0", "w", "wa"]]},
+        "provides": [
+            "comoving_radial_distance",
+            "angular_diameter_distance",
+            "Hubble",
+        ],
+        "extra_args": {"ord": [None, [
+            "omegam",
+            "H0",
+            "w",
+            "wa",
+        ]]},
     },
-    "emulrdrag": {"provides": ["rdrag"], "extra_args": {"ord": [["omegabh2", "omegach2"]]}},
+    "emulrdrag"
+        : {"provides": ["rdrag"], "extra_args": {"ord": [["omegabh2", "omegach2"]]}},
 }
 
 
@@ -69,11 +79,23 @@ EMUL2_THEORY = {
     [
         ({"camb": {"extra_args": {"WantTransfer": False}}}, "emulator theory providers"),
         ({"background": {"class": "camb.camb"}}, "emulator theory providers"),
-        ({"emulmps": {"extra_args": {"lin_source": "camb"}}}, "lin_source and boost_source"),
-        ({"emulmps": {"extra_args": {"boost_source": "CAMB"}}}, "lin_source and boost_source"),
+        (
+            {"emulmps"
+            : {"extra_args": {"lin_source": "camb"}}},
+            "lin_source and boost_source",
+        ),
+        (
+            {"emulmps"
+            : {"extra_args": {"boost_source": "CAMB"}}},
+            "lin_source and boost_source",
+        ),
     ],
 )
-def test_emul2_rejects_camb_before_building_model(tmp_path, theory, reason):
+def test_emul2_rejects_camb_before_building_model(
+    tmp_path,  # pytest's temporary directory for the input YAML
+    theory,  # the theory block of the input
+    reason,  # text the error message must contain
+):
     """The sampler refuses both direct and nested CAMB even for background.
 
     The four parametrized cases: a theory named camb; a theory named
@@ -104,9 +126,18 @@ def test_emul2_rejects_camb_before_building_model(tmp_path, theory, reason):
         "from cocoa_hybrid_sampling import load_model\n"
         "load_model(filename=Path(sys.argv[1]))\n"
     )
-    command = [sys.executable, "-c", code, str(source)]
+    command = [
+        sys.executable,
+        "-c",
+        code,
+        str(source),
+    ]
     completed = subprocess.run(
-        args=command, cwd=core, capture_output=True, text=True, timeout=10,
+        args=command,
+        cwd=core,
+        capture_output=True,
+        text=True,
+        timeout=10,
     )
     assert completed.returncode != 0
     assert "ValueError: EMUL2" in completed.stderr, completed.stderr
@@ -156,7 +187,11 @@ def test_emul2_comparison_candidate_has_no_camb():
     assert list(info["theory"]) == ["camb"]
     assert info["likelihood"]["survey"]["use_emulator"] == 0
     assert "omegal" in info["params"]
-    assert set(candidate["theory"]) == {"emulmps", "emulbaosn", "emulrdrag"}
+    assert set(candidate["theory"]) == {
+        "emulmps",
+        "emulbaosn",
+        "emulrdrag",
+    }
     assert candidate["likelihood"]["survey"]["use_emulator"] == 2
     assert "sigma8" in candidate["theory"]["emulmps"]["provides"]
     assert "comoving_radial_distance" in candidate["theory"]["emulbaosn"]["provides"]
@@ -170,7 +205,10 @@ def test_emul2_comparison_candidate_has_no_camb():
 
 @pytest.mark.parametrize("source", ["lin_source", "boost_source"])
 @pytest.mark.parametrize("use_emulator_switch", [True, False])
-def test_emul2_comparison_candidate_rejects_camb_sources(use_emulator_switch, source):
+def test_emul2_comparison_candidate_rejects_camb_sources(
+    use_emulator_switch,  # the comparison mode
+    source,  # the emulmps option set to camb
+):
     """The comparison candidate never takes emulmps power from CAMB.
 
     emulmps can take its linear power (lin_source) or its nonlinear boost
@@ -225,7 +263,7 @@ def test_profile_sampled_name(tmp_path):
         "  x: {prior: {min: -1, max: 1}}\n"
         "  ns: {prior: {min: 0.9, max: 1.1}}\n"
         "  twice_ns: {derived: 'lambda ns: 2 * ns'}\n"
-        "sampler: {mcmc: {}}\n"
+        "sampler: {mcmc: {}}\n",
     )
     fiducial = tmp_path / "point.yaml"
     fiducial.write_text("sampler: {evaluate: {override: {ns: 0.97, x: 0.1}}}\n")
@@ -276,7 +314,7 @@ def test_profile_sampled_name(tmp_path):
                 assert "Choose one of: x, ns." in str(error)
             else:
                 raise AssertionError(f"Accepted invalid profile name {profile!r}")
-        """
+        """,
     )
     core = Path(__file__).resolve().parents[1]
     command = [
@@ -287,7 +325,11 @@ def test_profile_sampled_name(tmp_path):
         str(fiducial),
     ]
     completed = subprocess.run(
-        args=command, cwd=core, capture_output=True, text=True, timeout=10,
+        args=command,
+        cwd=core,
+        capture_output=True,
+        text=True,
+        timeout=10,
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr
 
@@ -319,13 +361,23 @@ def test_nautilus_effective_sample_target():
     ]
     completed = subprocess.run(
         args=command,
-        cwd=core, capture_output=True, text=True, timeout=10,
+        cwd=core,
+        capture_output=True,
+        text=True,
+        timeout=10,
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr
 
 
-@pytest.mark.parametrize("sample_case", ["discarded", "rejected", "retained"])
-def test_nautilus_posterior_output(tmp_path, sample_case):
+@pytest.mark.parametrize("sample_case", [
+    "discarded",
+    "rejected",
+    "retained",
+])
+def test_nautilus_posterior_output(
+    tmp_path,  # directory for the YAML, sampler checkpoint and chain
+    sample_case,  # whether the budget discards, rejects or keeps the batch
+):
     """Check the checkpoint and chain from a one-batch Nautilus run.
 
     Nautilus first draws an exploration batch from the prior; when the
@@ -378,14 +430,26 @@ def test_nautilus_posterior_output(tmp_path, sample_case):
         "-c",
         "from cocoa_hybrid_sampling import run\n"
         "run(mode='nautilus', project='.', hybrid=False)",
-        "--input", str(source),
-        "--root", str(tmp_path),
-        "--outroot", "analytic",
-        "--nlive", "10",
-        "--maxfeval", "100",
-        "--flive", live_fraction,
+        "--input",
+        str(source),
+        "--root",
+        str(tmp_path),
+        "--outroot",
+        "analytic",
+        "--nlive",
+        "10",
+        "--maxfeval",
+        "100",
+        "--flive",
+        live_fraction,
     ]
-    run = subprocess.run(command, cwd=core, capture_output=True, text=True, timeout=30)
+    run = subprocess.run(
+        command,
+        cwd=core,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
     assert run.returncode == 0, run.stdout + run.stderr
 
     chains = tmp_path / "chains"
@@ -448,15 +512,26 @@ def test_nautilus_resumes_checkpoint(tmp_path):
         "-c",
         "from cocoa_hybrid_sampling import run\n"
         "run(mode='nautilus', project='.', hybrid=False)",
-        "--input", str(source),
-        "--root", str(tmp_path),
-        "--outroot", "analytic",
-        "--nlive", "10",
-        "--flive", "0.09",
-        "--neff", "150",
+        "--input",
+        str(source),
+        "--root",
+        str(tmp_path),
+        "--outroot",
+        "analytic",
+        "--nlive",
+        "10",
+        "--flive",
+        "0.09",
+        "--neff",
+        "150",
     ]
-    bounded = subprocess.run(command + ["--maxfeval", "100"], cwd=core,
-                             capture_output=True, text=True, timeout=30)
+    bounded = subprocess.run(
+        command + ["--maxfeval", "100"],
+        cwd=core,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
     assert bounded.returncode == 0, bounded.stdout + bounded.stderr
     prefix = tmp_path / "chains" / "analytic"
     checkpoint = prefix.with_name("analytic_checkpoint.hdf5")
@@ -467,14 +542,28 @@ def test_nautilus_resumes_checkpoint(tmp_path):
     assert len(np.loadtxt(chain)) == first["posterior_samples"] == 100
 
     original_checkpoint = checkpoint.read_bytes()
-    invalid = subprocess.run(command + ["--resume", "--nlive", "11"], cwd=core,
-                             capture_output=True, text=True, timeout=30)
+    invalid = subprocess.run(
+        command + [
+            "--resume",
+            "--nlive",
+            "11",
+        ],
+        cwd=core,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
     assert invalid.returncode != 0
     assert "nlive was 10, requested 11" in invalid.stdout + invalid.stderr
     assert checkpoint.read_bytes() == original_checkpoint
 
-    resumed = subprocess.run(command + ["--resume"], cwd=core, capture_output=True,
-                             text=True, timeout=30)
+    resumed = subprocess.run(
+        command + ["--resume"],
+        cwd=core,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
     assert resumed.returncode == 0, resumed.stdout + resumed.stderr
     assert "Resuming nautilus run" in resumed.stdout
     result = yaml.safe_load(record.read_text())
@@ -508,8 +597,9 @@ def test_minimize_refuses_a_leftover_result_table(tmp_path):
         "sampler": {"evaluate": {"override": {"x": 0.0}}},
     }
     # The outer literal uses ''' so the toy's own docstrings can use """.
-    (tmp_path / "toylike.py").write_text(dedent(
-        '''
+    (tmp_path / "toylike.py").write_text(
+        dedent(
+            '''
         from cobaya.likelihood import Likelihood
 
 
@@ -531,8 +621,9 @@ def test_minimize_refuses_a_leftover_result_table(tmp_path):
             def logp(self, **params_values):
                 """Return the log likelihood -x^2/2 at the sampled x."""
                 return -0.5*self.provider.get_param("x")**2
-        '''
-    ))
+        ''',
+        ),
+    )
     source = tmp_path / "input.yaml"
     source.write_text(yaml.safe_dump(config, sort_keys=False))
     chains = tmp_path / "chains"
@@ -545,11 +636,20 @@ def test_minimize_refuses_a_leftover_result_table(tmp_path):
         "-c",
         "from cocoa_hybrid_sampling import run\n"
         "run(mode='minimize', project='.', hybrid=True)",
-        "--input", str(source),
-        "--root", str(tmp_path),
-        "--outroot", "analytic",
+        "--input",
+        str(source),
+        "--root",
+        str(tmp_path),
+        "--outroot",
+        "analytic",
     ]
-    run = subprocess.run(command, cwd=core, capture_output=True, text=True, timeout=60)
+    run = subprocess.run(
+        command,
+        cwd=core,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
     assert run.returncode != 0, (
         "the minimizer started although chains/analytic.txt existed:\n"
         + run.stdout + run.stderr)

@@ -17,9 +17,18 @@ import numpy as np
 from .geometry import cap_mask
 
 
-def limber_spectra(interface, ell, a_edges, nquad, nwindow, include_ia=False,
-                   include_rsd=False, linear=False, batch_size=512,
-                   include_oneloop=False):
+def limber_spectra(
+    interface,  # initialized project exposing covariance_limber_spectra
+    ell,  # finite 1D multipoles >= 1, in their requested output order
+    a_edges,  # scale-factor boundaries of the radial integration panels
+    nquad,  # quadrature nodes per integration panel
+    nwindow,  # samples for the common lensing-efficiency integrals
+    include_ia=False,  # include the configured NLA or TATT intrinsic alignment
+    include_rsd=False,  # include the galaxy RSD window
+    linear=False,  # use linear rather than the configured nonlinear power
+    batch_size=512,  # positive multipole count per C call; storage only
+    include_oneloop=False,  # add the one-loop galaxy-bias terms of the core's b2 and bs2
+):
     """Compute every field cross spectrum with bounded multipole scratch.
 
     Arguments:
@@ -69,12 +78,21 @@ def limber_spectra(interface, ell, a_edges, nquad, nwindow, include_ia=False,
     # Each call keeps the full radial rule and every internal field pair.
     # Only the independent multipole axis is divided. Keep one copy of the
     # common geometry; concatenate the spectra in their original order.
-    for first in range(0, len(modes), batch_size):
+    for first in range(
+        0,
+        len(modes),
+        batch_size,
+    ):
         last = min(first+batch_size, len(modes))
         block = interface.covariance_limber_spectra(
-            ell=modes[first:last], a_edges=edges, nquad=nquad,
-            nwindow=nwindow, include_ia=include_ia, include_rsd=include_rsd,
-            linear=linear, **options,
+            ell=modes[first:last],
+            a_edges=edges,
+            nquad=nquad,
+            nwindow=nwindow,
+            include_ia=include_ia,
+            include_rsd=include_rsd,
+            linear=linear,
+            **options,
         )
 
         # The first batch reveals the field count; the full-length tables
@@ -84,9 +102,17 @@ def limber_spectra(interface, ell, a_edges, nquad, nwindow, include_ia=False,
             # Copy the dictionary so replacing its spectra array does not
             # replace the first block before that block has been copied.
             snapshot = dict(block)
-            snapshot["spectra"] = np.empty((len(modes), nfield, nfield))
+            snapshot["spectra"] = np.empty((
+                len(modes),
+                nfield,
+                nfield,
+            ))
             if block.get("b_spectra") is not None:
-                snapshot["b_spectra"] = np.empty((len(modes), nfield, nfield))
+                snapshot["b_spectra"] = np.empty((
+                    len(modes),
+                    nfield,
+                    nfield,
+                ))
 
         # Each batch fills rows first..last-1 (a slice end is exclusive).
         # block.get gives None both when b_spectra is absent and when its
@@ -97,7 +123,11 @@ def limber_spectra(interface, ell, a_edges, nquad, nwindow, include_ia=False,
     return snapshot
 
 
-def observed_spectra(spectra, ell, nlens):
+def observed_spectra(
+    spectra,  # float [nell,nfield,nfield] core spectra; lenses first
+    ell,  # float [nell] multipoles >= 2
+    nlens,  # count of leading scalar galaxy fields
+):
     """Convert core source legs into the shear convention of spin operators.
 
     Arguments:
@@ -138,8 +168,17 @@ def observed_spectra(spectra, ell, nlens):
     return np.ascontiguousarray(values*factors[:, :, None]*factors[:, None, :])
 
 
-def gaussian_block(interface, spectra, noise, fields, left, right,
-                   ell_min, area_sr, include_noise_noise=True):
+def gaussian_block(
+    interface,  # initialized project's compiled interface
+    spectra,  # signal-only float [nell,nfield,nfield], observed convention
+    noise,  # shot- and shape-noise spectra
+    fields,  # four integer IDs (A,B,C,D), zero based
+    left,  # fields of the first spectrum
+    right,  # fields of the second spectrum
+    ell_min,  # first integer multipole, >= 0
+    area_sr,  # common survey area in steradians
+    include_noise_noise=True,  # keep pure noise products for bandpowers
+):
     """Project one AB-by-CD Gaussian block with caller-supplied operators.
 
     Arguments:
@@ -181,7 +220,12 @@ def gaussian_block(interface, spectra, noise, fields, left, right,
     # The four cross spectra of the two Wick pairings of an AB-by-CD
     # block, (AC)(BD) and (AD)(BC). Unpacking assigns the four IDs to four
     # names in order.
-    field_a, field_b, field_c, field_d = identifiers
+    (
+        field_a,
+        field_b,
+        field_c,
+        field_d,
+    ) = identifiers
     crossings = [
         (field_a, field_c),
         (field_b, field_d),
@@ -216,8 +260,17 @@ def gaussian_block(interface, spectra, noise, fields, left, right,
     )
 
 
-def realspace_block(interface, spectra, noise, fields, operators,
-                    probe_left, probe_right, pair_area_sr2, area_sr):
+def realspace_block(
+    interface,  # compiled covariance interface
+    spectra,  # angular spectra of the projected fields
+    noise,  # shot- and shape-noise spectra
+    fields,  # projected fields entering the covariance block
+    operators,  # [4,nbin,ell_max+1], from covariance_realspace_operator
+    probe_left,  # observable for the first leg of the covariance
+    probe_right,  # observable for the second leg of the covariance
+    pair_area_sr2,  # positive [nbin] ordered-pair areas from the mask
+    area_sr,  # unmasked survey solid angle in steradians
+):
     """Add exact pair noise to a Gaussian block on the same angular bins.
 
     Arguments:
@@ -267,7 +320,8 @@ def realspace_block(interface, spectra, noise, fields, operators,
     # B only: a noise pairing survives only when C and D repeat A and B.
     identifiers = np.ascontiguousarray(fields, dtype=np.int32)
     noise_ab = np.ascontiguousarray(
-        [noise[identifiers[0]], noise[identifiers[1]]], dtype=float
+        [noise[identifiers[0]], noise[identifiers[1]]],
+        dtype=float,
     )
 
     # Disjoint angular bins share no object pairs, so pure noise enters
@@ -283,8 +337,19 @@ def realspace_block(interface, spectra, noise, fields, operators,
     return result
 
 
-def shear_gaussian(interface, source, ell_max, area, edges_rad, a_edges,
-                   radial_nquad, nwindow, angle_nquad, mask_ell_max, noise):
+def shear_gaussian(
+    interface,  # initialized project interface (all survey bins installed)
+    source,  # zero-based source bin index
+    ell_max,  # maximum multipole for the covariance
+    area,  # common footprint area in sr, modeled as a spherical cap
+    edges_rad,  # common disjoint angular bins, in radians
+    a_edges,  # scale-factor boundaries of the radial integration panels
+    radial_nquad,  # quadrature nodes per radial panel
+    nwindow,  # number of radial window samples
+    angle_nquad,  # Gaussian nodes per angular bin
+    mask_ell_max,  # separate cap-mask multipole cutoff
+    noise,  # [nlens+nsource] catalog noise powers, lenses first
+):
     """Assemble xi+/xi- Gaussian covariance for one source bin.
 
     Arguments:
@@ -313,7 +378,11 @@ def shear_gaussian(interface, source, ell_max, area, edges_rad, a_edges,
         raise ValueError("source must be a nonnegative integer")
 
     # np.arange excludes its stop value, so stop=ell_max+1 includes ell_max.
-    ell = np.arange(start=2, stop=ell_max+1, dtype=float)
+    ell = np.arange(
+        start=2,
+        stop=ell_max+1,
+        dtype=float,
+    )
     edges = np.ascontiguousarray(edges_rad, dtype=float)
     snapshot = limber_spectra(
         interface=interface,
@@ -328,7 +397,9 @@ def shear_gaussian(interface, source, ell_max, area, edges_rad, a_edges,
     if source >= snapshot["nsource"]:
         raise ValueError("source index exceeds the initialized source count")
     spectra = observed_spectra(
-        spectra=snapshot["spectra"], ell=ell, nlens=snapshot["nlens"]
+        spectra=snapshot["spectra"],
+        ell=ell,
+        nlens=snapshot["nlens"],
     )
 
     # --- 2. ANGULAR OPERATORS AND MASK PAIR AREAS ON THE SAME BINS ---
@@ -339,7 +410,9 @@ def shear_gaussian(interface, source, ell_max, area, edges_rad, a_edges,
     # mask_ell_max; its spin-0 kernel (w, probe 3) gives each bin's
     # ordered-pair area.
     operators = interface.covariance_realspace_operator(
-        edges_rad=edges, ell_max=ell_max, nquad=angle_nquad
+        edges_rad=edges,
+        ell_max=ell_max,
+        nquad=angle_nquad,
     )
     mask = cap_mask(area_sr=area, ell_max=mask_ell_max)
     mask_operator = interface.covariance_realspace_operator(
@@ -377,17 +450,26 @@ def shear_gaussian(interface, source, ell_max, area, edges_rad, a_edges,
         for second in range(first, 2):
             columns = slice(second*ntheta, (second+1)*ntheta)
             block = realspace_block(
-                interface=interface, spectra=spectra, noise=noise,
-                fields=fields, operators=operators,
-                probe_left=first, probe_right=second,
-                pair_area_sr2=pair_area, area_sr=area,
+                interface=interface,
+                spectra=spectra,
+                noise=noise,
+                fields=fields,
+                operators=operators,
+                probe_left=first,
+                probe_right=second,
+                pair_area_sr2=pair_area,
+                area_sr=area,
             )
             signal_mixed = gaussian_block(
-                interface=interface, spectra=spectra, noise=noise,
+                interface=interface,
+                spectra=spectra,
+                noise=noise,
                 fields=fields,
                 left=operators[first, :, 2:],
                 right=operators[second, :, 2:],
-                ell_min=2, area_sr=area, include_noise_noise=False,
+                ell_min=2,
+                area_sr=area,
+                include_noise_noise=False,
             )
             gaussian[rows, columns] = block
             gaussian[columns, rows] = block.T

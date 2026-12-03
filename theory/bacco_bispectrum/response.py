@@ -34,7 +34,13 @@ BACCO_PARAMETERS = (
     "M1_z0_cen_baccoemu",
     "theta_inn_baccoemu",
 )
-_EMULATOR_NAMES = ("M_c", "eta", "beta", "M1_z0_cen", "theta_inn")
+_EMULATOR_NAMES = (
+    "M_c",
+    "eta",
+    "beta",
+    "M1_z0_cen",
+    "theta_inn",
+)
 
 
 class FeedbackPair:
@@ -58,7 +64,17 @@ class FeedbackPair:
       ValueError for incomplete provenance, unsupported physics or bad arrays.
     """
 
-    def __init__(self, z, logk, logu, v, log_power, log_bispectrum, metadata, boost=2):
+    def __init__(
+        self,
+        z,  # redshift grid for the supplied physical quantities
+        logk,  # logarithmic wavenumber grid
+        logu,  # logarithmic triangle-ratio grid
+        v,  # second triangle-shape coordinate
+        log_power,  # logarithm of the matter-power response
+        log_bispectrum,  # logarithm of the bispectrum response
+        metadata,  # metadata for the supplied feedback tables
+        boost=2,  # multiplier on the feedback-table resolution
+    ):
         """Validate before native construction or any physical evaluation."""
         required = {
             "name",
@@ -90,14 +106,33 @@ class FeedbackPair:
                 or not np.isfinite(boost) or int(boost) != boost or boost < 1):
             raise ValueError("Feedback boost must be a positive integer.")
         axes = {}
-        for name, supplied in (("z", z), ("logk", logk), ("logu", logu), ("v", v)):
-            values = np.array(supplied, dtype=np.float64, order="C", copy=True)
+        for name, supplied in (
+            ("z", z),
+            ("logk", logk),
+            ("logu", logu),
+            ("v", v),
+        ):
+            values = np.array(
+                supplied,
+                dtype=np.float64,
+                order="C",
+                copy=True,
+            )
             if (values.ndim != 1 or values.size < 4 or not np.all(np.isfinite(values))
                     or np.any(np.diff(values) <= 0.0)):
                 raise ValueError(f"Feedback {name} needs four increasing finite nodes.")
-            uniform = np.linspace(values[0], values[-1], values.size)
+            uniform = np.linspace(
+                values[0],
+                values[-1],
+                values.size,
+            )
             tolerance = 64 * np.finfo(float).eps * max(1., np.max(np.abs(values)))
-            if not np.allclose(values, uniform, rtol=0., atol=tolerance):
+            if not np.allclose(
+                values,
+                uniform,
+                rtol=0.,
+                atol=tolerance,
+            ):
                 raise ValueError(f"Feedback {name} must be uniform; prepare it first.")
             if int(boost) * (values.size - 1) + 1 > np.iinfo(np.int32).max:
                 raise ValueError("Dense feedback axis exceeds the native integer range.")
@@ -113,12 +148,24 @@ class FeedbackPair:
             raise ValueError("Feedback v must stay within [0,1].")
         power = np.asarray(log_power, dtype=np.float64)
         bispectrum = np.asarray(log_bispectrum, dtype=np.float64)
-        shape = tuple(axes[name].size for name in ("z", "logk", "logu", "v"))
+        shape = tuple(
+            axes[name].size
+            for name in (
+                "z",
+                "logk",
+                "logu",
+                "v",
+            )
+        )
         if (power.shape != shape[:2] or bispectrum.shape != shape
                 or not np.all(np.isfinite(power))
                 or not np.all(np.isfinite(bispectrum))):
             raise ValueError("Feedback log ratios must be finite on their declared axes.")
-        self.metadata_json = json.dumps(metadata, allow_nan=False, sort_keys=True)
+        self.metadata_json = json.dumps(
+            metadata,
+            allow_nan=False,
+            sort_keys=True,
+        )
         self.metadata = json.loads(self.metadata_json)
         self.native = dict(axes)
         self.native["log_power"] = np.ascontiguousarray(power).ravel()
@@ -130,7 +177,11 @@ class FeedbackPair:
         """Return an independent JSON-compatible copy of this fixed pair's provenance."""
         return json.loads(self.metadata_json)
 
-def feedback_power_tables(model, tables, amplitude):
+def feedback_power_tables(
+    model,  # C model owning the paired response table
+    tables,  # DMO physical-table dictionary with [nz,nk] nonlinear power
+    amplitude,  # finite common log-response amplitude used for Map3 too
+):
     """Modify only nonlinear P for the existing two-point CFASTPT calculation.
 
     Arguments:
@@ -149,7 +200,9 @@ def feedback_power_tables(model, tables, amplitude):
         return result
     wave, redshift = np.meshgrid(tables["k"], tables["z"])
     ratio = model.power_response(
-        k=wave.ravel(), z=redshift.ravel(), amplitude=float(amplitude),
+        k=wave.ravel(),
+        z=redshift.ravel(),
+        amplitude=float(amplitude),
     ).reshape(tables["p_nonlinear"].shape)
     result["p_nonlinear"] = tables["p_nonlinear"] * ratio
     return result
@@ -198,14 +251,26 @@ class BaccoSettings:
         for name, allowed in choices.items():
             if getattr(self, name) not in allowed:
                 raise ValueError(f"BACCO {name} must be one of {allowed}.")
-        for name in ("nz", "nk", "nu", "nv", "boost"):
+        for name in (
+            "nz",
+            "nk",
+            "nu",
+            "nv",
+            "boost",
+        ):
             value = getattr(self, name)
             minimum = 1 if name == "boost" else 4
             if (isinstance(value, (bool, np.bool_)) or not isinstance(value, Real)
                     or not np.isfinite(value) or int(value) != value or value < minimum):
                 raise ValueError(f"BACCO {name} must be an integer >= {minimum}.")
-        for name in ("low_k_anchor", "high_k_anchor", "high_z_width",
-                     "logk_min", "logk_max", "logu_min"):
+        for name in (
+            "low_k_anchor",
+            "high_k_anchor",
+            "high_z_width",
+            "logk_min",
+            "logk_max",
+            "logu_min",
+        ):
             value = getattr(self, name)
             if (isinstance(value, (bool, np.bool_)) or not isinstance(value, Real)
                     or not np.isfinite(value)):
@@ -215,7 +280,7 @@ class BaccoSettings:
                 or self.logk_min + self.logu_min <= -700.0
                 or not -700.0 < self.logk_min < self.logk_max < 700.0):
             raise ValueError(
-                "BACCO requires ordered physical anchors and finite domains."
+                "BACCO requires ordered physical anchors and finite domains.",
             )
         if (np.exp(self.logk_min) >= self.low_k_anchor
                 or np.exp(self.logk_max) <= self.high_k_anchor):
@@ -228,11 +293,18 @@ def smooth_turn_on(value):
     The cubic has zero slope at either endpoint. Applied to log R, it keeps
     R positive and joins a boundary response to unity without a hard step.
     """
-    fraction = np.clip(np.asarray(value, dtype=float), 0.0, 1.0)
+    fraction = np.clip(
+        np.asarray(value, dtype=float),
+        0.0,
+        1.0,
+    )
     return fraction**2 * (3.0 - 2.0 * fraction)
 
 
-def continued_triangles(sides, settings):
+def continued_triangles(
+    sides,  # positive valid triangles [n,3] in h/Mpc; arbitrary leg order
+    settings,  # BaccoSettings with k anchors and high-k policy
+):
     """Map physical triangles to a stated emulator boundary and return a taper.
 
     Arguments:
@@ -264,7 +336,8 @@ def continued_triangles(sides, settings):
     mapped = np.maximum(mapped, settings.low_k_anchor).astype(np.float32)
     flattened = mapped[:, 2] >= mapped[:, 0] + mapped[:, 1]
     mapped[flattened, 2] = np.nextafter(
-        mapped[flattened, 0] + mapped[flattened, 1], np.float32(0.0),
+        mapped[flattened, 0] + mapped[flattened, 1],
+        np.float32(0.0),
     )
     if np.any(mapped[:, 2] < mapped[:, 1]):
         raise ValueError("Anchors cannot represent an interior triangle in float32.")
@@ -272,7 +345,11 @@ def continued_triangles(sides, settings):
     return mapped, taper
 
 
-def total_power_response(cold_response, cold_weight, mode):
+def total_power_response(
+    cold_response,  # positive R_P,cb, any shape
+    cold_weight,  # a=C/sqrt(P_m), in [0,1] with matching shape
+    mode,  # coherent_linear_neutrinos or cold_on_total
+):
     """Apply an independent cold response to a declared cold/neutrino mixture.
 
     Arguments:
@@ -295,10 +372,19 @@ def total_power_response(cold_response, cold_weight, mode):
     if mode != "coherent_linear_neutrinos":
         raise ValueError("Unknown BACCO neutrino response model.")
     mixed = (1.0 - weight + weight * np.sqrt(response))**2
-    return np.where(weight == 1.0, response, mixed)
+    return np.where(
+        weight == 1.0,
+        response,
+        mixed,
+    )
 
 
-def total_bispectrum_response(cold_response, leg_power, cold_weight, mode):
+def total_bispectrum_response(
+    cold_response,  # positive independent R_B,cb[n]
+    leg_power,  # R_P,cb[n,3], evaluated at the physical three sides
+    cold_weight,  # a_i[n,3] from the same amplitude mixture as power
+    mode,  # coherent_linear_neutrinos or cold_on_total
+):
     """Retain the calibrated cold B response within a declared mixed-B closure.
 
     Arguments:
@@ -320,7 +406,11 @@ def total_bispectrum_response(cold_response, leg_power, cold_weight, mode):
         raise ValueError("B response needs [n] ratios and [n,3] powers/weights.")
     # This shared check also rejects invalid modes, nonfinite values and
     # negative power responses before square roots or component products.
-    total_power_response(cold_response=power, cold_weight=weight, mode=mode)
+    total_power_response(
+        cold_response=power,
+        cold_weight=weight,
+        mode=mode,
+    )
     if not np.all(np.isfinite(response)) or np.any(response <= 0.0):
         raise ValueError("Cold bispectrum response must be positive and finite.")
     if mode == "cold_on_total":
@@ -380,10 +470,16 @@ class BaccoFeedback:
         """
         if installed_bacco_weights() != self.weights:
             raise ValueError(
-                "BACCO weights changed; construct a new producer in a fresh process."
+                "BACCO weights changed; construct a new producer in a fresh process.",
             )
 
-    def prepare(self, parameters, tables, metadata, accuracy=None):
+    def prepare(
+        self,
+        parameters,  # current cosmology plus all five BACCO coordinates
+        tables,  # current DMO arrays
+        metadata,  # current CAMB record with omega_nu_h2 and sigma8_cb
+        accuracy=None,  # global and individual response-table sampling controls
+    ):
         """Prepare total response tables for one exact cosmology and BCM point.
 
         Arguments:
@@ -410,7 +506,15 @@ class BaccoFeedback:
         # An independent caller must supply the same cosmology that produced
         # these CAMB spectra and sigma8_cb. Validate before a cache return.
         recorded = metadata.get("parameters", {})
-        for name in ("omega_m", "omega_b", "h", "sigma8", "ns", "w0", "wa"):
+        for name in (
+            "omega_m",
+            "omega_b",
+            "h",
+            "sigma8",
+            "ns",
+            "w0",
+            "wa",
+        ):
             if name not in recorded or name not in parameters:
                 raise ValueError(f"BACCO needs complete CAMB provenance for {name}.")
             value = parameters[name]
@@ -421,8 +525,18 @@ class BaccoFeedback:
             "num_massive_neutrinos": 1,
             "nnu": 3.046,
         }
-        for name in ("omega_m", "omega_b", "h", "sigma8", "ns", "w0", "wa",
-                     "mnu", "num_massive_neutrinos", "nnu"):
+        for name in (
+            "omega_m",
+            "omega_b",
+            "h",
+            "sigma8",
+            "ns",
+            "w0",
+            "wa",
+            "mnu",
+            "num_massive_neutrinos",
+            "nnu",
+        ):
             requested = parameters.get(name, defaults.get(name))
             produced = recorded.get(name, defaults.get(name))
             if requested != produced:
@@ -434,7 +548,7 @@ class BaccoFeedback:
         omega_m = float(parameters["omega_m"])
         if h <= 0.0 or omega_m <= 0.0:
             raise ValueError(
-                "BACCO requires positive h and Omega_m; check the cosmology."
+                "BACCO requires positive h and Omega_m; check the cosmology.",
             )
         omega_nu = float(metadata["omega_nu_h2"]) / h**2
         if not 0.0 <= omega_nu < omega_m:
@@ -446,7 +560,11 @@ class BaccoFeedback:
         # PhysicalProvider. A notebook can pass a mutable array directly;
         # its address alone cannot identify its current numerical contents.
         digest = hashlib.sha256()
-        names = ["k", "z", "p_nonlinear"]
+        names = [
+            "k",
+            "z",
+            "p_nonlinear",
+        ]
         if fraction > 0.0:
             names.append("p_linear_nu")
         for name in names:
@@ -461,19 +579,24 @@ class BaccoFeedback:
         }
         for name, native in zip(BACCO_PARAMETERS, _EMULATOR_NAMES):
             coordinates[native] = float(parameters[name])
-        key = (feedback_key, tuple(sorted(coordinates.items())),
-               float(fraction).hex(), digest.hexdigest(), controls)
+        key = (
+            feedback_key,
+            tuple(sorted(coordinates.items())),
+            float(fraction).hex(),
+            digest.hexdigest(),
+            controls,
+        )
         source_k = np.asarray(tables["k"], dtype=float)
         source_z = np.asarray(tables["z"], dtype=float)
         for axis, name in ((source_k, "k"), (source_z, "z")):
             if (axis.ndim != 1 or axis.size < 4 or not np.all(np.isfinite(axis))
                     or np.any(np.diff(axis) <= 0.0)):
                 raise ValueError(
-                    f"BACCO needs at least four increasing finite {name} nodes."
+                    f"BACCO needs at least four increasing finite {name} nodes.",
                 )
         if source_k[0] <= 0.0 or source_z[0] != 0.0:
             raise ValueError(
-                "BACCO tables need positive k and a redshift grid from zero."
+                "BACCO tables need positive k and a redshift grid from zero.",
             )
         for name in names[2:]:
             values = np.asarray(tables[name])
@@ -487,11 +610,15 @@ class BaccoFeedback:
         settings = self.settings
         if not lower < settings.low_k_anchor < settings.high_k_anchor < upper:
             raise ValueError(
-                "BACCO continuation anchors must be inside trained side bounds."
+                "BACCO continuation anchors must be inside trained side bounds.",
             )
         counts = {}
-        for name, stage in (("nz", "feedback_z_boost"), ("nk", "feedback_k_boost"),
-                            ("nu", "feedback_u_boost"), ("nv", "feedback_v_boost")):
+        for name, stage in (
+            ("nz", "feedback_z_boost"),
+            ("nk", "feedback_k_boost"),
+            ("nu", "feedback_u_boost"),
+            ("nv", "feedback_v_boost"),
+        ):
             factor = sampling * controls.get(stage, 1.0)
             counts[name] = int(np.ceil((getattr(settings, name)-1)*factor)) + 1
         factor = sampling * controls.get("feedback_table_boost", 1.0)
@@ -502,34 +629,77 @@ class BaccoFeedback:
         if np.prod(list(counts.values()), dtype=float) > 8.e6 or dense_cells > 128.e6:
             raise ValueError(
                 "BACCO response exceeds the preparation memory limit; refine one axis "
-                "at a time or reduce the native feedback-table boost."
+                "at a time or reduce the native feedback-table boost.",
             )
-        z = np.linspace(0.0, float(tables["z"][-1]), counts["nz"])
-        logk = np.linspace(settings.logk_min, settings.logk_max, counts["nk"])
-        logu = np.linspace(settings.logu_min, 0.0, counts["nu"])
-        v = np.linspace(0.0, 1.0, counts["nv"])
-        middle, ratio, opening = np.meshgrid(np.exp(logk), np.exp(logu), v,
-                                             indexing="ij")
+        z = np.linspace(
+            0.0,
+            float(tables["z"][-1]),
+            counts["nz"],
+        )
+        logk = np.linspace(
+            settings.logk_min,
+            settings.logk_max,
+            counts["nk"],
+        )
+        logu = np.linspace(
+            settings.logu_min,
+            0.0,
+            counts["nu"],
+        )
+        v = np.linspace(
+            0.0,
+            1.0,
+            counts["nv"],
+        )
+        (
+            middle,
+            ratio,
+            opening,
+        ) = np.meshgrid(
+            np.exp(logk),
+            np.exp(logu),
+            v,
+            indexing="ij",
+        )
         shortest = middle * ratio
         longest = middle + shortest * opening
-        sides = np.column_stack((shortest.ravel(), middle.ravel(), longest.ravel()))
+        sides = np.column_stack((
+            shortest.ravel(),
+            middle.ravel(),
+            longest.ravel(),
+        ))
         mapped, taper_b = continued_triangles(sides=sides, settings=settings)
         physical_k = np.exp(logk)
-        mapped_k = np.clip(physical_k, settings.low_k_anchor, settings.high_k_anchor)
+        mapped_k = np.clip(
+            physical_k,
+            settings.low_k_anchor,
+            settings.high_k_anchor,
+        )
         taper_p = smooth_turn_on(value=physical_k / settings.low_k_anchor)
         log_power = np.empty((z.size, logk.size))
-        log_bispectrum = np.empty((z.size, logk.size, logu.size, v.size))
+        log_bispectrum = np.empty((
+            z.size,
+            logk.size,
+            logu.size,
+            v.size,
+        ))
         # Interpolation here is cold preparation, not a projection hot path.
         # Cubic log-power surfaces keep positive spectra. Outside the saved
         # k range their endpoint ratios are held; the neutrino component is
         # already small at the high-k boundary and this choice is recorded.
         source_k = np.log(source_k)
-        nonlinear = RectBivariateSpline(source_z, source_k,
-                                         np.log(tables["p_nonlinear"]))
+        nonlinear = RectBivariateSpline(
+            source_z,
+            source_k,
+            np.log(tables["p_nonlinear"]),
+        )
         neutrino = None
         if fraction > 0.0:
-            neutrino = RectBivariateSpline(source_z, source_k,
-                                          np.log(tables["p_linear_nu"]))
+            neutrino = RectBivariateSpline(
+                source_z,
+                source_k,
+                np.log(tables["p_linear_nu"]),
+            )
         for index, redshift in enumerate(z):
             evaluated_z = min(float(redshift), 3.0)
             fade = 1.0
@@ -537,20 +707,33 @@ class BaccoFeedback:
                 fade = 1.0 - smooth_turn_on(
                     value=(redshift - 3.0) / settings.high_z_width,
                 )
-            cold_p, cold_b = emulator.evaluate(z=evaluated_z, k=mapped_k, sides=mapped)
+            cold_p, cold_b = emulator.evaluate(
+                z=evaluated_z,
+                k=mapped_k,
+                sides=mapped,
+            )
             cold_p = np.exp(np.log(cold_p) * taper_p * fade)
             cold_b = np.exp(np.log(cold_b) * taper_b * fade)
             # Power responses on B's individual legs must use the same
             # continuation as P, not the k values of the mapped B triangle.
-            leg_k = np.clip(sides.ravel(), settings.low_k_anchor,
-                            settings.high_k_anchor)
+            leg_k = np.clip(
+                sides.ravel(),
+                settings.low_k_anchor,
+                settings.high_k_anchor,
+            )
             # Many triangles reuse a side. Evaluate each distinct power
             # wavenumber once, then put the results back in triangle order.
             unique_k, inverse = np.unique(leg_k, return_inverse=True)
             returned_k, leg_response = emulator.power.get_baryonic_boost(
-                k=unique_k, **dict(coordinates, expfactor=1.0 / (1.0 + evaluated_z)),
+                k=unique_k,
+                **dict(coordinates, expfactor=1.0 / (1.0 + evaluated_z)),
             )
-            if not np.allclose(returned_k, unique_k, rtol=2.e-7, atol=0.0):
+            if not np.allclose(
+                returned_k,
+                unique_k,
+                rtol=2.e-7,
+                atol=0.0,
+            ):
                 raise ValueError("BACCO changed the requested power grid.")
             leg_response = np.asarray(leg_response, dtype=float).reshape(-1)
             leg_response = leg_response[inverse]
@@ -559,19 +742,41 @@ class BaccoFeedback:
                 raise ValueError("BACCO supplied invalid triangle-leg power responses.")
             leg_taper = smooth_turn_on(value=sides / settings.low_k_anchor)
             leg_response = np.exp(np.log(leg_response) * leg_taper * fade)
-            weight_p = _cold_weights(k=physical_k, z=redshift, fraction=fraction,
-                                     nonlinear=nonlinear, neutrino=neutrino,
-                                     source_logk=source_k)
-            weight_b = _cold_weights(k=sides, z=redshift, fraction=fraction,
-                                     nonlinear=nonlinear, neutrino=neutrino,
-                                     source_logk=source_k)
-            log_power[index] = np.log(total_power_response(
-                cold_response=cold_p, cold_weight=weight_p, mode=settings.neutrino_model,
+            weight_p = _cold_weights(
+                k=physical_k,
+                z=redshift,
+                fraction=fraction,
+                nonlinear=nonlinear,
+                neutrino=neutrino,
+                source_logk=source_k,
+            )
+            weight_b = _cold_weights(
+                k=sides,
+                z=redshift,
+                fraction=fraction,
+                nonlinear=nonlinear,
+                neutrino=neutrino,
+                source_logk=source_k,
+            )
+            log_power[index] = np.log(
+                total_power_response(
+                    cold_response=cold_p,
+                    cold_weight=weight_p,
+                    mode=settings.neutrino_model,
+                ),
+            )
+            log_bispectrum[index] = np.log(
+                total_bispectrum_response(
+                    cold_response=cold_b,
+                    leg_power=leg_response,
+                    cold_weight=weight_b,
+                    mode=settings.neutrino_model,
+                ),
+            ).reshape((
+                logk.size,
+                logu.size,
+                v.size,
             ))
-            log_bispectrum[index] = np.log(total_bispectrum_response(
-                cold_response=cold_b, leg_power=leg_response, cold_weight=weight_b,
-                mode=settings.neutrino_model,
-            )).reshape((logk.size, logu.size, v.size))
         record = {
             "name": "BACCO Burger2025 with declared neutrino/continuation model",
             "source_url": "https://arxiv.org/abs/2506.18974",
@@ -600,21 +805,35 @@ class BaccoFeedback:
             "neutrino_ratio_outside_table": "hold at saved k boundaries",
             "grid_fractions": {
                 "one_or_more_low_sides": float(
-                    np.mean(sides[:, 0] < settings.low_k_anchor)
+                    np.mean(sides[:, 0] < settings.low_k_anchor),
                 ),
                 "all_soft": float(np.mean(sides[:, 2] < settings.low_k_anchor)),
                 "high_side": float(np.mean(sides[:, 2] > settings.high_k_anchor)),
             },
         }
-        pair = FeedbackPair(z=z, logk=logk, logu=logu, v=v, log_power=log_power,
-                            log_bispectrum=log_bispectrum, metadata=record,
-                            boost=settings.boost)
+        pair = FeedbackPair(
+            z=z,
+            logk=logk,
+            logu=logu,
+            v=v,
+            log_power=log_power,
+            log_bispectrum=log_bispectrum,
+            metadata=record,
+            boost=settings.boost,
+        )
         self._cached_key = key
         self._cached_pair = pair
         return pair
 
 
-def _cold_weights(k, z, fraction, nonlinear, neutrino, source_logk):
+def _cold_weights(
+    k,  # physical h/Mpc queries, any shape
+    z,  # redshift grid for the supplied physical quantities
+    fraction,  # exact CAMB Omega_nu/Omega_m
+    nonlinear,  # total nonlinear matter power used to infer the cold amplitude
+    neutrino,  # neutrino contribution to the density spectrum
+    source_logk,  # original logarithmic wavenumber nodes
+):
     """Infer a cold amplitude from total nonlinear and linear-neutrino powers.
 
     Arguments:
@@ -630,11 +849,17 @@ def _cold_weights(k, z, fraction, nonlinear, neutrino, source_logk):
     values = np.asarray(k)
     if fraction == 0.0:
         return np.ones_like(values)
-    wave = np.clip(np.log(values.ravel()), source_logk[0], source_logk[-1])
+    wave = np.clip(
+        np.log(values.ravel()),
+        source_logk[0],
+        source_logk[-1],
+    )
     redshifts = np.full(wave.size, z)
-    neutrino_weight = fraction * np.exp(0.5 * (
+    neutrino_weight = fraction * np.exp(
+        0.5 * (
         neutrino.ev(redshifts, wave) - nonlinear.ev(redshifts, wave)
-    ))
+    ),
+    )
     if (not np.all(np.isfinite(neutrino_weight)) or np.any(neutrino_weight > 1.0)
             or np.any(neutrino_weight < 0.0)):
         raise ValueError("Linear neutrino power leaves no nonnegative cold amplitude.")

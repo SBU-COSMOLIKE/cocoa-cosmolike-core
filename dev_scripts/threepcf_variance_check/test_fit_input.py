@@ -21,7 +21,8 @@ import cosmolike_des_3pcf_interface as compiled
 HARNESS_NAME = "des_3pcf_cocoa_test_utils"
 if HARNESS_NAME not in sys.modules:
     harness_path = next(
-        Path(entry) / "cocoa_test_utils.py" for entry in sys.path
+        Path(entry) / "cocoa_test_utils.py"
+        for entry in sys.path
         if (Path(entry) / "cocoa_test_utils.py").is_file()
     )
     harness_spec = importlib.util.spec_from_file_location(HARNESS_NAME, harness_path)
@@ -32,13 +33,25 @@ baseline_input = sys.modules[HARNESS_NAME].baseline_input
 install_bridge = sys.modules[HARNESS_NAME].install_bridge
 
 
-SIDES = np.array(object=[[0.3, 0.4, 0.5], [0.8, 1.0, 1.3]])
+SIDES = np.array(object=[[
+    0.3,
+    0.4,
+    0.5,
+], [
+    0.8,
+    1.0,
+    1.3,
+]])
 REDSHIFTS = np.array(object=[0.2, 0.8])
 
 
 def fit_input():
     """Return positive smooth anchors on the model's entire redshift range."""
-    z = np.linspace(start=0.0, stop=2.0, num=33)
+    z = np.linspace(
+        start=0.0,
+        stop=2.0,
+        num=33,
+    )
     return {
         "z": z,
         "rnl": 1.0 / (1.0 + z)**2,
@@ -61,13 +74,25 @@ def test_fit_anchors_select_amplitude_and_own_inputs(adapter):
     model = factory(**inputs, variance=fit)
     wave = np.ascontiguousarray(inputs["k"][10:60:8])
     expected = inputs["p_linear0"][10:60:8]
-    actual = model.power(k=wave, z=np.zeros_like(a=wave), mode=0)
-    np.testing.assert_allclose(actual=actual, desired=expected, rtol=2.0e-14)
+    actual = model.power(
+        k=wave,
+        z=np.zeros_like(a=wave),
+        mode=0,
+    )
+    np.testing.assert_allclose(
+        actual=actual,
+        desired=expected,
+        rtol=2.0e-14,
+    )
     reference = matter(model=model)
     inputs["sigma8"] = 1.1
     other_scalar = factory(**inputs, variance=fit)
     np.testing.assert_array_equal(x=matter(model=other_scalar), y=reference)
-    for field in ("rnl", "neff", "sigma8"):
+    for field in (
+        "rnl",
+        "neff",
+        "sigma8",
+    ):
         changed = {name: values.copy() for name, values in fit.items()}
         changed[field] *= 1.1
         different = factory(**inputs, variance=changed)
@@ -95,23 +120,44 @@ def test_fit_notebook_accepts_strides_and_matches_production():
 def test_supplied_b_accepts_fit_amplitude_contract(adapter):
     """Supplied B remains unchanged while its linear IA power keeps input P."""
     inputs = physical_inputs()
-    for name in ("omega_de", "w0", "wa", "ns"):
+    for name in (
+        "omega_de",
+        "w0",
+        "wa",
+        "ns",
+    ):
         del inputs[name]
     inputs["omega_m_z"] = np.full(shape=inputs["z"].size, fill_value=0.3)
     model = getattr(compiled, adapter).PhysicsModelWithBispectrum(
-        **inputs, baseline=baseline_input(varying=False), variance=fit_input())
-    np.testing.assert_allclose(actual=matter(model=model), desired=7.0,
-                               rtol=2.0e-14)
+        **inputs,
+        baseline=baseline_input(varying=False),
+        variance=fit_input(),
+    )
+    np.testing.assert_allclose(
+        actual=matter(model=model),
+        desired=7.0,
+        rtol=2.0e-14,
+    )
     wave = np.ascontiguousarray(inputs["k"][10:60:8])
     np.testing.assert_allclose(
-        actual=model.power(k=wave, z=np.zeros_like(a=wave), mode=0),
-        desired=inputs["p_linear0"][10:60:8], rtol=2.0e-14)
+        actual=model.power(
+            k=wave,
+            z=np.zeros_like(a=wave),
+            mode=0,
+        ),
+        desired=inputs["p_linear0"][10:60:8],
+        rtol=2.0e-14,
+    )
 
 
 def test_bridge_variance_reuse_replace_clear_reset():
     """A/B/A, identical resends and reset preserve retained model owners."""
     inputs = physical_inputs()
-    install_bridge(compiled=compiled, inputs=inputs, install_scalars=True)
+    install_bridge(
+        compiled=compiled,
+        inputs=inputs,
+        install_scalars=True,
+    )
     core = compiled.core
     legacy = core.model_from_core()
     legacy_values = matter(model=legacy)
@@ -137,16 +183,27 @@ def test_bridge_variance_reuse_replace_clear_reset():
                                   y=legacy_values)
     core.initial_setup()
     np.testing.assert_array_equal(x=matter(model=first), y=values)
-    install_bridge(compiled=compiled, inputs=inputs, install_scalars=True)
+    install_bridge(
+        compiled=compiled,
+        inputs=inputs,
+        install_scalars=True,
+    )
     np.testing.assert_array_equal(x=matter(model=core.model_from_core()),
                                   y=legacy_values)
 
 
-@pytest.mark.parametrize("change", [
-    "power", "cosmology", "mass_nodes", "scale_factor_nodes",
-    "gaussian_radius_nodes", "gaussian_scale_factor_nodes",
-    "gaussian_inverse_nodes",
-])
+@pytest.mark.parametrize(
+    "change",
+    [
+        "power",
+        "cosmology",
+        "mass_nodes",
+        "scale_factor_nodes",
+        "gaussian_radius_nodes",
+        "gaussian_scale_factor_nodes",
+        "gaussian_inverse_nodes",
+    ],
+)
 def test_bridge_refuses_stale_fit_and_accepts_resupply(change):
     """State changes refuse stale arrays; explicit resupply renews validity."""
     setup = (
@@ -177,8 +234,14 @@ def test_bridge_refuses_stale_fit_and_accepts_resupply(change):
             "core.set_variance_sampling(**sampling)\n"
         )
     failed = subprocess.run(
-        args=[sys.executable, "-c", setup + mutation + "core.model_from_core()"],
-        capture_output=True, text=True)
+        args=[
+            sys.executable,
+            "-c",
+            setup + mutation + "core.model_from_core()",
+        ],
+        capture_output=True,
+        text=True,
+    )
     assert failed.returncode != 0
     assert "supplied variance is stale" in failed.stdout + failed.stderr
     finish = (
@@ -189,14 +252,34 @@ def test_bridge_refuses_stale_fit_and_accepts_resupply(change):
         "core.set_variance()\n"
         "core.model_from_core()\n"
     )
-    subprocess.run(args=[sys.executable, "-c", setup + mutation + finish],
-                   check=True, capture_output=True, text=True)
+    subprocess.run(
+        args=[
+            sys.executable,
+            "-c",
+            setup + mutation + finish,
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
 
 
 @pytest.mark.parametrize("adapter", ["production", "notebook"])
-@pytest.mark.parametrize("bad", ["missing", "extra", "shape", "nonfinite",
-                                  "negative", "segments"])
-def test_fit_refusals(adapter, bad):
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "missing",
+        "extra",
+        "shape",
+        "nonfinite",
+        "negative",
+        "segments",
+    ],
+)
+def test_fit_refusals(
+    adapter,  # interface object that supplies the native calculation
+    bad,  # invalid fit input selected by the test
+):
     """Malformed dictionaries or physical anchors fail before a model exists."""
     source = (
         "from test_fit_input import *\n"
@@ -214,19 +297,41 @@ def test_fit_refusals(adapter, bad):
     source += changes[bad]
     source += "print('CONSTRUCTOR_REACHED', flush=True)\n"
     source += f"compiled.{adapter}.PhysicsModel(**inputs, variance=fit)\n"
-    result = subprocess.run(args=[sys.executable, "-c", source],
-                            capture_output=True, text=True)
+    result = subprocess.run(
+        args=[
+            sys.executable,
+            "-c",
+            source,
+        ],
+        capture_output=True,
+        text=True,
+    )
     assert "CONSTRUCTOR_REACHED" in result.stdout
     assert result.returncode != 0
 
 
 def test_piecewise_fit_anchors_are_supported():
     """Two uniform redshift segments need no binary-search interpolation."""
-    z = np.concatenate((np.linspace(start=0.0, stop=1.0, num=17)[:-1],
-                        np.linspace(start=1.0, stop=2.0, num=33)))
-    fit = {"z": z, "rnl": 1.0 / (1.0 + z)**2,
-           "neff": np.full(shape=z.size, fill_value=-1.8),
-           "sigma8": 0.8 / (1.0 + z)}
+    z = np.concatenate(
+        (
+            np.linspace(
+                start=0.0,
+                stop=1.0,
+                num=17,
+            )[:-1],
+            np.linspace(
+                start=1.0,
+                stop=2.0,
+                num=33,
+            ),
+        ),
+    )
+    fit = {
+        "z": z,
+        "rnl": 1.0 / (1.0 + z)**2,
+        "neff": np.full(shape=z.size, fill_value=-1.8),
+        "sigma8": 0.8 / (1.0 + z),
+    }
     inputs = physical_inputs()
     first = compiled.production.PhysicsModel(**inputs, variance=fit)
     second = compiled.notebook.PhysicsModel(**inputs, variance=fit)
@@ -236,20 +341,48 @@ def test_piecewise_fit_anchors_are_supported():
 def test_shared_snapshot_feeds_direct_and_bridge_models():
     """Actual shared FFTLog anchors reach both immutable model constructors."""
     inputs = physical_inputs()
-    install_bridge(compiled=compiled, inputs=inputs, install_scalars=True)
+    install_bridge(
+        compiled=compiled,
+        inputs=inputs,
+        install_scalars=True,
+    )
     core = compiled.core
-    z = np.linspace(start=0.0, stop=40.0, num=4001)
+    z = np.linspace(
+        start=0.0,
+        stop=40.0,
+        num=4001,
+    )
     linear = inputs["p_linear0"][:, None] / (1.0 + z[None, :])**2
     core.set_linear_power_spectrum(
-        log10k=np.log10(inputs["k"]), z=z, lnP=np.log(linear).ravel())
+        log10k=np.log10(inputs["k"]),
+        z=z,
+        lnP=np.log(linear).ravel(),
+    )
     snapshot = core.variance_snapshot(
-        z=np.linspace(start=0.0, stop=2.0, num=33), include_fit=True)
-    fit = {name: snapshot[name] for name in ("z", "rnl", "neff", "sigma8")}
+        z=np.linspace(
+            start=0.0,
+            stop=2.0,
+            num=33,
+        ),
+        include_fit=True,
+    )
+    fit = {
+        name: snapshot[name]
+        for name in (
+            "z",
+            "rnl",
+            "neff",
+            "sigma8",
+        )
+    }
     core.set_variance(variance=fit)
     bridge = core.model_from_core()
     direct = compiled.production.PhysicsModel(**inputs, variance=fit)
-    np.testing.assert_allclose(actual=matter(model=bridge),
-                               desired=matter(model=direct), rtol=3.0e-12)
+    np.testing.assert_allclose(
+        actual=matter(model=bridge),
+        desired=matter(model=direct),
+        rtol=3.0e-12,
+    )
     before = matter(model=bridge)
     core.initial_setup()
     np.testing.assert_array_equal(x=matter(model=bridge), y=before)

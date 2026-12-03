@@ -19,8 +19,12 @@ class TestValidationThreads(unittest.TestCase):
         core = Path(__file__).resolve().parents[2]
         environment["PYTHONPATH"] = str(core)
         return subprocess.run(
-            args=[sys.executable, "-B", "-c",
-                  "import cocoa_testing as c; print(c.REQUIRED_OMP_THREADS)"],
+            args=[
+                sys.executable,
+                "-B",
+                "-c",
+                "import cocoa_testing as c; print(c.REQUIRED_OMP_THREADS)",
+            ],
             env=environment,
             capture_output=True,
             text=True,
@@ -32,12 +36,23 @@ class TestValidationThreads(unittest.TestCase):
         for value, expected in [(None, "4"), ("6", "6")]:
             with self.subTest(value=value):
                 result = self.run_import(value=value)
-                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(
+                    result.returncode,
+                    0,
+                    result.stderr,
+                )
                 self.assertEqual(result.stdout.strip(), expected)
 
     def test_invalid_count(self):
         """A race test requires an integer count of at least two."""
-        for value in ["0", "1", "-1", "2.5", "nan", ""]:
+        for value in [
+            "0",
+            "1",
+            "-1",
+            "2.5",
+            "nan",
+            "",
+        ]:
             with self.subTest(value=value):
                 result = self.run_import(value=value)
                 self.assertNotEqual(result.returncode, 0)

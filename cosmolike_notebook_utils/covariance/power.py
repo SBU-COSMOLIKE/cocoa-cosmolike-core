@@ -4,7 +4,10 @@ import numpy as np
 from scipy.interpolate import CubicSpline
 
 
-def refine_power_tables(tables, refinement=8):
+def refine_power_tables(
+    tables,  # CAMB arrays in the set_cosmology interchange format
+    refinement=8,  # refinement multiplier of the power table
+):
     """Insert log-k samples into all three power tables without moving z nodes.
 
     Arguments:
@@ -68,8 +71,12 @@ def refine_power_tables(tables, refinement=8):
     # Equal steps in log10(k) let every interval split into the same number
     # of equal parts, so each original node is also a dense node.
     steps = np.diff(log10k)
-    if steps[0] <= 0 or not np.allclose(steps, steps[0],
-                                           rtol=1.e-10, atol=0.0):
+    if steps[0] <= 0 or not np.allclose(
+        steps,
+        steps[0],
+        rtol=1.e-10,
+        atol=0.0,
+    ):
         raise ValueError("log10k_2D must be increasing and uniform")
     nz = len(tables["z_2D"])
     nk = len(log10k)
@@ -80,7 +87,11 @@ def refine_power_tables(tables, refinement=8):
     # only once. Copy the original anchors to avoid rounding them anew.
     # dense[::refinement] addresses every refinement-th entry, starting at
     # the first: exactly the positions of the original nodes.
-    dense = np.linspace(log10k[0], log10k[-1], refinement*(nk-1)+1)
+    dense = np.linspace(
+        log10k[0],
+        log10k[-1],
+        refinement*(nk-1)+1,
+    )
     dense[::refinement] = log10k
     result["log10k_2D"] = dense
 
@@ -88,7 +99,11 @@ def refine_power_tables(tables, refinement=8):
 
     # Each redshift row describes P(k) at one time. Splining along k only
     # leaves the original time sampling and the growth inputs unchanged.
-    for name in ("lnP_linear", "lnP_nonlinear", "lnP_linear_cb"):
+    for name in (
+        "lnP_linear",
+        "lnP_nonlinear",
+        "lnP_linear_cb",
+    ):
         values = np.asarray(tables[name], dtype=float)
         if values.shape != (nz*nk,) or not np.all(np.isfinite(values)):
             raise ValueError(f"{name} must contain nz*nk finite log powers")
@@ -100,7 +115,12 @@ def refine_power_tables(tables, refinement=8):
 
         # axis=1 fits every redshift row against log10(k) in one call; the
         # result is [nz,len(dense)].
-        spline = CubicSpline(x=log10k, y=values, axis=1, bc_type="natural")
+        spline = CubicSpline(
+            x=log10k,
+            y=values,
+            axis=1,
+            bc_type="natural",
+        )
         refined = spline(dense)
 
         # Write the input back on the original-node columns so those values

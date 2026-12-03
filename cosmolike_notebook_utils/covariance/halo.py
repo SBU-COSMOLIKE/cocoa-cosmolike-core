@@ -44,15 +44,30 @@ def halo_mass_edges():
         Integration accuracy selects the GSL rule inside each panel;
         neither accuracy control changes these physical mass boundaries.
     """
-    tail = np.arange(start=-40.0, stop=4.0, step=4.0)
+    tail = np.arange(
+        start=-40.0,
+        stop=4.0,
+        step=4.0,
+    )
     lower = np.log(10.0)*np.concatenate((tail, [4.0, 5.0]))
     lower[0] = np.log(1.e-40)  # match the C reader's lower-domain boundary
-    upper = np.linspace(start=np.log(1.e6), stop=np.log(1.e17), num=9)
+    upper = np.linspace(
+        start=np.log(1.e6),
+        stop=np.log(1.e17),
+        num=9,
+    )
     return np.concatenate((lower, upper))
 
 
-def halo_trispectrum(interface, a, k, lnm_edges, accuracy_boost, mnu,
-                     integration_accuracy=0):
+def halo_trispectrum(
+    interface,  # initialized project interface
+    a,  # one scale factor inside the core's supported interval
+    k,  # positive [nk] wavenumbers in inverse c/H0 units
+    lnm_edges,  # increasing ln(M/[Msun/h]) panel edges, normally halo_mass_edges()
+    accuracy_boost,  # 1, 2, 4 or 8
+    mnu,  # neutrino mass of the initialized cosmology, eV; must be zero
+    integration_accuracy=0,  # accuracy level of the native integration
+):
     """Compute five halo trispectrum contributions for all unordered k pairs.
 
     Arguments:
@@ -90,10 +105,16 @@ def halo_trispectrum(interface, a, k, lnm_edges, accuracy_boost, mnu,
     # integration_accuracy selects the mass and angle rules read below.
     # corner = 1+cos(theta) and weight sums to one over all angle nodes.
     accuracy = covariance_accuracy(
-        accuracy_boost=accuracy_boost, integration_accuracy=integration_accuracy,
+        accuracy_boost=accuracy_boost,
+        integration_accuracy=integration_accuracy,
     )
-    theta, weight, corner = angular_rule(
-        nquad=accuracy["tree_nquad"], npanel=accuracy["tree_npanel"],
+    (
+        theta,
+        weight,
+        corner,
+    ) = angular_rule(
+        nquad=accuracy["tree_nquad"],
+        npanel=accuracy["tree_npanel"],
         interface=interface,
     )
 
@@ -115,7 +136,11 @@ def halo_trispectrum(interface, a, k, lnm_edges, accuracy_boost, mnu,
     # pairs and pk are [2,npair]: row 0 holds K and P_lin(K), row 1 holds
     # Q and P_lin(Q).
     pairs = np.array([wave[first], wave[second]])
-    linear = interface.covariance_power(a=a, k=wave, linear=True)
+    linear = interface.covariance_power(
+        a=a,
+        k=wave,
+        linear=True,
+    )
     pk = np.array([linear[first], linear[second]])
 
     # --- 4. TREE-LEVEL AVERAGES OVER THE ANGLE BETWEEN K AND Q ---
@@ -127,14 +152,20 @@ def halo_trispectrum(interface, a, k, lnm_edges, accuracy_boost, mnu,
     # broadcasts to [npair,nangle]: one row of internal wavenumbers per pair.
     magnitude = np.sqrt(
         (pairs[0, :, None]-pairs[1, :, None])**2
-        +2.0*pairs[0, :, None]*pairs[1, :, None]*corner
+        +2.0*pairs[0, :, None]*pairs[1, :, None]*corner,
     )
     internal = interface.covariance_power(
-        a=a, k=magnitude, linear=True
+        a=a,
+        k=magnitude,
+        linear=True,
     )
     # angular is [3,npair]: the angle averages <P>, <B_tree> and <T_tree>.
     angular = interface.covariance_tree_averages(
-        k=pairs, pk=pk, corner=corner, weight=weight, ps=internal
+        k=pairs,
+        pk=pk,
+        corner=corner,
+        weight=weight,
+        ps=internal,
     )
 
     # --- 5. FIVE HALO-MODEL TERMS PER PAIR ---
@@ -148,11 +179,22 @@ def halo_trispectrum(interface, a, k, lnm_edges, accuracy_boost, mnu,
         moments=np.ascontiguousarray(moments[:, 0, :]),
         tree=angular,
     )
-    return {"first": first, "second": second, "terms": terms}
+    return {
+        "first": first,
+        "second": second,
+        "terms": terms,
+    }
 
 
-def halo_power_response(interface, a, k, lnm_edges, accuracy_boost, mnu,
-                       integration_accuracy=0):
+def halo_power_response(
+    interface,  # initialized project interface
+    a,  # [na] scale factors
+    k,  # comoving wavenumber grid
+    lnm_edges,  # mass panels as in halo_trispectrum
+    accuracy_boost,  # 1, 2, 4 or 8; divides the centered derivative step
+    mnu,  # initialized neutrino mass in eV; this prescription needs zero
+    integration_accuracy=0,  # 0..7, selecting the stored/generated mass rule
+):
     """Compute the isotropic fractional-halo response transferred to Pdelta.
 
     Arguments:
@@ -191,7 +233,8 @@ def halo_power_response(interface, a, k, lnm_edges, accuracy_boost, mnu,
     # step is the half-width of the centered difference in ln(k); the
     # boost divides it, while integration_accuracy alone sets the mass rule.
     accuracy = covariance_accuracy(
-        accuracy_boost=accuracy_boost, integration_accuracy=integration_accuracy,
+        accuracy_boost=accuracy_boost,
+        integration_accuracy=integration_accuracy,
     )
     step = accuracy["response_step"]
 
@@ -212,7 +255,11 @@ def halo_power_response(interface, a, k, lnm_edges, accuracy_boost, mnu,
     # then of a[1], ...); [:, None] times the three factors exp(-step), 1
     # and exp(step) gives shifted [na*nk,3]. np.repeat copies each a value
     # nk times, so repeated_a[i] is the scale factor of shifted row i.
-    shifted = wave.ravel()[:, None]*np.exp(np.array([-step, 0.0, step]))
+    shifted = wave.ravel()[:, None]*np.exp(np.array([
+        -step,
+        0.0,
+        step,
+    ]))
     repeated_a = np.repeat(a=scale_factor, repeats=wave.shape[1])
     # single holds I11 [na*nk,3]; moments holds [5,na*nk,6], the six
     # triangular pairs of the three samples in each row.
@@ -235,10 +282,14 @@ def halo_power_response(interface, a, k, lnm_edges, accuracy_boost, mnu,
     for row, value in enumerate(scale_factor):
         rows = slice(row*wave.shape[1], (row+1)*wave.shape[1])
         linear[rows] = interface.covariance_power(
-            a=float(value), k=shifted[rows].ravel(), linear=True
+            a=float(value),
+            k=shifted[rows].ravel(),
+            linear=True,
         ).reshape((wave.shape[1], 3))
         target[rows] = interface.covariance_power(
-            a=float(value), k=wave[row], linear=False
+            a=float(value),
+            k=wave[row],
+            linear=False,
         )
 
     # --- 4. TWO-HALO SLOPE AND THE C COMBINATION ---
@@ -251,14 +302,16 @@ def halo_power_response(interface, a, k, lnm_edges, accuracy_boost, mnu,
     # (column 3) holds the central one-halo power I02(k,k) in role 0 and
     # its response I12(k,k) in role 1. The rows below follow the C order
     # P_lin, P_target, I11, I02, I12, slope.
-    inputs = np.array([
-        linear[:, 1],
-        target,
-        single[:, 1],
-        moments[0, :, 3],
-        moments[1, :, 3],
-        slope,
-    ])
+    inputs = np.array(
+        [
+            linear[:, 1],
+            target,
+            single[:, 1],
+            moments[0, :, 3],
+            moments[1, :, 3],
+            slope,
+        ],
+    )
 
     # The C result is [2,na*nk]: row 0 is P_halo and row 1 is
     # dP/d(delta_b). fractional=True makes row 1 D_halo/P_halo times the

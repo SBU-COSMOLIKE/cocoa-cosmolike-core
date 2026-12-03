@@ -50,7 +50,11 @@ class ToyModel:
 
     parameterization = SimpleNamespace(derived_params=lambda: {"sigma8": None})
 
-    def logposterior(self, params_values, cached):
+    def logposterior(
+        self,
+        params_values,  # sampled parameter values
+        cached,  # allow use of the previous Cobaya result
+    ):
         if params_values.get("fail"):
             raise RuntimeError("toy evaluation failure")
         derived = [] if params_values.get("no_derived") else [params_values["s8"]]
@@ -60,13 +64,29 @@ class ToyModel:
 def test_window_draws_keep_failures():
     """Kept: inside points and failures; discarded: finite points outside."""
     model = ToyModel()
-    candidates = [{"s8": 0.5}, {"s8": 0.7}, {"s8": np.nan}, {"s8": 1.2},
-                  {"s8": 0.8, "loglike": -np.inf}]
-    extra = {5: {"s8": 1.01}, 6: {"s8": 0.9, "fail": True}, 7: {"s8": 0.0, "no_derived": True},
-             8: {"s8": 0.6}}
+    candidates = [
+        {"s8": 0.5},
+        {"s8": 0.7},
+        {"s8": np.nan},
+        {"s8": 1.2},
+        {"s8": 0.8, "loglike": -np.inf},
+    ]
+    extra = {
+        5: {"s8": 1.01},
+        6: {"s8": 0.9, "fail": True},
+        7: {"s8": 0.0, "no_derived": True},
+        8: {"s8": 0.6},
+    }
     kept, discarded = _matter_emulator_window_draws(
-        candidates, lambda index: extra[index],
-        lambda point: _inside_sigma8_window(model, point, WINDOW), n_models=6)
+        candidates,
+        lambda index: extra[index],
+        lambda point: _inside_sigma8_window(
+            model,
+            point,
+            WINDOW,
+        ),
+        n_models=6,
+    )
     assert kept[0]["s8"] == 0.7
     assert np.isnan(kept[1]["s8"])
     assert kept[2]["loglike"] == -np.inf
@@ -83,10 +103,20 @@ def test_window_draws_cap():
         calls.append(index)
         return {"s8": 2.0}
 
-    with pytest.raises(ValueError, match="random draws have CAMB sigma8 inside the window"):
-        _matter_emulator_window_draws([], draw,
-                                      lambda point: _inside_sigma8_window(ToyModel(), point, WINDOW),
-                                      n_models=2)
+    with pytest.raises(
+        ValueError,
+        match="random draws have CAMB sigma8 inside the window",
+    ):
+        _matter_emulator_window_draws(
+            [],
+            draw,
+            lambda point: _inside_sigma8_window(
+                ToyModel(),
+                point,
+                WINDOW,
+            ),
+            n_models=2,
+        )
     assert len(calls) == 40
 
 
@@ -102,14 +132,45 @@ def test_focused_redraws_stay_inside():
         "emulator_w_cap": "lambda w: 0.0 if w >= -1.35 else -np.inf",
         "emulator_w0pwa_cap": "lambda w0pwa: 0.0 if w0pwa <= -0.7 else -np.inf",
     }}
-    columns = ["omegab", "H0", "w", "w0pwa"]
+    columns = [
+        "omegab",
+        "H0",
+        "w",
+        "w0pwa",
+    ]
     # The mean sits on the support edges, so many draws are rejected.
-    mean = [0.06, 80.0, -1.35, -0.7]
-    covariance = np.diag([0.01, 5.0, 0.3, 0.3]) ** 2
-    base_point = {"omegab": 0.05, "H0": 67.0, "w": -1.0, "w0pwa": -1.0, "ns": 0.97}
+    mean = [
+        0.06,
+        80.0,
+        -1.35,
+        -0.7,
+    ]
+    covariance = np.diag([
+        0.01,
+        5.0,
+        0.3,
+        0.3,
+    ]) ** 2
+    base_point = {
+        "omegab": 0.05,
+        "H0": 67.0,
+        "w": -1.0,
+        "w0pwa": -1.0,
+        "ns": 0.97,
+    }
     kept, draws = _matter_emulator_focused_redraws(
-        [], 40, columns, mean, covariance, base_point, {}, info, example,
-        lambda point: True, np.random.default_rng([137, 2]))
+        [],
+        40,
+        columns,
+        mean,
+        covariance,
+        base_point,
+        {},
+        info,
+        example,
+        lambda point: True,
+        np.random.default_rng([137, 2]),
+    )
     assert len(kept) == 40
     assert draws > 40
     for point in kept:
@@ -124,11 +185,20 @@ def test_focused_redraws_stay_inside():
 class ToyHarness(CocoaTestHarness):
     """A harness whose frozen configuration is a small dictionary."""
 
-    def __init__(self, info, point):
+    def __init__(
+        self,
+        info,  # Cobaya configuration returned to the test
+        point,  # sampled cosmological values of the test
+    ):
         self.info = info
         self.point = point
 
-    def load_frozen_info(self, example, tatt=False, **kwargs):
+    def load_frozen_info(
+        self,
+        example,  # configuration key in the project examples
+        tatt=False,  # activate the tidal-alignment and tidal-torquing model
+        **kwargs,  # additional options of the model configuration
+    ):
         return self.info
 
     def load_frozen_point(self, example):
@@ -139,18 +209,33 @@ def test_nmodels_box_override_skips_unsampled():
     """Overrides for a fixed or Gaussian-prior parameter are skipped."""
     info = {"params": {
         "x": {"prior": {"min": 0.0, "max": 1.0}},
-        "z": {"prior": {"dist": "norm", "loc": 0.1, "scale": 0.01}},
+        "z": {"prior": {
+            "dist": "norm",
+            "loc": 0.1,
+            "scale": 0.01,
+        }},
         "y": 0.3,
     }}
     harness = ToyHarness(info, {"x": 0.5, "z": 0.1})
     points, _ = harness.nmodels_points(
-        "toy", box_overrides={"x": (0.2, 0.3), "y": (0.0, 1.0), "z": (0.0, 1.0)},
-        n_models=20, seed=7)
+        "toy",
+        box_overrides={
+            "x": (0.2, 0.3),
+            "y": (0.0, 1.0),
+            "z": (0.0, 1.0),
+        },
+        n_models=20,
+        seed=7,
+    )
     assert all(0.2 <= point["x"] <= 0.3 for point in points)
     assert all(point["z"] == 0.1 for point in points)
     assert all("y" not in point for point in points)
     with pytest.raises(ValueError, match="inside the frozen box"):
-        harness.nmodels_points("toy", box_overrides={"x": (0.5, 1.5)}, n_models=1)
+        harness.nmodels_points(
+            "toy",
+            box_overrides={"x": (0.5, 1.5)},
+            n_models=1,
+        )
 
 
 # A survey likelihood class the toy example names, so Cobaya's
@@ -189,23 +274,38 @@ def test_nmodels_current_info_keeps_example_settings(tmp_path):
     project = tmp_path / "toy_project"
     (project / "tests").mkdir(parents=True)
     (project / "nmodels_toy_likelihood.py").write_text(TOY_LIKELIHOOD_MODULE)
-    example_camb = {"AccuracyBoost": 1.1, "k_per_logint": 50, "kmax": 60.0,
-                    "halofit_version": "mead2020", "nnu": 3.046,
-                    "standard_neutrino_neff": 3.046}
-    (project / "EXAMPLE_EVALUATE2.yaml").write_text(yaml_dump({
-        "likelihood": {"toy.survey": {
-            "class": "nmodels_toy_likelihood.Survey", "python_path": str(project),
-            "IA_model": 1, "print_datavector": True}},
-        "theory": {"camb": {"path": "example/camb", "extra_args": dict(example_camb)}},
-        "params": {"H0": {"prior": {"min": 60.0, "max": 80.0}}},
-        "sampler": {"evaluate": {"override": {"H0": 67.0}}},
-        "output": "chains/toy",
-    }))
+    example_camb = {
+        "AccuracyBoost": 1.1,
+        "k_per_logint": 50,
+        "kmax": 60.0,
+        "halofit_version": "mead2020",
+        "nnu": 3.046,
+        "standard_neutrino_neff": 3.046,
+    }
+    (project / "EXAMPLE_EVALUATE2.yaml").write_text(
+        yaml_dump(
+            {
+                "likelihood": {"toy.survey": {
+                    "class": "nmodels_toy_likelihood.Survey",
+                    "python_path": str(project),
+                    "IA_model": 1,
+                    "print_datavector": True,
+                }},
+                "theory": {"camb"
+                    : {"path": "example/camb", "extra_args": dict(example_camb)}},
+                "params": {"H0": {"prior": {"min": 60.0, "max": 80.0}}},
+                "sampler": {"evaluate": {"override": {"H0": 67.0}}},
+                "output": "chains/toy",
+            },
+        ),
+    )
     # the project's cocoa_test_utils module, reduced to what the function reads
     u = SimpleNamespace(
         TESTS_DIR=str(project / "tests"),
-        EXAMPLES={"example2": {"provenance": "EXAMPLE_EVALUATE2.yaml",
-                               "likelihood": "toy.survey"}},
+        EXAMPLES={"example2": {
+            "provenance": "EXAMPLE_EVALUATE2.yaml",
+            "likelihood": "toy.survey",
+        }},
         HIGH_ACCURACY_LIKELIHOOD={"accuracyboost": 3.0, "integration_accuracy": 4},
     )
 
@@ -219,7 +319,11 @@ def test_nmodels_current_info_keeps_example_settings(tmp_path):
     assert options["accuracyboost"] == 1.0 and options["integration_accuracy"] == 0
     assert options["print_datavector"] is False
 
-    pushed, _ = nmodels_current_info(u=u, example="example2", high_accuracy=True)
+    pushed, _ = nmodels_current_info(
+        u=u,
+        example="example2",
+        high_accuracy=True,
+    )
     camb = pushed["theory"]["camb"]["extra_args"]
     expected = dict(HIGH_ACCURACY_CAMB_EXTRA_ARGS)
     expected["kmax"] = 60.0

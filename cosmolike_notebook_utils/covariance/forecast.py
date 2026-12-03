@@ -28,7 +28,10 @@ from .survey import (
 )
 
 
-def gaussian_model(gaussian, nsource):
+def gaussian_model(
+    gaussian,  # optional mapping with nonlimber
+    nsource,  # number of source bins
+):
     """Resolve Gaussian-only spectra choices before changing core state.
 
     Arguments:
@@ -79,7 +82,14 @@ def gaussian_model(gaussian, nsource):
     # the set of supplied keys outside the six allowed ones, so a misspelled
     # key such as nonLimber or a1 raises instead of being ignored.
     choices = {} if gaussian is None else dict(gaussian)
-    allowed = {"nonlimber", "rsd", "ia", "A1", "A2", "B_TA"}
+    allowed = {
+        "nonlimber",
+        "rsd",
+        "ia",
+        "A1",
+        "A2",
+        "B_TA",
+    }
     unknown = set(choices)-allowed
     if unknown:
         raise ValueError(f"unknown Gaussian model choices: {sorted(unknown)}")
@@ -97,15 +107,27 @@ def gaussian_model(gaussian, nsource):
         raise ValueError("gaussian.nonlimber must be true or false")
     if not isinstance(rsd, bool):
         raise ValueError("gaussian.rsd must be true or false")
-    if model not in ("none", "NLA", "TATT"):
+    if model not in (
+        "none",
+        "NLA",
+        "TATT",
+    ):
         raise ValueError("gaussian.ia must be none, NLA or TATT")
 
     # --- 3. IA AMPLITUDES: ONE FINITE CONSTANT PER SOURCE BIN ---
 
     # The loop adds A1, A2 and B_TA as plain lists of nsource floats, zeros
     # included, so set_gaussian_model always passes three explicit lists.
-    result = {"nonlimber": nonlimber, "rsd": rsd, "ia": model}
-    for name in ("A1", "A2", "B_TA"):
+    result = {
+        "nonlimber": nonlimber,
+        "rsd": rsd,
+        "ia": model,
+    }
+    for name in (
+        "A1",
+        "A2",
+        "B_TA",
+    ):
         # A scalar arrives as a 0-d array (ndim 0), and np.full copies it into
         # every source bin. An array must already hold one value per bin; a
         # two-element list is never read as a redshift power law.
@@ -127,7 +149,10 @@ def gaussian_model(gaussian, nsource):
     return result
 
 
-def set_gaussian_model(interface, settings):
+def set_gaussian_model(
+    interface,  # compiled project interface
+    settings,  # mapping with source_density_arcmin2
+):
     """Install explicitly resolved per-bin IA for the Gaussian calculation.
 
     Arguments:
@@ -149,12 +174,21 @@ def set_gaussian_model(interface, settings):
     model = gaussian_model(gaussian=requested, nsource=nsource)
     interface.init_IA(
         ia_model=1 if model["ia"] == "TATT" else 0,
-        ia_redshift_evolution=2, ia_code=0,
+        ia_redshift_evolution=2,
+        ia_code=0,
     )
-    interface.set_nuisance_ia(A1=model["A1"], A2=model["A2"], B_TA=model["B_TA"])
+    interface.set_nuisance_ia(
+        A1=model["A1"],
+        A2=model["A2"],
+        B_TA=model["B_TA"],
+    )
 
 
-def initialize_forecast(interface, settings, project):
+def initialize_forecast(
+    interface,  # caller's compiled project interface
+    settings,  # resolved project mapping. cosmology supplies CAMB inputs
+    project,  # project directory, a Path or string
+):
     """Install the specified galaxy/shear forecast and return its CAMB tables.
 
     Arguments:
@@ -205,11 +239,15 @@ def initialize_forecast(interface, settings, project):
     # getattr with a default reads False when the build does not define the
     # flag at all. Without covariance support the C entry points used by
     # compute_forecast are missing, so fail here and name the remedy.
-    if not getattr(interface, "has_covariance", False):
+    if not getattr(
+        interface,
+        "has_covariance",
+        False,
+    ):
         raise RuntimeError(
             "Covariance generation is not enabled in this interface. "
             "Follow the project's README covariance build steps, then "
-            "restart the notebook kernel."
+            "restart the notebook kernel.",
         )
 
     # Redshift file names are relative to the project directory; the Path
@@ -219,7 +257,7 @@ def initialize_forecast(interface, settings, project):
     source_file = project/settings["source_file"]
     if not lens_file.is_file() or not source_file.is_file():
         raise FileNotFoundError(
-            f"forecast needs redshift files {lens_file} and {source_file}"
+            f"forecast needs redshift files {lens_file} and {source_file}",
         )
 
     # One density per tomographic bin fixes the bin counts, and the linear
@@ -239,19 +277,25 @@ def initialize_forecast(interface, settings, project):
     for name in ("bias2", "bias_s2"):
         values = np.asarray(settings.get(name, np.zeros(nlens)), dtype=float)
         if values.shape != (nlens,) or not np.all(np.isfinite(values)):
-            raise ValueError(f"{name} needs one finite value per lens bin "
-                             f"({nlens}); got shape {values.shape}: supply "
-                             f"{nlens} finite numbers or omit the key")
+            raise ValueError(
+                f"{name} needs one finite value per lens bin "
+                f"({nlens}); got shape {values.shape}: supply "
+                f"{nlens} finite numbers or omit the key",
+            )
         higher[name] = values
     oneloop = has_oneloop_bias(settings)
     if oneloop and np.all(higher["bias2"] == 0.0):
-        raise ValueError("bias_s2 is nonzero while bias2 is zero in every "
-                         "lens bin; the core one-loop terms need a nonzero "
-                         "b2: set bias2, or set bias_s2 to zero")
+        raise ValueError(
+            "bias_s2 is nonzero while bias2 is zero in every "
+            "lens bin; the core one-loop terms need a nonzero "
+            "b2: set bias2, or set bias_s2 to zero",
+        )
     if oneloop and not hasattr(interface, "set_nuisance_bias_tidal"):
-        raise RuntimeError("one-loop covariance bias needs the interface's "
-                           "set_nuisance_bias_tidal binding; add it to the "
-                           "project interface.cpp and recompile")
+        raise RuntimeError(
+            "one-loop covariance bias needs the interface's "
+            "set_nuisance_bias_tidal binding; add it to the "
+            "project interface.cpp and recompile",
+        )
     cosmology = settings["cosmology"]
     if cosmology["mnu"] != 0.0:
         raise ValueError("the full halo forecast currently requires mnu=0")
@@ -303,8 +347,18 @@ def initialize_forecast(interface, settings, project):
         integration_accuracy=settings["integration_accuracy"],
     )
     interface.init_probes(possible_probes="3x2pt")
-    interface.init_IA(ia_model=0, ia_redshift_evolution=2, ia_code=0)
-    interface.init_bias(bias_model=[0, 0, 0, 0, 0])
+    interface.init_IA(
+        ia_model=0,
+        ia_redshift_evolution=2,
+        ia_code=0,
+    )
+    interface.init_bias(bias_model=[
+        0,
+        0,
+        0,
+        0,
+        0,
+    ])
 
     # The project's n(z) file convention: the interpolant of the histogram,
     # and whether the file's z column holds left bin edges or sample points.
@@ -315,15 +369,19 @@ def initialize_forecast(interface, settings, project):
     )
     interface.init_cosmo_runmode(is_linear=False)
     interface.init_redshift_distributions_from_files(
-        lens_multihisto_file=str(lens_file), lens_ntomo=nlens,
-        source_multihisto_file=str(source_file), source_ntomo=nsource,
+        lens_multihisto_file=str(lens_file),
+        lens_ntomo=nlens,
+        source_multihisto_file=str(source_file),
+        source_ntomo=nsource,
     )
 
     # **tables passes every refined table as a keyword argument named by
     # its key (log10k_2D=..., z_2D=..., and so on).
     interface.set_cosmology(
-        omegam=cosmology["omegam"], omegab=cosmology["omegab"],
-        H0=cosmology["H0"], **tables,
+        omegam=cosmology["omegam"],
+        omegab=cosmology["omegab"],
+        H0=cosmology["H0"],
+        **tables,
     )
 
     # Nuisance state of the forecast: linear bias B1 per lens bin, and zero
@@ -343,13 +401,17 @@ def initialize_forecast(interface, settings, project):
             B1=np.ascontiguousarray(settings["bias"], dtype=float),
             B2=np.ascontiguousarray(higher["bias2"]),
             BS2=np.ascontiguousarray(higher["bias_s2"]),
-            B_MAG=lens_zero, B3nl=lens_zero, BK=lens_zero,
+            B_MAG=lens_zero,
+            B3nl=lens_zero,
+            BK=lens_zero,
         )
     else:
         interface.set_nuisance_bias(
             B1=np.ascontiguousarray(settings["bias"], dtype=float),
-            B2=lens_zero, B_MAG=lens_zero,
-            B3nl=lens_zero, BK=lens_zero,
+            B2=lens_zero,
+            B_MAG=lens_zero,
+            B3nl=lens_zero,
+            BK=lens_zero,
         )
     set_gaussian_model(interface=interface, settings=settings)
     interface.set_nuisance_shear_photoz(bias=source_zero)
@@ -358,7 +420,8 @@ def initialize_forecast(interface, settings, project):
     # the other projects' setters accept only the photo-z shift.
     if "lens_photoz_stretch" in settings:
         interface.set_nuisance_clustering_photoz(
-            bias=lens_zero, stretch=settings["lens_photoz_stretch"],
+            bias=lens_zero,
+            stretch=settings["lens_photoz_stretch"],
         )
     else:
         interface.set_nuisance_clustering_photoz(bias=lens_zero)
@@ -366,8 +429,14 @@ def initialize_forecast(interface, settings, project):
     return tables
 
 
-def compute_forecast(interface, settings, space="real", rows=None,
-                     progress=None, backend=None):
+def compute_forecast(
+    interface,  # already initialized project interface
+    settings,  # resolved project mapping with covariance_accuracy values
+    space="real",  # "real" for angular bins, "fourier" for E-mode bandpowers
+    rows=None,  # optional int32 [nobservable,3] (type,A,B) table
+    progress=None,  # optional callable taking (stage, elapsed_seconds)
+    backend=None,  # None uses notebook wrappers
+):
     """Compute all 3x2pt rows, or a supplied subset, with separate components.
 
     Arguments:
@@ -440,7 +509,8 @@ def compute_forecast(interface, settings, space="real", rows=None,
     nsource = len(settings["source_density_arcmin2"])
     if rows is None:
         rows = observable_rows(
-            nlens=nlens, nsource=nsource,
+            nlens=nlens,
+            nsource=nsource,
             excluded_gammat=settings["excluded_gammat"],
         )
         # One E-mode spectrum supplies both shear correlations in Fourier
@@ -481,7 +551,10 @@ def compute_forecast(interface, settings, space="real", rows=None,
 
     if space == "real":
         result = realspace_covariance(
-            interface=interface, settings=resolved, rows=rows, noise=noise,
+            interface=interface,
+            settings=resolved,
+            rows=rows,
+            noise=noise,
             progress=progress,
         )
         # The plotted coordinate is each bin's geometric center
@@ -492,7 +565,10 @@ def compute_forecast(interface, settings, space="real", rows=None,
         result["coordinate_label"] = r"$\theta\;[\mathrm{arcmin}]$"
     else:
         result = fourier_covariance(
-            interface=interface, settings=resolved, rows=rows, noise=noise,
+            interface=interface,
+            settings=resolved,
+            rows=rows,
+            noise=noise,
             progress=progress,
         )
         first = settings["band_first"]
@@ -523,7 +599,10 @@ def _json_array(value):
     raise TypeError(f"cannot save setting of type {type(value).__name__}")
 
 
-def save_forecast(result, filename):
+def save_forecast(
+    result,  # dict returned by compute_forecast
+    filename,  # output .npz path, outside the likelihood's data directory
+):
     """Write a computed forecast and its resolved settings to a NumPy archive.
 
     Arguments:
@@ -536,7 +615,11 @@ def save_forecast(result, filename):
         and stages_json are text scalars read with json.loads(str(...)).
         Archive CAMB input tables separately when exact input reuse is needed.
     """
-    settings = json.dumps(result["settings"], default=_json_array, allow_nan=False)
+    settings = json.dumps(
+        result["settings"],
+        default=_json_array,
+        allow_nan=False,
+    )
     # compute_forecast always returns the zero-IA Limber mean used by SSC.
     # A result without it is saved with its Gaussian signal in that slot,
     # which equals the SSC mean only for zero-IA Limber Gaussian spectra.

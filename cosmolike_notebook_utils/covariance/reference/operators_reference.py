@@ -20,7 +20,11 @@ import numpy as np
 from scipy.special import eval_jacobi, eval_legendre
 
 
-def angular_operator(edges, multipoles, nquad):
+def angular_operator(
+    edges,  # [nbin+1] increasing bin edges in radians
+    multipoles,  # [nell] integer degrees ell
+    nquad,  # Gauss-Legendre nodes per bin
+):
     """Area-average w, gamma_t and xi+/xi- kernels; rows are +, -, gt, w.
 
     Arguments:
@@ -35,7 +39,11 @@ def angular_operator(edges, multipoles, nquad):
     nquad for wide bins and high ell.
     """
     nodes, weights = np.polynomial.legendre.leggauss(nquad)
-    result = np.zeros((4, len(edges)-1, len(multipoles)))
+    result = np.zeros((
+        4,
+        len(edges)-1,
+        len(multipoles),
+    ))
     # zip pairs each lower edge with the next one; enumerate adds the bin
     # index as row.
     for row, (lower, upper) in enumerate(zip(edges[:-1], edges[1:])):
@@ -50,24 +58,45 @@ def angular_operator(edges, multipoles, nquad):
         for index, ell in enumerate(multipoles):
             normalization = (2*ell+1)/(4*np.pi)
             result[3, row, index] = normalization*np.dot(
-                measure, eval_legendre(ell, cosine)
+                measure,
+                eval_legendre(ell, cosine),
             )
             if ell < 2:
                 continue
             # Small Wigner d^ell_22, d^ell_2,-2 and d^ell_20 in Jacobi form,
             # with half-angle powers and polynomials P^(a,b)_{ell-2}.
-            plus = cosine_half**4*eval_jacobi(ell-2, 0, 4, cosine)
-            minus = sine_half**4*eval_jacobi(ell-2, 4, 0, cosine)
+            plus = cosine_half**4*eval_jacobi(
+                ell-2,
+                0,
+                4,
+                cosine,
+            )
+            minus = sine_half**4*eval_jacobi(
+                ell-2,
+                4,
+                0,
+                cosine,
+            )
             tangential = sine_half**2*cosine_half**2
             tangential *= np.sqrt((ell+2)*(ell+1)/(ell*(ell-1)))
-            tangential *= eval_jacobi(ell-2, 2, 2, cosine)
+            tangential *= eval_jacobi(
+                ell-2,
+                2,
+                2,
+                cosine,
+            )
             result[0, row, index] = normalization*np.dot(measure, plus)
             result[1, row, index] = normalization*np.dot(measure, minus)
             result[2, row, index] = normalization*np.dot(measure, tangential)
     return result
 
 
-def wigner_factorial(ell, first, second, theta):
+def wigner_factorial(
+    ell,  # angular multipole
+    first,  # first Wigner spin index
+    second,  # second Wigner spin index
+    theta,  # angular separation in radians
+):
     """Return the small Wigner d^ell_{first,second}(theta) from its factorial sum.
 
     Factorials are exact Python integers; every other operation is mpmath,
@@ -84,7 +113,7 @@ def wigner_factorial(ell, first, second, theta):
     factorial = math.factorial
     normalization = mp.sqrt(
         factorial(ell+first)*factorial(ell-first)
-        *factorial(ell+second)*factorial(ell-second)
+        *factorial(ell+second)*factorial(ell-second),
     )
     cosine = mp.cos(theta/2)
     sine = mp.sin(theta/2)
@@ -99,7 +128,13 @@ def wigner_factorial(ell, first, second, theta):
     return total
 
 
-def high_precision_bin(lower, upper, ell, first, second):
+def high_precision_bin(
+    lower,  # lower angular-bin edge
+    upper,  # upper angular-bin edge
+    ell,  # angular multipole
+    first,  # first Wigner spin index
+    second,  # second Wigner spin index
+):
     """Integrate the factorial rotation matrix at 60 digits for one bin.
 
     Arguments: lower, upper = bin edges in radians; ell, first, second as
@@ -115,7 +150,11 @@ def high_precision_bin(lower, upper, ell, first, second):
         width = 2*mp.sin((upper+lower)/2)*mp.sin((upper-lower)/2)
         integral = mp.quad(
             lambda theta: mp.sin(theta)*wigner_factorial(
-                ell=ell, first=first, second=second, theta=theta
-            ), [lower, upper],
+                ell=ell,
+                first=first,
+                second=second,
+                theta=theta,
+            ),
+            [lower, upper],
         )
         return float((2*ell+1)*integral/(4*mp.pi*width))

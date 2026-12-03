@@ -103,7 +103,12 @@ class bacco_bispectrum(Theory):
         """Expose a response product, leaving matter_bispectrum to its producer."""
         return ["baryon_response"]
 
-    def calculate(self, state, want_derived=True, **params_values_dict):
+    def calculate(
+        self,
+        state,  # Cobaya state receiving the theory calculation
+        want_derived=True,  # request for derived theory parameters
+        **params_values_dict,  # sampled parameter values supplied by Cobaya
+    ):
         """Prepare total-matter P/B ratios from the current solved CAMB state.
 
         The saved result contains the native uniform tables and their model

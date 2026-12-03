@@ -51,8 +51,28 @@ import numpy as np
 
 # (report tag, photoz_interpolation_type, photoz_zmid_convention); the
 # first entry is the default every other setting is compared with
-SETTINGS = (("cspline/Z_LOW (default)", 0, 0), ("linear", 1, 0),
-            ("steffen", 2, 0), ("Z_MID", 0, 1))
+SETTINGS = (
+    (
+        "cspline/Z_LOW (default)",
+        0,
+        0,
+    ),
+    (
+        "linear",
+        1,
+        0,
+    ),
+    (
+        "steffen",
+        2,
+        0,
+    ),
+    (
+        "Z_MID",
+        0,
+        1,
+    ),
+)
 
 # The fixed y half-ranges of the two figures: a fractional difference
 # grows without bound where the reference signal crosses zero, and a
@@ -69,7 +89,10 @@ ZMID_YLIM = 4.0
 INTERP_YLIM = 8.0
 
 
-def _datavectors(u, example):
+def _datavectors(
+    u,  # the project's cocoa_test_utils module
+    example,  # the key of u.EXAMPLES to evaluate
+):
     """Return the printed theory vector under each setting, keyed by tag.
 
     Builds one model per SETTINGS entry on the frozen fiducial, with
@@ -86,7 +109,11 @@ def _datavectors(u, example):
     vectors_dir = tempfile.mkdtemp(prefix="photoz_conventions_fig_")
     out = {}
     try:
-        for tag, interp, zmid in SETTINGS:
+        for (
+            tag,
+            interp,
+            zmid,
+        ) in SETTINGS:
             print(f"building model ({example}, NLA, {tag}) ...",
                   flush=True)
             info = u.load_frozen_info(example, tatt=False)
@@ -98,7 +125,11 @@ def _datavectors(u, example):
             block["print_datavector"] = True
             block["print_datavector_file"] = path
             model = u.make_model(info)
-            point = u.build_point(model, example, tatt=False)
+            point = u.build_point(
+                model,
+                example,
+                tatt=False,
+            )
             u.evaluate_chi2(model, point)
             out[tag] = u._load_datavector(path)
     finally:
@@ -106,8 +137,19 @@ def _datavectors(u, example):
     return out
 
 
-def _plot(curves, path, title, grid, x, x_label, y_label, real,
-          panel_fontsize, scale, ylim):
+def _plot(
+    curves,  # {label: per-pair curve data}
+    path,  # the PNG path to write
+    title,  # figure title
+    grid,  # (nrows, ncols) of the panel grid
+    x,  # the angular-bin or band centers
+    x_label,  # the x-axis label of the bottom row
+    y_label,  # the y-axis label of the first column
+    real,  # True for xi_pm curves
+    panel_fontsize,  # the font size of the per-panel pair label
+    scale,  # factor applied to the fractions before plotting (100 for percent)
+    ylim,  # limits on the displayed vertical coordinate
+):
     """Draw one grid of glued panels, one per source pair, and save it.
 
     The layout of the notebook plotters: the source pairs (i <= j)
@@ -152,10 +194,14 @@ def _plot(curves, path, title, grid, x, x_label, y_label, real,
     # the figure height follows the row count (the widths the
     # projects always used: 7 for two rows, 9 for three, 16 beyond)
     height = {2: 7, 3: 9}.get(nrows, 16)
-    fig, axes = plt.subplots(nrows=nrows, ncols=ncols,
-                             figsize=(20, height),
-                             sharex=True, sharey=True,
-                             gridspec_kw={"wspace": 0, "hspace": 0})
+    fig, axes = plt.subplots(
+        nrows=nrows,
+        ncols=ncols,
+        figsize=(20, height),
+        sharex=True,
+        sharey=True,
+        gridspec_kw={"wspace": 0, "hspace": 0},
+    )
     cm = plt.get_cmap("gist_rainbow")
     # axes.ravel() lists the panels row by row; panel p shows pair p.
     # Only panel 0 labels its curves, so the legend lists each once.
@@ -165,19 +211,43 @@ def _plot(curves, path, title, grid, x, x_label, y_label, real,
             color = cm(q / max(len(curves) - 1, 1) * 0.8)
             if real:
                 dp, dm = data
-                ax.semilogx(x, scale * dp[p], color=color, lw=1.6,
-                            label=rf"$\xi_+$: {label}"
-                            if p == 0 else None)
-                ax.semilogx(x, scale * dm[p], color=color, lw=1.6,
-                            ls="--",
-                            label=rf"$\xi_-$: {label}"
-                            if p == 0 else None)
+                ax.semilogx(
+                    x,
+                    scale * dp[p],
+                    color=color,
+                    lw=1.6,
+                    label=rf"$\xi_+$: {label}"
+                            if p == 0 else None,
+                )
+                ax.semilogx(
+                    x,
+                    scale * dm[p],
+                    color=color,
+                    lw=1.6,
+                    ls="--",
+                    label=rf"$\xi_-$: {label}"
+                            if p == 0 else None,
+                )
             else:
-                ax.semilogx(x, scale * data[p], color=color, lw=1.6,
-                            label=label if p == 0 else None)
-        ax.axhline(0.0, color="k", lw=0.5)
-        ax.text(0.08, 0.85, f"$({i+1},{j+1})$",
-                transform=ax.transAxes, fontsize=panel_fontsize)
+                ax.semilogx(
+                    x,
+                    scale * data[p],
+                    color=color,
+                    lw=1.6,
+                    label=label if p == 0 else None,
+                )
+        ax.axhline(
+            0.0,
+            color="k",
+            lw=0.5,
+        )
+        ax.text(
+            0.08,
+            0.85,
+            f"$({i+1},{j+1})$",
+            transform=ax.transAxes,
+            fontsize=panel_fontsize,
+        )
         # the bottom row carries the x labels; p + ncols >= npair
         # also catches a panel whose below-neighbor is switched off
         if p + ncols >= len(pairs):
@@ -192,14 +262,27 @@ def _plot(curves, path, title, grid, x, x_label, y_label, real,
         axes.ravel()[0].set_ylim(-ylim, ylim)
     axes.ravel()[0].legend(fontsize=9, loc="lower left")
     fig.suptitle(title, fontsize=17)
-    fig.savefig(path, dpi=120, bbox_inches="tight")
+    fig.savefig(
+        path,
+        dpi=120,
+        bbox_inches="tight",
+    )
     plt.close(fig)
     print(f"wrote {os.path.basename(path)}")
 
 
-def photoz_convention_figures(u, out_dir, kind, ntomo, nlen,
-                              x_min, x_max, mask_file,
-                              grid, example="example1"):
+def photoz_convention_figures(
+    u,  # the project's cocoa_test_utils module
+    out_dir,  # the folder the PNG files go into
+    kind,  # "real" (xi_pm over theta) or "fourier" (C_l over the bands)
+    ntomo,  # the number of source tomographic bins
+    nlen,  # angular bins (real) or bands (fourier) per block
+    x_min,  # the lower edge of the angular range
+    x_max,  # the upper edge, same units
+    mask_file,  # the scale-cut mask of the frozen contract
+    grid,  # (nrows, ncols) of the panel grid; the pairs fill it row by row
+    example="example1",  # the key of u.EXAMPLES to evaluate
+):
     """Evaluate the four settings and write the two figures.
 
     The vector layout is assumed, not read from the data: shear
@@ -251,7 +334,11 @@ def photoz_convention_figures(u, out_dir, kind, ntomo, nlen,
     nblock = npair * nlen
 
     real = kind == "real"
-    edges = np.geomspace(x_min, x_max, nlen + 1)
+    edges = np.geomspace(
+        x_min,
+        x_max,
+        nlen + 1,
+    )
     if real:
         # the area-weighted centers of the log-spaced bins,
         # (2/3)(t_max^3 - t_min^3)/(t_max^2 - t_min^2) per bin, the
@@ -276,8 +363,11 @@ def photoz_convention_figures(u, out_dir, kind, ntomo, nlen,
         for s in range(2 if real else 1):
             sl = slice(s * nblock, (s + 1) * nblock)
             with np.errstate(divide="ignore", invalid="ignore"):
-                d = np.where(mask[sl] > 0, cur[sl] / ref[sl] - 1.0,
-                             np.nan)
+                d = np.where(
+                    mask[sl] > 0,
+                    cur[sl] / ref[sl] - 1.0,
+                    np.nan,
+                )
             out.append(d.reshape(npair, nlen))
         return tuple(out) if real else out[0]
 
@@ -295,18 +385,34 @@ def photoz_convention_figures(u, out_dir, kind, ntomo, nlen,
         y_label_1em4 = rf"$\Delta C_\ell/C_\ell$ [{y_unit_1em4}]"
     panel_fontsize = 15 if real else 13
 
-    _plot({"Z_MID": frac("Z_MID")},
-          os.path.join(out_dir, f"photoz_zmid_{suffix}.png"),
-          f"{project} cosmic shear: n(z) z-column read as Z_MID "
-          "instead of Z_LOW (frozen fiducial)",
-          grid, x, x_label, y_label_pct, real, panel_fontsize,
-          scale=100.0, ylim=ZMID_YLIM)
-    _plot({"linear": frac("linear"), "steffen": frac("steffen")},
-          os.path.join(out_dir, f"photoz_interp_{suffix}.png"),
-          f"{project} cosmic shear: linear and Steffen n(z) "
-          "interpolation vs cubic spline (frozen fiducial)",
-          grid, x, x_label, y_label_1em4, real, panel_fontsize,
-          scale=1.0e4, ylim=INTERP_YLIM)
+    _plot(
+        {"Z_MID": frac("Z_MID")},
+        os.path.join(out_dir, f"photoz_zmid_{suffix}.png"),
+        f"{project} cosmic shear: n(z) z-column read as Z_MID "
+        "instead of Z_LOW (frozen fiducial)",
+        grid,
+        x,
+        x_label,
+        y_label_pct,
+        real,
+        panel_fontsize,
+        scale=100.0,
+        ylim=ZMID_YLIM,
+    )
+    _plot(
+        {"linear": frac("linear"), "steffen": frac("steffen")},
+        os.path.join(out_dir, f"photoz_interp_{suffix}.png"),
+        f"{project} cosmic shear: linear and Steffen n(z) "
+        "interpolation vs cubic spline (frozen fiducial)",
+        grid,
+        x,
+        x_label,
+        y_label_1em4,
+        real,
+        panel_fontsize,
+        scale=1.0e4,
+        ylim=INTERP_YLIM,
+    )
 
 
 # ---- the N-random-models figure ---------------------------------------------
@@ -323,7 +429,10 @@ NMODELS_DELTA_FLOOR = 1.0e-6
 NMODELS_COLOR_CEILING = 100.0
 
 
-def random_models_amplitude(point, fiducial):
+def random_models_amplitude(
+    point,  # the drawn {parameter name: value} point
+    fiducial,  # the frozen {parameter name: value} point, with the same names
+):
     """Return the largest clustering-amplitude ratio of one drawn point.
 
     For linear, density-only galaxy clustering at fixed shape, the
@@ -370,10 +479,19 @@ def saved_nmodels_fisher_panel(path):
     return contours["panels"]["omegam"]
 
 
-def random_models_triangle(points, deltas, fiducial, path, limit,
-                           colorbarlabel, held=None, label=None,
-                           color_ceiling=NMODELS_COLOR_CEILING,
-                           data_path=None, fisher_panel=None):
+def random_models_triangle(
+    points,  # the drawn points
+    deltas,  # the per-model delta chi2 floats, in the same order
+    fiducial,  # the frozen {parameter name: value} point
+    path,  # the PNG path to write
+    limit,  # the delta chi2 of the dashed line
+    colorbarlabel,  # the text of the color bar
+    held=None,  # results retained from the earlier evaluation
+    label=None,  # None, or the text naming the case
+    color_ceiling=NMODELS_COLOR_CEILING,  # upper delta chi-squared color limit
+    data_path=None,  # file containing the selected cosmological points
+    fisher_panel=None,  # Fisher contour information shown on the figure
+):
     """Draw the N-random-models delta chi2 as an Omega_m - amplitude triangle.
 
     The figure examines how the numerical error of a point associates
@@ -449,18 +567,23 @@ def random_models_triangle(points, deltas, fiducial, path, limit,
     if len(points) != len(deltas):
         raise ValueError(
             f"{len(points)} points but {len(deltas)} delta chi2 values: "
-            "pass one delta per drawn point, in model order")
+            "pass one delta per drawn point, in model order",
+        )
     delta_values = np.array(deltas, dtype=float)
     if not np.all(np.isfinite(delta_values)):
         raise ValueError(
             f"non-finite delta chi2 among {deltas}: every model must "
-            "evaluate before the figure is drawn")
+            "evaluate before the figure is drawn",
+        )
     if "omegam" not in points[0]:
         raise ValueError(
             f"the points do not sample omegam (names {list(points[0])}): "
-            "the figure needs the drawn matter density")
+            "the figure needs the drawn matter density",
+        )
     if not np.isfinite(color_ceiling) or color_ceiling <= 0.0:
-        raise ValueError(f"color_ceiling must be positive and finite, got {color_ceiling}")
+        raise ValueError(
+            f"color_ceiling must be positive and finite, got {color_ceiling}",
+        )
     # The expected input is the quadratic form of the docstring,
     # negative only by round-off. abs() and the floor are display
     # operations for the log axes; they would also silently flip a
@@ -480,7 +603,11 @@ def random_models_triangle(points, deltas, fiducial, path, limit,
     delta_low = min(float(np.min(delta_plot)), limit) / 3.0
     delta_high = max(float(np.max(delta_plot)), limit) * 3.0
     color_low = min(float(np.min(delta_plot)), color_ceiling / 10.0)
-    norm = LogNorm(vmin=color_low, vmax=color_ceiling, clip=True)
+    norm = LogNorm(
+        vmin=color_low,
+        vmax=color_ceiling,
+        clip=True,
+    )
     if held is None:
         held_mask = np.zeros(len(points), dtype=bool)
     else:
@@ -489,31 +616,80 @@ def random_models_triangle(points, deltas, fiducial, path, limit,
     # edge color, legend label). argsort lists a kind's models from the
     # smallest delta to the largest, so the largest land on top.
     kinds = []
-    for mask, marker, edge, kind_label in (
-            (~held_mask, "o", "white", "all box-prior parameters drawn"),
-            (held_mask, "D", "black", "hold list reset to the frozen point")):
+    for (
+        mask,
+        marker,
+        edge,
+        kind_label,
+    ) in (
+        (
+            ~held_mask,
+            "o",
+            "white",
+            "all box-prior parameters drawn",
+        ),
+        (
+            held_mask,
+            "D",
+            "black",
+            "hold list reset to the frozen point",
+        ),
+    ):
         indices = np.nonzero(mask)[0]
         if len(indices) == 0:
             continue
         indices = indices[np.argsort(delta_plot[indices])]
-        kinds.append((indices, marker, edge, kind_label))
+        kinds.append((
+            indices,
+            marker,
+            edge,
+            kind_label,
+        ))
 
-    def scatter_kinds(ax, x_values, y_values):
+    def scatter_kinds(
+        ax,  # Matplotlib axis receiving the points
+        x_values,  # horizontal coordinates of the points
+        y_values,  # vertical coordinates of the points
+    ):
         """Draw every kind of model at (x, y); return the last mappable."""
         mappable = None
-        for indices, marker, edge, kind_label in kinds:
-            mappable = ax.scatter(x_values[indices], y_values[indices],
-                                  c=delta_plot[indices], cmap="viridis",
-                                  norm=norm, s=55, marker=marker,
-                                  edgecolors=edge, linewidths=0.6)
+        for (
+            indices,
+            marker,
+            edge,
+            kind_label,
+        ) in kinds:
+            mappable = ax.scatter(
+                x_values[indices],
+                y_values[indices],
+                c=delta_plot[indices],
+                cmap="viridis",
+                norm=norm,
+                s=55,
+                marker=marker,
+                edgecolors=edge,
+                linewidths=0.6,
+            )
         return mappable
 
-    def delta_panel(ax, x_values):
+    def delta_panel(
+        ax,  # Matplotlib axis receiving the points
+        x_values,  # horizontal coordinates of the points
+    ):
         """One diagonal panel: delta chi2 against one quantity."""
-        mappable = scatter_kinds(ax, x_values, delta_plot)
+        mappable = scatter_kinds(
+            ax,
+            x_values,
+            delta_plot,
+        )
         ax.set_yscale("log")
         ax.set_ylim(delta_low, delta_high)
-        ax.axhline(limit, color="0.5", linestyle="--", linewidth=1.0)
+        ax.axhline(
+            limit,
+            color="0.5",
+            linestyle="--",
+            linewidth=1.0,
+        )
         ax.grid(alpha=0.3)
         return mappable
 
@@ -523,7 +699,12 @@ def random_models_triangle(points, deltas, fiducial, path, limit,
         ax.set_xlabel(omegam_label, fontsize=13)
         ax.set_ylabel(r"$\Delta\chi^2$", fontsize=13)
         # extend="max" draws the triangle that marks the saturation
-        colorbar = fig.colorbar(mappable, ax=ax, pad=0.02, extend="max")
+        colorbar = fig.colorbar(
+            mappable,
+            ax=ax,
+            pad=0.02,
+            extend="max",
+        )
         legend_axes = ax
         legend_place = "upper left"
         title_height = 0.98
@@ -532,15 +713,23 @@ def random_models_triangle(points, deltas, fiducial, path, limit,
         spacing = {"wspace": 0.06, "hspace": 0.06}
         if fisher_panel is not None:
             spacing = {"wspace": 0.26, "hspace": 0.25}
-        fig, axes = plt.subplots(nrows=2, ncols=2, figsize=(9.5, 9),
-                                 gridspec_kw=spacing)
+        fig, axes = plt.subplots(
+            nrows=2,
+            ncols=2,
+            figsize=(9.5, 9),
+            gridspec_kw=spacing,
+        )
         # top left: delta chi2 against Omega_m, sharing the x range of
         # the plane below it
         delta_panel(axes[0][0], omegam)
         axes[0][0].set_ylabel(r"$\Delta\chi^2$", fontsize=13)
         axes[0][0].tick_params(labelbottom=False)
         # bottom left: the Omega_m - amplitude plane
-        mappable = scatter_kinds(axes[1][0], omegam, amplitude)
+        mappable = scatter_kinds(
+            axes[1][0],
+            omegam,
+            amplitude,
+        )
         axes[1][0].set_xlabel(omegam_label, fontsize=13)
         axes[1][0].set_ylabel(amplitude_label, fontsize=13)
         axes[1][0].grid(alpha=0.3)
@@ -553,68 +742,138 @@ def random_models_triangle(points, deltas, fiducial, path, limit,
         if fisher_panel is None:
             # The upper-right corner holds the shared color bar.
             axes[0][1].axis("off")
-            colorbar_axes = fig.add_axes([0.60, 0.58, 0.03, 0.30])
+            colorbar_axes = fig.add_axes([
+                0.60,
+                0.58,
+                0.03,
+                0.30,
+            ])
             title_height = 0.93
         else:
             # The saved contour coordinates are Ωm and 10⁹ Aₛ. The
             # other parameter plane retains the sampled galaxy biases.
             axis = axes[0][1]
             primordial_amplitude = np.array([point["As_1e9"] for point in points])
-            scatter_kinds(axis, omegam, primordial_amplitude)
-            for level, segments, linestyle, width in zip(
-                ("95%", "68%"), fisher_panel, ("--", "-"), (1.4, 1.8), strict=True,
+            scatter_kinds(
+                axis,
+                omegam,
+                primordial_amplitude,
+            )
+            for (
+                level,
+                segments,
+                linestyle,
+                width,
+            ) in zip(
+                ("95%", "68%"),
+                fisher_panel,
+                ("--", "-"),
+                (1.4, 1.8),
+                strict=True,
             ):
                 visible = [segment for segment in segments if len(segment)]
                 for index, segment in enumerate(visible):
                     coordinates = np.asarray(segment, dtype=float)
                     axis.plot(
-                        coordinates[:, 0], coordinates[:, 1],
-                        color="0.25", linewidth=width, linestyle=linestyle,
+                        coordinates[:, 0],
+                        coordinates[:, 1],
+                        color="0.25",
+                        linewidth=width,
+                        linestyle=linestyle,
                         label=level if index == 0 else None,
                     )
             axis.set_xlabel(omegam_label, fontsize=13)
             axis.set_ylabel(r"$10^9 A_\mathrm{s}$", fontsize=13)
             axis.legend(
-                loc="lower right", bbox_to_anchor=(1, 1.01), ncol=2,
-                frameon=False, fontsize=10,
+                loc="lower right",
+                bbox_to_anchor=(1, 1.01),
+                ncol=2,
+                frameon=False,
+                fontsize=10,
             )
             fig.subplots_adjust(right=0.84, top=0.87)
-            colorbar_axes = fig.add_axes([0.91, 0.30, 0.023, 0.40])
+            colorbar_axes = fig.add_axes([
+                0.91,
+                0.30,
+                0.023,
+                0.40,
+            ])
             title_height = 0.96
-        colorbar = fig.colorbar(mappable, cax=colorbar_axes,
-                                extend="max")
+        colorbar = fig.colorbar(
+            mappable,
+            cax=colorbar_axes,
+            extend="max",
+        )
         # the legend sits in the same empty corner, under the color bar
         legend_axes = axes[0][1]
         legend_place = "lower left"
     colorbar.set_label(colorbarlabel, fontsize=12)
     if label is not None:
-        fig.suptitle(label, fontsize=13, y=title_height)
+        fig.suptitle(
+            label,
+            fontsize=13,
+            y=title_height,
+        )
     if len(kinds) > 1:
         # the legend names the two kinds by their markers alone (gray,
         # since the color is the delta chi2)
         handles = []
-        for indices, marker, edge, kind_label in kinds:
-            handles.append(Line2D([], [], linestyle="", marker=marker,
-                                  markersize=8, markerfacecolor="0.6",
-                                  markeredgecolor=edge, label=kind_label))
+        for (
+            indices,
+            marker,
+            edge,
+            kind_label,
+        ) in kinds:
+            handles.append(
+                Line2D(
+                    [],
+                    [],
+                    linestyle="",
+                    marker=marker,
+                    markersize=8,
+                    markerfacecolor="0.6",
+                    markeredgecolor=edge,
+                    label=kind_label,
+                ),
+            )
         if fisher_panel is None or not has_amplitude:
-            legend_axes.legend(handles=handles, loc=legend_place,
-                               frameon=False, fontsize=10)
+            legend_axes.legend(
+                handles=handles,
+                loc=legend_place,
+                frameon=False,
+                fontsize=10,
+            )
         else:
             fig.legend(
-                handles=handles, loc="lower left", bbox_to_anchor=(0.12, 0.87),
-                frameon=False, fontsize=9,
+                handles=handles,
+                loc="lower left",
+                bbox_to_anchor=(0.12, 0.87),
+                frameon=False,
+                fontsize=9,
             )
     dpi = 180 if fisher_panel is not None else 110
-    fig.savefig(path, dpi=dpi, bbox_inches="tight")
+    fig.savefig(
+        path,
+        dpi=dpi,
+        bbox_inches="tight",
+    )
     plt.close(fig)
     print(f"wrote {path}")
     if data_path is not None:
         if has_amplitude:
-            values = np.column_stack((omegam, amplitudes, delta_values))
+            values = np.column_stack((
+                omegam,
+                amplitudes,
+                delta_values,
+            ))
             header = "omegam max_As_b2_ratio delta_chi2"
         else:
             values = np.column_stack((omegam, delta_values))
             header = "omegam delta_chi2"
-        np.savetxt(fname=data_path, X=values, fmt="%.17g", header=header)
+        np.savetxt(
+            fname=data_path,
+            X=values,
+            fmt="%.17g",
+            header=header,
+        )
         print(f"wrote {data_path}")

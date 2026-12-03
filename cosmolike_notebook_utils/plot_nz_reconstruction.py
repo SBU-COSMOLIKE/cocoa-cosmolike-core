@@ -20,7 +20,11 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 
-def plot_nz_four_reconstructions(report_file, arrays_file, output_file):
+def plot_nz_four_reconstructions(
+    report_file,  # path to the numerical comparison report
+    arrays_file,  # NPZ with original redshift edges
+    output_file,  # PNG path. Its parent directory must already exist
+):
     """Plot compiled original/3/5/7 curves and their redistribution of bin mass.
 
     The left panel zooms into one actual survey histogram edge. The right
@@ -90,7 +94,11 @@ def plot_nz_four_reconstructions(report_file, arrays_file, output_file):
         "#3567b5",
         "#a23d99",
     )
-    fig, axes = plt.subplots(nrows=1, ncols=2, figsize=(14.2, 5.1))
+    fig, axes = plt.subplots(
+        nrows=1,
+        ncols=2,
+        figsize=(14.2, 5.1),
+    )
     with np.load(file=arrays_file) as arrays:
         edges = arrays[sample + "_original_edges"]
         # 2. Locate the sharpest input transition within that distribution.
@@ -114,9 +122,20 @@ def plot_nz_four_reconstructions(report_file, arrays_file, output_file):
         # its right boundary. The project README gives a concrete example.
         left = max(0, cell - 2)
         right = min(heights.size, cell + 3)
-        axes[0].stairs(values=heights, edges=edges, fill=True, color="0.6", alpha=.22,
-                       label="Input histogram")
-        axes[0].stairs(values=heights, edges=edges, color="0.45", linewidth=.8)
+        axes[0].stairs(
+            values=heights,
+            edges=edges,
+            fill=True,
+            color="0.6",
+            alpha=.22,
+            label="Input histogram",
+        )
+        axes[0].stairs(
+            values=heights,
+            edges=edges,
+            color="0.45",
+            linewidth=.8,
+        )
         # The audit sampled every C reader densely on this SAME window
         # (_sample_histogram_edge in cocoa_nz_testing.py). Draw those values
         # directly; another Python spline would alter the measured curves.
@@ -129,7 +148,13 @@ def plot_nz_four_reconstructions(report_file, arrays_file, output_file):
             z = arrays[prefix + "_zoom_z"]
             density = arrays[prefix + "_zoom_density"]
             # Matplotlib's plot requires x then y as positional arguments.
-            axes[0].plot(z, density, color=colour, linewidth=2, label=label)
+            axes[0].plot(
+                z,
+                density,
+                color=colour,
+                linewidth=2,
+                label=label,
+            )
             plotted_values.append(density)
         # Include the histogram and all four curves when setting the
         # vertical range, with a small margin. Negative ringing and endpoint
@@ -184,16 +209,33 @@ def plot_nz_four_reconstructions(report_file, arrays_file, output_file):
         label = labels[curve_index]
         colour = colours[curve_index]
         bar_positions = positions + offsets[curve_index]
-        axes[1].bar(x=bar_positions, height=values_by_arm[arm], width=.18,
-                    color=colour, label=label)
-    axes[1].set_xticks(ticks=positions, labels=bin_labels, rotation=60, fontsize=8)
+        axes[1].bar(
+            x=bar_positions,
+            height=values_by_arm[arm],
+            width=.18,
+            color=colour,
+            label=label,
+        )
+    axes[1].set_xticks(
+        ticks=positions,
+        labels=bin_labels,
+        rotation=60,
+        fontsize=8,
+    )
     axes[1].set_xlabel("Tomographic distribution: S = source, L = lens")
     axes[1].set_ylabel("Redistributed probability [%]")
     axes[1].set_title("Redistribution among original histogram cells")
     axes[1].legend(fontsize=8.5)
     axes[1].grid(axis="y", alpha=.15)
-    fig.suptitle(report["project_label"] + " · four interpretations of the same n(z)",
-                 fontsize=16)
-    fig.tight_layout(rect=(0, 0, 1, .93))
+    fig.suptitle(
+        report["project_label"] + " · four interpretations of the same n(z)",
+        fontsize=16,
+    )
+    fig.tight_layout(rect=(
+        0,
+        0,
+        1,
+        .93,
+    ))
     fig.savefig(fname=output_file, dpi=180)
     plt.close(fig)

@@ -35,7 +35,11 @@ def digest(*, path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def environment(*, project, threads):
+def environment(
+    *,
+    project,  # project tree holding the copied Python code and test inputs
+    threads,  # OpenMP workers, from one to six
+):
     """This helper selects copied project sources and bounded worker counts.
 
     BLAS libraries each receive one worker; OpenMP receives the requested
@@ -48,8 +52,11 @@ def environment(*, project, threads):
         None. Updates this process's environment and Python import search path.
     """
     for name in (
-        "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS",
-        "BLIS_NUM_THREADS", "NUMEXPR_NUM_THREADS",
+        "OPENBLAS_NUM_THREADS",
+        "MKL_NUM_THREADS",
+        "VECLIB_MAXIMUM_THREADS",
+        "BLIS_NUM_THREADS",
+        "NUMEXPR_NUM_THREADS",
     ):
         os.environ[name] = "1"
     os.environ["OMP_NUM_THREADS"] = str(threads)
@@ -71,14 +78,19 @@ def harness(*, project):
         The loaded harness module.
     """
     spec = importlib.util.spec_from_file_location(
-        "des_3pcf_cocoa_test_utils", project / "tests/cocoa_test_utils.py"
+        "des_3pcf_cocoa_test_utils",
+        project / "tests/cocoa_test_utils.py",
     )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-def freeze(*, project, output):
+def freeze(
+    *,
+    project,  # copied project tree defining the input examples
+    output,  # destination NPZ archive; its neighboring JSON records hashes
+):
     """This function saves controlled inputs before comparing two builds.
 
     The fixture functions provide small numerical examples. Saving their
@@ -104,11 +116,23 @@ def freeze(*, project, output):
         arrays["feedback__" + name] = np.asarray(value)
     arrays["omega_m_z"] = np.full(shape=arrays["physical__z"].shape,
                                  fill_value=0.3)
-    arrays["angular"] = np.array([[120.0, 180.0, 250.0]])
-    arrays["sides"] = np.array([[0.3, 0.4, 0.5]])
+    arrays["angular"] = np.array([[
+        120.0,
+        180.0,
+        250.0,
+    ]])
+    arrays["sides"] = np.array([[
+        0.3,
+        0.4,
+        0.5,
+    ]])
     arrays["redshifts"] = np.array([0.4])
     arrays["ell"] = np.array([120.0, 250.0])
-    arrays["triplet"] = np.array([0, 1, 0], dtype=np.int32)
+    arrays["triplet"] = np.array([
+        0,
+        1,
+        0,
+    ], dtype=np.int32)
     arrays["pair"] = np.array([0, 1], dtype=np.int32)
     arrays["A1"] = np.array([0.4, -0.2])
     arrays["A2"] = np.array([0.7, 0.3])
@@ -131,7 +155,12 @@ def freeze(*, project, output):
         "default_power_mode": 1,
         "ct_mode": 0,
         "suppress_only": 0,
-        "nla_zero_fields": ["a2", "bta", "ct", "fb"],
+        "nla_zero_fields": [
+            "a2",
+            "bta",
+            "ct",
+            "fb",
+        ],
         "nla_zero_value": 0.0,
     }
     arrays["controls_json"] = np.asarray(json.dumps(controls, sort_keys=True))
@@ -143,7 +172,14 @@ def freeze(*, project, output):
     output.with_suffix(".json").write_text(json.dumps(record, indent=2) + "\n")
 
 
-def capture(*, project, interface, inputs, output, threads):
+def capture(
+    *,
+    project,  # copied project Python/test tree
+    interface,  # directory containing the selected compiled extension
+    inputs,  # previously saved NPZ containing all physical inputs
+    output,  # output NPZ; a neighboring JSON records identities and controls
+    threads,  # OpenMP workers, from one to six
+):
     """This function evaluates each state from the previously saved inputs.
 
     Each process imports one explicitly selected extension. The model build
@@ -173,7 +209,11 @@ def capture(*, project, interface, inputs, output, threads):
         for name in archive.files:
             frozen[name] = np.array(archive[name], copy=True)
     dictionaries = {}
-    for prefix in ("physical", "baseline", "feedback"):
+    for prefix in (
+        "physical",
+        "baseline",
+        "feedback",
+    ):
         values = {}
         for name, value in frozen.items():
             if name.startswith(prefix + "__"):
@@ -187,11 +227,20 @@ def capture(*, project, interface, inputs, output, threads):
     records = []
     controls = json.loads(frozen["controls_json"].item())
     core = compiled.core
-    phases = ("initial", "changed_ia", "restored_ia", "amplitude",
-              "prescription", "restored")
+    phases = (
+        "initial",
+        "changed_ia",
+        "restored_ia",
+        "amplitude",
+        "prescription",
+        "restored",
+    )
     for supplied in (False, True):
-        install_bridge(compiled=compiled, inputs=dictionaries["physical"],
-                       install_scalars=True)
+        install_bridge(
+            compiled=compiled,
+            inputs=dictionaries["physical"],
+            install_scalars=True,
+        )
         core.set_cosmological_parameters(
             omega_matter=controls["bridge_omega_m"],
             omega_baryon=controls["bridge_omega_b"],
@@ -201,7 +250,8 @@ def capture(*, project, interface, inputs, output, threads):
         core.set_resolution(
             kernel_nz=controls["kernel_nz"],
             source_readers=controls["source_readers"],
-            table_boost=controls["table_boost"], fit_nz=controls["fit_nz"],
+            table_boost=controls["table_boost"],
+            fit_nz=controls["fit_nz"],
         )
         if supplied:
             core.set_baseline_bispectrum(
@@ -221,23 +271,33 @@ def capture(*, project, interface, inputs, output, threads):
             power_mode = controls["default_power_mode"]
             if phase == "prescription":
                 power_mode = controls["changed_power_mode"]
-            core.init_IA(ia_model=controls["ia_model"],
-                         ia_redshift_evolution=controls["ia_redshift_evolution"])
-            core.set_nuisance_ia(A1=first, A2=frozen["A2"], B_TA=frozen["BTA"])
+            core.init_IA(
+                ia_model=controls["ia_model"],
+                ia_redshift_evolution=controls["ia_redshift_evolution"],
+            )
+            core.set_nuisance_ia(
+                A1=first,
+                A2=frozen["A2"],
+                B_TA=frozen["BTA"],
+            )
             core.set_nuisance_ia_ct(ct=float(frozen["ct"]))
-            core.set_prescriptions(power_mode=power_mode,
-                                   ct_mode=controls["ct_mode"],
-                                   suppress_only=controls["suppress_only"])
+            core.set_prescriptions(
+                power_mode=power_mode,
+                ct_mode=controls["ct_mode"],
+                suppress_only=controls["suppress_only"],
+            )
             core.set_feedback(feedback=dictionaries["feedback"],
                               amplitude=amplitude)
             model = core.model_from_core()
             parameters = core.ia_parameters_from_core()
             prefix = f"supplied{int(supplied)}__{phase}__"
             results[prefix + "matter"] = model.matter(
-                sides=frozen["sides"], redshifts=frozen["redshifts"],
+                sides=frozen["sides"],
+                redshifts=frozen["redshifts"],
             )
             results[prefix + "ia"] = model.ia(
-                sides=frozen["sides"], redshifts=frozen["redshifts"],
+                sides=frozen["sides"],
+                redshifts=frozen["redshifts"],
                 parameters=parameters,
             )
             # The two-point NLA read deliberately excludes quadratic IA and
@@ -246,22 +306,27 @@ def capture(*, project, interface, inputs, output, threads):
             for name in controls["nla_zero_fields"]:
                 nla_parameters[name] = controls["nla_zero_value"]
             results[prefix + "nla"] = model.nla_power(
-                ell=frozen["ell"], bins=frozen["pair"],
+                ell=frozen["ell"],
+                bins=frozen["pair"],
                 parameters=nla_parameters,
             )
             for component in range(3):
                 results[prefix + f"projected{component}"] = model.projected(
-                    sides=frozen["angular"], bins=frozen["triplet"],
-                    parameters=parameters, component=component,
+                    sides=frozen["angular"],
+                    bins=frozen["triplet"],
+                    parameters=parameters,
+                    component=component,
                 )
             generations.append(core.model_generation())
             parameters_record.append(parameters)
-        records.append({
-            "supplied": supplied,
-            "phases": phases,
-            "generations": generations,
-            "ia": parameters_record,
-        })
+        records.append(
+            {
+                "supplied": supplied,
+                "phases": phases,
+                "generations": generations,
+                "ia": parameters_record,
+            },
+        )
         core.initial_setup()
     # Every result dictionary key becomes a named NPZ member in this archive.
     np.savez_compressed(file=output, **results)
@@ -296,20 +361,37 @@ def main():
     """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("freeze", "capture"))
-    parser.add_argument("--project", type=Path, required=True)
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--project",
+        type=Path,
+        required=True,
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        required=True,
+    )
     parser.add_argument("--interface", type=Path)
     parser.add_argument("--inputs", type=Path)
-    parser.add_argument("--threads", type=int, choices=range(1, 7), default=1)
+    parser.add_argument(
+        "--threads",
+        type=int,
+        choices=range(1, 7),
+        default=1,
+    )
     options = parser.parse_args()
     if options.mode == "freeze":
         freeze(project=options.project, output=options.output)
     else:
         if options.interface is None or options.inputs is None:
             parser.error("capture requires --interface and --inputs")
-        capture(project=options.project, interface=options.interface,
-                inputs=options.inputs, output=options.output,
-                threads=options.threads)
+        capture(
+            project=options.project,
+            interface=options.interface,
+            inputs=options.inputs,
+            output=options.output,
+            threads=options.threads,
+        )
 
 
 if __name__ == "__main__":

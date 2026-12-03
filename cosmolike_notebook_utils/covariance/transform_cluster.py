@@ -25,7 +25,12 @@ module chooses no finite-difference rule, selection factor or scale cut.
 import numpy as np
 
 
-def localize_covariance(interface, covariance, indices, operator):
+def localize_covariance(
+    interface,  # compiled project exposing covariance_project
+    covariance,  # finite square float [ndata,ndata] matrix
+    indices,  # integer [nrow,ntheta] positions in the joint vector
+    operator,  # finite float [ntheta,ntheta] angular matrix, e.g
+):
     """Apply one angular localization to every supplied cluster-lensing row.
 
     Write the joint transformation as A: it equals the identity on counts
@@ -104,14 +109,29 @@ def localize_covariance(interface, covariance, indices, operator):
     # sum over the angular index j.
     left = np.ascontiguousarray(transform)
     weight = np.ones(shape=ntheta, dtype=float)
-    right = np.ascontiguousarray(matrix[positions].transpose(0, 2, 1))
+    right = np.ascontiguousarray(matrix[positions].transpose(
+        0,
+        2,
+        1,
+    ))
     right = right.reshape(nrow*ndata, ntheta)
-    projected = interface.covariance_project(left=left, right=right,
-                                             weight=weight)
+    projected = interface.covariance_project(
+        left=left,
+        right=right,
+        weight=weight,
+    )
     result = matrix.copy()
     # projected[i, row*ndata+other] = sum_j T[i,j] C[positions[row,j], other];
     # reorder it to [row, i, other] to overwrite the selected rows.
-    result[positions] = projected.reshape(ntheta, nrow, ndata).transpose(1, 0, 2)
+    result[positions] = projected.reshape(
+        ntheta,
+        nrow,
+        ndata,
+    ).transpose(
+        1,
+        0,
+        2,
+    )
 
     # --- 3. RIGHT MULTIPLICATION: (A*C)*A^t CHANGES THE SELECTED COLUMNS ---
 
@@ -123,9 +143,16 @@ def localize_covariance(interface, covariance, indices, operator):
     # [ndata,nrow,ntheta]; its angular axis is already last.
     right = np.ascontiguousarray(result[:, positions])
     right = right.reshape(ndata*nrow, ntheta)
-    projected = interface.covariance_project(left=left, right=right,
-                                             weight=weight)
+    projected = interface.covariance_project(
+        left=left,
+        right=right,
+        weight=weight,
+    )
     # projected[i, other*nrow+row] = sum_j T[i,j] (A*C)[other, positions[row,j]];
     # its transpose, reshaped to [other, row, i], fills the selected columns.
-    result[:, positions] = projected.T.reshape(ndata, nrow, ntheta)
+    result[:, positions] = projected.T.reshape(
+        ndata,
+        nrow,
+        ntheta,
+    )
     return result

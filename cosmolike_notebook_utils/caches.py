@@ -56,7 +56,12 @@ import numpy as np
 CACHE_NAME_PATTERN = r"[a-z0-9_]+"
 
 
-def cache_name(quantity, layout=None, variant=None, tier="final"):
+def cache_name(
+    quantity,  # what the cache holds, e.g
+    layout=None,  # the project's tag of a tomographic-bin layout
+    variant=None,  # a project tag of a variant of the layout
+    tier="final",  # the accuracy tier of the result
+):
     """Return the name of a cache: <quantity>[_<layout>][_<variant>]_<tier>.
 
     Every notebook and script builds its cache names here, so that they all
@@ -95,12 +100,17 @@ def cache_name(quantity, layout=None, variant=None, tier="final"):
     name = "_".join(parts)
 
     if re.fullmatch(CACHE_NAME_PATTERN, name) is None:
-        raise ValueError(f"cache name {name!r}: lower case letters, digits and underscores")
+        raise ValueError(
+            f"cache name {name!r}: lower case letters, digits and underscores",
+        )
 
     return name
 
 
-def _cache_path(folder, name):
+def _cache_path(
+    folder,  # the cache folder (the project's chains/); None is refused
+    name,  # the bare cache name, as cache_name returns it
+):
     """Return folder/<name>.npz.
 
     Arguments:
@@ -112,8 +122,10 @@ def _cache_path(folder, name):
       when folder is None.
     """
     if not isinstance(name, str) or re.fullmatch(CACHE_NAME_PATTERN, name) is None:
-        raise ValueError(f"cache name {name!r}: lower case letters, digits and "
-                         "underscores, without a folder or the .npz suffix")
+        raise ValueError(
+            f"cache name {name!r}: lower case letters, digits and "
+            "underscores, without a folder or the .npz suffix",
+        )
 
     if folder is None:
         raise ValueError("the cache folder is required "
@@ -150,7 +162,11 @@ def _plain(value):
     return value
 
 
-def _flatten(value, prefix, out):
+def _flatten(
+    value,  # the nested dict (or a leaf)
+    prefix,  # the path of value so far ("" at the top)
+    out,  # the dict being filled
+):
     """Fill out with {path joined by "/": leaf} of a nested dict, and return out.
 
     Example: _flatten({"a": {"b": 1}, "c": 2}, "", {}) = {"a/b": 1, "c": 2}.
@@ -167,14 +183,22 @@ def _flatten(value, prefix, out):
                 path = f"{prefix}/{key}"
             else:
                 path = str(key)
-            _flatten(value[key], path, out)
+            _flatten(
+                value[key],
+                path,
+                out,
+            )
     else:
         out[prefix] = value
 
     return out
 
 
-def cache_record(name, settings, result=None):
+def cache_record(
+    name,  # the cache name
+    settings,  # the nested settings dict
+    result=None,  # the result; its "names" entry, if any, becomes "parameters"
+):
     """Return the record of a cache: its settings flat, the data files apart.
 
     The same function builds the record that write_fisher_cache stores and
@@ -190,7 +214,11 @@ def cache_record(name, settings, result=None):
       dict {"name", "created", "settings", "data_files"[, "parameters"]},
       in JSON types.
     """
-    flat = _plain(_flatten(settings, "", {}))
+    flat = _plain(_flatten(
+        settings,
+        "",
+        {},
+    ))
 
     record = {
         "name": name,
@@ -232,7 +260,10 @@ def cache_record(name, settings, result=None):
     return json.loads(json.dumps(record))
 
 
-def _file_differences(stored, current):
+def _file_differences(
+    stored,  # the "data_files" of the stored record
+    current,  # the "data_files" of the current record
+):
     """Return one line per data-file checksum that differs between two records.
 
     A record keys a checksum by the file name, or by its full settings path
@@ -287,8 +318,10 @@ def _file_differences(stored, current):
         if len(entries) > 1:
             for current_key, _ in entries:
                 covered.add(current_key)
-            out.append(f"{key}: cache stored one checksum, now {len(entries)} "
-                       "inputs share this name; recompute the cache")
+            out.append(
+                f"{key}: cache stored one checksum, now {len(entries)} "
+                "inputs share this name; recompute the cache",
+            )
             continue
         for current_key, current_value in entries:
             covered.add(current_key)
@@ -302,7 +335,11 @@ def _file_differences(stored, current):
     return out
 
 
-def _differences(stored, current, ignored=()):
+def _differences(
+    stored,  # the "settings" of the stored record, {flat key: value}
+    current,  # the "settings" of the current record, same form
+    ignored=(),  # the keys not compared (those comparable drops)
+):
     """Return one line per key whose value differs between two flat dicts.
 
     A key present on one side only shows "(absent)" on the other. Keys in
@@ -332,7 +369,13 @@ def _differences(stored, current, ignored=()):
     return out
 
 
-def write_fisher_cache(result, name, settings, overwrite=False, folder=None):
+def write_fisher_cache(
+    result,  # nested dicts of numpy arrays, numbers, text and lists
+    name,  # the cache name, e.g. 'model_derivatives_dz0p05_final'
+    settings,  # configuration saved with the cached numerical result
+    overwrite=False,  # True to replace an existing file
+    folder=None,  # the folder of the file; the project's cache folder (required)
+):
     """Write a computed result to <folder>/<name>.npz with its record.
 
     Arguments:
@@ -352,8 +395,10 @@ def write_fisher_cache(result, name, settings, overwrite=False, folder=None):
     path = _cache_path(folder, name)
 
     if os.path.exists(path) and not overwrite:
-        raise FileExistsError(f"{path} exists; nothing was written. Pass "
-                              "overwrite=True to replace it")
+        raise FileExistsError(
+            f"{path} exists; nothing was written. Pass "
+            "overwrite=True to replace it",
+        )
 
     # Arrays are stored as arrays; every other leaf goes to the JSON entry.
     # The two JSON texts are stored as np.array(text), a zero-dimensional
@@ -361,7 +406,11 @@ def write_fisher_cache(result, name, settings, overwrite=False, folder=None):
     # .item().
     arrays = {}
     values = {}
-    flat = _flatten(result, "", {})
+    flat = _flatten(
+        result,
+        "",
+        {},
+    )
     for key in flat:
         if isinstance(flat[key], np.ndarray):
             arrays[key] = flat[key]
@@ -370,7 +419,11 @@ def write_fisher_cache(result, name, settings, overwrite=False, folder=None):
 
     arrays["__values__"] = np.array(json.dumps(values))
 
-    record = cache_record(name, settings, result)
+    record = cache_record(
+        name,
+        settings,
+        result,
+    )
     arrays["__record__"] = np.array(json.dumps(record, indent=1))
 
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -387,7 +440,10 @@ def write_fisher_cache(result, name, settings, overwrite=False, folder=None):
     return path
 
 
-def read_fisher_cache_header(name, folder=None):
+def read_fisher_cache_header(
+    name,  # the cache name
+    folder=None,  # the folder of the file; the project's cache folder (required)
+):
     """Return the record of <folder>/<name>.npz without reading any array.
 
     np.load on an .npz file reads an entry only when it is indexed, so here
@@ -408,7 +464,13 @@ def read_fisher_cache_header(name, folder=None):
     return json.loads(record_text)
 
 
-def read_fisher_cache(name, settings=None, comparable=None, tier=None, folder=None):
+def read_fisher_cache(
+    name,  # the cache name
+    settings=None,  # the notebook's settings for this cache
+    comparable=None,  # comparison settings required in the cached result
+    tier=None,  # Fisher accuracy level whose result is read
+    folder=None,  # the folder of the file; the project's cache folder (required)
+):
     """Read <folder>/<name>.npz after checking its record; nothing is recomputed.
 
     Arguments:
@@ -434,8 +496,10 @@ def read_fisher_cache(name, settings=None, comparable=None, tier=None, folder=No
     path = _cache_path(folder, name)
 
     if not os.path.isfile(path):
-        raise FileNotFoundError(f"{path} does not exist: compute the result and "
-                                "write it with read_or_build or write_fisher_cache")
+        raise FileNotFoundError(
+            f"{path} does not exist: compute the result and "
+            "write it with read_or_build or write_fisher_cache",
+        )
 
     # 1. Read the record, the JSON values and every array. allow_pickle=False
     # makes np.load refuse any entry stored as a pickle, so the read runs no
@@ -457,12 +521,18 @@ def read_fisher_cache(name, settings=None, comparable=None, tier=None, folder=No
             kept = cache_record(name, comparable(settings))
             ignored = set(current["settings"]) - set(kept["settings"])
 
-        lines = _differences(record["settings"], current["settings"], ignored)
+        lines = _differences(
+            record["settings"],
+            current["settings"],
+            ignored,
+        )
         lines += _file_differences(record["data_files"], current["data_files"])
 
         if lines:
-            raise ValueError(f"{path} was made with other settings ({len(lines)} "
-                             "differ): " + "; ".join(lines))
+            raise ValueError(
+                f"{path} was made with other settings ({len(lines)} "
+                "differ): " + "; ".join(lines),
+            )
 
     # 3. Check the tier: every stored "tier" entry that is set must match.
     if tier is not None:
@@ -478,8 +548,10 @@ def read_fisher_cache(name, settings=None, comparable=None, tier=None, folder=No
                 wrong_tier = True
 
         if not tiers or wrong_tier:
-            raise ValueError(f"{path} has the tier entries {tiers}; this notebook "
-                             f"runs the {tier!r} tier")
+            raise ValueError(
+                f"{path} has the tier entries {tiers}; this notebook "
+                f"runs the {tier!r} tier",
+            )
 
     # 4. Rebuild the nested dicts from the "/"-joined keys.
     result = {}
@@ -502,7 +574,14 @@ def read_fisher_cache(name, settings=None, comparable=None, tier=None, folder=No
     return result
 
 
-def read_or_build(name, settings, build, comparable=None, tier=None, folder=None):
+def read_or_build(
+    name,  # the cache name
+    settings,  # the settings of the result (stored, and compared on a read)
+    build,  # a function with no arguments that returns the result
+    comparable=None,  # passed to read_fisher_cache
+    tier=None,  # passed to read_fisher_cache
+    folder=None,  # the folder of the file; the project's cache folder (required)
+):
     """Read <folder>/<name>.npz if it exists; otherwise build the result and write it.
 
     This is the one call a notebook makes per cache, so that it runs on a
@@ -534,7 +613,17 @@ def read_or_build(name, settings, build, comparable=None, tier=None, folder=None
     else:
         print(f"{name}: no cache at {path}; computing it", flush=True)
         result = build()
-        write_fisher_cache(result, name, settings, folder=folder)
+        write_fisher_cache(
+            result,
+            name,
+            settings,
+            folder=folder,
+        )
 
-    return read_fisher_cache(name, settings=settings, comparable=comparable, tier=tier,
-                             folder=folder)
+    return read_fisher_cache(
+        name,
+        settings=settings,
+        comparable=comparable,
+        tier=tier,
+        folder=folder,
+    )

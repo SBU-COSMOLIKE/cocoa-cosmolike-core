@@ -23,7 +23,13 @@ from pathlib import Path
 import sys
 
 
-def capture(*, interface, fixtures, output, threads):
+def capture(
+    *,
+    interface,  # Directory containing cosmolike_des_3pcf_interface.so
+    fixtures,  # project tests directory containing cocoa_test_utils.py
+    output,  # Destination NPZ; its parent must already exist
+    threads,  # OpenMP workers, between one and six
+):
     """Save deterministic default-route predictions and their source identity.
 
     Arguments:
@@ -41,7 +47,11 @@ def capture(*, interface, fixtures, output, threads):
     """
     if threads < 1 or threads > 6:
         raise ValueError("threads must be between one and six")
-    for name in ("OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
+    for name in (
+        "OPENBLAS_NUM_THREADS",
+        "MKL_NUM_THREADS",
+        "VECLIB_MAXIMUM_THREADS",
+    ):
         if os.environ.get(name, "1") != "1":
             raise ValueError(f"{name} must be one; assign workers to OpenMP")
         os.environ[name] = "1"
@@ -58,7 +68,8 @@ def capture(*, interface, fixtures, output, threads):
     import cosmolike_des_3pcf_interface as compiled
     # Load the harness by path, under the name the project tests use.
     harness_spec = importlib.util.spec_from_file_location(
-        "des_3pcf_cocoa_test_utils", fixture
+        "des_3pcf_cocoa_test_utils",
+        fixture,
     )
     harness = importlib.util.module_from_spec(harness_spec)
     harness_spec.loader.exec_module(harness)
@@ -67,10 +78,30 @@ def capture(*, interface, fixtures, output, threads):
     from theory.bihalofit.variance import reference_physics_model
 
     compiled.set_omp_threads(nthreads=threads)
-    sides = np.array([[0.03, 0.04, 0.05], [0.2, 0.3, 0.4]])
+    sides = np.array([[
+        0.03,
+        0.04,
+        0.05,
+    ], [
+        0.2,
+        0.3,
+        0.4,
+    ]])
     redshifts = np.array([0.2, 1.3])
-    angular = np.array([[120.0, 180.0, 250.0], [200.0, 270.0, 340.0]])
-    bins = np.array([0, 1, 0], dtype=np.int32)
+    angular = np.array([[
+        120.0,
+        180.0,
+        250.0,
+    ], [
+        200.0,
+        270.0,
+        340.0,
+    ]])
+    bins = np.array([
+        0,
+        1,
+        0,
+    ], dtype=np.int32)
     parameters = {
         "a1": 0.4,
         "a2": 0.7,
@@ -85,19 +116,28 @@ def capture(*, interface, fixtures, output, threads):
         prefix = f"source{int(source_readers)}"
         for component in range(4):
             results[f"{prefix}_matter{component}"] = model.matter(
-                sides=sides, redshifts=redshifts, component=component
+                sides=sides,
+                redshifts=redshifts,
+                component=component,
             )
         for mode in range(3):
             parameters["power_mode"] = mode
             results[f"{prefix}_power{mode}"] = model.power(
-                k=sides[:, 0].copy(), z=redshifts, mode=mode
+                k=sides[:, 0].copy(),
+                z=redshifts,
+                mode=mode,
             )
             results[f"{prefix}_ia{mode}"] = model.ia(
-                sides=sides, redshifts=redshifts, parameters=parameters
+                sides=sides,
+                redshifts=redshifts,
+                parameters=parameters,
             )
         for component in range(3):
             results[f"{prefix}_projected{component}"] = model.projected(
-                sides=angular, bins=bins, parameters=parameters, component=component
+                sides=angular,
+                bins=bins,
+                parameters=parameters,
+                component=component,
             )
         grid = model.projection_grid(
             bins=bins,
@@ -106,7 +146,8 @@ def capture(*, interface, fixtures, output, threads):
         )
         for component in range(3):
             results[f"{prefix}_grid{component}"] = grid.projected(
-                sides=angular, component=component
+                sides=angular,
+                component=component,
             )
         for name, values in model.radial().items():
             results[f"{prefix}_radial_{name}"] = values
@@ -121,7 +162,8 @@ def capture(*, interface, fixtures, output, threads):
         "array_count": len(results),
     }
     output.with_suffix(".json").write_text(
-        json.dumps(obj=identity, indent=2) + "\n", encoding="utf-8"
+        json.dumps(obj=identity, indent=2) + "\n",
+        encoding="utf-8",
     )
     print(f"Saved {len(results)} arrays to {output}")
 
@@ -129,10 +171,26 @@ def capture(*, interface, fixtures, output, threads):
 def main():
     """Parse explicit paths and run one deterministic capture."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--interface", type=Path, required=True)
-    parser.add_argument("--fixtures", type=Path, required=True)
-    parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--threads", type=int, default=1)
+    parser.add_argument(
+        "--interface",
+        type=Path,
+        required=True,
+    )
+    parser.add_argument(
+        "--fixtures",
+        type=Path,
+        required=True,
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        required=True,
+    )
+    parser.add_argument(
+        "--threads",
+        type=int,
+        default=1,
+    )
     arguments = parser.parse_args()
     capture(
         interface=arguments.interface,

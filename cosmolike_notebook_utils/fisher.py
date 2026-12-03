@@ -116,12 +116,26 @@ from getdist.mcsamples import MCSamples, loadMCSamples
 #   [-(1.2)^3 + 8 (1.1)^3 - 8 (0.9)^3 + (0.8)^3]/1.2
 #   = [-1.728 + 10.648 - 5.832 + 0.512]/1.2 = 3.6/1.2 = 3,
 # the exact derivative 3 p^2 = 3.
-FIVE_POINT_OFFSETS = (2.0, 1.0, -1.0, -2.0)
-FIVE_POINT_WEIGHTS = (-1.0/12.0, 8.0/12.0, -8.0/12.0, 1.0/12.0)
+FIVE_POINT_OFFSETS = (
+    2.0,
+    1.0,
+    -1.0,
+    -2.0,
+)
+FIVE_POINT_WEIGHTS = (
+    -1.0/12.0,
+    8.0/12.0,
+    -8.0/12.0,
+    1.0/12.0,
+)
 
 
 @contextmanager
-def nonlimber_derivative_mode(interface, production_gg, production_gs):
+def nonlimber_derivative_mode(
+    interface,  # the caller's compiled interface
+    production_gg,  # production non-Limber stopping tolerance for clustering
+    production_gs,  # production non-Limber stopping tolerance for galaxy shear
+):
     """Disable real-space non-Limber early exits during derivatives.
 
     The real-space galaxy projections can stop their non-Limber calculation
@@ -161,11 +175,13 @@ def nonlimber_derivative_mode(interface, production_gg, production_gs):
     if not np.isfinite(production_gg) or production_gg < 0.0:
         raise ValueError(
             f"production_gg = {production_gg}; pass the finite, nonnegative "
-            "base tolerance from the likelihood configuration")
+            "base tolerance from the likelihood configuration",
+        )
     if not np.isfinite(production_gs) or production_gs < 0.0:
         raise ValueError(
             f"production_gs = {production_gs}; pass the finite, nonnegative "
-            "base tolerance from the likelihood configuration")
+            "base tolerance from the likelihood configuration",
+        )
     interface.init_nonlimber_tolerance(gg_tol=0.0, gs_tol=0.0)
     try:
         yield
@@ -174,7 +190,13 @@ def nonlimber_derivative_mode(interface, production_gg, production_gs):
             gg_tol=production_gg, gs_tol=production_gs)
 
 
-def get_ddv(dv, index=0, h=0.02, CV=None, AccuracyBoost=1.0):
+def get_ddv(
+    dv,  # the data-vector function
+    index=0,  # position of the varied parameter in the CV layout
+    h=0.02,  # relative derivative step (absolute when the fiducial is 0)
+    CV=None,  # fiducial parameter vector; None = FISHER_PARAM_FID
+    AccuracyBoost=1.0,  # forwarded to get_dv
+):
     """Differentiate the data vector along one parameter (5-point rule).
 
     Four evaluations at +-h and +-2h around the fiducial, combined
@@ -211,12 +233,20 @@ def get_ddv(dv, index=0, h=0.02, CV=None, AccuracyBoost=1.0):
     coeffs = np.array(FIVE_POINT_WEIGHTS, dtype=np.float64)
     steps  = np.array(FIVE_POINT_OFFSETS, dtype=np.float64)*h
     p0 = float(CV[index])
-    absolute_step = np.isclose(p0, 0.0, atol=1e-12)
+    absolute_step = np.isclose(
+        p0,
+        0.0,
+        atol=1e-12,
+    )
     result = None
     for s, c in zip(steps, coeffs):
         # copy=True: p is an independent copy, so writing p[index]
         # below cannot touch the caller's CV array
-        p = np.array(CV, dtype = np.float64, copy=True)
+        p = np.array(
+            CV,
+            dtype = np.float64,
+            copy=True,
+        )
         # ternary a if cond else b: absolute step when the fiducial
         # is (numerically) zero, relative step otherwise
         p[index] = p0 + s if absolute_step else p0 * (1.0 + s)
@@ -230,8 +260,14 @@ def get_ddv(dv, index=0, h=0.02, CV=None, AccuracyBoost=1.0):
     return result / (h if absolute_step else h * p0)
 
 
-def get_ddv_dkit(dv, index=0, CV=None, AccuracyBoost=1.0,
-                 min_samples=7, fallback_mode="poly_at_floor"):
+def get_ddv_dkit(
+    dv,  # the data-vector function (see get_ddv)
+    index=0,  # position of the varied parameter in the CV layout
+    CV=None,  # fiducial parameter vector; None = FISHER_PARAM_FID
+    AccuracyBoost=1.0,  # forwarded to get_dv
+    min_samples=7,  # derivkit: minimum number of fitted points
+    fallback_mode="poly_at_floor",  # derivkit: strategy when the fit is rejected
+):
     """Differentiate the data vector along one parameter with derivkit.
 
     derivkit fits a polynomial of degree equal to the derivative
@@ -267,14 +303,25 @@ def get_ddv_dkit(dv, index=0, CV=None, AccuracyBoost=1.0,
     # func is a one-argument closure over CV and dv: derivkit varies
     # x, and func rebuilds the full parameter array around it
     def func(x):
-        p = np.array(CV, dtype = np.float64, copy=True)
+        p = np.array(
+            CV,
+            dtype = np.float64,
+            copy=True,
+        )
         p[index] = x
         return dv(param=p, AccuracyBoost=AccuracyBoost)
     dk = adaptive_fit.AdaptiveFitDerivative(function=func, central_value=p0)
-    return dk.compute(diagnostics=False, min_samples=min_samples, fallback_mode=fallback_mode)
+    return dk.compute(
+        diagnostics=False,
+        min_samples=min_samples,
+        fallback_mode=fallback_mode,
+    )
 
 
-def add_gaussian_priors(F, priors):
+def add_gaussian_priors(
+    F,  # Fisher matrix (2D square array), not modified
+    priors,  # {parameter index: (mean, sigma)}
+):
     """Add Gaussian priors to a Fisher matrix.
 
     A Gaussian prior of width sigma on parameter i adds 1/sigma^2 to
@@ -298,11 +345,18 @@ def add_gaussian_priors(F, priors):
     sigmas = np.fromiter((v[1] for v in priors.values()), dtype=float)
     # np.add.at adds in place at the listed positions; the index pair
     # (idxs, idxs) targets the diagonal entries (i, i) only
-    np.add.at(Fp, (idxs, idxs), 1.0 / (sigmas ** 2))
+    np.add.at(
+        Fp,
+        (idxs, idxs),
+        1.0 / (sigmas ** 2),
+    )
     return Fp
 
 
-def fisher_from_derivatives(D, invcov):
+def fisher_from_derivatives(
+    D,  # matrix of observable derivatives with respect to parameters
+    invcov,  # inverse covariance of the measured data vector
+):
     """Return the Fisher matrix F = D^T C^-1 D of a derivative matrix.
 
     Use it whenever the derivatives are already computed: every Fisher
@@ -325,8 +379,14 @@ def fisher_from_derivatives(D, invcov):
     return D.T @ (invcov @ D)
 
 
-def get_Fisher(ddv, CV=None, h=0.02, AccuracyBoost=3.1, priors=None,
-               invcov=None):
+def get_Fisher(
+    ddv,  # derivative function; None = get_ddv
+    CV=None,  # fiducial parameter vector; None = FISHER_PARAM_FID
+    h=0.02,  # relative derivative step (absolute when the fiducial is 0)
+    AccuracyBoost=3.1,  # forwarded to every data-vector evaluation
+    priors=None,  # {index: (mean, sigma)} Gaussian priors; None = defaults
+    invcov=None,  # inverse covariance (n_data, n_data); None = loaded one
+):
     """Assemble F = D^T C^-1 D from a derivative function.
 
     The module docstring derives the expression: the local Gaussian
@@ -359,7 +419,25 @@ def get_Fisher(ddv, CV=None, h=0.02, AccuracyBoost=3.1, priors=None,
     # comprehension evaluates ddv once per parameter (four
     # data-vector evaluations per call with get_ddv); np.column_stack
     # glues the returned 1D arrays side by side as the columns of D
-    D = np.column_stack([ddv(index=p, h=h, CV=CV, AccuracyBoost=AccuracyBoost) for p in list(range(len(CV)))]).astype(np.float64)
+    D = np.column_stack(
+        [
+            ddv(
+                index=p,
+                h=h,
+                CV=CV,
+                AccuracyBoost=AccuracyBoost,
+            )
+            for p in list(
+                range(
+                    len(
+                        CV,
+                    ),
+                ),
+            )
+        ],
+    ).astype(
+        np.float64,
+    )
     # fisher_from_derivatives contracts F = D^T (C^-1 D). The inverse
     # covariance weights coherent changes of the predictions: two
     # parameters with nearly parallel derivative columns move the
@@ -378,9 +456,15 @@ def get_Fisher(ddv, CV=None, h=0.02, AccuracyBoost=3.1, priors=None,
     return F
 
 
-def get_Fisher2(dv, CV=None, AccuracyBoost=3.0, priors=None,
-                invcov=None, min_samples=7,
-                fallback_mode="poly_at_floor"):
+def get_Fisher2(
+    dv,  # the data-vector function (see get_ddv)
+    CV=None,  # fiducial parameter vector; None = FISHER_PARAM_FID
+    AccuracyBoost=3.0,  # forwarded to every data-vector evaluation
+    priors=None,  # {index: (mean, sigma)} Gaussian priors; None = defaults
+    invcov=None,  # inverse covariance (n_data, n_data); None = loaded one
+    min_samples=7,  # derivkit: minimum fitted points (get_ddv_dkit)
+    fallback_mode="poly_at_floor",  # derivkit: rejected-fit strategy (get_ddv_dkit)
+):
     """Assemble F = D^T C^-1 D with derivkit derivatives.
 
     Arguments:
@@ -398,14 +482,38 @@ def get_Fisher2(dv, CV=None, AccuracyBoost=3.0, priors=None,
     """
     # one derivkit derivative per parameter, glued as the columns of
     # D as in get_Fisher
-    D = np.column_stack([get_ddv_dkit(dv, index=p, CV=CV, AccuracyBoost=AccuracyBoost, min_samples=min_samples, fallback_mode=fallback_mode) for p in list(range(len(CV)))]).astype(np.float64)
+    D = np.column_stack(
+        [
+            get_ddv_dkit(
+                dv,
+                index=p,
+                CV=CV,
+                AccuracyBoost=AccuracyBoost,
+                min_samples=min_samples,
+                fallback_mode=fallback_mode,
+            )
+            for p in list(
+                range(
+                    len(
+                        CV,
+                    ),
+                ),
+            )
+        ],
+    ).astype(
+        np.float64,
+    )
     F = fisher_from_derivatives(D, invcov)
     if priors is not None:
         F = add_gaussian_priors(F=F, priors=priors)
     return F
 
 
-def get_FoM(i, j, F):
+def get_FoM(
+    i,  # index of the first forecast parameter
+    j,  # index of the second forecast parameter
+    F,  # Fisher matrix
+):
     """Compute the figure of merit of the parameter pair (i, j).
 
     FoM = 1/sqrt(det C_ij), with C_ij the 2x2 block of the parameter
@@ -449,8 +557,10 @@ def get_FoM(i, j, F):
     # rows and columns (i, j)
     symmetric = 0.5 * (F + F.T)
     if not np.all(np.linalg.eigvalsh(symmetric) > 0.0):
-        raise ValueError("get_FoM: the Fisher matrix is not positive definite, "
-                         "so its inverse is no parameter covariance.")
+        raise ValueError(
+            "get_FoM: the Fisher matrix is not positive definite, "
+            "so its inverse is no parameter covariance.",
+        )
     C = np.linalg.inv(symmetric)
     C = C[np.ix_([i, j], [i, j])]
     eigenvalues = np.linalg.eigvalsh(C)
@@ -460,7 +570,8 @@ def get_FoM(i, j, F):
             f"({i}, {j}) has eigenvalues {eigenvalues}; a figure of merit "
             "needs a positive-definite block (both eigenvalues > 0). The "
             "Fisher matrix is singular or indefinite: check its "
-            "derivatives, priors and parameter list")
+            "derivatives, priors and parameter list",
+        )
     detC = np.linalg.det(C)
     if detC <= 0:
         # both eigenvalues are positive here (the check above raised
@@ -470,13 +581,23 @@ def get_FoM(i, j, F):
         # eigvalsh eigenvalues (eigvalsh = eigenvalues of a symmetric
         # matrix); the clip is a no-op on this all-positive spectrum
         # and merely keeps the product nonnegative
-        w = np.clip(np.linalg.eigvalsh(C), 0, None)
+        w = np.clip(
+            np.linalg.eigvalsh(C),
+            0,
+            None,
+        )
         detC = w.prod()
     return float(1.0/np.sqrt(detC))
 
 
-def get_stencil_noise(dv, index=0, h=0.02, CV=None, AccuracyBoost=1.0,
-                      invcov=None):
+def get_stencil_noise(
+    dv,  # the data-vector function
+    index=0,  # position of the parameter inside CV, 0 <= index < len(CV)
+    h=0.02,  # relative step
+    CV=None,  # 1D array of fiducial parameter values
+    AccuracyBoost=1.0,  # forwarded to every dv evaluation
+    invcov=None,  # inverse covariance of the data vector, a 2D
+):
     """Measure the numerical noise of one derivative column from its stencil.
 
     A computed data vector is the smooth model plus a small numerical
@@ -580,46 +701,61 @@ def get_stencil_noise(dv, index=0, h=0.02, CV=None, AccuracyBoost=1.0,
     if CV is None:
         raise ValueError(
             "get_stencil_noise: CV is None; pass the 1D array of fiducial "
-            "parameter values")
+            "parameter values",
+        )
     fiducial = np.asarray(CV, dtype=np.float64)
     if fiducial.ndim != 1:
         raise ValueError(
             f"get_stencil_noise: CV has shape {fiducial.shape}; it must be "
-            "a 1D array of fiducial parameter values")
+            "a 1D array of fiducial parameter values",
+        )
     if not np.all(np.isfinite(fiducial)):
         raise ValueError(
             f"get_stencil_noise: CV = {fiducial} has a nonfinite entry; "
-            "every fiducial value must be finite")
+            "every fiducial value must be finite",
+        )
     if not isinstance(index, (int, np.integer)):
         raise ValueError(
             f"get_stencil_noise: index = {index!r} is not an integer; pass "
-            "the position of the parameter inside CV")
+            "the position of the parameter inside CV",
+        )
     if index < 0 or index >= len(fiducial):
         raise ValueError(
             f"get_stencil_noise: index = {index} is outside CV, which has "
-            f"{len(fiducial)} entries; pass 0 <= index < {len(fiducial)}")
-    if not isinstance(h, (int, float, np.integer, np.floating)):
+            f"{len(fiducial)} entries; pass 0 <= index < {len(fiducial)}",
+        )
+    if not isinstance(h, (
+        int,
+        float,
+        np.integer,
+        np.floating,
+    )):
         raise ValueError(
             f"get_stencil_noise: h = {h!r} is not a number; pass the "
-            "relative step as a float (0.02 = two percent)")
+            "relative step as a float (0.02 = two percent)",
+        )
     if not np.isfinite(h) or h <= 0.0:
         raise ValueError(
             f"get_stencil_noise: h = {h}; the step must be finite and > 0 "
-            "(0.02 = a two-percent relative step)")
+            "(0.02 = a two-percent relative step)",
+        )
     if invcov is None:
         raise ValueError(
             "get_stencil_noise: invcov is None; pass the inverse covariance "
-            "of the data vector, which sets the units of the noise")
+            "of the data vector, which sets the units of the noise",
+        )
     inverse_covariance = np.asarray(invcov, dtype=np.float64)
     if (inverse_covariance.ndim != 2
             or inverse_covariance.shape[0] != inverse_covariance.shape[1]):
         raise ValueError(
             f"get_stencil_noise: invcov has shape {inverse_covariance.shape}; "
-            "it must be a square (n_data, n_data) matrix")
+            "it must be a square (n_data, n_data) matrix",
+        )
     if not np.all(np.isfinite(inverse_covariance)):
         raise ValueError(
             "get_stencil_noise: invcov has a nonfinite entry; pass a finite "
-            "inverse covariance")
+            "inverse covariance",
+        )
     n_data = inverse_covariance.shape[0]
 
     def evaluate(param):
@@ -631,12 +767,14 @@ def get_stencil_noise(dv, index=0, h=0.02, CV=None, AccuracyBoost=1.0,
                 f"get_stencil_noise: dv returned shape {vector.shape} at "
                 f"param[{index}] = {param[index]}, but invcov is "
                 f"({n_data}, {n_data}); dv must return the 1D data vector "
-                "that invcov describes")
+                "that invcov describes",
+            )
         if not np.all(np.isfinite(vector)):
             raise ValueError(
                 f"get_stencil_noise: dv returned a nonfinite entry at "
                 f"param[{index}] = {param[index]}; the data vector must be "
-                "finite at every stencil point")
+                "finite at every stencil point",
+            )
         return vector
 
     # the four off-center points of get_ddv, in its order and with its
@@ -647,15 +785,36 @@ def get_stencil_noise(dv, index=0, h=0.02, CV=None, AccuracyBoost=1.0,
     # (1, -4, -4, 1); the center enters it alone, with weight 6.
     coeffs = np.array(FIVE_POINT_WEIGHTS, dtype=np.float64)
     steps  = np.array(FIVE_POINT_OFFSETS, dtype=np.float64)*h
-    fourth_weights = np.array([1.0, -4.0, -4.0, 1.0], dtype=np.float64)
+    fourth_weights = np.array([
+        1.0,
+        -4.0,
+        -4.0,
+        1.0,
+    ], dtype=np.float64)
     p0 = float(fiducial[index])
-    absolute_step = np.isclose(p0, 0.0, atol=1e-12)
+    absolute_step = np.isclose(
+        p0,
+        0.0,
+        atol=1e-12,
+    )
     derivative = None
     fourth_difference = None
     # zip walks the three arrays in step, handing one triple (step,
     # derivative weight, fourth-difference weight) per loop turn
-    for s, c, c4 in zip(steps, coeffs, fourth_weights):
-        p = np.array(fiducial, dtype=np.float64, copy=True)
+    for (
+        s,
+        c,
+        c4,
+    ) in zip(
+        steps,
+        coeffs,
+        fourth_weights,
+    ):
+        p = np.array(
+            fiducial,
+            dtype=np.float64,
+            copy=True,
+        )
         p[index] = p0 + s if absolute_step else p0 * (1.0 + s)
         vec = evaluate(param=p)
         derivative = c*vec if derivative is None else derivative + c*vec
@@ -663,7 +822,11 @@ def get_stencil_noise(dv, index=0, h=0.02, CV=None, AccuracyBoost=1.0,
             fourth_difference = c4*vec
         else:
             fourth_difference = fourth_difference + c4*vec
-    center = evaluate(param=np.array(fiducial, dtype=np.float64, copy=True))
+    center = evaluate(param=np.array(
+        fiducial,
+        dtype=np.float64,
+        copy=True,
+    ))
     fourth_difference = fourth_difference + 6.0*center
     derivative = derivative / (h if absolute_step else h * p0)
 
@@ -676,7 +839,8 @@ def get_stencil_noise(dv, index=0, h=0.02, CV=None, AccuracyBoost=1.0,
         raise ValueError(
             f"get_stencil_noise: Delta4 m^T invcov Delta4 m = {chi2_fourth} "
             "< 0; invcov is not positive semi-definite. Pass the inverse "
-            "covariance of the data vector")
+            "covariance of the data vector",
+        )
     # 70 = 1 + 16 + 36 + 16 + 1, the sum of the squared fourth-difference
     # weights: independent noise of variance sigma^2 per point gives the
     # fourth difference the variance 70 sigma^2
@@ -697,7 +861,12 @@ def get_stencil_noise(dv, index=0, h=0.02, CV=None, AccuracyBoost=1.0,
     }
 
 
-def get_fom_noise_weights(F, i, j, eps=None):
+def get_fom_noise_weights(
+    F,  # Fisher matrix, a 2D (n, n) array, priors included
+    i,  # = j, or when eps has the wrong shape or an entry that is not
+    j,  # index of the second forecast parameter
+    eps=None,  # None, or a 1D array
+):
     """Weigh every column of F by how strongly its noise reaches FoM(i, j).
 
     Write w = (p_i, p_j) for the pair, C_w = (F^-1)_ww for its 2x2
@@ -761,37 +930,44 @@ def get_fom_noise_weights(F, i, j, eps=None):
     if fisher.ndim != 2 or fisher.shape[0] != fisher.shape[1]:
         raise ValueError(
             f"get_fom_noise_weights: F has shape {fisher.shape}; it must be "
-            "a square (n, n) Fisher matrix")
+            "a square (n, n) Fisher matrix",
+        )
     if not np.all(np.isfinite(fisher)):
         raise ValueError(
             "get_fom_noise_weights: F has a nonfinite entry; check its "
-            "derivatives and priors")
+            "derivatives and priors",
+        )
     n_params = fisher.shape[0]
     for name, value in (("i", i), ("j", j)):
         if not isinstance(value, (int, np.integer)):
             raise ValueError(
                 f"get_fom_noise_weights: {name} = {value!r} is not an "
-                "integer; pass a parameter index")
+                "integer; pass a parameter index",
+            )
         if value < 0 or value >= n_params:
             raise ValueError(
                 f"get_fom_noise_weights: {name} = {value} is outside F, "
                 f"which has {n_params} parameters; pass 0 <= {name} < "
-                f"{n_params}")
+                f"{n_params}",
+            )
     if i == j:
         raise ValueError(
             f"get_fom_noise_weights: i = j = {i}; a figure of merit needs "
-            "two different parameters")
+            "two different parameters",
+        )
     steps = None
     if eps is not None:
         steps = np.asarray(eps, dtype=np.float64)
         if steps.shape != (n_params,):
             raise ValueError(
                 f"get_fom_noise_weights: eps has shape {steps.shape}, but F "
-                f"has {n_params} parameters; pass one step per column")
+                f"has {n_params} parameters; pass one step per column",
+            )
         if not np.all(np.isfinite(steps)) or np.any(steps <= 0.0):
             raise ValueError(
                 f"get_fom_noise_weights: eps = {steps}; every step must be "
-                "finite and > 0 (the 'eps' of get_stencil_noise)")
+                "finite and > 0 (the 'eps' of get_stencil_noise)",
+            )
     fisher = 0.5 * (fisher + fisher.T)
     # the Cholesky factorization F = L L^T exists only for a positive
     # definite F, so it doubles as the test; "from None" drops numpy's
@@ -802,7 +978,8 @@ def get_fom_noise_weights(F, i, j, eps=None):
         raise ValueError(
             "get_fom_noise_weights: F is not positive definite, so no "
             "forecast covariance F^-1 exists; check its derivatives, priors "
-            "and parameter list") from None
+            "and parameter list",
+        ) from None
 
     covariance = np.linalg.inv(fisher)
     # np.diag of a 2D array returns a read-only view of its diagonal;
@@ -828,7 +1005,12 @@ def get_fom_noise_weights(F, i, j, eps=None):
     }
 
 
-def predict_fom_noise(F, i, j, a):
+def predict_fom_noise(
+    F,  # Fisher matrix, a 2D (n, n) array, priors included
+    i,  # index of the first forecast parameter
+    j,  # index of the second forecast parameter
+    a,  # 1D array
+):
     """Predict the change of FoM(i, j) from diagonal additions a to F.
 
     The noise of derivative column k adds, on average, a_k to F_kk and
@@ -892,29 +1074,44 @@ def predict_fom_noise(F, i, j, a):
       finite, and from get_FoM.
     """
     # get_fom_noise_weights validates F, i and j before computing
-    weights = get_fom_noise_weights(F=F, i=i, j=j)
+    weights = get_fom_noise_weights(
+        F=F,
+        i=i,
+        j=j,
+    )
     n_params = len(weights["R2"])
     additions = np.asarray(a, dtype=np.float64)
     if additions.shape != (n_params,):
         raise ValueError(
             f"predict_fom_noise: a has shape {additions.shape}, but F has "
             f"{n_params} parameters; pass one addition per column, 0 for "
-            "the columns whose noise was not measured")
+            "the columns whose noise was not measured",
+        )
     if not np.all(np.isfinite(additions)):
         raise ValueError(
             f"predict_fom_noise: a = {additions} has a nonfinite entry; "
-            "every addition must be finite")
+            "every addition must be finite",
+        )
     if np.any(additions < 0.0):
         raise ValueError(
             f"predict_fom_noise: a = {additions} has a negative entry; an "
-            "average noise addition e^T C^-1 e is >= 0")
+            "average noise addition e^T C^-1 e is >= 0",
+        )
     terms = weights["R2"] * additions * weights["sigma2"]
     dlnFoM = 0.5 * float(np.sum(terms))
     fisher = np.asarray(F, dtype=np.float64)
     # get_FoM symmetrizes each matrix itself; np.diag of a 1D array
     # builds the diagonal matrix diag(a)
-    fom = get_FoM(i, j, fisher)
-    fom_noisy = get_FoM(i, j, fisher + np.diag(additions))
+    fom = get_FoM(
+        i,
+        j,
+        fisher,
+    )
+    fom_noisy = get_FoM(
+        i,
+        j,
+        fisher + np.diag(additions),
+    )
     return {
         "dlnFoM": dlnFoM,
         "terms": terms,
@@ -924,9 +1121,19 @@ def predict_fom_noise(F, i, j, a):
     }
 
 
-def plot_Fisher(F, mu, F2=None, root=None, select=None, labels=None,
-                names=None, filled=True, flat_priors=None,
-                chain_names=None, rng=None):
+def plot_Fisher(
+    F,  # Fisher matrix, or a list of them
+    mu,  # fiducial vector (the Gaussian mean), full length
+    F2=None,  # second Fisher matrix (or list), drawn after F; or None
+    root=None,  # getdist chain root to overlay, or None
+    select=None,  # parameter indices to show; None = all
+    labels=None,  # LaTeX labels; None = FISHER_PARAM_LABELS
+    names=None,  # getdist names; None = FISHER_PARAM_NAMES
+    filled=True,  # True fills the 2D contours
+    flat_priors=None,  # {position in select: (min, max)}; None = defaults
+    chain_names=None,  # legend labels, one per drawn set, or None
+    rng=None,  # numpy random Generator for the sample clouds
+):
     """Draw a getdist triangle plot of Fisher contours, optionally vs MCMC.
 
     Each Fisher matrix is turned into a cloud of samples from the
@@ -1001,7 +1208,11 @@ def plot_Fisher(F, mu, F2=None, root=None, select=None, labels=None,
         # covariance sub-block
         C = C[np.ix_(idx, idx)]
         # 40000 draws from the Gaussian the Fisher matrix defines
-        y = rng.multivariate_normal(mu, C, size=40000)
+        y = rng.multivariate_normal(
+            mu,
+            C,
+            size=40000,
+        )
         # one boolean mask per flat prior, one entry per draw: True
         # where column j of y (position j in select) sits inside the
         # box
@@ -1013,7 +1224,12 @@ def plot_Fisher(F, mu, F2=None, root=None, select=None, labels=None,
         # {name: [lo, hi]} tells getdist where hard prior edges sit,
         # so its density estimate does not smooth across them
         ranges = {names[j]: [lo, hi] for j, (lo, hi) in flat_priors.items()}
-        x = MCSamples(samples=y[valid], names=names, ranges=ranges, labels=labels)
+        x = MCSamples(
+            samples=y[valid],
+            names=names,
+            ranges=ranges,
+            labels=labels,
+        )
         samples.append(x)
 
     # getdist analysis settings: smooth_scale_1D/2D = 0.1 smooth with
@@ -1023,14 +1239,16 @@ def plot_Fisher(F, mu, F2=None, root=None, select=None, labels=None,
     # 1D tail probability that sets each parameter's plotted range;
     # fine_bins_2D is the 2D density grid. getdist 1.7 has no settings
     # named bins_2D, fine_bins_1D or bins_1D and ignores those entries.
-    analysissettings={'smooth_scale_1D':0.1,
-                      'smooth_scale_2D':0.1,
-                      'ignore_rows': u'0.0',
-                      'range_confidence' : u'0.005',
-                      'fine_bins_2D': 2048,
-                      'bins_2D': 1024,
-                      'fine_bins_1D': 512,
-                      'bins_1D': 256}
+    analysissettings={
+        'smooth_scale_1D':0.1,
+        'smooth_scale_2D':0.1,
+        'ignore_rows': u'0.0',
+        'range_confidence' : u'0.005',
+        'fine_bins_2D': 2048,
+        'bins_2D': 1024,
+        'fine_bins_1D': 512,
+        'bins_1D': 256,
+    }
 
     if F2 is not None:
         F2 = F2 if isinstance(F2, (list, tuple)) else [F2]
@@ -1038,11 +1256,23 @@ def plot_Fisher(F, mu, F2=None, root=None, select=None, labels=None,
             Fi = 0.5 * (Fi + Fi.T)
             C = np.linalg.inv(Fi)
             C = C[np.ix_(idx, idx)]
-            y = rng.multivariate_normal(mu, C, size=40000)
-            conds = [(y[:,j] >= lo) & (y[:,j] <= hi) for j, (lo, hi) in flat_priors.items()]
+            y = rng.multivariate_normal(
+                mu,
+                C,
+                size=40000,
+            )
+            conds = [
+                (y[:,j] >= lo) & (y[:,j] <= hi)
+                for j, (lo, hi) in flat_priors.items()
+            ]
             valid = np.all(conds, axis=0) if conds else np.ones(y.shape[0], dtype=bool)
             ranges = {names[j]: [lo, hi] for j, (lo, hi) in flat_priors.items()}
-            x = MCSamples(samples=y[valid], names=names, ranges=ranges, labels=labels)
+            x = MCSamples(
+                samples=y[valid],
+                names=names,
+                ranges=ranges,
+                labels=labels,
+            )
             samples.append(x)
 
     # ignore_rows 0.0 removes no burn-in: the chain at root is used as
@@ -1063,8 +1293,22 @@ def plot_Fisher(F, mu, F2=None, root=None, select=None, labels=None,
 
     # itertools.cycle repeats each style list forever: every drawn
     # set pulls the next color/dash/width, wrapping at the end
-    cc  = itertools.cycle(["cornflowerblue", "darkorange", "seagreen", "firebrick", "purple", "gold"])
-    lsc = itertools.cycle(["solid", "dashed", "dotted", "dashdot"])
+    cc  = itertools.cycle(
+        [
+            "cornflowerblue",
+            "darkorange",
+            "seagreen",
+            "firebrick",
+            "purple",
+            "gold",
+        ],
+    )
+    lsc = itertools.cycle([
+        "solid",
+        "dashed",
+        "dotted",
+        "dashdot",
+    ])
     lwc = itertools.cycle([1.2, 1.5])
 
     line_args = []
@@ -1076,23 +1320,34 @@ def plot_Fisher(F, mu, F2=None, root=None, select=None, labels=None,
         c  = next(cc)
         ls = next(lsc)
         lw = next(lwc)
-        line_args.append({'lw': lw, 'ls': ls, 'color': c})
+        line_args.append({
+            'lw': lw,
+            'ls': ls,
+            'color': c,
+        })
         contour_cols.append(c)
         contour_ls.append(ls)
         contour_lws.append(lw)
 
-    g.triangle_plot(samples,
-                    params=names,
-                    filled=filled,
-                    line_args=line_args,
-                    contour_colors=contour_cols,
-                    contour_ls=contour_ls,
-                    contour_lws=contour_lws,
-                   legend_labels=chain_names)
+    g.triangle_plot(
+        samples,
+        params=names,
+        filled=filled,
+        line_args=line_args,
+        contour_colors=contour_cols,
+        contour_ls=contour_ls,
+        contour_lws=contour_lws,
+        legend_labels=chain_names,
+    )
     return g
 
 
-def _gaussian_contour(center, cov2, delta_chi2, n_points=240):
+def _gaussian_contour(
+    center,  # 1D array of the two means
+    cov2,  # L L^T
+    delta_chi2,  # the contour level (2.30 for 68.3%, 6.18 for 95.4%)
+    n_points=240,  # points along the contour
+):
     """Return the (x, y) points of one contour of a 2D Gaussian.
 
     The contour of the Gaussian with mean `center` and covariance `cov2`
@@ -1110,15 +1365,29 @@ def _gaussian_contour(center, cov2, delta_chi2, n_points=240):
       (x, y), two 1D arrays of length n_points.
     """
     chol = np.linalg.cholesky(cov2)
-    angle = np.linspace(0.0, 2.0*np.pi, n_points)
+    angle = np.linspace(
+        0.0,
+        2.0*np.pi,
+        n_points,
+    )
     circle = np.sqrt(delta_chi2)*np.vstack([np.cos(angle), np.sin(angle)])
     contour = chol @ circle
     return center[0] + contour[0], center[1] + contour[1]
 
 
-def plot_Fisher_amplitude_cut(F, names, fiducial, amplitude, biases, boxes,
-                              labels=None, cut=8.0, chain_names=None,
-                              figsize=None, show=None):
+def plot_Fisher_amplitude_cut(
+    F,  # one Fisher matrix or a list of them (one contour set each)
+    names,  # the parameter names of the rows of F: one list for every matrix
+    fiducial,  # {name: value} of the amplitude and the biases
+    amplitude,  # the name of the amplitude parameter (As_1e9)
+    biases,  # the names of the linear-bias parameters to show
+    boxes,  # parameter bounds used for the amplitude cut
+    labels=None,  # {name: LaTeX label without $}, or None to show the names
+    cut=8.0,  # the largest allowed amplitude ratio A_i
+    chain_names=None,  # legend labels, one per matrix, or None
+    figsize=None,  # (width, height) in inches, or None for 1.9-inch panels
+    show=None,  # 1 draws the figure; None returns (fig, axes)
+):
     """Draw the amplitude-bias prior box, an amplitude cut and Fisher contours.
 
     The linear galaxy power of lens bin i scales as A_s b_i^2 (the
@@ -1198,18 +1467,21 @@ def plot_Fisher_amplitude_cut(F, names, fiducial, amplitude, biases, boxes,
     if len(name_lists) != len(matrices):
         raise ValueError(
             f"{len(matrices)} Fisher matrices but {len(name_lists)} name "
-            "lists: pass one list for all matrices or one per matrix")
+            "lists: pass one list for all matrices or one per matrix",
+        )
     shown = [amplitude] + list(biases)
     for name in shown:
         if name not in fiducial or name not in boxes:
             raise ValueError(
                 f"{name!r} needs a fiducial value and a box: add it to "
-                "fiducial and to boxes")
+                "fiducial and to boxes",
+            )
         for k in range(len(name_lists)):
             if name not in name_lists[k]:
                 raise ValueError(
                     f"{name!r} is not a parameter of Fisher matrix {k} "
-                    f"(names {name_lists[k]})")
+                    f"(names {name_lists[k]})",
+                )
     if not cut > 0:
         raise ValueError(f"cut = {cut}: the amplitude cut must be positive")
     if labels is None:
@@ -1230,7 +1502,11 @@ def plot_Fisher_amplitude_cut(F, names, fiducial, amplitude, biases, boxes,
         covariances.append(covariance[np.ix_(rows, rows)])
     center = np.array([fiducial[name] for name in shown])
 
-    def ratio(amplitude_value, bias_name, bias_value):
+    def ratio(
+        amplitude_value,  # sampled primordial amplitude
+        bias_name,  # name of the lens-bias parameter
+        bias_value,  # sampled value of the lens bias
+    ):
         """A_i = (A_s/A_s,fid)(b_i/b_i,fid)^2 (arrays welcome)."""
         return ((amplitude_value/fiducial[amplitude])
                 *(bias_value/fiducial[bias_name])**2)
@@ -1242,15 +1518,31 @@ def plot_Fisher_amplitude_cut(F, names, fiducial, amplitude, biases, boxes,
 
     # Okabe-Ito (colorblind safe, never red with green), each forecast
     # also told apart by its line width
-    colors = ["#0072B2", "#E69F00", "#CC79A7", "#56B4E9", "#D55E00"]
-    widths = [2.4, 1.8, 1.3, 0.9, 0.7]
+    colors = [
+        "#0072B2",
+        "#E69F00",
+        "#CC79A7",
+        "#56B4E9",
+        "#D55E00",
+    ]
+    widths = [
+        2.4,
+        1.8,
+        1.3,
+        0.9,
+        0.7,
+    ]
     gray = ListedColormap(["white", "0.80"])
     n = len(shown)
     if figsize is None:
         figsize = (1.9*n + 0.6, 1.9*n)
-    fig, axes = plt.subplots(nrows=n, ncols=n, figsize=figsize,
-                             squeeze=False,
-                             gridspec_kw={"wspace": 0.06, "hspace": 0.06})
+    fig, axes = plt.subplots(
+        nrows=n,
+        ncols=n,
+        figsize=figsize,
+        squeeze=False,
+        gridspec_kw={"wspace": 0.06, "hspace": 0.06},
+    )
     for row in range(n):
         for col in range(n):
             ax = axes[row][col]
@@ -1259,54 +1551,116 @@ def plot_Fisher_amplitude_cut(F, names, fiducial, amplitude, biases, boxes,
                 continue
             x_name = shown[col]
             y_name = shown[row]
-            x_grid = np.linspace(boxes[x_name][0], boxes[x_name][1], 300)
+            x_grid = np.linspace(
+                boxes[x_name][0],
+                boxes[x_name][1],
+                300,
+            )
             if col == row:
                 # the box, with the part excluded at the fiducial of the
                 # others shaded, and each forecast's marginal Gaussian
                 if x_name == amplitude:
                     excluded = np.zeros(x_grid.shape, dtype=bool)
                     for bias_name in biases:
-                        excluded |= ratio(x_grid, bias_name,
-                                          fiducial[bias_name]) > cut
+                        excluded |= ratio(
+                            x_grid,
+                            bias_name,
+                            fiducial[bias_name],
+                        ) > cut
                 else:
-                    excluded = ratio(fiducial[amplitude], x_name,
-                                     x_grid) > cut
-                ax.fill_between(x_grid, 0.0, 1.1, where=excluded,
-                                color="0.80", step="mid")
+                    excluded = ratio(
+                        fiducial[amplitude],
+                        x_name,
+                        x_grid,
+                    ) > cut
+                ax.fill_between(
+                    x_grid,
+                    0.0,
+                    1.1,
+                    where=excluded,
+                    color="0.80",
+                    step="mid",
+                )
                 for k in range(len(covariances)):
                     sigma = np.sqrt(covariances[k][col, col])
                     gauss = np.exp(-0.5*((x_grid - center[col])/sigma)**2)
-                    ax.plot(x_grid, gauss, color=colors[k % len(colors)],
-                            lw=widths[k % len(widths)])
+                    ax.plot(
+                        x_grid,
+                        gauss,
+                        color=colors[k % len(colors)],
+                        lw=widths[k % len(widths)],
+                    )
                 ax.set_ylim(0.0, 1.1)
                 ax.set_yticks([])
             else:
-                y_grid = np.linspace(boxes[y_name][0], boxes[y_name][1], 300)
+                y_grid = np.linspace(
+                    boxes[y_name][0],
+                    boxes[y_name][1],
+                    300,
+                )
                 x_mesh, y_mesh = np.meshgrid(x_grid, y_grid)
                 if x_name == amplitude:
-                    excluded = ratio(x_mesh, y_name, y_mesh) > cut
+                    excluded = ratio(
+                        x_mesh,
+                        y_name,
+                        y_mesh,
+                    ) > cut
                 else:
-                    excluded = ((ratio(fiducial[amplitude], x_name, x_mesh)
+                    excluded = ((ratio(
+                        fiducial[amplitude],
+                        x_name,
+                        x_mesh,
+                    )
                                  > cut)
-                                | (ratio(fiducial[amplitude], y_name, y_mesh)
+                                | (ratio(
+                                    fiducial[amplitude],
+                                    y_name,
+                                    y_mesh,
+                                )
                                    > cut))
-                ax.pcolormesh(x_mesh, y_mesh, excluded.astype(float),
-                              cmap=gray, vmin=0.0, vmax=1.0,
-                              shading="auto")
+                ax.pcolormesh(
+                    x_mesh,
+                    y_mesh,
+                    excluded.astype(float),
+                    cmap=gray,
+                    vmin=0.0,
+                    vmax=1.0,
+                    shading="auto",
+                )
                 if np.any(excluded):
-                    ax.contour(x_mesh, y_mesh, excluded.astype(float),
-                               levels=[0.5], colors="k", linewidths=0.7)
+                    ax.contour(
+                        x_mesh,
+                        y_mesh,
+                        excluded.astype(float),
+                        levels=[0.5],
+                        colors="k",
+                        linewidths=0.7,
+                    )
                 pair = [col, row]
                 for k in range(len(covariances)):
                     cov2 = covariances[k][np.ix_(pair, pair)]
                     for level, style in ((2.30, "-"), (6.18, "--")):
-                        x_line, y_line = _gaussian_contour(center[pair],
-                                                           cov2, level)
-                        ax.plot(x_line, y_line,
-                                color=colors[k % len(colors)],
-                                linestyle=style, lw=widths[k % len(widths)])
-                ax.plot(center[col], center[row], marker="*", color="k",
-                        ms=9, mec="white", mew=0.5)
+                        x_line, y_line = _gaussian_contour(
+                            center[pair],
+                            cov2,
+                            level,
+                        )
+                        ax.plot(
+                            x_line,
+                            y_line,
+                            color=colors[k % len(colors)],
+                            linestyle=style,
+                            lw=widths[k % len(widths)],
+                        )
+                ax.plot(
+                    center[col],
+                    center[row],
+                    marker="*",
+                    color="k",
+                    ms=9,
+                    mec="white",
+                    mew=0.5,
+                )
                 ax.set_ylim(boxes[y_name])
             ax.set_xlim(boxes[x_name])
             ax.tick_params(labelsize=8)
@@ -1322,31 +1676,83 @@ def plot_Fisher_amplitude_cut(F, names, fiducial, amplitude, biases, boxes,
 
     handles = []
     for k in range(len(covariances)):
-        handles.append(Line2D([], [], color=colors[k % len(colors)],
-                              lw=widths[k % len(widths)],
-                              label=chain_names[k]))
-    handles.append(Line2D([], [], color="0.3", lw=1.3, linestyle="-",
-                          label=r"$1\sigma$ (68.3%)"))
-    handles.append(Line2D([], [], color="0.3", lw=1.3, linestyle="--",
-                          label=r"$2\sigma$ (95.4%)"))
-    handles.append(Patch(facecolor="0.80", edgecolor="k", lw=0.7,
-                         label=(r"excluded: $A_\mathrm{s} b_i^2/"
-                                r"(A_\mathrm{s} b_i^2)_\mathrm{fid} > "
-                                f"{cut:g}$")))
-    handles.append(Line2D([], [], linestyle="", marker="*", color="k",
-                          ms=9, label="fiducial"))
+        handles.append(
+            Line2D(
+                [],
+                [],
+                color=colors[k % len(colors)],
+                lw=widths[k % len(widths)],
+                label=chain_names[k],
+            ),
+        )
+    handles.append(
+        Line2D(
+            [],
+            [],
+            color="0.3",
+            lw=1.3,
+            linestyle="-",
+            label=r"$1\sigma$ (68.3%)",
+        ),
+    )
+    handles.append(
+        Line2D(
+            [],
+            [],
+            color="0.3",
+            lw=1.3,
+            linestyle="--",
+            label=r"$2\sigma$ (95.4%)",
+        ),
+    )
+    handles.append(
+        Patch(
+            facecolor="0.80",
+            edgecolor="k",
+            lw=0.7,
+            label=(r"excluded: $A_\mathrm{s} b_i^2/"
+                   r"(A_\mathrm{s} b_i^2)_\mathrm{fid} > "
+                   f"{cut:g}$"),
+        ),
+    )
+    handles.append(
+        Line2D(
+            [],
+            [],
+            linestyle="",
+            marker="*",
+            color="k",
+            ms=9,
+            label="fiducial",
+        ),
+    )
     # the empty upper-right triangle holds the legend
-    fig.legend(handles=handles, loc="upper right",
-               bbox_to_anchor=(0.93, 0.93), frameon=False, fontsize=11)
+    fig.legend(
+        handles=handles,
+        loc="upper right",
+        bbox_to_anchor=(0.93, 0.93),
+        frameon=False,
+        fontsize=11,
+    )
     if show == 1:
         plt.show()
         return None
     return fig, axes
 
 
-def plot_Fisher_prior_walls(F, names, fiducial, params, ranges, boxes=None,
-                            walls=None, labels=None, chain_names=None,
-                            figsize=None, show=None):
+def plot_Fisher_prior_walls(
+    F,  # one Fisher matrix or a list of them (one contour set each)
+    names,  # the parameter names of the rows of F: one list for every matrix
+    fiducial,  # {name: value} of the shown parameters (the contour centers)
+    params,  # the names of the parameters to show
+    ranges,  # {name: (min, max)} axis ranges of the shown parameters
+    boxes=None,  # {name: (min, max)} flat-prior boxes of shown parameters, or None
+    walls=None,  # list of linear walls
+    labels=None,  # {name: LaTeX label without $}, or None to show the names
+    chain_names=None,  # legend labels, one per matrix, or None
+    figsize=None,  # (width, height) in inches, or None for 2.3-inch panels
+    show=None,  # 1 draws the figure; None returns (fig, axes)
+):
     """Draw Fisher contours against the walls of a prior.
 
     A flat prior is a set of walls: the box of each parameter and, for
@@ -1418,7 +1824,8 @@ def plot_Fisher_prior_walls(F, names, fiducial, params, ranges, boxes=None,
     if len(name_lists) != len(matrices):
         raise ValueError(
             f"{len(matrices)} Fisher matrices but {len(name_lists)} name "
-            "lists: pass one list for all matrices or one per matrix")
+            "lists: pass one list for all matrices or one per matrix",
+        )
     if boxes is None:
         boxes = {}
     if walls is None:
@@ -1429,18 +1836,25 @@ def plot_Fisher_prior_walls(F, names, fiducial, params, ranges, boxes=None,
         if name not in fiducial or name not in ranges:
             raise ValueError(
                 f"{name!r} needs a fiducial value and an axis range: add "
-                "it to fiducial and to ranges")
+                "it to fiducial and to ranges",
+            )
         for k in range(len(name_lists)):
             if name not in name_lists[k]:
                 raise ValueError(
                     f"{name!r} is not a parameter of Fisher matrix {k} "
-                    f"(names {name_lists[k]})")
-    for coefficients, _, _ in walls:
+                    f"(names {name_lists[k]})",
+                )
+    for (
+        coefficients,
+        _,
+        _,
+    ) in walls:
         for name in coefficients:
             if name not in params:
                 raise ValueError(
                     f"the wall on {sorted(coefficients)} names {name!r}, "
-                    f"which is not shown (params {params})")
+                    f"which is not shown (params {params})",
+                )
     if chain_names is None:
         chain_names = []
         for k in range(len(matrices)):
@@ -1456,7 +1870,10 @@ def plot_Fisher_prior_walls(F, names, fiducial, params, ranges, boxes=None,
         covariances.append(covariance[np.ix_(rows, rows)])
     center = np.array([fiducial[name] for name in params])
 
-    def outside_box(name, values):
+    def outside_box(
+        name,  # name of the bounded parameter
+        values,  # sampled coordinates of that parameter
+    ):
         """True where a value of `name` falls outside its box."""
         if name not in boxes:
             return np.zeros(np.shape(values), dtype=bool)
@@ -1470,15 +1887,31 @@ def plot_Fisher_prior_walls(F, names, fiducial, params, ranges, boxes=None,
 
     # Okabe-Ito (colorblind safe, never red with green), each forecast
     # also told apart by its line width
-    colors = ["#0072B2", "#E69F00", "#CC79A7", "#56B4E9", "#D55E00"]
-    widths = [2.4, 1.8, 1.3, 0.9, 0.7]
+    colors = [
+        "#0072B2",
+        "#E69F00",
+        "#CC79A7",
+        "#56B4E9",
+        "#D55E00",
+    ]
+    widths = [
+        2.4,
+        1.8,
+        1.3,
+        0.9,
+        0.7,
+    ]
     gray = ListedColormap(["white", "0.80"])
     n = len(params)
     if figsize is None:
         figsize = (2.3*n + 0.8, 2.3*n)
-    fig, axes = plt.subplots(nrows=n, ncols=n, figsize=figsize,
-                             squeeze=False,
-                             gridspec_kw={"wspace": 0.06, "hspace": 0.06})
+    fig, axes = plt.subplots(
+        nrows=n,
+        ncols=n,
+        figsize=figsize,
+        squeeze=False,
+        gridspec_kw={"wspace": 0.06, "hspace": 0.06},
+    )
     for row in range(n):
         for col in range(n):
             ax = axes[row][col]
@@ -1487,23 +1920,45 @@ def plot_Fisher_prior_walls(F, names, fiducial, params, ranges, boxes=None,
                 continue
             x_name = params[col]
             y_name = params[row]
-            x_grid = np.linspace(ranges[x_name][0], ranges[x_name][1], 400)
+            x_grid = np.linspace(
+                ranges[x_name][0],
+                ranges[x_name][1],
+                400,
+            )
             if col == row:
                 excluded = outside_box(x_name, x_grid)
-                ax.fill_between(x_grid, 0.0, 1.1, where=excluded,
-                                color="0.80", step="mid")
+                ax.fill_between(
+                    x_grid,
+                    0.0,
+                    1.1,
+                    where=excluded,
+                    color="0.80",
+                    step="mid",
+                )
                 for k in range(len(covariances)):
                     sigma = np.sqrt(covariances[k][col, col])
                     gauss = np.exp(-0.5*((x_grid - center[col])/sigma)**2)
-                    ax.plot(x_grid, gauss, color=colors[k % len(colors)],
-                            lw=widths[k % len(widths)])
+                    ax.plot(
+                        x_grid,
+                        gauss,
+                        color=colors[k % len(colors)],
+                        lw=widths[k % len(widths)],
+                    )
                 ax.set_ylim(0.0, 1.1)
                 ax.set_yticks([])
             else:
-                y_grid = np.linspace(ranges[y_name][0], ranges[y_name][1], 400)
+                y_grid = np.linspace(
+                    ranges[y_name][0],
+                    ranges[y_name][1],
+                    400,
+                )
                 x_mesh, y_mesh = np.meshgrid(x_grid, y_grid)
                 excluded = outside_box(x_name, x_mesh) | outside_box(y_name, y_mesh)
-                for coefficients, low, high in walls:
+                for (
+                    coefficients,
+                    low,
+                    high,
+                ) in walls:
                     if set(coefficients) != {x_name, y_name}:
                         continue
                     combination = (coefficients[x_name]*x_mesh
@@ -1512,22 +1967,49 @@ def plot_Fisher_prior_walls(F, names, fiducial, params, ranges, boxes=None,
                         excluded |= combination < low
                     if high is not None:
                         excluded |= combination > high
-                ax.pcolormesh(x_mesh, y_mesh, excluded.astype(float),
-                              cmap=gray, vmin=0.0, vmax=1.0, shading="auto")
+                ax.pcolormesh(
+                    x_mesh,
+                    y_mesh,
+                    excluded.astype(float),
+                    cmap=gray,
+                    vmin=0.0,
+                    vmax=1.0,
+                    shading="auto",
+                )
                 if np.any(excluded):
-                    ax.contour(x_mesh, y_mesh, excluded.astype(float),
-                               levels=[0.5], colors="k", linewidths=0.7)
+                    ax.contour(
+                        x_mesh,
+                        y_mesh,
+                        excluded.astype(float),
+                        levels=[0.5],
+                        colors="k",
+                        linewidths=0.7,
+                    )
                 pair = [col, row]
                 for k in range(len(covariances)):
                     cov2 = covariances[k][np.ix_(pair, pair)]
                     for level, style in ((2.30, "-"), (6.18, "--")):
-                        x_line, y_line = _gaussian_contour(center[pair],
-                                                           cov2, level)
-                        ax.plot(x_line, y_line,
-                                color=colors[k % len(colors)],
-                                linestyle=style, lw=widths[k % len(widths)])
-                ax.plot(center[col], center[row], marker="*", color="k",
-                        ms=9, mec="white", mew=0.5)
+                        x_line, y_line = _gaussian_contour(
+                            center[pair],
+                            cov2,
+                            level,
+                        )
+                        ax.plot(
+                            x_line,
+                            y_line,
+                            color=colors[k % len(colors)],
+                            linestyle=style,
+                            lw=widths[k % len(widths)],
+                        )
+                ax.plot(
+                    center[col],
+                    center[row],
+                    marker="*",
+                    color="k",
+                    ms=9,
+                    mec="white",
+                    mew=0.5,
+                )
                 ax.set_ylim(ranges[y_name])
             ax.set_xlim(ranges[x_name])
             ax.tick_params(labelsize=8)
@@ -1542,19 +2024,61 @@ def plot_Fisher_prior_walls(F, names, fiducial, params, ranges, boxes=None,
 
     handles = []
     for k in range(len(covariances)):
-        handles.append(Line2D([], [], color=colors[k % len(colors)],
-                              lw=widths[k % len(widths)],
-                              label=chain_names[k]))
-    handles.append(Line2D([], [], color="0.3", lw=1.3, linestyle="-",
-                          label=r"$1\sigma$ (68.3%)"))
-    handles.append(Line2D([], [], color="0.3", lw=1.3, linestyle="--",
-                          label=r"$2\sigma$ (95.4%)"))
-    handles.append(Patch(facecolor="0.80", edgecolor="k", lw=0.7,
-                         label="excluded by the prior"))
-    handles.append(Line2D([], [], linestyle="", marker="*", color="k",
-                          ms=9, label="fiducial"))
-    fig.legend(handles=handles, loc="upper right",
-               bbox_to_anchor=(0.93, 0.93), frameon=False, fontsize=11)
+        handles.append(
+            Line2D(
+                [],
+                [],
+                color=colors[k % len(colors)],
+                lw=widths[k % len(widths)],
+                label=chain_names[k],
+            ),
+        )
+    handles.append(
+        Line2D(
+            [],
+            [],
+            color="0.3",
+            lw=1.3,
+            linestyle="-",
+            label=r"$1\sigma$ (68.3%)",
+        ),
+    )
+    handles.append(
+        Line2D(
+            [],
+            [],
+            color="0.3",
+            lw=1.3,
+            linestyle="--",
+            label=r"$2\sigma$ (95.4%)",
+        ),
+    )
+    handles.append(
+        Patch(
+            facecolor="0.80",
+            edgecolor="k",
+            lw=0.7,
+            label="excluded by the prior",
+        ),
+    )
+    handles.append(
+        Line2D(
+            [],
+            [],
+            linestyle="",
+            marker="*",
+            color="k",
+            ms=9,
+            label="fiducial",
+        ),
+    )
+    fig.legend(
+        handles=handles,
+        loc="upper right",
+        bbox_to_anchor=(0.93, 0.93),
+        frameon=False,
+        fontsize=11,
+    )
     if show == 1:
         plt.show()
         return None
@@ -1565,7 +2089,11 @@ def plot_Fisher_prior_walls(F, names, fiducial, params, ranges, boxes=None,
 # These functions accept arrays/callables and do not import survey code.
 
 
-def symmetric_matrix(values, name, positive=False):
+def symmetric_matrix(
+    values,  # finite square numerical array
+    name,  # quantity named in failure messages
+    positive=False,  # require a Cholesky factorization when True
+):
     """Check a covariance-like matrix before a statistical contraction.
 
     Symmetry is tested entry by entry in dimensionless coordinates: the
@@ -1586,7 +2114,11 @@ def symmetric_matrix(values, name, positive=False):
     Raises:
       ValueError when shape, finiteness, symmetry or positivity fails.
     """
-    matrix = np.array(values, dtype=np.float64, copy=True)
+    matrix = np.array(
+        values,
+        dtype=np.float64,
+        copy=True,
+    )
     if matrix.ndim != 2 or matrix.shape[0] != matrix.shape[1]:
         raise ValueError(f"{name} must be square; received {matrix.shape}.")
     if matrix.shape[0] == 0 or not np.all(np.isfinite(matrix)):
@@ -1600,7 +2132,11 @@ def symmetric_matrix(values, name, positive=False):
     scale = np.outer(diagonal, diagonal)
     scale[scale == 0.0] = np.max(np.abs(matrix))
     tolerance = 64.0 * np.finfo(np.float64).eps
-    if np.max(np.abs(matrix - matrix.T) / np.where(scale > 0.0, scale, 1.0)) > tolerance:
+    if np.max(np.abs(matrix - matrix.T) / np.where(
+        scale > 0.0,
+        scale,
+        1.0,
+    )) > tolerance:
         raise ValueError(f"{name} is asymmetric; check its row ordering.")
     matrix = 0.5 * (matrix + matrix.T)
     if positive:
@@ -1679,7 +2215,11 @@ class ExactMeanCache:
         key = tuple(entries)
         if key not in self._values:
             result = self.predict(dict(parameters))
-            value = np.array(result, dtype=np.float64, copy=True)
+            value = np.array(
+                result,
+                dtype=np.float64,
+                copy=True,
+            )
             if value.ndim != 1 or not np.all(np.isfinite(value)):
                 raise ValueError("Mean prediction must be a finite 1D array.")
             # A bytes-backed array cannot be made writeable by a notebook.
@@ -1687,7 +2227,12 @@ class ExactMeanCache:
         return self._values[key]
 
 
-def shear_calibration_derivatives(vector, calibration, nangular, real_space=True):
+def shear_calibration_derivatives(
+    vector,  # the shear data vector at the fiducial point
+    calibration,  # the fiducial m_i, in source-bin order (length nsource)
+    nangular,  # angular bins per pair
+    real_space=True,  # True for a xi+ block followed by a xi- block
+):
     """Differentiate the ordinary cosmic-shear vector without new predictions.
 
     m_i is the multiplicative shear calibration of source bin i: the
@@ -1752,12 +2297,17 @@ def shear_calibration_derivatives(vector, calibration, nangular, real_space=True
     # (0,0), (0,1), ..., (1,1), ... for nsource = len(calibration) bins.
     # block = the rows of one xi sign (or of EE); nsign = the number of
     # such blocks.
-    pairs = [(i, j) for i in range(len(calibration))
-             for j in range(i, len(calibration))]
+    pairs = [
+        (i, j)
+        for i in range(len(calibration))
+        for j in range(i, len(calibration))
+    ]
     block = len(pairs) * nangular
     nsign = 2 if real_space else 1
     if len(vector) < nsign * block or np.any(vector[nsign * block:] != 0.0):
-        raise ValueError("Exact shear derivatives require the ordinary shear-only layout.")
+        raise ValueError(
+            "Exact shear derivatives require the ordinary shear-only layout.",
+        )
     derivatives = np.zeros((len(vector), len(calibration)))
     # enumerate(pairs) yields (position, (i, j)); "pair, (first, second)"
     # unpacks it into the pair's position and its two source bins.
@@ -1771,7 +2321,12 @@ def shear_calibration_derivatives(vector, calibration, nangular, real_space=True
     return derivatives
 
 
-def differentiate(predict, parameters, steps, bounds=None):
+def differentiate(
+    predict,  # mean callable, normally ExactMeanCache
+    parameters,  # all reference parameter values
+    steps,  # ordered dictionary of positive absolute parameter steps
+    bounds=None,  # optional dictionary mapping names to [minimum, maximum]
+):
     """Differentiate every selected parameter with a fourth-order stencil.
 
     Four displaced means give [-f(2h)+8f(h)-8f(-h)+f(-2h)]/(12h), the
@@ -1807,21 +2362,33 @@ def differentiate(predict, parameters, steps, bounds=None):
         # values detects an h/2 point rounded to the fiducial or to an h
         # point, even when the original +/-h displacement was distinct.
         previous = None
-        for offset in (-2.0, -1.0, -0.5, 0.0, 0.5, 1.0, 2.0):
+        for offset in (
+            -2.0,
+            -1.0,
+            -0.5,
+            0.0,
+            0.5,
+            1.0,
+            2.0,
+        ):
             coordinate = value + offset * step
             if not np.isfinite(coordinate):
                 raise ValueError(f"The stencil for {name} leaves finite values.")
             if previous is not None and coordinate <= previous:
                 raise ValueError(
                     f"Step {step} for {name} collapses the h or h/2 "
-                    "stencil at float resolution."
+                    "stencil at float resolution.",
                 )
             previous = coordinate
         if name in bounds:
             lower, upper = bounds[name]
             if value - 2.0 * step < lower or value + 2.0 * step > upper:
                 raise ValueError(f"{name}'s stencil leaves its supplied bounds.")
-    reference = np.array(predict(dict(parameters)), dtype=np.float64, copy=True)
+    reference = np.array(
+        predict(dict(parameters)),
+        dtype=np.float64,
+        copy=True,
+    )
     if reference.ndim != 1 or not np.all(np.isfinite(reference)):
         raise ValueError("Reference prediction must be finite and one-dimensional.")
     derivatives = np.empty((reference.size, len(names)), dtype=np.float64)
@@ -1844,10 +2411,18 @@ def differentiate(predict, parameters, steps, bounds=None):
                 derivatives[:, column] = derivative
             else:
                 refined[:, column] = derivative
-    return names, reference, derivatives, refined
+    return (
+        names,
+        reference,
+        derivatives,
+        refined,
+    )
 
 
-def hartlap_factor(simulations, size):
+def hartlap_factor(
+    simulations,  # number N_s of simulations behind the covariance
+    size,  # number n_d of data rows of the inverted (sub)matrix
+):
     """Return the Hartlap factor that debiases an inverted sample covariance.
 
     A covariance S estimated from N_s independent simulations is noisy,
@@ -1871,13 +2446,21 @@ def hartlap_factor(simulations, size):
     count = int(simulations)
     rows = int(size)
     if count != simulations or rows != size or rows < 1 or count - rows - 2 <= 0:
-        raise ValueError(f"The Hartlap factor needs integer N_s > n_d + 2; got "
-                         f"N_s={simulations}, n_d={size}.")
+        raise ValueError(
+            f"The Hartlap factor needs integer N_s > n_d + 2; got "
+            f"N_s={simulations}, n_d={size}.",
+        )
     return (count - rows - 2.0) / (count - 1.0)
 
 
-def fisher_matrix(derivatives, names, covariance=None, precision=None, priors=None,
-                  simulations=None):
+def fisher_matrix(
+    derivatives,  # finite [ndata,nparameter] array in names order
+    names,  # unique parameter names matching derivative columns
+    covariance=None,  # optional positive definite [ndata,ndata] matrix
+    precision=None,  # optional positive definite inverse-covariance matrix
+    priors=None,  # optional dictionary of Gaussian standard deviations
+    simulations=None,  # optional number of simulations behind the covariance
+):
     """Calculate fixed-covariance Fisher information and Gaussian priors.
 
     If C=L L^T, the whitened derivatives Z=L^-1 J give F=Z^T Z.
@@ -1909,20 +2492,34 @@ def fisher_matrix(derivatives, names, covariance=None, precision=None, priors=No
     if (covariance is None) == (precision is None):
         raise ValueError("Supply exactly one covariance or precision matrix.")
     if covariance is not None:
-        matrix = symmetric_matrix(covariance, name="Covariance", positive=True)
+        matrix = symmetric_matrix(
+            covariance,
+            name="Covariance",
+            positive=True,
+        )
         if matrix.shape[0] != jacobian.shape[0]:
             raise ValueError("Covariance rows do not match derivative rows.")
         factor = np.linalg.cholesky(matrix)
-        whitened = solve_triangular(factor, jacobian, lower=True)
+        whitened = solve_triangular(
+            factor,
+            jacobian,
+            lower=True,
+        )
         fisher = whitened.T @ whitened
     else:
-        matrix = symmetric_matrix(precision, name="Precision", positive=True)
+        matrix = symmetric_matrix(
+            precision,
+            name="Precision",
+            positive=True,
+        )
         if matrix.shape[0] != jacobian.shape[0]:
             raise ValueError("Precision rows do not match derivative rows.")
         fisher = fisher_from_derivatives(jacobian, matrix)
     if simulations is not None:
         if precision is not None:
-            raise ValueError("simulations debias a sample covariance, not a supplied precision.")
+            raise ValueError(
+                "simulations debias a sample covariance, not a supplied precision.",
+            )
         fisher = hartlap_factor(simulations=simulations, size=jacobian.shape[0]) * fisher
     if priors is not None:
         # {name: sigma} becomes add_gaussian_priors' {index: (mean, sigma)};
@@ -1937,7 +2534,10 @@ def fisher_matrix(derivatives, names, covariance=None, precision=None, priors=No
     return 0.5 * (fisher + fisher.T)
 
 
-def resolved_fisher(fisher, names):
+def resolved_fisher(
+    fisher,  # square information matrix in names order
+    names,  # parameter labels for a useful failure message
+):
     """Check that a Fisher matrix constrains every parameter direction.
 
     Use it before inverting a Fisher matrix whose parameters might carry no
@@ -1975,12 +2575,19 @@ def resolved_fisher(fisher, names):
     if eigenvalues[0] <= limit * eigenvalues[-1]:
         raise ValueError(
             f"Fisher matrix cannot resolve all of {names}; "
-            "remove a null parameter or specify a physical prior."
+            "remove a null parameter or specify a physical prior.",
         )
-    return matrix, normalized, scales
+    return (
+        matrix,
+        normalized,
+        scales,
+    )
 
 
-def parameter_covariance(fisher, names):
+def parameter_covariance(
+    fisher,  # square information matrix in names order
+    names,  # parameter labels for a useful failure message
+):
     """Invert parameter information only when every direction is constrained.
 
     The check is resolved_fisher's; the inverse is solved on the matrix
@@ -1994,13 +2601,21 @@ def parameter_covariance(fisher, names):
     Raises:
       ValueError if the matrix has a numerically unresolved eigenmode.
     """
-    matrix, normalized, scales = resolved_fisher(fisher=fisher, names=names)
+    (
+        matrix,
+        normalized,
+        scales,
+    ) = resolved_fisher(fisher=fisher, names=names)
     identity = np.eye(matrix.shape[0])
     inverse_normalized = np.linalg.solve(normalized, identity)
     return inverse_normalized / scales[:, None] / scales[None, :]
 
 
-def figure_of_merit(fisher, names, pair):
+def figure_of_merit(
+    fisher,  # information matrix in names order
+    names,  # unique parameter labels
+    pair,  # two distinct names, for example ['w0','wa']
+):
     """Return the inverse area scale for a marginalized parameter pair.
 
     The convention is FoM=1/sqrt(det(C_pair)); no contour-probability
@@ -2027,11 +2642,23 @@ def figure_of_merit(fisher, names, pair):
         indices.append(names.index(name))
     # resolved_fisher also returns the unit-diagonal matrix and its scales;
     # get_FoM needs only the checked, symmetrized Fisher matrix
-    matrix, _, _ = resolved_fisher(fisher=fisher, names=names)
-    return get_FoM(i=indices[0], j=indices[1], F=matrix)
+    (
+        matrix,
+        _,
+        _,
+    ) = resolved_fisher(fisher=fisher, names=names)
+    return get_FoM(
+        i=indices[0],
+        j=indices[1],
+        F=matrix,
+    )
 
 
-def retained_stencil_noise(stencil_values, steps, invcov):
+def retained_stencil_noise(
+    stencil_values,  # finite [nparameter,5,ndata] vectors in the order [-2,-1,0,1,2]
+    steps,  # positive absolute parameter steps, shape [nparameter]
+    invcov,  # precision matrix for these same data rows, shape [ndata,ndata]
+):
     """Score saved five-point columns without evaluating a physical model.
 
     Pass the h archive with h, or the h/2 archive with h/2. The two archives
@@ -2079,7 +2706,13 @@ def retained_stencil_noise(stencil_values, steps, invcov):
         "ddv": np.empty(shape=(ndata, nparameter), dtype=np.float64),
     }
     center = np.zeros(shape=nparameter, dtype=np.float64)
-    multiples = np.asarray([-2.0, -1.0, 0.0, 1.0, 2.0])
+    multiples = np.asarray([
+        -2.0,
+        -1.0,
+        0.0,
+        1.0,
+        2.0,
+    ])
     for column in range(nparameter):
         coordinates = multiples * absolute_steps[column]
         if not np.all(np.isfinite(coordinates)):
@@ -2090,7 +2723,10 @@ def retained_stencil_noise(stencil_values, steps, invcov):
         for row in range(5):
             rows[float(coordinates[row]).hex()] = row
 
-        def lookup(param, AccuracyBoost=1.0):
+        def lookup(
+            param,  # sampled parameter vector at the stencil point
+            AccuracyBoost=1.0,  # numerical accuracy multiplier for the prediction
+        ):
             """Read the current saved column at an exact requested offset.
 
             The shared call completes synchronously before the outer loop
@@ -2118,13 +2754,21 @@ def retained_stencil_noise(stencil_values, steps, invcov):
             AccuracyBoost=1.0,
             invcov=precision,
         )
-        for name in ("sigma", "eps", "a"):
+        for name in (
+            "sigma",
+            "eps",
+            "a",
+        ):
             result[name][column] = measured[name]
         result["ddv"][:, column] = measured["ddv"]
     return result
 
 
-def make_offset_predictor(predict, reference, names):
+def make_offset_predictor(
+    predict,  # callable taking one physical parameter dictionary
+    reference,  # finite scalar physical parameter dictionary, copied here
+    names,  # distinct differentiated parameter names in Fisher-column order
+):
     """Adapt absolute offsets to a configured dictionary-based prediction.
 
     Call shared get_stencil_noise with CV=zeros(len(names)) and h equal to
@@ -2160,11 +2804,14 @@ def make_offset_predictor(predict, reference, names):
         if not isinstance(name, str) or name not in physical_reference:
             raise ValueError(f"Missing differentiated reference parameter: {name}")
 
-    def evaluate(param, AccuracyBoost=1.0):
+    def evaluate(
+        param,  # sampled parameter vector at the offset point
+        AccuracyBoost=1.0,  # numerical accuracy multiplier for the prediction
+    ):
         """Apply physical offsets without multiplying by the fiducial value."""
         if AccuracyBoost != 1.0:
             raise ValueError(
-                "Configure candidate accuracy in predict, not AccuracyBoost."
+                "Configure candidate accuracy in predict, not AccuracyBoost.",
             )
         offsets = np.asarray(param, dtype=np.float64)
         if (offsets.shape != (len(ordered_names),)
@@ -2186,8 +2833,15 @@ def make_offset_predictor(predict, reference, names):
     return evaluate
 
 
-def compare_information(derivatives, names, kind, covariance=None,
-                        precision=None, priors=None, simulations=None):
+def compare_information(
+    derivatives,  # finite [nrow,nparameter] mean derivatives
+    names,  # unique labels in derivative-column order
+    kind,  # [nrow] labels xip, xim or map3; both probe groups must occur
+    covariance=None,  # joint observable covariance
+    precision=None,  # inverse covariance used for the information
+    priors=None,  # optional Gaussian standard deviations by parameter name
+    simulations=None,  # optional number of simulations behind the covariance
+):
     """Compare two-point and joint information with a common parameter basis.
 
     Let D2 and D3 contain derivatives of xi and Map3. With C23 retained,
@@ -2229,36 +2883,64 @@ def compare_information(derivatives, names, kind, covariance=None,
     kinds = np.asarray(kind)
     if (kinds.ndim != 1 or jacobian.ndim != 2
             or kinds.size != jacobian.shape[0]
-            or np.any(~np.isin(kinds, ("xip", "xim", "map3")))):
+            or np.any(~np.isin(kinds, (
+                "xip",
+                "xim",
+                "map3",
+            )))):
         raise ValueError("Each derivative row needs its xip, xim or map3 label.")
     second = np.flatnonzero(kinds != "map3")
     third = np.flatnonzero(kinds == "map3")
     if second.size == 0 or third.size == 0:
         raise ValueError("Information comparison requires both xi and Map3 rows.")
     joint = fisher_matrix(
-        derivatives=jacobian, names=names, covariance=covariance,
-        precision=precision, simulations=simulations,
+        derivatives=jacobian,
+        names=names,
+        covariance=covariance,
+        precision=precision,
+        simulations=simulations,
     )
     if covariance is not None:
-        matrix = symmetric_matrix(values=covariance, name="Covariance", positive=True)
+        matrix = symmetric_matrix(
+            values=covariance,
+            name="Covariance",
+            positive=True,
+        )
     else:
         # PME supplies a precision, not a corrected covariance estimate.
         # Inverting it here defines only the Gaussian model used for this
         # decomposition; it makes no claim of unbiased covariance estimation.
-        inverse = symmetric_matrix(values=precision, name="Precision", positive=True)
+        inverse = symmetric_matrix(
+            values=precision,
+            name="Precision",
+            positive=True,
+        )
         factor = np.linalg.cholesky(inverse)
-        inverse_factor = solve_triangular(factor, np.eye(kinds.size), lower=True)
+        inverse_factor = solve_triangular(
+            factor,
+            np.eye(kinds.size),
+            lower=True,
+        )
         matrix = inverse_factor.T @ inverse_factor
     block22 = matrix[np.ix_(second, second)]
     block23 = matrix[np.ix_(second, third)]
     block33 = matrix[np.ix_(third, third)]
     factor22 = np.linalg.cholesky(block22)
-    whitened23 = solve_triangular(factor22, block23, lower=True)
-    whitened_d2 = solve_triangular(factor22, jacobian[second], lower=True)
+    whitened23 = solve_triangular(
+        factor22,
+        block23,
+        lower=True,
+    )
+    whitened_d2 = solve_triangular(
+        factor22,
+        jacobian[second],
+        lower=True,
+    )
     conditional_covariance = block33 - whitened23.T @ whitened23
     conditional_derivatives = jacobian[third] - whitened23.T @ whitened_d2
     conditional = fisher_matrix(
-        derivatives=conditional_derivatives, names=names,
+        derivatives=conditional_derivatives,
+        names=names,
         covariance=conditional_covariance,
     )
     two_point = whitened_d2.T @ whitened_d2
@@ -2273,8 +2955,10 @@ def compare_information(derivatives, names, kind, covariance=None,
     # A prior belongs to parameters, not to either data block. Form it once
     # and add that same matrix once to each posterior being compared.
     prior = fisher_matrix(
-        derivatives=np.zeros((1, len(names))), names=names,
-        covariance=np.ones((1, 1)), priors=priors,
+        derivatives=np.zeros((1, len(names))),
+        names=names,
+        covariance=np.ones((1, 1)),
+        priors=priors,
     )
     return {
         "fisher_joint_likelihood": joint,
@@ -2291,7 +2975,10 @@ def compare_information(derivatives, names, kind, covariance=None,
         "hartlap_two_point": hartlap_two_point,
     }
 
-def marginalized_errors(comparison, names):
+def marginalized_errors(
+    comparison,  # dictionary returned by compare_information
+    names,  # the same parameter-column labels
+):
     """Return resolvable errors and explicit rank diagnostics for each probe.
 
     A zero derivative or nearly unconstrained parameter combination cannot
@@ -2310,7 +2997,8 @@ def marginalized_errors(comparison, names):
     for probe in ("two_point", "joint"):
         try:
             covariance = parameter_covariance(
-                fisher=comparison[f"fisher_{probe}"], names=names,
+                fisher=comparison[f"fisher_{probe}"],
+                names=names,
             )
             arrays[f"parameter_covariance_{probe}"] = covariance
             arrays[f"sigma_{probe}"] = np.sqrt(np.diag(covariance))
@@ -2328,7 +3016,10 @@ def marginalized_errors(comparison, names):
 # The five-point stencil and the Fisher algebra of a forecast
 # ---------------------------------------------------------------------------
 
-def five_point(vectors, step):
+def five_point(
+    vectors,  # the vectors at p + FIVE_POINT_OFFSETS[k]*step
+    step,  # the step d, in the units of the parameter
+):
     """Combine the four stencil vectors into a five-point derivative.
 
     The result is sum_k FIVE_POINT_WEIGHTS[k] vectors[k]/step (see the
@@ -2346,9 +3037,11 @@ def five_point(vectors, step):
       ValueError when four vectors are not given or the step is not positive.
     """
     if len(vectors) != len(FIVE_POINT_OFFSETS):
-        raise ValueError(f"five_point needs {len(FIVE_POINT_OFFSETS)} "
-                         f"vectors (offsets {FIVE_POINT_OFFSETS}); got "
-                         f"{len(vectors)}")
+        raise ValueError(
+            f"five_point needs {len(FIVE_POINT_OFFSETS)} "
+            f"vectors (offsets {FIVE_POINT_OFFSETS}); got "
+            f"{len(vectors)}",
+        )
 
     # "not step > 0" also rejects a NaN step, which fails every comparison.
     if not step > 0.0:
@@ -2362,7 +3055,11 @@ def five_point(vectors, step):
     return total/step
 
 
-def fisher_bias(F, names, *shifts):
+def fisher_bias(
+    F,  # Fisher matrix over names (one block, or the sum from combine)
+    names,  # its parameter names
+    *shifts,  # (projected bias vector, parameter names) per independent block
+):
     """Return the parameter shifts from fitting a model to another model's vector.
 
     Fitting the reference model to data drawn from an alternative model (a
@@ -2466,7 +3163,11 @@ def combine(*blocks):
     return total, names
 
 
-def marginalized_sigma(F, names, keep):
+def marginalized_sigma(
+    F,  # Fisher matrix over names
+    names,  # its parameter names
+    keep,  # the names whose errors are returned
+):
     """Return the 1-sigma errors of the parameters keep, marginalized over the rest.
 
     The error of parameter p is sqrt((F^-1)_pp), the square root of the
@@ -2492,7 +3193,10 @@ def marginalized_sigma(F, names, keep):
     return out
 
 
-def stable_inverse(F, rtol):
+def stable_inverse(
+    F,  # 2D symmetric array, the Fisher matrix (nonnegative diagonal)
+    rtol,  # the relative eigenvalue cut, e.g. 1e-12
+):
     """Return the pseudo-inverse of a symmetric Fisher matrix that may be singular.
 
     Use it instead of np.linalg.inv whenever a parameter set can leave a
@@ -2525,8 +3229,10 @@ def stable_inverse(F, rtol):
     # keeps s_i = 1 (its row and column are zero, so it is a null direction)
     diagonal = np.diag(F)
     if not np.all(np.isfinite(diagonal)) or np.any(diagonal < 0.0):
-        raise ValueError("stable_inverse: the Fisher diagonal must be finite "
-                         "and nonnegative.")
+        raise ValueError(
+            "stable_inverse: the Fisher diagonal must be finite "
+            "and nonnegative.",
+        )
     if not np.any(diagonal > 0.0):
         raise ValueError("stable_inverse: every parameter has zero information.")
     s = np.ones_like(diagonal)
@@ -2542,9 +3248,11 @@ def stable_inverse(F, rtol):
     # negative than -rtol times the largest) means F is not a Fisher
     # matrix, and dropping it as a null direction would hide that
     if w.min() < -rtol*w.max():
-        raise ValueError("stable_inverse: the Fisher matrix has a negative "
-                         f"eigenvalue ({w.min():.3e} in the unit-diagonal "
-                         "scaling), so it is not positive semidefinite.")
+        raise ValueError(
+            "stable_inverse: the Fisher matrix has a negative "
+            f"eigenvalue ({w.min():.3e} in the unit-diagonal "
+            "scaling), so it is not positive semidefinite.",
+        )
 
     # keep the directions above the cut, invert on them, undo the scaling.
     # With V_k, w_k the kept eigenvectors and eigenvalues, the pseudo-inverse

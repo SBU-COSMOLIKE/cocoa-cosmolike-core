@@ -63,11 +63,15 @@ def verify_snapshot(tests):
         if actual != expected:
             raise RuntimeError(
                 f"Input {name} has SHA-256 {actual}, expected {expected}. "
-                "Repeat the check from a consistent frozen-input snapshot.")
+                "Repeat the check from a consistent frozen-input snapshot.",
+            )
     return hashes
 
 
-def copy_inputs(project, destination):
+def copy_inputs(
+    project,  # project path containing tests/frozen and its manifest
+    destination,  # unused directory that will hold the private tests/ copy
+):
     """Copy and verify the project's frozen files without following later edits.
 
     Arguments:
@@ -82,12 +86,19 @@ def copy_inputs(project, destination):
     # causes a hash failure instead of silently mixing two input versions.
     for name in ("manifest_sha256.json", "cocoa_test_utils.py"):
         shutil.copy2(source / name, destination / name)
-    shutil.copytree(source / "frozen", destination / "frozen",
-                    ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(
+        source / "frozen",
+        destination / "frozen",
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
     return verify_snapshot(tests=destination)
 
 
-def run_worker(arguments, cocoa, output):
+def run_worker(
+    arguments,  # parsed command-line options, including worker number
+    cocoa,  # root directory of the Cocoa installation
+    output,  # parent output directory containing the private inputs
+):
     """Evaluate four cases in one process and save each statistic and vector.
 
     Arguments:
@@ -119,10 +130,26 @@ def run_worker(arguments, cocoa, output):
     os.chdir(cocoa)
 
     cases = [
-        ("example1", False, False),
-        ("example1", True, False),
-        ("example2", False, False),
-        ("example2", True, True),
+        (
+            "example1",
+            False,
+            False,
+        ),
+        (
+            "example1",
+            True,
+            False,
+        ),
+        (
+            "example2",
+            False,
+            False,
+        ),
+        (
+            "example2",
+            True,
+            True,
+        ),
     ]
     # The unmasked TATT case is last in one order and first in the other.
     # This separates the previous model's state from the requested model.
@@ -131,7 +158,11 @@ def run_worker(arguments, cocoa, output):
     records = []
     folder = output / f"worker_{arguments.worker:02d}"
     folder.mkdir()
-    for example, tatt, all_scales in cases:
+    for (
+        example,
+        tatt,
+        all_scales,
+    ) in cases:
         tag = example + ("_tatt" if tatt else "_nla")
         if all_scales:
             tag += "_unmasked"
@@ -140,7 +171,11 @@ def run_worker(arguments, cocoa, output):
         if all_scales:
             info["likelihood"][name]["data_file"] = "tatt_lsst_y1_ones.dataset"
         model = helpers.make_model(info=info)
-        point = helpers.build_point(model=model, example=example, tatt=tatt)
+        point = helpers.build_point(
+            model=model,
+            example=example,
+            tatt=tatt,
+        )
         repeats = 2 if all_scales else 1
         previous = None
         for repeat in range(repeats):
@@ -148,7 +183,11 @@ def run_worker(arguments, cocoa, output):
             vector = np.asarray(native.compute_data_vector_masked()).copy()
             vector_chi2 = float(native.compute_chi2(vector))
             assert np.isfinite(vector).all(), tag
-            assert chi2.hex() == vector_chi2.hex(), (tag, chi2, vector_chi2)
+            assert chi2.hex() == vector_chi2.hex(), (
+                tag,
+                chi2,
+                vector_chi2,
+            )
             digest = hashlib.sha256(vector.tobytes()).hexdigest()
             result = {
                 "case": tag,
@@ -176,12 +215,34 @@ def run_worker(arguments, cocoa, output):
 def main():
     """Parse paths, create an input snapshot, and check fresh-process agreement."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--build", required=True, type=Path)
-    parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--runs", type=int, default=10)
-    parser.add_argument("--worker", type=int, default=None, help=argparse.SUPPRESS)
-    parser.add_argument("--threads", type=int, choices=(1, 4), default=1,
-                        help=argparse.SUPPRESS)
+    parser.add_argument(
+        "--build",
+        required=True,
+        type=Path,
+    )
+    parser.add_argument(
+        "--output",
+        required=True,
+        type=Path,
+    )
+    parser.add_argument(
+        "--runs",
+        type=int,
+        default=10,
+    )
+    parser.add_argument(
+        "--worker",
+        type=int,
+        default=None,
+        help=argparse.SUPPRESS,
+    )
+    parser.add_argument(
+        "--threads",
+        type=int,
+        choices=(1, 4),
+        default=1,
+        help=argparse.SUPPRESS,
+    )
     args = parser.parse_args()
     if args.runs < 4:
         parser.error("--runs must be at least 4 to test both orders and threads")
@@ -189,7 +250,11 @@ def main():
     args.build = args.build.resolve()
     output = args.output.resolve()
     if args.worker is not None:
-        run_worker(arguments=args, cocoa=cocoa, output=output)
+        run_worker(
+            arguments=args,
+            cocoa=cocoa,
+            output=output,
+        )
         return
     binary = args.build / "cosmolike_lsst_y1_interface.so"
     if not binary.is_file():
@@ -223,30 +288,46 @@ def main():
             sys.executable,
             "-B",
             str(Path(__file__).resolve()),
-            "--build", str(args.build),
-            "--output", str(output),
-            "--worker", str(worker),
-            "--threads", str(threads),
+            "--build",
+            str(args.build),
+            "--output",
+            str(output),
+            "--worker",
+            str(worker),
+            "--threads",
+            str(threads),
         ]
         with (output / f"worker_{worker:02d}.log").open("w") as stream:
-            subprocess.run(args=command, cwd=cocoa, env=environment,
-                           stdout=stream, stderr=subprocess.STDOUT,
-                           check=True)
+            subprocess.run(
+                args=command,
+                cwd=cocoa,
+                env=environment,
+                stdout=stream,
+                stderr=subprocess.STDOUT,
+                check=True,
+            )
         results = json.loads(
-            (output / f"worker_{worker:02d}" / "results.json").read_text())
+            (output / f"worker_{worker:02d}" / "results.json").read_text(),
+        )
         for result in results:
             case = result["case"]
             signature = (result["chi2_hex"], result["vector_sha256"])
             if case in baseline:
-                assert baseline[case] == signature, (worker, case, signature)
+                assert baseline[case] == signature, (
+                    worker,
+                    case,
+                    signature,
+                )
             else:
                 baseline[case] = signature
-        reports.append({
-            "worker": worker,
-            "threads": threads,
-            "reversed_order": bool(worker % 2),
-            "passed": True,
-        })
+        reports.append(
+            {
+                "worker": worker,
+                "threads": threads,
+                "reversed_order": bool(worker % 2),
+                "passed": True,
+            },
+        )
         (output / "results.json").write_text(json.dumps(reports, indent=2) + "\n")
         print(f"Process {worker + 1}/{args.runs}: exact agreement", flush=True)
 

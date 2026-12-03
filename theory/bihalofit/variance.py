@@ -20,7 +20,10 @@ import numpy as np
 from .model import uniform_segments
 
 
-def reference_matter_fraction(tables, redshift):
+def reference_matter_fraction(
+    tables,  # matter power and background tables used for the fit
+    redshift,  # redshift where the matter fraction is required
+):
     """Return the legacy CPL fraction for explicit upstream comparisons only.
 
     This preserves the upstream equation independently of the toy distance
@@ -48,23 +51,44 @@ def reference_bihalofit(inputs):
     from .model import BiHalofit, fit_redshifts
 
     arguments = {}
-    for name in ("k", "p_linear0", "z", "growth", "ns", "sigma8"):
+    for name in (
+        "k",
+        "p_linear0",
+        "z",
+        "growth",
+        "ns",
+        "sigma8",
+    ):
         arguments[name] = inputs[name]
-    for name in ("fit_nz", "table_boost", "source_readers", "variance"):
+    for name in (
+        "fit_nz",
+        "table_boost",
+        "source_readers",
+        "variance",
+    ):
         if name in inputs:
             arguments[name] = inputs[name]
     axis = inputs.get("omega_m_redshift", inputs["z"])
     if "omega_m_z" in inputs:
         matter = inputs["omega_m_z"]
     else:
-        axis = fit_redshifts(zmax=inputs["z"][-1],
-                             fit_nz=inputs.get("fit_nz", 33),
-                             source_readers=inputs.get("source_readers", False))
+        axis = fit_redshifts(
+            zmax=inputs["z"][-1],
+            fit_nz=inputs.get("fit_nz", 33),
+            source_readers=inputs.get("source_readers", False),
+        )
         matter = reference_matter_fraction(tables=inputs, redshift=axis)
-    return BiHalofit(**arguments, omega_m_redshift=axis, omega_m_z=matter)
+    return BiHalofit(
+        **arguments,
+        omega_m_redshift=axis,
+        omega_m_z=matter,
+    )
 
 
-def reference_physics_model(factory, **inputs):
+def reference_physics_model(
+    factory,  # constructor of the reference bispectrum model
+    **inputs,  # physical input tables supplied to the reference calculation
+):
     """Construct a comparison projection from an explicit Python theory table.
 
     This adapter retains the upstream power normalization in Python. Its
@@ -85,19 +109,32 @@ def reference_physics_model(factory, **inputs):
         fit = dict(inputs["variance"])
         multiplier = 1.0
     elif inputs.get("baseline") is None:
-        fit, multiplier, unused = ReferenceVariance().prepare(
-            tables=inputs, fit_nz=inputs.get("fit_nz", 33),
+        (
+            fit,
+            multiplier,
+            unused,
+        ) = ReferenceVariance().prepare(
+            tables=inputs,
+            fit_nz=inputs.get("fit_nz", 33),
             table_boost=inputs.get("table_boost", 8),
             source_readers=source_readers,
         )
     else:
         from .model import _Curve, reference_smoothed_variance
 
-        curve = _Curve(x=np.log(inputs["k"]), y=np.log(inputs["p_linear0"]),
-                       natural=not source_readers)
+        curve = _Curve(
+            x=np.log(inputs["k"]),
+            y=np.log(inputs["p_linear0"]),
+            natural=not source_readers,
+        )
         value = reference_smoothed_variance(
-            linear=curve, radius=np.asarray(8.0), growth_squared=1.0,
-            window=0, logk_min=np.log(1.0e-3), count=1000, tail=False,
+            linear=curve,
+            radius=np.asarray(8.0),
+            growth_squared=1.0,
+            window=0,
+            logk_min=np.log(1.0e-3),
+            count=1000,
+            tail=False,
         )
         multiplier = inputs["sigma8"]**2 / float(value)
         fit = None
@@ -106,16 +143,28 @@ def reference_physics_model(factory, **inputs):
         if "omega_m_z" not in inputs:
             prepared["omega_m_redshift"] = fit["z"]
             prepared["omega_m_z"] = reference_matter_fraction(
-                tables=inputs, redshift=fit["z"],
+                tables=inputs,
+                redshift=fit["z"],
             )
-        axes = bispectrum_axes(zmax=inputs["z"][-1], counts=(9, 65, 33, 17))
+        axes = bispectrum_axes(zmax=inputs["z"][-1], counts=(
+            9,
+            65,
+            33,
+            17,
+        ))
         # Extreme squeezed stress tests reach below the example survey domain.
-        axes["logu"] = np.linspace(start=-40.0, stop=0.0, num=33)
+        axes["logu"] = np.linspace(
+            start=-40.0,
+            stop=0.0,
+            num=33,
+        )
         producer = BiHalofitProducer(**axes)
         baseline = producer.prepare(
-            tables=prepared, fit_nz=inputs.get("fit_nz", 33),
+            tables=prepared,
+            fit_nz=inputs.get("fit_nz", 33),
             table_boost=inputs.get("table_boost", 8),
-            source_readers=source_readers, variance=fit,
+            source_readers=source_readers,
+            variance=fit,
         )
         prepared["baseline"] = dict(baseline["native"])
     prepared.pop("variance", None)
@@ -135,7 +184,13 @@ class ReferenceVariance:
         """Start without a retained reference spectrum or fit arrays."""
         self._latest = None
 
-    def prepare(self, tables, fit_nz=33, table_boost=8, source_readers=False):
+    def prepare(
+        self,
+        tables,  # validated linear power, growth and cosmological scalars
+        fit_nz=33,  # coefficient redshift count in the uniform production mode
+        table_boost=8,  # dense-reader ratio used by the reference calculation
+        source_readers=False,  # retain the upstream cubic-reader convention
+    ):
         """Return owned fit arrays, the power multiplier and their input record.
 
         Arguments:
@@ -151,7 +206,14 @@ class ReferenceVariance:
         from .model import BiHalofit, input_hashes
 
         arguments = {}
-        for name in ("k", "p_linear0", "z", "growth", "ns", "sigma8"):
+        for name in (
+            "k",
+            "p_linear0",
+            "z",
+            "growth",
+            "ns",
+            "sigma8",
+        ):
             arguments[name] = tables[name]
         # BiHalofit also validates a background, although density fractions
         # do not enter its smoothing integrals. Use a supplied background
@@ -175,15 +237,25 @@ class ReferenceVariance:
         hashes = input_hashes(arrays=arguments, settings=settings)
         key = json.dumps(hashes, sort_keys=True)
         if self._latest is not None and self._latest[0] == key:
-            fit, multiplier, record = self._latest[1:]
-            return deepcopy(x=fit), multiplier, json.loads(record)
+            (
+                fit,
+                multiplier,
+                record,
+            ) = self._latest[1:]
+            return (
+                deepcopy(x=fit),
+                multiplier,
+                json.loads(record),
+            )
         model = BiHalofit(**arguments, **settings)
-        fit = deepcopy(x={
-            "z": model.fit_anchors,
-            "rnl": model.radius_anchors,
-            "neff": model.neff_anchors,
-            "sigma8": model.sigma8_anchors,
-        })
+        fit = deepcopy(
+            x={
+                "z": model.fit_anchors,
+                "rnl": model.radius_anchors,
+                "neff": model.neff_anchors,
+                "sigma8": model.sigma8_anchors,
+            },
+        )
         multiplier = float(model.power_normalization)
         record = {
             "engine": "Python reference Simpson integration and bisection",
@@ -199,8 +271,17 @@ class ReferenceVariance:
             "input_sha256": hashes,
         }
         encoded = json.dumps(record, sort_keys=True)
-        self._latest = (key, fit, multiplier, encoded)
-        return deepcopy(x=fit), multiplier, json.loads(encoded)
+        self._latest = (
+            key,
+            fit,
+            multiplier,
+            encoded,
+        )
+        return (
+            deepcopy(x=fit),
+            multiplier,
+            json.loads(encoded),
+        )
 
 
 class SharedVariance:
@@ -221,9 +302,18 @@ class SharedVariance:
         self.baseline = deepcopy(x=compiled.core.variance_sampling())
         self._latest = None
 
-    def prepare(self, tables, parameters, metadata, z, accuracy=None,
-                growth_mode="factorized", mass=None, reference_rho=0.0,
-                include_fit=True):
+    def prepare(
+        self,
+        tables,  # matter power and background tables used for the fit
+        parameters,  # cosmological parameters associated with the variance table
+        metadata,  # metadata describing the supplied matter tables
+        z,  # redshift coordinates of the input tables
+        accuracy=None,  # numerical accuracy request for the variance calculation
+        growth_mode="factorized",  # choice of growth prescription for the variance
+        mass=None,  # halo mass grid for the variance table
+        reference_rho=0.0,  # reference matter density used to convert masses to radii
+        include_fit=True,  # also prepare the quantities required by the bispectrum fit
+    ):
         """Return a copied snapshot and its complete numerical input record.
 
         tables supplies k [h/Mpc], z, positive linear power [(Mpc/h)^3],
@@ -241,12 +331,19 @@ class SharedVariance:
         if not isinstance(include_fit, (bool, np.bool_)):
             raise ValueError("Variance include_fit must be Boolean.")
         controls = self.compiled.init_3pcf_accuracy(value=accuracy)
-        sampling = self.compiled.accuracy_variance_settings(accuracy=controls, baseline=self.baseline)
+        sampling = self.compiled.accuracy_variance_settings(
+            accuracy=controls,
+            baseline=self.baseline,
+        )
         wave = np.ascontiguousarray(tables["k"], dtype=np.float64)
         redshift = np.ascontiguousarray(tables["z"], dtype=np.float64)
         if np.any(wave <= 0.0):
             raise ValueError("Shared variance requires positive k in h/Mpc.")
-        uniform_segments(coordinates=np.log10(wave), name="variance log10(k)", maximum=1)
+        uniform_segments(
+            coordinates=np.log10(wave),
+            name="variance log10(k)",
+            maximum=1,
+        )
         uniform_segments(coordinates=redshift, name="variance redshift")
         if redshift[0] != 0.0:
             raise ValueError("Shared variance power must include z=0.")
@@ -258,40 +355,74 @@ class SharedVariance:
             linear = np.asarray(tables["p_linear0"], dtype=np.float64)
             growth = np.asarray(tables["growth"], dtype=np.float64)
             if linear.shape != wave.shape or growth.shape != redshift.shape:
-                raise ValueError("Factorized variance requires P(k,0) and D(z) on their declared axes.")
+                raise ValueError(
+                    "Factorized variance requires P(k,0) and D(z) on their declared axes.",
+                )
             if (not np.all(np.isfinite(growth)) or np.any(growth <= 0.0)
                     or abs(growth[0] - 1.0) > 1.0e-12):
-                raise ValueError("Factorized variance requires positive growth with D(0)=1.")
+                raise ValueError(
+                    "Factorized variance requires positive growth with D(0)=1.",
+                )
             power = growth[:, None]**2 * linear[None, :]
         if (power.shape != (redshift.size, wave.size)
                 or not np.all(np.isfinite(power)) or np.any(power <= 0.0)):
             raise ValueError("Shared linear power must be positive finite [nz,nk].")
-        query = np.array(z, dtype=np.float64, order="C", copy=True)
+        query = np.array(
+            z,
+            dtype=np.float64,
+            order="C",
+            copy=True,
+        )
         if (query.ndim != 1 or query.size == 0 or not np.all(np.isfinite(query))
                 or np.any(np.diff(query) <= 0.0) or query[0] < redshift[0]
                 or query[-1] > redshift[-1]):
-            raise ValueError("Variance output redshifts must increase within the supplied power range.")
+            raise ValueError(
+                "Variance output redshifts must increase within the supplied power range.",
+            )
         masses = None
         if mass is not None:
-            masses = np.array(mass, dtype=np.float64, order="C", copy=True)
+            masses = np.array(
+                mass,
+                dtype=np.float64,
+                order="C",
+                copy=True,
+            )
             if (masses.ndim != 1 or masses.size == 0 or not np.all(np.isfinite(masses))
                     or np.any(masses <= 0.0) or np.any(np.diff(masses) <= 0.0)):
-                raise ValueError("Variance masses must be a positive finite increasing vector.")
+                raise ValueError(
+                    "Variance masses must be a positive finite increasing vector.",
+                )
         if not include_fit and masses is None:
-            raise ValueError("Variance request must include fit quantities or halo masses.")
+            raise ValueError(
+                "Variance request must include fit quantities or halo masses.",
+            )
         if not np.isfinite(reference_rho) or reference_rho < 0.0:
             raise ValueError("Variance reference_rho must be finite and nonnegative.")
         matter = float(tables["omega_m"])
         baryon = float(parameters["omega_b"])
         hubble = 100.0 * float(parameters["h"])
         if parameters.get("mnu", 0.0) > 0.0 and "omega_nu_h2" not in metadata:
-            raise ValueError("Massive-neutrino variance needs provider omega_nu_h2 metadata.")
+            raise ValueError(
+                "Massive-neutrino variance needs provider omega_nu_h2 metadata.",
+            )
         neutrino = float(metadata.get("omega_nu_h2", 0.0))
-        if (not np.all(np.isfinite([matter, baryon, hubble, neutrino]))
+        if (not np.all(np.isfinite([
+            matter,
+            baryon,
+            hubble,
+            neutrino,
+        ]))
                 or hubble <= 0.0 or baryon < 0.0 or matter <= baryon
                 or neutrino < 0.0 or neutrino / (hubble / 100.0)**2 >= matter):
-            raise ValueError("Variance cosmology requires finite physical matter/baryon/neutrino densities and h>0.")
-        arrays = {"k": wave, "z": redshift, "linear_power": power, "output_z": query}
+            raise ValueError(
+                "Variance cosmology requires finite physical matter/baryon/neutrino densities and h>0.",
+            )
+        arrays = {
+            "k": wave,
+            "z": redshift,
+            "linear_power": power,
+            "output_z": query,
+        }
         if masses is not None:
             arrays["mass"] = masses
         hashes = {}
@@ -303,9 +434,13 @@ class SharedVariance:
             "normalization": "supplied power amplitude; no scalar sigma8 rescaling",
             "matter_field": "total",
             "sampling": sampling,
-            "omega_m": matter, "omega_b": baryon, "hubble": hubble,
-            "omega_nu_h2": neutrino, "reference_rho": float(reference_rho),
-            "include_fit": bool(include_fit), "input_sha256": hashes,
+            "omega_m": matter,
+            "omega_b": baryon,
+            "hubble": hubble,
+            "omega_nu_h2": neutrino,
+            "reference_rho": float(reference_rho),
+            "include_fit": bool(include_fit),
+            "input_sha256": hashes,
         }
         key = json.dumps(record, sort_keys=True)
         if self._latest is not None and key == self._latest[0]:
@@ -316,12 +451,23 @@ class SharedVariance:
         flattened = np.ascontiguousarray(np.log(power).T).ravel()
         core = self.compiled.core
         core.set_variance_sampling(**sampling)
-        core.set_cosmological_parameters(omega_matter=matter, omega_baryon=baryon,
-                                         hubble=hubble, omega_nu_h2=neutrino)
-        core.set_linear_power_spectrum(log10k=np.log10(wave), z=redshift, lnP=flattened)
-        snapshot = core.variance_snapshot(z=query, mass=masses,
-                                          reference_rho=reference_rho,
-                                          include_fit=bool(include_fit))
+        core.set_cosmological_parameters(
+            omega_matter=matter,
+            omega_baryon=baryon,
+            hubble=hubble,
+            omega_nu_h2=neutrino,
+        )
+        core.set_linear_power_spectrum(
+            log10k=np.log10(wave),
+            z=redshift,
+            lnP=flattened,
+        )
+        snapshot = core.variance_snapshot(
+            z=query,
+            mass=masses,
+            reference_rho=reference_rho,
+            include_fit=bool(include_fit),
+        )
         owned = deepcopy(x=snapshot)
         self._latest = (key, owned)
         return deepcopy(x=owned), json.loads(key)

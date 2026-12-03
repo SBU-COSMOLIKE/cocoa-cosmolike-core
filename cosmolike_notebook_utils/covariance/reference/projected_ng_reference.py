@@ -16,7 +16,12 @@ not real-space bins.
 import numpy as np
 
 
-def project_ng(geometry, windows, trispectrum, area):
+def project_ng(
+    geometry,  # radial integration geometry of the forecast
+    windows,  # radial projection windows
+    trispectrum,  # matter trispectrum for the non-Gaussian covariance
+    area,  # survey solid angle in steradians
+):
     """Return the five separately projected cNG contributions.
 
     Arguments:
@@ -38,22 +43,40 @@ def project_ng(geometry, windows, trispectrum, area):
     nfield = windows.shape[1]
     first, second = np.triu_indices(nfield)
     pair = windows[:, first, :]*windows[:, second, :]
-    pair = np.transpose(pair, (1, 0, 2))  # [pair,ell,node]
+    pair = np.transpose(pair, (
+        1,
+        0,
+        2,
+    ))  # [pair,ell,node]
     nrow = len(first)*windows.shape[0]
-    result = np.zeros((5, nrow, nrow))
+    result = np.zeros((
+        5,
+        nrow,
+        nrow,
+    ))
     for node, distance in enumerate(geometry[2]):
         measure = geometry[3, node]/(area*distance**6)
         for role in range(5):
             # ijkl means pair_i, ell_j, pair_k, ell_l. Only then flatten
             # into data-vector rows; the two multipole axes stay distinct.
-            block = np.einsum("ij,jl,kl->ijkl", pair[:, :, node],
-                              trispectrum[role, node], pair[:, :, node])
+            block = np.einsum(
+                "ij,jl,kl->ijkl",
+                pair[:, :, node],
+                trispectrum[role, node],
+                pair[:, :, node],
+            )
             result[role] += measure*block.reshape(nrow, nrow)
     return {"cng": result, "pairs": np.column_stack((first, second))}
 
 
-def shell_responses(geometry, windows, signal, mean_windows, response,
-                    sigma2):
+def shell_responses(
+    geometry,  # radial integration geometry of the forecast
+    windows,  # radial projection windows
+    signal,  # angular signal spectra
+    mean_windows,  # radial windows of the mean observables
+    response,  # matter or projected response to the background mode
+    sigma2,  # variance of the background mode
+):
     """Project supplied dimensional responses, preserving a factor form.
 
     Each row has the SSC response of ssc_reference.shell_response,
@@ -72,11 +95,19 @@ def shell_responses(geometry, windows, signal, mean_windows, response,
     factors. Response choices remain separate, never blended.
     """
     first, second = np.triu_indices(windows.shape[1])
-    pair = np.transpose(windows[:, first]*windows[:, second], (1, 0, 2))
+    pair = np.transpose(windows[:, first]*windows[:, second], (
+        1,
+        0,
+        2,
+    ))
     means = mean_windows[first]+mean_windows[second]
     angular = signal[:, first, second].T
     nrow = angular.size
-    result = np.empty((len(response), nrow, nrow))
+    result = np.empty((
+        len(response),
+        nrow,
+        nrow,
+    ))
     for choice, dimensional in enumerate(response):
         shell = pair*dimensional.T[None, :, :]/geometry[2]**2
         shell -= means[:, None, :]*angular[:, :, None]
@@ -85,7 +116,13 @@ def shell_responses(geometry, windows, signal, mean_windows, response,
     return result
 
 
-def gaussian_selected(signal, noise, ell, area, mode_width=None):
+def gaussian_selected(
+    signal,  # angular signal spectra
+    noise,  # shot- and shape-noise spectra
+    ell,  # angular multipole
+    area,  # solid angle of the survey
+    mode_width=None,  # None means one multipole, with (2ell+1) f_sky modes
+):
     """Return the Gaussian covariance at selected ell, with independent noise.
 
     Rows (A,B) and (C,D) at one ell are linked by the Wick pairings

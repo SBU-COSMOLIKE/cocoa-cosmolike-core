@@ -38,7 +38,11 @@ import numpy as np
 from scipy.interpolate import CubicSpline
 from scipy.special import exp1, exprel, gammaincc, gammaln, zeta
 
-def uniform_segments(coordinates, name, maximum=10):
+def uniform_segments(
+    coordinates,  # coordinates at which to sample or inspect the input grid
+    name,  # axis name used in grid-validation diagnostics
+    maximum=10,  # largest number of uniform grid segments permitted
+):
     """Return inclusive endpoints of the declared uniform coordinate pieces.
 
     Cocoa's grid detector compares each interval with the first spacing
@@ -63,7 +67,7 @@ def uniform_segments(coordinates, name, maximum=10):
             if len(pieces) > maximum:
                 raise ValueError(
                     f"{name} has more than {maximum} uniform pieces; "
-                    "construct each coordinate segment with np.linspace."
+                    "construct each coordinate segment with np.linspace.",
                 )
             begin = index
             spacing = following
@@ -80,23 +84,45 @@ C_SOURCE_SHA256 = (
 )
 
 
-def _axis(values, name, uniform=False):
+def _axis(
+    values,  # axis coordinates to copy and validate
+    name,  # axis name used in error messages
+    uniform=False,  # require equal spacing between consecutive coordinates
+):
     """Copy four or more finite increasing coordinates, checking uniformity."""
-    result = np.array(values, dtype=np.float64, order="C", copy=True)
+    result = np.array(
+        values,
+        dtype=np.float64,
+        order="C",
+        copy=True,
+    )
     if result.ndim != 1 or result.size < 4:
         raise ValueError(f"{name} needs at least four nodes on one axis.")
     if not np.all(np.isfinite(result)) or np.any(np.diff(result) <= 0.0):
         raise ValueError(f"{name} must contain finite increasing coordinates.")
     if uniform:
-        regular = np.linspace(start=result[0], stop=result[-1], num=result.size)
+        regular = np.linspace(
+            start=result[0],
+            stop=result[-1],
+            num=result.size,
+        )
         scale = max(1.0, float(np.max(np.abs(result))))
         tolerance = 64.0 * np.finfo(float).eps * scale
-        if not np.allclose(result, regular, rtol=0.0, atol=tolerance):
+        if not np.allclose(
+            result,
+            regular,
+            rtol=0.0,
+            atol=tolerance,
+        ):
             raise ValueError(f"{name} must have uniform stored coordinates.")
     return result
 
 
-def _integer(value, name, minimum):
+def _integer(
+    value,  # grid count to validate
+    name,  # name of the integer count in error messages
+    minimum,  # smallest permitted integer count
+):
     """Require an explicit integer count before an allocation or grid build."""
     if isinstance(value, (bool, np.bool_)) or not np.isscalar(value):
         raise ValueError(f"{name} must be an integer of at least {minimum}.")
@@ -107,9 +133,19 @@ def _integer(value, name, minimum):
     return int(value)
 
 
-def _values(values, shape, name, positive=False):
+def _values(
+    values,  # table to copy and validate
+    shape,  # required array dimensions
+    name,  # table name used in error messages
+    positive=False,  # require strictly positive table values
+):
     """Own finite values with declared axes and optional positivity."""
-    result = np.array(values, dtype=np.float64, order="C", copy=True)
+    result = np.array(
+        values,
+        dtype=np.float64,
+        order="C",
+        copy=True,
+    )
     if result.shape != shape or not np.all(np.isfinite(result)):
         raise ValueError(f"{name} requires finite values with shape {shape}.")
     if positive and np.any(result <= 0.0):
@@ -117,7 +153,10 @@ def _values(values, shape, name, positive=False):
     return result
 
 
-def input_hashes(arrays, settings):
+def input_hashes(
+    arrays,  # named input arrays included in the content hash
+    settings,  # scalar cosmological and numerical control values
+):
     """Hash names, shapes, dtypes, every array byte and scalar/control values.
 
     This is the calculation's input record, not a hash of its answer.
@@ -132,7 +171,11 @@ def input_hashes(arrays, settings):
         digest = hashlib.sha256(header.encode("utf-8"))
         digest.update(array.tobytes(order="C"))
         result[name] = digest.hexdigest()
-    controls = json.dumps(settings, sort_keys=True, allow_nan=False)
+    controls = json.dumps(
+        settings,
+        sort_keys=True,
+        allow_nan=False,
+    )
     result["settings"] = hashlib.sha256(controls.encode("utf-8")).hexdigest()
     return result
 
@@ -146,9 +189,22 @@ class _Curve:
     retains the original not-a-knot cubic for comparisons with fastnc.
     """
 
-    def __init__(self, x, y, natural=False):
-        self.x = np.array(x, dtype=np.float64, copy=True)
-        self.y = np.array(y, dtype=np.float64, copy=True)
+    def __init__(
+        self,
+        x,  # strictly increasing interpolation coordinates
+        y,  # values on the interpolation coordinates
+        natural=False,  # use natural endpoint conditions for the interpolating spline
+    ):
+        self.x = np.array(
+            x,
+            dtype=np.float64,
+            copy=True,
+        )
+        self.y = np.array(
+            y,
+            dtype=np.float64,
+            copy=True,
+        )
         boundary = "natural" if natural else "not-a-knot"
         self.pieces = [(0, self.x.size - 1)]
         if natural:
@@ -156,7 +212,8 @@ class _Curve:
         self.cubics = []
         for first, last in self.pieces:
             curve = CubicSpline(
-                x=self.x[first:last + 1], y=self.y[first:last + 1],
+                x=self.x[first:last + 1],
+                y=self.y[first:last + 1],
                 bc_type=boundary,
             )
             self.cubics.append(curve)
@@ -183,8 +240,11 @@ class _Curve:
         for segment, (first, last) in enumerate(self.pieces):
             lower = first * boost
             upper = last * boost
-            nodes = np.linspace(start=self.x[first], stop=self.x[last],
-                                num=upper - lower + 1)
+            nodes = np.linspace(
+                start=self.x[first],
+                stop=self.x[last],
+                num=upper - lower + 1,
+            )
             axis[lower:upper + 1] = nodes
             values[lower:upper + 1] = self.cubics[segment](x=nodes)
             pieces.append((lower, upper))
@@ -195,7 +255,11 @@ class _Curve:
         self.inverse_spacing = inverse
         self.cubics = None
 
-    def read(self, coordinates, endpoint_power=False):
+    def read(
+        self,
+        coordinates,  # coordinates at which to sample or inspect the input grid
+        endpoint_power=False,  # endpoint power-law exponent for extrapolation
+    ):
         """Read y; endpoint_power extends log P with its original slope."""
         query = np.asarray(coordinates, dtype=np.float64)
         # At most ten uniform pieces need inspection, independent of the
@@ -206,7 +270,11 @@ class _Curve:
                 candidate = self.cubics[segment](x=query)
             else:
                 position = (query - self.x[first]) * self.inverse_spacing[segment]
-                local = np.floor(np.clip(position, 0, last - first - 1))
+                local = np.floor(np.clip(
+                    position,
+                    0,
+                    last - first - 1,
+                ))
                 index = first + local.astype(np.intp)
                 fraction = position - local
                 candidate = self.y[index] + fraction * (
@@ -214,16 +282,31 @@ class _Curve:
             if segment == 0:
                 values = candidate
             else:
-                values = np.where(query >= self.x[first], candidate, values)
+                values = np.where(
+                    query >= self.x[first],
+                    candidate,
+                    values,
+                )
         if endpoint_power:
             below = self.y[0] + self.low_slope * (query - self.x[0])
             above = self.y[-1] + self.high_slope * (query - self.x[-1])
-            values = np.where(query < self.x[0], below, values)
-            values = np.where(query > self.x[-1], above, values)
+            values = np.where(
+                query < self.x[0],
+                below,
+                values,
+            )
+            values = np.where(
+                query > self.x[-1],
+                above,
+                values,
+            )
         return values
 
 
-def _simpson_uniform(values, spacing):
+def _simpson_uniform(
+    values,  # integrand samples on the uniform grid
+    spacing,  # distance between consecutive quadrature nodes
+):
     """Integrate the last axis with the C Simpson/Cartwright end correction."""
     count = values.shape[-1]
     odd_count = count - 1 if count % 2 == 0 else count
@@ -238,7 +321,10 @@ def _simpson_uniform(values, spacing):
     return total
 
 
-def _gamma_fraction(shape, lower):
+def _gamma_fraction(
+    shape,  # shape parameter of the incomplete gamma function
+    lower,  # lower integration bound of the gamma-function term
+):
     """Evaluate the upper-gamma fraction for x>1 and negative or small a.
 
     This expression returns the unnormalized upper integral directly, so
@@ -260,10 +346,16 @@ def _gamma_fraction(shape, lower):
         denominator += 2.0
         d_value = numerator * d_value + denominator
         c_value = denominator + numerator / c_value
-        d_value = np.where(np.abs(d_value) < tiny,
-                           np.copysign(tiny, d_value), d_value)
-        c_value = np.where(np.abs(c_value) < tiny,
-                           np.copysign(tiny, c_value), c_value)
+        d_value = np.where(
+            np.abs(d_value) < tiny,
+            np.copysign(tiny, d_value),
+            d_value,
+        )
+        c_value = np.where(
+            np.abs(c_value) < tiny,
+            np.copysign(tiny, c_value),
+            c_value,
+        )
         d_value = 1.0 / d_value
         multiplier = d_value * c_value
         fraction[active] *= multiplier[active]
@@ -279,7 +371,10 @@ def _gamma_fraction(shape, lower):
     return result
 
 
-def _gamma_near_zero(shape, lower):
+def _gamma_near_zero(
+    shape,  # shape parameter of the incomplete gamma function
+    lower,  # lower integration bound of the gamma-function term
+):
     """Evaluate Gamma(a,x) near a=0 without dividing a cancellation by a.
 
     For x<=1, subtract the lower-gamma series from Gamma(a) analytically.
@@ -299,7 +394,11 @@ def _gamma_near_zero(shape, lower):
     if np.any(small):
         x = lower[small]
         coefficient = 0.0
-        for order in range(6, 1, -1):
+        for order in range(
+            6,
+            1,
+            -1,
+        ):
             value = (-1.0)**order * zeta(order, 1.0) / order
             coefficient = value + shape * coefficient
         log_gamma_ratio = -np.euler_gamma + shape * coefficient
@@ -323,7 +422,10 @@ def _gamma_near_zero(shape, lower):
     return result
 
 
-def _upper_gamma(shape, lower):
+def _upper_gamma(
+    shape,  # shape parameter of the incomplete gamma function
+    lower,  # lower integration bound of the gamma-function term
+):
     """Return Gamma(shape,lower), including nonpositive shape if needed.
 
     SciPy's normalized gammaincc accepts positive shape. Recurrence extends
@@ -365,13 +467,25 @@ def _upper_gamma(shape, lower):
     return value
 
 
-def fit_redshifts(zmax, fit_nz=33, source_readers=False):
+def fit_redshifts(
+    zmax,  # upper redshift of the tabulated calculation
+    fit_nz=33,  # redshift sampling of the BiHalofit fit
+    source_readers=False,  # readers supplying the source tables
+):
     """Return uniform production or upstream-comparison fit anchors."""
-    fit_nz = _integer(value=fit_nz, name="fit_nz", minimum=4)
+    fit_nz = _integer(
+        value=fit_nz,
+        name="fit_nz",
+        minimum=4,
+    )
     if not np.isfinite(zmax) or zmax <= 0.0:
         raise ValueError("The fit requires a finite positive redshift maximum.")
     if not source_readers:
-        return np.linspace(start=0.0, stop=zmax, num=fit_nz)
+        return np.linspace(
+            start=0.0,
+            stop=zmax,
+            num=fit_nz,
+        )
     nodes = []
     index = 0
     while 0.15 * index < min(0.5, zmax):
@@ -384,13 +498,29 @@ def fit_redshifts(zmax, fit_nz=33, source_readers=False):
             index += 1
     nodes.append(zmax)
     if len(nodes) < 4:
-        return np.linspace(start=0.0, stop=zmax, num=4)
+        return np.linspace(
+            start=0.0,
+            stop=zmax,
+            num=4,
+        )
     return np.asarray(nodes, dtype=np.float64)
 
 
-def reference_smoothed_variance(linear, radius, growth_squared, window, logk_min, count, tail):
+def reference_smoothed_variance(
+    linear,  # linear matter spectrum entering the smoothing integral
+    radius,  # smoothing radius of the variance integral
+    growth_squared,  # squared linear growth factor at the chosen redshift
+    window,  # smoothing window applied in the variance integral
+    logk_min,  # lower logarithmic wavenumber of the variance integral
+    count,  # number of quadrature or grid nodes
+    tail,  # treatment of the high-wavenumber variance tail
+):
     """Integrate k^3 P W^2/(2pi^2), sharing k nodes across redshift rows."""
-    coordinates = np.linspace(start=logk_min, stop=np.log(100.0), num=count)
+    coordinates = np.linspace(
+        start=logk_min,
+        stop=np.log(100.0),
+        num=count,
+    )
     wave = np.exp(coordinates)
     radius = np.asarray(radius, dtype=np.float64)
     x = radius[..., None] * wave
@@ -451,18 +581,40 @@ class BiHalofit:
     is used to prepare a supplied baseline table for C.
     """
 
-    def __init__(self, k, p_linear0, z, growth, omega_m_z, ns, sigma8,
-                 fit_nz=33, table_boost=8, source_readers=False,
-                 omega_m_redshift=None, variance_nodes=1000,
-                 slope_nodes=2000, radius_rtol=1.0e-5, variance=None):
+    def __init__(
+        self,
+        k,  # positive comoving wavenumber nodes
+        p_linear0,  # present-day linear matter power at the wavenumber nodes
+        z,  # redshift coordinates of the input tables
+        growth,  # linear growth factor on the redshift grid
+        omega_m_z,  # matter density fraction on the redshift grid
+        ns,  # primordial scalar spectral index
+        sigma8,  # present-day linear rms fluctuation in spheres of radius 8 Mpc/h
+        fit_nz=33,  # redshift sampling of the BiHalofit fit
+        table_boost=8,  # multiplier on the bispectrum interpolation grid
+        source_readers=False,  # readers supplying the source tables
+        omega_m_redshift=None,  # matter density fraction as a function of redshift
+        variance_nodes=1000,  # number of nodes in the smoothed-variance integral
+        slope_nodes=2000,  # number of nodes used to estimate the local spectral slope
+        radius_rtol=1.0e-5,  # relative tolerance of the nonlinear-radius solve
+        variance=None,  # provider of the smoothed variance used in the fit
+    ):
         self.k = _axis(values=k, name="power k")
         self.z = _axis(values=z, name="background z")
         if self.k[0] <= 0.0 or self.z[0] != 0.0:
             raise ValueError("Require k>0 and background z starting at 0.")
-        self.p_linear0 = _values(values=p_linear0, shape=self.k.shape,
-                                    name="p_linear0", positive=True)
-        self.growth = _values(values=growth, shape=self.z.shape,
-                               name="growth", positive=True)
+        self.p_linear0 = _values(
+            values=p_linear0,
+            shape=self.k.shape,
+            name="p_linear0",
+            positive=True,
+        )
+        self.growth = _values(
+            values=growth,
+            shape=self.z.shape,
+            name="growth",
+            positive=True,
+        )
         if abs(self.growth[0] - 1.0) > 1.0e-12:
             raise ValueError("Growth must be normalized to D(0)=1.")
         if omega_m_redshift is None:
@@ -470,8 +622,11 @@ class BiHalofit:
         self.omega_m_redshift = _axis(
             values=omega_m_redshift, name="Omega_m redshift")
         self.omega_m_z = _values(
-            values=omega_m_z, shape=self.omega_m_redshift.shape,
-            name="omega_m_z", positive=True)
+            values=omega_m_z,
+            shape=self.omega_m_redshift.shape,
+            name="omega_m_z",
+            positive=True,
+        )
         if (self.omega_m_redshift[0] > 0.0
                 or self.omega_m_redshift[-1] < self.z[-1]):
             raise ValueError("Omega_m samples must cover the whole background.")
@@ -486,21 +641,50 @@ class BiHalofit:
             raise ValueError("radius_rtol must lie between zero and one.")
         self.ns = float(ns)
         self.sigma8 = float(sigma8)
-        self.fit_nz = _integer(value=fit_nz, name="fit_nz", minimum=4)
+        self.fit_nz = _integer(
+            value=fit_nz,
+            name="fit_nz",
+            minimum=4,
+        )
         self.table_boost = _integer(
-            value=table_boost, name="table_boost", minimum=1)
+            value=table_boost,
+            name="table_boost",
+            minimum=1,
+        )
         self.source_readers = bool(source_readers)
         self.variance_nodes = _integer(
-            value=variance_nodes, name="variance_nodes", minimum=4)
+            value=variance_nodes,
+            name="variance_nodes",
+            minimum=4,
+        )
         self.slope_nodes = _integer(
-            value=slope_nodes, name="slope_nodes", minimum=4)
+            value=slope_nodes,
+            name="slope_nodes",
+            minimum=4,
+        )
         self.radius_rtol = float(radius_rtol)
         logk = np.log(self.k)
-        uniform_segments(coordinates=logk, name="BiHalofit log k", maximum=1)
+        uniform_segments(
+            coordinates=logk,
+            name="BiHalofit log k",
+            maximum=1,
+        )
         natural = not self.source_readers
-        self._linear = _Curve(x=logk, y=np.log(self.p_linear0), natural=natural)
-        self._growth = _Curve(x=self.z, y=self.growth, natural=natural)
-        omega = _Curve(x=self.omega_m_redshift, y=self.omega_m_z, natural=natural)
+        self._linear = _Curve(
+            x=logk,
+            y=np.log(self.p_linear0),
+            natural=natural,
+        )
+        self._growth = _Curve(
+            x=self.z,
+            y=self.growth,
+            natural=natural,
+        )
+        omega = _Curve(
+            x=self.omega_m_redshift,
+            y=self.omega_m_z,
+            natural=natural,
+        )
         if np.array_equal(self.omega_m_redshift, self.z):
             self.background_omega_m_z = self.omega_m_z.copy()
         else:
@@ -513,57 +697,131 @@ class BiHalofit:
             # Fit variances then use 1e-4. Keeping both bounds is necessary for
             # equation comparisons; replacing the normalization is separate work.
             normalization = self._variance(
-                radius=np.asarray(8.0), growth_squared=1.0, window=0,
-                logk_min=np.log(1.0e-3), count=self.variance_nodes, tail=False)
+                radius=np.asarray(8.0),
+                growth_squared=1.0,
+                window=0,
+                logk_min=np.log(1.0e-3),
+                count=self.variance_nodes,
+                tail=False,
+            )
             self.power_normalization = self.sigma8**2 / float(normalization)
             self._linear.shift(offset=np.log(self.power_normalization))
-            anchors = fit_redshifts(zmax=self.z[-1], fit_nz=self.fit_nz,
-                                    source_readers=self.source_readers)
+            anchors = fit_redshifts(
+                zmax=self.z[-1],
+                fit_nz=self.fit_nz,
+                source_readers=self.source_readers,
+            )
             growth_squared = self._growth.read(coordinates=anchors)**2
             radius = self._nonlinear_radius(growth_squared=growth_squared)
             spectral = -3.0 + 2.0 * self._variance(
-                radius=radius, growth_squared=growth_squared, window=2,
-                logk_min=np.log(1.0e-4), count=self.slope_nodes, tail=False)
-            sigma8z = np.sqrt(self._variance(
-                radius=np.full(anchors.shape, 8.0),
-                growth_squared=growth_squared, window=0,
-                logk_min=np.log(1.0e-4), count=self.variance_nodes, tail=False))
+                radius=radius,
+                growth_squared=growth_squared,
+                window=2,
+                logk_min=np.log(1.0e-4),
+                count=self.slope_nodes,
+                tail=False,
+            )
+            sigma8z = np.sqrt(
+                self._variance(
+                    radius=np.full(anchors.shape, 8.0),
+                    growth_squared=growth_squared,
+                    window=0,
+                    logk_min=np.log(1.0e-4),
+                    count=self.variance_nodes,
+                    tail=False,
+                ),
+            )
         else:
-            if set(variance) != {"z", "rnl", "neff", "sigma8"}:
-                raise ValueError("Shared fit variance requires exactly z/rnl/neff/sigma8.")
+            if set(variance) != {
+                "z",
+                "rnl",
+                "neff",
+                "sigma8",
+            }:
+                raise ValueError(
+                    "Shared fit variance requires exactly z/rnl/neff/sigma8.",
+                )
             anchors = _axis(values=variance["z"], name="shared fit redshift")
             uniform_segments(coordinates=anchors, name="shared fit redshift")
             if anchors.size < 4 or anchors[0] != 0.0 or anchors[-1] != self.z[-1]:
-                raise ValueError("Shared fit anchors must span exactly 0..background zmax with at least four nodes.")
-            radius = _values(values=variance["rnl"], shape=anchors.shape,
-                             name="shared nonlinear radius", positive=True)
-            spectral = _values(values=variance["neff"], shape=anchors.shape,
-                               name="shared effective index", positive=False)
-            sigma8z = _values(values=variance["sigma8"], shape=anchors.shape,
-                              name="shared sigma8(z)", positive=True)
+                raise ValueError(
+                    "Shared fit anchors must span exactly 0..background zmax with at least four nodes.",
+                )
+            radius = _values(
+                values=variance["rnl"],
+                shape=anchors.shape,
+                name="shared nonlinear radius",
+                positive=True,
+            )
+            spectral = _values(
+                values=variance["neff"],
+                shape=anchors.shape,
+                name="shared effective index",
+                positive=False,
+            )
+            sigma8z = _values(
+                values=variance["sigma8"],
+                shape=anchors.shape,
+                name="shared sigma8(z)",
+                positive=True,
+            )
             self.power_normalization = 1.0
         # Supplied anchors change who evaluates the smoothing integral,
         # not the interpolation convention selected for the comparison.
         natural = not self.source_readers
-        self._radius = _Curve(x=anchors, y=radius, natural=natural)
-        self._neff = _Curve(x=anchors, y=spectral, natural=natural)
-        self._sigma8z = _Curve(x=anchors, y=sigma8z, natural=natural)
-        self._omega = _Curve(x=anchors, y=omega.read(coordinates=anchors),
-                             natural=natural)
+        self._radius = _Curve(
+            x=anchors,
+            y=radius,
+            natural=natural,
+        )
+        self._neff = _Curve(
+            x=anchors,
+            y=spectral,
+            natural=natural,
+        )
+        self._sigma8z = _Curve(
+            x=anchors,
+            y=sigma8z,
+            natural=natural,
+        )
+        self._omega = _Curve(
+            x=anchors,
+            y=omega.read(coordinates=anchors),
+            natural=natural,
+        )
         self.fit_anchors = anchors
         self.radius_anchors = radius
         self.neff_anchors = spectral
         self.sigma8_anchors = sigma8z
         if not self.source_readers:
-            for curve in (self._linear, self._growth, self._radius,
-                          self._neff, self._sigma8z, self._omega):
+            for curve in (
+                self._linear,
+                self._growth,
+                self._radius,
+                self._neff,
+                self._sigma8z,
+                self._omega,
+            ):
                 curve.prepare_uniform(boost=self.table_boost)
 
-    def _variance(self, radius, growth_squared, window, logk_min, count, tail):
+    def _variance(
+        self,
+        radius,  # smoothing radius of the variance integral
+        growth_squared,  # squared linear growth factor at the chosen redshift
+        window,  # smoothing window applied in the variance integral
+        logk_min,  # lower logarithmic wavenumber of the variance integral
+        count,  # number of quadrature or grid nodes
+        tail,  # treatment of the high-wavenumber variance tail
+    ):
         """Evaluate the independent finite-grid reference on this spectrum."""
         return reference_smoothed_variance(
-            linear=self._linear, radius=radius, growth_squared=growth_squared,
-            window=window, logk_min=logk_min, count=count, tail=tail,
+            linear=self._linear,
+            radius=radius,
+            growth_squared=growth_squared,
+            window=window,
+            logk_min=logk_min,
+            count=count,
+            tail=tail,
         )
 
     def _nonlinear_radius(self, growth_squared):
@@ -637,7 +895,14 @@ class BiHalofit:
             "d": 10.0**(-0.483 + 0.892 * amplitude - 0.086 * matter),
         }
 
-    def evaluate(self, k1, k2, k3, z, component=0):
+    def evaluate(
+        self,
+        k1,  # magnitude of the first triangle side
+        k2,  # magnitude of the second triangle side
+        k3,  # magnitude of the third triangle side
+        z,  # redshift coordinates of the input tables
+        component=0,  # bispectrum component selected for evaluation
+    ):
         """Evaluate broadcast triangles, returning B in (Mpc/h)^6.
 
         component is 0/full, 1/tree, 2/one-halo or 3/three-halo. Three
@@ -645,13 +910,23 @@ class BiHalofit:
         background. All triangle operations are NumPy arrays. Sorting and
         power-of-two rescaling keep the squeezed-limit subtractions stable.
         """
-        if component not in (0, 1, 2, 3):
+        if component not in (
+            0,
+            1,
+            2,
+            3,
+        ):
             raise ValueError("BiHalofit component must be 0, 1, 2 or 3.")
         query_z = np.asarray(z, dtype=np.float64)
         if (np.any(~np.isfinite(query_z)) or np.any(query_z < 0.0)
                 or np.any(query_z > self.z[-1])):
             raise ValueError("Bispectrum redshift lies outside the background.")
-        arrays = np.broadcast_arrays(k1, k2, k3, query_z)
+        arrays = np.broadcast_arrays(
+            k1,
+            k2,
+            k3,
+            query_z,
+        )
         sides = np.stack(arrays[:3], axis=-1).astype(np.float64)
         if np.any(~np.isfinite(sides)) or np.any(sides <= 0.0):
             raise ValueError("Bispectrum sides must be positive and finite.")
@@ -670,14 +945,24 @@ class BiHalofit:
         if component == 1:
             return _tree_sum(sides=normalized, power=linear)
         coefficients = self._coefficients(redshift=query_z)
-        small, middle, large = np.moveaxis(normalized, -1, 0)
+        (
+            small,
+            middle,
+            large,
+        ) = np.moveaxis(
+            normalized,
+            -1,
+            0,
+        )
         ratio1 = small / large
         ratio2 = (small - (large - middle)) / large
         amplitude = 10.0**(coefficients["loga"]
                           - 0.310 * ratio1**coefficients["gamma"])
-        alpha = np.minimum(10.0**(coefficients["logalpha"]
+        alpha = np.minimum(
+            10.0**(coefficients["logalpha"]
                                  + coefficients["alpha_shape"] * ratio2**2),
-                           1.0 - 2.0 * self.ns / 3.0)
+            1.0 - 2.0 * self.ns / 3.0,
+        )
         beta = 10.0**(coefficients["logbeta"] + 0.007 * ratio2)
         scaled = sides * coefficients["radius"][..., None]
         one_halo = np.ones(sides.shape[:-1])
@@ -717,7 +1002,11 @@ class BiHalofit:
         return result
 
 
-def _pair_cosine(first, second, opposite):
+def _pair_cosine(
+    first,  # magnitude of the first Fourier side
+    second,  # magnitude of the second Fourier side
+    opposite,  # magnitude of the side opposite the requested angle
+):
     """Factor unequal squared sides before dividing by the shortest side."""
     small = np.minimum(first, second)
     large = np.maximum(first, second)
@@ -725,11 +1014,19 @@ def _pair_cosine(first, second, opposite):
         2.0 * large)
 
 
-def _gravity(first, second, opposite):
+def _gravity(
+    first,  # magnitude of the first Fourier side
+    second,  # magnitude of the second Fourier side
+    opposite,  # magnitude of the side opposite the requested angle
+):
     """Evaluate F2 with the C cancellation treatment for antiparallel legs."""
     small = np.minimum(first, second)
     large = np.maximum(first, second)
-    cosine = _pair_cosine(first=small, second=large, opposite=opposite)
+    cosine = _pair_cosine(
+        first=small,
+        second=large,
+        opposite=opposite,
+    )
     regular = (5.0 / 7.0 + 0.5 * (cosine * (small / large)
                 + (cosine / small) * large) + 2.0 * cosine * cosine / 7.0)
     difference = large - small
@@ -738,14 +1035,37 @@ def _gravity(first, second, opposite):
     cancellation = (one_plus * (3.0 + 2.0 * one_plus) / 7.0
                     + 0.5 * cosine * (difference / small)
                     * (difference / large))
-    return np.where(cosine < -0.5, cancellation, regular)
+    return np.where(
+        cosine < -0.5,
+        cancellation,
+        regular,
+    )
 
 
-def _tree_sum(sides, power):
+def _tree_sum(
+    sides,  # three triangle side lengths
+    power,  # matter power on the triangle sides
+):
     """Combine squeezed terms before subtracting their large parts."""
-    small, first, second = np.moveaxis(sides, -1, 0)
-    cosine1 = _pair_cosine(first=small, second=first, opposite=second)
-    cosine2 = _pair_cosine(first=second, second=small, opposite=first)
+    (
+        small,
+        first,
+        second,
+    ) = np.moveaxis(
+        sides,
+        -1,
+        0,
+    )
+    cosine1 = _pair_cosine(
+        first=small,
+        second=first,
+        opposite=second,
+    )
+    cosine2 = _pair_cosine(
+        first=second,
+        second=small,
+        opposite=first,
+    )
     regular1 = (13.0 / 28.0 + 2.0 * cosine1 * cosine1 / 7.0
                 + 0.5 * cosine1 * (small / first))
     regular2 = (13.0 / 28.0 + 2.0 * cosine2 * cosine2 / 7.0
@@ -758,14 +1078,23 @@ def _tree_sum(sides, power):
                                / small[unequal])
                               * (power[..., 1][unequal]
                                  - power[..., 2][unequal])))
-    gravity = _gravity(first=first, second=second, opposite=small)
+    gravity = _gravity(
+        first=first,
+        second=second,
+        opposite=small,
+    )
     return 2.0 * (power[..., 0] * (regular1 * power[..., 1]
                                  + regular2 * power[..., 2] + difference)
                   + gravity * power[..., 1] * power[..., 2])
 
 
-def prepare_reference_bispectrum(tables, axes, fit_nz=33, table_boost=8,
-                                 source_readers=False):
+def prepare_reference_bispectrum(
+    tables,  # matter power and background tables used for the fit
+    axes,  # coordinates of the bispectrum interpolation table
+    fit_nz=33,  # redshift sampling of the BiHalofit fit
+    table_boost=8,  # multiplier on the bispectrum interpolation grid
+    source_readers=False,  # readers supplying the source tables
+):
     """Prepare a complete B table and its consistently normalized power.
 
     This explicit theory operation retains the reference finite-integral
@@ -776,25 +1105,42 @@ def prepare_reference_bispectrum(tables, axes, fit_nz=33, table_boost=8,
     if "omega_m_z" not in tables:
         raise ValueError(
             "Theory B requires provider omega_m_z; regenerate the physical "
-            "tables with include_bispectrum_background=True."
+            "tables with include_bispectrum_background=True.",
         )
     from .variance import ReferenceVariance
 
-    fit, multiplier, unused = ReferenceVariance().prepare(
-        tables=tables, fit_nz=fit_nz, table_boost=table_boost,
+    (
+        fit,
+        multiplier,
+        unused,
+    ) = ReferenceVariance().prepare(
+        tables=tables,
+        fit_nz=fit_nz,
+        table_boost=table_boost,
         source_readers=source_readers,
     )
     prepared = dict(tables)
     prepared["p_linear0"] = np.asarray(tables["p_linear0"]) * multiplier
     producer = BiHalofitProducer(**axes)
     baseline = producer.prepare(
-        tables=prepared, fit_nz=fit_nz, table_boost=table_boost,
-        source_readers=source_readers, variance=fit,
+        tables=prepared,
+        fit_nz=fit_nz,
+        table_boost=table_boost,
+        source_readers=source_readers,
+        variance=fit,
     )
     return prepared, baseline
 
 
-def bispectrum_axes(zmax, counts=(49, 193, 97, 33)):
+def bispectrum_axes(
+    zmax,  # upper redshift of the tabulated calculation
+    counts=(
+        49,
+        193,
+        97,
+        33,
+    ),  # grid-point counts for the bispectrum coordinates
+):
     """Return the existing supplied-theory example's uniform sampling axes.
 
     The domain covers log(k_middle)=-18..12 and log(k_small/k_middle)
@@ -805,11 +1151,37 @@ def bispectrum_axes(zmax, counts=(49, 193, 97, 33)):
     """
     if len(counts) != 4:
         raise ValueError("Bispectrum sampling requires four counts.")
-    bounds = ((0.0, zmax), (-18.0, 12.0), (-24.0, 0.0), (0.0, 1.0))
+    bounds = (
+        (0.0, zmax),
+        (-18.0, 12.0),
+        (-24.0, 0.0),
+        (0.0, 1.0),
+    )
     axes = {}
-    for name, endpoints, count in zip(("z", "logk", "logu", "v"), bounds, counts):
-        count = _integer(value=count, name=name + " count", minimum=4)
-        axes[name] = np.linspace(start=endpoints[0], stop=endpoints[1], num=count)
+    for (
+        name,
+        endpoints,
+        count,
+    ) in zip(
+        (
+            "z",
+            "logk",
+            "logu",
+            "v",
+        ),
+        bounds,
+        counts,
+    ):
+        count = _integer(
+            value=count,
+            name=name + " count",
+            minimum=4,
+        )
+        axes[name] = np.linspace(
+            start=endpoints[0],
+            stop=endpoints[1],
+            num=count,
+        )
     axes["boost"] = 1
     return axes
 
@@ -826,34 +1198,78 @@ class BiHalofitProducer:
     Older returned owners remain usable after a later cosmology is prepared.
     """
 
-    def __init__(self, z, logk, logu, v, boost=2, domain="error",
-                 block_size=65536):
-        self.z = _axis(values=z, name="baseline z", uniform=True)
-        self.logk = _axis(values=logk, name="baseline logk", uniform=True)
-        self.logu = _axis(values=logu, name="baseline logu", uniform=True)
-        self.v = _axis(values=v, name="baseline v", uniform=True)
+    def __init__(
+        self,
+        z,  # redshift coordinates of the input tables
+        logk,  # logarithmic wavenumber nodes
+        logu,  # logarithmic triangle-ratio nodes
+        v,  # second triangle-shape coordinate
+        boost=2,  # multiplier on the interpolation-grid resolution
+        domain="error",  # range of supported triangle coordinates
+        block_size=65536,  # number of triangle samples to evaluate in each block
+    ):
+        self.z = _axis(
+            values=z,
+            name="baseline z",
+            uniform=True,
+        )
+        self.logk = _axis(
+            values=logk,
+            name="baseline logk",
+            uniform=True,
+        )
+        self.logu = _axis(
+            values=logu,
+            name="baseline logu",
+            uniform=True,
+        )
+        self.v = _axis(
+            values=v,
+            name="baseline v",
+            uniform=True,
+        )
         if self.z[0] < 0.0 or self.logu[-1] > 0.0:
             raise ValueError("Baseline coordinates require z>=0 and logu<=0.")
         if self.v[0] < 0.0 or self.v[-1] > 1.0:
             raise ValueError("Baseline v must lie in [0,1].")
-        self.boost = _integer(value=boost, name="baseline boost", minimum=1)
+        self.boost = _integer(
+            value=boost,
+            name="baseline boost",
+            minimum=1,
+        )
         self.block_size = _integer(
-            value=block_size, name="triangle block size", minimum=1)
+            value=block_size,
+            name="triangle block size",
+            minimum=1,
+        )
         if domain not in ("error", "clamp"):
             raise ValueError("Baseline domain must be error or clamp.")
         for name, axis in (("logk", self.logk), ("logu", self.logu)):
             endpoints = np.exp(axis[[0, -1]])
             if np.any(~np.isfinite(endpoints)) or np.any(endpoints <= 0.0):
                 raise ValueError(f"Invalid positive baseline exp({name}).")
-        for axis in (self.z, self.logk, self.logu, self.v):
+        for axis in (
+            self.z,
+            self.logk,
+            self.logu,
+            self.v,
+        ):
             if self.boost * (axis.size - 1) + 1 > np.iinfo(np.int32).max:
                 raise ValueError("Dense baseline axis exceeds the C range.")
         self.domain = domain
         self._latest_cache = None
 
-    def prepare(self, tables, fit_nz=33, table_boost=8, source_readers=False,
-                variance_nodes=1000, slope_nodes=2000, radius_rtol=1.0e-5,
-                variance=None):
+    def prepare(
+        self,
+        tables,  # matter power and background tables used for the fit
+        fit_nz=33,  # redshift sampling of the BiHalofit fit
+        table_boost=8,  # multiplier on the bispectrum interpolation grid
+        source_readers=False,  # readers supplying the source tables
+        variance_nodes=1000,  # number of nodes in the smoothed-variance integral
+        slope_nodes=2000,  # number of nodes used to estimate the local spectral slope
+        radius_rtol=1.0e-5,  # relative tolerance of the nonlinear-radius solve
+        variance=None,  # provider of the smoothed variance used in the fit
+    ):
         """Return the table for explicit supplied arrays, reusing exact matches.
 
         tables contains k,p_linear0,z,growth,omega_m_z,ns,sigma8; optional
@@ -862,16 +1278,29 @@ class BiHalofitProducer:
         DMO fit. Hashes include every consumed input and every numeric control.
         Returned background_omega_m_z is on tables['z'] for the C factory.
         """
-        required = ("k", "p_linear0", "z", "growth", "omega_m_z")
+        required = (
+            "k",
+            "p_linear0",
+            "z",
+            "growth",
+            "omega_m_z",
+        )
         arrays = {}
         for name in required:
             if name not in tables:
                 raise ValueError(f"Supplied BiHalofit inputs lack {name}.")
-            arrays[name] = np.array(tables[name], dtype=np.float64,
-                                    order="C", copy=True)
+            arrays[name] = np.array(
+                tables[name],
+                dtype=np.float64,
+                order="C",
+                copy=True,
+            )
         arrays["omega_m_redshift"] = np.array(
             tables.get("omega_m_redshift", tables["z"]),
-            dtype=np.float64, order="C", copy=True)
+            dtype=np.float64,
+            order="C",
+            copy=True,
+        )
         for name in ("ns", "sigma8"):
             if (name not in tables or not np.isscalar(tables[name])
                     or not np.isfinite(tables[name])):
@@ -879,13 +1308,26 @@ class BiHalofitProducer:
         controls = {
             "ns": float(tables["ns"]),
             "sigma8": float(tables["sigma8"]),
-            "fit_nz": _integer(value=fit_nz, name="fit_nz", minimum=4),
+            "fit_nz": _integer(
+                value=fit_nz,
+                name="fit_nz",
+                minimum=4,
+            ),
             "table_boost": _integer(
-                value=table_boost, name="table_boost", minimum=1),
+                value=table_boost,
+                name="table_boost",
+                minimum=1,
+            ),
             "variance_nodes": _integer(
-                value=variance_nodes, name="variance_nodes", minimum=4),
+                value=variance_nodes,
+                name="variance_nodes",
+                minimum=4,
+            ),
             "slope_nodes": _integer(
-                value=slope_nodes, name="slope_nodes", minimum=4),
+                value=slope_nodes,
+                name="slope_nodes",
+                minimum=4,
+            ),
             "radius_rtol": float(radius_rtol),
             "source_readers": bool(source_readers),
             "baseline_boost": self.boost,
@@ -904,14 +1346,30 @@ class BiHalofitProducer:
         all_inputs.update(geometry)
         fit_variance = None
         if variance is not None:
-            if set(variance) != {"z", "rnl", "neff", "sigma8"}:
-                raise ValueError("Shared fit variance requires exactly z/rnl/neff/sigma8.")
+            if set(variance) != {
+                "z",
+                "rnl",
+                "neff",
+                "sigma8",
+            }:
+                raise ValueError(
+                    "Shared fit variance requires exactly z/rnl/neff/sigma8.",
+                )
             fit_variance = {}
-            for name in ("z", "rnl", "neff", "sigma8"):
+            for name in (
+                "z",
+                "rnl",
+                "neff",
+                "sigma8",
+            ):
                 if name not in variance:
                     raise ValueError(f"Shared fit variance lacks {name}.")
                 all_inputs["variance_" + name] = np.array(
-                    variance[name], dtype=np.float64, order="C", copy=True)
+                    variance[name],
+                    dtype=np.float64,
+                    order="C",
+                    copy=True,
+                )
                 fit_variance[name] = all_inputs["variance_" + name]
         controls["variance_source"] = "local" if variance is None else "supplied"
         hashes = input_hashes(arrays=all_inputs, settings=controls)
@@ -923,20 +1381,38 @@ class BiHalofitProducer:
         if self.z[-1] > arrays["z"][-1]:
             raise ValueError("Baseline table extends beyond the background.")
         model = BiHalofit(
-            **arrays, ns=controls["ns"], sigma8=controls["sigma8"],
-            fit_nz=controls["fit_nz"], table_boost=controls["table_boost"],
+            **arrays,
+            ns=controls["ns"],
+            sigma8=controls["sigma8"],
+            fit_nz=controls["fit_nz"],
+            table_boost=controls["table_boost"],
             source_readers=controls["source_readers"],
             variance_nodes=controls["variance_nodes"],
             slope_nodes=controls["slope_nodes"],
-            radius_rtol=controls["radius_rtol"], variance=fit_variance)
-        shape = (self.z.size, self.logk.size, self.logu.size, self.v.size)
+            radius_rtol=controls["radius_rtol"],
+            variance=fit_variance,
+        )
+        shape = (
+            self.z.size,
+            self.logk.size,
+            self.logu.size,
+            self.v.size,
+        )
         logarithm = np.empty(shape=shape, dtype=np.float64)
         count = self.logk.size * self.logu.size * self.v.size
         for row, redshift in enumerate(self.z):
             output = logarithm[row].reshape(-1)
-            for start in range(0, count, self.block_size):
+            for start in range(
+                0,
+                count,
+                self.block_size,
+            ):
                 stop = min(start + self.block_size, count)
-                offsets = np.arange(start=start, stop=stop, dtype=np.intp)
+                offsets = np.arange(
+                    start=start,
+                    stop=stop,
+                    dtype=np.intp,
+                )
                 # v varies fastest in C order, then u, then the middle side.
                 v_index = offsets % self.v.size
                 u_index = (offsets // self.v.size) % self.logu.size
@@ -944,8 +1420,13 @@ class BiHalofitProducer:
                 middle = np.exp(self.logk[k_index])
                 small = middle * np.exp(self.logu[u_index])
                 large = middle + self.v[v_index] * small
-                values = model.evaluate(k1=small, k2=middle, k3=large,
-                                        z=redshift, component=0)
+                values = model.evaluate(
+                    k1=small,
+                    k2=middle,
+                    k3=large,
+                    z=redshift,
+                    component=0,
+                )
                 if np.any(~np.isfinite(values)) or np.any(values <= 0.0):
                     raise ValueError("Full B must be positive to supply ln B.")
                 output[start:stop] = np.log(values)
@@ -964,9 +1445,13 @@ class BiHalofitProducer:
             "controls": controls,
         }
         if variance is not None:
-            record["normalization"] = "supplied power amplitude; no scalar sigma8 rescaling"
+            record["normalization"] = (
+                "supplied power amplitude; no scalar sigma8 rescaling"
+            )
             record["variance_source"] = "supplied owned fit arrays"
-            record["growth_convention"] = "factorized tree power; fit variances supplied separately"
+            record["growth_convention"] = (
+                "factorized tree power; fit variances supplied separately"
+            )
         # These are the seven arrays/settings already accepted by C. The
         # likelihood checks supplied theory tables before projection; no
         # special Python table class is required from a theory producer.
@@ -984,7 +1469,13 @@ class BiHalofitProducer:
         record["domain"] = self.domain
         record["boost"] = self.boost
         native_arrays = {}
-        for name in ("z", "logk", "logu", "v", "log_bispectrum"):
+        for name in (
+            "z",
+            "logk",
+            "logu",
+            "v",
+            "log_bispectrum",
+        ):
             native_arrays[name] = native[name]
         native_arrays["background_z"] = model.z.copy()
         native_arrays["background_omega_m_z"] = model.background_omega_m_z.copy()

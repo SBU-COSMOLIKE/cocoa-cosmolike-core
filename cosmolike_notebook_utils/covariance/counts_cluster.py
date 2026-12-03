@@ -17,8 +17,16 @@ covariance.
 import numpy as np
 
 
-def count_matter_cross(interface, distance, dchi, pair_window, transfer,
-                       linear_power, i11, moments):
+def count_matter_cross(
+    interface,  # compiled project with covariance_project
+    distance,  # comoving distances of the radial nodes
+    dchi,  # comoving thickness of each radial shell
+    pair_window,  # finite float [observable,state], W_A*W_B, L^-2
+    transfer,  # finite float [observable,k]
+    linear_power,  # linear matter power evaluated on the nodes
+    i11,  # linear-bias weighted halo profile moment
+    moments,  # output of covariance_cluster_moments on those same k samples
+):
     """Project the non-SSC cross covariance of counts and matter spectra.
 
     Schaan, Takada & Spergel (2014), arXiv:1406.3330, Eq. 35 gives
@@ -99,12 +107,25 @@ def count_matter_cross(interface, distance, dchi, pair_window, transfer,
             or j11.shape[1] == 0 or j11.shape[2] != nk):
         raise ValueError("moments['J11'] must have shape [state,count,k]")
     ncount = j11.shape[1]
-    if j02.shape != (nstate, ncount, nk*(nk+1)//2):
+    if j02.shape != (
+        nstate,
+        ncount,
+        nk*(nk+1)//2,
+    ):
         raise ValueError("moments['J02'] must match [state,count,k*(k+1)/2]")
 
     # Signed windows, transfers and moments are allowed; only nonfinite
     # entries are rejected here.
-    for values in (distance, dchi, window, transfer, power, full_i11, j11, j02):
+    for values in (
+        distance,
+        dchi,
+        window,
+        transfer,
+        power,
+        full_i11,
+        j11,
+        j02,
+    ):
         if not np.all(np.isfinite(values)):
             raise ValueError("count-spectrum inputs and selected moments must be finite")
 
@@ -116,7 +137,11 @@ def count_matter_cross(interface, distance, dchi, pair_window, transfer,
     # pair axis; np.take keeps only those, so one_halo is [state,count,k].
     first, second = np.triu_indices(n=nk)
     diagonal = np.flatnonzero(first == second)
-    one_halo = np.take(a=j02, indices=diagonal, axis=-1)
+    one_halo = np.take(
+        a=j02,
+        indices=diagonal,
+        axis=-1,
+    )
     # power[:, None, :] inserts a length-one count axis, [state,1,k], which
     # broadcasts against j11 [state,count,k]; two_halo has the same shape.
     two_halo = 2.0*power[:, None, :]*full_i11[:, None, :]*j11
@@ -133,22 +158,45 @@ def count_matter_cross(interface, distance, dchi, pair_window, transfer,
     for name, kernel in (('one_halo', one_halo), ('two_halo', two_halo)):
         # transpose(1, 2, 0) moves the state axis last, [count,k,state];
         # the reshape makes each (count, k) pair one left row of the C call.
-        left = np.ascontiguousarray(kernel.transpose(1, 2, 0))
+        left = np.ascontiguousarray(kernel.transpose(
+            1,
+            2,
+            0,
+        ))
         left = left.reshape(ncount*nk, nstate)
         # projected[row, observable] = sum over states of left*right*measure.
-        projected = interface.covariance_project(left=left, right=right,
-                                                 weight=measure)
+        projected = interface.covariance_project(
+            left=left,
+            right=right,
+            weight=measure,
+        )
         # Split the rows back into [count,k,observable], then swap the last
         # two axes to [count,observable,k]; transfer [observable,k]
         # broadcasts over the count axis.
-        projected = projected.reshape(ncount, nk, len(window))
-        result[name] = np.ascontiguousarray(projected.transpose(0, 2, 1)*transfer)
+        projected = projected.reshape(
+            ncount,
+            nk,
+            len(window),
+        )
+        result[name] = np.ascontiguousarray(projected.transpose(
+            0,
+            2,
+            1,
+        )*transfer)
     result['total'] = result['one_halo']+result['two_halo']
     return result
 
 
-def count_statistics(interface, distance, dchi, density, derivative, area_sr,
-                     background_variance, two_point_response=None):
+def count_statistics(
+    interface,  # compiled covariance interface
+    distance,  # positive float [nnode] transverse distances f_K, in L
+    dchi,  # positive float [nnode] quadrature weights, in the same L
+    density,  # nonnegative float [ncount,nnode] selected abundance, L^-3
+    derivative,  # finite float of the same shape, dn_i/d(delta_b), L^-3
+    area_sr,  # survey solid angle in steradians, inside
+    background_variance,  # nonnegative float [nnode] sigma_b^2, in L
+    two_point_response=None,  # optional finite float [ndata,nnode]
+):
     """Integrate supplied count-shell quantities and their shared-mode SSC.
 
     For a bin i, S_i=Omega*f_K^2*n_i and Phi_i=Omega*f_K^2*dn_i/d(delta_b).
@@ -220,7 +268,9 @@ def count_statistics(interface, distance, dchi, density, derivative, area_sr,
     # S_i = Omega f_K^2 n_i and Phi_i = Omega f_K^2 dn_i/d(delta_b), both
     # [ncount,nnode] in L^-1 and not yet multiplied by dchi.
     shells = interface.covariance_counts_shell(
-        distance=distance, density=density, derivative=derivative,
+        distance=distance,
+        density=density,
+        derivative=derivative,
         area_sr=area_sr,
     )
     shell = shells["shell_density"]
@@ -231,7 +281,11 @@ def count_statistics(interface, distance, dchi, density, derivative, area_sr,
     # counts all of them. The C contraction owns the ordered sums and
     # OpenMP work for every bin.
     unity = np.ones(shape=(1, distance.size), dtype=float)
-    mean = interface.covariance_project(left=shell, right=unity, weight=dchi)
+    mean = interface.covariance_project(
+        left=shell,
+        right=unity,
+        weight=dchi,
+    )
     mean = mean[:, 0]
     poisson = np.diag(mean)
 
@@ -242,7 +296,11 @@ def count_statistics(interface, distance, dchi, density, derivative, area_sr,
     # semidefinite. Every cross-bin term is retained, including bins whose
     # true-redshift distributions overlap despite distinct labels.
     weight = np.ascontiguousarray(dchi*variance)
-    ssc = interface.covariance_project(left=response, right=response, weight=weight)
+    ssc = interface.covariance_project(
+        left=response,
+        right=response,
+        weight=weight,
+    )
     # np.triu(ssc) keeps the diagonal and upper triangle; adding the
     # transpose of the strict upper triangle (k=1) copies it below the
     # diagonal, so ssc is exactly symmetric.
@@ -256,7 +314,9 @@ def count_statistics(interface, distance, dchi, density, derivative, area_sr,
     cross_ssc = np.empty(shape=(len(mean), 0), dtype=float)
     if other is not None:
         cross_ssc = interface.covariance_project(
-            left=response, right=other, weight=weight,
+            left=response,
+            right=other,
+            weight=weight,
         )
 
     return {

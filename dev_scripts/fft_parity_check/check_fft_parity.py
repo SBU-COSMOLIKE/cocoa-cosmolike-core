@@ -108,7 +108,11 @@ RANGE_LIMIT = 100000
 # result returned an odd length (the correct even selections are
 # 242 -> 250, 722 -> 750, 6056 -> 6144). They sit inside the stage-4 range
 # and are also asserted individually so a regression names them directly.
-NAMED_CASES = (242, 722, 6056)
+NAMED_CASES = (
+    242,
+    722,
+    6056,
+)
 
 # Signed 32-bit bounds of the call sites that store the selected length in
 # an int: results above INT_MAX must be refused there, never truncated.
@@ -166,29 +170,64 @@ def locate_repository():
     core = os.path.dirname(os.path.dirname(here))
     paths = {
         "core": core,
-        "basics": os.path.join(core, "cosmolike", "basics.c"),
-        "structs": os.path.join(core, "cosmolike", "structs.c"),
-        "log": os.path.join(core, "log.c", "src", "log.c"),
+        "basics": os.path.join(
+            core,
+            "cosmolike",
+            "basics.c",
+        ),
+        "structs": os.path.join(
+            core,
+            "cosmolike",
+            "structs.c",
+        ),
+        "log": os.path.join(
+            core,
+            "log.c",
+            "src",
+            "log.c",
+        ),
         "probe": os.path.join(here, "fft_parity_probe.c"),
         "kernel_probe": os.path.join(here, "fft_kernel_probe.c"),
-        "cfastpt": os.path.join(core, "cfastpt", "cfastpt.c"),
-        "cfastpt_utils": os.path.join(core, "cfastpt",
-                                      "utils_cfastpt.c"),
-        "cfastpt_complex": os.path.join(core, "cfastpt",
-                                        "utils_complex_cfastpt.c"),
+        "cfastpt": os.path.join(
+            core,
+            "cfastpt",
+            "cfastpt.c",
+        ),
+        "cfastpt_utils": os.path.join(
+            core,
+            "cfastpt",
+            "utils_cfastpt.c",
+        ),
+        "cfastpt_complex": os.path.join(
+            core,
+            "cfastpt",
+            "utils_complex_cfastpt.c",
+        ),
         # basics.h includes "simde/x86/avx2.h"; in a Cocoa checkout the
         # simde package sits beside cosmolike_core in the same
         # external_modules/code folder, exactly where the project
         # makefiles point their include path.
         "simde_root": os.path.join(os.path.dirname(core), "simde"),
     }
-    for name in ("basics", "structs", "log", "probe", "kernel_probe",
-                 "cfastpt", "cfastpt_utils", "cfastpt_complex"):
+    for name in (
+        "basics",
+        "structs",
+        "log",
+        "probe",
+        "kernel_probe",
+        "cfastpt",
+        "cfastpt_utils",
+        "cfastpt_complex",
+    ):
         assert os.path.isfile(paths[name]), (
             f"missing source file for the probe build: {paths[name]}; "
             "run this script from an intact cosmolike_core checkout")
-    simde_header = os.path.join(paths["simde_root"],
-                                "simde", "x86", "avx2.h")
+    simde_header = os.path.join(
+        paths["simde_root"],
+        "simde",
+        "x86",
+        "avx2.h",
+    )
     assert os.path.isfile(simde_header), (
         f"simde headers not found at {simde_header}; basics.h needs "
         "them, and a Cocoa checkout provides them next to "
@@ -216,8 +255,16 @@ def locate_toolchain():
     assert prefix != "", (
         "CONDA_PREFIX is not set: activate the cocoa environment first "
         "(conda activate cocoapy311; source start_cocoa.sh)")
-    fftw_header = os.path.join(prefix, "include", "fftw3.h")
-    gsl_dir = os.path.join(prefix, "include", "gsl")
+    fftw_header = os.path.join(
+        prefix,
+        "include",
+        "fftw3.h",
+    )
+    gsl_dir = os.path.join(
+        prefix,
+        "include",
+        "gsl",
+    )
     assert os.path.isfile(fftw_header), (
         f"fftw3.h not found at {fftw_header}; the active environment "
         "does not provide the fftw the cosmolike sources include")
@@ -228,8 +275,16 @@ def locate_toolchain():
     # makefiles link -lfftw3 from this same environment); accept the
     # platform spellings of the shared or static library.
     fftw_library = None
-    for library_name in ("libfftw3.dylib", "libfftw3.so", "libfftw3.a"):
-        candidate = os.path.join(prefix, "lib", library_name)
+    for library_name in (
+        "libfftw3.dylib",
+        "libfftw3.so",
+        "libfftw3.a",
+    ):
+        candidate = os.path.join(
+            prefix,
+            "lib",
+            library_name,
+        )
         if os.path.isfile(candidate):
             fftw_library = candidate
             break
@@ -239,8 +294,18 @@ def locate_toolchain():
         "cocoa environment provides it - activate it first "
         "(conda activate cocoapy311; source start_cocoa.sh)")
     compiler = None
-    for candidate in (os.path.join(prefix, "bin", "clang"),
-                      os.path.join(prefix, "bin", "gcc")):
+    for candidate in (
+        os.path.join(
+            prefix,
+            "bin",
+            "clang",
+        ),
+        os.path.join(
+            prefix,
+            "bin",
+            "gcc",
+        ),
+    ):
         if os.path.isfile(candidate):
             compiler = candidate
             break
@@ -254,7 +319,11 @@ def locate_toolchain():
     return {"compiler": compiler, "prefix": prefix}
 
 
-def build_probe(paths, toolchain, scratch):
+def build_probe(
+    paths,  # the dict from locate_repository
+    toolchain,  # the dict from locate_toolchain
+    scratch,  # existing folder that receives the executable
+):
     """Compile the probe against the live repository sources.
 
     One compile-and-link command produces the probe executable in the
@@ -279,25 +348,48 @@ def build_probe(paths, toolchain, scratch):
     """
     executable = os.path.join(scratch, "fft_parity_probe")
     command = [
-        toolchain["compiler"], "-std=gnu99", "-O2", "-fopenmp",
-        "-DHAVE_INLINE", "-DGSLLIB",
-        "-I", paths["core"],
-        "-I", paths["simde_root"],
-        "-I", os.path.join(toolchain["prefix"], "include"),
-        paths["probe"], paths["basics"], paths["structs"], paths["log"],
-        "-o", executable,
-        "-L", os.path.join(toolchain["prefix"], "lib"),
+        toolchain["compiler"],
+        "-std=gnu99",
+        "-O2",
+        "-fopenmp",
+        "-DHAVE_INLINE",
+        "-DGSLLIB",
+        "-I",
+        paths["core"],
+        "-I",
+        paths["simde_root"],
+        "-I",
+        os.path.join(toolchain["prefix"], "include"),
+        paths["probe"],
+        paths["basics"],
+        paths["structs"],
+        paths["log"],
+        "-o",
+        executable,
+        "-L",
+        os.path.join(toolchain["prefix"], "lib"),
         "-Wl,-rpath," + os.path.join(toolchain["prefix"], "lib"),
-        "-lgsl", "-lgslcblas", "-lfftw3", "-lm",
+        "-lgsl",
+        "-lgslcblas",
+        "-lfftw3",
+        "-lm",
     ]
-    build = subprocess.run(command, capture_output=True, text=True)
+    build = subprocess.run(
+        command,
+        capture_output=True,
+        text=True,
+    )
     assert build.returncode == 0, (
         "probe build failed with exit code "
         f"{build.returncode}:\n{build.stderr}")
     return executable
 
 
-def build_kernel_probe(paths, toolchain, scratch):
+def build_kernel_probe(
+    paths,  # the dict from locate_repository
+    toolchain,  # the dict from locate_toolchain
+    scratch,  # existing folder that receives the executable
+):
     """Compile the production-kernel probe against the live sources.
 
     Same toolchain and flags as build_probe, with the live
@@ -320,27 +412,51 @@ def build_kernel_probe(paths, toolchain, scratch):
     """
     executable = os.path.join(scratch, "fft_kernel_probe")
     command = [
-        toolchain["compiler"], "-std=gnu99", "-O2", "-fopenmp",
-        "-DHAVE_INLINE", "-DGSLLIB",
-        "-I", paths["core"],
-        "-I", paths["simde_root"],
-        "-I", os.path.join(toolchain["prefix"], "include"),
-        paths["kernel_probe"], paths["cfastpt"],
-        paths["cfastpt_utils"], paths["cfastpt_complex"],
-        paths["basics"], paths["structs"], paths["log"],
-        "-o", executable,
-        "-L", os.path.join(toolchain["prefix"], "lib"),
+        toolchain["compiler"],
+        "-std=gnu99",
+        "-O2",
+        "-fopenmp",
+        "-DHAVE_INLINE",
+        "-DGSLLIB",
+        "-I",
+        paths["core"],
+        "-I",
+        paths["simde_root"],
+        "-I",
+        os.path.join(toolchain["prefix"], "include"),
+        paths["kernel_probe"],
+        paths["cfastpt"],
+        paths["cfastpt_utils"],
+        paths["cfastpt_complex"],
+        paths["basics"],
+        paths["structs"],
+        paths["log"],
+        "-o",
+        executable,
+        "-L",
+        os.path.join(toolchain["prefix"], "lib"),
         "-Wl,-rpath," + os.path.join(toolchain["prefix"], "lib"),
-        "-lgsl", "-lgslcblas", "-lfftw3", "-lm",
+        "-lgsl",
+        "-lgslcblas",
+        "-lfftw3",
+        "-lm",
     ]
-    build = subprocess.run(command, capture_output=True, text=True)
+    build = subprocess.run(
+        command,
+        capture_output=True,
+        text=True,
+    )
     assert build.returncode == 0, (
         "kernel probe build failed with exit code "
         f"{build.returncode}:\n{build.stderr}")
     return executable
 
 
-def run_kernel_probe(executable, size, omp_threads):
+def run_kernel_probe(
+    executable,  # the compiled kernel probe
+    size,  # number of input k points
+    omp_threads,  # OMP_NUM_THREADS for the child process
+):
     """Run the kernel probe once and parse its output.
 
     One run calls the production J_abl twice in the same process (the
@@ -369,15 +485,23 @@ def run_kernel_probe(executable, size, omp_threads):
     child_env["OMP_NUM_THREADS"] = str(omp_threads)
     probe = subprocess.run(
         [executable, str(size)],
-        capture_output=True, text=True, check=True,
-        timeout=KERNEL_TIMEOUT_SECONDS, env=child_env)
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=KERNEL_TIMEOUT_SECONDS,
+        env=child_env,
+    )
     lines = probe.stdout.splitlines()
     header = lines[0].split()
     assert header[0] == "sizes" and len(header) == 8, (
         f"malformed kernel header line: {lines[0]!r}")
     assert int(header[1]) == size, (
         f"kernel probe echoed size {header[1]}, expected {size}")
-    sizes = (int(header[3]), int(header[5]), int(header[7]))
+    sizes = (
+        int(header[3]),
+        int(header[5]),
+        int(header[7]),
+    )
     # Each call contributes one summary line plus 3*size value lines.
     values_per_call = 3 * size
     expected_lines = 1 + 2 * (1 + values_per_call)
@@ -392,16 +516,21 @@ def run_kernel_probe(executable, size, omp_threads):
             f"malformed call summary line: {lines[cursor]!r}")
         block_start = cursor + 1
         block_end = block_start + values_per_call
-        calls.append({
-            "finite": summary[3] == "1",
-            "peak": float(summary[5]),
-            "values": "\n".join(lines[block_start:block_end]),
-        })
+        calls.append(
+            {
+                "finite": summary[3] == "1",
+                "peak": float(summary[5]),
+                "values": "\n".join(lines[block_start:block_end]),
+            },
+        )
         cursor = block_end
     return {"sizes": sizes, "calls": calls}
 
 
-def check_production_route(executable, even_lengths):
+def check_production_route(
+    executable,  # the compiled kernel probe
+    even_lengths,  # the even admissible lengths from enumerate_admissible
+):
     """Stage 7: the production J_abl on the formerly failing route.
 
     Three child processes run the 1306-point configuration (the public
@@ -428,17 +557,31 @@ def check_production_route(executable, even_lengths):
     Returns:
       nothing; prints one line per run and a PASS line.
     """
-    boost_a = run_kernel_probe(executable=executable,
-                               size=KERNEL_BOOST_SIZE, omp_threads=4)
-    boost_b = run_kernel_probe(executable=executable,
-                               size=KERNEL_BOOST_SIZE, omp_threads=4)
-    boost_single = run_kernel_probe(executable=executable,
-                                    size=KERNEL_BOOST_SIZE,
-                                    omp_threads=1)
-    for label, run in (("4 threads, process a", boost_a),
-                       ("4 threads, process b", boost_b),
-                       ("1 thread", boost_single)):
-        raw, selected, ntotal = run["sizes"]
+    boost_a = run_kernel_probe(
+        executable=executable,
+        size=KERNEL_BOOST_SIZE,
+        omp_threads=4,
+    )
+    boost_b = run_kernel_probe(
+        executable=executable,
+        size=KERNEL_BOOST_SIZE,
+        omp_threads=4,
+    )
+    boost_single = run_kernel_probe(
+        executable=executable,
+        size=KERNEL_BOOST_SIZE,
+        omp_threads=1,
+    )
+    for label, run in (
+        ("4 threads, process a", boost_a),
+        ("4 threads, process b", boost_b),
+        ("1 thread", boost_single),
+    ):
+        (
+            raw,
+            selected,
+            ntotal,
+        ) = run["sizes"]
         minimal_even = even_lengths[bisect.bisect_left(even_lengths,
                                                        raw)]
         assert selected % 2 == 0, (
@@ -460,9 +603,11 @@ def check_production_route(executable, even_lengths):
             f"the two in-process calls differ bitwise ({label}); "
             "an uninitialized read on the transform buffers is the "
             "known cause of exactly this failure")
-        print(f"  boost route ({label}): raw {raw} -> even {selected} "
-              f"(ntotal {ntotal}), two calls bitwise identical, peak "
-              f"{run['calls'][0]['peak']:.17g}")
+        print(
+            f"  boost route ({label}): raw {raw} -> even {selected} "
+            f"(ntotal {ntotal}), two calls bitwise identical, peak "
+            f"{run['calls'][0]['peak']:.17g}",
+        )
     assert (boost_a["calls"][0]["values"]
             == boost_b["calls"][0]["values"]), (
         "two fresh 4-thread processes disagree bitwise on the boost "
@@ -472,19 +617,30 @@ def check_production_route(executable, even_lengths):
             == boost_single["calls"][0]["values"]), (
         "1-thread and 4-thread runs disagree bitwise on the boost "
         "route")
-    default = run_kernel_probe(executable=executable,
-                               size=KERNEL_DEFAULT_SIZE, omp_threads=4)
-    raw, selected, ntotal = default["sizes"]
+    default = run_kernel_probe(
+        executable=executable,
+        size=KERNEL_DEFAULT_SIZE,
+        omp_threads=4,
+    )
+    (
+        raw,
+        selected,
+        ntotal,
+    ) = default["sizes"]
     assert selected % 2 == 0, (
         f"default route selected the odd length {selected}")
     assert (default["calls"][0]["values"]
             == default["calls"][1]["values"]), (
         "the default route does not reproduce itself bitwise")
-    print(f"  default route: raw {raw} -> even {selected} "
-          f"(ntotal {ntotal}), two calls bitwise identical, peak "
-          f"{default['calls'][0]['peak']:.17g}")
-    print("PASS stage 7: production kernel route even, bitwise "
-          "repeatable across calls, processes and thread counts")
+    print(
+        f"  default route: raw {raw} -> even {selected} "
+        f"(ntotal {ntotal}), two calls bitwise identical, peak "
+        f"{default['calls'][0]['peak']:.17g}",
+    )
+    print(
+        "PASS stage 7: production kernel route even, bitwise "
+        "repeatable across calls, processes and thread counts",
+    )
 
 
 def enumerate_admissible():
@@ -504,7 +660,12 @@ def enumerate_admissible():
       entries).
     """
     values = {1}
-    for prime in (2, 3, 5, 7):
+    for prime in (
+        2,
+        3,
+        5,
+        7,
+    ):
         grown = set()
         for value in values:
             while value <= LONG_MAX:
@@ -519,7 +680,11 @@ def enumerate_admissible():
     return all_lengths, even_lengths
 
 
-def expected_selection(request, all_lengths, even_lengths):
+def expected_selection(
+    request,  # the transform-length request, at least 2
+    all_lengths,  # sorted admissible lengths from enumerate_admissible
+    even_lengths,  # the even subset, same order
+):
     """Predict the probe's output line for one request.
 
     Reproduces, from the enumeration alone, what the two selectors
@@ -546,7 +711,10 @@ def expected_selection(request, all_lengths, even_lengths):
     return direct, even
 
 
-def is_parity_trap(request, all_lengths):
+def is_parity_trap(
+    request,  # the transform-length request, at least 2
+    all_lengths,  # sorted admissible lengths from enumerate_admissible
+):
     """Say whether a round-and-retry-once selection failed this request.
 
     A request is a parity trap when the first admissible length at or
@@ -589,11 +757,19 @@ def parse_probe_lines(text):
     for line in text.splitlines():
         fields = line.split()
         assert len(fields) == 3, f"malformed probe line: {line!r}"
-        rows.append((int(fields[0]), int(fields[1]), int(fields[2])))
+        rows.append((
+            int(fields[0]),
+            int(fields[1]),
+            int(fields[2]),
+        ))
     return rows
 
 
-def check_exhaustive_range(executable, all_lengths, even_lengths):
+def check_exhaustive_range(
+    executable,  # the compiled probe
+    all_lengths,  # transform lengths tested for parity
+    even_lengths,  # even transform lengths used for the reference
+):
     """Stage 4: verify every request from RANGE_START to RANGE_LIMIT.
 
     One probe run prints all RANGE_LIMIT lines; each is compared with
@@ -613,15 +789,31 @@ def check_exhaustive_range(executable, all_lengths, even_lengths):
       AssertionError naming the first disagreeing request.
     """
     probe = subprocess.run(
-        [executable, "range", str(RANGE_START), str(RANGE_LIMIT)],
-        capture_output=True, text=True, check=True)
+        [
+            executable,
+            "range",
+            str(RANGE_START),
+            str(RANGE_LIMIT),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
     rows = parse_probe_lines(probe.stdout)
     expected_rows = RANGE_LIMIT - RANGE_START + 1
     assert len(rows) == expected_rows, (
         f"probe printed {len(rows)} lines, expected {expected_rows}")
     traps = 0
-    for request, direct, even in rows:
-        expected = expected_selection(request, all_lengths, even_lengths)
+    for (
+        request,
+        direct,
+        even,
+    ) in rows:
+        expected = expected_selection(
+            request,
+            all_lengths,
+            even_lengths,
+        )
         assert (direct, even) == expected, (
             f"request {request}: probe returned direct={direct}, "
             f"even={even}; the enumeration requires "
@@ -631,11 +823,17 @@ def check_exhaustive_range(executable, all_lengths, even_lengths):
     assert traps > 0, (
         "no request below RANGE_LIMIT is a parity trap; the range no "
         "longer covers the defect this check exists for")
-    print(f"PASS stage 4: requests {RANGE_START}..{RANGE_LIMIT} minimal "
-          f"and minimal-even ({traps} parity traps covered)")
+    print(
+        f"PASS stage 4: requests {RANGE_START}..{RANGE_LIMIT} minimal "
+        f"and minimal-even ({traps} parity traps covered)",
+    )
 
 
-def check_named_cases(executable, all_lengths, even_lengths):
+def check_named_cases(
+    executable,  # the compiled probe
+    all_lengths,  # transform lengths tested for parity
+    even_lengths,  # even transform lengths used for the reference
+):
     """Stage 4b: assert the three documented failing requests one by one.
 
     These are inside the exhaustive range, but asserting them separately
@@ -651,23 +849,41 @@ def check_named_cases(executable, all_lengths, even_lengths):
     arguments = [executable, "cases"]
     for request in NAMED_CASES:
         arguments.append(str(request))
-    probe = subprocess.run(arguments, capture_output=True, text=True,
-                           check=True)
+    probe = subprocess.run(
+        arguments,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
     rows = parse_probe_lines(probe.stdout)
-    for request, direct, even in rows:
-        expected = expected_selection(request, all_lengths, even_lengths)
+    for (
+        request,
+        direct,
+        even,
+    ) in rows:
+        expected = expected_selection(
+            request,
+            all_lengths,
+            even_lengths,
+        )
         assert (direct, even) == expected, (
             f"named case {request}: probe returned even={even}; the "
             f"enumeration requires {expected[1]}")
         assert is_parity_trap(request, all_lengths), (
             f"named case {request} is documented as a parity trap, but "
             "the enumeration no longer marks it as one")
-        print(f"  named case {request}: even selection {even} "
-              f"(parity trap: its first two admissible lengths are odd)")
+        print(
+            f"  named case {request}: even selection {even} "
+            f"(parity trap: its first two admissible lengths are odd)",
+        )
     print("PASS stage 4b: named cases 242, 722, 6056")
 
 
-def check_int_boundary(executable, all_lengths, even_lengths):
+def check_int_boundary(
+    executable,  # the compiled probe
+    all_lengths,  # transform lengths tested for parity
+    even_lengths,  # even transform lengths used for the reference
+):
     """Stage 5: verify the selection around the callers' (int) boundary.
 
     The call sites store the selected length in an int, so a result
@@ -696,11 +912,23 @@ def check_int_boundary(executable, all_lengths, even_lengths):
     arguments = [executable, "cases"]
     for request in requests:
         arguments.append(str(request))
-    probe = subprocess.run(arguments, capture_output=True, text=True,
-                           check=True)
+    probe = subprocess.run(
+        arguments,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
     rows = parse_probe_lines(probe.stdout)
-    for request, direct, even in rows:
-        expected = expected_selection(request, all_lengths, even_lengths)
+    for (
+        request,
+        direct,
+        even,
+    ) in rows:
+        expected = expected_selection(
+            request,
+            all_lengths,
+            even_lengths,
+        )
         assert (direct, even) == expected, (
             f"boundary case {request}: probe returned direct={direct}, "
             f"even={even}; the enumeration requires {expected}")
@@ -713,7 +941,10 @@ def check_int_boundary(executable, all_lengths, even_lengths):
     print("PASS stage 5: INT_MAX boundary selections minimal-even")
 
 
-def check_refusals(executable, all_lengths):
+def check_refusals(
+    executable,  # the compiled probe
+    all_lengths,  # the enumeration
+):
     """Stage 6: the requests the selectors must refuse, in timed children.
 
     Both public entry points refuse through log_fatal with exit code 1.
@@ -761,9 +992,15 @@ def check_refusals(executable, all_lengths):
     )
     for mode, request in refusals:
         child = subprocess.run(
-            [executable, mode, str(request)],
-            capture_output=True, text=True,
-            timeout=REFUSAL_TIMEOUT_SECONDS)
+            [
+                executable,
+                mode,
+                str(request),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=REFUSAL_TIMEOUT_SECONDS,
+        )
         assert child.returncode == 1, (
             f"probe mode {mode} with request {request} must terminate "
             "through log_fatal with exit code 1; the child exited "
@@ -789,19 +1026,38 @@ def main():
     here = os.path.dirname(os.path.abspath(__file__))
     scratch = tempfile.mkdtemp(prefix="scratch_", dir=here)
     try:
-        executable = build_probe(paths=paths, toolchain=toolchain,
-                                 scratch=scratch)
-        kernel_executable = build_kernel_probe(paths=paths,
-                                               toolchain=toolchain,
-                                               scratch=scratch)
+        executable = build_probe(
+            paths=paths,
+            toolchain=toolchain,
+            scratch=scratch,
+        )
+        kernel_executable = build_kernel_probe(
+            paths=paths,
+            toolchain=toolchain,
+            scratch=scratch,
+        )
         print("PASS stage 2: both probes compiled against the live "
               "sources")
         all_lengths, even_lengths = enumerate_admissible()
-        print(f"PASS stage 3: enumerated {len(all_lengths)} admissible "
-              f"lengths up to LONG_MAX ({len(even_lengths)} even)")
-        check_exhaustive_range(executable, all_lengths, even_lengths)
-        check_named_cases(executable, all_lengths, even_lengths)
-        check_int_boundary(executable, all_lengths, even_lengths)
+        print(
+            f"PASS stage 3: enumerated {len(all_lengths)} admissible "
+            f"lengths up to LONG_MAX ({len(even_lengths)} even)",
+        )
+        check_exhaustive_range(
+            executable,
+            all_lengths,
+            even_lengths,
+        )
+        check_named_cases(
+            executable,
+            all_lengths,
+            even_lengths,
+        )
+        check_int_boundary(
+            executable,
+            all_lengths,
+            even_lengths,
+        )
         check_refusals(executable, all_lengths)
         check_production_route(kernel_executable, even_lengths)
     finally:

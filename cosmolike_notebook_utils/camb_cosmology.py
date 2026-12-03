@@ -42,22 +42,24 @@ import numpy as np
 from scipy.interpolate import interp1d
 
 
-def get_camb_cosmology(omegam,
-                       omegab,
-                       H0,
-                       ns,
-                       As_1e9,
-                       w,
-                       w0pwa,
-                       mnu=0.06,
-                       AccuracyBoost=1.0,
-                       kmax=10.0,
-                       k_per_logint=10,
-                       CAMBAccuracyBoost=1.0,
-                       CLAccuracyBoost=1.0,
-                       non_linear_emul=2,
-                       lens_potential_accuracy=1.0,
-                       halofit_version='mead2020'):
+def get_camb_cosmology(
+    omegam,  # total matter density parameter Omega_m
+    omegab,  # baryon density parameter Omega_b
+    H0,  # Hubble constant in km/s/Mpc
+    ns,  # scalar spectral index
+    As_1e9,  # 10^9 x A_s (primordial amplitude, so ~2.1)
+    w,  # dark-energy equation of state today
+    w0pwa,  # w0 + wa; wa is reconstructed as w0pwa - w
+    mnu=0.06,  # sum of neutrino masses in eV (one massive state)
+    AccuracyBoost=1.0,  # overall accuracy knob (see above)
+    kmax=10.0,  # CAMB maximum k in 1/Mpc before the boost scaling
+    k_per_logint=10,  # CAMB k samples per log interval before boost
+    CAMBAccuracyBoost=1.0,  # CAMB-only boost multiplier
+    CLAccuracyBoost=1.0,  # cosmolike-only boost multiplier
+    non_linear_emul=2,  # nonlinear matter-power prescription for the emulator
+    lens_potential_accuracy=1.0,  # CAMB lensing accuracy
+    halofit_version='mead2020',  # CAMB halofit flavor for the nonlinear P(k)
+):
     """Run CAMB once and package the cosmology for ci.set_cosmology.
 
     The notebooks call this through thin wrappers that add their
@@ -148,7 +150,10 @@ def get_camb_cosmology(omegam,
     As = lambda As_1e9: 1e-9 * As_1e9
     wa = lambda w0pwa, w: w0pwa - w
     omegabh2 = lambda omegab, H0: omegab*(H0/100)**2
-    omegach2 = lambda omegam, omegab, mnu, H0: (omegam-omegab)*(H0/100)**2-(mnu*(3.046/3)**0.75)/94.0708
+    omegach2 = (
+        lambda omegam, omegab, mnu, H0: (omegam-omegab)*(H0/100)
+            **2-(mnu*(3.046/3)**0.75)/94.0708
+    )
     omegamh2 = lambda omegam, H0: omegam*(H0/100)**2
 
     # the overall boost hands one third of its excess over 1 to the
@@ -171,9 +176,28 @@ def get_camb_cosmology(omegam,
     # tmp grows here with the CAMB boost and there with the cosmolike
     # accuracyboost: the two grids coincide at boost 1.
     tmp=int(1000 + 250*CAMBAccuracyBoost)
-    z_interp_1D = np.concatenate((np.linspace(0.0,3.0,max(100,int(0.80*tmp)),endpoint=False),
-                                  np.linspace(3.0,50.1,max(100,int(0.40*tmp)),endpoint=False),
-                                  np.linspace(1070,1100,max(50,int(0.10*tmp)))),axis=0)
+    z_interp_1D = np.concatenate(
+        (
+            np.linspace(
+                0.0,
+                3.0,
+                max(100,int(0.80*tmp)),
+                endpoint=False,
+            ),
+            np.linspace(
+                3.0,
+                50.1,
+                max(100,int(0.40*tmp)),
+                endpoint=False,
+            ),
+            np.linspace(
+                1070,
+                1100,
+                max(50,int(0.10*tmp)),
+            ),
+        ),
+        axis=0,
+    )
     len_z_interp_1D = len(z_interp_1D)
 
     # z nodes of the 2D power-spectrum tables handed to cosmolike,
@@ -186,20 +210,52 @@ def get_camb_cosmology(omegam,
     # likelihood/_cosmolike_prototype_base.py at its default
     # pk_z_refinement = 1.
     m = int(min(2**np.ceil(np.log2(max(1.0, CLAccuracyBoost*AccuracyBoost))), 16))
-    z_interp_2D = np.concatenate((np.linspace(0,3.0,105*m,endpoint=False),
-                                  np.linspace(3.0,49.99,34*m + 1)),axis=0)
+    z_interp_2D = np.concatenate(
+        (
+            np.linspace(
+                0,
+                3.0,
+                105*m,
+                endpoint=False,
+            ),
+            np.linspace(
+                3.0,
+                49.99,
+                34*m + 1,
+            ),
+        ),
+        axis=0,
+    )
     len_z_interp_2D = len(z_interp_2D)
 
     # CAMB caps requested transfer redshifts at 256, so the request
     # grid handed to set_matter_power stays at the boost-independent
     # 140-node (m = 1) grid; the denser nodes above only re-evaluate
     # the smooth z-spline CAMB builds from these transfer redshifts.
-    z_interp_2D_camb = np.concatenate((np.linspace(0,3.0,105,endpoint=False),
-                                       np.linspace(3.0,49.99,35)),axis=0)
+    z_interp_2D_camb = np.concatenate(
+        (
+            np.linspace(
+                0,
+                3.0,
+                105,
+                endpoint=False,
+            ),
+            np.linspace(
+                3.0,
+                49.99,
+                35,
+            ),
+        ),
+        axis=0,
+    )
 
     # log10 of k in 1/Mpc (CAMB's units while the tables are filled);
     # shifted to h/Mpc once the tables are evaluated
-    log10k_interp_2D = np.linspace(-4.99,2.0,int(1250+250*CLAccuracyBoost*AccuracyBoost))
+    log10k_interp_2D = np.linspace(
+        -4.99,
+        2.0,
+        int(1250+250*CLAccuracyBoost*AccuracyBoost),
+    )
     len_log10k_interp_2D = len(log10k_interp_2D)
 
     # only P(k), distances and the growth factor are read from this
@@ -208,64 +264,87 @@ def get_camb_cosmology(omegam,
     # standard neutrinos, no extra radiation) with one massive state is the
     # neutrino content omegach2 assumes; CAMB converts mnu with its
     # own constants, so pars.omnuh2 differs slightly from that share
-    pars = camb.set_params(H0=H0,
-                           ombh2=omegabh2(omegab, H0),
-                           omch2=omegach2(omegam, omegab, mnu, H0),
-                           mnu=mnu,
-                           omk=0,
-                           tau=0.06,
-                           As=As(As_1e9),
-                           ns=ns,
-                           halofit_version=halofit_version,
-                           lmax=10,
-                           AccuracyBoost=CAMBAccuracyBoost,
-                           lens_potential_accuracy=lens_potential_accuracy,
-                           num_massive_neutrinos=1,
-                           nnu=3.046,
-                           standard_neutrino_neff=3.046,
-                           accurate_massive_neutrino_transfers=False,
-                           k_per_logint=k_per_logint,
-                           kmax = kmax);
+    pars = camb.set_params(
+        H0=H0,
+        ombh2=omegabh2(omegab, H0),
+        omch2=omegach2(
+            omegam,
+            omegab,
+            mnu,
+            H0,
+        ),
+        mnu=mnu,
+        omk=0,
+        tau=0.06,
+        As=As(As_1e9),
+        ns=ns,
+        halofit_version=halofit_version,
+        lmax=10,
+        AccuracyBoost=CAMBAccuracyBoost,
+        lens_potential_accuracy=lens_potential_accuracy,
+        num_massive_neutrinos=1,
+        nnu=3.046,
+        standard_neutrino_neff=3.046,
+        accurate_massive_neutrino_transfers=False,
+        k_per_logint=k_per_logint,
+        kmax = kmax,
+    );
     # PPF dark-energy perturbations stay stable when w(a) crosses -1
-    pars.set_dark_energy(w=w, wa=wa(w0pwa, w), dark_energy_model='ppf');
+    pars.set_dark_energy(
+        w=w,
+        wa=wa(w0pwa, w),
+        dark_energy_model='ppf',
+    );
     pars.NonLinear = model.NonLinear_both
     # set_matter_power resets k_per_logint to its own default unless it
     # is passed again here
-    pars.set_matter_power(redshifts=z_interp_2D_camb, kmax=kmax,
-                          k_per_logint=k_per_logint, silent=True);
+    pars.set_matter_power(
+        redshifts=z_interp_2D_camb,
+        kmax=kmax,
+        k_per_logint=k_per_logint,
+        silent=True,
+    );
 
     results = camb.get_results(pars)
 
     # hubble_units=False and k_hunit=False: the interpolators take k
     # in 1/Mpc and return P in Mpc^3; the h conversions happen when
     # the tables are filled
-    PKL  = results.get_matter_power_interpolator(var1="delta_tot",
-                                                 var2="delta_tot",
-                                                 nonlinear=False,
-                                                 extrap_kmax=extrap_kmax,
-                                                 hubble_units = False,
-                                                 k_hunit = False);
+    PKL  = results.get_matter_power_interpolator(
+        var1="delta_tot",
+        var2="delta_tot",
+        nonlinear=False,
+        extrap_kmax=extrap_kmax,
+        hubble_units = False,
+        k_hunit = False,
+    );
     # the matter without the massive neutrinos, which free-stream out
     # of halos: sigma(M) of the cb halo field integrates this spectrum
-    PKL_cb = results.get_matter_power_interpolator(var1="delta_nonu",
-                                                   var2="delta_nonu",
-                                                   nonlinear=False,
-                                                   extrap_kmax=extrap_kmax,
-                                                   hubble_units=False,
-                                                   k_hunit=False);
-    PKNL = results.get_matter_power_interpolator(var1="delta_tot",
-                                                 var2="delta_tot",
-                                                 nonlinear=True,
-                                                 extrap_kmax=extrap_kmax,
-                                                 hubble_units=False,
-                                                 k_hunit=False);
+    PKL_cb = results.get_matter_power_interpolator(
+        var1="delta_nonu",
+        var2="delta_nonu",
+        nonlinear=False,
+        extrap_kmax=extrap_kmax,
+        hubble_units=False,
+        k_hunit=False,
+    );
+    PKNL = results.get_matter_power_interpolator(
+        var1="delta_tot",
+        var2="delta_tot",
+        nonlinear=True,
+        extrap_kmax=extrap_kmax,
+        hubble_units=False,
+        k_hunit=False,
+    );
 
     # PKL.P(z, k) evaluates the interpolator on the full z x k grid at
     # once and returns a 2D table; flatten(order='F') serializes it
     # column by column (Fortran order), the memory layout the compiled
     # interface expects. The added log((H0/100)^3) converts P(k) from
     # Mpc^3 to (Mpc/h)^3.
-    lnPL = np.log(PKL.P(z_interp_2D,np.power(10.0, log10k_interp_2D)).flatten(order='F')) + np.log((H0/100.0)**3)
+    lnPL = np.log(PKL.P(z_interp_2D,np.power(10.0, log10k_interp_2D)).flatten(order='F')) + np.log(
+        (H0/100.0)**3,
+    )
     # the same grid, layout and units for P_cb
     k_grid = np.power(10.0, log10k_interp_2D)
     lnPL_cb = np.log(PKL_cb.P(z_interp_2D, k_grid).flatten(order='F'))
@@ -276,32 +355,43 @@ def get_camb_cosmology(omegam,
         # warning banner at import time, and the halofit-only branch
         # should not pay it
         import euclidemu2
-        params = { 'Omm'  : omegam,
-                   'As'   : As(As_1e9),
-                   'Omb'  : omegab,
-                   'ns'   : ns,
-                   'h'    : H0/100.,
-                   'mnu'  : mnu,
-                   'w'    : w,
-                   'wa'   : wa(w0pwa, w)
-                 }
+        params = {
+            'Omm'  : omegam,
+            'As'   : As(As_1e9),
+            'Omb'  : omegab,
+            'ns'   : ns,
+            'h'    : H0/100.,
+            'mnu'  : mnu,
+            'w'    : w,
+            'wa'   : wa(w0pwa, w),
+        }
         # z_interp_2D[z_interp_2D < 10.0] keeps only the entries below
         # z = 10 (a boolean mask used as an index): EE2 is trained on
         # z < 10 and rejects anything above. The boost is requested on
         # as many k nodes as the table, from 10^-2.0589 = 8.73e-3 to
         # 10^0.973 = 9.40 h/Mpc
-        kbt, tmp_bt = euclidemu2.get_boost(params,z_interp_2D[z_interp_2D < 10.0],10**np.linspace(-2.0589,0.973,len_log10k_interp_2D))
+        kbt, tmp_bt = euclidemu2.get_boost(
+            params,
+            z_interp_2D[z_interp_2D < 10.0],
+            10**np.linspace(
+                -2.0589,
+                0.973,
+                len_log10k_interp_2D,
+            ),
+        )
         bt = np.array(tmp_bt, dtype='float64')
         # interp1d builds a function that linearly interpolates
         # ln(boost) in log10(k), extrapolating linearly beyond the EE2
         # nodes; calling it on the shifted grid resamples ln(boost)
         # onto the table's k nodes in h/Mpc
-        tmp = interp1d(np.log10(kbt),
-                        np.log(bt),
-                        axis=1,
-                        kind='linear',
-                        fill_value='extrapolate',
-                        assume_sorted=True)(log10k_interp_2D-np.log10(H0/100.)) #h/Mpc
+        tmp = interp1d(
+            np.log10(kbt),
+            np.log(bt),
+            axis=1,
+            kind='linear',
+            fill_value='extrapolate',
+            assume_sorted=True,
+        )(log10k_interp_2D-np.log10(H0/100.)) #h/Mpc
         # boolean-mask assignment: every column whose k (in h/Mpc)
         # sits below EE2's trained range gets ln(boost) = 0, a boost
         # of 1, so the nonlinear spectrum equals the linear one there
@@ -309,16 +399,41 @@ def get_camb_cosmology(omegam,
         lnbt = np.zeros((len_z_interp_2D, len_log10k_interp_2D))
         lnbt[z_interp_2D < 10.0, :] = tmp
         # halofit on every redshift first
-        lnPNL = np.log(PKNL.P(z_interp_2D, np.power(10.0, log10k_interp_2D)).flatten(order='F')) + np.log((H0/100.0)**3)
+        lnPNL = np.log(
+            PKNL.P(z_interp_2D, np.power(10.0, log10k_interp_2D)).flatten(
+                order='F',
+            ),
+        ) + np.log(
+            (H0/100.0)**3,
+        )
         # on z < 10.0, replace it with the linear spectrum times the
         # EE2 boost. np.where(cond, a, b) picks a where cond is True
         # and b where it is False, row by row: the (z < 10)[:, None]
         # adds a length-1 axis so the z condition broadcasts across
         # every k column of the reshaped tables
-        lnPNL = np.where((z_interp_2D<10)[:,None], lnPL.reshape(len_z_interp_2D, len_log10k_interp_2D, order='F') + lnbt,
-                                                   lnPNL.reshape(len_z_interp_2D, len_log10k_interp_2D, order='F')).ravel(order='F')
+        lnPNL = np.where(
+            (z_interp_2D<10)[:,None],
+            lnPL.reshape(
+                len_z_interp_2D,
+                len_log10k_interp_2D,
+                order='F',
+            ) + lnbt,
+            lnPNL.reshape(
+                len_z_interp_2D,
+                len_log10k_interp_2D,
+                order='F',
+            ),
+        ).ravel(
+            order='F',
+        )
     elif non_linear_emul == 2:
-        lnPNL = np.log(PKNL.P(z_interp_2D, np.power(10.0, log10k_interp_2D)).flatten(order='F')) + np.log((H0/100.0)**3)
+        lnPNL = np.log(
+            PKNL.P(z_interp_2D, np.power(10.0, log10k_interp_2D)).flatten(
+                order='F',
+            ),
+        ) + np.log(
+            (H0/100.0)**3,
+        )
     # only after the tables were evaluated (k in 1/Mpc): shift the k
     # grid to h/Mpc
     log10k_interp_2D = log10k_interp_2D - np.log10(H0/100.)
@@ -356,5 +471,15 @@ def get_camb_cosmology(omegam,
     # omega_nu h^2 as CAMB set it from mnu (one massive state)
     omegan2 = float(pars.omnuh2)
 
-    return (log10k_interp_2D, z_interp_2D, lnPL, lnPNL, G_growth, z_growth,
-            z_interp_1D, chi, omegan2, lnPL_cb)
+    return (
+        log10k_interp_2D,
+        z_interp_2D,
+        lnPL,
+        lnPNL,
+        G_growth,
+        z_growth,
+        z_interp_1D,
+        chi,
+        omegan2,
+        lnPL_cb,
+    )

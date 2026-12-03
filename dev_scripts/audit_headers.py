@@ -20,13 +20,24 @@ import sys
 SIG = re.compile(
     r"^(?:static\s+)?(?:inline\s+)?"
     r"(?:const\s+)?[A-Za-z_][A-Za-z0-9_:<>,\s\*&]*?"
-    r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\($")
+    r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\($",
+)
 SIG1 = re.compile(
     r"^(?:static\s+)?(?:inline\s+)?"
     r"(?:const\s+)?[A-Za-z_][A-Za-z0-9_:<>,\s\*&]*?"
-    r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(.*\)\s*\{?\s*$")
-SKIP = {"main", "PYBIND11_MODULE", "if", "for", "while", "switch", "return",
-        "sizeof", "defined"}
+    r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(.*\)\s*\{?\s*$",
+)
+SKIP = {
+    "main",
+    "PYBIND11_MODULE",
+    "if",
+    "for",
+    "while",
+    "switch",
+    "return",
+    "sizeof",
+    "defined",
+}
 
 fail = 0
 for path in sys.argv[1:]:
@@ -74,10 +85,18 @@ for path in sys.argv[1:]:
         if "Returns:" not in text:
             missing.append("Returns:")
         if missing:
-            bad.append((i + 1, m.group(1), ", ".join(missing)))
+            bad.append((
+                i + 1,
+                m.group(1),
+                ", ".join(missing),
+            ))
     tag = "PASS" if not bad else f"{len(bad)} FAILING"
     print(f"== {path}: {tag}")
-    for ln, name, miss in bad:
+    for (
+        ln,
+        name,
+        miss,
+    ) in bad:
         print(f"   {ln:6d}  {name:44s} missing {miss}")
     fail += len(bad)
 sys.exit(1 if fail else 0)

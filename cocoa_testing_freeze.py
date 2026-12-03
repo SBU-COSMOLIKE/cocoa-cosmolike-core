@@ -81,7 +81,10 @@ def frozen_data_relpath(u):
     return f"./projects/{project}/tests/frozen/data"
 
 
-def write_json(path, value):
+def write_json(
+    path,  # the file to write
+    value,  # the json-serializable value
+):
     """Write one json file the way every frozen json is written.
 
     indent=2 pretty-prints; sort_keys fixes the key order so the file
@@ -97,7 +100,12 @@ def write_json(path, value):
       nothing; the file is written.
     """
     with open(path, "w") as f:
-        json.dump(value, f, indent=2, sort_keys=True)
+        json.dump(
+            value,
+            f,
+            indent=2,
+            sort_keys=True,
+        )
         f.write("\n")
 
 
@@ -122,7 +130,11 @@ def write_manifest(u):
     print(f"manifest: {len(manifest['files'])} files pinned")
 
 
-def freeze_example(u, example, stamp):
+def freeze_example(
+    u,  # the project's cocoa_test_utils module
+    example,  # a key of u.EXAMPLES
+    stamp,  # the UTC time string written into the module header
+):
     """Write one example's fully expanded frozen-configuration module.
 
     The expansion works by round trip through cobaya: build the model
@@ -179,7 +191,11 @@ def freeze_example(u, example, stamp):
     # (FROZEN_LIKELIHOOD_OVERRIDES in its cocoa_test_utils), for example
     # a more cautious accuracy level than its examples ship with; getattr
     # returns the empty default for projects that define none
-    likelihood_block.update(getattr(u, "FROZEN_LIKELIHOOD_OVERRIDES", {}))
+    likelihood_block.update(getattr(
+        u,
+        "FROZEN_LIKELIHOOD_OVERRIDES",
+        {},
+    ))
     if cfg.get("emulator"):
         # the emulated BAO/SN network (emulbaosn) runs on the device
         # its example names; setting "cpu" here keeps the reference
@@ -228,17 +244,25 @@ def freeze_example(u, example, stamp):
     # newlines so the template's closing quotes sit flush
     with open(os.path.join(u.FROZEN_DIR, cfg["frozen_module"]),
               "w") as f:
-        f.write(MODULE_TEMPLATE.format(
-            stamp=stamp,
-            example=example,
-            source=cfg["provenance"],
-            point=json.dumps(point, indent=4, sort_keys=True),
-            yaml=yaml_dump(updated).rstrip("\n"),
-        ))
-    print(f"{example}: frozen config expanded to "
-          f"{len(updated['params'])} parameters "
-          f"({len(live['params'])} in the live example yaml)",
-          flush=True)
+        f.write(
+            MODULE_TEMPLATE.format(
+                stamp=stamp,
+                example=example,
+                source=cfg["provenance"],
+                point=json.dumps(
+                    point,
+                    indent=4,
+                    sort_keys=True,
+                ),
+                yaml=yaml_dump(updated).rstrip("\n"),
+            ),
+        )
+    print(
+        f"{example}: frozen config expanded to "
+        f"{len(updated['params'])} parameters "
+        f"({len(live['params'])} in the live example yaml)",
+        flush=True,
+    )
 
 
 def _count_lines(path):
@@ -258,7 +282,12 @@ def _count_lines(path):
         return sum(1 for _ in f)
 
 
-def _retype_descriptor_line(descriptor, key, value, source):
+def _retype_descriptor_line(
+    descriptor,  # the descriptor text to rewrite
+    key,  # the descriptor key whose line is retyped
+    value,  # the file name written after the key
+    source,  # the descriptor's name, for the error message
+):
     """Replace exactly one `key = ...` line of a dataset descriptor.
 
     keepends=True keeps each line's newline character, so the
@@ -289,14 +318,22 @@ def _retype_descriptor_line(descriptor, key, value, source):
     if replaced != 1:
         raise RuntimeError(
             f"{source}: expected exactly one {key} line, "
-            f"found {replaced}")
+            f"found {replaced}",
+        )
     # "".join glues the kept lines back into one text; nothing is
     # inserted between them (each line kept its newline)
     return "".join(out_lines)
 
 
-def _write_generated_vector(u, example, dataset_name, tatt, baryon,
-                            point_overrides, what):
+def _write_generated_vector(
+    u,  # the project's cocoa_test_utils module
+    example,  # the generating example (a key of u.EXAMPLES)
+    dataset_name,  # the descriptor file name to write
+    tatt,  # True evaluates the TATT variant
+    baryon,  # a u.BARYON_METHODS label, or None
+    point_overrides,  # parameter values merged over the frozen point, or None
+    what,  # one word naming the vector kind in messages
+):
     """Generate one data vector and write its dataset descriptor.
 
     The vector is the example's theory prediction at the frozen point
@@ -343,7 +380,11 @@ def _write_generated_vector(u, example, dataset_name, tatt, baryon,
     if baryon is None:
         info = u.load_frozen_info(example, tatt=tatt)
     else:
-        info = u.load_frozen_info(example, tatt=tatt, baryon=baryon)
+        info = u.load_frozen_info(
+            example,
+            tatt=tatt,
+            baryon=baryon,
+        )
     likelihood_block = info["likelihood"][cfg["likelihood"]]
     likelihood_block["data_file"] = original_dataset
     likelihood_block["print_datavector"] = True
@@ -355,7 +396,11 @@ def _write_generated_vector(u, example, dataset_name, tatt, baryon,
         label = baryon
     print(f"generating {vector_name} ({label}) ...", flush=True)
     model = u.make_model(info)
-    point = dict(u.build_point(model, example, tatt=tatt))
+    point = dict(u.build_point(
+        model,
+        example,
+        tatt=tatt,
+    ))
     if point_overrides:
         point.update(point_overrides)
     u.evaluate_chi2(model, point)
@@ -379,19 +424,31 @@ def _write_generated_vector(u, example, dataset_name, tatt, baryon,
     if generated_lines != original_lines:
         raise RuntimeError(
             f"generated {what} vector has {generated_lines} lines; "
-            f"the original {original_vector} has {original_lines}")
+            f"the original {original_vector} has {original_lines}",
+        )
 
     # the generated dataset descriptor: the original with only the
     # data_file line replaced
     rewritten = _retype_descriptor_line(
-        descriptor, "data_file", vector_name, original_dataset)
+        descriptor,
+        "data_file",
+        vector_name,
+        original_dataset,
+    )
     with open(os.path.join(data_dir, dataset_name), "w") as f:
         f.write(rewritten)
-    print(f"{what} vector: {vector_name} ({generated_lines} lines); "
-          f"descriptor: {dataset_name}", flush=True)
+    print(
+        f"{what} vector: {vector_name} ({generated_lines} lines); "
+        f"descriptor: {dataset_name}",
+        flush=True,
+    )
 
 
-def generate_datavector(u, dataset_name, vectors):
+def generate_datavector(
+    u,  # the project's cocoa_test_utils module
+    dataset_name,  # a key of the roster
+    vectors,  # the project's roster {dataset: (example, tatt)}
+):
     """Write one generated data vector named by the vectors roster.
 
     Arguments:
@@ -404,12 +461,21 @@ def generate_datavector(u, dataset_name, vectors):
       nothing; see _write_generated_vector.
     """
     example, tatt = vectors[dataset_name]
-    _write_generated_vector(u, example, dataset_name, tatt=tatt,
-                            baryon=None, point_overrides=None,
-                            what="TATT" if tatt else "data")
+    _write_generated_vector(
+        u,
+        example,
+        dataset_name,
+        tatt=tatt,
+        baryon=None,
+        point_overrides=None,
+        what="TATT" if tatt else "data",
+    )
 
 
-def generate_baryon_datavector(u, label):
+def generate_baryon_datavector(
+    u,  # the project's cocoa_test_utils module
+    label,  # a u.BARYON_METHODS label
+):
     """Write one feedback method's frozen data vector and descriptor.
 
     The vector is the example1 theory prediction with the bfmt theory
@@ -430,13 +496,20 @@ def generate_baryon_datavector(u, label):
       nothing; see _write_generated_vector.
     """
     _write_generated_vector(
-        u, "example1", u._baryon_dataset(label), tatt=False,
+        u,
+        "example1",
+        u._baryon_dataset(label),
+        tatt=False,
         baryon=label,
         point_overrides=u.BARYON_POINT_OVERRIDES.get(label, {}),
-        what="baryon")
+        what="baryon",
+    )
 
 
-def generate_tatt_mask_datasets(u, variants):
+def generate_tatt_mask_datasets(
+    u,  # the project's cocoa_test_utils module
+    variants,  # the project's table {variant: (base, mask file)}
+):
     """Write the per-mask TATT dataset descriptors.
 
     Each variant is a base descriptor with only its mask_file line
@@ -461,8 +534,12 @@ def generate_tatt_mask_datasets(u, variants):
     for variant, (base, mask) in variants.items():
         with open(os.path.join(data_dir, base)) as f:
             descriptor = f.read()
-        rewritten = _retype_descriptor_line(descriptor, "mask_file",
-                                            mask, base)
+        rewritten = _retype_descriptor_line(
+            descriptor,
+            "mask_file",
+            mask,
+            base,
+        )
         with open(os.path.join(data_dir, variant), "w") as f:
             f.write(rewritten)
         print(f"TATT mask variant: {variant} (mask_file = {mask})",
@@ -492,7 +569,11 @@ def reference_variants(cfg):
     return variants
 
 
-def compute_references(u, stamp, chi2_format):
+def compute_references(
+    u,  # the project's cocoa_test_utils module
+    stamp,  # the UTC time string for the _meta block
+    chi2_format,  # the print format of the chi2 values
+):
     """Evaluate and write the frozen reference chi2 values.
 
     Each value comes from single_model_chi2, exactly the way the
@@ -529,8 +610,11 @@ def compute_references(u, stamp, chi2_format):
             # tatt=..., and fastpt=... where present
             chi2 = u.single_model_chi2(example, **kwargs)
             # :.1f prints the elapsed seconds with one decimal
-            print(f"{key}: chi2 = {chi2:{chi2_format}}  "
-                  f"({time.time() - t0:.1f}s)", flush=True)
+            print(
+                f"{key}: chi2 = {chi2:{chi2_format}}  "
+                f"({time.time() - t0:.1f}s)",
+                flush=True,
+            )
             reference[key] = chi2
     for example, cfg in u.EXAMPLES.items():
         if cfg.get("fastpt_reference"):
@@ -541,7 +625,10 @@ def compute_references(u, stamp, chi2_format):
     write_json(u.REFERENCE_FILE, reference)
 
 
-def configure_nmodels_threads(u, allow_missing=False):
+def configure_nmodels_threads(
+    u,  # the project's cocoa_test_utils module
+    allow_missing=False,  # let tests that do not need the compiled library collect
+):
     """Load the compiled interface with one BLAS thread before computing.
 
     OpenMP-linked OpenBLAS caps its teams at the limit in force when it
@@ -577,7 +664,10 @@ def configure_nmodels_threads(u, allow_missing=False):
     interface.set_omp_threads(n=int(requested_threads))
 
 
-def generate_nmodels_vectors(u, example):
+def generate_nmodels_vectors(
+    u,  # the project's cocoa_test_utils module
+    example,  # a key of u.NMODELS_EXAMPLES
+):
     """Compute and store the high-accuracy vectors of the N-models points.
 
     The N-random-models check compares the default settings with the
@@ -622,10 +712,22 @@ def generate_nmodels_vectors(u, example):
     for index in range(len(points)):
         for column in range(len(names)):
             values[index, column] = points[index][names[column]]
-    print(f"N-models {example}: {len(points)} points, seed base "
-          f"{RANDOM_MODEL_SEED}", flush=True)
-    current = getattr(u, "NMODELS_CURRENT_PRIOR", False)
-    vectors, precision = suites.nmodels_vectors(u, example, points, high_accuracy=True)
+    print(
+        f"N-models {example}: {len(points)} points, seed base "
+        f"{RANDOM_MODEL_SEED}",
+        flush=True,
+    )
+    current = getattr(
+        u,
+        "NMODELS_CURRENT_PRIOR",
+        False,
+    )
+    vectors, precision = suites.nmodels_vectors(
+        u,
+        example,
+        points,
+        high_accuracy=True,
+    )
     stored = {
         "names": np.array(names),
         "values": values,
@@ -635,15 +737,31 @@ def generate_nmodels_vectors(u, example):
     }
     if current:
         ordinary, _ = suites.nmodels_current_info(u=u, example=example)
-        pushed, _ = suites.nmodels_current_info(u=u, example=example, high_accuracy=True)
+        pushed, _ = suites.nmodels_current_info(
+            u=u,
+            example=example,
+            high_accuracy=True,
+        )
         stored["ordinary_configuration"] = np.array(json.dumps(ordinary, sort_keys=True))
         stored["pushed_configuration"] = np.array(json.dumps(pushed, sort_keys=True))
         stored["precision"] = precision
     else:
         draw = {
-            "box": getattr(u, "NMODELS_BOX", None),
-            "hold": getattr(u, "NMODELS_HOLD", None),
-            "amplitude_cut": getattr(u, "NMODELS_AMPLITUDE_CUT", None),
+            "box": getattr(
+                u,
+                "NMODELS_BOX",
+                None,
+            ),
+            "hold": getattr(
+                u,
+                "NMODELS_HOLD",
+                None,
+            ),
+            "amplitude_cut": getattr(
+                u,
+                "NMODELS_AMPLITUDE_CUT",
+                None,
+            ),
         }
         stored["draw"] = np.array(json.dumps(draw, sort_keys=True))
         stored["config_hash"] = np.array(u.nmodels_config_hash(example))
@@ -653,12 +771,18 @@ def generate_nmodels_vectors(u, example):
     with open(temporary, "wb") as f:
         np.savez_compressed(file=f, **stored)
     os.replace(temporary, path)
-    print(f"N-models {example}: stored {vectors.shape[0]} vectors of "
-          f"{vectors.shape[1]} entries in frozen/{os.path.basename(path)}",
-          flush=True)
+    print(
+        f"N-models {example}: stored {vectors.shape[0]} vectors of "
+        f"{vectors.shape[1]} entries in frozen/{os.path.basename(path)}",
+        flush=True,
+    )
 
 
-def _run_worker(script_file, args, what):
+def _run_worker(
+    script_file,  # the project's generate_frozen_reference.py path
+    args,  # the command-line arguments after the script
+    what,  # a short name for the error message
+):
     """Spawn one worker subprocess on the project's own script.
 
     subprocess.run starts the child (sys.executable = this same
@@ -685,9 +809,17 @@ def _run_worker(script_file, args, what):
         raise RuntimeError(f"{what} failed")
 
 
-def freeze_main(u, script_file, usage, vectors, mask_variants=None,
-                data_ignore=(".DS_Store",), baryons=True,
-                extra_steps=(), chi2_format=".6f"):
+def freeze_main(
+    u,  # the project's cocoa_test_utils module
+    script_file,  # the thin script's own path (__file__ there)
+    usage,  # the thin script's docstring, printed on refusal
+    vectors,  # prediction vectors included in the check
+    mask_variants=None,  # {variant: (base, mask file)} for the per-mask descriptors
+    data_ignore=(".DS_Store",),  # copytree ignore patterns for the frozen data copy
+    baryons=True,  # baryonic-feedback choices for the checks
+    extra_steps=(),  # additional parameter steps included in the saved reference
+    chi2_format=".6f",  # the reference chi2 print format (see compute_references)
+):
     """Run the mode the command-line flags select; return the exit code.
 
     The flags are checked in this order, and the first one present
@@ -762,12 +894,20 @@ def freeze_main(u, script_file, usage, vectors, mask_variants=None,
         # list; the entry after it (+ 1) is the flag's value
         example = sys.argv[sys.argv.index("--freeze-one") + 1]
         stamp = sys.argv[sys.argv.index("--stamp") + 1]
-        freeze_example(u, example, stamp)
+        freeze_example(
+            u,
+            example,
+            stamp,
+        )
         return 0
     if "--vector-one" in sys.argv:
         u.require_cocoa_environment()
         dataset_name = sys.argv[sys.argv.index("--vector-one") + 1]
-        generate_datavector(u, dataset_name, vectors)
+        generate_datavector(
+            u,
+            dataset_name,
+            vectors,
+        )
         return 0
     if baryons and "--baryon-one" in sys.argv:
         u.require_cocoa_environment()
@@ -777,11 +917,20 @@ def freeze_main(u, script_file, usage, vectors, mask_variants=None,
     if "--nmodels-one" in sys.argv:
         u.require_cocoa_environment()
         example = sys.argv[sys.argv.index("--nmodels-one") + 1]
-        if getattr(u, "NMODELS_CURRENT_PRIOR", False):
+        if getattr(
+            u,
+            "NMODELS_CURRENT_PRIOR",
+            False,
+        ):
             configure_nmodels_threads(u=u)
         generate_nmodels_vectors(u, example)
         return 0
-    for incremental_flag, worker_flag, needs_stamp, run in extra_steps:
+    for (
+        incremental_flag,
+        worker_flag,
+        needs_stamp,
+        run,
+    ) in extra_steps:
         if worker_flag in sys.argv:
             u.require_cocoa_environment()
             if needs_stamp:
@@ -805,9 +954,16 @@ def freeze_main(u, script_file, usage, vectors, mask_variants=None,
         # manifest; nothing else changes
         u.require_cocoa_environment()
         u.verify_frozen()
-        for label, _, _ in u.BARYON_METHODS:
-            _run_worker(script_file, ["--baryon-one", label],
-                        f"baryon worker for {label!r}")
+        for (
+            label,
+            _,
+            _,
+        ) in u.BARYON_METHODS:
+            _run_worker(
+                script_file,
+                ["--baryon-one", label],
+                f"baryon worker for {label!r}",
+            )
         write_manifest(u)
         return 0
     if "--nmodels" in sys.argv:
@@ -816,30 +972,46 @@ def freeze_main(u, script_file, usage, vectors, mask_variants=None,
         # listed after the flag, or every NMODELS_EXAMPLES key
         u.require_cocoa_environment()
         known = []
-        for example, _ in getattr(u, "NMODELS_EXAMPLES", ()):
+        for example, _ in getattr(
+            u,
+            "NMODELS_EXAMPLES",
+            (),
+        ):
             known.append(example)
         if not known:
-            print("This project defines no NMODELS_EXAMPLES "
-                  "(tests/cocoa_test_utils.py); nothing to compute.")
+            print(
+                "This project defines no NMODELS_EXAMPLES "
+                "(tests/cocoa_test_utils.py); nothing to compute.",
+            )
             return 1
         requested = []
         for argument in sys.argv[sys.argv.index("--nmodels") + 1:]:
             if argument.startswith("--"):
                 break
             if argument not in known:
-                print(f"{argument!r} is not an N-models example of this "
-                      f"project ({known})")
+                print(
+                    f"{argument!r} is not an N-models example of this "
+                    f"project ({known})",
+                )
                 return 1
             requested.append(argument)
         if not requested:
             requested = known
         u.verify_frozen()
         for example in requested:
-            _run_worker(script_file, ["--nmodels-one", example],
-                        f"N-models worker for {example}")
+            _run_worker(
+                script_file,
+                ["--nmodels-one", example],
+                f"N-models worker for {example}",
+            )
         write_manifest(u)
         return 0
-    for incremental_flag, worker_flag, needs_stamp, run in extra_steps:
+    for (
+        incremental_flag,
+        worker_flag,
+        needs_stamp,
+        run,
+    ) in extra_steps:
         if incremental_flag in sys.argv:
             # incremental: run this one project step in an existing
             # frozen state and re-pin the manifest
@@ -849,15 +1021,20 @@ def freeze_main(u, script_file, usage, vectors, mask_variants=None,
             if needs_stamp:
                 stamp = time.strftime(STAMP_FORMAT, time.gmtime())
                 args += ["--stamp", stamp]
-            _run_worker(script_file, args,
-                        f"{incremental_flag} worker")
+            _run_worker(
+                script_file,
+                args,
+                f"{incremental_flag} worker",
+            )
             write_manifest(u)
             return 0
 
     if "--overwrite" not in sys.argv:
         print(usage)
-        print("Refusing to run without --overwrite (this redefines "
-              "the frozen state every test compares against).")
+        print(
+            "Refusing to run without --overwrite (this redefines "
+            "the frozen state every test compares against).",
+        )
         return 1
     u.require_cocoa_environment()
     # time.gmtime() is the current time in UTC; strftime prints it
@@ -878,7 +1055,11 @@ def freeze_main(u, script_file, usage, vectors, mask_variants=None,
     # from that table would otherwise be pinned into the manifest
     # again by every refreeze, with no test left that reads it.
     current_files = set()
-    for nm_example, _label in getattr(u, "NMODELS_EXAMPLES", ()):
+    for nm_example, _label in getattr(
+        u,
+        "NMODELS_EXAMPLES",
+        (),
+    ):
         current_files.add(f"nmodels_{nm_example}.npz")
     kept_nmodels = {}
     if os.path.isdir(u.FROZEN_DIR):
@@ -887,8 +1068,11 @@ def freeze_main(u, script_file, usage, vectors, mask_variants=None,
                     and file_name.endswith(".npz")):
                 continue
             if file_name not in current_files:
-                print(f"dropped {file_name}: its example is not in "
-                      "NMODELS_EXAMPLES", flush=True)
+                print(
+                    f"dropped {file_name}: its example is not in "
+                    "NMODELS_EXAMPLES",
+                    flush=True,
+                )
                 continue
             with open(os.path.join(u.FROZEN_DIR, file_name), "rb") as f:
                 kept_nmodels[file_name] = f.read()
@@ -905,37 +1089,64 @@ def freeze_main(u, script_file, usage, vectors, mask_variants=None,
     # touching the tests; .DS_Store (macOS Finder metadata) would
     # only pollute the manifest. ignore_patterns builds the filter
     # function copytree consults in every folder it copies
-    shutil.copytree(os.path.join(project_dir, "data"),
-                    os.path.join(u.FROZEN_DIR, "data"),
-                    ignore=shutil.ignore_patterns(*data_ignore))
+    shutil.copytree(
+        os.path.join(project_dir, "data"),
+        os.path.join(u.FROZEN_DIR, "data"),
+        ignore=shutil.ignore_patterns(*data_ignore),
+    )
     # .values() iterates the entry dictionaries; the keys are not
     # needed for the snapshot copies (examples sharing a provenance
     # yaml copy it more than once, to the same destination)
     for cfg in u.EXAMPLES.values():
-        shutil.copy2(os.path.join(project_dir, cfg["provenance"]),
-                     os.path.join(u.FROZEN_DIR, cfg["provenance"]))
+        shutil.copy2(
+            os.path.join(project_dir, cfg["provenance"]),
+            os.path.join(u.FROZEN_DIR, cfg["provenance"]),
+        )
 
     # one worker subprocess per model-building step; iterating a
     # dictionary yields its keys
     for example in u.EXAMPLES:
-        _run_worker(script_file,
-                    ["--freeze-one", example, "--stamp", stamp],
-                    f"freeze worker for {example}")
+        _run_worker(
+            script_file,
+            [
+                "--freeze-one",
+                example,
+                "--stamp",
+                stamp,
+            ],
+            f"freeze worker for {example}",
+        )
     # the generated data vectors must exist before the reference
     # loop below: the TATT references evaluate against them
     for dataset_name in vectors:
-        _run_worker(script_file, ["--vector-one", dataset_name],
-                    f"vector worker for {dataset_name}")
+        _run_worker(
+            script_file,
+            ["--vector-one", dataset_name],
+            f"vector worker for {dataset_name}",
+        )
 
     if mask_variants is not None:
         generate_tatt_mask_datasets(u, mask_variants)
 
-    for incremental_flag, worker_flag, needs_stamp, run in extra_steps:
+    for (
+        incremental_flag,
+        worker_flag,
+        needs_stamp,
+        run,
+    ) in extra_steps:
         args = [worker_flag]
         if needs_stamp:
             args += ["--stamp", stamp]
-        _run_worker(script_file, args, f"{incremental_flag} worker")
+        _run_worker(
+            script_file,
+            args,
+            f"{incremental_flag} worker",
+        )
 
-    compute_references(u, stamp, chi2_format)
+    compute_references(
+        u,
+        stamp,
+        chi2_format,
+    )
     write_manifest(u)
     return 0

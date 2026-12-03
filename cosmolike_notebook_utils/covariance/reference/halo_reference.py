@@ -19,7 +19,15 @@ contraction, not the calibration or internal sampling of the halo readers.
 import numpy as np
 
 
-def moments(mass, dlnmass, number_density, bias, profile, profile_min, rho_cb):
+def moments(
+    mass,  # halo masses at the integration nodes
+    dlnmass,  # spacing of the logarithmic mass grid
+    number_density,  # halo abundance per logarithmic mass interval
+    bias,  # linear bias of the halo population
+    profile,  # [na,nk,nmass] normalized NFW Fourier profiles u(k|M)
+    profile_min,  # [na,nk] profile at the lower mass cutoff
+    rho_cb,  # cb mean density in mass / length^3
+):
     """Return I11 and all-pairs I02/I12/I13/I04 from sampled physical inputs.
 
     Arguments:
@@ -45,7 +53,13 @@ def moments(mass, dlnmass, number_density, bias, profile, profile_min, rho_cb):
     count = number_density*dlnmass
     # a labels scale factors, k wavenumbers and m mass nodes:
     # I11[a,k] = sum over m of count*bias*(M/rho_cb)*u(k|M).
-    one = np.einsum("am,am,m,akm->ak", count, bias, volume, profile)
+    one = np.einsum(
+        "am,am,m,akm->ak",
+        count,
+        bias,
+        volume,
+        profile,
+    )
     # Over all masses count*bias*M/rho_cb sums to one; the unresolved mass
     # below the cutoff carries the remainder, with the cutoff profile.
     missing = 1-np.sum(count*bias*volume, axis=1)
@@ -58,11 +72,15 @@ def moments(mass, dlnmass, number_density, bias, profile, profile_min, rho_cb):
             product = left*right
             # Rows I02(K,Q), I12(K,Q), I13(K,Q,Q), I13(K,K,Q), I04(K,K,Q,Q),
             # with u(K|M) = left and u(Q|M) = right.
-            pair_rows.append(np.array([
-                np.sum(count*volume**2*product, axis=1),
-                np.sum(count*bias*volume**2*product, axis=1),
-                np.sum(count*bias*volume**3*product*right, axis=1),
-                np.sum(count*bias*volume**3*product*left, axis=1),
-                np.sum(count*volume**4*product**2, axis=1),
-            ]))
+            pair_rows.append(
+                np.array(
+                    [
+                        np.sum(count*volume**2*product, axis=1),
+                        np.sum(count*bias*volume**2*product, axis=1),
+                        np.sum(count*bias*volume**3*product*right, axis=1),
+                        np.sum(count*bias*volume**3*product*left, axis=1),
+                        np.sum(count*volume**4*product**2, axis=1),
+                    ],
+                ),
+            )
     return one, np.stack(pair_rows, axis=-1)

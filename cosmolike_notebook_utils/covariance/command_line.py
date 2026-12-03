@@ -26,7 +26,12 @@ from .forecast import save_forecast
 from .forecast_cluster import save_forecast as save_cluster_forecast
 
 
-def load_run_configuration(filename, survey, default_space="real", joint=False):
+def load_run_configuration(
+    filename,  # input YAML path
+    survey,  # project adapter exposing configuration()
+    default_space="real",  # native "real" or "fourier" measurement space
+    joint=False,  # True restricts the selected-cluster forecast to real space
+):
     """Read one explicitly specified cosmology with Cobaya's YAML machinery.
 
     Arguments:
@@ -68,8 +73,10 @@ def load_run_configuration(filename, survey, default_space="real", joint=False):
         "debug",
     }
     if not isinstance(info, dict) or set(info)-allowed:
-        raise ValueError("covariance YAML needs theory, params, sampler, "
-                         "covariance and output blocks; likelihood is not used")
+        raise ValueError(
+            "covariance YAML needs theory, params, sampler, "
+            "covariance and output blocks; likelihood is not used",
+        )
     logger_setup(debug=info.get("debug", False))
 
     # --- 2. THE SAMPLER BLOCK: evaluate WITH N: 1 ONLY ---
@@ -102,8 +109,10 @@ def load_run_configuration(filename, survey, default_space="real", joint=False):
         "mnu",
     )
     if set(params) != set(names):
-        raise ValueError("params must specify omegam, omegab, H0, ns, "
-                         "As_1e9, w, w0pwa and mnu")
+        raise ValueError(
+            "params must specify omegam, omegab, H0, ns, "
+            "As_1e9, w, w0pwa and mnu",
+        )
 
     # sampled_params() lists the parameters that carry a prior. to_input
     # fills the fixed values and evaluates the input expressions at the
@@ -111,8 +120,10 @@ def load_run_configuration(filename, survey, default_space="real", joint=False):
     parameterization = Parameterization(info_params=params)
     overrides = evaluate.get("override") or {}
     if set(overrides) != set(parameterization.sampled_params()):
-        raise ValueError("evaluate.override must supply each parameter with "
-                         "a prior, and only those parameters")
+        raise ValueError(
+            "evaluate.override must supply each parameter with "
+            "a prior, and only those parameters",
+        )
     values = parameterization.to_input(sampled_params_values=overrides)
 
     # bool is a subclass of int in Python, so True would pass as 1 without
@@ -162,8 +173,10 @@ def load_run_configuration(filename, survey, default_space="real", joint=False):
     extra = camb.get("extra_args") or {}
     unknown = set(extra)-set(camb_options)
     if unknown:
-        raise ValueError(f"unsupported CAMB options: {sorted(unknown)}; "
-                         f"supported options: {list(camb_options)}")
+        raise ValueError(
+            f"unsupported CAMB options: {sorted(unknown)}; "
+            f"supported options: {list(camb_options)}",
+        )
     for name, value in extra.items():
         cosmology[camb_options[name]] = value
 
@@ -184,14 +197,20 @@ def load_run_configuration(filename, survey, default_space="real", joint=False):
     # added to the settings unchanged afterwards (step 8).
     controls = dict(info.get("covariance") or {})
     if "threads" in controls:
-        raise ValueError("remove covariance.threads; set OMP_NUM_THREADS "
-                         "in the environment instead")
+        raise ValueError(
+            "remove covariance.threads; set OMP_NUM_THREADS "
+            "in the environment instead",
+        )
     space = controls.pop("space", default_space)
     spaces = ["real"] if joint else ["real", "fourier"]
     if space not in spaces:
         raise ValueError(f"covariance.space must be one of {spaces}")
     geometry = {}
-    for name in ("mask_cl", "mask_pair_correlation", "cluster_area_table"):
+    for name in (
+        "mask_cl",
+        "mask_pair_correlation",
+        "cluster_area_table",
+    ):
         if name in controls:
             geometry[name] = controls.pop(name)
     if not joint and geometry.get("cluster_area_table") is not None:
@@ -208,8 +227,10 @@ def load_run_configuration(filename, survey, default_space="real", joint=False):
     try:
         threads = int(os.environ.get("OMP_NUM_THREADS", ""))
     except ValueError:
-        raise ValueError("set OMP_NUM_THREADS to a positive integer "
-                         "before running the covariance command") from None
+        raise ValueError(
+            "set OMP_NUM_THREADS to a positive integer "
+            "before running the covariance command",
+        ) from None
     if threads < 1:
         raise ValueError("OMP_NUM_THREADS must be a positive integer")
 
@@ -238,8 +259,13 @@ def load_run_configuration(filename, survey, default_space="real", joint=False):
     return settings, run
 
 
-def run_covariance(interface, survey, default_space="real", joint=False,
-                   argv=None):
+def run_covariance(
+    interface,  # compiled project module; covariance must be enabled
+    survey,  # adapter exposing configuration, initialize and compute
+    default_space="real",  # native "real" or "fourier" measurement space
+    joint=False,  # True for the angular cluster 6x2pt+N adapter
+    argv=None,  # explicit command arguments; None reads the command line
+):
     """Evaluate and save one YAML-configured covariance through production C.
 
     Arguments:
@@ -263,10 +289,21 @@ def run_covariance(interface, survey, default_space="real", joint=False,
 
     # parse_args(args=None) reads sys.argv; an explicit argv list replaces it.
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("input", type=Path, help="covariance evaluate YAML")
-    parser.add_argument("--output", type=Path, help="override YAML output path")
-    parser.add_argument("--overwrite", action="store_true",
-                        help="replace an existing output archive")
+    parser.add_argument(
+        "input",
+        type=Path,
+        help="covariance evaluate YAML",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        help="override YAML output path",
+    )
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="replace an existing output archive",
+    )
     args = parser.parse_args(args=argv)
 
     # --- 2. BUILD, YAML AND OUTPUT CHECKS BEFORE ANY NUMERICAL SETUP ---
@@ -279,18 +316,28 @@ def run_covariance(interface, survey, default_space="real", joint=False,
     # before the YAML is read; load_run_configuration keeps its own
     # ValueError for direct callers). A rejected YAML setting raises
     # ValueError inside load_run_configuration instead.
-    if not getattr(interface, "has_covariance", False):
-        parser.error("enable covariance generation and recompile; "
-                     "see this project's README")
+    if not getattr(
+        interface,
+        "has_covariance",
+        False,
+    ):
+        parser.error(
+            "enable covariance generation and recompile; "
+            "see this project's README",
+        )
     try:
         threads = int(os.environ.get("OMP_NUM_THREADS", ""))
     except ValueError:
-        parser.error("set OMP_NUM_THREADS to a positive integer "
-                     "before running the covariance command")
+        parser.error(
+            "set OMP_NUM_THREADS to a positive integer "
+            "before running the covariance command",
+        )
     if threads < 1:
         parser.error("OMP_NUM_THREADS must be a positive integer")
     settings, run = load_run_configuration(
-        filename=args.input, survey=survey, default_space=default_space,
+        filename=args.input,
+        survey=survey,
+        default_space=default_space,
         joint=joint,
     )
 
@@ -339,7 +386,10 @@ def run_covariance(interface, survey, default_space="real", joint=False,
     # progress is a nested function (a closure): it reads run["timing"]
     # from this call, so survey.compute can report stages without seeing
     # the YAML.
-    def progress(stage, elapsed_seconds):
+    def progress(
+        stage,  # label printed before the time
+        elapsed_seconds,  # seconds since matrix construction began
+    ):
         """Report elapsed matrix-construction time, excluding initial setup.
 
         Arguments:
@@ -353,14 +403,19 @@ def run_covariance(interface, survey, default_space="real", joint=False,
     # choices and survey assembly remain in the shared Python routines.
     if joint:
         result = survey.compute(
-            interface=interface, settings=settings, progress=progress,
+            interface=interface,
+            settings=settings,
+            progress=progress,
             backend=interface.covariance,
         )
         save_cluster_forecast(result=result, filename=output)
     else:
         result = survey.compute(
-            interface=interface, settings=settings, space=run["space"],
-            progress=progress, backend=interface.covariance,
+            interface=interface,
+            settings=settings,
+            space=run["space"],
+            progress=progress,
+            backend=interface.covariance,
         )
         save_forecast(result=result, filename=output)
 

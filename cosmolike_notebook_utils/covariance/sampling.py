@@ -34,7 +34,13 @@ class DenseLogTable:
     old nodes remain in the new grid. Apply this to both sampling stages.
     """
 
-    def __init__(self, k, values, ndense, logarithmic=False):
+    def __init__(
+        self,
+        k,  # comoving wavenumber grid
+        values,  # spectrum samples on the input wavenumber grid
+        ndense,  # number of samples in the dense interpolation table
+        logarithmic=False,  # interpolate the values in logarithmic space
+    ):
         """Validate the supplied samples before constructing a cubic spline."""
         wave = np.asarray(a=k, dtype=float)
         samples = np.asarray(a=values, dtype=float)
@@ -73,9 +79,15 @@ class DenseLogTable:
         # The cubic is evaluated only during construction. Keeping the dense
         # table in the same representation preserves signed quantities, or
         # positivity when logarithmic interpolation was explicitly selected.
-        spline = CubicSpline(x=coordinate, y=samples, axis=-1)
+        spline = CubicSpline(
+            x=coordinate,
+            y=samples,
+            axis=-1,
+        )
         dense_coordinate = np.linspace(
-            start=coordinate[0], stop=coordinate[-1], num=ndense
+            start=coordinate[0],
+            stop=coordinate[-1],
+            num=ndense,
         )
         self.values = np.ascontiguousarray(spline(x=dense_coordinate))
 

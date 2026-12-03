@@ -17,10 +17,26 @@ import subprocess
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--root", type=Path, required=True)
-    parser.add_argument("--python", type=Path, required=True)
-    parser.add_argument("--conda", type=Path, required=True)
+    parser.add_argument(
+        "--output",
+        type=Path,
+        required=True,
+    )
+    parser.add_argument(
+        "--root",
+        type=Path,
+        required=True,
+    )
+    parser.add_argument(
+        "--python",
+        type=Path,
+        required=True,
+    )
+    parser.add_argument(
+        "--conda",
+        type=Path,
+        required=True,
+    )
     parser.add_argument("--debug", action="store_true")
     arguments = parser.parse_args()
     here = Path(__file__).resolve().parent
@@ -35,8 +51,11 @@ def main():
     source.mkdir(exist_ok=True)
     hashes = {}
     for folder in ("cosmolike", "log.c"):
-        shutil.copytree(src=core / folder, dst=source / folder,
-                        dirs_exist_ok=True)
+        shutil.copytree(
+            src=core / folder,
+            dst=source / folder,
+            dirs_exist_ok=True,
+        )
         for path in sorted((source / folder).rglob("*")):
             if path.is_file():
                 relative = str(path.relative_to(source))
@@ -80,15 +99,20 @@ $(BUILD)/fftlog_3pcf.o: CPPFLAGS += -Dfftw_execute_dft_c2r=trace_execute_c2r
     shutil.copy2(src=here / "test_retained_plan.py",
                  dst=tests / "test_retained_plan.py")
     environment = os.environ.copy()
-    for name in ("OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
-                 "VECLIB_MAXIMUM_THREADS", "BLIS_NUM_THREADS"):
+    for name in (
+        "OPENBLAS_NUM_THREADS",
+        "MKL_NUM_THREADS",
+        "VECLIB_MAXIMUM_THREADS",
+        "BLIS_NUM_THREADS",
+    ):
         environment[name] = "1"
     environment["OMP_NUM_THREADS"] = "6"
     environment["OMP_DYNAMIC"] = "FALSE"
     environment["CONDA_PREFIX"] = str(arguments.conda)
     command = [
         "make",
-        "-f", makefile.name,
+        "-f",
+        makefile.name,
         "-j2",
         "all",
         "CORE=" + str(source),
@@ -99,7 +123,12 @@ $(BUILD)/fftlog_3pcf.o: CPPFLAGS += -Dfftw_execute_dft_c2r=trace_execute_c2r
     ]
     if arguments.debug:
         command.append("COSMOLIKE_DEBUG_MODE=1")
-    subprocess.run(args=command, cwd=interface, env=environment, check=True)
+    subprocess.run(
+        args=command,
+        cwd=interface,
+        env=environment,
+        check=True,
+    )
 
 
 if __name__ == "__main__":

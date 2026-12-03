@@ -11,7 +11,10 @@ from getdist.inifile import IniFile
 import numpy as np
 
 
-def read_likelihood_covariance(dataset, size=None):
+def read_likelihood_covariance(
+    dataset,  # path to the project's .dataset file
+    size=None,  # optional leading submatrix length
+):
     """Read the total covariance and scale-cut mask named by a dataset.
 
     Arguments:
@@ -94,17 +97,34 @@ def read_likelihood_covariance(dataset, size=None):
         # two value columns whose sum is C. The ten-column CosmoCov layout
         # keeps its two covariance terms in zero-based columns 8 and 9.
         columns = {
-            3: (0, 1, 2),
-            4: (0, 1, 2, 3),
-            10: (0, 1, 8, 9),
+            3: (
+                0,
+                1,
+                2,
+            ),
+            4: (
+                0,
+                1,
+                2,
+                3,
+            ),
+            10: (
+                0,
+                1,
+                8,
+                9,
+            ),
         }
         if ncolumn not in columns:
             raise ValueError("text covariance needs 3, 4 or 10 columns")
 
         # Indices are read as floats. They must be whole numbers inside the
         # mask layout before the integer cast, which would truncate 3.5 to 3.
-        table = np.loadtxt(fname=covariance_path,
-                           usecols=columns[ncolumn], ndmin=2)
+        table = np.loadtxt(
+            fname=covariance_path,
+            usecols=columns[ncolumn],
+            ndmin=2,
+        )
         indices = table[:, :2]
         if (not np.all(np.isfinite(indices))
                 or np.any(indices != np.floor(indices))
@@ -143,7 +163,12 @@ def read_likelihood_covariance(dataset, size=None):
     }
 
 
-def select_likelihood_entries(forecast, supplied, block_sizes, block_labels):
+def select_likelihood_entries(
+    forecast,  # computed dict with total
+    supplied,  # read_likelihood_covariance result for that same layout
+    block_sizes,  # number of data entries in each observable block
+    block_labels,  # observable names in data-vector block order
+):
     """Apply one supplied scale-cut mask to every computed component.
 
     Arguments:
@@ -192,7 +217,12 @@ def select_likelihood_entries(forecast, supplied, block_sizes, block_labels):
     # retained rows and columns, not a list of entries along one diagonal.
     selection = np.ix_(indices, indices)
     result = {"indices": indices, "supplied": supplied["total"][selection]}
-    for name in ("total", "gaussian", "ssc", "cng"):
+    for name in (
+        "total",
+        "gaussian",
+        "ssc",
+        "cng",
+    ):
         if forecast[name].shape != (size, size):
             raise ValueError(f"{name} does not have the full measurement layout")
         result[name] = forecast[name][selection]

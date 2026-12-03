@@ -33,7 +33,7 @@ def _symmetric_matrix(matrix):
     if difference > 1.e-12*scale:
         raise ValueError(
             f"covariance is not symmetric: max difference {difference:g}, "
-            f"matrix scale {scale:g}; check both matrix indices"
+            f"matrix scale {scale:g}; check both matrix indices",
         )
     return values
 
@@ -88,7 +88,10 @@ def covariance_modes(matrix):
     }
 
 
-def compare_covariances(matrix, reference):
+def compare_covariances(
+    matrix,  # covariance matrix being tested
+    reference,  # reference covariance on the same entries
+):
     """Measure variance changes in every direction relative to a reference.
 
     Arguments:
@@ -118,7 +121,11 @@ def compare_covariances(matrix, reference):
     # With b given, scipy's eigh solves matrix v = lambda reference v. It
     # first takes a Cholesky factor of reference, which is where a
     # reference that is not positive definite raises LinAlgError.
-    eigenvalues = eigh(a=values, b=baseline, eigvals_only=True)
+    eigenvalues = eigh(
+        a=values,
+        b=baseline,
+        eigvals_only=True,
+    )
     return {
         "generalized_eigenvalues": eigenvalues,
         "maximum_fractional_variance_change": float(

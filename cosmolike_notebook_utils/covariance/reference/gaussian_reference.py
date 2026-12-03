@@ -20,7 +20,14 @@ it is still float64. Separate mpmath tests check extreme noise domination.
 import numpy as np
 
 
-def harmonic_covariance(signal, noise, pairs, ell_min, fsky, include_nn):
+def harmonic_covariance(
+    signal,  # symmetric [nfield, nfield, nell] angular signal spectra
+    noise,  # [nfield] nonnegative white-noise powers for independent fields
+    pairs,  # [npair, 2] integer field IDs, including cross-bin pairs
+    ell_min,  # nonnegative first integer multipole
+    fsky,  # survey area / (4 pi)
+    include_nn,  # whether to retain the product of two noise powers
+):
     """Compute the covariance of every supplied pair against every other pair.
 
     Arguments:
@@ -63,7 +70,11 @@ def harmonic_covariance(signal, noise, pairs, ell_min, fsky, include_nn):
     total = signal + noise_matrix[:, :, np.newaxis]
     ell = np.arange(signal.shape[2], dtype=np.longdouble) + ell_min
     modes = (2*ell + 1)*fsky
-    result = np.empty((len(pairs), len(pairs), len(ell)), dtype=float)
+    result = np.empty((
+        len(pairs),
+        len(pairs),
+        len(ell),
+    ), dtype=float)
 
     # Wick pairings (ac)(bd) + (ad)(bc) of the total spectra, over the
     # (2 ell+1) fsky modes of each multipole.
@@ -82,7 +93,11 @@ def harmonic_covariance(signal, noise, pairs, ell_min, fsky, include_nn):
     return result
 
 
-def project_block(kernel_left, kernel_right, harmonic):
+def project_block(
+    kernel_left,  # [nleft, nell] normalized projection weights
+    kernel_right,  # [nright, nell] normalized projection weights
+    harmonic,  # [nell] harmonic covariance at the same integer nodes
+):
     """Project one diagonal harmonic covariance with two supplied operators.
 
     Arguments:
@@ -99,11 +114,20 @@ def project_block(kernel_left, kernel_right, harmonic):
     right = np.asarray(kernel_right, dtype=np.longdouble)
     power = np.asarray(harmonic, dtype=np.longdouble)
     # i and j label observable rows; l labels the shared multipole axis.
-    result = np.einsum("il,l,jl->ij", left, power, right, optimize=False)
+    result = np.einsum(
+        "il,l,jl->ij",
+        left,
+        power,
+        right,
+        optimize=False,
+    )
     return np.asarray(result, dtype=float)
 
 
-def spherical_annulus_kernel(edges_rad, ell_max):
+def spherical_annulus_kernel(
+    edges_rad,  # strictly increasing 1D angular edges in [0, pi]
+    ell_max,  # highest integer multipole
+):
     """Integrate scalar Legendre kernels over spherical angular bins.
 
     Arguments:

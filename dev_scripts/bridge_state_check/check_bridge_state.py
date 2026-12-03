@@ -110,8 +110,16 @@ REFERENCE_REVISION = "c13325993bb51b8687c21651263e05aadfd128a8"
 # The two files of the fix that the extension compiles (the third file of
 # the fix, generic_interface.cpp, is not part of the des_3pcf build).
 BRIDGE_FILES = (
-    os.path.join("cosmolike", "3pcf", "threepcf_core_bridge.c"),
-    os.path.join("cosmolike", "3pcf", "threepcf_core_bridge.h"),
+    os.path.join(
+        "cosmolike",
+        "3pcf",
+        "threepcf_core_bridge.c",
+    ),
+    os.path.join(
+        "cosmolike",
+        "3pcf",
+        "threepcf_core_bridge.h",
+    ),
 )
 
 # Name of the compiled module; the des_3pcf makefile writes it into the
@@ -142,24 +150,60 @@ IA_REDSHIFT_EVOLUTION = 3
 # only. The arrays have three entries because the setter needs at least
 # one per declared source bin.
 POWER_LAW = {
-    "A1": (0.8, 0.35, 0.0),
-    "A2": (-1.1, -0.65, 0.0),
-    "B_TA": (0.9, 0.0, 0.0),
+    "A1": (
+        0.8,
+        0.35,
+        0.0,
+    ),
+    "A2": (
+        -1.1,
+        -0.65,
+        0.0,
+    ),
+    "B_TA": (
+        0.9,
+        0.0,
+        0.0,
+    ),
 }
 
 # A different earlier power law for the round trip of stage 4.
 EARLY_POWER_LAW = {
-    "A1": (1.2, 0.1, 0.0),
-    "A2": (0.4, 0.2, 0.0),
-    "B_TA": (0.5, 0.0, 0.0),
+    "A1": (
+        1.2,
+        0.1,
+        0.0,
+    ),
+    "A2": (
+        0.4,
+        0.2,
+        0.0,
+    ),
+    "B_TA": (
+        0.5,
+        0.0,
+        0.0,
+    ),
 }
 
 # The binned amplitudes of the red-team reproduction: one entry per source
 # bin. The bin-2 A2 value 1.7 is the one that leaked into C_t.
 BINNED = {
-    "A1": (0.3, 0.4, 0.5),
-    "A2": (0.7, 0.8, 1.7),
-    "B_TA": (0.0, 0.0, 0.0),
+    "A1": (
+        0.3,
+        0.4,
+        0.5,
+    ),
+    "A2": (
+        0.7,
+        0.8,
+        1.7,
+    ),
+    "B_TA": (
+        0.0,
+        0.0,
+        0.0,
+    ),
 }
 
 
@@ -183,7 +227,12 @@ def locate_repository():
     here = os.path.dirname(os.path.abspath(__file__))
     core = os.path.dirname(os.path.dirname(here))
     cocoa = os.path.dirname(os.path.dirname(os.path.dirname(core)))
-    project = os.path.join(cocoa, "projects", "des_3pcf", "interface")
+    project = os.path.join(
+        cocoa,
+        "projects",
+        "des_3pcf",
+        "interface",
+    )
     paths = {
         "core": core,
         "cocoa": cocoa,
@@ -224,15 +273,24 @@ def locate_toolchain():
     assert make is not None, "no make found on PATH"
     for package in ("numpy", "pybind11"):
         probe = subprocess.run(
-            [sys.executable, "-c", f"import {package}"],
-            capture_output=True, text=True)
+            [
+                sys.executable,
+                "-c",
+                f"import {package}",
+            ],
+            capture_output=True,
+            text=True,
+        )
         assert probe.returncode == 0, (
             f"this interpreter ({sys.executable}) cannot import {package}; "
             "activate the cocoa environment first")
     return {"make": make, "python": sys.executable}
 
 
-def validate_reference(paths, revision):
+def validate_reference(
+    paths,  # the dict from locate_repository
+    revision,  # a git revision of cosmolike_core
+):
     """Check that the reference revision holds both bridge files.
 
     Arguments:
@@ -247,15 +305,27 @@ def validate_reference(paths, revision):
     """
     for name in BRIDGE_FILES:
         probe = subprocess.run(
-            ["git", "-C", paths["core"], "cat-file", "-e",
-             f"{revision}:{name}"],
-            capture_output=True, text=True)
+            [
+                "git",
+                "-C",
+                paths["core"],
+                "cat-file",
+                "-e",
+                f"{revision}:{name}",
+            ],
+            capture_output=True,
+            text=True,
+        )
         assert probe.returncode == 0, (
             f"git cannot read {name} at revision {revision}: "
             f"{probe.stderr.strip()}")
 
 
-def prepare_reference_tree(paths, revision, scratch):
+def prepare_reference_tree(
+    paths,  # the dict from locate_repository
+    revision,  # the reference revision
+    scratch,  # existing scratch folder
+):
     """Write the reference source tree: live sources, reference bridge.
 
     The des_3pcf makefile reads cosmolike/ and log.c/ under its CORE
@@ -273,19 +343,35 @@ def prepare_reference_tree(paths, revision, scratch):
     """
     tree = os.path.join(scratch, "reference_core")
     for folder in ("cosmolike", "log.c"):
-        shutil.copytree(os.path.join(paths["core"], folder),
-                        os.path.join(tree, folder),
-                        ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(
+            os.path.join(paths["core"], folder),
+            os.path.join(tree, folder),
+            ignore=shutil.ignore_patterns("__pycache__"),
+        )
     for name in BRIDGE_FILES:
         show = subprocess.run(
-            ["git", "-C", paths["core"], "show", f"{revision}:{name}"],
-            capture_output=True, check=True)
+            [
+                "git",
+                "-C",
+                paths["core"],
+                "show",
+                f"{revision}:{name}",
+            ],
+            capture_output=True,
+            check=True,
+        )
         with open(os.path.join(tree, name), "wb") as handle:
             handle.write(show.stdout)
     return tree
 
 
-def build_extension(paths, toolchain, core, folder, debug):
+def build_extension(
+    paths,  # the dict from locate_repository
+    toolchain,  # the dict from locate_toolchain
+    core,  # the source tree (the live repository or the reference tree)
+    folder,  # new build folder inside the scratch folder
+    debug,  # True for the UBSan debug build (COSMOLIKE_DEBUG_MODE=1)
+):
     """Build the des_3pcf extension from one source tree.
 
     make runs in the build folder, where the makefile expects the
@@ -309,14 +395,22 @@ def build_extension(paths, toolchain, core, folder, debug):
     os.makedirs(folder)
     shutil.copy(paths["interface"], folder)
     command = [
-        toolchain["make"], "-f", paths["makefile"], "-j8",
-        f"ROOTDIR={paths['cocoa']}", f"CORE={core}",
+        toolchain["make"],
+        "-f",
+        paths["makefile"],
+        "-j8",
+        f"ROOTDIR={paths['cocoa']}",
+        f"CORE={core}",
         f"PYTHON={toolchain['python']}",
     ]
     if debug:
         command.append("COSMOLIKE_DEBUG_MODE=1")
-    build = subprocess.run(command, cwd=folder, capture_output=True,
-                           text=True)
+    build = subprocess.run(
+        command,
+        cwd=folder,
+        capture_output=True,
+        text=True,
+    )
     assert build.returncode == 0, (
         f"extension build in {folder} failed with exit code "
         f"{build.returncode}:\n{build.stdout[-3000:]}\n{build.stderr[-3000:]}")
@@ -325,7 +419,11 @@ def build_extension(paths, toolchain, core, folder, debug):
     return folder
 
 
-def run_child(name, build, threads):
+def run_child(
+    name,  # the sequence name (a key of SEQUENCES)
+    build,  # build folder of the extension the child imports
+    threads,  # OMP_NUM_THREADS of the child
+):
     """Run one sequence in a child process and return what it reported.
 
     Arguments:
@@ -345,10 +443,21 @@ def run_child(name, build, threads):
     environment = dict(os.environ)
     environment["OMP_NUM_THREADS"] = str(threads)
     child = subprocess.run(
-        [sys.executable, os.path.abspath(__file__), "--child", name,
-         "--build", build, "--threads", str(threads)],
-        capture_output=True, text=True, env=environment,
-        timeout=CHILD_TIMEOUT_SECONDS)
+        [
+            sys.executable,
+            os.path.abspath(__file__),
+            "--child",
+            name,
+            "--build",
+            build,
+            "--threads",
+            str(threads),
+        ],
+        capture_output=True,
+        text=True,
+        env=environment,
+        timeout=CHILD_TIMEOUT_SECONDS,
+    )
     output = child.stdout + child.stderr
     assert SANITIZER_TEXT not in output, (
         f"sequence {name} in {build} printed a sanitizer report:\n{output}")
@@ -356,10 +465,17 @@ def run_child(name, build, threads):
     for line in child.stdout.splitlines():
         if line.startswith(RESULT_TAG):
             result = json.loads(line[len(RESULT_TAG):])
-    return {"code": child.returncode, "output": output, "result": result}
+    return {
+        "code": child.returncode,
+        "output": output,
+        "result": result,
+    }
 
 
-def require_success(run, name):
+def require_success(
+    run,  # the dict from run_child
+    name,  # the sequence name, for the message
+):
     """Assert that a child finished normally and reported a result.
 
     Arguments:
@@ -375,7 +491,11 @@ def require_success(run, name):
     return run["result"]
 
 
-def require_refusal(run, name, diagnostic):
+def require_refusal(
+    run,  # the dict from run_child
+    name,  # the sequence name, for the message
+    diagnostic,  # text the refusal must print
+):
     """Assert that a child stopped through log_fatal with a diagnostic.
 
     log_fatal is followed by exit(1), so the exit code must be exactly 1:
@@ -400,7 +520,10 @@ def require_refusal(run, name, diagnostic):
         f"sequence {name} reported a result after the refused call")
 
 
-def check_ia_switch(live, threads):
+def check_ia_switch(
+    live,  # build folder of the live extension
+    threads,  # OpenMP threads of the children
+):
     """Stage 3: binned to power law against a fresh power-law process.
 
     Arguments:
@@ -410,11 +533,20 @@ def check_ia_switch(live, threads):
     Returns:
       the fresh power-law result, reused by stage 4.
     """
-    fresh = require_success(run_child("fresh_power_law", live, threads),
+    fresh = require_success(run_child(
+        "fresh_power_law",
+        live,
+        threads,
+    ),
                             "fresh_power_law")
     switched = require_success(
-        run_child("binned_to_power_law", live, threads),
-        "binned_to_power_law")
+        run_child(
+            "binned_to_power_law",
+            live,
+            threads,
+        ),
+        "binned_to_power_law",
+    )
     assert switched["ct"] == 0.0, (
         f"after the binned-to-power-law switch C_t = {switched['ct']}; "
         "the old bin-2 A2 amplitude 1.7 leaked into the C_t slot")
@@ -424,12 +556,18 @@ def check_ia_switch(live, threads):
     assert switched["multipoles"] == fresh["multipoles"], (
         "the b_L multipoles after the switch differ from a fresh "
         "power-law process")
-    print("PASS stage 3: binned -> power law gives C_t = 0.0 and the "
-          "fresh process's IA dictionary and b_L bitwise")
+    print(
+        "PASS stage 3: binned -> power law gives C_t = 0.0 and the "
+        "fresh process's IA dictionary and b_L bitwise",
+    )
     return fresh
 
 
-def check_round_trip(live, threads, fresh):
+def check_round_trip(
+    live,  # build folder of the live extension
+    threads,  # OpenMP threads of the children
+    fresh,  # the fresh power-law result of stage 3
+):
     """Stage 4: power law -> binned -> power law against a fresh process.
 
     Arguments:
@@ -440,8 +578,14 @@ def check_round_trip(live, threads, fresh):
     Returns:
       nothing.
     """
-    trip = require_success(run_child("power_law_round_trip", live, threads),
-                           "power_law_round_trip")
+    trip = require_success(
+        run_child(
+            "power_law_round_trip",
+            live,
+            threads,
+        ),
+        "power_law_round_trip",
+    )
     assert trip.pop("ct_installed") == 0.25, (
         "the explicitly installed C_t = 0.25 did not read back before the "
         "round trip, so the sequence does not test its reset")
@@ -454,11 +598,16 @@ def check_round_trip(live, threads, fresh):
     assert trip["multipoles"] == fresh["multipoles"], (
         "the b_L multipoles after the round trip differ from a fresh "
         "power-law process")
-    print("PASS stage 4: power law with C_t = 0.25 -> binned -> power law "
-          "reads C_t = 0.0 and equals the fresh process bitwise")
+    print(
+        "PASS stage 4: power law with C_t = 0.25 -> binned -> power law "
+        "reads C_t = 0.0 and equals the fresh process bitwise",
+    )
 
 
-def check_ct_refusal(live, threads):
+def check_ct_refusal(
+    live,  # build folder of the live extension
+    threads,  # OpenMP threads of the children
+):
     """Stage 5: the C_t setter under the binned mode exits through log_fatal.
 
     Arguments:
@@ -468,13 +617,24 @@ def check_ct_refusal(live, threads):
     Returns:
       nothing.
     """
-    run = run_child("ct_under_binned", live, threads)
-    require_refusal(run, "ct_under_binned", CT_DIAGNOSTIC)
+    run = run_child(
+        "ct_under_binned",
+        live,
+        threads,
+    )
+    require_refusal(
+        run,
+        "ct_under_binned",
+        CT_DIAGNOSTIC,
+    )
     print("PASS stage 5: C_t under IA_REDSHIFT_BINNING exits 1 through "
           "log_fatal")
 
 
-def check_source_resize(live, threads):
+def check_source_resize(
+    live,  # build folder of the live extension
+    threads,  # OpenMP threads of the children
+):
     """Stage 6: bin-count changes refuse until the matching table arrives.
 
     Arguments:
@@ -484,14 +644,34 @@ def check_source_resize(live, threads):
     Returns:
       nothing.
     """
-    grow = run_child("grow_before_install", live, threads)
-    require_refusal(grow, "grow_before_install",
-                    TABLE_DIAGNOSTIC.format(2, 3))
-    shrink = run_child("shrink_before_install", live, threads)
-    require_refusal(shrink, "shrink_before_install",
-                    TABLE_DIAGNOSTIC.format(3, 2))
-    trip = require_success(run_child("resize_round_trip", live, threads),
-                           "resize_round_trip")
+    grow = run_child(
+        "grow_before_install",
+        live,
+        threads,
+    )
+    require_refusal(
+        grow,
+        "grow_before_install",
+        TABLE_DIAGNOSTIC.format(2, 3),
+    )
+    shrink = run_child(
+        "shrink_before_install",
+        live,
+        threads,
+    )
+    require_refusal(
+        shrink,
+        "shrink_before_install",
+        TABLE_DIAGNOSTIC.format(3, 2),
+    )
+    trip = require_success(
+        run_child(
+            "resize_round_trip",
+            live,
+            threads,
+        ),
+        "resize_round_trip",
+    )
     assert trip["generations"][0] < trip["generations"][1] < \
         trip["generations"][2], (
             f"every resize must build a new model: generations "
@@ -501,11 +681,17 @@ def check_source_resize(live, threads):
     assert trip["first"] == trip["last"], (
         "the two-bin model after 2 -> 3 -> 2 bins differs from the first "
         "two-bin model")
-    print("PASS stage 6: 2 -> 3 and 3 -> 2 bins without a new table exit 1; "
-          "2 -> 3 -> 2 with matching tables builds and returns bitwise")
+    print(
+        "PASS stage 6: 2 -> 3 and 3 -> 2 bins without a new table exit 1; "
+        "2 -> 3 -> 2 with matching tables builds and returns bitwise",
+    )
 
 
-def check_control(live, reference, threads):
+def check_control(
+    live,  # build folder of the live extension
+    reference,  # build folder of the reference extension
+    threads,  # OpenMP threads of the children
+):
     """Stage 7: a consistent sequence is unchanged by the fix.
 
     Arguments:
@@ -516,16 +702,28 @@ def check_control(live, reference, threads):
     Returns:
       nothing.
     """
-    new = require_success(run_child("consistent", live, threads),
+    new = require_success(run_child(
+        "consistent",
+        live,
+        threads,
+    ),
                           "consistent (live)")
-    old = require_success(run_child("consistent", reference, threads),
-                          "consistent (reference)")
+    old = require_success(
+        run_child(
+            "consistent",
+            reference,
+            threads,
+        ),
+        "consistent (reference)",
+    )
     for key in new:
         assert new[key] == old[key], (
             f"the consistent sequence differs between the live and the "
             f"reference build in {key!r}:\n{new[key]}\n{old[key]}")
-    print("PASS stage 7: the consistent sequence gives bitwise-identical "
-          "IA dictionaries, b_L and radial tables before and after the fix")
+    print(
+        "PASS stage 7: the consistent sequence gives bitwise-identical "
+        "IA dictionaries, b_L and radial tables before and after the fix",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -533,7 +731,10 @@ def check_control(live, reference, threads):
 # ---------------------------------------------------------------------------
 
 
-def analytic_point(numpy, nbin):
+def analytic_point(
+    numpy,  # the numpy module
+    nbin,  # number of source bins (at most three)
+):
     """Deterministic analytic inputs for one model, with nbin source bins.
 
     The forms repeat physical_inputs of the des_3pcf data-vector tests: a
@@ -549,15 +750,27 @@ def analytic_point(numpy, nbin):
     Returns:
       a dict of the installer arrays.
     """
-    k = numpy.geomspace(1.0e-5, 1.0e3, 96)
-    z = numpy.linspace(0.0, 2.0, 41)
+    k = numpy.geomspace(
+        1.0e-5,
+        1.0e3,
+        96,
+    )
+    z = numpy.linspace(
+        0.0,
+        2.0,
+        41,
+    )
     linear = 2.0e4 * k / (1.0 + (k / 0.15) ** 2) ** 1.8
     nonlinear0 = linear * (1.0 + (k / 0.35) ** 2) ** 0.22
     nonlinear = nonlinear0[None, :] / (1.0 + z[:, None]) ** 2.4
     growth = 1.0 / (1.0 + z)
     linear_table = linear[None, :] * growth[:, None] ** 2
     sources = []
-    for z0 in (0.6, 0.95, 1.3)[:nbin]:
+    for z0 in (
+        0.6,
+        0.95,
+        1.3,
+    )[:nbin]:
         sources.append(z ** 2 * numpy.exp(-(z / z0) ** 1.5))
     # The installers take ln P flattened as lnP[i*nz + j] with i the k
     # index and j the z index; Fortran order of an [nz, nk] array is
@@ -573,11 +786,19 @@ def analytic_point(numpy, nbin):
         "G": numpy.ascontiguousarray(growth * (1.0 + z)),
         "nofz": numpy.ascontiguousarray(
             numpy.column_stack([z] + sources)),
-        "los": numpy.linspace(0.005, 2.0, 25),
+        "los": numpy.linspace(
+            0.005,
+            2.0,
+            25,
+        ),
     }
 
 
-def install_background(core, numpy, nbin):
+def install_background(
+    core,  # the extension's core submodule
+    numpy,  # the numpy module
+    nbin,  # number of source bins
+):
     """Install cosmology, tables, sources and scalars; no IA state.
 
     Arguments:
@@ -589,22 +810,49 @@ def install_background(core, numpy, nbin):
       nothing.
     """
     point = analytic_point(numpy, nbin)
-    core.set_cosmological_parameters(omega_matter=0.3, omega_baryon=0.048,
-                                     hubble=70.0, omega_nu_h2=0.0)
-    core.set_non_linear_power_spectrum(log10k=point["log10k"],
-                                       z=point["z"], lnP=point["lnPnl"])
-    core.set_linear_power_spectrum(log10k=point["log10k"], z=point["z"],
-                                   lnP=point["lnPlin"])
+    core.set_cosmological_parameters(
+        omega_matter=0.3,
+        omega_baryon=0.048,
+        hubble=70.0,
+        omega_nu_h2=0.0,
+    )
+    core.set_non_linear_power_spectrum(
+        log10k=point["log10k"],
+        z=point["z"],
+        lnP=point["lnPnl"],
+    )
+    core.set_linear_power_spectrum(
+        log10k=point["log10k"],
+        z=point["z"],
+        lnP=point["lnPlin"],
+    )
     core.set_distances(z=point["z"], chi=point["chi"])
     core.set_growth(z=point["z"], G=point["G"])
-    install_sources(core, numpy, nbin)
-    core.set_scalars(ns=0.965, sigma8=0.8, w0=-1.0, wa=0.0)
+    install_sources(
+        core,
+        numpy,
+        nbin,
+    )
+    core.set_scalars(
+        ns=0.965,
+        sigma8=0.8,
+        w0=-1.0,
+        wa=0.0,
+    )
     core.set_los(z=point["los"])
-    core.set_resolution(kernel_nz=101, source_readers=1, table_boost=8,
-                        fit_nz=33)
+    core.set_resolution(
+        kernel_nz=101,
+        source_readers=1,
+        table_boost=8,
+        fit_nz=33,
+    )
 
 
-def install_sources(core, numpy, nbin):
+def install_sources(
+    core,  # the extension's core submodule
+    numpy,  # the numpy module
+    nbin,  # number of source bins
+):
     """Declare nbin source bins and install their matching n(z) table.
 
     Arguments:
@@ -621,7 +869,12 @@ def install_sources(core, numpy, nbin):
     core.set_nuisance_shear_photoz(bias=numpy.zeros(nbin))
 
 
-def install_ia(core, numpy, mode, values):
+def install_ia(
+    core,  # the extension's core submodule
+    numpy,  # the numpy module
+    mode,  # IA_REDSHIFT_BINNING or IA_REDSHIFT_EVOLUTION
+    values,  # one of the amplitude dicts (POWER_LAW, BINNED, ...)
+):
     """Select an IA redshift mode (TATT model) and install its amplitudes.
 
     Arguments:
@@ -634,12 +887,17 @@ def install_ia(core, numpy, mode, values):
       nothing.
     """
     core.init_IA(ia_model=IA_MODEL_TATT, ia_redshift_evolution=mode)
-    core.set_nuisance_ia(A1=numpy.array(values["A1"]),
-                         A2=numpy.array(values["A2"]),
-                         B_TA=numpy.array(values["B_TA"]))
+    core.set_nuisance_ia(
+        A1=numpy.array(values["A1"]),
+        A2=numpy.array(values["A2"]),
+        B_TA=numpy.array(values["B_TA"]),
+    )
 
 
-def fingerprint(numpy, value):
+def fingerprint(
+    numpy,  # the numpy module
+    value,  # a float, int, numpy array or dict of those
+):
     """Exact, JSON-safe form of a result, for bitwise comparison.
 
     Floats become their hexadecimal form (float.hex is exact), arrays
@@ -661,10 +919,18 @@ def fingerprint(numpy, value):
         return value
     array = numpy.ascontiguousarray(value)
     digest = hashlib.sha256(array.tobytes()).hexdigest()
-    return [list(array.shape), str(array.dtype), digest]
+    return [
+        list(array.shape),
+        str(array.dtype),
+        digest,
+    ]
 
 
-def multipoles(core, numpy, bins):
+def multipoles(
+    core,  # the extension's core submodule
+    numpy,  # the numpy module
+    bins,  # three source-bin indices of the sampled triplet
+):
     """Build (or reuse) the model and sample its b_L multipoles.
 
     The b_L table is the model's IA-dependent prediction; it is sampled
@@ -680,14 +946,26 @@ def multipoles(core, numpy, bins):
     """
     model = core.model_from_core()
     ia = core.ia_parameters_from_core()
-    ell = numpy.geomspace(20.0, 3000.0, 12)
+    ell = numpy.geomspace(
+        20.0,
+        3000.0,
+        12,
+    )
     triplet = numpy.array(bins, dtype=numpy.int32)
-    table = model.multipoles(ell=ell, bins=triplet, parameters=ia, lmax=3,
-                             nmu=16)
+    table = model.multipoles(
+        ell=ell,
+        bins=triplet,
+        parameters=ia,
+        lmax=3,
+        nmu=16,
+    )
     return ia, table
 
 
-def ia_result(core, numpy):
+def ia_result(
+    core,  # the extension's core submodule
+    numpy,  # the numpy module
+):
     """The IA part of a stage 3 or 4 result, after the final power law.
 
     Arguments:
@@ -697,109 +975,303 @@ def ia_result(core, numpy):
     Returns:
       a dict with the plain C_t value and the fingerprints.
     """
-    ia, table = multipoles(core, numpy, (0, 1, 2))
-    return {"ct": ia["ct"], "ia": fingerprint(numpy, ia),
-            "multipoles": fingerprint(numpy, table)}
+    ia, table = multipoles(
+        core,
+        numpy,
+        (
+            0,
+            1,
+            2,
+        ),
+    )
+    return {
+        "ct": ia["ct"],
+        "ia": fingerprint(numpy, ia),
+        "multipoles": fingerprint(numpy, table),
+    }
 
 
-def sequence_fresh_power_law(core, numpy):
+def sequence_fresh_power_law(
+    core,  # compiled CosmoLike interface under test
+    numpy,  # NumPy module used to construct the input arrays
+):
     """A process that only ever installs the final power law."""
     core.initial_setup()
-    install_background(core, numpy, 3)
-    install_ia(core, numpy, IA_REDSHIFT_EVOLUTION, POWER_LAW)
+    install_background(
+        core,
+        numpy,
+        3,
+    )
+    install_ia(
+        core,
+        numpy,
+        IA_REDSHIFT_EVOLUTION,
+        POWER_LAW,
+    )
     return ia_result(core, numpy)
 
 
-def sequence_binned_to_power_law(core, numpy):
+def sequence_binned_to_power_law(
+    core,  # compiled CosmoLike interface under test
+    numpy,  # NumPy module used to construct the input arrays
+):
     """The red-team sequence: binned amplitudes, then the power law."""
     core.initial_setup()
-    install_background(core, numpy, 3)
-    install_ia(core, numpy, IA_REDSHIFT_BINNING, BINNED)
-    install_ia(core, numpy, IA_REDSHIFT_EVOLUTION, POWER_LAW)
+    install_background(
+        core,
+        numpy,
+        3,
+    )
+    install_ia(
+        core,
+        numpy,
+        IA_REDSHIFT_BINNING,
+        BINNED,
+    )
+    install_ia(
+        core,
+        numpy,
+        IA_REDSHIFT_EVOLUTION,
+        POWER_LAW,
+    )
     return ia_result(core, numpy)
 
 
-def sequence_power_law_round_trip(core, numpy):
+def sequence_power_law_round_trip(
+    core,  # compiled CosmoLike interface under test
+    numpy,  # NumPy module used to construct the input arrays
+):
     """Power law with C_t and a built model, binned, then the power law."""
     core.initial_setup()
-    install_background(core, numpy, 3)
-    install_ia(core, numpy, IA_REDSHIFT_EVOLUTION, EARLY_POWER_LAW)
+    install_background(
+        core,
+        numpy,
+        3,
+    )
+    install_ia(
+        core,
+        numpy,
+        IA_REDSHIFT_EVOLUTION,
+        EARLY_POWER_LAW,
+    )
     core.set_nuisance_ia_ct(ct=0.25)
-    ia, table = multipoles(core, numpy, (0, 1, 2))
+    ia, table = multipoles(
+        core,
+        numpy,
+        (
+            0,
+            1,
+            2,
+        ),
+    )
     installed = ia["ct"]
-    install_ia(core, numpy, IA_REDSHIFT_BINNING, BINNED)
-    install_ia(core, numpy, IA_REDSHIFT_EVOLUTION, POWER_LAW)
+    install_ia(
+        core,
+        numpy,
+        IA_REDSHIFT_BINNING,
+        BINNED,
+    )
+    install_ia(
+        core,
+        numpy,
+        IA_REDSHIFT_EVOLUTION,
+        POWER_LAW,
+    )
     result = ia_result(core, numpy)
     result["ct_installed"] = installed
     return result
 
 
-def sequence_ct_under_binned(core, numpy):
+def sequence_ct_under_binned(
+    core,  # compiled CosmoLike interface under test
+    numpy,  # NumPy module used to construct the input arrays
+):
     """The C_t setter in binned mode; the setter must stop the process."""
     core.initial_setup()
     core.set_source_sample_size(ntomo=3)
-    install_ia(core, numpy, IA_REDSHIFT_BINNING, BINNED)
+    install_ia(
+        core,
+        numpy,
+        IA_REDSHIFT_BINNING,
+        BINNED,
+    )
     core.set_nuisance_ia_ct(ct=0.3)
     return {"reached": "the C_t setter returned under the binned mode"}
 
 
-def sequence_grow_before_install(core, numpy):
+def sequence_grow_before_install(
+    core,  # compiled CosmoLike interface under test
+    numpy,  # NumPy module used to construct the input arrays
+):
     """A two-bin model, then three bins declared without a new table."""
     core.initial_setup()
-    install_background(core, numpy, 2)
-    install_ia(core, numpy, IA_REDSHIFT_EVOLUTION, POWER_LAW)
-    multipoles(core, numpy, (0, 1, 0))
+    install_background(
+        core,
+        numpy,
+        2,
+    )
+    install_ia(
+        core,
+        numpy,
+        IA_REDSHIFT_EVOLUTION,
+        POWER_LAW,
+    )
+    multipoles(
+        core,
+        numpy,
+        (
+            0,
+            1,
+            0,
+        ),
+    )
     core.set_source_sample_size(ntomo=3)
     core.model_from_core()
     return {"reached": "a model was built from the two-bin table"}
 
 
-def sequence_shrink_before_install(core, numpy):
+def sequence_shrink_before_install(
+    core,  # compiled CosmoLike interface under test
+    numpy,  # NumPy module used to construct the input arrays
+):
     """A three-bin model, then two bins declared without a new table."""
     core.initial_setup()
-    install_background(core, numpy, 3)
-    install_ia(core, numpy, IA_REDSHIFT_EVOLUTION, POWER_LAW)
-    multipoles(core, numpy, (0, 1, 2))
+    install_background(
+        core,
+        numpy,
+        3,
+    )
+    install_ia(
+        core,
+        numpy,
+        IA_REDSHIFT_EVOLUTION,
+        POWER_LAW,
+    )
+    multipoles(
+        core,
+        numpy,
+        (
+            0,
+            1,
+            2,
+        ),
+    )
     core.set_source_sample_size(ntomo=2)
     core.model_from_core()
     return {"reached": "a model was built from the three-bin table"}
 
 
-def sequence_resize_round_trip(core, numpy):
+def sequence_resize_round_trip(
+    core,  # compiled CosmoLike interface under test
+    numpy,  # NumPy module used to construct the input arrays
+):
     """2 -> 3 -> 2 source bins, each with its matching table."""
     core.initial_setup()
-    install_background(core, numpy, 2)
-    install_ia(core, numpy, IA_REDSHIFT_EVOLUTION, POWER_LAW)
+    install_background(
+        core,
+        numpy,
+        2,
+    )
+    install_ia(
+        core,
+        numpy,
+        IA_REDSHIFT_EVOLUTION,
+        POWER_LAW,
+    )
     generations = []
-    ia, first = multipoles(core, numpy, (0, 1, 0))
+    ia, first = multipoles(
+        core,
+        numpy,
+        (
+            0,
+            1,
+            0,
+        ),
+    )
     generations.append(core.model_generation())
-    install_sources(core, numpy, 3)
-    ia, middle = multipoles(core, numpy, (0, 1, 2))
+    install_sources(
+        core,
+        numpy,
+        3,
+    )
+    ia, middle = multipoles(
+        core,
+        numpy,
+        (
+            0,
+            1,
+            2,
+        ),
+    )
     generations.append(core.model_generation())
-    install_sources(core, numpy, 2)
-    ia, last = multipoles(core, numpy, (0, 1, 0))
+    install_sources(
+        core,
+        numpy,
+        2,
+    )
+    ia, last = multipoles(
+        core,
+        numpy,
+        (
+            0,
+            1,
+            0,
+        ),
+    )
     generations.append(core.model_generation())
-    return {"generations": generations,
-            "three_bin_finite": bool(numpy.all(numpy.isfinite(middle))),
-            "first": fingerprint(numpy, first),
-            "last": fingerprint(numpy, last)}
+    return {
+        "generations": generations,
+        "three_bin_finite": bool(numpy.all(numpy.isfinite(middle))),
+        "first": fingerprint(numpy, first),
+        "last": fingerprint(numpy, last),
+    }
 
 
-def sequence_consistent(core, numpy):
+def sequence_consistent(
+    core,  # compiled CosmoLike interface under test
+    numpy,  # NumPy module used to construct the input arrays
+):
     """A correct power-law setup, a model, a C_t change and a rebuild."""
     core.initial_setup()
-    install_background(core, numpy, 3)
-    install_ia(core, numpy, IA_REDSHIFT_EVOLUTION, POWER_LAW)
+    install_background(
+        core,
+        numpy,
+        3,
+    )
+    install_ia(
+        core,
+        numpy,
+        IA_REDSHIFT_EVOLUTION,
+        POWER_LAW,
+    )
     core.set_nuisance_ia_ct(ct=0.25)
-    ia_a, table_a = multipoles(core, numpy, (0, 1, 2))
+    ia_a, table_a = multipoles(
+        core,
+        numpy,
+        (
+            0,
+            1,
+            2,
+        ),
+    )
     radial = core.model_from_core().radial()
     core.set_nuisance_ia_ct(ct=0.4)
-    ia_b, table_b = multipoles(core, numpy, (0, 2, 1))
-    return {"ia_first": fingerprint(numpy, ia_a),
-            "multipoles_first": fingerprint(numpy, table_a),
-            "radial": fingerprint(numpy, dict(radial)),
-            "ia_second": fingerprint(numpy, ia_b),
-            "multipoles_second": fingerprint(numpy, table_b)}
+    ia_b, table_b = multipoles(
+        core,
+        numpy,
+        (
+            0,
+            2,
+            1,
+        ),
+    )
+    return {
+        "ia_first": fingerprint(numpy, ia_a),
+        "multipoles_first": fingerprint(numpy, table_a),
+        "radial": fingerprint(numpy, dict(radial)),
+        "ia_second": fingerprint(numpy, ia_b),
+        "multipoles_second": fingerprint(numpy, table_b),
+    }
 
 
 SEQUENCES = {
@@ -814,7 +1286,11 @@ SEQUENCES = {
 }
 
 
-def child_main(name, build, threads):
+def child_main(
+    name,  # the sequence name
+    build,  # build folder holding the extension
+    threads,  # OpenMP threads of the extension
+):
     """Run one sequence against the extension in build and print its result.
 
     Arguments:
@@ -843,19 +1319,37 @@ def main():
       nothing; prints the stage results and the final PASS line.
     """
     parser = argparse.ArgumentParser(
-        description="Check the state transitions of the three-point bridge.")
-    parser.add_argument("--debug", action="store_true",
-                        help="build both extensions with UBSan")
-    parser.add_argument("--threads", type=int, default=4,
-                        help="OpenMP threads of every child (default 4)")
-    parser.add_argument("--reference", default=REFERENCE_REVISION,
-                        help="revision of the reference bridge files")
-    parser.add_argument("--child", choices=sorted(SEQUENCES),
-                        help=argparse.SUPPRESS)
+        description="Check the state transitions of the three-point bridge.",
+    )
+    parser.add_argument(
+        "--debug",
+        action="store_true",
+        help="build both extensions with UBSan",
+    )
+    parser.add_argument(
+        "--threads",
+        type=int,
+        default=4,
+        help="OpenMP threads of every child (default 4)",
+    )
+    parser.add_argument(
+        "--reference",
+        default=REFERENCE_REVISION,
+        help="revision of the reference bridge files",
+    )
+    parser.add_argument(
+        "--child",
+        choices=sorted(SEQUENCES),
+        help=argparse.SUPPRESS,
+    )
     parser.add_argument("--build", help=argparse.SUPPRESS)
     arguments = parser.parse_args()
     if arguments.child is not None:
-        child_main(arguments.child, arguments.build, arguments.threads)
+        child_main(
+            arguments.child,
+            arguments.build,
+            arguments.threads,
+        )
         return
     assert arguments.threads > 0, "--threads must be positive"
 
@@ -872,19 +1366,39 @@ def main():
     here = os.path.dirname(os.path.abspath(__file__))
     scratch = tempfile.mkdtemp(prefix="scratch_", dir=here)
     try:
-        live = build_extension(paths, toolchain, paths["core"],
-                               os.path.join(scratch, "live"),
-                               arguments.debug)
-        tree = prepare_reference_tree(paths, arguments.reference, scratch)
-        reference = build_extension(paths, toolchain, tree,
-                                    os.path.join(scratch, "reference"),
-                                    arguments.debug)
+        live = build_extension(
+            paths,
+            toolchain,
+            paths["core"],
+            os.path.join(scratch, "live"),
+            arguments.debug,
+        )
+        tree = prepare_reference_tree(
+            paths,
+            arguments.reference,
+            scratch,
+        )
+        reference = build_extension(
+            paths,
+            toolchain,
+            tree,
+            os.path.join(scratch, "reference"),
+            arguments.debug,
+        )
         print("PASS stage 2: live and reference extensions built")
         fresh = check_ia_switch(live, arguments.threads)
-        check_round_trip(live, arguments.threads, fresh)
+        check_round_trip(
+            live,
+            arguments.threads,
+            fresh,
+        )
         check_ct_refusal(live, arguments.threads)
         check_source_resize(live, arguments.threads)
-        check_control(live, reference, arguments.threads)
+        check_control(
+            live,
+            reference,
+            arguments.threads,
+        )
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     print("bridge state check: PASS")

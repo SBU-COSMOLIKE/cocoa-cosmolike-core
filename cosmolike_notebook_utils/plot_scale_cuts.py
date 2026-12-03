@@ -46,27 +46,61 @@ from matplotlib import pyplot as plt
 # it reads only as a thick line or a fill, and the curves of this plot
 # take thin widths too. Bluish green (#009E73) is left out because the
 # list holds vermillion, and the two must never sit side by side.
-_BIN_COLORS = ["#0072B2", "#E69F00", "#CC79A7", "#56B4E9", "#D55E00", "black"]
+_BIN_COLORS = [
+    "#0072B2",
+    "#E69F00",
+    "#CC79A7",
+    "#56B4E9",
+    "#D55E00",
+    "black",
+]
 
 # Line widths in points, widest first; four steps stay distinguishable
 # at notebook size, and their cycle (length 4) is coprime with the color
 # cycle (length 6), so the (color, width) pair of a bin repeats only
 # after 12 bins.
-_BIN_LINEWIDTHS = [2.4, 1.8, 1.3, 0.9]
+_BIN_LINEWIDTHS = [
+    2.4,
+    1.8,
+    1.3,
+    0.9,
+]
 
 # One marker per bin up to 12 bins: filled shapes that differ in
 # outline, so a bin is identified even where two curves share a color.
-_BIN_MARKERS = ["o", "s", "D", "^", "v", "<", ">", "p", "h", "P", "X", "*"]
+_BIN_MARKERS = [
+    "o",
+    "s",
+    "D",
+    "^",
+    "v",
+    "<",
+    ">",
+    "p",
+    "h",
+    "P",
+    "X",
+    "*",
+]
 
 # Legend corners tried, in this order, before the y headroom grows.
-_LEGEND_CORNERS = ["upper left", "lower right", "upper right", "lower left"]
+_LEGEND_CORNERS = [
+    "upper left",
+    "lower right",
+    "upper right",
+    "lower left",
+]
 
 # Headroom steps for the legend, as fractions of the data's y span
 # (measured in log10 for a log axis): 0 keeps the data range. The search
 # stops at the first step whose legend clears the data; it ends at 20%,
 # because more headroom leaves a band of white space, and a legend above
 # the axes reads better than that.
-_HEADROOM_STEPS = [0.0, 0.1, 0.2]
+_HEADROOM_STEPS = [
+    0.0,
+    0.1,
+    0.2,
+]
 
 # Most legend columns of a legend above the axes: five entries per row
 # keep the row within the width of a notebook figure.
@@ -93,7 +127,11 @@ def _line_points(ax):
     box = ax.get_window_extent()
     # t holds 60 fractions from 0 to 1 as a column, so t*(b - a) is the
     # (60, 2) array of points between vertices a and b
-    t = np.linspace(0.0, 1.0, 60)[:, None]
+    t = np.linspace(
+        0.0,
+        1.0,
+        60,
+    )[:, None]
     pieces = [np.zeros((0, 2))]
     for line in ax.get_lines():
         xdata = np.asarray(line.get_xdata(), dtype=float)
@@ -112,7 +150,11 @@ def _line_points(ax):
     return points[inside]
 
 
-def _legend_clear(fig, ax, legend):
+def _legend_clear(
+    fig,  # the figure (drawn once here, so the legend has its size)
+    ax,  # the axes whose lines are checked
+    legend,  # the matplotlib Legend to test
+):
     """Tells whether a legend box holds no sample of a drawn line.
 
     The legend box is padded by 3% in width and 8% in height, so a
@@ -135,7 +177,13 @@ def _legend_clear(fig, ax, legend):
     return not np.any(hit)
 
 
-def _grown_limits(low, high, fraction, side, log):
+def _grown_limits(
+    low,  # lower limit of the displayed range
+    high,  # upper limit of the displayed range
+    fraction,  # the widening as a fraction of the span
+    side,  # "top" widens above high, "bottom" below low
+    log,  # True measures the span in log10 (a log axis)
+):
     """Returns axis limits widened on one side by a fraction of the span.
 
     Arguments:
@@ -158,13 +206,29 @@ def _grown_limits(low, high, fraction, side, log):
     return (low - fraction*span, high)
 
 
-def plot_scale_cuts(kmax, cut, ylabel, binlabels = None, yscale = "log",
-                    xscale = "linear", ylim = None, yref = None,
-                    linewidth = None, marker = None, markersize = 5,
-                    legend = 1, legendloc = None, legendncols = None,
-                    legendfontsize = None, yaxislabelsize = 16,
-                    xaxislabelsize = 16, yaxisticklabelsize = 13,
-                    xaxisticklabelsize = 13, figsize = (8, 5), show = 1):
+def plot_scale_cuts(
+    kmax,  # maximum wavenumber defining the plotted scale cut
+    cut,  # 2D array
+    ylabel,  # the y-axis label (LaTeX string), e.g. r"$\ell_{\rm max}$"
+    binlabels = None,  # one legend label per bin, or None for "bin 1", "bin 2"
+    yscale = "log",  # vertical-axis scale
+    xscale = "linear",  # horizontal-axis scale
+    ylim = None,  # (low, high) of the y axis before any legend headroom
+    yref = None,  # reference observable values
+    linewidth = None,  # line widths for the curves
+    marker = None,  # marker symbols for the plotted curves
+    markersize = 5,  # marker size in points
+    legend = 1,  # 1 draws the bin legend; None draws none
+    legendloc = None,  # None for the automatic placement
+    legendncols = None,  # legend columns inside the axes
+    legendfontsize = None,  # legend font size in points
+    yaxislabelsize = 16,  # vertical-axis label size
+    xaxislabelsize = 16,  # horizontal-axis label size
+    yaxisticklabelsize = 13,  # vertical-axis tick label size
+    xaxisticklabelsize = 13,  # horizontal-axis tick label size
+    figsize = (8, 5),  # (width, height) in inches
+    show = 1,  # 1 draws the figure
+):
     """Draws a per-bin scale cut against k_max, one curve per bin.
 
     The y quantity is whatever per-bin cut the caller computed at each
@@ -247,8 +311,10 @@ def plot_scale_cuts(kmax, cut, ylabel, binlabels = None, yscale = "log",
         print("Bad Input (kmax): the k_max values must be strictly ascending")
         return 0
     if cut.ndim != 2 or cut.shape[1] != len(kmax):
-        print(f"Bad Input (cut): shape {cut.shape}, need (n_bins, {len(kmax)}),"
-              " one row per bin and one column per k_max")
+        print(
+            f"Bad Input (cut): shape {cut.shape}, need (n_bins, {len(kmax)}),"
+            " one row per bin and one column per k_max",
+        )
         return 0
     if not np.all(np.isfinite(cut)):
         print("Bad Input (cut): every entry must be finite")
@@ -266,8 +332,10 @@ def plot_scale_cuts(kmax, cut, ylabel, binlabels = None, yscale = "log",
         return 0
     if not (ylim is None):
         if len(ylim) != 2 or not (ylim[0] < ylim[1]) or (ylog and ylim[0] <= 0):
-            print("Bad Input (ylim): need (low, high) with low < high"
-                  " (and low > 0 on a log axis)")
+            print(
+                "Bad Input (ylim): need (low, high) with low < high"
+                " (and low > 0 on a log axis)",
+            )
             return 0
     if not (yref is None):
         yref = [float(value) for value in yref]
@@ -277,8 +345,10 @@ def plot_scale_cuts(kmax, cut, ylabel, binlabels = None, yscale = "log",
     legendloc_known = ((legendloc is None) or (legendloc == "above")
                        or (legendloc in _LEGEND_CORNERS))
     if not legendloc_known:
-        print("Bad Input (legendloc): use None, 'above' or one of "
-              + ", ".join(_LEGEND_CORNERS))
+        print(
+            "Bad Input (legendloc): use None, 'above' or one of "
+              + ", ".join(_LEGEND_CORNERS),
+        )
         return 0
 
     if binlabels is None:
@@ -310,13 +380,15 @@ def plot_scale_cuts(kmax, cut, ylabel, binlabels = None, yscale = "log",
             # out of the curve instead of being clipped to the bottom
             values[values <= 0] = np.nan
         drawn_values.append(values[np.isfinite(values)])
-        ax.plot(kmax,
-                values,
-                color = next(colorcycler),
-                linewidth = next(widthcycler),
-                marker = next(markercycler),
-                markersize = markersize,
-                label = binlabels[b])
+        ax.plot(
+            kmax,
+            values,
+            color = next(colorcycler),
+            linewidth = next(widthcycler),
+            marker = next(markercycler),
+            markersize = markersize,
+            label = binlabels[b],
+        )
 
     ax.set_xscale(xscale)
     ax.set_yscale(yscale)
@@ -350,11 +422,18 @@ def plot_scale_cuts(kmax, cut, ylabel, binlabels = None, yscale = "log",
 
     if not (yref is None):
         for value in yref:
-            ax.axhline(y = value, color = "gray", linestyle = "dashed",
-                       linewidth = 0.8, zorder = 0)
+            ax.axhline(
+                y = value,
+                color = "gray",
+                linestyle = "dashed",
+                linewidth = 0.8,
+                zorder = 0,
+            )
 
-    ax.set_xlabel(r"$k_{\rm max}$ at $z = 0$ [$h\,{\rm Mpc}^{-1}$]",
-                  fontsize = xaxislabelsize)
+    ax.set_xlabel(
+        r"$k_{\rm max}$ at $z = 0$ [$h\,{\rm Mpc}^{-1}$]",
+        fontsize = xaxislabelsize,
+    )
     ax.set_ylabel(ylabel, fontsize = yaxislabelsize)
     for item in ax.get_yticklabels():
         item.set_fontsize(yaxisticklabelsize)
@@ -376,18 +455,30 @@ def plot_scale_cuts(kmax, cut, ylabel, binlabels = None, yscale = "log",
         # top center of the axes (bbox_to_anchor in axes fractions)
         above_columns = min(nbins, _ABOVE_MAX_COLUMNS)
         if legendloc == "above":
-            ax.legend(loc = "lower center", bbox_to_anchor = (0.5, 1.0),
-                      ncols = above_columns, **legend_options)
+            ax.legend(
+                loc = "lower center",
+                bbox_to_anchor = (0.5, 1.0),
+                ncols = above_columns,
+                **legend_options,
+            )
         elif not (legendloc is None):
-            requested = ax.legend(loc = legendloc, ncols = legendncols,
-                                  **legend_options)
-            if not _legend_clear(fig, ax, requested):
+            requested = ax.legend(
+                loc = legendloc,
+                ncols = legendncols,
+                **legend_options,
+            )
+            if not _legend_clear(
+                fig,
+                ax,
+                requested,
+            ):
                 plt.close(fig)
                 raise RuntimeError(
                     f"plot_scale_cuts: the legend at legendloc = '{legendloc}'"
                     " touches a curve; pass legendloc = None for the"
                     " automatic placement or 'above' for a legend above"
-                    " the axes")
+                    " the axes",
+                )
         else:
             placed = False
             base_low, base_high = ax.get_ylim()
@@ -400,12 +491,24 @@ def plot_scale_cuts(kmax, cut, ylabel, binlabels = None, yscale = "log",
                         side = "top"
                     else:
                         side = "bottom"
-                    limits = _grown_limits(base_low, base_high, fraction,
-                                           side, ylog)
+                    limits = _grown_limits(
+                        base_low,
+                        base_high,
+                        fraction,
+                        side,
+                        ylog,
+                    )
                     ax.set_ylim(limits)
-                    trial = ax.legend(loc = corner, ncols = legendncols,
-                                      **legend_options)
-                    if _legend_clear(fig, ax, trial):
+                    trial = ax.legend(
+                        loc = corner,
+                        ncols = legendncols,
+                        **legend_options,
+                    )
+                    if _legend_clear(
+                        fig,
+                        ax,
+                        trial,
+                    ):
                         placed = True
                         break
                     trial.remove()
@@ -414,8 +517,12 @@ def plot_scale_cuts(kmax, cut, ylabel, binlabels = None, yscale = "log",
             if not placed:
                 # step 3: above the axes, where no curve is drawn
                 ax.set_ylim(base_low, base_high)
-                ax.legend(loc = "lower center", bbox_to_anchor = (0.5, 1.0),
-                          ncols = above_columns, **legend_options)
+                ax.legend(
+                    loc = "lower center",
+                    bbox_to_anchor = (0.5, 1.0),
+                    ncols = above_columns,
+                    **legend_options,
+                )
 
     if not (show is None):
         fig.show(warn=False)

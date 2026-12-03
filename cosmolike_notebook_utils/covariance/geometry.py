@@ -29,7 +29,11 @@ per steradian. None of these helpers selects a survey's numerical accuracy.
 import numpy as np
 
 
-def noise_powers(lens_density, source_density, sigma_component):
+def noise_powers(
+    lens_density,  # 1D number densities per square arcminute
+    source_density,  # 1D effective shape densities in the same units
+    sigma_component,  # 1D rms ellipticity of one shear component
+):
     """Return independent-catalog white noise, with lenses before sources.
 
     Arguments:
@@ -59,7 +63,11 @@ def noise_powers(lens_density, source_density, sigma_component):
         raise ValueError("supply 1D densities and one dispersion per source bin")
     if len(lens) == 0 or len(source) == 0:
         raise ValueError("at least one lens and one source density are required")
-    for values in (lens, source, dispersion):
+    for values in (
+        lens,
+        source,
+        dispersion,
+    ):
         if not np.all(np.isfinite(values)) or np.any(values <= 0):
             raise ValueError("densities and component dispersions must be positive")
 
@@ -73,7 +81,10 @@ def noise_powers(lens_density, source_density, sigma_component):
     return result
 
 
-def cap_mask(area_sr, ell_max):
+def cap_mask(
+    area_sr,  # cap area in (0,4*pi], measured in steradians
+    ell_max,  # last mask multipole, including L=0 and L=1
+):
     """Return the raw angular mask power of a circular spherical cap.
 
     Arguments:
@@ -179,12 +190,17 @@ def mask_area(mask_cl):
     if (mask_cl.ndim != 1 or len(mask_cl) == 0
             or not np.all(np.isfinite(mask_cl)) or np.any(mask_cl < 0.0)
             or not 0.0 < mask_cl[0] <= 4.0*np.pi):
-        raise ValueError("mask_cl needs finite nonnegative raw power and "
-                         "0 < C_0 <= 4*pi for a binary sky mask")
+        raise ValueError(
+            "mask_cl needs finite nonnegative raw power and "
+            "0 < C_0 <= 4*pi for a binary sky mask",
+        )
     return float(np.sqrt(4.0*np.pi*mask_cl[0]))
 
 
-def footprint_area(area_deg2, mask_cl=None):
+def footprint_area(
+    area_deg2,  # survey area in deg^2
+    mask_cl=None,  # optional raw mask spectrum (load_mask_cl)
+):
     """Return the footprint area in steradians used by every covariance term.
 
     Arguments:
@@ -213,12 +229,18 @@ def footprint_area(area_deg2, mask_cl=None):
     # it, the mask's own area is returned, so every term uses that value.
     masked = mask_area(np.asarray(mask_cl, dtype=float))
     if not np.isfinite(masked) or abs(masked/area_sr-1.0) > 1.e-3:
-        raise ValueError(f"area_deg2 = {area_deg2} but the mask spectrum gives "
-                         f"{masked/(np.pi/180.0)**2} deg^2")
+        raise ValueError(
+            f"area_deg2 = {area_deg2} but the mask spectrum gives "
+            f"{masked/(np.pi/180.0)**2} deg^2",
+        )
     return masked
 
 
-def footprint_mask(area_sr, ell_max, mask_cl=None):
+def footprint_mask(
+    area_sr,  # footprint area in steradians
+    ell_max,  # last mask multipole kept
+    mask_cl=None,  # optional raw spectrum of the survey mask (load_mask_cl)
+):
     """Return the raw footprint spectrum used by SSC and the noise pair areas.
 
     Arguments:
@@ -247,8 +269,10 @@ def footprint_mask(area_sr, ell_max, mask_cl=None):
             or not np.all(np.isfinite(mask_cl)) or np.any(mask_cl < 0.0)):
         raise ValueError("mask_cl must be a nonempty, finite, nonnegative 1D spectrum")
     if len(mask_cl) > ell_max+1:
-        raise ValueError(f"mask_cl reaches L = {len(mask_cl)-1} > mask_ell_max = "
-                         f"{ell_max}; raise mask_ell_max")
+        raise ValueError(
+            f"mask_cl reaches L = {len(mask_cl)-1} > mask_ell_max = "
+            f"{ell_max}; raise mask_ell_max",
+        )
     # The forecast drivers pass area_sr = footprint_area(...), which is the
     # mask's own area when a mask is given, so the two agree to round-off;
     # the 1e-8 tolerance only catches an area_sr from another footprint.
@@ -259,7 +283,11 @@ def footprint_mask(area_sr, ell_max, mask_cl=None):
     return result
 
 
-def correlation_pair_area(area_sr, edges_rad, correlation):
+def correlation_pair_area(
+    area_sr,  # footprint area in steradians
+    edges_rad,  # [nbin+1] increasing angular bin edges in radians
+    correlation,  # [nbin] w_W per bin, finite and positive
+):
     """Return ordered-pair areas from a measured mask correlation per bin.
 
     The noise term of a real-space Gaussian covariance divides by the
@@ -315,7 +343,9 @@ def correlation_pair_area(area_sr, edges_rad, correlation):
         raise ValueError("edges_rad must be finite increasing edges in [0,pi]")
     if (correlation.shape != (len(edges)-1,)
             or not np.all(np.isfinite(correlation)) or np.any(correlation <= 0.0)):
-        raise ValueError("mask_pair_correlation needs one finite positive w_W per angular bin")
+        raise ValueError(
+            "mask_pair_correlation needs one finite positive w_W per angular bin",
+        )
     # cos(a)-cos(b) = 2 sin((a+b)/2) sin((b-a)/2), without the cancellation
     # of the direct difference in arcminute bins: there both cosines are
     # close to 1 and subtracting them loses most digits.
@@ -325,7 +355,11 @@ def correlation_pair_area(area_sr, edges_rad, correlation):
     return area_sr*ring*correlation
 
 
-def angular_rule(nquad, npanel, interface):
+def angular_rule(
+    nquad,  # supported GSL Gauss-Legendre size: 64
+    npanel,  # number of panels, between 1 and 40
+    interface,  # project binding exposing covariance_integration_rule
+):
     """Build a planar dtheta/pi rule resolving nearly opposite wavevectors.
 
     Arguments:
@@ -354,10 +388,18 @@ def angular_rule(nquad, npanel, interface):
     universal production setting.
     """
     if not isinstance(nquad, (int, np.integer)) or nquad not in (
-        64, 96, 128, 256, 512, 1024, 2048, 4096, 8192
+        64,
+        96,
+        128,
+        256,
+        512,
+        1024,
+        2048,
+        4096,
+        8192,
     ):
         raise ValueError(
-            "nquad must be a supported stored/generated rule of at least 64 nodes"
+            "nquad must be a supported stored/generated rule of at least 64 nodes",
         )
     if not isinstance(npanel, (int, np.integer)) or not 1 <= npanel <= 40:
         raise ValueError("npanel must be an integer between 1 and 40")
@@ -395,4 +437,8 @@ def angular_rule(nquad, npanel, interface):
     # K=Q and P(|K+Q|) would be read at k=0, outside every power table.
     if np.any(corner <= 0.0):
         raise ValueError("angular nodes round to pi; reduce npanel or nquad")
-    return theta, measure, corner
+    return (
+        theta,
+        measure,
+        corner,
+    )
