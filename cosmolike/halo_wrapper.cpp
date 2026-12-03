@@ -332,9 +332,8 @@ double dlognudlogm_cpp(
 // itself; halo.c tinker_alpha). Over the tabulated mass range it is
 // below 1, 0.83 at z = 0 and 0.72 at z = 1 with the defaults, because
 // the light halos under M_min hold a sizable share of the matter. The
-// 2-halo sum of a halo-model matter spectrum
-// (future_port_unfinished/halo_pmm.c) runs over the tabulated range and
-// adds the missing 1 - bias_norm(a) back as halos of mass exactly M_min,
+// HMx 2-halo matter integral runs over the tabulated range and adds
+// the missing 1 - bias_norm(a) back as halos of mass exactly M_min,
 // the additive correction of Mead et al. 2020 (2005.00009 App. A), so
 // that P_2h -> P_lin as k -> 0 with the mass function left as fitted.
 //

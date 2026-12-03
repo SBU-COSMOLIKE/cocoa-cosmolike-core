@@ -96,8 +96,7 @@ double dlognudlogm_cpp(const double M, const double a);
 // -----------------------------------------------------------------------------
 
 // integral of b(nu) f(nu) over the tabulated mass range; 1 - bias_norm is
-// the HMx additive 2-halo correction of a halo-model I11 sum
-// (future_port_unfinished/halo_pmm.c; table in a)
+// the HMx additive 2-halo correction of a halo-model I11 sum (table in a)
 double bias_norm_cpp(const double a);
 
 // ---------------------------------------------------------------------------

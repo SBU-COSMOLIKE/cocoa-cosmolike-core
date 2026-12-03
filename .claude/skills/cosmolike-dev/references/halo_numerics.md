@@ -7,7 +7,10 @@ Developer record for halo.c: quadrature choices, table designs,
 accuracy protocols, measured accuracy and cost, and the rules they
 imply. Source comments state what the code does and its invariants; the
 numbers and their reasons live here. Dated figures are snapshots:
-re-measure before relying on them.
+re-measure before relying on them. Measurements of the `u_KS` gas profile
+and halo-model `p_mm` are historical. Both functions can be inspected in
+`cosmolike/halo.c` at core revision `7362e15`. The current halo-spectrum
+builders compute `p_gm` and `p_gg`.
 
 ## Quadrature
 
@@ -29,8 +32,8 @@ section) supply higher orders for refinement:
   M_min / M_0 does not help. The linear read in a (<= 1.4e-5) dominates
   at 128 nodes: raising hdi buys nothing for `ngal` / `bgal` until
   `N_a` is raised.
-- Mass integrals of the spectra (`p_gm`, `p_gg`; `p_mm` measured too
-  before it moved to `future_port_unfinished/`): 64 / 128 / 256 / 1024 (the largest tabulated size) at hdi
+- Mass integrals of the galaxy spectra (`p_gm`, `p_gg`): 64 / 128 / 256 /
+  1024 (the largest tabulated size) at hdi
   0 / 1 / 2 / >= 3. Chi2 ladder at 64 nodes vs 1024 (2026-09-29, HOD
   gg+gs 3x2pt, per-point fiducial): roman_real 8.6e-6, lsst_y1 8.2e-11;
   spectrum builds at 64 nodes: p_mm 0.04 s, p_gm 0.06 s, p_gg 0.05 s
@@ -54,9 +57,9 @@ section) supply higher orders for refinement:
   1024-node build, per-point generated fiducial): 512 -> 4.4e-11,
   256 -> 5.4e-10, 128 -> 2.1e-8; largest single datavector entry moves
   by 1.2e-8 (256) / 8.6e-8 (128) relative. 256 is therefore also
-  viable if the builds must halve again. The y spectra (p_my/p_yy) are
-  kept, not compiled, in future_port_unfinished/halo_tsz.c; restoring
-  them needs their own chi2-level tolerance check. The integrands read `sigma2` and
+  viable if the builds must halve again. These measurements cover the
+  galaxy spectra. Thermal-SZ spectra require a separate chi2-level
+  tolerance check. The integrands read `sigma2` and
   `dlognudlogm` by linear interpolation in ln M (a kink per cell,
   algebraic GL convergence); the gather rule of the skill's "Deep
   unrolling" section (quadrature nodes placed on an existing table's

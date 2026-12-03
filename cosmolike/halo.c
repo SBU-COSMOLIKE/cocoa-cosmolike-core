@@ -27,10 +27,8 @@
 
 // ---------------------------------------------------------------------------
 // Halo model: peak-background split, halo and galaxy profiles, and the
-// galaxy power spectra. The gas (electron-pressure) profiles and the
-// spectra built from them (p_my, p_yy), and the halo-model matter spectrum
-// (p_mm), are kept, not compiled, in future_port_unfinished/ (halo_tsz.c,
-// halo_pmm.c).
+// galaxy power spectra p_gm and p_gg. The matter spectrum used in their
+// two-halo terms comes from Pdelta.
 //
 // Units, shared by every routine in this file:
 //
@@ -97,8 +95,6 @@
 //   u_nfw_c      = u(k|M) of the NFW profile, given its concentration c
 //   u_g          = u_g(k|M), the satellite-galaxy profile: u_nfw at
 //                  c_g = gc[ni] c(M) (computed inline by p_gm, p_gg)
-//   (the gas profiles u_KS, frac_bnd, frac_ejc, u_y_ejc and the window
-//   W_p are in future_port_unfinished/halo_tsz.c)
 //
 // Halo occupation distribution, HOD (Zehavi et al. 2011, 1005.2413):
 //
@@ -145,10 +141,7 @@
 //   (the 1-halo sums of p_gm and p_gg: the galaxy-matter and the
 //   galaxy-galaxy pairs of one halo, divided by n_g and n_g^2)
 //
-// Spectra: p_gm(k, a) and p_gg(k, a) (m = matter, g = galaxies). The
-// halo-model matter spectrum p_mm and the y = electron-pressure spectra
-// p_my, p_yy are kept, not compiled, in future_port_unfinished/
-// (halo_pmm.c, halo_tsz.c).
+// Spectra: p_gm(k, a) and p_gg(k, a) (m = matter, g = galaxies).
 //
 // Suffixes:
 //
@@ -182,8 +175,8 @@
 //
 // bias_norm measures how much of the consistency relation int b f dnu = 1
 // the finite mass range of the halo-model integrals covers; a halo-model
-// matter spectrum adds the rest, 1 - bias_norm, back as halos of mass M_min
-// (future_port_unfinished/halo_pmm.c). conc gives the NFW concentration,
+// matter spectrum can assign the rest, 1 - bias_norm, to halos of mass
+// M_min (Mead et al. 2020, App. A). conc gives the NFW concentration,
 // a function of nu for the default fit (of M and z for Duffy et al. 2008).
 
 
@@ -820,9 +813,9 @@ double conc(
 // stop at M_min, and f grows toward light halos. Below M_min = 1e4
 // M_sun/h, halos hold about 0.17 of the integral at z = 0 (0.28 at
 // z = 1) for a Planck-like cosmology, so I11_m(k -> 0) would be ~0.83
-// and P_2h -> 0.68 P_lin. The I11 sum of a halo-model matter spectrum
-// (future_port_unfinished/halo_pmm.c) adds the missing 1 - bias_norm(a)
-// back as halos of mass M_min; this function measures the shortfall.
+// and P_2h -> 0.68 P_lin. In the HMx prescription the missing
+// 1 - bias_norm(a) enters the I11 sum as halos of mass M_min.
+// This function measures the shortfall.
 //
 // At each a, the lower and upper peak heights are read from the cb
 // variance at M_min and M_max. Growth is mass dependent, so these two
@@ -1649,15 +1642,10 @@ double bgal(const int ni, const double a)
 // M/rho_m in the lensing matter window and r_200m's overdensity
 // definition refer to total matter. The galaxy spectra use b_gal times
 // the total nonlinear spectrum for their 2-halo term (DES convention).
-// The uncompiled halo-model matter spectrum in future_port_unfinished/
-// still needs its separate massive-neutrino terms before it can be used.
 //
 // The matter window:
 //
 //   matter    W_m = (M/rho_m) u(k|M),  u -> 1 at k -> 0   (c/H0)^3
-//
-// (the pressure windows of p_my and p_yy: the header of
-// future_port_unfinished/halo_tsz.c).
 //
 // A(a) = 1 - bias_norm(a) is the HMx correction (2005.00009 App. A) for
 // the halos below M_min, which hold about 17% of the bias-weighted matter
@@ -1681,8 +1669,8 @@ double bgal(const int ni, const double a)
 //   I02  = int dlnM dn/dlnM (M/rho_m)^2 u(k|M)^2
 //   I11  = int dlnM dn/dlnM b(nu) (M/rho_m) u(k|M) + A(a) u(k|M_min)
 //
-// (the halo-model matter spectrum p_mm itself is kept, not compiled, in
-// future_port_unfinished/halo_pmm.c):
+// These matter-spectrum equations illustrate the mass integrals. The
+// compiled builders below evaluate the galaxy spectra p_gm and p_gg.
 //
 // 1. Quadrature: the n-point Gauss-Legendre rule in ln M (exact for
 // polynomials of degree 2n - 1; n follows an
@@ -1753,13 +1741,10 @@ double bgal(const int ni, const double a)
 // Parameters:
 //   a   - a scale factor of the builder's a grid, 0 < a < 1
 //   k   - a wavenumber of the builder's k grid, (c/H0)^-1
-//   gas - must be 0: the gas tables (u_KS) and the y spectra that set 1
-//         are in future_port_unfinished/halo_tsz.c; 1 aborts
-//   hod - 1: the galaxy spectra (p_gm, p_gg) read ngal, bgal and
-//         Pdelta; 0: the I11 spectra (future_port_unfinished/) read
-//         bias_norm. p_gm and p_gg pass 1; ia_tables passes 0 (it reads
-//         neither table, and 1 would build the lens HOD tables, which
-//         abort when a lens bin's HOD is not set)
+//   gas - must be 0; the thermal-SZ gas profiles are unsupported
+//   hod - 1 warms the galaxy number density and Pdelta for p_gm and
+//         p_gg; 0 warms bias_norm. ia_tables passes 0 so it can run
+//         without a lens HOD.
 //
 // Returns:
 //   nothing
@@ -1789,10 +1774,7 @@ static void halo_warmup(
   }
 
   if (1 == gas) {
-    // the gas tables (u_KS) are not compiled: future_port_unfinished/
-    // halo_tsz.c holds them and this branch (its header)
-    log_fatal("halo_warmup: gas = 1, but the gas profiles are not compiled "
-              "(future_port_unfinished/halo_tsz.c)");
+    log_fatal("halo_warmup: gas = 1 requests unsupported thermal-SZ gas profiles");
     exit(1);
   }
 }

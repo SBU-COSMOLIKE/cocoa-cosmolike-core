@@ -438,9 +438,8 @@ corresponding evolving variance in nu. The measured concentration change is
 approximately ±20% cosmology dependence. This is a consistency prescription,
 not an independently calibrated neutrino concentration relation.
 
-The halo-model p_mm, p_my and p_yy sources remain in
-`future_port_unfinished/`, outside the compiled engine. Restoring thermal-SZ
-spectra requires cb halo statistics and the cold sigma_8(z) appropriate to
+The compiled galaxy spectra use the supplied nonlinear matter power.
+A thermal-SZ calculation would require cb halo statistics and the cold sigma_8(z) appropriate to
 the HMcode-2020 damping coefficient. Covariance-owned halo spectra have a
 separate physical contract.
 

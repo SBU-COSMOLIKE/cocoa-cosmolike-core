@@ -8,7 +8,7 @@ description: >-
   tomographic C_ell, halo models, HOD, 3PCF and fastnc, even without
   optimization work.
   Also covers cosmolike_notebook_utils (data-vector and covariance plotting,
-  CAMB and Fisher helpers), cocoa_testing.py, and each project's likelihoods,
+  CAMB and Fisher helpers), shared_test_units/, and each project's likelihoods,
   notebook wrappers, notebooks, tests and scripts.
 ---
 
@@ -105,7 +105,7 @@ maintenance skill. From this skill's directory the file is
 golden rules block above sits at its top too (anchor
 `#golden-rules-check-every-change-against-these`).
 
-- **Emulator accuracy and cheap FoM tests.** For `cocoa_testing.py` and the
+- **Emulator accuracy and cheap FoM tests.** For `shared_test_units/` and the
   shared Fisher helpers, read its section "Emulator accuracy and cheap FoM
   tests: keep their purposes separate" (anchor
   `#emulator-accuracy-and-cheap-fom-tests-keep-their-purposes-separate`):
@@ -560,9 +560,8 @@ threads, NLA 3x2pt, 2026-09-29): roman_real cosmolike 150 ms/step
   `-fassociative-math`) clang auto-vectorizes no FP loop, and says
   nothing about it: check `-Rpass=loop-vectorize` /
   `-Rpass-missed=loop-vectorize` remarks before believing a loop is
-  vectorized. SIMDe intrinsics do compile to vector instructions (verify
-  by disassembly; the `u_KS` S/Q sums, now in `future_port_unfinished/`:
-  `v4d` mul then add). SIMDe and scalar
+  vectorized. Verify the instructions emitted for SIMDe intrinsics by
+  disassembly. SIMDe and scalar
   may agree to ~1e-12 rather than bitwise when operation order changes.
   Keep the scalar comparison in the external test harness. Native fused
   operations that preserve order should still be checked bitwise.
@@ -846,9 +845,7 @@ for (int l=lmin; l<Ntable.LMAX; l++) {
 - `halo.c` — halo model: Tinker multiplicity and bias (`tinker_alpha`,
   `fnu`, `hb1nu`, `bias_norm`), the NFW profile (`u_nfw_c` on the f/G
   table), HOD tables (`hod_tables`: `ngal`, `bgal`), spectra `p_gm`/`p_gg`
-  (`p_mm`, `p_my`, `p_yy`, the KS gas profiles `u_KS`, `frac_bnd`,
-  `frac_ejc`, `u_y_ejc` and `u_c` are kept, not compiled, in
-  `future_port_unfinished/`). Every lazily built table
+  (galaxy–matter and galaxy–galaxy). Every lazily built table
   is warmed by `halo_warmup`. Numerics: `references/halo_numerics.md`.
 - `basics.c` — allocators, `zero*d`, interpolation utilities
   (`spline_coeffs_uniform` + direct-index Horner is the house spline;

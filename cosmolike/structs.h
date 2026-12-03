@@ -56,19 +56,16 @@ typedef struct
   double halo_m[2];       // halo.c mass range [RANGE_MIN, RANGE_MAX]
                           // (M_sun/h)
   double halo_sigma_min;  // sigma-table floor, including covariance tail
-  double halo_uks_c[2];   // u_KS concentration range [RANGE_MIN,
-                          // RANGE_MAX]; queries outside are clamped to it
-                          // (u_KS: future_port_unfinished/halo_tsz.c, not compiled)
+  double halo_uks_c[2];   // reserved u_KS concentration bounds
+                          // [RANGE_MIN, RANGE_MAX]
 } lim;
 
-// Slots of Ntable.halo_uks_n[]: coarse node counts of the u_KS tables
-// (both scaled by init_accuracy_boost; u_KS is in
-// future_port_unfinished/halo_tsz.c, not compiled)
+// Slots of Ntable.halo_uks_n[]: reserved u_KS coarse grid sizes.
+// init_accuracy_boost scales both counts.
 #define UKS_N_LNC 0     // ln c axis
 #define UKS_N_LNZ 1     // ln z axis
 #define NUKS_N 2
-// Slots of Ntable.halo_uks_m[]: dense refinement factors of the u_KS
-// coarse -> dense splines (future_port_unfinished/halo_tsz.c)
+// Slots of Ntable.halo_uks_m[]: reserved u_KS spline refinement factors.
 #define UKS_M_LNC2D 0   // ln c axis of the 2D table
 #define UKS_M_W 1       // w axis
 #define UKS_M_LNZ 2     // ln z axis
@@ -447,8 +444,7 @@ typedef struct
   //gas[8] = gas_sigma_star;
   //gas[9] = gas_lgT_w;
   //gas[10] = gas_f_H;
-  double gas[MAX_SIZE_ARRAYS]; // Compton-Y related variables (read only by
-                               // future_port_unfinished/halo_tsz.c, not compiled)
+  double gas[MAX_SIZE_ARRAYS]; // reserved Compton-y gas parameters
   // ---------------------------------------------------
   // HALO-MODEL INTRINSIC ALIGNMENT (Fortuna et al. 2021; halo.c)
   // ---------------------------------------------------
