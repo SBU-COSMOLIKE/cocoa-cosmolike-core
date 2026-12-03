@@ -574,7 +574,7 @@ def require_cocoa_environment():
 
 
 def _validate_test_threads():
-    """Require multiple workers for checks that exercise native thread scheduling."""
+    """Require at least two OpenMP threads per worker for race checks."""
     if (not REQUIRED_OMP_THREADS.isdecimal()
             or 2 > int(REQUIRED_OMP_THREADS)):
         raise ValueError(
@@ -603,7 +603,7 @@ def assert_omp_threads():
       nothing when OMP_NUM_THREADS equals REQUIRED_OMP_THREADS.
 
     Raises:
-      ValueError when the configured race-worker count is invalid.
+      ValueError when the configured OpenMP thread count per worker is invalid.
       RuntimeError when OMP_NUM_THREADS differs from that count.
     """
     # .get returns None when the variable is unset, so the error can

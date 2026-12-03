@@ -1,4 +1,4 @@
-# Shared data-vector checks
+# Shared project checks
 
 Project tests import `cocoa_testing` for the model builder, prediction
 comparisons and Fisher calculations. Each project supplies its likelihood
@@ -37,7 +37,8 @@ Activate Cocoa and run pytest from `cocoa/Cocoa`. The chosen project’s
 commands and reference data for that survey. The core guide walks through
 the LSST Y1 example. [Running the tests](../README.md#tests)
 
-Project workers read `COCOA_TEST_OMP_THREADS` at import (default four).
+`COCOA_TEST_OMP_THREADS` sets the number of OpenMP threads per worker
+(default four). Cocoa reads the setting when the package loads.
 Constructing a project test harness or running a race check requires an
 integer count of at least two. Independent plotting, covariance and
 redshift tools can run with one thread.

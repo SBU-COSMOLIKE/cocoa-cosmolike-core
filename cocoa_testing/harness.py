@@ -1062,7 +1062,7 @@ class CocoaTestHarness:
           paths derived from worker_file.
 
         Raises:
-          ValueError when the configured race-worker count is invalid.
+          ValueError when the configured OpenMP thread count per worker is invalid.
           TypeError when sequence_inputs is given but is not callable.
         """
         _validate_test_threads()

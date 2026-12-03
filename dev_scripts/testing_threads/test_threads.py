@@ -1,4 +1,4 @@
-"""Check race-worker settings and independent serial imports in fresh processes."""
+"""Check OpenMP thread selection and independent serial imports in fresh processes."""
 
 import os
 from pathlib import Path
@@ -27,11 +27,11 @@ def construct():
 
 
 class TestValidationThreads(unittest.TestCase):
-    """Check the chosen worker count before a race test can run."""
+    """Check the OpenMP thread count before a race test can run."""
 
     def run_python(
         self,
-        value,    # requested worker count, or None for the default four
+        value,    # OpenMP threads per worker, or None for the default four
         program,  # Python code to execute with this environment
     ):
         environment = dict(os.environ)
@@ -74,7 +74,7 @@ print(REQUIRED_OMP_THREADS)
                 self.assertEqual(result.stdout.strip(), expected)
 
     def test_invalid_count(self):
-        """Reject invalid counts at all independent race-worker entry points."""
+        """Reject invalid OpenMP thread counts at each race-check entry point."""
         program = CONSTRUCT + """
 from cocoa_testing import assert_omp_threads, own_process
 
