@@ -4656,12 +4656,14 @@ def _focused_native_inputs(
     controls = (
         "accuracyboost",
         "internal_accuracyboost",
-        "lmax",
         "kmax_boltzmann",
         "nonlimber_accuracyboost",
         "nonlimber_zmax",
         *NATIVE_NONLIMBER_KEYS,
     )
+    # Fourier band powers take their multipole range from the dataset.
+    if "lmax" in live or "lmax" in benchmark:
+        controls += ("lmax",)
     if "pk_z_refinement" in live or "pk_z_refinement" in benchmark:
         controls += ("pk_z_refinement",)
     for key in controls:
