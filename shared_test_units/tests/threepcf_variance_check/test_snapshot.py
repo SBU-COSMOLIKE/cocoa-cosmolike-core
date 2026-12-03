@@ -17,8 +17,7 @@ from scipy.optimize import brentq
 from scipy.special import gamma
 
 import cosmolike_des_3pcf_interface as compiled
-from covariance.test_physical_covariance import covariance_arguments
-from covariance.test_physical_covariance import make_covariance_model
+from covariance.test_physical_covariance import u as survey_utils
 
 
 def install_power(
@@ -533,8 +532,8 @@ def test_halo_only_and_fit_only():
 def test_covariance_consumes_exact_snapshot(adapter_name):
     """Both adapters use supplied variances and the correct mass derivative."""
     core = install_power()
-    model = make_covariance_model(compiled=compiled)
-    arguments = covariance_arguments()
+    model = survey_utils.make_covariance_model(compiled=compiled)
+    arguments = survey_utils.covariance_arguments()
     z = model.radial()["z"]
     snapshot = request_snapshot(
         core=core,
@@ -569,8 +568,8 @@ def test_covariance_consumes_exact_snapshot(adapter_name):
 def test_covariance_term_selection():
     """Replacing halo variances preserves the mean and non-halo contractions."""
     core = install_power()
-    model = make_covariance_model(compiled=compiled)
-    arguments = covariance_arguments()
+    model = survey_utils.make_covariance_model(compiled=compiled)
+    arguments = survey_utils.covariance_arguments()
     snapshot = request_snapshot(
         core=core,
         z=model.radial()["z"],
@@ -625,8 +624,8 @@ def refusal_case(name):
         print("VARIANCE_REQUEST_REACHED", flush=True)
         core.variance_snapshot(z=np.array(object=[1.0, 0.0]))
         return
-    model = make_covariance_model(compiled=compiled)
-    arguments = covariance_arguments()
+    model = survey_utils.make_covariance_model(compiled=compiled)
+    arguments = survey_utils.covariance_arguments()
     z = model.radial()["z"]
     snapshot = request_snapshot(
         core=core,

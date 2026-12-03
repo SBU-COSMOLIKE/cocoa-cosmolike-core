@@ -46,7 +46,7 @@ repository, select the revision before the allocator change and a fresh
 output directory:
 
 ```bash
-python dev_scripts/allocator_zero_check/run_checks.py \
+python shared_test_units/tests/allocator_zero_check/run_checks.py \
   --reference 2bc4500a9a55c1c4dcbe26952e0cfd658846fdc5 \
   --output /tmp/cosmolike_allocator_zero_check
 ```

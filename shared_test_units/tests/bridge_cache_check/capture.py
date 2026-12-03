@@ -62,7 +62,7 @@ def environment(
     os.environ["OMP_NUM_THREADS"] = str(threads)
     os.environ["OMP_THREAD_LIMIT"] = "6"
     # The theory packages (bacco_bispectrum, bihalofit) live in cosmolike_core.
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 
 def harness(*, project):

@@ -63,7 +63,7 @@ def capture(
             raise FileNotFoundError(path)
     sys.path.insert(0, str(interface))
     # The theory packages (bihalofit) live in cosmolike_core.
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
     import numpy as np
     import cosmolike_des_3pcf_interface as compiled
     # Load the harness by path, under the name the project tests use.

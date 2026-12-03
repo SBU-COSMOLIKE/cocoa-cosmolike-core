@@ -55,7 +55,7 @@ Triage when chi2 wobbles:
    is itself regenerated during the sequence does not pin one version.
 2. Compare the likelihood chi2 with the chi2 of the returned theory vector
    using the same installed likelihood state. The development check in
-   `dev_scripts/likelihood_state_check/` records these comparisons across
+   `shared_test_units/tests/likelihood_state_check/` records these comparisons across
    fresh processes, model orders, and one/four OpenMP threads.
 3. With inputs fixed, rerun at `OMP_NUM_THREADS=1`. Thread dependence helps
    locate a race, but agreement at one thread does not prove that one

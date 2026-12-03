@@ -102,7 +102,7 @@ live plans.
 
 ## Evidence and limits
 
-The focused validation lives in `dev_scripts/threepcf_fft_plan_check/`.
+The focused validation lives in `shared_test_units/tests/threepcf_fft_plan_check/`.
 Its build script copies the sources and the project's transform tests into
 a private directory before compiling. Only that copy substitutes external
 FFTW wrappers and registers lifecycle counters. Production source has no

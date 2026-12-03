@@ -79,7 +79,7 @@ Coordinate the CPU allocation with any other active numerical run.
 
 ```bash
 "${ROOTDIR:?}/.local/bin/python" \
-  dev_scripts/threepcf_fft_plan_check/build_validation.py \
+  shared_test_units/tests/threepcf_fft_plan_check/build_validation.py \
   --output /private/tmp/fftw_retained_3pcf_20261118/strict \
   --root "${ROOTDIR:?}" \
   --python "${ROOTDIR:?}/.local/bin/python" \
@@ -97,7 +97,7 @@ env OMP_NUM_THREADS=6 OMP_DYNAMIC=FALSE OPENBLAS_NUM_THREADS=1 \
 
 ```bash
 "${ROOTDIR:?}/.local/bin/python" \
-  dev_scripts/threepcf_fft_plan_check/build_validation.py \
+  shared_test_units/tests/threepcf_fft_plan_check/build_validation.py \
   --output /private/tmp/fftw_retained_3pcf_20261118/debug \
   --root "${ROOTDIR:?}" \
   --python "${ROOTDIR:?}/.local/bin/python" \

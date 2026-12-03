@@ -136,7 +136,7 @@ def plot_nz_four_reconstructions(
             linewidth=.8,
         )
         # The audit sampled every C reader densely on this SAME window
-        # (_sample_histogram_edge in cocoa_nz_testing.py). Draw those values
+        # (_sample_histogram_edge in shared_test_units/redshift.py). Draw those values
         # directly; another Python spline would alter the measured curves.
         plotted_values = [heights[left:right]]
         for curve_index in range(len(arms)):

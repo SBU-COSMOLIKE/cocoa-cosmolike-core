@@ -381,7 +381,7 @@ boundary could be responsible. Shared stencil samples mean these scaling
 checks are diagnostics, not independent statistical measurements.
 
 The official matter-emulator Fisher tests use this sequence through
-[`cocoa_testing.py`](../cocoa_testing.py). Their full base follows the
+[`shared_test_units/`](../shared_test_units/). Their full base follows the
 evaluate example's physical theory and ordinary numerical accuracy, with
 the requested fixed neutrino mass of 0.06 eV. Supported non-Limber early
 exits are set to zero throughout the Fisher calculation, since a moving

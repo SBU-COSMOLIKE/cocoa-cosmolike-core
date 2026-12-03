@@ -79,7 +79,7 @@ found):
 
     conda activate cocoapy311
     source start_cocoa.sh
-    python ./external_modules/code/cosmolike_core/dev_scripts/\\
+    python ./external_modules/code/cosmolike_core/shared_test_units/tests/\\
 bridge_state_check/check_bridge_state.py
 
 Optional arguments: --debug builds both extensions with UBSan;
@@ -210,8 +210,8 @@ BINNED = {
 def locate_repository():
     """Resolve the cosmolike_core and des_3pcf paths and validate them.
 
-    The script lives in cosmolike_core/dev_scripts/bridge_state_check/,
-    so the repository root is two levels up and the Cocoa root three more
+    The script lives in cosmolike_core/shared_test_units/tests/bridge_state_check/,
+    so the repository root is three levels up and the Cocoa root three more
     (Cocoa/external_modules/code/cosmolike_core). Every file the build
     needs is checked here, so a moved file fails with its path instead of
     as a make error.
@@ -225,7 +225,7 @@ def locate_repository():
       AssertionError naming the first missing file.
     """
     here = os.path.dirname(os.path.abspath(__file__))
-    core = os.path.dirname(os.path.dirname(here))
+    core = os.path.dirname(os.path.dirname(os.path.dirname(here)))
     cocoa = os.path.dirname(os.path.dirname(os.path.dirname(core)))
     project = os.path.join(
         cocoa,

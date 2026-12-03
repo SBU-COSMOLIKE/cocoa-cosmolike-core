@@ -186,7 +186,7 @@ the low-rank core) draw one cached Gauss-Legendre rule per panel,
 other ladder), rebuilt when `Ntable.random` changes. The ladder grows
 more slowly than the auto batches' doubling because each panel is one
 short, smooth stretch; `pair_quadrature_suite`
-(`cocoa_testing_suites.py`) sweeps it against a converged reference
+(`shared_test_units/suites.py`) sweeps it against a converged reference
 per project.
 
 ### Pair Limber batch

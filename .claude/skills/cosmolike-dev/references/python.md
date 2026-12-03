@@ -8,7 +8,7 @@ contract applies to every Python file committed to a Cosmolike repository:
 
 - `cosmolike_core`: `cosmolike_notebook_utils/` (the CAMB run, the
   data-vector plots, the response plots, the Fisher helpers) and
-  `cocoa_testing.py` (the test machinery);
+  `shared_test_units/` (the test machinery);
 - every project (`projects/<name>/`): `likelihood/*.py`, the notebook
   wrappers in `interface/`, `tests/*.py`, `scripts/*.py`, the `EXAMPLE_*.py`
   sampler scripts, and the code cells of the `EXAMPLE_*.ipynb` notebooks.
@@ -143,7 +143,7 @@ of:
 - a temporary file or directory;
 - a separate process whose files, arguments or environment are chosen
   before Python imports the code (the worker-subprocess pattern of
-  `cocoa_testing.py`).
+  `shared_test_units/`).
 
 Importing a module or binding an alias is not a monkey patch; replacing
 behavior through that alias is. Replacing a method on even one local

@@ -107,7 +107,7 @@ The lower bound matters because a single-thread run cannot exercise a
 race between OpenMP workers. This override does not establish numerical
 determinism by itself: cross-thread comparisons remain separate tests.
 Frozen reference metadata records the count that actually generated it.
-The import/validation checks are in `dev_scripts/testing_threads/`.
+The import/validation checks are in `shared_test_units/tests/test_threads.py`.
 
 ## The failure classes, with one example each
 
@@ -175,7 +175,7 @@ lists the commit that closed it.
 ## How to test it
 
 The test design is the **setting-sequence suite**: a shared factory
-(`setting_sequence_suite` in `cocoa_testing_suites.py`, next to
+(`setting_sequence_suite` in `shared_test_units/suites.py`, next to
 `accuracy_suite` and `pair_quadrature_suite`) that each project binds
 in `tests/data_vector/test_setting_sequences.py` with the shared
 catalog (`common_sequences`) plus its own sequences. For each
@@ -188,7 +188,7 @@ compared in-process vector must equal its fresh twin bit for bit
 is refusal, the in-process worker must abort with the named message.
 The operations, evaluators and reach checks are the `SEQUENCE_OPS`,
 `SEQUENCE_EVALUATORS` and `SEQUENCE_CHECKS` tables of
-`cocoa_testing.py`, next to `_sequence_worker`, which documents the
+`shared_test_units/`, next to `_sequence_worker`, which documents the
 two legs.
 
 **A sequence must reach the faulty path.** A sequence that does not

@@ -75,7 +75,7 @@ compiler and the gsl/fftw headers of the environment are found):
 
     conda activate cocoapy311
     source start_cocoa.sh
-    python ./external_modules/code/cosmolike_core/dev_scripts/\\
+    python ./external_modules/code/cosmolike_core/shared_test_units/tests/\\
 fft_parity_check/check_fft_parity.py
 
 Expected output: one PASS line per stage and a final line
@@ -153,8 +153,8 @@ KERNEL_TIMEOUT_SECONDS = 300
 def locate_repository():
     """Resolve the cosmolike_core paths this check compiles and validate them.
 
-    The script lives in cosmolike_core/dev_scripts/fft_parity_check/, so
-    the repository root is two directory levels up from this file. Every
+    The script lives in cosmolike_core/shared_test_units/tests/fft_parity_check/, so
+    the repository root is three levels above the script directory. Every
     source file is checked for existence before any build starts, so a
     moved file fails here with its path instead of as a compiler error.
 
@@ -167,7 +167,7 @@ def locate_repository():
       AssertionError naming the first missing file.
     """
     here = os.path.dirname(os.path.abspath(__file__))
-    core = os.path.dirname(os.path.dirname(here))
+    core = os.path.dirname(os.path.dirname(os.path.dirname(here)))
     paths = {
         "core": core,
         "basics": os.path.join(

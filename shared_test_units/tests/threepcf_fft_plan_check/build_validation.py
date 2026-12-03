@@ -40,7 +40,7 @@ def main():
     parser.add_argument("--debug", action="store_true")
     arguments = parser.parse_args()
     here = Path(__file__).resolve().parent
-    core = here.parents[1]  # The directory above dev_scripts/.
+    core = here.parents[2]  # The core repository above shared_test_units/.
     project = arguments.root / "projects" / "des_3pcf"
     output = arguments.output.resolve()
     root = arguments.root.resolve()
@@ -50,7 +50,7 @@ def main():
     source = output / "source"
     source.mkdir(exist_ok=True)
     hashes = {}
-    for folder in ("cosmolike", "log.c"):
+    for folder in ("cosmolike", "cfastpt", "log.c"):
         shutil.copytree(
             src=core / folder,
             dst=source / folder,
@@ -91,8 +91,8 @@ $(BUILD)/fftlog_3pcf.o: CPPFLAGS += -Dfftw_execute_dft_c2r=trace_execute_c2r
         handle.write(extra)
     tests = output / "tests" / "data_vector"
     tests.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(src=project / "tests" / "conftest.py",
-                 dst=tests.parent / "conftest.py")
+    for name in ("conftest.py", "cocoa_test_utils.py"):
+        shutil.copy2(src=project / "tests" / name, dst=tests.parent / name)
     for path in sorted((project / "tests" / "data_vector").glob(
             "test_transform*.py")):
         shutil.copy2(src=path, dst=tests / path.name)

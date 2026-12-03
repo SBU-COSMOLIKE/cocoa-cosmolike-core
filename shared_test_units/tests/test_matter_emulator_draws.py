@@ -29,7 +29,7 @@ import numpy as np
 import pytest
 from cobaya.yaml import yaml_dump
 
-from cocoa_testing import (
+from shared_test_units import (
     CocoaTestHarness,
     _inside_sigma8_window,
     _matter_emulator_focused_redraws,
@@ -268,8 +268,8 @@ def test_nmodels_current_info_keeps_example_settings(tmp_path):
     larger of the example's and HIGH_ACCURACY_CAMB_EXTRA_ARGS's value
     (kmax stays 60, above the pushed 50).
     """
-    from cocoa_testing import HIGH_ACCURACY_CAMB_EXTRA_ARGS
-    from cocoa_testing_suites import nmodels_current_info
+    from shared_test_units import HIGH_ACCURACY_CAMB_EXTRA_ARGS
+    from shared_test_units.suites import nmodels_current_info
 
     project = tmp_path / "toy_project"
     (project / "tests").mkdir(parents=True)

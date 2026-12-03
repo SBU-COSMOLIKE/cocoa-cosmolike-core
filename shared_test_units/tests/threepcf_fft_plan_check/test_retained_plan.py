@@ -15,7 +15,7 @@ import sys
 import numpy as np
 import pytest
 
-from test_transform import numpy_two_bessel, small_transform_inputs
+from test_transform import numpy_two_bessel, u as transform_utils
 
 
 def settings(case="baseline"):
@@ -327,7 +327,7 @@ def test_natural_plan_reuses_fft_pair_with_six_workers(compiled):
         phi,
         indices,
         multipoles,
-    ) = small_transform_inputs()
+    ) = transform_utils.small_transform_inputs()
     references = None
     try:
         for workers in (

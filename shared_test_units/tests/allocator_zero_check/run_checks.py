@@ -50,7 +50,7 @@ def main():
     )
     args = parser.parse_args()
     here = Path(__file__).resolve().parent
-    core = here.parent.parent
+    core = here.parents[2]
     required = [
         "ROOTDIR",
         "CONDA_PREFIX",

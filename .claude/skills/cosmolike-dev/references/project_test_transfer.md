@@ -30,14 +30,14 @@ silently checks the wrong survey, manufacturing false confidence.
 
 The suite is a thin project layer over four shared core modules:
 
-- **Shared harness** `cosmolike_core/cocoa_testing.py` (do not copy,
+- **Shared harness** `cosmolike_core/shared_test_units/` (do not copy,
   do not fork): environment guards (`require_cocoa_environment`,
   thread assertions), the frozen-state verifier, cobaya model
   construction, chi2 evaluation with worker subprocesses, the
   N-random-models mechanism, baryon-method machinery,
   CFASTPT-vs-FASTPT, EE2 and Halofit-vs-EE2 sweeps, the scaffolding
   helpers (`assert_aborts`, `own_process`), and report printing.
-- **Suite factories** `cosmolike_core/cocoa_testing_suites.py`: the
+- **Suite factories** `cosmolike_core/shared_test_units/suites.py`: the
   test CLASSES themselves. Each factory takes the project's shim
   module `u` plus a small data roster and returns a ready
   `unittest.TestCase` subclass (`example_suite`, `accuracy_suite`,
@@ -47,15 +47,15 @@ The suite is a thin project layer over four shared core modules:
   `cache_ladder_suite`). A project test file is a module docstring,
   the standard import stanza, and one binding such as
   `TestExample1CosmicShear = u.example_suite(u, name=..., ...)`.
-- **Freeze machinery** `cosmolike_core/cocoa_testing_freeze.py`:
+- **Freeze machinery** `cosmolike_core/shared_test_units/freeze.py`:
   `freeze_main` behind every `tests/generate_frozen_reference.py`,
   which keeps only the project's vector roster, mask-variant table
   and any extra step.
-- **Figure machinery** `cosmolike_core/cocoa_testing_figures.py` and
-  the n(z) cache checks `cosmolike_core/cocoa_nz_cache_testing.py`,
+- **Figure machinery** `cosmolike_core/shared_test_units/figures.py` and
+  the n(z) cache checks `cosmolike_core/shared_test_units/redshift_cache.py`,
   bound the same way.
 - **Project shim** `tests/cocoa_test_utils.py`: builds one
-  `cocoa_testing.CocoaTestHarness` from project data (worker_file,
+  `shared_test_units.CocoaTestHarness` from project data (worker_file,
   interface_module, EXAMPLES, TATT point, accuracy knobs, fastpt
   settings) and re-exports the core names (harness methods, printers,
   factories, `freeze_main`) as the single import surface the test

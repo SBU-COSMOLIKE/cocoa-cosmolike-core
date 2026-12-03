@@ -35,7 +35,7 @@ The tests:
     result table chains/<outroot>.txt already exists stops before it
     samples and leaves the table's bytes unchanged.
 
-Except for the comparison-candidate test, which calls cocoa_testing
+Except for the comparison-candidate test, which calls shared_test_units
 directly, each test runs the launcher in a separate Python process
 (subprocess), as a user would, and reads its output and the files it
 writes. Run this file with pytest from the activated Cocoa environment.
@@ -109,10 +109,10 @@ def test_emul2_rejects_camb_before_building_model(
         theory = the theory block of the input.
         reason = text the error message must contain.
     """
-    # parents[1] of this file is the cosmolike_core folder, where
+    # parents[2] of this file is the cosmolike_core folder, where
     # cocoa_hybrid_sampling.py lives; the child process runs there so that
     # the import finds it. The 10 s timeout bounds a run that would hang.
-    core = Path(__file__).resolve().parents[1]
+    core = Path(__file__).resolve().parents[2]
     config = {
         "likelihood": {"survey": {"use_emulator": 2}},
         "params": {"mnu": {"value": 0.06}},
@@ -147,7 +147,7 @@ def test_emul2_rejects_camb_before_building_model(
 def test_emul2_comparison_candidate_has_no_camb():
     """The same point can compare all-emulator theory with a CAMB reference.
 
-    _matter_emulator_candidate (cocoa_testing.py) copies a reference input
+    _matter_emulator_candidate (shared_test_units/) copies a reference input
     that uses CAMB and turns the copy into an EMUL2 input: CAMB is replaced
     by the three emulator theories (emulmps for the matter power and sigma8,
     emulbaosn for distances, emulrdrag for the sound horizon r_drag),
@@ -156,11 +156,11 @@ def test_emul2_comparison_candidate_has_no_camb():
     theory receives it. The asserts also check that the reference input is
     left unchanged.
     """
-    from cocoa_testing import _matter_emulator_candidate
+    from shared_test_units import _matter_emulator_candidate
 
-    # parents[4] of this file is the Cocoa root (cosmolike_core sits in
+    # parents[5] of this file is the Cocoa root (cosmolike_core sits in
     # external_modules/code/), where the emulator data folders live.
-    root = Path(__file__).resolve().parents[4]
+    root = Path(__file__).resolve().parents[5]
     info = {
         "likelihood": {"survey": {"use_emulator": 0, "non_linear_emul": 2}},
         "params": {
@@ -221,10 +221,10 @@ def test_emul2_comparison_candidate_rejects_camb_sources(
         use_emulator_switch = the comparison mode.
         source = the emulmps option set to camb.
     """
-    from cocoa_testing import _matter_emulator_candidate
+    from shared_test_units import _matter_emulator_candidate
 
-    # parents[4] of this file is the Cocoa root (see the test above).
-    root = Path(__file__).resolve().parents[4]
+    # parents[5] of this file is the Cocoa root (see the test above).
+    root = Path(__file__).resolve().parents[5]
     info = {
         "likelihood": {"survey": {"use_emulator": 0}},
         "params": {"As_1e9": {"value": 2.1, "drop": True}},
@@ -316,7 +316,7 @@ def test_profile_sampled_name(tmp_path):
                 raise AssertionError(f"Accepted invalid profile name {profile!r}")
         """,
     )
-    core = Path(__file__).resolve().parents[1]
+    core = Path(__file__).resolve().parents[2]
     command = [
         sys.executable,
         "-c",
@@ -343,7 +343,7 @@ def test_nautilus_effective_sample_target():
     likelihood calls) is 5000000; given explicit values, the parser keeps
     them. The other Nautilus tests rely on this to run with small budgets.
     """
-    core = Path(__file__).resolve().parents[1]
+    core = Path(__file__).resolve().parents[2]
     code = (
         "from pathlib import Path\n"
         "from cocoa_hybrid_sampling import parser_for\n"
@@ -422,7 +422,7 @@ def test_nautilus_posterior_output(
     }
     source = tmp_path / "input.yaml"
     source.write_text(yaml.safe_dump(config, sort_keys=False))
-    core = Path(__file__).resolve().parents[1]
+    core = Path(__file__).resolve().parents[2]
     # The regular launcher runs in its own interpreter and owns the Cobaya
     # model. The test supplies a cheap YAML instead of survey data.
     command = [
@@ -506,7 +506,7 @@ def test_nautilus_resumes_checkpoint(tmp_path):
     }
     source = tmp_path / "input.yaml"
     source.write_text(yaml.safe_dump(config, sort_keys=False))
-    core = Path(__file__).resolve().parents[1]
+    core = Path(__file__).resolve().parents[2]
     command = [
         sys.executable,
         "-c",
@@ -630,7 +630,7 @@ def test_minimize_refuses_a_leftover_result_table(tmp_path):
     chains.mkdir()
     leftover = chains / "analytic.txt"
     leftover.write_text("# x minus2_log_posterior\n0.0 0.0\n")
-    core = Path(__file__).resolve().parents[1]
+    core = Path(__file__).resolve().parents[2]
     command = [
         sys.executable,
         "-c",

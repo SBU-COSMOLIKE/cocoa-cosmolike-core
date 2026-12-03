@@ -9,7 +9,7 @@ import unittest
 
 # Construct the public project object without loading an interface or data.
 CONSTRUCT = """
-from cocoa_testing import CocoaTestHarness
+from shared_test_units import CocoaTestHarness
 
 def construct():
     return CocoaTestHarness(
@@ -58,7 +58,7 @@ class TestValidationThreads(unittest.TestCase):
     def test_default_and_override(self):
         """Use four by default and honor an explicit six-thread run."""
         program = CONSTRUCT + """
-from cocoa_testing import REQUIRED_OMP_THREADS, assert_omp_threads
+from shared_test_units import REQUIRED_OMP_THREADS, assert_omp_threads
 construct()
 assert_omp_threads()
 print(REQUIRED_OMP_THREADS)
@@ -76,7 +76,7 @@ print(REQUIRED_OMP_THREADS)
     def test_invalid_count(self):
         """Reject invalid OpenMP thread counts at each race-check entry point."""
         program = CONSTRUCT + """
-from cocoa_testing import assert_omp_threads, own_process
+from shared_test_units import assert_omp_threads, own_process
 
 @own_process("unused.py")
 def isolated(test):
@@ -116,14 +116,14 @@ for check in (
     def test_serial_helpers(self):
         """Loading standalone plots, forecasts and redshift checks permits one thread."""
         program = """
-import cocoa_covariance_testing
-import cocoa_nz_cache_testing
-import cocoa_nz_figures
-import cocoa_nz_study
-import cocoa_nz_testing
-import cocoa_testing_figures
-import cocoa_testing_freeze
-import cocoa_testing_suites
+import shared_test_units.covariance
+import shared_test_units.redshift_cache
+import shared_test_units.redshift_figures
+import shared_test_units.redshift_study
+import shared_test_units.redshift
+import shared_test_units.figures
+import shared_test_units.freeze
+import shared_test_units.suites
 """
         result = self.run_python(value="1", program=program)
         self.assertEqual(

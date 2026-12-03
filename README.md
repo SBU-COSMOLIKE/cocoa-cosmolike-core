@@ -189,20 +189,19 @@ comments define their inputs, units and equations.
 | [cfastpt/](cfastpt/) | C implementation of FAST-PT mode-coupling integrals. |
 | [cosmolike_notebook_utils/](cosmolike_notebook_utils/) | Shared cosmology preparation, plotting, Fisher and covariance tools. |
 | [cocoa_hybrid_sampling.py](cocoa_hybrid_sampling.py) | Shared CPU/MPI hybrid minimization, profiles and Nautilus entry points, reading each project's evaluate YAML. |
-| [cocoa_testing/](cocoa_testing/README.md) | Shared harness of the project test suites: frozen-state loading, worker processes and the measurement helpers. |
-| [cocoa_testing/suites.py](cocoa_testing/suites.py) | Factories that build the shared test classes for one project; their docstrings are the test reports' documentation. |
-| [cocoa_testing/freeze.py](cocoa_testing/freeze.py) | The freeze generator behind each project's `tests/generate_frozen_reference.py`: it writes the frozen references the tests compare against. |
-| [cocoa_testing/figures.py](cocoa_testing/figures.py) | The shared diagnostic figures of the data-vector checks (photo-z conventions, N-random-models). |
-| [cocoa_testing/covariance.py](cocoa_testing/covariance.py) | The shared per-project covariance forecast check. |
-| [cocoa_testing/redshift.py](cocoa_testing/redshift.py), [cocoa_testing/redshift_study.py](cocoa_testing/redshift_study.py), [cocoa_testing/redshift_figures.py](cocoa_testing/redshift_figures.py), [cocoa_testing/redshift_cache.py](cocoa_testing/redshift_cache.py) | The n(z) reconstruction comparison, its opt-in study driver and figures, and the n(z) selection cache round-trip checks. |
+| [shared_test_units/](shared_test_units/README.md) | Shared harness of the project test suites: frozen-state loading, worker processes and the measurement helpers. |
+| [shared_test_units/suites.py](shared_test_units/suites.py) | Factories that build the shared test classes for one project; their docstrings are the test reports' documentation. |
+| [shared_test_units/freeze.py](shared_test_units/freeze.py) | The freeze generator behind each project's `tests/generate_frozen_reference.py`: it writes the frozen references the tests compare against. |
+| [shared_test_units/figures.py](shared_test_units/figures.py) | The shared diagnostic figures of the data-vector checks (photo-z conventions, N-random-models). |
+| [shared_test_units/covariance.py](shared_test_units/covariance.py) | The shared per-project covariance forecast check. |
+| [shared_test_units/redshift.py](shared_test_units/redshift.py), [shared_test_units/redshift_study.py](shared_test_units/redshift_study.py), [shared_test_units/redshift_figures.py](shared_test_units/redshift_figures.py), [shared_test_units/redshift_cache.py](shared_test_units/redshift_cache.py) | The n(z) reconstruction comparison, its opt-in study driver and figures, and the n(z) selection cache round-trip checks. |
 | [log.c/](log.c/README.md) | C logging library. |
-| [dev_scripts/](dev_scripts/) | Source-comment and function-header checks. |
-| [future_port_unfinished/](future_port_unfinished/) | Uncompiled matter/tSZ halo work and experimental analytic Fisher derivatives. |
+| [dev_scripts/](dev_scripts/README.md) | Source maintenance tools, redshift reconstruction studies and saved validation records. |
 
 The testing modules divide the work in one direction: a project's
 `tests/cocoa_test_utils.py` shim supplies its survey configuration, the
-shared factories in `cocoa_testing/suites.py` construct the test classes
-from it, and `cocoa_testing/harness.py` runs each model build in a worker process
+shared factories in `shared_test_units/suites.py` construct the test classes
+from it, and `shared_test_units/harness.py` runs each model build in a worker process
 that owns the initialized compiled state. Ordinary `pytest` runs only
 read the stored references; `tests/generate_frozen_reference.py`
 deliberately replaces them, and nothing else writes them.
@@ -529,7 +528,7 @@ or external study directory is required.
 ### The project forecast check <a name="cov_forecast_check"></a>
 
 Every other project's covariance sector runs one shared check,
-[cocoa_testing/covariance.py](cocoa_testing/covariance.py)'s
+[shared_test_units/covariance.py](shared_test_units/covariance.py)'s
 `check_project_forecast`, against its own galaxy/shear forecast adapter
 and compiled bindings, using the project's redshift files and catalog
 inputs with small numerical grids and a few measured rows:
@@ -557,9 +556,9 @@ covariance check.
 
 A data-vector-only build reports skips for the optional covariance tests.
 Each project separates `tests/data_vector` from `tests/covariance`.
-[cocoa_testing/](cocoa_testing/README.md) supplies the data-vector test machinery;
+[shared_test_units/](shared_test_units/README.md) supplies the data-vector test machinery;
 project `tests/cocoa_test_utils.py` files supply their configurations.
-[cocoa_testing/covariance.py](cocoa_testing/covariance.py) checks each
+[shared_test_units/covariance.py](shared_test_units/covariance.py) checks each
 project's galaxy/shear forecast adapter with small measured subsets.
 The independent component references remain in LSST Y1's covariance tests.
 
@@ -614,7 +613,7 @@ who knows one suite knows them all:
 | `test_pair_quadrature.py` | the [pair-quadrature ladder](#dv_thin_bins), where the project measures cross-bin pair spectra |
 | `test_cache_consistency.py` | the [sector-ladder cache check](#dv_cache_ladder) |
 | `test_setting_sequences.py` | the [setting-sequence checks](#dv_sequences): settings changed in one process against a fresh process |
-| `test_nz_cache_roundtrip.py` | the shared [n(z) selection cache round trips](cocoa_testing/redshift_cache.py) |
+| `test_nz_cache_roundtrip.py` | the shared [n(z) selection cache round trips](shared_test_units/redshift_cache.py) |
 | `test_scale_cut_diagnostics.py` | the notebook scale-cut diagnostics, where the project ships them |
 | `test_emul2.py` | the hybrid-emulator advisories, where the project ships trained emulators |
 
@@ -1000,7 +999,7 @@ frozen-reference check on the default, and a bit-identical round trip
 back to the default. The n(z) reconstruction switch has its own
 [shared study](cosmolike_notebook_utils/README.md#nz_study) and a
 routine cache round-trip test
-([cocoa_testing/redshift_cache.py](cocoa_testing/redshift_cache.py)).
+([shared_test_units/redshift_cache.py](shared_test_units/redshift_cache.py)).
 
 ### Non-Limber checks <a name="dv_nonlimber"></a>
 
@@ -1255,9 +1254,7 @@ transfer that paper's validation to an arbitrary survey configuration.
 
 Cluster-specific state and extensions live in the `_cluster` files.
 They use shared cosmology and halo readers while keeping cluster sample
-selection separate from the ordinary galaxy/source code. The unfinished
-matter and thermal Sunyaev–Zel'dovich work in `future_port_unfinished/`
-is not part of the compiled cluster or 3x2pt prediction.
+selection separate from the ordinary galaxy/source code.
 
 ## FAQ: Which units do the interfaces use? <a name="units"></a>
 

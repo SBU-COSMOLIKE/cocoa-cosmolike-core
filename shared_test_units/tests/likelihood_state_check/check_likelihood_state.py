@@ -9,7 +9,7 @@ by passing the returned theory vector to the same compiled calculation.
 
 Run from a started Cocoa environment, with an unused output directory:
 
-    python dev_scripts/likelihood_state_check/check_likelihood_state.py \
+    python shared_test_units/tests/likelihood_state_check/check_likelihood_state.py \
         --build /absolute/path/to/lsst/interface --output /tmp/state_check
 
 Ten fresh processes alternate one and four OpenMP threads and two case
@@ -111,7 +111,7 @@ def run_worker(
         AssertionError if a likelihood statistic differs from its vector's
         statistic, or if a repeated evaluation changes either result.
     """
-    core = Path(__file__).resolve().parents[2]
+    core = Path(__file__).resolve().parents[3]
     tests = output / "inputs" / "tests"
     sys.path.insert(0, str(core))
     sys.path.insert(0, str(tests))
