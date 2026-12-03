@@ -41,7 +41,7 @@ def has_oneloop_bias(settings):
     """
     for name in ("bias2", "bias_s2"):
         values = np.asarray(settings.get(name, 0.0), dtype=float)
-        if np.any(values != 0.0):
+        if np.any(0.0 != values):
             return True
     return False
 
@@ -65,7 +65,7 @@ def observable_rows(
         int32 [nobservable,3] array, columns (probe,A,B). Probe IDs are
         0 xi+, 1 xi-, 2 gamma_t and 3 w(theta).
     """
-    if nlens < 1 or nsource < 1:
+    if 1 > nlens or 1 > nsource:
         raise ValueError("the 3x2pt layout requires lens and source bins")
 
     # An out-of-range pair would match no row and be ignored silently, so
@@ -233,11 +233,11 @@ def project_connected(
         cNG covariance, retaining the supplied signed contributions.
     """
     indices = np.asarray(rows)
-    if (indices.ndim != 2 or indices.shape[1] != 3
+    if (2 != indices.ndim or 3 != indices.shape[1]
             or not np.issubdtype(indices.dtype, np.integer)):
         raise ValueError("rows must be an integer [nobservable,3] array")
     probes = indices[:, 0]
-    if np.any(probes < 0) or np.any(probes > 3):
+    if np.any(0 > probes) or np.any(3 < probes):
         raise ValueError("row probe IDs must lie in 0..3")
     return interface.covariance_project_connected(
         probes=np.ascontiguousarray(probes, dtype=np.int32),
@@ -281,9 +281,9 @@ def _matter_covariance_tables(
         long_power [nstate,mask_nell] in (c/H0)^3. Arrays are owned. No
         file, catalog normalization or matrix-positivity repair is applied.
     """
-    if settings["mnu"] != 0.0:
+    if 0.0 != settings["mnu"]:
         raise ValueError("matter covariance tables require mnu=0")
-    if not np.isfinite(settings["response_step"]) or settings["response_step"] <= 0:
+    if not np.isfinite(settings["response_step"]) or 0 >= settings["response_step"]:
         raise ValueError("response_step must be finite and positive")
 
     # Output tables, filled one radial shell (node) at a time below.
@@ -494,7 +494,7 @@ def _matter_covariance_tables(
                 linear=True,
             )
             # Report every 32nd shell, which keeps the progress output short.
-            if progress is not None and node % 32 == 0:
+            if progress is not None and 0 == node % 32:
                 progress(node+1, nnode)
     return {
         "projected": projected,
@@ -642,18 +642,18 @@ def _survey_covariance(
     """
     # The halo matter model is defined only for mnu=0, and the centered
     # response derivative needs a positive step.
-    if settings["mnu"] != 0.0:
+    if 0.0 != settings["mnu"]:
         raise ValueError("the full halo matter model currently requires mnu=0")
-    if not np.isfinite(settings["response_step"]) or settings["response_step"] <= 0:
+    if not np.isfinite(settings["response_step"]) or 0 >= settings["response_step"]:
         raise ValueError("response_step must be finite and positive")
 
     # Rows are integer (probe,A,B) triplets. Fourier space has no xi- row:
     # one E-mode spectrum already supplies both real-space shear correlations.
-    if rows.ndim != 2 or rows.shape[1] != 3 or rows.dtype.kind not in "iu":
+    if 2 != rows.ndim or 3 != rows.shape[1] or rows.dtype.kind not in "iu":
         raise ValueError("rows must contain integer (probe,A,B) triplets")
-    if space == "fourier" and np.any(rows[:, 0] == 1):
+    if "fourier" == space and np.any(1 == rows[:, 0]):
         raise ValueError("Fourier rows must omit xi-: retain E-E only once")
-    if np.any(rows < 0) or np.any(rows[:, 0] > 3):
+    if np.any(0 > rows) or np.any(3 < rows[:, 0]):
         raise ValueError("field IDs must be nonnegative and probe IDs in 0..3")
 
     # Stage timing. checkpoint is a closure: it reads started, stages and
@@ -677,16 +677,16 @@ def _survey_covariance(
     # observables. Building one complete snapshot keeps these correlations
     # consistent across every covariance block.
     ell_max = settings["ell_max"]
-    if space == "fourier":
+    if "fourier" == space:
         # Unlike a real-space transform, a measured band ends at a fixed
         # multipole. Refinement must not change which modes it measures.
         first_band = np.asarray(settings["band_first"])
         last_band = np.asarray(settings["band_last"])
-        if (first_band.ndim != 1 or len(first_band) == 0
+        if (1 != first_band.ndim or 0 == len(first_band)
                 or last_band.shape != first_band.shape
                 or first_band.dtype.kind not in "iu"
                 or last_band.dtype.kind not in "iu"
-                or np.any(first_band < 2)
+                or np.any(2 > first_band)
                 or np.any(last_band < first_band)):
             raise ValueError("need matching integer bands with 2<=first<=last")
         ell_max = int(np.max(last_band))
@@ -721,7 +721,7 @@ def _survey_covariance(
     # SSC and cNG below give each lens field its density window only, so a
     # nonzero lens magnification window is rejected. Noise and row field
     # IDs must address the fields the interface was initialized with.
-    if np.any(base[1, :nlens] != 0.0):
+    if np.any(0.0 != base[1, :nlens]):
         raise ValueError("this separable survey assembly needs zero magnification")
     if len(noise) != base.shape[1]:
         raise ValueError("noise count must match the initialized field count")
@@ -770,14 +770,14 @@ def _survey_covariance(
     # in the core). The C code adds the Limber one-loop terms to every
     # spectrum with a lens field; the SSC snapshot above keeps linear bias.
     oneloop = has_oneloop_bias(settings)
-    if model["ia"] != "none" or rsd or oneloop:
+    if "none" != model["ia"] or rsd or oneloop:
         snapshot = limber_spectra(
             interface=interface,
             ell=ell,
             a_edges=settings["a_edges"],
             nquad=settings["radial_nquad"],
             nwindow=settings["nwindow"],
-            include_ia=model["ia"] != "none",
+            include_ia="none" != model["ia"],
             include_rsd=rsd,
             linear=False,
             include_oneloop=oneloop,
@@ -799,7 +799,7 @@ def _survey_covariance(
             a_edges=np.ascontiguousarray(settings["a_edges"]),
             nquad=settings["radial_nquad"],
             nwindow=settings["nwindow"],
-            include_ia=model["ia"] != "none",
+            include_ia="none" != model["ia"],
             include_rsd=rsd,
             linear=False,
             nonlimber_lmax=cutoff,
@@ -816,7 +816,7 @@ def _survey_covariance(
     # default real-space transfer.
     b_signal = snapshot.get("b_spectra")
     source_factor = None
-    if space == "real":
+    if "real" == space:
         # The core angular transforms carry an additional source-leg
         # factor relative to unit-normalized Wigner kernels. Preserve that
         # real-space convention in the mean, G, SSC and cNG together.
@@ -861,7 +861,7 @@ def _survey_covariance(
     )
     # Fourier space keeps this empty array: it has no pair-area term.
     pair_area = np.empty(0)
-    if space == "real":
+    if "real" == space:
         # Bin-averaged spin kernels [4,nbin,ell_max+1] for xi+, xi-, gamma_t
         # and w, with columns ell = 0..ell_max.
         operators = interface.covariance_realspace_operator(
@@ -933,7 +933,7 @@ def _survey_covariance(
     # A block covariance needs crossed spectra, including lens cross bins
     # absent from the data vector. The snapshot retains that full matrix.
     tick = time.perf_counter()
-    if space == "real":
+    if "real" == space:
         # **b_options passes b_spectra=... only when TATT B modes exist; an
         # empty dict adds no keyword, so the call then omits b_spectra.
         b_options = {}
@@ -974,7 +974,7 @@ def _survey_covariance(
     # and fields their (A,B) pairs as [nrow,2].
     for probe in range(4):
         selected = np.flatnonzero(rows[:, 0] == probe)
-        if len(selected) == 0:
+        if 0 == len(selected):
             continue
         fields = rows[selected, 1:]
         # Paired index arrays pick C_AB(ell) for each selected (A,B) row;
@@ -983,8 +983,8 @@ def _survey_covariance(
         gaussian_power = signal[:, fields[:, 0], fields[:, 1]].T.copy()
         # xi+ projects C_EE+C_BB and xi- projects C_EE-C_BB, so TATT B modes
         # enter with opposite signs. Fourier rows are E-mode only.
-        if b_signal is not None and space == "real" and probe in (0, 1):
-            sign = 1.0 if probe == 0 else -1.0
+        if b_signal is not None and "real" == space and probe in (0, 1):
+            sign = 1.0 if 0 == probe else -1.0
             gaussian_power += sign*b_signal[:, fields[:, 0], fields[:, 1]].T
         gaussian_signal[selected] = interface.covariance_project(
             left=np.ascontiguousarray(gaussian_power),

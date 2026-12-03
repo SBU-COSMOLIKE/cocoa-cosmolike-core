@@ -35,7 +35,7 @@ def cap_mask(
     cos(theta) from cos(R) to 1. The Legendre recurrence gives J_L in
     closed form, so C_L = pi*J_L^2.
     """
-    if not 0 < area_sr <= 4*np.pi or ell_max < 0:
+    if not 0 < area_sr <= 4*np.pi or 0 > ell_max:
         raise ValueError("require a positive sky area <= 4*pi and ell_max >= 0")
     edge = 1-area_sr/(2*np.pi)
     polynomial = np.empty(ell_max+2)

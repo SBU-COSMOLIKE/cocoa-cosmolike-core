@@ -87,12 +87,12 @@ def test_window_draws_keep_failures():
         ),
         n_models=6,
     )
-    assert kept[0]["s8"] == 0.7
+    assert 0.7 == kept[0]["s8"]
     assert np.isnan(kept[1]["s8"])
     assert kept[2]["loglike"] == -np.inf
     assert kept[3].get("fail") and kept[4].get("no_derived")
-    assert kept[5]["s8"] == 0.6
-    assert discarded == 3
+    assert 0.6 == kept[5]["s8"]
+    assert 3 == discarded
 
 
 def test_window_draws_cap():
@@ -117,7 +117,7 @@ def test_window_draws_cap():
             ),
             n_models=2,
         )
-    assert len(calls) == 40
+    assert 40 == len(calls)
 
 
 def test_focused_redraws_stay_inside():
@@ -171,15 +171,15 @@ def test_focused_redraws_stay_inside():
         lambda point: True,
         np.random.default_rng([137, 2]),
     )
-    assert len(kept) == 40
-    assert draws > 40
+    assert 40 == len(kept)
+    assert 40 < draws
     for point in kept:
         for name in columns:
             prior = info["params"][name]["prior"]
             assert prior["min"] <= point[name] <= prior["max"]
-        assert point["omegab"] * (point["H0"] / 100) ** 2 < 0.035
-        assert point["w"] >= -1.35 and point["w0pwa"] <= -0.7
-        assert point["ns"] == 0.97
+        assert 0.035 > point["omegab"] * (point["H0"] / 100) ** 2
+        assert -1.35 <= point["w"] and -0.7 >= point["w0pwa"]
+        assert 0.97 == point["ns"]
 
 
 class ToyHarness(CocoaTestHarness):
@@ -228,7 +228,7 @@ def test_nmodels_box_override_skips_unsampled():
         seed=7,
     )
     assert all(0.2 <= point["x"] <= 0.3 for point in points)
-    assert all(point["z"] == 0.1 for point in points)
+    assert all(0.1 == point["z"] for point in points)
     assert all("y" not in point for point in points)
     with pytest.raises(ValueError, match="inside the frozen box"):
         harness.nmodels_points(
@@ -315,8 +315,8 @@ def test_nmodels_current_info_keeps_example_settings(tmp_path):
     for key, value in example_camb.items():
         assert camb[key] == value, f"ordinary CAMB {key} = {camb[key]}, example {value}"
     options = ordinary["likelihood"]["toy.survey"]
-    assert options["IA_model"] == 1, "the ordinary side must keep the example's TATT"
-    assert options["accuracyboost"] == 1.0 and options["integration_accuracy"] == 0
+    assert 1 == options["IA_model"], "the ordinary side must keep the example's TATT"
+    assert 1.0 == options["accuracyboost"] and 0 == options["integration_accuracy"]
     assert options["print_datavector"] is False
 
     pushed, _ = nmodels_current_info(
@@ -330,5 +330,5 @@ def test_nmodels_current_info_keeps_example_settings(tmp_path):
     for key, value in expected.items():
         assert camb[key] == value, f"pushed CAMB {key} = {camb[key]}, expected {value}"
     options = pushed["likelihood"]["toy.survey"]
-    assert options["IA_model"] == 1, "the pushed side must keep the example's TATT model"
-    assert options["accuracyboost"] == 3.0 and options["integration_accuracy"] == 4
+    assert 1 == options["IA_model"], "the pushed side must keep the example's TATT model"
+    assert 3.0 == options["accuracyboost"] and 4 == options["integration_accuracy"]

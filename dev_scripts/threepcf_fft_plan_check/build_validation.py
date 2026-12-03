@@ -69,7 +69,7 @@ def main():
     entry = (project / "interface" / "interface.cpp").read_text()
     entry = '#include "trace_fftw.hpp"\n' + entry
     marker = "  cosmolike_interface::bind_threepcf(module);"
-    if entry.count(marker) != 1:
+    if 1 != entry.count(marker):
         raise RuntimeError("Private registration marker must occur once")
     entry = entry.replace(marker, "  bind_fftw_trace(module);\n" + marker)
     (interface / "interface.cpp").write_text(entry)
@@ -131,5 +131,5 @@ $(BUILD)/fftlog_3pcf.o: CPPFLAGS += -Dfftw_execute_dft_c2r=trace_execute_c2r
     )
 
 
-if __name__ == "__main__":
+if "__main__" == __name__:
     main()

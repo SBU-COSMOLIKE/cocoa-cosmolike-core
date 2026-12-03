@@ -350,7 +350,7 @@ def get_camb_cosmology(
     lnPL_cb = np.log(PKL_cb.P(z_interp_2D, k_grid).flatten(order='F'))
     lnPL_cb = lnPL_cb + np.log((H0/100.0)**3)
 
-    if non_linear_emul == 1:
+    if 1 == non_linear_emul:
         # imported only on this branch: EuclidEmulator2 prints a
         # warning banner at import time, and the halofit-only branch
         # should not pay it
@@ -372,7 +372,7 @@ def get_camb_cosmology(
         # 10^0.973 = 9.40 h/Mpc
         kbt, tmp_bt = euclidemu2.get_boost(
             params,
-            z_interp_2D[z_interp_2D < 10.0],
+            z_interp_2D[10.0 > z_interp_2D],
             10**np.linspace(
                 -2.0589,
                 0.973,
@@ -395,9 +395,9 @@ def get_camb_cosmology(
         # boolean-mask assignment: every column whose k (in h/Mpc)
         # sits below EE2's trained range gets ln(boost) = 0, a boost
         # of 1, so the nonlinear spectrum equals the linear one there
-        tmp[:,10**(log10k_interp_2D-np.log10(H0/100)) < 8.73e-3] = 0.0
+        tmp[:,8.73e-3 > 10**(log10k_interp_2D-np.log10(H0/100))] = 0.0
         lnbt = np.zeros((len_z_interp_2D, len_log10k_interp_2D))
-        lnbt[z_interp_2D < 10.0, :] = tmp
+        lnbt[10.0 > z_interp_2D, :] = tmp
         # halofit on every redshift first
         lnPNL = np.log(
             PKNL.P(z_interp_2D, np.power(10.0, log10k_interp_2D)).flatten(
@@ -412,7 +412,7 @@ def get_camb_cosmology(
         # adds a length-1 axis so the z condition broadcasts across
         # every k column of the reshaped tables
         lnPNL = np.where(
-            (z_interp_2D<10)[:,None],
+            (10 > z_interp_2D)[:,None],
             lnPL.reshape(
                 len_z_interp_2D,
                 len_log10k_interp_2D,
@@ -426,7 +426,7 @@ def get_camb_cosmology(
         ).ravel(
             order='F',
         )
-    elif non_linear_emul == 2:
+    elif 2 == non_linear_emul:
         lnPNL = np.log(
             PKNL.P(z_interp_2D, np.power(10.0, log10k_interp_2D)).flatten(
                 order='F',

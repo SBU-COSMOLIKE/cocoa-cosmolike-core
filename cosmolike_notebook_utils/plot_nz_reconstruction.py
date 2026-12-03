@@ -59,7 +59,7 @@ def plot_nz_four_reconstructions(
     rows = report["probability_audit"]["rows"]
     originals = []
     for row in rows:
-        if row["arm"] == "original":
+        if "original" == row["arm"]:
             originals.append(row)
     # 1. Choose one tomographic distribution using the ORIGINAL cubic's
     # all-cell redistribution score. This highlights where that interpretation

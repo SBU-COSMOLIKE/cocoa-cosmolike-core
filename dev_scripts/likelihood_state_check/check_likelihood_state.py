@@ -205,8 +205,8 @@ def run_worker(
             np.save(folder / f"{tag}_{repeat}.npy", vector)
         model.close()
     for pool in threadpool_info():
-        if pool["user_api"] == "blas":
-            assert pool["num_threads"] == 1, pool
+        if "blas" == pool["user_api"]:
+            assert 1 == pool["num_threads"], pool
     assert verify_snapshot(tests=tests) == expected["files"]
     assert file_hash(Path(native.__file__)) == expected["binary_sha256"]
     (folder / "results.json").write_text(json.dumps(records, indent=2) + "\n")
@@ -244,7 +244,7 @@ def main():
         help=argparse.SUPPRESS,
     )
     args = parser.parse_args()
-    if args.runs < 4:
+    if 4 > args.runs:
         parser.error("--runs must be at least 4 to test both orders and threads")
     cocoa = Path(os.environ["ROOTDIR"]).resolve()
     args.build = args.build.resolve()
@@ -271,7 +271,7 @@ def main():
     reports = []
     for worker in range(args.runs):
         # Pairs of orders at one thread, then the same pair at four threads.
-        threads = 1 if (worker // 2) % 2 == 0 else 4
+        threads = 1 if 0 == (worker // 2) % 2 else 4
         environment = dict(os.environ)
         blas_variables = (
             "OPENBLAS_NUM_THREADS",
@@ -332,5 +332,5 @@ def main():
         print(f"Process {worker + 1}/{args.runs}: exact agreement", flush=True)
 
 
-if __name__ == "__main__":
+if "__main__" == __name__:
     main()

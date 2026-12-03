@@ -256,7 +256,7 @@ def plot_response_function(
                 sel = idx[j]
             # 4D: tomographic-pair probes, diagonal (i, i);
             # 3D: single-bin-index probes, bin i directly
-            y = resp[:, sel, i, i] if resp.ndim == 4 else resp[:, sel, i]
+            y = resp[:, sel, i, i] if 4 == resp.ndim else resp[:, sel, i]
             if normalize:
                 # display shape normalization only (peak 1): see the
                 # normalize argument for what this does not preserve
@@ -265,7 +265,7 @@ def plot_response_function(
             # color's brightness and the dash factor up to
             # 0.9 + 1.2*1*2 = 3.3 for the brightest short-dash line
             lw = 0.9 + 1.2*_luminance(c)*_style_factor(ls)
-            if i == 0:
+            if 0 == i:
                 # label only the first dash pattern, so the legend
                 # shows one entry per slice instead of ntomo copies
                 plt.plot(
@@ -287,7 +287,7 @@ def plot_response_function(
     plt.xlabel("k [h/Mpc]", fontsize=xaxislabelsize)
     ax = plt.gca()
     ax.set_xscale("log")
-    if xtickformat == "scalar":
+    if "scalar" == xtickformat:
         ax.xaxis.set_major_formatter(mticker.ScalarFormatter())
     else:
         # FuncFormatter calls the lambda with (tick value, tick

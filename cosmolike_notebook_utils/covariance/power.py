@@ -51,27 +51,27 @@ def refine_power_tables(
     # refinement=True silently meaning one would hide a user mistake.
     if (isinstance(refinement, (bool, np.bool_))
             or not isinstance(refinement, (int, np.integer))
-            or refinement < 1):
+            or 1 > refinement):
         raise ValueError("power refinement must be a positive integer")
 
     # dict(tables) copies the mapping only; the arrays inside stay shared.
     # Entries are replaced below, never written into, so the caller's
     # dictionary and arrays keep their values.
     result = dict(tables)
-    if refinement == 1:
+    if 1 == refinement:
         return result
 
     # --- 2. THE INPUT k GRID: FINITE, INCREASING AND UNIFORM ---
 
     log10k = np.asarray(tables["log10k_2D"], dtype=float)
-    if (log10k.ndim != 1 or log10k.size < 2
+    if (1 != log10k.ndim or 2 > log10k.size
             or not np.all(np.isfinite(log10k))):
         raise ValueError("log10k_2D needs at least two finite samples")
 
     # Equal steps in log10(k) let every interval split into the same number
     # of equal parts, so each original node is also a dense node.
     steps = np.diff(log10k)
-    if steps[0] <= 0 or not np.allclose(
+    if 0 >= steps[0] or not np.allclose(
         steps,
         steps[0],
         rtol=1.e-10,

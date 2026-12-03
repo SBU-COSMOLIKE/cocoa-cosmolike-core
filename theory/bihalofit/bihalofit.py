@@ -87,16 +87,16 @@ class bihalofit(Theory):
             raise ValueError("bihalofit use_emulator must be 0 (CAMB) or 2 (EMUL2).")
         if self.variance_source not in ("local", "shared"):
             raise ValueError("variance_source must be local or shared.")
-        if self.variance_source == "shared":
+        if "shared" == self.variance_source:
             if not isinstance(self.variance_module, str) or not self.variance_module:
                 raise ValueError(
                     "Shared variance requires a variance_module import name.",
                 )
         if self.variance_growth not in ("factorized", "evolving"):
             raise ValueError("variance_growth must be factorized or evolving.")
-        if self.variance_source == "local" and self.variance_growth != "factorized":
+        if "local" == self.variance_source and "factorized" != self.variance_growth:
             raise ValueError("Evolving variance requires the shared engine.")
-        if self.variance_source == "local" and self.variance_accuracy is not None:
+        if "local" == self.variance_source and self.variance_accuracy is not None:
             raise ValueError("variance_accuracy requires the shared engine.")
         self._variance_engine = None
         if self.baseline_z is None:
@@ -140,7 +140,7 @@ class bihalofit(Theory):
                 num=self.background_nz,
             )
         self._background_z = _axis(values=redshift, name="background_z")
-        if self._background_z[0] != 0.0:
+        if 0.0 != self._background_z[0]:
             raise ValueError("bihalofit background_z must begin at zero.")
         if self._background_z[-1] < self._producer.z[-1]:
             raise ValueError("Background must cover all baseline redshifts.")
@@ -153,14 +153,14 @@ class bihalofit(Theory):
             self._power_k = 10.0**log10k
         else:
             self._power_k = _axis(values=self.power_k, name="power_k")
-        if self._power_k[0] <= 0.0:
+        if 0.0 >= self._power_k[0]:
             raise ValueError("bihalofit power_k must be positive.")
         self.fit_nz = _integer(
             value=self.fit_nz,
             name="fit_nz",
             minimum=4,
         )
-        if not np.isfinite(self.kmax_boltzmann) or self.kmax_boltzmann <= 0.0:
+        if not np.isfinite(self.kmax_boltzmann) or 0.0 >= self.kmax_boltzmann:
             raise ValueError("kmax_boltzmann must be finite and positive.")
         fit_z = fit_redshifts(
             zmax=self._background_z[-1],
@@ -174,7 +174,7 @@ class bihalofit(Theory):
 
     def get_requirements(self):
         """Declare the cosmology dependencies for Cobaya cache validation."""
-        if self.use_emulator == 2:
+        if 2 == self.use_emulator:
             return {
                 "ns": None,
                 "H0": None,
@@ -216,7 +216,7 @@ class bihalofit(Theory):
         **params_values_dict,  # cosmological parameter values supplied by Cobaya
     ):
         """Build from one provider state and save independently owned arrays."""
-        if self.use_emulator == 2:
+        if 2 == self.use_emulator:
             hubble = np.asarray(
                 self.provider.get_Hubble(
                     z=self._omega_z,
@@ -225,7 +225,7 @@ class bihalofit(Theory):
                 dtype=np.float64,
             )
             if (hubble.shape != self._omega_z.shape
-                    or np.any(~np.isfinite(hubble)) or np.any(hubble <= 0.0)):
+                    or np.any(~np.isfinite(hubble)) or np.any(0.0 >= hubble)):
                 raise ValueError("The provider must supply positive H(z).")
             little_h = float(self.provider.get_param("H0")) / 100.0
         else:
@@ -236,7 +236,7 @@ class bihalofit(Theory):
                 ),
                 dtype=np.float64,
             )
-            if hubble.size != 1 or not np.isfinite(hubble[0]) or hubble[0] <= 0.0:
+            if 1 != hubble.size or not np.isfinite(hubble[0]) or 0.0 >= hubble[0]:
                 raise ValueError("The provider must supply one positive H0.")
             little_h = float(hubble[0]) / 100.0
         physical_k = little_h * self._power_k
@@ -253,9 +253,9 @@ class bihalofit(Theory):
         sigma = np.asarray(self.provider.get_sigma8_z(z=np.array([0.0])),
                            dtype=np.float64)
         if (sigma.shape != (1,)
-                or np.any(~np.isfinite(sigma)) or np.any(sigma <= 0.0)):
+                or np.any(~np.isfinite(sigma)) or np.any(0.0 >= sigma)):
             raise ValueError("The provider must supply positive sigma8(z).")
-        if self.use_emulator == 2:
+        if 2 == self.use_emulator:
             # Omega_m(z) = omegam (1+z)^3 (H(0)/H(z))^2, as the des_3pcf
             # likelihood computes it; omega_nu_h2 from mnu as in its yaml.
             omega_m = float(self.provider.get_param("omegam"))
@@ -282,7 +282,7 @@ class bihalofit(Theory):
             ):
                 if (fraction.shape != self._omega_z.shape
                         or np.any(~np.isfinite(fraction))
-                        or np.any(fraction < 0.0)):
+                        or np.any(0.0 > fraction)):
                     raise ValueError(f"Invalid provider {name} fractions.")
             matter = omega_b + omega_cdm + omega_nu
             omega_b0 = float(omega_b[0])
@@ -307,7 +307,7 @@ class bihalofit(Theory):
         }
         variance = None
         variance_record = None
-        if self.variance_source == "shared":
+        if "shared" == self.variance_source:
             from .variance import SharedVariance
 
             if self._variance_engine is None:
@@ -319,7 +319,7 @@ class bihalofit(Theory):
 
                 self._variance_engine = SharedVariance(compiled=compiled)
             tables["omega_m"] = float(tables["omega_m_z"][0])
-            if self.variance_growth == "evolving":
+            if "evolving" == self.variance_growth:
                 tables["p_linear"] = np.asarray(
                     interpolator.P(z=self._background_z, k=physical_k),
                     dtype=np.float64,
@@ -346,7 +346,7 @@ class bihalofit(Theory):
             ):
                 variance[name] = snapshot[name]
         normalization = 1.0
-        if self.variance_source == "local":
+        if "local" == self.variance_source:
             from .variance import ReferenceVariance
 
             variance_tables = dict(tables)

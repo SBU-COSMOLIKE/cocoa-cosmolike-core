@@ -54,7 +54,7 @@ def _range(values):
     lower = min(0.0, float(np.min(finite)))
     upper = max(0.0, float(np.max(finite)))
     width = upper - lower
-    if width == 0.0:
+    if 0.0 == width:
         # Matplotlib chooses a nonsingular display range around exact zero.
         # No nonzero scientific datum or error threshold is inserted.
         return None
@@ -90,12 +90,12 @@ def plot_noise_contributions(
     try:
         values = np.asarray(contributions, dtype=float)
         keep = np.asarray(selected)
-        if (values.ndim != 1 or values.size == 0 or len(names) != values.size
-                or keep.shape != values.shape or keep.dtype.kind != "b"
-                or not np.all(np.isfinite(values)) or np.any(values < 0.0)):
+        if (1 != values.ndim or 0 == values.size or len(names) != values.size
+                or keep.shape != values.shape or "b" != keep.dtype.kind
+                or not np.all(np.isfinite(values)) or np.any(0.0 > values)):
             raise ValueError("finite nonnegative contributions and matching labels/mask")
         total = float(np.sum(values))
-        if not np.isfinite(total) or total <= 0.0:
+        if not np.isfinite(total) or 0.0 >= total:
             raise ValueError("a positive finite total is needed for percentage shares")
         percentages = 100.0 * (values / total)
     except (TypeError, ValueError) as error:
@@ -173,10 +173,10 @@ def _ratio_panel(
     """Draw two differently interpreted ratios on the same percent scale."""
     try:
         values = np.asarray(ratios, dtype=float)
-        if (values.ndim != 2 or values.shape[0] != 2 or values.shape[1] == 0
-                or len(labels) != values.shape[1] or len(legend) != 2
+        if (2 != values.ndim or 2 != values.shape[0] or 0 == values.shape[1]
+                or len(labels) != values.shape[1] or 2 != len(legend)
                 or np.any(np.isinf(values))
-                or np.any(values[np.isfinite(values)] <= 0.0)
+                or np.any(0.0 >= values[np.isfinite(values)])
                 or not np.any(np.isfinite(values))):
             raise ValueError(
                 "two positive ratio rows, matching labels; NaN means unavailable",
@@ -334,10 +334,10 @@ def plot_xi_preflight(
     """
     try:
         values = np.asarray(distances, dtype=float)
-        if (values.ndim != 1 or values.size == 0 or len(labels) != values.size
-                or not np.all(np.isfinite(values)) or np.any(values < 0.0)):
+        if (1 != values.ndim or 0 == values.size or len(labels) != values.size
+                or not np.all(np.isfinite(values)) or np.any(0.0 > values)):
             raise ValueError("finite nonnegative distances and matching case labels")
-        positive = values > 0.0
+        positive = 0.0 < values
         if not np.any(positive):
             raise ValueError(
                 "all distances are exactly zero; a logarithmic plot is undefined",

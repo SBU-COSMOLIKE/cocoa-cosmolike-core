@@ -99,20 +99,20 @@ def _hide_glued_edge_ticklabels(
         free_lo,
         free_hi,
     ) in panels:
-        axis_obj = ax.yaxis if axis == "y" else ax.xaxis
+        axis_obj = ax.yaxis if "y" == axis else ax.xaxis
         for t in axis_obj.get_major_ticks():
             v = t.get_loc()
             if log:
-                if v <= 0:
+                if 0 >= v:
                     continue
                 frac = (np.log10(v) - np.log10(lo))/span
             else:
                 frac = (v - lo)/span
             # the tolerance keeps ticks sitting exactly on a limit,
             # where float dust puts them a hair outside [lo, hi]
-            if frac < -1e-6 or frac > 1 + 1e-6:
+            if -1e-6 > frac or frac > 1 + 1e-6:
                 continue
-            if (frac < 0.1 and not free_lo) or (frac > 0.9 and not free_hi):
+            if (0.1 > frac and not free_lo) or (0.9 < frac and not free_hi):
                 t.label1.set_visible(False)
 
 
@@ -315,13 +315,13 @@ def plot_C_ss_tomo_limber(
             for j in range(i, ntomo):
                 D = [ell*(ell + 1)*Cl[:,i,j]/(2*math.pi) for Cl in C_ss]
                 pmax = max(np.max(np.abs(d)) for d in D)
-                if pmax == 0:
+                if 0 == pmax:
                     continue
                 alpha[i,j] = -np.floor(np.log10(pmax))
                 # the glued floor only counts positive minima: a curve
                 # touching zero cannot set a log-axis lower limit
                 lo = min(np.min(np.abs(d)) for d in D)*10.0**alpha[i,j]
-                if lo > 0:
+                if 0 < lo:
                     panlo.append(lo)
                 panhi.append(pmax*10.0**alpha[i,j])
         yglued = [ylim[0]*np.min(panlo if panlo else panhi), ylim[1]*np.max(panhi)]
@@ -449,7 +449,7 @@ def plot_C_ss_tomo_limber(
 
                 axes[j,i].set_xscale('log')
 
-                if i == 0:
+                if 0 == i:
                     if C_ss_ref is None:
                         # with rescale the y label is global: one fig.supylabel
                         if rescale is None:
@@ -485,7 +485,7 @@ def plot_C_ss_tomo_limber(
                     axes[j,i].text(
                         alphatextpos[0],
                         alphatextpos[1],
-                        "$\\alpha=1$" if expo == 0 else f"$\\alpha=10^{{{expo}}}$",
+                        "$\\alpha=1$" if 0 == expo else f"$\\alpha=10^{{{expo}}}$",
                         horizontalalignment = 'left',
                         verticalalignment = 'center',
                         fontsize = bintextsize,
@@ -529,7 +529,7 @@ def plot_C_ss_tomo_limber(
                 (
                     axes[j,0],
                     j == ntomo-1,
-                    j == 0,
+                    0 == j,
                 )
                 for j in range(ntomo)
             ],
@@ -551,7 +551,7 @@ def plot_C_ss_tomo_limber(
                 (
                     axes[j,0],
                     j == ntomo-1,
-                    j == 0,
+                    0 == j,
                 )
                 for j in range(ntomo)
             ],
@@ -569,7 +569,7 @@ def plot_C_ss_tomo_limber(
         fig.legend(
             legend,
             loc=(0.6, 0.78) if legendloc is None else legendloc,
-            ncols=(2 if len(legend) > 4 else 1) if legendloc is None else 1,
+            ncols=(2 if 4 < len(legend) else 1) if legendloc is None else 1,
             fontsize=legendfontsize,
             borderpad=0.1,
             handletextpad=0.4,
@@ -702,7 +702,7 @@ def plot_xi(
         return 0
 
     # with a reference, ylim may hold one band per row of panels
-    rowylim = not (xi_ref is None) and np.ndim(ylim) == 2
+    rowylim = not (xi_ref is None) and 2 == np.ndim(ylim)
     if rowylim and len(ylim) != ntomo:
         print("Bad Input (ylim)")
         return 0
@@ -719,7 +719,7 @@ def plot_xi(
         for i in range(ntomo):
             for j in range(i, ntomo):
                 D = [
-                    theta*(xip if pm > 0 else xim)[:,i,j]*10**4
+                    theta*(xip if 0 < pm else xim)[:,i,j]*10**4
                     for (
                         theta,
                         xip,
@@ -727,7 +727,7 @@ def plot_xi(
                     ) in xi
                 ]
                 pmax = max(np.max(np.abs(d)) for d in D)
-                if pmax == 0:
+                if 0 == pmax:
                     continue
                 alpha[i,j] = -np.floor(np.log10(pmax))
                 panlo.append(min(np.min(d) for d in D)*10.0**alpha[i,j])
@@ -828,7 +828,7 @@ def plot_xi(
                     xip,
                     xim,
                 ) in xi:
-                    if pm > 0:
+                    if 0 < pm:
                         ximin.append(np.min(theta*xip[:,i,j]*10**4))
                         ximax.append(np.max(theta*xip[:,i,j]*10**4))
                     else:
@@ -859,12 +859,12 @@ def plot_xi(
                 axes[j,i].set_xscale('log')
                 axes[j,i].set_yscale('linear')
 
-                if i == 0:
+                if 0 == i:
                     if xi_ref is None:
                         # with rescale the y label is global: one fig.supylabel
                         if not (rescale is None):
                             pass
-                        elif pm > 0:
+                        elif 0 < pm:
                             axes[j,i].set_ylabel(
                                 r"$\theta \xi_{+} \times 10^4$",
                                 fontsize=yaxislabelsize,
@@ -875,7 +875,7 @@ def plot_xi(
                                 fontsize=yaxislabelsize,
                             )
                     else:
-                        if pm > 0:
+                        if 0 < pm:
                             axes[j,i].set_ylabel(
                                 r"frac. diff. ($\xi_{+})$",
                                 fontsize=yaxislabelsize,
@@ -897,7 +897,7 @@ def plot_xi(
                 # (0, 0) is the panel's lower-left corner, (1, 1) its
                 # upper-right; xi_plus and xi_minus carry their own
                 # positions in the nested bintextpos list
-                if pm > 0:
+                if 0 < pm:
                     axes[j,i].text(
                         bintextpos[0][0],
                         bintextpos[0][1],
@@ -925,7 +925,7 @@ def plot_xi(
                     axes[j,i].text(
                         alphatextpos[0],
                         alphatextpos[1],
-                        "$\\alpha=1$" if expo == 0 else f"$\\alpha=10^{{{expo}}}$",
+                        "$\\alpha=1$" if 0 == expo else f"$\\alpha=10^{{{expo}}}$",
                         horizontalalignment = 'left',
                         verticalalignment = 'center',
                         fontsize = bintextsize,
@@ -942,7 +942,7 @@ def plot_xi(
                         xip,
                         xim,
                     ) in enumerate(xi):
-                        if pm > 0:
+                        if 0 < pm:
                             if marker is None:
                                 axes[j,i].plot(
                                     theta,
@@ -1004,7 +1004,7 @@ def plot_xi(
                         if not np.array_equal(theta, theta_ref):
                             print("inconsistent theta bins")
                             return 0
-                        if pm > 0:
+                        if 0 < pm:
                             if marker is None:
                                 axes[j,i].plot(
                                     theta,
@@ -1056,7 +1056,7 @@ def plot_xi(
                 (
                     axes[j,0],
                     j == ntomo-1,
-                    j == 0,
+                    0 == j,
                 )
                 for j in range(ntomo)
             ],
@@ -1065,7 +1065,7 @@ def plot_xi(
             log = False,
         )
         if ylabel is None:
-            ylabel = (r"$\alpha\,\theta \xi_{+} \times 10^4$" if pm > 0
+            ylabel = (r"$\alpha\,\theta \xi_{+} \times 10^4$" if 0 < pm
                       else r"$\alpha\,\theta \xi_{-} \times 10^4$")
         _glued_supylabel(
             fig,
@@ -1083,7 +1083,7 @@ def plot_xi(
                     [(
                         axes[j,0],
                         j == ntomo-1,
-                        j == 0,
+                        0 == j,
                     )],
                     ylim[j][0]-1.0,
                     ylim[j][1]-1.0,
@@ -1095,7 +1095,7 @@ def plot_xi(
                     (
                         axes[j,0],
                         j == ntomo-1,
-                        j == 0,
+                        0 == j,
                     )
                     for j in range(ntomo)
                 ],
@@ -1113,7 +1113,7 @@ def plot_xi(
         fig.legend(
             legend,
             loc=(0.6, 0.78) if legendloc is None else legendloc,
-            ncols=(2 if len(legend) > 4 else 1) if legendloc is None else 1,
+            ncols=(2 if 4 < len(legend) else 1) if legendloc is None else 1,
             fontsize=legendfontsize,
             borderpad=0.1,
             handletextpad=0.4,
@@ -1248,13 +1248,13 @@ def plot_C_gs_tomo_limber(
         for i in range(nlens):
             for j in range(nsource):
                 pmax = max(np.max(np.abs(Cl[:,i,j])) for Cl in C_gs)
-                if pmax == 0:
+                if 0 == pmax:
                     continue
                 alpha[i,j] = -np.floor(np.log10(pmax))
                 # the glued floor only counts positive minima: a curve
                 # touching zero cannot set a log-axis lower limit
                 lo = min(np.min(np.abs(Cl[:,i,j])) for Cl in C_gs)*10.0**alpha[i,j]
-                if lo > 0:
+                if 0 < lo:
                     panlo.append(lo)
                 panhi.append(pmax*10.0**alpha[i,j])
         yglued = [ylim[0]*np.min(panlo if panlo else panhi), ylim[1]*np.max(panhi)]
@@ -1390,7 +1390,7 @@ def plot_C_gs_tomo_limber(
 
             axes[j,i].set_xscale('log')
 
-            if i == 0:
+            if 0 == i:
                 if C_gs_ref is None:
                     # with rescale the y label is global: one fig.supylabel
                     if rescale is None:
@@ -1438,7 +1438,7 @@ def plot_C_gs_tomo_limber(
                 axes[j,i].text(
                     alphatextpos[0],
                     alphatextpos[1],
-                    "$\\alpha=1$" if expo == 0 else f"$\\alpha=10^{{{expo}}}$",
+                    "$\\alpha=1$" if 0 == expo else f"$\\alpha=10^{{{expo}}}$",
                     horizontalalignment = 'left',
                     verticalalignment = 'center',
                     fontsize = bintextsize,
@@ -1483,7 +1483,7 @@ def plot_C_gs_tomo_limber(
                 (
                     axes[j,0],
                     j == nsource-1,
-                    j == 0,
+                    0 == j,
                 )
                 for j in range(nsource)
             ],
@@ -1505,7 +1505,7 @@ def plot_C_gs_tomo_limber(
                 (
                     axes[j,0],
                     j == nsource-1,
-                    j == 0,
+                    0 == j,
                 )
                 for j in range(nsource)
             ],
@@ -1670,17 +1670,17 @@ def plot_C_gg_tomo(
         panlo, panhi = [], []
         for i in range(nlens1):
             pmax = max(np.max(np.abs(Cl[:,i,i])) for Cl in C_gg)
-            if pmax == 0:
+            if 0 == pmax:
                 continue
             alpha[i] = -np.floor(np.log10(pmax))
             # the glued floor only counts positive minima: a curve
             # touching zero cannot set a log-axis lower limit
             lo = min(np.min(np.abs(Cl[:,i,i])) for Cl in C_gg)*10.0**alpha[i]
-            if lo > 0:
+            if 0 < lo:
                 panlo.append(lo)
             panhi.append(pmax*10.0**alpha[i])
         yglued = [ylim[0]*np.min(panlo if panlo else panhi), ylim[1]*np.max(panhi)]
-        if not (ydecades is None) and forcelinearyscale != True:
+        if not (ydecades is None) and True != forcelinearyscale:
             yglued[0] = max(yglued[0], yglued[1]/10.0**ydecades)
 
     # sharex/sharey tie the panels' axis limits together; the glued
@@ -1787,7 +1787,7 @@ def plot_C_gg_tomo(
                     )],
                 )
                 axes[i].set_yscale('log')
-            if forcelinearyscale == True:
+            if True == forcelinearyscale:
                 axes[i].set_yscale('linear')
         else:
             # with a reference every curve is value/reference - 1, so ylim
@@ -1797,10 +1797,10 @@ def plot_C_gg_tomo(
             axes[i].set_yscale('linear')
 
         axes[i].set_xscale('log')
-        if forcelinearxscale == True:
+        if True == forcelinearxscale:
             axes[i].set_xscale('linear')
 
-        if i == 0:
+        if 0 == i:
             if C_gg_ref is None:
                 # with rescale the y label is global: one fig.supylabel
                 if rescale is None:
@@ -1837,7 +1837,7 @@ def plot_C_gg_tomo(
             axes[i].text(
                 alphatextpos[0],
                 alphatextpos[1],
-                "$\\alpha=1$" if expo == 0 else f"$\\alpha=10^{{{expo}}}$",
+                "$\\alpha=1$" if 0 == expo else f"$\\alpha=10^{{{expo}}}$",
                 horizontalalignment = 'left',
                 verticalalignment = 'center',
                 fontsize = bintextsize,
@@ -1873,7 +1873,7 @@ def plot_C_gg_tomo(
                 )
     
     if not (rescale is None):
-        if forcelinearyscale != True:
+        if True != forcelinearyscale:
             # the minus sign otherwise staggers the stacked y numbers
             _align_log_ticklabels([axes[0]])
         # the row is glued horizontally, so the clash is between the
@@ -1882,7 +1882,7 @@ def plot_C_gg_tomo(
             [
                 (
                     axes[i],
-                    i == 0,
+                    0 == i,
                     i == nlens1-1,
                 )
                 for i in range(nlens1)
@@ -1890,7 +1890,7 @@ def plot_C_gg_tomo(
             lmin,
             lmax,
             axis = "x",
-            log = (forcelinearxscale != True),
+            log = (True != forcelinearxscale),
         )
         _glued_supylabel(
             fig,
@@ -1906,7 +1906,7 @@ def plot_C_gg_tomo(
             [
                 (
                     axes[i],
-                    i == 0,
+                    0 == i,
                     i == nlens1-1,
                 )
                 for i in range(nlens1)
@@ -1914,7 +1914,7 @@ def plot_C_gg_tomo(
             lmin,
             lmax,
             axis = "x",
-            log = (forcelinearxscale != True),
+            log = (True != forcelinearxscale),
         )
 
     if not (legend is None):
@@ -2072,7 +2072,7 @@ def plot_gammat_tomo_limber(
             return 0   
 
     # with a reference, ylim may hold one band per row of panels
-    rowylim = not (gammat_ref is None) and np.ndim(ylim) == 2
+    rowylim = not (gammat_ref is None) and 2 == np.ndim(ylim)
     if rowylim and len(ylim) != nsource:
         print("Bad Input (ylim)")
         return 0
@@ -2088,7 +2088,7 @@ def plot_gammat_tomo_limber(
         for i in range(nlens):
             for j in range(nsource):
                 pmax = max(np.max(np.abs(g[:,i,j])) for (t, g) in theta_gammat)
-                if pmax == 0:
+                if 0 == pmax:
                     continue
                 alpha[i,j] = -np.floor(np.log10(pmax))
                 # the glued floor only counts positive minima: a curve
@@ -2097,7 +2097,7 @@ def plot_gammat_tomo_limber(
                     min(np.min(np.abs(g[:,i,j])) for (t, g) in theta_gammat)
                         *10.0**alpha[i,j]
                 )
-                if lo > 0:
+                if 0 < lo:
                     panlo.append(lo)
                 panhi.append(pmax*10.0**alpha[i,j])
         yglued = [ylim[0]*np.min(panlo if panlo else panhi), ylim[1]*np.max(panhi)]
@@ -2232,7 +2232,7 @@ def plot_gammat_tomo_limber(
                 
             axes[j,i].set_xscale('log')
             
-            if i == 0:
+            if 0 == i:
                 if gammat_ref is None:
                     # with rescale the y label is global: one fig.supylabel
                     if rescale is None:
@@ -2280,7 +2280,7 @@ def plot_gammat_tomo_limber(
                 axes[j,i].text(
                     alphatextpos[0],
                     alphatextpos[1],
-                    "$\\alpha=1$" if expo == 0 else f"$\\alpha=10^{{{expo}}}$",
+                    "$\\alpha=1$" if 0 == expo else f"$\\alpha=10^{{{expo}}}$",
                     horizontalalignment = 'left',
                     verticalalignment = 'center',
                     fontsize = bintextsize,
@@ -2324,7 +2324,7 @@ def plot_gammat_tomo_limber(
                 (
                     axes[j,0],
                     j == nsource-1,
-                    j == 0,
+                    0 == j,
                 )
                 for j in range(nsource)
             ],
@@ -2347,7 +2347,7 @@ def plot_gammat_tomo_limber(
                     [(
                         axes[j,0],
                         j == nsource-1,
-                        j == 0,
+                        0 == j,
                     )],
                     ylim[j][0]-1.0,
                     ylim[j][1]-1.0,
@@ -2359,7 +2359,7 @@ def plot_gammat_tomo_limber(
                     (
                         axes[j,0],
                         j == nsource-1,
-                        j == 0,
+                        0 == j,
                     )
                     for j in range(nsource)
                 ],
@@ -2529,13 +2529,13 @@ def plot_wtheta_tomo(
         panlo, panhi = [], []
         for i in range(nlens1):
             pmax = max(np.max(np.abs(w[:,i,i])) for (t, w) in theta_wtheta)
-            if pmax == 0:
+            if 0 == pmax:
                 continue
             alpha[i] = -np.floor(np.log10(pmax))
             # the glued floor only counts positive minima: a curve
             # touching zero cannot set a log-axis lower limit
             lo = min(np.min(np.abs(w[:,i,i])) for (t, w) in theta_wtheta)*10.0**alpha[i]
-            if lo > 0:
+            if 0 < lo:
                 panlo.append(lo)
             panhi.append(pmax*10.0**alpha[i])
         yglued = [ylim[0]*np.min(panlo if panlo else panhi), ylim[1]*np.max(panhi)]
@@ -2654,7 +2654,7 @@ def plot_wtheta_tomo(
 
         axes[i].set_xscale('log')
 
-        if i == 0:
+        if 0 == i:
             if theta_wtheta_ref is None:
                 # with rescale the y label is global: one fig.supylabel
                 if rescale is None:
@@ -2686,7 +2686,7 @@ def plot_wtheta_tomo(
             axes[i].text(
                 alphatextpos[0],
                 alphatextpos[1],
-                "$\\alpha=1$" if expo == 0 else f"$\\alpha=10^{{{expo}}}$",
+                "$\\alpha=1$" if 0 == expo else f"$\\alpha=10^{{{expo}}}$",
                 horizontalalignment = 'left',
                 verticalalignment = 'center',
                 fontsize = bintextsize,
@@ -2731,7 +2731,7 @@ def plot_wtheta_tomo(
             [
                 (
                     axes[i],
-                    i == 0,
+                    0 == i,
                     i == nlens1-1,
                 )
                 for i in range(nlens1)
@@ -2754,7 +2754,7 @@ def plot_wtheta_tomo(
             [
                 (
                     axes[i],
-                    i == 0,
+                    0 == i,
                     i == nlens1-1,
                 )
                 for i in range(nlens1)

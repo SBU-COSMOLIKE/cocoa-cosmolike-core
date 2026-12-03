@@ -184,11 +184,11 @@ def test_curved_spectrum_quadrature(spectrum):
         stop=40.0,
         num=4001,
     )
-    if spectrum == "ordinary":
+    if "ordinary" == spectrum:
         linear = 2.0e4 * wave / (1.0 + (wave / 0.15)**2)**1.8
-    elif spectrum == "high_tail":
+    elif "high_tail" == spectrum:
         linear = 2.0e4 * wave / (1.0 + (wave / 0.15)**2)**1.5
-    elif spectrum == "low_tail":
+    elif "low_tail" == spectrum:
         linear = 30.0 * wave**-2.5 / (1.0 + (wave / 0.15)**2)**0.3
     else:
         linear = 30.0 * (wave**-2.5 + wave**-1.5)
@@ -214,7 +214,7 @@ def test_curved_spectrum_quadrature(spectrum):
         mass=mass,
     )
     coarse_rnl = actual["rnl"].copy()
-    if spectrum == "low_tail":
+    if "low_tail" == spectrum:
         # Its z=1 crossing lies at R about 0.005 Mpc/h, where this
         # nearly saturated variance makes the inverse radius sensitive
         # to scale-factor sampling. Test the existing nested refinement
@@ -277,14 +277,14 @@ def test_curved_spectrum_quadrature(spectrum):
     expected_variance = []
     for value in radius:
         argument = k * value
-        small = argument < 1.0e-3
+        small = 1.0e-3 > argument
         window = np.empty_like(argument)
         window[small] = 1.0 - argument[small]**2 / 10.0 + argument[small]**4 / 280.0
         large = argument[~small]
         window[~small] = 3.0 * (np.sin(large) - large * np.cos(large)) / large**3
         expected_variance.append(simpson(y=delta * window**2, x=nodes))
     expected_variance = np.asarray(expected_variance)[None, :] / (1.0 + z[:, None])**2
-    if spectrum == "low_tail":
+    if "low_tail" == spectrum:
         coarse_error = np.max(np.abs(coarse_rnl / expected_rnl - 1.0))
         fine_error = np.max(np.abs(actual["rnl"] / expected_rnl - 1.0))
         assert fine_error < 0.3 * coarse_error
@@ -521,8 +521,8 @@ def test_halo_only_and_fit_only():
         mass=np.array(object=[1.0e12]),
         include_fit=False,
     )
-    assert result["rnl"].size == 0
-    assert np.all(result["halo_sigma2"] > 0.0)
+    assert 0 == result["rnl"].size
+    assert np.all(0.0 < result["halo_sigma2"])
     core = install_power()
     fit = core.variance_snapshot(z=np.array(object=[0.0]), mass=None)
     assert fit["halo_sigma2"].shape == (1, 0)
@@ -607,21 +607,21 @@ def test_covariance_term_selection():
 def refusal_case(name):
     """Exercise process-stopping C guards without ending the pytest process."""
     core = install_power()
-    if name == "reset_without_power":
+    if "reset_without_power" == name:
         core.variance_snapshot(z=np.array(object=[0.0]))
         core.initial_setup()
         print("VARIANCE_REQUEST_REACHED", flush=True)
         core.variance_snapshot(z=np.array(object=[0.0]))
         return
-    if name == "no_outputs":
+    if "no_outputs" == name:
         print("VARIANCE_REQUEST_REACHED", flush=True)
         core.variance_snapshot(z=np.array(object=[0.0]), include_fit=False)
         return
-    if name == "negative_density":
+    if "negative_density" == name:
         print("VARIANCE_REQUEST_REACHED", flush=True)
         core.variance_snapshot(z=np.array(object=[0.0]), reference_rho=-1.0)
         return
-    if name == "descending_z":
+    if "descending_z" == name:
         print("VARIANCE_REQUEST_REACHED", flush=True)
         core.variance_snapshot(z=np.array(object=[1.0, 0.0]))
         return
@@ -635,19 +635,19 @@ def refusal_case(name):
         include_fit=False,
     )
     values = attach_snapshot(arguments=arguments, snapshot=snapshot)
-    if name == "mass_changed":
+    if "mass_changed" == name:
         values["mass"] = 1.01 * values["mass"]
-    elif name == "redshift_changed":
+    elif "redshift_changed" == name:
         values["halo_z"] = values["halo_z"] + 0.01
-    elif name == "density_changed":
+    elif "density_changed" == name:
         values["halo_reference_rho"] *= 1.01
-    elif name == "negative_variance":
+    elif "negative_variance" == name:
         values["halo_sigma2"][0, 0] = -1.0
-    elif name == "positive_slope":
+    elif "positive_slope" == name:
         values["halo_dlnsigma_dlnm"][0, 0] = 1.0
-    elif name == "partial":
+    elif "partial" == name:
         del values["halo_mass"]
-    elif name == "shape":
+    elif "shape" == name:
         values["halo_sigma2"] = values["halo_sigma2"][:, :1].copy()
     else:
         raise ValueError(f"Unknown refusal case {name}")
@@ -689,14 +689,14 @@ def test_refusal(name):
         text=True,
         check=False,
     )
-    assert result.returncode == 1, result.stdout + result.stderr
+    assert 1 == result.returncode, result.stdout + result.stderr
     # An import or setup failure is not evidence that the intended guard
     # rejected its input. The marker is emitted immediately before it.
     assert "VARIANCE_REQUEST_REACHED" in result.stdout
     assert "variance" in (result.stdout + result.stderr)
 
 
-if __name__ == "__main__":
-    if len(sys.argv) != 3 or sys.argv[1] != "--refusal":
+if "__main__" == __name__:
+    if 3 != len(sys.argv) or "--refusal" != sys.argv[1]:
         raise SystemExit("Use pytest, or --refusal followed by one case name.")
     refusal_case(name=sys.argv[2])

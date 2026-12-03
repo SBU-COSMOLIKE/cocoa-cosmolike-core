@@ -31,15 +31,15 @@ def plot_ia_operator_placement(
     """
     angles = np.asarray(radius, dtype=float)
     components = np.asarray(values, dtype=float)
-    if (angles.ndim != 1 or angles.size < 2 or np.any(angles <= 0.0)
-            or np.any(np.diff(angles) <= 0.0) or not np.all(np.isfinite(angles))
+    if (1 != angles.ndim or 2 > angles.size or np.any(0.0 >= angles)
+            or np.any(0.0 >= np.diff(angles)) or not np.all(np.isfinite(angles))
             or components.shape != (
                 5,
                 8,
                 angles.size,
             )
             or not np.all(np.isfinite(components))
-            or np.any(components[0, 0] == 0.0)):
+            or np.any(0.0 == components[0, 0])):
         print("Supply increasing radii and finite [5,8,nrow] terms with nonzero GGG.")
         return 0
     gravity = components[0, 0]

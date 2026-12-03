@@ -31,19 +31,19 @@ def strip(src):
     i, n = 0, len(src)
     while i < n:
         c = src[i]
-        if c == '/' and i + 1 < n and src[i + 1] == '/':
+        if '/' == c and i + 1 < n and '/' == src[i + 1]:
             j = src.find('\n', i)
-            i = n if j == -1 else j
-        elif c == '/' and i + 1 < n and src[i + 1] == '*':
+            i = n if -1 == j else j
+        elif '/' == c and i + 1 < n and '*' == src[i + 1]:
             j = src.find('*/', i + 2)
-            i = n if j == -1 else j + 2
+            i = n if -1 == j else j + 2
         elif c in ('"', "'"):
             q = c
             out.append(c)
             i += 1
             while i < n:
                 out.append(src[i])
-                if src[i] == '\\' and i + 1 < n:
+                if '\\' == src[i] and i + 1 < n:
                     out.append(src[i + 1])
                     i += 2
                     continue

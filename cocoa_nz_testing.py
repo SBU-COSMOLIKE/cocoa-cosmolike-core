@@ -52,7 +52,7 @@ def compare_akima_preparation(
     """
     if preparation_factor not in (5, 7):
         raise ValueError("Comparison factor must be 5 or 7; baseline is 3")
-    name = "five" if preparation_factor == 5 else "seven"
+    name = "five" if 5 == preparation_factor else "seven"
     harness.require_cocoa_environment()
     harness.verify_frozen()
     likelihood_name = harness.EXAMPLES[example]["likelihood"]
@@ -166,12 +166,12 @@ def compare_akima_preparation(
     finally:
         model.close()
 
-    selected = np.diag(inverse) > 0.0
+    selected = 0.0 < np.diag(inverse)
     np.linalg.cholesky(inverse[np.ix_(selected, selected)])
     np.testing.assert_array_equal(x=inverse[~selected, :], y=0.0)
     difference = alternative - three
     distance = float(difference @ inverse @ difference)
-    assert np.isfinite(distance) and distance > 0.0
+    assert np.isfinite(distance) and 0.0 < distance
     record = {
         "project": project,
         "example": example,
@@ -181,13 +181,13 @@ def compare_akima_preparation(
         "accuracyboost": boost,
         "preparation_factors": [3, preparation_factor],
         "delta_chi2": distance,
-        "physical_covariance": project != "des_y6",
+        "physical_covariance": "des_y6" != project,
         "roundtrip_bitwise_equal": True,
         "yaml_live_bitwise_equal": True,
         "inverse_covariance_unchanged": True,
     }
     label = "Delta chi2"
-    if project == "des_y6":
+    if "des_y6" == project:
         label = "Identity-covariance distance (not survey Delta chi2)"
     print(f"{project}: 3x -> {preparation_factor}x {label} = {distance:.12g}")
     vectors = {"three": three, name: alternative}
@@ -228,11 +228,11 @@ def _snapshot(
         inverse = np.array(native.get_inv_cov_masked_cluster(), copy=True)
     else:
         getter = native.compute_data_vector_masked
-        if (getattr(
+        if ("fourier" == getattr(
             harness,
             "BINNING_SPACE",
             "real",
-        ) == "fourier"
+        )
                 and hasattr(native, "compute_data_vector_fourier_masked")):
             # A dual-space interface keeps the generic name on the
             # real-space layout; band-power projects read a fourier
@@ -244,7 +244,7 @@ def _snapshot(
                        "compute_data_vector_fourier_with_gg_cross_sizes"):
                 sizes = (
                     native.compute_data_vector_fourier_with_gg_cross_sizes())
-                if int(sizes[3]) > 0:
+                if 0 < int(sizes[3]):
                     getter = (
                         native.compute_data_vector_fourier_gg_cross_masked)
         vector = np.array(getter(), copy=True)
@@ -318,7 +318,7 @@ def compare_histogram_reconstructions(
             likelihood_name=likelihood_name,
         )
         likelihood = model.likelihood[likelihood_name]
-        assert likelihood.photoz_histogram_akima == 0
+        assert 0 == likelihood.photoz_histogram_akima
         inputs = {}
         for key in (
             "source_file",
@@ -412,13 +412,13 @@ def compare_histogram_reconstructions(
 
     # Masked entries have zero rows/columns in this interface. Check the
     # selected covariance metric before using it for the model distance.
-    selected = np.diag(inverse) > 0.0
+    selected = 0.0 < np.diag(inverse)
     metric = inverse[np.ix_(selected, selected)]
     np.linalg.cholesky(metric)
     np.testing.assert_array_equal(x=inverse[~selected, :], y=0.0)
     delta = akima - original
     distance = float(delta @ inverse @ delta)
-    assert np.isfinite(distance) and distance > 0.0, "The reconstruction selector had no effect"
+    assert np.isfinite(distance) and 0.0 < distance, "The reconstruction selector had no effect"
     record = {
         "project": project,
         "example": example,
@@ -435,13 +435,13 @@ def compare_histogram_reconstructions(
         "chi2_to_data_akima": akima_chi2,
         "full_vector_size": int(original.size),
         "selected_vector_size": int(np.count_nonzero(selected)),
-        "physical_covariance": project != "des_y6",
+        "physical_covariance": "des_y6" != project,
         "default_roundtrip_bitwise_equal": True,
         "yaml_and_live_selection_bitwise_equal": True,
         "inverse_covariance_unchanged": True,
     }
     label = "Delta chi2"
-    if project == "des_y6":
+    if "des_y6" == project:
         label = "Identity-covariance software distance (not survey Delta chi2)"
     print(f"\n{project}: {label} = {distance:.12g}")
     print(f"  integration_accuracy={integration_accuracy}, accuracyboost={boost:g}")
@@ -510,7 +510,7 @@ def histogram_probability_audit(
         for factor in preparation_factors
     ):
         raise ValueError("Choose preparation factors from 3, 5 and 7")
-    if accuracyboost < 1:
+    if 1 > accuracyboost:
         raise ValueError("The probability audit requires accuracyboost >= 1")
     arms = [(0, "original")]
     names = {
@@ -519,11 +519,11 @@ def histogram_probability_audit(
         7: "seven",
     }
     for factor in preparation_factors:
-        label = "akima" if len(preparation_factors) == 1 else names[factor]
+        label = "akima" if 1 == len(preparation_factors) else names[factor]
         arms.append((factor, label))
     final_factor = int(np.ceil(5 * accuracyboost))
     for factor, arm in arms:
-        enabled = int(factor != 0)
+        enabled = int(0 != factor)
         native.initial_setup()
         native.init_accuracy_boost(accuracy_boost=accuracyboost, integration_accuracy=0)
         native.init_photoz_histogram_akima(
@@ -541,7 +541,7 @@ def histogram_probability_audit(
             z = table[:, 0]
             count = z.size
             edges = np.append(z, z[-1] + z[-1] - z[-2])
-            if enabled == 0:
+            if 0 == enabled:
                 lower = max(z[0], 1.e-5)
                 upper = z[-1] + (z[-1] - z[0]) / (count - 1)
                 width = (upper - lower) / count
@@ -661,7 +661,7 @@ def histogram_probability_audit(
                             ),
                         ),
                         "negative_input_cells": int(
-                            np.count_nonzero(table[:, tomo + 1] < 0.0),
+                            np.count_nonzero(0.0 > table[:, tomo + 1]),
                         ),
                         "two_vs_four_point_max_difference": float(
                             np.max(
@@ -710,7 +710,7 @@ def _sample_histogram_edge(
 
     originals = []
     for row in rows:
-        if row["arm"] == "original":
+        if "original" == row["arm"]:
             originals.append(row)
     # Match the plotter's selection: the original cubic's largest all-cell
     # redistribution determines the distribution, independently of Akima.
@@ -746,7 +746,7 @@ def _sample_histogram_edge(
         native.initial_setup()
         native.init_accuracy_boost(accuracy_boost=accuracyboost, integration_accuracy=0)
         native.init_photoz_histogram_akima(
-            enabled=int(factor != 0),
+            enabled=int(0 != factor),
             preparation_factor=max(factor, 3),
         )
         native.init_redshift_distributions_from_files(

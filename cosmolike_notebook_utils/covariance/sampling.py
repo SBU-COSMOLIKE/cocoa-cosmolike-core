@@ -46,23 +46,23 @@ class DenseLogTable:
         samples = np.asarray(a=values, dtype=float)
         # Four samples are the fewest that determine a cubic: with fewer,
         # SciPy's default not-a-knot spline is a line or a parabola.
-        if wave.ndim != 1 or len(wave) < 4:
+        if 1 != wave.ndim or 4 > len(wave):
             raise ValueError("k needs at least four coarse samples")
-        if not np.all(np.isfinite(wave)) or np.any(wave <= 0):
+        if not np.all(np.isfinite(wave)) or np.any(0 >= wave):
             raise ValueError("k must be finite and positive")
-        if np.any(np.diff(wave) <= 0):
+        if np.any(0 >= np.diff(wave)):
             raise ValueError("k must increase strictly")
 
         # values may carry any leading axes, [...,ncoarse]; only the last
         # must match k. A logarithmic table stores ln(values), so it needs
         # every sample positive.
-        if samples.ndim < 1 or samples.shape[-1] != len(wave):
+        if 1 > samples.ndim or samples.shape[-1] != len(wave):
             raise ValueError("the final values axis must match k")
         if not np.all(np.isfinite(samples)):
             raise ValueError("values must be finite")
         if not isinstance(ndense, (int, np.integer)) or ndense < len(wave):
             raise ValueError("ndense must be an integer at least len(k)")
-        if logarithmic and np.any(samples <= 0):
+        if logarithmic and np.any(0 >= samples):
             raise ValueError("logarithmic interpolation needs positive values")
 
         # Dense node i sits at ln(k) = minimum + i*step, i = 0..ndense-1,

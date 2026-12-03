@@ -139,7 +139,7 @@ def test_emul2_rejects_camb_before_building_model(
         text=True,
         timeout=10,
     )
-    assert completed.returncode != 0
+    assert 0 != completed.returncode
     assert "ValueError: EMUL2" in completed.stderr, completed.stderr
     assert reason in completed.stderr, completed.stderr
 
@@ -185,14 +185,14 @@ def test_emul2_comparison_candidate_has_no_camb():
         emul2_theory=EMUL2_THEORY,
     )
     assert list(info["theory"]) == ["camb"]
-    assert info["likelihood"]["survey"]["use_emulator"] == 0
+    assert 0 == info["likelihood"]["survey"]["use_emulator"]
     assert "omegal" in info["params"]
     assert set(candidate["theory"]) == {
         "emulmps",
         "emulbaosn",
         "emulrdrag",
     }
-    assert candidate["likelihood"]["survey"]["use_emulator"] == 2
+    assert 2 == candidate["likelihood"]["survey"]["use_emulator"]
     assert "sigma8" in candidate["theory"]["emulmps"]["provides"]
     assert "comoving_radial_distance" in candidate["theory"]["emulbaosn"]["provides"]
     assert candidate["theory"]["emulrdrag"]["provides"] == ["rdrag"]
@@ -331,7 +331,7 @@ def test_profile_sampled_name(tmp_path):
         text=True,
         timeout=10,
     )
-    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert 0 == completed.returncode, completed.stdout + completed.stderr
 
 
 def test_nautilus_effective_sample_target():
@@ -366,7 +366,7 @@ def test_nautilus_effective_sample_target():
         text=True,
         timeout=10,
     )
-    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert 0 == completed.returncode, completed.stdout + completed.stderr
 
 
 @pytest.mark.parametrize("sample_case", [
@@ -406,9 +406,9 @@ def test_nautilus_posterior_output(
     """
     likelihood = "lambda x, y: 0.0"
     live_fraction = "0.01"
-    if sample_case == "rejected":
+    if "rejected" == sample_case:
         likelihood = "lambda x, y: 0.0 if x == 0.0 and y == 0.0 else -float('inf')"
-    if sample_case == "discarded":
+    if "discarded" == sample_case:
         # Ten live points hold one tenth of a flat 100-draw batch's evidence.
         # A threshold of one half then discards that batch as exploration.
         live_fraction = "0.5"
@@ -450,32 +450,32 @@ def test_nautilus_posterior_output(
         text=True,
         timeout=30,
     )
-    assert run.returncode == 0, run.stdout + run.stderr
+    assert 0 == run.returncode, run.stdout + run.stderr
 
     chains = tmp_path / "chains"
     record = yaml.safe_load((chains / "analytic.yaml").read_text())
-    assert record["evaluations"] == 100
+    assert 100 == record["evaluations"]
     assert not record["converged"]
     with h5py.File(chains / "analytic_checkpoint.hdf5", "r") as checkpoint:
         sampler = checkpoint["sampler"]
         scores = sampler["log_l_0"][:]
         discarded_exploration = sampler.attrs["_discard_exploration"]
     assert scores.shape == (100,)
-    assert discarded_exploration == (sample_case == "discarded")
+    assert discarded_exploration == ("discarded" == sample_case)
     chain = chains / "analytic.1.txt"
     parameter_names = chains / "analytic.paramnames"
-    if sample_case == "retained":
-        assert record["posterior_samples"] == 100
+    if "retained" == sample_case:
+        assert 100 == record["posterior_samples"]
         assert np.isclose(record["effective_samples"], 100.0)
         assert np.isfinite(np.loadtxt(chain)).all()
         assert parameter_names.is_file()
     else:
-        if sample_case == "discarded":
+        if "discarded" == sample_case:
             assert np.isfinite(scores).all()
         else:
             assert np.isneginf(scores).all()
-        assert record["posterior_samples"] == 0
-        assert record["effective_samples"] == 0.0
+        assert 0 == record["posterior_samples"]
+        assert 0.0 == record["effective_samples"]
         assert record["log_evidence"] is None
         assert not chain.exists()
         assert not parameter_names.exists()
@@ -532,13 +532,13 @@ def test_nautilus_resumes_checkpoint(tmp_path):
         text=True,
         timeout=30,
     )
-    assert bounded.returncode == 0, bounded.stdout + bounded.stderr
+    assert 0 == bounded.returncode, bounded.stdout + bounded.stderr
     prefix = tmp_path / "chains" / "analytic"
     checkpoint = prefix.with_name("analytic_checkpoint.hdf5")
     chain = prefix.with_suffix(".1.txt")
     record = prefix.with_suffix(".yaml")
     first = yaml.safe_load(record.read_text())
-    assert first["evaluations"] == 100 and not first["converged"]
+    assert 100 == first["evaluations"] and not first["converged"]
     assert len(np.loadtxt(chain)) == first["posterior_samples"] == 100
 
     original_checkpoint = checkpoint.read_bytes()
@@ -553,7 +553,7 @@ def test_nautilus_resumes_checkpoint(tmp_path):
         text=True,
         timeout=30,
     )
-    assert invalid.returncode != 0
+    assert 0 != invalid.returncode
     assert "nlive was 10, requested 11" in invalid.stdout + invalid.stderr
     assert checkpoint.read_bytes() == original_checkpoint
 
@@ -564,11 +564,11 @@ def test_nautilus_resumes_checkpoint(tmp_path):
         text=True,
         timeout=30,
     )
-    assert resumed.returncode == 0, resumed.stdout + resumed.stderr
+    assert 0 == resumed.returncode, resumed.stdout + resumed.stderr
     assert "Resuming nautilus run" in resumed.stdout
     result = yaml.safe_load(record.read_text())
-    assert result["converged"] and result["effective_samples"] >= 150
-    assert result["maxfeval"] == 5_000_000 and result["evaluations"] > 100
+    assert result["converged"] and 150 <= result["effective_samples"]
+    assert 5_000_000 == result["maxfeval"] and 100 < result["evaluations"]
     samples = np.loadtxt(chain)
     assert len(samples) == result["posterior_samples"]
     np.testing.assert_allclose(samples[:, 0].sum(), 1.0)
@@ -650,9 +650,9 @@ def test_minimize_refuses_a_leftover_result_table(tmp_path):
         text=True,
         timeout=60,
     )
-    assert run.returncode != 0, (
+    assert 0 != run.returncode, (
         "the minimizer started although chains/analytic.txt existed:\n"
         + run.stdout + run.stderr)
     assert "already exists" in run.stdout + run.stderr, run.stdout + run.stderr
-    assert leftover.read_text() == "# x minus2_log_posterior\n0.0 0.0\n", (
+    assert "# x minus2_log_posterior\n0.0 0.0\n" == leftover.read_text(), (
         "the leftover result table was modified")

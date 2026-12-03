@@ -217,7 +217,7 @@ def _plot(
                     color=color,
                     lw=1.6,
                     label=rf"$\xi_+$: {label}"
-                            if p == 0 else None,
+                            if 0 == p else None,
                 )
                 ax.semilogx(
                     x,
@@ -226,7 +226,7 @@ def _plot(
                     lw=1.6,
                     ls="--",
                     label=rf"$\xi_-$: {label}"
-                            if p == 0 else None,
+                            if 0 == p else None,
                 )
             else:
                 ax.semilogx(
@@ -234,7 +234,7 @@ def _plot(
                     scale * data[p],
                     color=color,
                     lw=1.6,
-                    label=label if p == 0 else None,
+                    label=label if 0 == p else None,
                 )
         ax.axhline(
             0.0,
@@ -252,7 +252,7 @@ def _plot(
         # also catches a panel whose below-neighbor is switched off
         if p + ncols >= len(pairs):
             ax.set_xlabel(x_label, fontsize=16)
-        if p % ncols == 0:
+        if 0 == p % ncols:
             ax.set_ylabel(y_label, fontsize=16 if real else 14)
     # a grid larger than the pair count leaves blank panels at the
     # end; switching them off removes their frames
@@ -327,13 +327,13 @@ def photoz_convention_figures(
     # the mask file has two columns (entry index, 0/1); keep the
     # second
     mask = np.loadtxt(mask_file)
-    mask = mask[:, 1] if mask.ndim == 2 else mask
+    mask = mask[:, 1] if 2 == mask.ndim else mask
     npair = ntomo * (ntomo + 1) // 2
     # entries of one block: xi_+ or xi_- in real space, the leading
     # cosmic-shear block in Fourier space
     nblock = npair * nlen
 
-    real = kind == "real"
+    real = "real" == kind
     edges = np.geomspace(
         x_min,
         x_max,
@@ -364,7 +364,7 @@ def photoz_convention_figures(
             sl = slice(s * nblock, (s + 1) * nblock)
             with np.errstate(divide="ignore", invalid="ignore"):
                 d = np.where(
-                    mask[sl] > 0,
+                    0 < mask[sl],
                     cur[sl] / ref[sl] - 1.0,
                     np.nan,
                 )
@@ -474,7 +474,7 @@ def saved_nmodels_fisher_panel(path):
 
     with open(path, encoding="utf-8") as stream:
         contours = json.load(stream)
-    if contours["names"][0] != "As_1e9" or "omegam" not in contours["names"]:
+    if "As_1e9" != contours["names"][0] or "omegam" not in contours["names"]:
         raise ValueError(f"{path} does not contain the Ωm–10⁹Aₛ Fisher plane.")
     return contours["panels"]["omegam"]
 
@@ -580,7 +580,7 @@ def random_models_triangle(
             f"the points do not sample omegam (names {list(points[0])}): "
             "the figure needs the drawn matter density",
         )
-    if not np.isfinite(color_ceiling) or color_ceiling <= 0.0:
+    if not np.isfinite(color_ceiling) or 0.0 >= color_ceiling:
         raise ValueError(
             f"color_ceiling must be positive and finite, got {color_ceiling}",
         )
@@ -636,7 +636,7 @@ def random_models_triangle(
         ),
     ):
         indices = np.nonzero(mask)[0]
-        if len(indices) == 0:
+        if 0 == len(indices):
             continue
         indices = indices[np.argsort(delta_plot[indices])]
         kinds.append((
@@ -780,7 +780,7 @@ def random_models_triangle(
                         color="0.25",
                         linewidth=width,
                         linestyle=linestyle,
-                        label=level if index == 0 else None,
+                        label=level if 0 == index else None,
                     )
             axis.set_xlabel(omegam_label, fontsize=13)
             axis.set_ylabel(r"$10^9 A_\mathrm{s}$", fontsize=13)
@@ -814,7 +814,7 @@ def random_models_triangle(
             fontsize=13,
             y=title_height,
         )
-    if len(kinds) > 1:
+    if 1 < len(kinds):
         # the legend names the two kinds by their markers alone (gray,
         # since the color is the delta chi2)
         handles = []

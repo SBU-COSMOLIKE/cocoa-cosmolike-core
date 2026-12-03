@@ -60,10 +60,10 @@ def limber_spectra(
     This is not sparse sampling or interpolation of angular spectra.
     """
     modes = np.ascontiguousarray(ell, dtype=float)
-    if (modes.ndim != 1 or len(modes) == 0 or np.any(modes < 1.0)
+    if (1 != modes.ndim or 0 == len(modes) or np.any(1.0 > modes)
             or not np.all(np.isfinite(modes))):
         raise ValueError("ell must be a nonempty finite 1D array with values >= 1")
-    if not isinstance(batch_size, (int, np.integer)) or batch_size < 1:
+    if not isinstance(batch_size, (int, np.integer)) or 1 > batch_size:
         raise ValueError("batch_size must be a positive integer")
     edges = np.ascontiguousarray(a_edges, dtype=float)
     snapshot = None
@@ -147,9 +147,9 @@ def observed_spectra(
 
     # One square field matrix per multipole, and ell >= 2: the spin factor
     # below vanishes at ell=1 and divides by zero at ell=0.
-    if values.ndim != 3 or values.shape[1] != values.shape[2]:
+    if 3 != values.ndim or values.shape[1] != values.shape[2]:
         raise ValueError("spectra must have shape [nell,nfield,nfield]")
-    if modes.shape != (values.shape[0],) or np.any(modes < 2):
+    if modes.shape != (values.shape[0],) or np.any(2 > modes):
         raise ValueError("ell must match the spectrum rows and be >= 2")
     if not np.all(np.isfinite(values)) or not np.all(np.isfinite(modes)):
         raise ValueError("spectra and ell must be finite")
@@ -202,15 +202,15 @@ def gaussian_block(
 
     # The noise vector fixes the field count; spectra need one
     # [nfield,nfield] matrix per multipole (shape[1:] drops the ell axis).
-    if white.ndim != 1 or not np.all(np.isfinite(white)) or np.any(white < 0):
+    if 1 != white.ndim or not np.all(np.isfinite(white)) or np.any(0 > white):
         raise ValueError("noise must be a finite nonnegative 1D array")
-    if values.ndim != 3 or values.shape[1:] != (len(white), len(white)):
+    if 3 != values.ndim or values.shape[1:] != (len(white), len(white)):
         raise ValueError("spectra must have shape [nell,len(noise),len(noise)]")
 
     # Field IDs index both arrays, so they must be integers inside them.
     if identifiers.shape != (4,) or identifiers.dtype.kind not in "iu":
         raise ValueError("fields must contain four integer IDs: A,B,C,D")
-    if np.any(identifiers < 0) or np.any(identifiers >= len(white)):
+    if np.any(0 > identifiers) or np.any(identifiers >= len(white)):
         raise ValueError("fields contains an index outside the spectrum matrix")
 
     # The sky fraction fsky=area/(4*pi) used below must lie in (0,1].
@@ -294,11 +294,11 @@ def realspace_block(
     # One operator per probe: 0 xi+, 1 xi-, 2 gamma_t, 3 w(theta). The
     # pure-noise variance falls as one over the pair area, so every bin
     # needs a positive area.
-    if kernels.ndim != 3 or kernels.shape[0] != 4:
+    if 3 != kernels.ndim or 4 != kernels.shape[0]:
         raise ValueError("operators must have shape [4,nbin,ell_max+1]")
     if (areas.shape != (kernels.shape[1],)
             or not np.all(np.isfinite(areas))
-            or np.any(areas <= 0)):
+            or np.any(0 >= areas)):
         raise ValueError("pair_area_sr2 must contain one positive area per bin")
     for probe in (probe_left, probe_right):
         if not isinstance(probe, (int, np.integer)) or not 0 <= probe <= 3:
@@ -374,7 +374,7 @@ def shear_gaussian(
 
     # The source index is checked twice: its sign here, before any C call,
     # and its upper bound once the snapshot reports the source count.
-    if not isinstance(source, (int, np.integer)) or source < 0:
+    if not isinstance(source, (int, np.integer)) or 0 > source:
         raise ValueError("source must be a nonnegative integer")
 
     # np.arange excludes its stop value, so stop=ell_max+1 includes ell_max.

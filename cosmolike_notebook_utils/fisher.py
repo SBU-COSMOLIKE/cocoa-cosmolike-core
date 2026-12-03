@@ -172,12 +172,12 @@ def nonlimber_derivative_mode(
     """
     production_gg = float(production_gg)
     production_gs = float(production_gs)
-    if not np.isfinite(production_gg) or production_gg < 0.0:
+    if not np.isfinite(production_gg) or 0.0 > production_gg:
         raise ValueError(
             f"production_gg = {production_gg}; pass the finite, nonnegative "
             "base tolerance from the likelihood configuration",
         )
-    if not np.isfinite(production_gs) or production_gs < 0.0:
+    if not np.isfinite(production_gs) or 0.0 > production_gs:
         raise ValueError(
             f"production_gs = {production_gs}; pass the finite, nonnegative "
             "base tolerance from the likelihood configuration",
@@ -225,7 +225,7 @@ def get_ddv(
     Returns:
       1D array: d(data vector)/d(parameter) at the fiducial.
     """
-    assert h > 0.0, "h must be > 0"
+    assert 0.0 < h, "h must be > 0"
     # the five-point-stencil weights (-1, 8, -8, 1)/12 paired with
     # the steps (2h, h, -h, -2h) (FIVE_POINT_WEIGHTS, FIVE_POINT_OFFSETS);
     # zip walks the two arrays in step, handing one (step, weight) pair
@@ -556,7 +556,7 @@ def get_FoM(
     # inverting; np.ix_([i, j], [i, j]) selects the 2x2 block with
     # rows and columns (i, j)
     symmetric = 0.5 * (F + F.T)
-    if not np.all(np.linalg.eigvalsh(symmetric) > 0.0):
+    if not np.all(0.0 < np.linalg.eigvalsh(symmetric)):
         raise ValueError(
             "get_FoM: the Fisher matrix is not positive definite, "
             "so its inverse is no parameter covariance.",
@@ -564,7 +564,7 @@ def get_FoM(
     C = np.linalg.inv(symmetric)
     C = C[np.ix_([i, j], [i, j])]
     eigenvalues = np.linalg.eigvalsh(C)
-    if np.any(eigenvalues <= 0):
+    if np.any(0 >= eigenvalues):
         raise ValueError(
             "get_FoM: the marginalized covariance block of parameters "
             f"({i}, {j}) has eigenvalues {eigenvalues}; a figure of merit "
@@ -573,7 +573,7 @@ def get_FoM(
             "derivatives, priors and parameter list",
         )
     detC = np.linalg.det(C)
-    if detC <= 0:
+    if 0 >= detC:
         # both eigenvalues are positive here (the check above raised
         # otherwise), so a nonpositive np.linalg.det can only be
         # round-off of its LU factorization on a nearly singular
@@ -704,7 +704,7 @@ def get_stencil_noise(
             "parameter values",
         )
     fiducial = np.asarray(CV, dtype=np.float64)
-    if fiducial.ndim != 1:
+    if 1 != fiducial.ndim:
         raise ValueError(
             f"get_stencil_noise: CV has shape {fiducial.shape}; it must be "
             "a 1D array of fiducial parameter values",
@@ -719,7 +719,7 @@ def get_stencil_noise(
             f"get_stencil_noise: index = {index!r} is not an integer; pass "
             "the position of the parameter inside CV",
         )
-    if index < 0 or index >= len(fiducial):
+    if 0 > index or index >= len(fiducial):
         raise ValueError(
             f"get_stencil_noise: index = {index} is outside CV, which has "
             f"{len(fiducial)} entries; pass 0 <= index < {len(fiducial)}",
@@ -734,7 +734,7 @@ def get_stencil_noise(
             f"get_stencil_noise: h = {h!r} is not a number; pass the "
             "relative step as a float (0.02 = two percent)",
         )
-    if not np.isfinite(h) or h <= 0.0:
+    if not np.isfinite(h) or 0.0 >= h:
         raise ValueError(
             f"get_stencil_noise: h = {h}; the step must be finite and > 0 "
             "(0.02 = a two-percent relative step)",
@@ -745,7 +745,7 @@ def get_stencil_noise(
             "of the data vector, which sets the units of the noise",
         )
     inverse_covariance = np.asarray(invcov, dtype=np.float64)
-    if (inverse_covariance.ndim != 2
+    if (2 != inverse_covariance.ndim
             or inverse_covariance.shape[0] != inverse_covariance.shape[1]):
         raise ValueError(
             f"get_stencil_noise: invcov has shape {inverse_covariance.shape}; "
@@ -762,7 +762,7 @@ def get_stencil_noise(
         """Call dv at one point and check its result (shape, finiteness)."""
         vector = np.asarray(dv(param=param, AccuracyBoost=AccuracyBoost),
                             dtype=np.float64)
-        if vector.ndim != 1 or vector.shape[0] != n_data:
+        if 1 != vector.ndim or vector.shape[0] != n_data:
             raise ValueError(
                 f"get_stencil_noise: dv returned shape {vector.shape} at "
                 f"param[{index}] = {param[index]}, but invcov is "
@@ -835,7 +835,7 @@ def get_stencil_noise(
     # semi-definite invcov, so a negative value means invcov is not one
     weighted = inverse_covariance @ fourth_difference
     chi2_fourth = float(fourth_difference @ weighted)
-    if chi2_fourth < 0.0:
+    if 0.0 > chi2_fourth:
         raise ValueError(
             f"get_stencil_noise: Delta4 m^T invcov Delta4 m = {chi2_fourth} "
             "< 0; invcov is not positive semi-definite. Pass the inverse "
@@ -927,7 +927,7 @@ def get_fom_noise_weights(
       finite and positive.
     """
     fisher = np.asarray(F, dtype=np.float64)
-    if fisher.ndim != 2 or fisher.shape[0] != fisher.shape[1]:
+    if 2 != fisher.ndim or fisher.shape[0] != fisher.shape[1]:
         raise ValueError(
             f"get_fom_noise_weights: F has shape {fisher.shape}; it must be "
             "a square (n, n) Fisher matrix",
@@ -944,7 +944,7 @@ def get_fom_noise_weights(
                 f"get_fom_noise_weights: {name} = {value!r} is not an "
                 "integer; pass a parameter index",
             )
-        if value < 0 or value >= n_params:
+        if 0 > value or value >= n_params:
             raise ValueError(
                 f"get_fom_noise_weights: {name} = {value} is outside F, "
                 f"which has {n_params} parameters; pass 0 <= {name} < "
@@ -963,7 +963,7 @@ def get_fom_noise_weights(
                 f"get_fom_noise_weights: eps has shape {steps.shape}, but F "
                 f"has {n_params} parameters; pass one step per column",
             )
-        if not np.all(np.isfinite(steps)) or np.any(steps <= 0.0):
+        if not np.all(np.isfinite(steps)) or np.any(0.0 >= steps):
             raise ValueError(
                 f"get_fom_noise_weights: eps = {steps}; every step must be "
                 "finite and > 0 (the 'eps' of get_stencil_noise)",
@@ -1092,7 +1092,7 @@ def predict_fom_noise(
             f"predict_fom_noise: a = {additions} has a nonfinite entry; "
             "every addition must be finite",
         )
-    if np.any(additions < 0.0):
+    if np.any(0.0 > additions):
         raise ValueError(
             f"predict_fom_noise: a = {additions} has a negative entry; an "
             "average noise addition e^T C^-1 e is >= 0",
@@ -1458,7 +1458,7 @@ def plot_Fisher_amplitude_cut(
 
     # one matrix or a list of them; names follow the same shape
     matrices = list(F) if isinstance(F, (list, tuple)) else [F]
-    if len(names) > 0 and isinstance(names[0], (list, tuple)):
+    if 0 < len(names) and isinstance(names[0], (list, tuple)):
         name_lists = [list(n) for n in names]
     else:
         name_lists = []
@@ -1482,7 +1482,7 @@ def plot_Fisher_amplitude_cut(
                     f"{name!r} is not a parameter of Fisher matrix {k} "
                     f"(names {name_lists[k]})",
                 )
-    if not cut > 0:
+    if not 0 < cut:
         raise ValueError(f"cut = {cut}: the amplitude cut must be positive")
     if labels is None:
         labels = {}
@@ -1669,9 +1669,9 @@ def plot_Fisher_amplitude_cut(
                 ax.set_xlabel(axis_label(x_name), fontsize=13)
             else:
                 ax.tick_params(labelbottom=False)
-            if col == 0 and row > 0:
+            if 0 == col and 0 < row:
                 ax.set_ylabel(axis_label(y_name), fontsize=13)
-            elif col > 0 and col != row:
+            elif 0 < col and col != row:
                 ax.tick_params(labelleft=False)
 
     handles = []
@@ -1734,7 +1734,7 @@ def plot_Fisher_amplitude_cut(
         frameon=False,
         fontsize=11,
     )
-    if show == 1:
+    if 1 == show:
         plt.show()
         return None
     return fig, axes
@@ -1815,7 +1815,7 @@ def plot_Fisher_prior_walls(
     from matplotlib.patches import Patch
 
     matrices = list(F) if isinstance(F, (list, tuple)) else [F]
-    if len(names) > 0 and isinstance(names[0], (list, tuple)):
+    if 0 < len(names) and isinstance(names[0], (list, tuple)):
         name_lists = [list(n) for n in names]
     else:
         name_lists = []
@@ -2017,9 +2017,9 @@ def plot_Fisher_prior_walls(
                 ax.set_xlabel(axis_label(x_name), fontsize=13)
             else:
                 ax.tick_params(labelbottom=False)
-            if col == 0 and row > 0:
+            if 0 == col and 0 < row:
                 ax.set_ylabel(axis_label(y_name), fontsize=13)
-            elif col > 0 and col != row:
+            elif 0 < col and col != row:
                 ax.tick_params(labelleft=False)
 
     handles = []
@@ -2079,7 +2079,7 @@ def plot_Fisher_prior_walls(
         frameon=False,
         fontsize=11,
     )
-    if show == 1:
+    if 1 == show:
         plt.show()
         return None
     return fig, axes
@@ -2119,9 +2119,9 @@ def symmetric_matrix(
         dtype=np.float64,
         copy=True,
     )
-    if matrix.ndim != 2 or matrix.shape[0] != matrix.shape[1]:
+    if 2 != matrix.ndim or matrix.shape[0] != matrix.shape[1]:
         raise ValueError(f"{name} must be square; received {matrix.shape}.")
-    if matrix.shape[0] == 0 or not np.all(np.isfinite(matrix)):
+    if 0 == matrix.shape[0] or not np.all(np.isfinite(matrix)):
         raise ValueError(f"{name} must contain finite values and at least one row.")
     # the scale of entry (i, j): sqrt(|A_ii A_jj|), or the largest entry
     # where a diagonal is zero. np.outer(d, d)[i, j] = d_i d_j. The
@@ -2130,10 +2130,10 @@ def symmetric_matrix(
     # zero (an all-zero matrix), so no division by zero occurs.
     diagonal = np.sqrt(np.abs(np.diag(matrix)))
     scale = np.outer(diagonal, diagonal)
-    scale[scale == 0.0] = np.max(np.abs(matrix))
+    scale[0.0 == scale] = np.max(np.abs(matrix))
     tolerance = 64.0 * np.finfo(np.float64).eps
     if np.max(np.abs(matrix - matrix.T) / np.where(
-        scale > 0.0,
+        0.0 < scale,
         scale,
         1.0,
     )) > tolerance:
@@ -2220,7 +2220,7 @@ class ExactMeanCache:
                 dtype=np.float64,
                 copy=True,
             )
-            if value.ndim != 1 or not np.all(np.isfinite(value)):
+            if 1 != value.ndim or not np.all(np.isfinite(value)):
                 raise ValueError("Mean prediction must be a finite 1D array.")
             # A bytes-backed array cannot be made writeable by a notebook.
             self._values[key] = np.frombuffer(value.tobytes(), dtype=np.float64)
@@ -2284,12 +2284,12 @@ def shear_calibration_derivatives(
     """
     vector = np.asarray(vector, dtype=float)
     calibration = np.asarray(calibration, dtype=float)
-    if (vector.ndim != 1 or calibration.ndim != 1 or not len(calibration)
+    if (1 != vector.ndim or 1 != calibration.ndim or not len(calibration)
             or not np.all(np.isfinite(vector))
             or not np.all(np.isfinite(calibration))
-            or np.any(1.0 + calibration == 0.0)):
+            or np.any(0.0 == 1.0 + calibration)):
         raise ValueError("Shear derivatives need finite vectors and nonzero 1+m.")
-    if isinstance(nangular, bool) or int(nangular) != nangular or nangular < 1:
+    if isinstance(nangular, bool) or int(nangular) != nangular or 1 > nangular:
         raise ValueError("The angular-bin count must be a positive integer.")
     nangular = int(nangular)
     # pairs = every (i, j) with j >= i, i outer and j inner: the two "for"
@@ -2304,7 +2304,7 @@ def shear_calibration_derivatives(
     ]
     block = len(pairs) * nangular
     nsign = 2 if real_space else 1
-    if len(vector) < nsign * block or np.any(vector[nsign * block:] != 0.0):
+    if len(vector) < nsign * block or np.any(0.0 != vector[nsign * block:]):
         raise ValueError(
             "Exact shear derivatives require the ordinary shear-only layout.",
         )
@@ -2356,7 +2356,7 @@ def differentiate(
             raise ValueError(f"Step {name} has no reference parameter value.")
         step = float(steps[name])
         value = float(parameters[name])
-        if not np.isfinite(step) or step <= 0.0 or not np.isfinite(value):
+        if not np.isfinite(step) or 0.0 >= step or not np.isfinite(value):
             raise ValueError(f"{name} requires a finite value and positive step.")
         # Both stencils use this union of coordinates. Comparing adjacent
         # values detects an h/2 point rounded to the fiducial or to an h
@@ -2389,7 +2389,7 @@ def differentiate(
         dtype=np.float64,
         copy=True,
     )
-    if reference.ndim != 1 or not np.all(np.isfinite(reference)):
+    if 1 != reference.ndim or not np.all(np.isfinite(reference)):
         raise ValueError("Reference prediction must be finite and one-dimensional.")
     derivatives = np.empty((reference.size, len(names)), dtype=np.float64)
     refined = np.empty_like(derivatives)
@@ -2407,7 +2407,7 @@ def differentiate(
                     raise ValueError(f"Prediction shape/values changed at {name}.")
                 displaced.append(value)
             derivative = five_point(displaced, step)
-            if refinement == 0:
+            if 0 == refinement:
                 derivatives[:, column] = derivative
             else:
                 refined[:, column] = derivative
@@ -2445,7 +2445,7 @@ def hartlap_factor(
     """
     count = int(simulations)
     rows = int(size)
-    if count != simulations or rows != size or rows < 1 or count - rows - 2 <= 0:
+    if count != simulations or rows != size or 1 > rows or 0 >= count - rows - 2:
         raise ValueError(
             f"The Hartlap factor needs integer N_s > n_d + 2; got "
             f"N_s={simulations}, n_d={size}.",
@@ -2486,7 +2486,7 @@ def fisher_matrix(
       simulations given with a precision (its estimator has its own bias).
     """
     jacobian = np.asarray(derivatives, dtype=np.float64)
-    if (jacobian.ndim != 2 or jacobian.shape[1] != len(names)
+    if (2 != jacobian.ndim or jacobian.shape[1] != len(names)
             or not np.all(np.isfinite(jacobian)) or len(set(names)) != len(names)):
         raise ValueError("Derivative columns must match unique parameter names.")
     if (covariance is None) == (precision is None):
@@ -2526,7 +2526,7 @@ def fisher_matrix(
         # the mean adds no curvature, so 0.0 stands in for it.
         indexed = {}
         for name, width in priors.items():
-            if name not in names or not np.isfinite(width) or width <= 0.0:
+            if name not in names or not np.isfinite(width) or 0.0 >= width:
                 raise ValueError(f"Prior {name} requires a known name and sigma>0.")
             indexed[names.index(name)] = (0.0, float(width))
         if indexed:
@@ -2561,7 +2561,7 @@ def resolved_fisher(
     if matrix.shape[0] != len(names):
         raise ValueError("Fisher dimensions do not match parameter names.")
     diagonal = np.diag(matrix)
-    if np.any(diagonal <= 0.0):
+    if np.any(0.0 >= diagonal):
         raise ValueError(f"Unconstrained Fisher direction among {names}.")
     # Diagonal scaling makes the rank test independent of parameter units.
     # The test: the smallest eigenvalue of the unit-diagonal matrix must
@@ -2633,7 +2633,7 @@ def figure_of_merit(
     Raises:
       ValueError for an unknown/repeated pair or unresolved Fisher matrix.
     """
-    if len(pair) != 2 or pair[0] == pair[1]:
+    if 2 != len(pair) or pair[0] == pair[1]:
         raise ValueError("The FoM requires two distinct parameter names.")
     indices = []
     for name in pair:
@@ -2680,15 +2680,15 @@ def retained_stencil_noise(
       offset coordinates. The shared helper validates the precision input.
     """
     values = np.asarray(stencil_values, dtype=np.float64)
-    if (values.ndim != 3 or values.shape[0] == 0 or values.shape[1] != 5
-            or values.shape[2] == 0 or not np.all(np.isfinite(values))):
+    if (3 != values.ndim or 0 == values.shape[0] or 5 != values.shape[1]
+            or 0 == values.shape[2] or not np.all(np.isfinite(values))):
         raise ValueError("Saved stencils must be finite [nparameter,5,ndata] arrays.")
     nparameter = values.shape[0]
     ndata = values.shape[2]
     absolute_steps = np.asarray(steps, dtype=np.float64)
     if (absolute_steps.shape != (nparameter,)
             or not np.all(np.isfinite(absolute_steps))
-            or np.any(absolute_steps <= 0.0)):
+            or np.any(0.0 >= absolute_steps)):
         raise ValueError("Saved stencils require one positive absolute step per column.")
     precision = np.asarray(invcov, dtype=np.float64)
     if precision.shape != (ndata, ndata):
@@ -2717,7 +2717,7 @@ def retained_stencil_noise(
         coordinates = multiples * absolute_steps[column]
         if not np.all(np.isfinite(coordinates)):
             raise ValueError("The absolute step produces nonfinite stencil offsets.")
-        if np.any(np.diff(coordinates) <= 0.0):
+        if np.any(0.0 >= np.diff(coordinates)):
             raise ValueError("The absolute step collapses stencil offsets.")
         rows = {}
         for row in range(5):
@@ -2733,13 +2733,13 @@ def retained_stencil_noise(
             advances to another column. There is no retained callable or
             physical-model fallback for an unrecognized point.
             """
-            if AccuracyBoost != 1.0:
+            if 1.0 != AccuracyBoost:
                 raise ValueError("A retained stencil cannot change accuracy.")
             offsets = np.asarray(param, dtype=np.float64)
             if offsets.shape != (nparameter,) or not np.all(np.isfinite(offsets)):
                 raise ValueError("Retained lookup requires finite parameter offsets.")
             for index in range(nparameter):
-                if index != column and offsets[index] != 0.0:
+                if index != column and 0.0 != offsets[index]:
                     raise ValueError("Retained lookup received a different column.")
             key = float(offsets[column]).hex()
             if key not in rows:
@@ -2809,7 +2809,7 @@ def make_offset_predictor(
         AccuracyBoost=1.0,  # numerical accuracy multiplier for the prediction
     ):
         """Apply physical offsets without multiplying by the fiducial value."""
-        if AccuracyBoost != 1.0:
+        if 1.0 != AccuracyBoost:
             raise ValueError(
                 "Configure candidate accuracy in predict, not AccuracyBoost.",
             )
@@ -2819,7 +2819,7 @@ def make_offset_predictor(
             raise ValueError("Provide one finite absolute offset per parameter name.")
         point = dict(physical_reference)
         for index, name in enumerate(ordered_names):
-            if offsets[index] == 0.0:
+            if 0.0 == offsets[index]:
                 continue
             reference_value = float(physical_reference[name])
             coordinate = reference_value + float(offsets[index])
@@ -2881,7 +2881,7 @@ def compare_information(
     """
     jacobian = np.asarray(derivatives, dtype=np.float64)
     kinds = np.asarray(kind)
-    if (kinds.ndim != 1 or jacobian.ndim != 2
+    if (1 != kinds.ndim or 2 != jacobian.ndim
             or kinds.size != jacobian.shape[0]
             or np.any(~np.isin(kinds, (
                 "xip",
@@ -2889,9 +2889,9 @@ def compare_information(
                 "map3",
             )))):
         raise ValueError("Each derivative row needs its xip, xim or map3 label.")
-    second = np.flatnonzero(kinds != "map3")
-    third = np.flatnonzero(kinds == "map3")
-    if second.size == 0 or third.size == 0:
+    second = np.flatnonzero("map3" != kinds)
+    third = np.flatnonzero("map3" == kinds)
+    if 0 == second.size or 0 == third.size:
         raise ValueError("Information comparison requires both xi and Map3 rows.")
     joint = fisher_matrix(
         derivatives=jacobian,
@@ -3044,7 +3044,7 @@ def five_point(
         )
 
     # "not step > 0" also rejects a NaN step, which fails every comparison.
-    if not step > 0.0:
+    if not 0.0 < step:
         raise ValueError(f"five_point: the step must be positive; got {step}")
 
     total = np.zeros(len(vectors[0]), dtype=np.float64)
@@ -3228,15 +3228,15 @@ def stable_inverse(
     # scale to unit diagonal: s_i = 1/sqrt(F_ii); a parameter with F_ii = 0
     # keeps s_i = 1 (its row and column are zero, so it is a null direction)
     diagonal = np.diag(F)
-    if not np.all(np.isfinite(diagonal)) or np.any(diagonal < 0.0):
+    if not np.all(np.isfinite(diagonal)) or np.any(0.0 > diagonal):
         raise ValueError(
             "stable_inverse: the Fisher diagonal must be finite "
             "and nonnegative.",
         )
-    if not np.any(diagonal > 0.0):
+    if not np.any(0.0 < diagonal):
         raise ValueError("stable_inverse: every parameter has zero information.")
     s = np.ones_like(diagonal)
-    s[diagonal > 0.0] = 1.0/np.sqrt(diagonal[diagonal > 0.0])
+    s[0.0 < diagonal] = 1.0/np.sqrt(diagonal[0.0 < diagonal])
 
     # eigenvalues w (ascending) and eigenvectors V (columns) of the scaled
     # matrix A = S F S, S = diag(s): s[:, None] is s as a column and

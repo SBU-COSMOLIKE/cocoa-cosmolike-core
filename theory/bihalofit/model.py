@@ -52,8 +52,8 @@ def uniform_segments(
     grid would otherwise terminate the process. It changes no samples.
     """
     axis = np.asarray(coordinates, dtype=np.float64)
-    if (axis.ndim != 1 or axis.size < 2
-            or not np.all(np.isfinite(axis)) or np.any(np.diff(axis) <= 0.0)):
+    if (1 != axis.ndim or 2 > axis.size
+            or not np.all(np.isfinite(axis)) or np.any(0.0 >= np.diff(axis))):
         raise ValueError(f"{name} requires at least two finite increasing nodes.")
     pieces = []
     begin = 0
@@ -96,9 +96,9 @@ def _axis(
         order="C",
         copy=True,
     )
-    if result.ndim != 1 or result.size < 4:
+    if 1 != result.ndim or 4 > result.size:
         raise ValueError(f"{name} needs at least four nodes on one axis.")
-    if not np.all(np.isfinite(result)) or np.any(np.diff(result) <= 0.0):
+    if not np.all(np.isfinite(result)) or np.any(0.0 >= np.diff(result)):
         raise ValueError(f"{name} must contain finite increasing coordinates.")
     if uniform:
         regular = np.linspace(
@@ -148,7 +148,7 @@ def _values(
     )
     if result.shape != shape or not np.all(np.isfinite(result)):
         raise ValueError(f"{name} requires finite values with shape {shape}.")
-    if positive and np.any(result <= 0.0):
+    if positive and np.any(0.0 >= result):
         raise ValueError(f"{name} must be strictly positive.")
     return result
 
@@ -279,7 +279,7 @@ class _Curve:
                 fraction = position - local
                 candidate = self.y[index] + fraction * (
                     self.y[index + 1] - self.y[index])
-            if segment == 0:
+            if 0 == segment:
                 values = candidate
             else:
                 values = np.where(
@@ -309,12 +309,12 @@ def _simpson_uniform(
 ):
     """Integrate the last axis with the C Simpson/Cartwright end correction."""
     count = values.shape[-1]
-    odd_count = count - 1 if count % 2 == 0 else count
+    odd_count = count - 1 if 0 == count % 2 else count
     total = values[..., 0] + values[..., odd_count - 1]
     total += 4.0 * np.sum(values[..., 1:odd_count - 1:2], axis=-1)
     total += 2.0 * np.sum(values[..., 2:odd_count - 1:2], axis=-1)
     total *= spacing / 3.0
-    if count % 2 == 0:
+    if 0 == count % 2:
         total += spacing * (5.0 * values[..., -1] / 12.0
                             + 2.0 * values[..., -2] / 3.0
                             - values[..., -3] / 12.0)
@@ -366,7 +366,7 @@ def _gamma_fraction(
         raise ValueError("The upper-gamma fraction did not converge.")
     with np.errstate(under="ignore"):
         result = np.exp(-x + shape * np.log(x)) * fraction
-    if np.any(~np.isfinite(result)) or np.any(result < 0.0):
+    if np.any(~np.isfinite(result)) or np.any(0.0 > result):
         raise ValueError("The upper-gamma fraction failed its finite check.")
     return result
 
@@ -390,7 +390,7 @@ def _gamma_near_zero(
     """
     epsilon = np.finfo(float).eps
     result = np.empty_like(lower)
-    small = lower <= 1.0
+    small = 1.0 >= lower
     if np.any(small):
         x = lower[small]
         coefficient = 0.0
@@ -417,7 +417,7 @@ def _gamma_near_zero(
         result[small] = np.exp(shape * np.log(x)) * (first - series)
     if np.any(~small):
         result[~small] = _gamma_fraction(shape=shape, lower=lower[~small])
-    if np.any(~np.isfinite(result)) or np.any(result < 0.0):
+    if np.any(~np.isfinite(result)) or np.any(0.0 > result):
         raise ValueError("The near-zero gamma evaluation failed its check.")
     return result
 
@@ -434,16 +434,16 @@ def _upper_gamma(
     permits in the C calculation. Negative or nonfinite answers are refused.
     """
     lower = np.asarray(lower, dtype=np.float64)
-    if np.any(lower <= 0.0):
+    if np.any(0.0 >= lower):
         raise ValueError("Gaussian tail requires a positive lower bound.")
-    if abs(shape) < 1.0e-3:
-        if shape == 0.0:
+    if 1.0e-3 > abs(shape):
+        if 0.0 == shape:
             return exp1(lower)
         return _gamma_near_zero(shape=shape, lower=lower)
-    if shape < 0.0 and np.any(lower > 1.0):
+    if 0.0 > shape and np.any(1.0 < lower):
         # One split sends every large-x value to the direct fraction.
         # The remaining call contains only x<=1 and cannot split again.
-        large = lower > 1.0
+        large = 1.0 < lower
         value = np.empty_like(lower)
         value[large] = _gamma_fraction(shape=shape, lower=lower[large])
         if np.any(~large):
@@ -455,14 +455,14 @@ def _upper_gamma(
         value = np.exp(gammaln(raised) + np.log(gammaincc(raised, lower)))
         for step in range(steps):
             current = raised - step - 1.0
-            if current == 0.0:
+            if 0.0 == current:
                 value = exp1(lower)
-            elif abs(current) < 1.0e-3:
+            elif 1.0e-3 > abs(current):
                 value = _gamma_near_zero(shape=current, lower=lower)
             else:
                 boundary = np.exp(current * np.log(lower) - lower)
                 value = (value - boundary) / current
-    if np.any(~np.isfinite(value)) or np.any(value < 0.0):
+    if np.any(~np.isfinite(value)) or np.any(0.0 > value):
         raise ValueError("Gaussian upper-gamma tail failed its finite check.")
     return value
 
@@ -478,7 +478,7 @@ def fit_redshifts(
         name="fit_nz",
         minimum=4,
     )
-    if not np.isfinite(zmax) or zmax <= 0.0:
+    if not np.isfinite(zmax) or 0.0 >= zmax:
         raise ValueError("The fit requires a finite positive redshift maximum.")
     if not source_readers:
         return np.linspace(
@@ -491,13 +491,13 @@ def fit_redshifts(
     while 0.15 * index < min(0.5, zmax):
         nodes.append(0.15 * index)
         index += 1
-    if zmax > 0.5:
+    if 0.5 < zmax:
         index = 0
         while 0.5 + 0.3 * index < zmax:
             nodes.append(0.5 + 0.3 * index)
             index += 1
     nodes.append(zmax)
-    if len(nodes) < 4:
+    if 4 > len(nodes):
         return np.linspace(
             start=0.0,
             stop=zmax,
@@ -524,9 +524,9 @@ def reference_smoothed_variance(
     wave = np.exp(coordinates)
     radius = np.asarray(radius, dtype=np.float64)
     x = radius[..., None] * wave
-    if window == 0:
+    if 0 == window:
         square = x * x
-        small = np.abs(x) < 1.0e-3
+        small = 1.0e-3 > np.abs(x)
         # Do not evaluate the cancellation-prone expression on the small
         # branch; np.where would evaluate both of its array arguments.
         kernel = np.empty_like(x)
@@ -537,7 +537,7 @@ def reference_smoothed_variance(
             np.sin(large) - large * np.cos(large)) / large**3
     else:
         kernel = np.exp(-0.5 * x * x)
-        if window == 2:
+        if 2 == window:
             kernel *= x
     power = np.exp(linear.read(coordinates, endpoint_power=True))
     integrand = power * wave * wave * wave * INVERSE_TWO_PI_SQUARED
@@ -556,7 +556,7 @@ def reference_smoothed_variance(
         result += (0.5 * np.exp(log_last - slope * end)
                    * radius**(-slope) * gamma
                    * INVERSE_TWO_PI_SQUARED * growth_squared)
-    if np.any(~np.isfinite(result)) or np.any(result <= 0.0):
+    if np.any(~np.isfinite(result)) or np.any(0.0 >= result):
         raise ValueError("BiHalofit variance must be positive and finite.")
     return result
 
@@ -601,7 +601,7 @@ class BiHalofit:
     ):
         self.k = _axis(values=k, name="power k")
         self.z = _axis(values=z, name="background z")
-        if self.k[0] <= 0.0 or self.z[0] != 0.0:
+        if 0.0 >= self.k[0] or 0.0 != self.z[0]:
             raise ValueError("Require k>0 and background z starting at 0.")
         self.p_linear0 = _values(
             values=p_linear0,
@@ -615,7 +615,7 @@ class BiHalofit:
             name="growth",
             positive=True,
         )
-        if abs(self.growth[0] - 1.0) > 1.0e-12:
+        if 1.0e-12 < abs(self.growth[0] - 1.0):
             raise ValueError("Growth must be normalized to D(0)=1.")
         if omega_m_redshift is None:
             omega_m_redshift = self.z
@@ -627,17 +627,17 @@ class BiHalofit:
             name="omega_m_z",
             positive=True,
         )
-        if (self.omega_m_redshift[0] > 0.0
+        if (0.0 < self.omega_m_redshift[0]
                 or self.omega_m_redshift[-1] < self.z[-1]):
             raise ValueError("Omega_m samples must cover the whole background.")
         if (not np.isscalar(ns) or not np.isscalar(sigma8)
                 or not np.isfinite(ns) or not np.isfinite(sigma8)
-                or sigma8 <= 0.0):
+                or 0.0 >= sigma8):
             raise ValueError("Require finite ns and positive finite sigma8.")
         if not isinstance(source_readers, (bool, np.bool_)):
             raise ValueError("source_readers must be an explicit Boolean.")
-        if (not np.isfinite(radius_rtol) or radius_rtol <= 0.0
-                or radius_rtol >= 1.0):
+        if (not np.isfinite(radius_rtol) or 0.0 >= radius_rtol
+                or 1.0 <= radius_rtol):
             raise ValueError("radius_rtol must lie between zero and one.")
         self.ns = float(ns)
         self.sigma8 = float(sigma8)
@@ -689,7 +689,7 @@ class BiHalofit:
             self.background_omega_m_z = self.omega_m_z.copy()
         else:
             self.background_omega_m_z = omega.read(coordinates=self.z)
-        if np.any(self.background_omega_m_z <= 0.0):
+        if np.any(0.0 >= self.background_omega_m_z):
             raise ValueError("Interpolated Omega_m must be positive.")
 
         if variance is None:
@@ -743,7 +743,7 @@ class BiHalofit:
                 )
             anchors = _axis(values=variance["z"], name="shared fit redshift")
             uniform_segments(coordinates=anchors, name="shared fit redshift")
-            if anchors.size < 4 or anchors[0] != 0.0 or anchors[-1] != self.z[-1]:
+            if 4 > anchors.size or 0.0 != anchors[0] or anchors[-1] != self.z[-1]:
                 raise ValueError(
                     "Shared fit anchors must span exactly 0..background zmax with at least four nodes.",
                 )
@@ -837,19 +837,19 @@ class BiHalofit:
         }
         at_lower = self._variance(radius=lower, **options) - 1.0
         for retry in range(10):
-            retrying = at_lower < 0.0
+            retrying = 0.0 > at_lower
             if not np.any(retrying):
                 break
             lower[retrying] *= 0.5
             at_lower = self._variance(radius=lower, **options) - 1.0
         at_upper = self._variance(radius=upper, **options) - 1.0
-        if np.any(at_lower < 0.0) or np.any(at_upper > 0.0):
+        if np.any(0.0 > at_lower) or np.any(0.0 < at_upper):
             raise ValueError("BiHalofit nonlinear radius is not bracketed.")
         active = np.ones(lower.shape, dtype=bool)
         for iteration in range(100):
             middle = 0.5 * (lower + upper)
             value = self._variance(radius=middle, **options) - 1.0
-            move_lower = active & (value > 0.0)
+            move_lower = active & (0.0 < value)
             move_upper = active & ~move_lower
             lower[move_lower] = middle[move_lower]
             upper[move_upper] = middle[move_upper]
@@ -918,7 +918,7 @@ class BiHalofit:
         ):
             raise ValueError("BiHalofit component must be 0, 1, 2 or 3.")
         query_z = np.asarray(z, dtype=np.float64)
-        if (np.any(~np.isfinite(query_z)) or np.any(query_z < 0.0)
+        if (np.any(~np.isfinite(query_z)) or np.any(0.0 > query_z)
                 or np.any(query_z > self.z[-1])):
             raise ValueError("Bispectrum redshift lies outside the background.")
         arrays = np.broadcast_arrays(
@@ -928,7 +928,7 @@ class BiHalofit:
             query_z,
         )
         sides = np.stack(arrays[:3], axis=-1).astype(np.float64)
-        if np.any(~np.isfinite(sides)) or np.any(sides <= 0.0):
+        if np.any(~np.isfinite(sides)) or np.any(0.0 >= sides):
             raise ValueError("Bispectrum sides must be positive and finite.")
         sides.sort(axis=-1)
         maximum = sides[..., 2]
@@ -937,12 +937,12 @@ class BiHalofit:
             raise ValueError("Bispectrum sides do not close into a triangle.")
         exponent = np.frexp(maximum)[1]
         normalized = np.ldexp(sides, -exponent[..., None])
-        if np.any(normalized <= 0.0):
+        if np.any(0.0 >= normalized):
             raise ValueError("Triangle side ratio underflows double precision.")
         growth = self._growth.read(coordinates=query_z)
         linear = np.exp(self._linear.read(np.log(sides), endpoint_power=True))
         linear *= growth[..., None] * growth[..., None]
-        if component == 1:
+        if 1 == component:
             return _tree_sum(sides=normalized, power=linear)
         coefficients = self._coefficients(redshift=query_z)
         (
@@ -991,9 +991,9 @@ class BiHalofit:
             three_halo += (2.0 * coefficients["d"] * scaled[..., opposite]
                            * effective[..., leg] * effective[..., next_leg])
         three_halo *= damping
-        if component == 2:
+        if 2 == component:
             result = one_halo
-        elif component == 3:
+        elif 3 == component:
             result = three_halo
         else:
             result = one_halo + three_halo
@@ -1036,7 +1036,7 @@ def _gravity(
                     + 0.5 * cosine * (difference / small)
                     * (difference / large))
     return np.where(
-        cosine < -0.5,
+        -0.5 > cosine,
         cancellation,
         regular,
     )
@@ -1149,7 +1149,7 @@ def bispectrum_axes(
     bispectrum accuracy control and check the actual likelihood or forecast.
     Unit tests may pass smaller explicit counts to exercise ownership only.
     """
-    if len(counts) != 4:
+    if 4 != len(counts):
         raise ValueError("Bispectrum sampling requires four counts.")
     bounds = (
         (0.0, zmax),
@@ -1228,9 +1228,9 @@ class BiHalofitProducer:
             name="baseline v",
             uniform=True,
         )
-        if self.z[0] < 0.0 or self.logu[-1] > 0.0:
+        if 0.0 > self.z[0] or 0.0 < self.logu[-1]:
             raise ValueError("Baseline coordinates require z>=0 and logu<=0.")
-        if self.v[0] < 0.0 or self.v[-1] > 1.0:
+        if 0.0 > self.v[0] or 1.0 < self.v[-1]:
             raise ValueError("Baseline v must lie in [0,1].")
         self.boost = _integer(
             value=boost,
@@ -1246,7 +1246,7 @@ class BiHalofitProducer:
             raise ValueError("Baseline domain must be error or clamp.")
         for name, axis in (("logk", self.logk), ("logu", self.logu)):
             endpoints = np.exp(axis[[0, -1]])
-            if np.any(~np.isfinite(endpoints)) or np.any(endpoints <= 0.0):
+            if np.any(~np.isfinite(endpoints)) or np.any(0.0 >= endpoints):
                 raise ValueError(f"Invalid positive baseline exp({name}).")
         for axis in (
             self.z,
@@ -1427,7 +1427,7 @@ class BiHalofitProducer:
                     z=redshift,
                     component=0,
                 )
-                if np.any(~np.isfinite(values)) or np.any(values <= 0.0):
+                if np.any(~np.isfinite(values)) or np.any(0.0 >= values):
                     raise ValueError("Full B must be positive to supply ln B.")
                 output[start:stop] = np.log(values)
         record = {
@@ -1462,7 +1462,7 @@ class BiHalofitProducer:
             "v": self.v.copy(),
             "log_bispectrum": logarithm.ravel(order="C"),
             "boost": self.boost,
-            "clamp": int(self.domain == "clamp"),
+            "clamp": int("clamp" == self.domain),
         }
         record["coordinates"] = "z, ln(middle side), ln(short/middle), gap/short"
         record["bispectrum_units"] = "(Mpc/h)^6"

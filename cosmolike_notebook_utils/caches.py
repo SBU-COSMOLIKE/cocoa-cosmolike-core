@@ -233,7 +233,7 @@ def cache_record(
     checksums = {}
     for key in flat:
         parts = key.split("/")
-        if len(parts) > 1 and parts[-2] == "data_files":
+        if 1 < len(parts) and "data_files" == parts[-2]:
             checksums[key] = flat[key]
         else:
             record["settings"][key] = flat[key]
@@ -315,7 +315,7 @@ def _file_differences(
         if not entries:
             out.append(f"{key}: cache {value}, now (absent)")
             continue
-        if len(entries) > 1:
+        if 1 < len(entries):
             for current_key, _ in entries:
                 covered.add(current_key)
             out.append(
@@ -539,7 +539,7 @@ def read_fisher_cache(
         tiers = {}
         for key in record["settings"]:
             value = record["settings"][key]
-            if key.split("/")[-1] == "tier" and value is not None:
+            if "tier" == key.split("/")[-1] and value is not None:
                 tiers[key] = value
 
         wrong_tier = False
@@ -559,7 +559,7 @@ def read_fisher_cache(
         value = flat[key]
 
         # A zero-dimensional array (one number) comes back as that number.
-        if isinstance(value, np.ndarray) and value.ndim == 0:
+        if isinstance(value, np.ndarray) and 0 == value.ndim:
             value = value[()]
 
         # Walk down the path, creating each missing level: setdefault returns

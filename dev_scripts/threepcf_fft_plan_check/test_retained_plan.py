@@ -34,42 +34,42 @@ def settings(case="baseline"):
         "window": True,
         "window_width": 0.5,
     }
-    if case == "grid":
+    if "grid" == case:
         arguments["ell"] *= 1.2
-    elif case == "spacing":
+    elif "spacing" == case:
         arguments["ell"] = np.geomspace(
             start=0.1,
             stop=30.0,
             num=24,
         )
-    elif case == "same_fft_size":
+    elif "same_fft_size" == case:
         arguments["ell"] = np.geomspace(
             start=0.05,
             stop=30.0,
             num=20,
         )
         arguments["padding"] = 4
-    elif case == "size":
+    elif "size" == case:
         arguments["ell"] = np.geomspace(
             start=0.05,
             stop=30.0,
             num=32,
         )
-    elif case == "nu1":
+    elif "nu1" == case:
         arguments["nu1"] = 0.81
-    elif case == "nu2":
+    elif "nu2" == case:
         arguments["nu2"] = 1.53
-    elif case == "xy":
+    elif "xy" == case:
         arguments["xy"] = 0.9
-    elif case == "dlnt":
+    elif "dlnt" == case:
         arguments["dlnt"] = 0.0
-    elif case == "padding":
+    elif "padding" == case:
         arguments["padding"] = 0
-    elif case == "window":
+    elif "window" == case:
         arguments["window"] = False
-    elif case == "width":
+    elif "width" == case:
         arguments["window_width"] = 0.8
-    elif case != "baseline":
+    elif "baseline" != case:
         raise ValueError("Unknown geometry case: " + case)
     return arguments
 
@@ -81,7 +81,7 @@ def inputs(
     """Supply two signed, asymmetric inputs with different shapes."""
     values = ell[:, None] ** 1.2 * ell[None, :] ** 0.8
     values *= np.exp(-0.2 * ell[:, None] - 0.4 * ell[None, :])
-    if variant == "B":
+    if "B" == variant:
         values *= np.sin(0.2 * ell[:, None]) - 0.3 * np.cos(ell[None, :])
     return np.ascontiguousarray(values)
 
@@ -132,7 +132,7 @@ def test_all_geometry_and_replacements(
 ):
     """A-B-A and many inverse orders agree with one-shot and NumPy."""
     arguments = settings(case=case)
-    if adapter == "production":
+    if "production" == adapter:
         plan = compiled.production.TwoBesselPlan(max_order=103, **arguments)
     else:
         notebook_arguments = arguments.copy()
@@ -146,7 +146,7 @@ def test_all_geometry_and_replacements(
         "A",
     ):
         values = inputs(ell=arguments["ell"], variant=variant)
-        if adapter == "production":
+        if "production" == adapter:
             plan.forward(integrand=values)
         else:
             compiled.notebook.two_bessel_forward(
@@ -159,7 +159,7 @@ def test_all_geometry_and_replacements(
             (6, 2),
             (97, 103),
         ):
-            if adapter == "production":
+            if "production" == adapter:
                 actual = plan.inverse(order1=order1, order2=order2)
             else:
                 actual = compiled.notebook.two_bessel_inverse(
@@ -187,7 +187,7 @@ def test_all_geometry_and_replacements(
                 rtol=8.0e-11,
                 atol=8.0e-13 * scale,
             )
-            if (order1, order2) == (0, 0) and variant == "A":
+            if (order1, order2) == (0, 0) and "A" == variant:
                 if first is None:
                     first = actual.copy()
                 else:
@@ -210,8 +210,8 @@ def test_lifetime_counts_and_output_ownership(compiled):
             **arguments,
         )
     once = compiled._fftw_trace_counts()
-    assert once["created"] - start["created"] == 20
-    assert once["destroyed"] - start["destroyed"] == 20
+    assert 20 == once["created"] - start["created"]
+    assert 20 == once["destroyed"] - start["destroyed"]
     plan = compiled.production.TwoBesselPlan(max_order=6, **arguments)
     outputs = []
     for index in range(10):
@@ -221,7 +221,7 @@ def test_lifetime_counts_and_output_ownership(compiled):
             order2=3,
         ))
     retained = compiled._fftw_trace_counts()
-    assert retained["created"] - once["created"] == 2
+    assert 2 == retained["created"] - once["created"]
     assert retained["destroyed"] == once["destroyed"]
     frozen = outputs[0].copy()
     plan.forward(integrand=values)
@@ -231,7 +231,7 @@ def test_lifetime_counts_and_output_ownership(compiled):
     gc.collect()
     after = compiled._fftw_trace_counts()
     assert after["live"] == start["live"]
-    assert after["destroyed"] - retained["destroyed"] == 2
+    assert 2 == after["destroyed"] - retained["destroyed"]
     assert_bits(actual=outputs[0], expected=frozen)
 
 
@@ -348,7 +348,7 @@ def test_natural_plan_reuses_fft_pair_with_six_workers(compiled):
                 padding=3,
             )
             after = compiled._fftw_trace_counts()
-            assert after["created"] - before["created"] == 2
+            assert 2 == after["created"] - before["created"]
             result = plan.natural_components(b_l=multipoles)
             changed = np.ascontiguousarray(multipoles[:, ::-1, :])
             plan.natural_components(b_l=changed)
@@ -395,7 +395,7 @@ def test_named_refusals(
         timeout=30,
     )
     message = process.stdout + process.stderr
-    assert process.returncode == 1
+    assert 1 == process.returncode
     assert diagnostic in message
     assert "runtime error:" not in message
     assert "Traceback" not in message
@@ -439,35 +439,35 @@ def child(case):
     arguments = settings()
     plan = compiled.production.TwoBesselPlan(max_order=6, **arguments)
     values = inputs(ell=arguments["ell"], variant="B")
-    if case == "fresh":
+    if "fresh" == case:
         result = plan.evaluate(
             integrand=values,
             order1=2,
             order2=3,
         )
         np.save(file=sys.argv[2], arr=result)
-    elif case == "unready":
+    elif "unready" == case:
         plan.inverse(order1=0, order2=2)
-    elif case == "order":
+    elif "order" == case:
         plan.evaluate(
             integrand=values,
             order1=7,
             order2=0,
         )
-    elif case == "negative":
+    elif "negative" == case:
         plan.evaluate(
             integrand=values,
             order1=-1,
             order2=0,
         )
-    elif case == "shape":
+    elif "shape" == case:
         plan.forward(integrand=np.zeros(shape=(2, 2)))
-    elif case == "nonfinite":
+    elif "nonfinite" == case:
         values[0, 0] = np.nan
         plan.forward(integrand=values)
     else:
         raise ValueError("Unknown child case: " + case)
 
 
-if __name__ == "__main__":
+if "__main__" == __name__:
     child(case=sys.argv[1])

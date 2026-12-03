@@ -94,7 +94,7 @@ def check_figure_labels(figure):
         if legend is not None:
             labels.append(legend)
         for line in axis.lines:
-            if line.get_visible() and line.get_alpha() != 0.0:
+            if line.get_visible() and 0.0 != line.get_alpha():
                 lines.append(line)
     for label in labels:
         if not label.get_visible():

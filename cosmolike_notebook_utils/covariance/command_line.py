@@ -89,7 +89,7 @@ def load_run_configuration(
     # YAML reads a bare "evaluate:" line as None; "or {}" turns that None
     # into an empty mapping, so the key checks below still apply.
     evaluate = sampler["evaluate"] or {}
-    if set(evaluate)-{"N", "override"} or evaluate.get("N", 1) != 1:
+    if set(evaluate)-{"N", "override"} or 1 != evaluate.get("N", 1):
         raise ValueError("evaluate accepts N: 1 and an optional override mapping")
 
     # --- 3. COSMOLOGICAL PARAMETERS ---
@@ -143,11 +143,11 @@ def load_run_configuration(
     # c < d, so all three inequalities must hold.
     if not 0.0 < cosmology["omegab"] < cosmology["omegam"] < 1.0:
         raise ValueError("need 0 < omegab < omegam < 1")
-    if cosmology["H0"] <= 0.0 or cosmology["As_1e9"] <= 0.0:
+    if 0.0 >= cosmology["H0"] or 0.0 >= cosmology["As_1e9"]:
         raise ValueError("H0 and As_1e9 must be positive")
     # The halo-model trispectrum and response combine cb halo moments with
     # total-matter formulas, which is consistent only for mnu = 0.
-    if cosmology["mnu"] != 0.0:
+    if 0.0 != cosmology["mnu"]:
         raise ValueError("the supported non-Gaussian covariance requires mnu: 0")
 
     # --- 5. THE CAMB THEORY BLOCK ---
@@ -215,7 +215,7 @@ def load_run_configuration(
             geometry[name] = controls.pop(name)
     if not joint and geometry.get("cluster_area_table") is not None:
         raise ValueError("cluster_area_table requires the joint cluster forecast")
-    if space == "fourier" and geometry.get("mask_pair_correlation") is not None:
+    if "fourier" == space and geometry.get("mask_pair_correlation") is not None:
         raise ValueError("mask_pair_correlation describes real-space angular bins")
 
     # --- 7. OPENMP THREADS FROM THE ENVIRONMENT ---
@@ -231,7 +231,7 @@ def load_run_configuration(
             "set OMP_NUM_THREADS to a positive integer "
             "before running the covariance command",
         ) from None
-    if threads < 1:
+    if 1 > threads:
         raise ValueError("OMP_NUM_THREADS must be a positive integer")
 
     # --- 8. RESOLVED SETTINGS AND RUN OPTIONS ---
@@ -332,7 +332,7 @@ def run_covariance(
             "set OMP_NUM_THREADS to a positive integer "
             "before running the covariance command",
         )
-    if threads < 1:
+    if 1 > threads:
         parser.error("OMP_NUM_THREADS must be a positive integer")
     settings, run = load_run_configuration(
         filename=args.input,
@@ -346,7 +346,7 @@ def run_covariance(
     if args.output is not None:
         run["output"] = args.output
     output = run["output"]
-    if output.suffix != ".npz":
+    if ".npz" != output.suffix:
         parser.error("output must name a .npz archive")
     if output.exists() and not args.overwrite:
         parser.error(f"{output} exists; use a new path or --overwrite")

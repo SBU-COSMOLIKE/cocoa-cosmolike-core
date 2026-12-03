@@ -51,17 +51,17 @@ def harmonic_covariance(
     noise = np.asarray(noise, dtype=np.longdouble)
     pairs = np.asarray(pairs, dtype=int)
     nfield = noise.size
-    if signal.ndim != 3 or signal.shape[:2] != (nfield, nfield):
+    if 3 != signal.ndim or signal.shape[:2] != (nfield, nfield):
         raise ValueError("signal must have shape [len(noise), len(noise), nell]")
-    if not 0.0 < fsky <= 1.0 or ell_min < 0 or signal.shape[2] < 1:
+    if not 0.0 < fsky <= 1.0 or 0 > ell_min or 1 > signal.shape[2]:
         raise ValueError("require 0 < fsky <= 1 and a nonempty integer ell grid")
-    if pairs.ndim != 2 or pairs.shape[1] != 2:
+    if 2 != pairs.ndim or 2 != pairs.shape[1]:
         raise ValueError("pairs must have shape [npair, 2]")
-    if np.any(pairs < 0) or np.any(pairs >= nfield):
+    if np.any(0 > pairs) or np.any(pairs >= nfield):
         raise ValueError("pairs contain an index outside the supplied field matrix")
     if not np.all(np.isfinite(signal)) or not np.all(np.isfinite(noise)):
         raise ValueError("signal and noise must be finite")
-    if np.any(noise < 0.0):
+    if np.any(0.0 > noise):
         raise ValueError("independent-field noise powers must be nonnegative")
 
     # Broadcasting adds the same diagonal noise matrix at every ell.
@@ -151,9 +151,9 @@ def spherical_annulus_kernel(
         inside [0, pi], or for ell_max < 1.
     """
     edges = np.asarray(edges_rad, dtype=np.longdouble)
-    if edges.ndim != 1 or len(edges) < 2 or np.any(np.diff(edges) <= 0):
+    if 1 != edges.ndim or 2 > len(edges) or np.any(0 >= np.diff(edges)):
         raise ValueError("edges_rad must be a strictly increasing 1D array")
-    if edges[0] < 0 or edges[-1] > np.pi or ell_max < 1:
+    if 0 > edges[0] or edges[-1] > np.pi or 1 > ell_max:
         raise ValueError("require 0 <= angular edges <= pi and ell_max >= 1")
     cosine = np.cos(edges)
     polynomials = np.empty((ell_max+2, len(edges)), dtype=np.longdouble)

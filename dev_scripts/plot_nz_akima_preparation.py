@@ -35,7 +35,7 @@ def check_gsl_akima(
     The function returns maximum absolute value and derivative differences.
     """
     library = Path(sys.prefix) / 'lib/libgsl.dylib'
-    if sys.platform != 'darwin':
+    if 'darwin' != sys.platform:
         library = Path(sys.prefix) / 'lib/libgsl.so'
     gsl = ctypes.CDLL(str(library))
     pointer = ctypes.POINTER(ctypes.c_double)
@@ -70,7 +70,7 @@ def check_gsl_akima(
             values.ctypes.data_as(pointer),
             knots.size,
         )
-        if status != 0:
+        if 0 != status:
             raise RuntimeError(f'GSL Akima initialization returned status {status}.')
         for index, coordinate in enumerate(query):
             native_values[index] = gsl.gsl_spline_eval(
@@ -331,7 +331,7 @@ def main():
         axes[0, column].set_title(titles[curve_index])
         axes[0, column].set_xlim(0., 7.)
         axes[0, column].set_ylim(-.025, .62)
-        if column == 0:
+        if 0 == column:
             axes[0, column].legend(
                 loc='upper left',
                 fontsize=8.4,
@@ -348,7 +348,7 @@ def main():
             linestyle=':',
             linewidth=1,
         )
-        if column == 3:
+        if 3 == column:
             positions = [
                 2.5,
                 41/14,
@@ -363,7 +363,7 @@ def main():
                 '3.071',
                 '3½',
             ]
-        elif column == 2:
+        elif 2 == column:
             positions = [
                 2.5,
                 2.9,
@@ -458,5 +458,5 @@ def main():
     print(json.dumps(metrics, indent=2))
 
 
-if __name__ == '__main__':
+if '__main__' == __name__:
     main()

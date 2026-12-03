@@ -256,5 +256,5 @@ def main():
         print(f"{mode}: five runs passed; positive layouts match; workers 1/6 agree.")
 
 
-if __name__ == "__main__":
+if "__main__" == __name__:
     main()

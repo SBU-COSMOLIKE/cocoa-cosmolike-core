@@ -218,7 +218,7 @@ def capture(
         for name, value in frozen.items():
             if name.startswith(prefix + "__"):
                 key = name[len(prefix) + 2:]
-                if value.ndim == 0:
+                if 0 == value.ndim:
                     values[key] = value.item()
                 else:
                     values[key] = value
@@ -263,13 +263,13 @@ def capture(
         parameters_record = []
         for phase in phases:
             first = frozen["A1"].copy()
-            if phase == "changed_ia":
+            if "changed_ia" == phase:
                 first[0] += controls["changed_a1_increment"]
             amplitude = 0.0
-            if phase == "amplitude":
+            if "amplitude" == phase:
                 amplitude = controls["changed_feedback_amplitude"]
             power_mode = controls["default_power_mode"]
-            if phase == "prescription":
+            if "prescription" == phase:
                 power_mode = controls["changed_power_mode"]
             core.init_IA(
                 ia_model=controls["ia_model"],
@@ -380,7 +380,7 @@ def main():
         default=1,
     )
     options = parser.parse_args()
-    if options.mode == "freeze":
+    if "freeze" == options.mode:
         freeze(project=options.project, output=options.output)
     else:
         if options.interface is None or options.inputs is None:
@@ -394,5 +394,5 @@ def main():
         )
 
 
-if __name__ == "__main__":
+if "__main__" == __name__:
     main()

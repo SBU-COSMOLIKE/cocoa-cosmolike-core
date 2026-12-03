@@ -197,11 +197,11 @@ def _grown_limits(
     """
     if log:
         span = np.log10(high) - np.log10(low)
-        if side == "top":
+        if "top" == side:
             return (low, high*10.0**(fraction*span))
         return (low/10.0**(fraction*span), high)
     span = high - low
-    if side == "top":
+    if "top" == side:
         return (low, high + fraction*span)
     return (low - fraction*span, high)
 
@@ -301,16 +301,16 @@ def plot_scale_cuts(
     # --- validation, before any figure exists ---------------------------
     kmax = np.asarray(kmax, dtype=float)
     cut = np.asarray(cut, dtype=float)
-    if kmax.ndim != 1 or len(kmax) < 1:
+    if 1 != kmax.ndim or 1 > len(kmax):
         print("Bad Input (kmax): need a 1D array with at least one entry")
         return 0
-    if not np.all(np.isfinite(kmax)) or np.any(kmax <= 0):
+    if not np.all(np.isfinite(kmax)) or np.any(0 >= kmax):
         print("Bad Input (kmax): every k_max must be finite and positive")
         return 0
-    if len(kmax) > 1 and np.any(np.diff(kmax) <= 0):
+    if 1 < len(kmax) and np.any(0 >= np.diff(kmax)):
         print("Bad Input (kmax): the k_max values must be strictly ascending")
         return 0
-    if cut.ndim != 2 or cut.shape[1] != len(kmax):
+    if 2 != cut.ndim or cut.shape[1] != len(kmax):
         print(
             f"Bad Input (cut): shape {cut.shape}, need (n_bins, {len(kmax)}),"
             " one row per bin and one column per k_max",
@@ -326,12 +326,12 @@ def plot_scale_cuts(
     if yscale not in ("log", "linear") or xscale not in ("log", "linear"):
         print("Bad Input (yscale/xscale): each must be 'log' or 'linear'")
         return 0
-    ylog = (yscale == "log")
-    if ylog and not np.any(cut > 0):
+    ylog = ("log" == yscale)
+    if ylog and not np.any(0 < cut):
         print("Bad Input (cut): a log y axis needs at least one entry > 0")
         return 0
     if not (ylim is None):
-        if len(ylim) != 2 or not (ylim[0] < ylim[1]) or (ylog and ylim[0] <= 0):
+        if 2 != len(ylim) or not (ylim[0] < ylim[1]) or (ylog and 0 >= ylim[0]):
             print(
                 "Bad Input (ylim): need (low, high) with low < high"
                 " (and low > 0 on a log axis)",
@@ -339,10 +339,10 @@ def plot_scale_cuts(
             return 0
     if not (yref is None):
         yref = [float(value) for value in yref]
-        if ylog and any(value <= 0 for value in yref):
+        if ylog and any(0 >= value for value in yref):
             print("Bad Input (yref): reference values must be > 0 on a log axis")
             return 0
-    legendloc_known = ((legendloc is None) or (legendloc == "above")
+    legendloc_known = ((legendloc is None) or ("above" == legendloc)
                        or (legendloc in _LEGEND_CORNERS))
     if not legendloc_known:
         print(
@@ -356,7 +356,7 @@ def plot_scale_cuts(
         for b in range(nbins):
             binlabels.append(f"bin {b + 1}")
     if legendncols is None:
-        legendncols = 1 if nbins <= 4 else 2
+        legendncols = 1 if 4 >= nbins else 2
 
     # itertools.cycle repeats a list forever: next(...) pulls the entry
     # of the following bin, wrapping at the end
@@ -378,7 +378,7 @@ def plot_scale_cuts(
         if ylog:
             # a log axis cannot show 0 (no band kept): the point is left
             # out of the curve instead of being clipped to the bottom
-            values[values <= 0] = np.nan
+            values[0 >= values] = np.nan
         drawn_values.append(values[np.isfinite(values)])
         ax.plot(
             kmax,
@@ -395,11 +395,11 @@ def plot_scale_cuts(
     # the x range is the k_max grid plus a small margin on each side, so
     # the first and last markers sit inside the frame: 4% of the span on
     # a linear axis, a factor 1.08 on a log axis
-    if len(kmax) > 1:
+    if 1 < len(kmax):
         xpad = 0.04*(kmax[-1] - kmax[0])
     else:
         xpad = 0.04*kmax[0]
-    if xscale == "log":
+    if "log" == xscale:
         ax.set_xlim(kmax[0]/1.08, kmax[-1]*1.08)
     else:
         ax.set_xlim(kmax[0] - xpad, kmax[-1] + xpad)
@@ -454,7 +454,7 @@ def plot_scale_cuts(
         # a legend above the axes: its lower center is pinned to the
         # top center of the axes (bbox_to_anchor in axes fractions)
         above_columns = min(nbins, _ABOVE_MAX_COLUMNS)
-        if legendloc == "above":
+        if "above" == legendloc:
             ax.legend(
                 loc = "lower center",
                 bbox_to_anchor = (0.5, 1.0),

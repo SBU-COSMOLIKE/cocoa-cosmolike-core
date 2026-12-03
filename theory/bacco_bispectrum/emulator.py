@@ -56,8 +56,8 @@ def checked_bacco_triangles(
     """
     values = np.asarray(sides, dtype=float)
     bounds = np.asarray(k_range, dtype=float)
-    if (values.ndim != 2 or values.shape[1] != 3 or values.shape[0] < 1
-            or not np.all(np.isfinite(values)) or np.any(values <= 0.0)
+    if (2 != values.ndim or 3 != values.shape[1] or 1 > values.shape[0]
+            or not np.all(np.isfinite(values)) or np.any(0.0 >= values)
             or bounds.shape != (2,) or not np.all(np.isfinite(bounds))
             or not 0.0 < bounds[0] < bounds[1]):
         raise ValueError("Supply positive finite [ntriangle,3] sides and k bounds.")
@@ -115,7 +115,7 @@ class BaccoColdResponses:
             if set(coordinates) != expected:
                 raise ValueError(f"BACCO needs exactly these coordinates: {expected}.")
             for name, bounds in zip(trained["keys"], trained["bounds"]):
-                if name == "expfactor":
+                if "expfactor" == name:
                     continue
                 value = coordinates[name]
                 if (not np.isscalar(value) or not np.isfinite(value)
@@ -141,7 +141,7 @@ class BaccoColdResponses:
           ValueError for domain violations, dropped/reordered triangles,
           nonpositive outputs or an upstream extrapolation flag.
         """
-        if not np.isscalar(z) or not np.isfinite(z) or z < 0.0:
+        if not np.isscalar(z) or not np.isfinite(z) or 0.0 > z:
             raise ValueError("BACCO redshift must be finite and nonnegative.")
         coordinates = dict(self._coordinates, expfactor=1.0 / (1.0 + z))
         for emulator in (self.power, self.bispectrum):
@@ -152,7 +152,7 @@ class BaccoColdResponses:
                 raise ValueError("BACCO redshift is outside the installed calibration.")
         wave = np.asarray(k, dtype=float)
         bounds = self.power.emulator["baryon"]["k_range"]
-        if (wave.ndim != 1 or wave.size < 1 or not np.all(np.isfinite(wave))
+        if (1 != wave.ndim or 1 > wave.size or not np.all(np.isfinite(wave))
                 or np.any(wave < bounds[0]) or np.any(wave > bounds[1])):
             raise ValueError("BACCO power k must stay inside the installed side bounds.")
         triangles = checked_bacco_triangles(
@@ -197,7 +197,7 @@ class BaccoColdResponses:
             ).reshape(-1)
             if array.shape != (size,) or not np.all(np.isfinite(array)):
                 raise ValueError("BACCO returned the wrong number of finite responses.")
-            if np.any(array <= 0.0):
+            if np.any(0.0 >= array):
                 raise ValueError("BACCO returned a nonpositive response.")
             result.append(array)
         return result

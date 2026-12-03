@@ -66,7 +66,7 @@ def test_map3_percent_zero_and_ownership(capsys):
     assert np.isnan(plotted[1])
     assert "undefined at 1" in capsys.readouterr().out
     np.testing.assert_array_equal(values, before)
-    assert axes[0, 0].texts[0].get_text() == "(1,3,4)"
+    assert "(1,3,4)" == axes[0, 0].texts[0].get_text()
     plt.close(figure)
 
 
@@ -104,7 +104,7 @@ def test_zero_component_is_not_excluded():
         xscale="linear",
         show=None,
     )
-    assert not any(text.get_text() == "excluded" for text in axes[0, 0].texts)
+    assert not any("excluded" == text.get_text() for text in axes[0, 0].texts)
     np.testing.assert_array_equal(axes[0, 0].lines[0].get_ydata(), 0)
     plt.close(figure)
 
@@ -168,7 +168,7 @@ def test_gamma_map_axis_order_and_mask():
         show=None,
     )
     displayed = axes[0, 0].collections[0].get_array()
-    assert np.ma.count_masked(displayed) == 1
+    assert 1 == np.ma.count_masked(displayed)
     plt.close(figure)
 
 
@@ -212,15 +212,15 @@ def test_invalid_comparison_does_not_create_figure(change):
         "quantity_label": "value",
         "show": None,
     }
-    if change == "grid":
+    if "grid" == change:
         arguments["components_ref"] = (coordinate + 0.1, np.ones((1, 2)))
-    elif change == "scale":
+    elif "scale" == change:
         arguments["residual"] = "scaled"
         arguments["reference_scale"] = 0.0
     else:
         arguments["linestyle"] = ["invalid-style"]
     before = plt.get_fignums()
-    assert plots.plot_ia_components(**arguments) == 0
+    assert 0 == plots.plot_ia_components(**arguments)
     assert plt.get_fignums() == before
 
 
@@ -263,11 +263,11 @@ def test_rescaled_error_bars_and_shared_tick_labels():
         markersize=6,
         show=None,
     )
-    assert axes[0, 0].get_ylim()[1] > 11
+    assert 11 < axes[0, 0].get_ylim()[1]
     assert 6 < axes[0, 0].get_xlim()[0] < 7
     assert axes[0, 0].get_shared_y_axes().joined(axes[0, 0], axes[0, 1])
     assert not axes[0, 1].get_yticklabels()
-    assert axes[0, 0].texts[0].get_fontsize() == 21
+    assert 21 == axes[0, 0].texts[0].get_fontsize()
     plt.close(figure)
 
 
@@ -290,7 +290,7 @@ def test_residual_overflow_refused_before_drawing(
         reference_scale=1.e-200,
         show=None,
     )
-    assert result == 0
+    assert 0 == result
     assert "overflowed" in capsys.readouterr().out
     assert plt.get_fignums() == before
 
@@ -308,7 +308,7 @@ def test_panel_titles_do_not_cover_comparison_curves():
         bintextpos=None,
         show=None,
     )
-    assert axes[0, 0].get_title() == "ReGamma0"
+    assert "ReGamma0" == axes[0, 0].get_title()
     assert not axes[0, 0].texts
     np.testing.assert_array_equal(axes[0, 0].lines[0].get_ydata(), [0.0, 100.0])
     plt.close(figure)

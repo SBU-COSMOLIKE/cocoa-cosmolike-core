@@ -59,16 +59,16 @@ def noise_powers(
 
     # Each source bin pairs its density with its own dispersion. A zero or
     # negative input would give an infinite or negative noise power.
-    if lens.ndim != 1 or source.ndim != 1 or dispersion.shape != source.shape:
+    if 1 != lens.ndim or 1 != source.ndim or dispersion.shape != source.shape:
         raise ValueError("supply 1D densities and one dispersion per source bin")
-    if len(lens) == 0 or len(source) == 0:
+    if 0 == len(lens) or 0 == len(source):
         raise ValueError("at least one lens and one source density are required")
     for values in (
         lens,
         source,
         dispersion,
     ):
-        if not np.all(np.isfinite(values)) or np.any(values <= 0):
+        if not np.all(np.isfinite(values)) or np.any(0 >= values):
             raise ValueError("densities and component dispersions must be positive")
 
     # One steradian holds (180*60/pi)^2 square arcminutes, so a density per
@@ -110,7 +110,7 @@ def cap_mask(
     """
     if not np.isfinite(area_sr) or not 0 < area_sr <= 4*np.pi:
         raise ValueError("area_sr must be finite and inside (0,4*pi]")
-    if not isinstance(ell_max, (int, np.integer)) or ell_max < 0:
+    if not isinstance(ell_max, (int, np.integer)) or 0 > ell_max:
         raise ValueError("ell_max must be a nonnegative integer")
 
     # boundary is x_c, the cosine of the cap radius. P_0=1 and P_1(x)=x
@@ -153,7 +153,7 @@ def load_mask_cl(filename):
         are not 0, 1, 2, ..., or the spectrum fails mask_area.
     """
     table = np.loadtxt(filename, ndmin=2)
-    if table.shape[1] != 2:
+    if 2 != table.shape[1]:
         raise ValueError(f"{filename}: expected two columns, L and C_L")
     if not np.array_equal(table[:, 0], np.arange(len(table))):
         raise ValueError(f"{filename}: multipoles must be 0, 1, 2, ... in order")
@@ -187,8 +187,8 @@ def mask_area(mask_cl):
         outside (0, 4 pi].
     """
     mask_cl = np.asarray(mask_cl, dtype=float)
-    if (mask_cl.ndim != 1 or len(mask_cl) == 0
-            or not np.all(np.isfinite(mask_cl)) or np.any(mask_cl < 0.0)
+    if (1 != mask_cl.ndim or 0 == len(mask_cl)
+            or not np.all(np.isfinite(mask_cl)) or np.any(0.0 > mask_cl)
             or not 0.0 < mask_cl[0] <= 4.0*np.pi):
         raise ValueError(
             "mask_cl needs finite nonnegative raw power and "
@@ -228,7 +228,7 @@ def footprint_area(
     # 0.1% (1.e-3) they are taken to describe different footprints. Within
     # it, the mask's own area is returned, so every term uses that value.
     masked = mask_area(np.asarray(mask_cl, dtype=float))
-    if not np.isfinite(masked) or abs(masked/area_sr-1.0) > 1.e-3:
+    if not np.isfinite(masked) or 1.e-3 < abs(masked/area_sr-1.0):
         raise ValueError(
             f"area_deg2 = {area_deg2} but the mask spectrum gives "
             f"{masked/(np.pi/180.0)**2} deg^2",
@@ -262,11 +262,11 @@ def footprint_mask(
         return cap_mask(area_sr=area_sr, ell_max=ell_max)
     if not np.isfinite(area_sr) or not 0.0 < area_sr <= 4.0*np.pi:
         raise ValueError("area_sr must be finite and inside (0,4*pi]")
-    if not isinstance(ell_max, (int, np.integer)) or ell_max < 0:
+    if not isinstance(ell_max, (int, np.integer)) or 0 > ell_max:
         raise ValueError("ell_max must be a nonnegative integer")
     mask_cl = np.asarray(mask_cl, dtype=float)
-    if (mask_cl.ndim != 1 or len(mask_cl) == 0
-            or not np.all(np.isfinite(mask_cl)) or np.any(mask_cl < 0.0)):
+    if (1 != mask_cl.ndim or 0 == len(mask_cl)
+            or not np.all(np.isfinite(mask_cl)) or np.any(0.0 > mask_cl)):
         raise ValueError("mask_cl must be a nonempty, finite, nonnegative 1D spectrum")
     if len(mask_cl) > ell_max+1:
         raise ValueError(
@@ -276,7 +276,7 @@ def footprint_mask(
     # The forecast drivers pass area_sr = footprint_area(...), which is the
     # mask's own area when a mask is given, so the two agree to round-off;
     # the 1e-8 tolerance only catches an area_sr from another footprint.
-    if abs(mask_area(mask_cl)/area_sr-1.0) > 1.e-8:
+    if 1.e-8 < abs(mask_area(mask_cl)/area_sr-1.0):
         raise ValueError("mask_cl area sqrt(4 pi C_0) differs from area_sr")
     result = np.zeros(ell_max+1)
     result[:len(mask_cl)] = mask_cl
@@ -336,13 +336,13 @@ def correlation_pair_area(
     correlation = np.asarray(correlation, dtype=float)
     if not np.isfinite(area_sr) or not 0.0 < area_sr <= 4.0*np.pi:
         raise ValueError("area_sr must be finite and inside (0,4*pi]")
-    if (edges.ndim != 1 or len(edges) < 2
+    if (1 != edges.ndim or 2 > len(edges)
             or not np.all(np.isfinite(edges))
-            or np.any(np.diff(edges) <= 0.0)
-            or edges[0] < 0.0 or edges[-1] > np.pi):
+            or np.any(0.0 >= np.diff(edges))
+            or 0.0 > edges[0] or edges[-1] > np.pi):
         raise ValueError("edges_rad must be finite increasing edges in [0,pi]")
     if (correlation.shape != (len(edges)-1,)
-            or not np.all(np.isfinite(correlation)) or np.any(correlation <= 0.0)):
+            or not np.all(np.isfinite(correlation)) or np.any(0.0 >= correlation)):
         raise ValueError(
             "mask_pair_correlation needs one finite positive w_W per angular bin",
         )
@@ -435,7 +435,7 @@ def angular_rule(
 
     # A node that rounds to pi gives corner=0, so |K+Q| would vanish for
     # K=Q and P(|K+Q|) would be read at k=0, outside every power table.
-    if np.any(corner <= 0.0):
+    if np.any(0.0 >= corner):
         raise ValueError("angular nodes round to pi; reduce npanel or nquad")
     return (
         theta,

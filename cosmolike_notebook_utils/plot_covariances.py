@@ -35,7 +35,7 @@ def _matrix(
         empty, not square, not finite, or not symmetric.
     """
     matrix = np.asarray(a=values, dtype=float)
-    if matrix.ndim != 2 or matrix.shape[0] != matrix.shape[1] or len(matrix) == 0:
+    if 2 != matrix.ndim or matrix.shape[0] != matrix.shape[1] or 0 == len(matrix):
         raise ValueError(f"{name} must be a nonempty square matrix")
     if not np.all(np.isfinite(matrix)):
         raise ValueError(f"{name} must contain finite values")
@@ -74,7 +74,7 @@ def _blocks(
     counts = np.asarray(a=block_sizes)
     # dtype.kind "i" or "u" means signed or unsigned integers: float counts
     # are refused rather than rounded.
-    if counts.ndim != 1 or counts.dtype.kind not in "iu" or np.any(counts <= 0):
+    if 1 != counts.ndim or counts.dtype.kind not in "iu" or np.any(0 >= counts):
         raise ValueError("block_sizes must contain positive integer counts")
     if np.sum(counts) != size:
         raise ValueError("block_sizes must sum to the covariance dimension")
@@ -182,13 +182,13 @@ def plot_trispectrum_terms(
     applied to make the terms look positive.
     """
     wave = np.asarray(a=k_hmpc, dtype=float)
-    if wave.ndim != 1 or len(wave) == 0 or not np.all(np.isfinite(wave)):
+    if 1 != wave.ndim or 0 == len(wave) or not np.all(np.isfinite(wave)):
         raise ValueError("k_hmpc must be nonempty, finite and 1D")
-    if np.any(wave <= 0) or np.any(np.diff(wave) <= 0):
+    if np.any(0 >= wave) or np.any(0 >= np.diff(wave)):
         raise ValueError("k_hmpc must be positive and increasing")
-    if not np.isfinite(redshift) or redshift < 0:
+    if not np.isfinite(redshift) or 0 > redshift:
         raise ValueError("redshift must be finite and nonnegative")
-    if not np.isfinite(linthresh) or linthresh <= 0:
+    if not np.isfinite(linthresh) or 0 >= linthresh:
         raise ValueError("linthresh must be finite and positive")
     if not components:
         raise ValueError("components must contain at least one named halo term")
@@ -294,15 +294,15 @@ def plot_correlation(
         block_sizes=block_sizes,
         block_labels=block_labels,
     )
-    if len(labels) != 2:
+    if 2 != len(labels):
         raise ValueError("labels needs calculation and reference names")
     diagonal = np.diag(v=values)
-    if np.any(diagonal <= 0):
+    if np.any(0 >= diagonal):
         raise ValueError("correlation normalization needs positive diagonal variances")
     result = values/np.sqrt(diagonal[:, None]*diagonal[None, :])
     if covariance_ref is not None:
         reference = _matrix(values=covariance_ref, name="covariance_ref")
-        if reference.shape != values.shape or np.any(np.diag(reference) <= 0):
+        if reference.shape != values.shape or np.any(0 >= np.diag(reference)):
             raise ValueError("reference needs matching shape and positive diagonal")
         ref_diagonal = np.diag(v=reference)
         ref_correlation = reference/np.sqrt(
@@ -380,15 +380,15 @@ def plot_covariance_components(
     cosmological parameter constraints.
     """
     values = _matrix(values=total, name="total")
-    if np.any(np.diag(values) <= 0):
+    if np.any(0 >= np.diag(values)):
         raise ValueError("total needs positive diagonal variances")
     if normalization not in ("diagonal", "element"):
         raise ValueError("normalization must be 'diagonal' or 'element'")
-    if not np.isfinite(denominator_floor) or denominator_floor < 0:
+    if not np.isfinite(denominator_floor) or 0 > denominator_floor:
         raise ValueError("denominator_floor must be finite and nonnegative")
     if not components:
         raise ValueError("components must contain at least one named matrix")
-    if not isinstance(bins, (int, np.integer)) or bins < 1:
+    if not isinstance(bins, (int, np.integer)) or 1 > bins:
         raise ValueError("bins must be a positive integer")
     blocks = _blocks(
         size=len(values),
@@ -399,7 +399,7 @@ def plot_covariance_components(
     scale = np.sqrt(diagonal[:, None]*diagonal[None, :])
     denominator = scale
     valid = np.ones(shape=values.shape, dtype=bool)
-    if normalization == "element":
+    if "element" == normalization:
         denominator = values
         valid = np.abs(values) > denominator_floor*scale
     if not np.any(valid):
@@ -426,7 +426,7 @@ def plot_covariance_components(
         limit = max(limit, float(np.max(np.abs(ratio[valid]))))
     # When every defined ratio is zero, a unit range keeps the color scale
     # usable.
-    if limit == 0:
+    if 0 == limit:
         limit = 1.0
     if figsize is None:
         figsize = (5*len(components), 8)
@@ -470,7 +470,7 @@ def plot_covariance_components(
             label=name,
         )
     label = r"$C^{\rm component}_{ij}/\sqrt{C^{\rm total}_{ii}C^{\rm total}_{jj}}$"
-    if normalization == "element":
+    if "element" == normalization:
         label = r"$C^{\rm component}_{ij}/C^{\rm total}_{ij}$"
     if percent:
         label = "100 × "+label+" [%]"
@@ -539,9 +539,9 @@ def plot_covariance_diagonal(
     measures.
     """
     theta = np.asarray(a=theta_arcmin, dtype=float)
-    if theta.ndim != 1 or len(theta) == 0 or not np.all(np.isfinite(theta)):
+    if 1 != theta.ndim or 0 == len(theta) or not np.all(np.isfinite(theta)):
         raise ValueError("theta_arcmin must be nonempty, finite and 1D")
-    if np.any(theta <= 0) or np.any(np.diff(theta) <= 0):
+    if np.any(0 >= theta) or np.any(0 >= np.diff(theta)):
         raise ValueError("theta_arcmin must be positive and increasing")
     if not panel_labels or not covariances:
         raise ValueError("provide panel labels and at least one covariance")
@@ -549,14 +549,14 @@ def plot_covariance_diagonal(
     diagonals = {}
     for name, matrix in covariances.items():
         values = _matrix(values=matrix, name=name)
-        if values.shape != (size, size) or np.any(np.diag(values) <= 0):
+        if values.shape != (size, size) or np.any(0 >= np.diag(values)):
             raise ValueError(f"{name} needs matching shape and positive diagonal")
         diagonals[name] = np.sqrt(np.diag(values)).reshape(
             (len(panel_labels), len(theta)),
         )
     if covariance_ref is not None:
         reference = _matrix(values=covariance_ref, name="covariance_ref")
-        if reference.shape != (size, size) or np.any(np.diag(reference) <= 0):
+        if reference.shape != (size, size) or np.any(0 >= np.diag(reference)):
             raise ValueError("reference needs matching shape and positive diagonal")
         baseline = np.sqrt(np.diag(reference)).reshape(
             (len(panel_labels), len(theta))

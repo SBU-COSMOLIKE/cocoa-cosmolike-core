@@ -56,7 +56,7 @@ def read_likelihood_covariance(
     # below work for any length.
     mask_table = np.loadtxt(fname=mask_path, ndmin=2)
     file_size = len(mask_table)
-    if (mask_table.shape[1] != 2
+    if (2 != mask_table.shape[1]
             or not np.array_equal(mask_table[:, 0], np.arange(file_size))
             or not np.all(np.isin(mask_table[:, 1], [0, 1]))):
         raise ValueError("mask needs consecutive zero-based indices and 0/1 cuts")
@@ -73,7 +73,7 @@ def read_likelihood_covariance(
 
     # Both branches end with three flat arrays of equal length: row index
     # first, column index second, and the covariance value.
-    if covariance_path.suffix == ".npy":
+    if ".npy" == covariance_path.suffix:
         values = np.load(file=covariance_path, allow_pickle=False)
         if values.shape != (file_size*(file_size+1)//2,):
             raise ValueError("binary covariance must hold the packed upper triangle")
@@ -128,7 +128,7 @@ def read_likelihood_covariance(
         indices = table[:, :2]
         if (not np.all(np.isfinite(indices))
                 or np.any(indices != np.floor(indices))
-                or np.any(indices < 0)
+                or np.any(0 > indices)
                 or np.any(indices >= file_size)):
             raise ValueError("covariance indices must lie inside the mask layout")
         # np.intp is the integer type numpy uses for array indexing.
@@ -195,13 +195,13 @@ def select_likelihood_entries(
     if forecast["total"].shape != (size, size):
         raise ValueError("forecast and supplied covariance layouts disagree")
     if (sum(block_sizes) != size or len(block_sizes) != len(block_labels)
-            or any(count <= 0 for count in block_sizes)):
+            or any(0 >= count for count in block_sizes)):
         raise ValueError("probe blocks must partition the uncut vector")
 
     # np.flatnonzero returns the positions of the True mask entries: the
     # original indices of the retained measurements, in increasing order.
     indices = np.flatnonzero(supplied["mask"])
-    if len(indices) == 0:
+    if 0 == len(indices):
         raise ValueError("the supplied mask retains no measurements")
 
     # A cluster Y row is identically zero in its last angular bin, so its
@@ -235,7 +235,7 @@ def select_likelihood_entries(
     start = 0
     for count, label in zip(block_sizes, block_labels):
         retained = int(np.count_nonzero(supplied["mask"][start:start+count]))
-        if retained > 0:
+        if 0 < retained:
             result["block_sizes"].append(retained)
             result["block_labels"].append(label)
         start += count

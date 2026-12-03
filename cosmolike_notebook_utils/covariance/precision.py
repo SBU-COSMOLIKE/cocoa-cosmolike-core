@@ -106,7 +106,7 @@ def precision_expansion(
     )
     measured = symmetric_matrix(sample, name="Sample covariance")
     if (isinstance(independent_count, bool)
-            or int(independent_count) != independent_count or independent_count <= 2):
+            or int(independent_count) != independent_count or 2 >= independent_count):
         raise ValueError("Wishart correction requires an integer independent count >2.")
     if order not in (1, 2):
         raise ValueError("Precision expansion order must be 1 or 2.")
@@ -118,7 +118,7 @@ def precision_expansion(
         raise ValueError("Sample covariance has a negative mode; check its construction.")
     identity = np.eye(model.shape[0])
     polynomial = 2.0 * identity - normalized
-    if order == 2:
+    if 2 == order:
         nu = float(independent_count - 1)
         quadratic = nu**2 * (normalized @ normalized)
         quadratic -= nu * normalized * np.trace(normalized)
@@ -234,7 +234,7 @@ def component_precision_expansion(
     )
     if (isinstance(independent_count, bool)
             or int(independent_count) != independent_count
-            or independent_count <= 2):
+            or 2 >= independent_count):
         raise ValueError("Component PME needs integer independent count >2.")
     if order not in (1, 2):
         raise ValueError("Precision expansion order must be 1 or 2.")
@@ -258,7 +258,7 @@ def component_precision_expansion(
             raise ValueError(f"{name} must be positive semidefinite.")
     residual = measured - baseline
     polynomial = identity - residual
-    if order == 2:
+    if 2 == order:
         nu = float(independent_count - 1)
         quadratic = nu**2 * (measured @ measured)
         quadratic -= nu * measured * np.trace(measured)

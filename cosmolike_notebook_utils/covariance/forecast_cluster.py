@@ -109,7 +109,7 @@ def _own_profile_response(
         nstate,
         len(coarse_ell),
     ))
-    active = np.flatnonzero(np.any(catalogs['density'] > 0.0, axis=0))
+    active = np.flatnonzero(np.any(0.0 < catalogs['density'], axis=0))
 
     # Selected clusters occupy only part of the radial range; elsewhere
     # their windows vanish, so only active shells need the mass integral.
@@ -136,7 +136,7 @@ def _own_profile_response(
         # as keyword arguments of the same names.
         moments = interface.covariance_cluster_moments(**samples)
         number = moments['density']
-        if np.any(number <= 0.0):
+        if np.any(0.0 >= number):
             raise ValueError(
                 "selected mass rule has an empty bin; check cluster_lnm_bounds",
             )
@@ -209,10 +209,10 @@ def _count_area(
     """
     deg2_to_sr = (np.pi/180.0)**2
     table = np.asarray(table, dtype=float)
-    if (table.ndim != 2 or table.shape[0] < 2 or table.shape[1] != 2
+    if (2 != table.ndim or 2 > table.shape[0] or 2 != table.shape[1]
             or not np.all(np.isfinite(table))
-            or np.any(np.diff(table[:, 0]) <= 0.0)
-            or np.any(table[:, 1] < 0.0)
+            or np.any(0.0 >= np.diff(table[:, 0]))
+            or np.any(0.0 > table[:, 1])
             or np.any(table[:, 1]*deg2_to_sr > 4.0*np.pi)):
         raise ValueError(
             "cluster_area_table must be [n,2] with n >= 2, z strictly "
@@ -221,7 +221,7 @@ def _count_area(
     # z = 1/a - 1 per state; active[s] is True when at least one count bin
     # has clusters on state s (np.any over the count-bin axis 0).
     z = 1.0/geometry[0]-1.0
-    active = np.any(density > 0.0, axis=0)
+    active = np.any(0.0 < density, axis=0)
     if np.any(active & ((z < table[0, 0]) | (z > table[-1, 0]))):
         raise ValueError(
             "cluster_area_table must cover the redshift of every "
@@ -285,7 +285,7 @@ def _count_variance(
         if value == area_sr:
             continue
         nodes = np.flatnonzero(area == value)
-        if value == 0.0:
+        if 0.0 == value:
             result[nodes] = 0.0
             continue
         result[nodes] = interface.covariance_ssc_mask_variance(
@@ -396,7 +396,7 @@ def compute_forecast(
     # nonlimber_lmax, with or without the Kaiser term (forecast.gaussian_model).
     # Settings without a gaussian entry use Limber spectra without IA.
     model = settings.get('gaussian', {'nonlimber': False, 'ia': 'none'})
-    if model['ia'] != 'none':
+    if 'none' != model['ia']:
         raise ValueError("cluster forecast Gaussian spectra support ia=none only")
     nonlimber = bool(model['nonlimber'])
     rsd = bool(model.get('rsd', False))
@@ -437,7 +437,7 @@ def compute_forecast(
 
     # The halo-model tables are built for massless neutrinos, where the
     # CDM-plus-baryon density rho_cb equals the total matter density rho_m.
-    if resolved['mnu'] != 0.0:
+    if 0.0 != resolved['mnu']:
         raise ValueError("cluster halo forecast requires mnu=0")
 
     # Counts and selected profiles also read shared core tables. Refine
@@ -526,7 +526,7 @@ def compute_forecast(
     # For galaxy fields, base row 1 holds the magnification window. The SSC
     # and cNG windows below use only the density row of a galaxy field, so a
     # nonzero magnification would be dropped there without notice.
-    if np.any(base[1, :nlens] != 0.0):
+    if np.any(0.0 != base[1, :nlens]):
         raise ValueError("cluster forecast requires zero galaxy magnification")
 
     # Selected cluster catalogs on the same radial states. Their ncount
@@ -794,7 +794,7 @@ def compute_forecast(
         first,
         second,
     ) in enumerate(rows):
-        if probe == 2 and nlens <= first < nlens+ncount:
+        if 2 == probe and nlens <= first < nlens+ncount:
             category = first-nlens
             source = second-ncount
             local_window = catalogs['window'][category]*base[1, source]/distance**2

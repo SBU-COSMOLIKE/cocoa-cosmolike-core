@@ -216,13 +216,13 @@ def test_bridge_refuses_stale_fit_and_accepts_resupply(change):
         "first = core.model_from_core()\n"
         "before = matter(model=first)\n"
     )
-    if change == "power":
+    if "power" == change:
         mutation = (
             "linear = inputs['growth'][:, None]**2 * inputs['p_linear0'][None, :]\n"
             "core.set_linear_power_spectrum(log10k=np.log10(inputs['k']), "
             "z=inputs['z'], lnP=np.log(1.1 * linear).ravel(order='F'))\n"
         )
-    elif change == "cosmology":
+    elif "cosmology" == change:
         mutation = (
             "core.set_cosmological_parameters(omega_matter=0.31, "
             "omega_baryon=0.05, hubble=70.0, omega_nu_h2=0.0)\n"
@@ -242,7 +242,7 @@ def test_bridge_refuses_stale_fit_and_accepts_resupply(change):
         capture_output=True,
         text=True,
     )
-    assert failed.returncode != 0
+    assert 0 != failed.returncode
     assert "supplied variance is stale" in failed.stdout + failed.stderr
     finish = (
         "core.set_variance(variance=fit)\n"
@@ -307,7 +307,7 @@ def test_fit_refusals(
         text=True,
     )
     assert "CONSTRUCTOR_REACHED" in result.stdout
-    assert result.returncode != 0
+    assert 0 != result.returncode
 
 
 def test_piecewise_fit_anchors_are_supported():

@@ -93,10 +93,10 @@ def halo_trispectrum(
 
     # The halo moments are cb quantities; the module docstring explains why
     # combining them with total-matter formulas is valid only for mnu = 0.
-    if mnu != 0.0:
+    if 0.0 != mnu:
         raise ValueError("combined halo matter trispectrum requires mnu=0")
     wave = np.ascontiguousarray(k, dtype=float)
-    if wave.ndim != 1 or len(wave) == 0 or np.any(wave <= 0):
+    if 1 != wave.ndim or 0 == len(wave) or np.any(0 >= wave):
         raise ValueError("k must be a nonempty positive 1D array")
 
     # --- 2. QUADRATURE RULES AND HALO MOMENTS AT THE ONE SCALE FACTOR ---
@@ -227,7 +227,7 @@ def halo_power_response(
     """
     # --- 1. INPUT CHECKS AND THE FINITE-DIFFERENCE STEP ---
 
-    if mnu != 0.0:
+    if 0.0 != mnu:
         raise ValueError("combined halo matter response requires mnu=0")
 
     # step is the half-width of the centered difference in ln(k); the
@@ -241,9 +241,9 @@ def halo_power_response(
     # One row of k per scale factor: k[i] holds the wavenumbers at a[i].
     scale_factor = np.ascontiguousarray(a, dtype=float)
     wave = np.ascontiguousarray(k, dtype=float)
-    if scale_factor.ndim != 1 or wave.ndim != 2:
+    if 1 != scale_factor.ndim or 2 != wave.ndim:
         raise ValueError("a must be [na] and k must be [na,nk]")
-    if wave.shape[0] != len(scale_factor) or np.any(wave <= 0):
+    if wave.shape[0] != len(scale_factor) or np.any(0 >= wave):
         raise ValueError("k needs one positive-wavenumber row per a")
 
     # --- 2. HALO MOMENTS AT THREE WAVENUMBERS PER (a,k) POINT ---

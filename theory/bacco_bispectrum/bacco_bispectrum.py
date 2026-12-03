@@ -55,13 +55,13 @@ class bacco_bispectrum(Theory):
             ("power_nk", self.power_nk),
         ):
             if (isinstance(value, bool) or not np.isfinite(value)
-                    or int(value) != value or value < 4):
+                    or int(value) != value or 4 > value):
                 raise ValueError(f"BACCO {name} must be an integer >=4.")
         if (
             not np.isfinite(self.zmax)
-            or self.zmax <= 0.0
+            or 0.0 >= self.zmax
             or not np.isfinite(self.kmax_boltzmann)
-            or self.kmax_boltzmann <= 0.0
+            or 0.0 >= self.kmax_boltzmann
             or not np.isfinite(self.log10k_min)
             or not np.isfinite(self.log10k_max)
             or not -100.0 < self.log10k_min < self.log10k_max < 100.0
@@ -126,7 +126,7 @@ class bacco_bispectrum(Theory):
         omega_nu = float(self.provider.get_Omega_nu_massive(z=[0.0])[0])
         transfer_z = np.asarray(results.Params.Transfer.PK_redshifts)
         zero_index = int(np.argmin(np.abs(transfer_z)))
-        if transfer_z[zero_index] != 0.0:
+        if 0.0 != transfer_z[zero_index]:
             raise ValueError("BACCO requires CAMB transfer functions at z=0.")
         sigma_cb = results.get_sigmaR(
             R=8.0,
@@ -172,7 +172,7 @@ class bacco_bispectrum(Theory):
         }
         # With no massive neutrinos their transfer spectrum is zero, so it
         # must not enter the logarithmic interpolation of a positive power.
-        if omega_nu > 0.0:
+        if 0.0 < omega_nu:
             neutrino = self.provider.get_Pk_interpolator(
                 var_pair=("delta_nu", "delta_nu"),
                 nonlinear=False,

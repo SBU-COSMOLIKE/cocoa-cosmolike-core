@@ -103,7 +103,7 @@ class FeedbackPair:
                 or metadata["domain"] not in ("clamp", "error")):
             raise ValueError("Feedback needs a name, source URL and clamp/error domain.")
         if (isinstance(boost, bool) or not np.isscalar(boost)
-                or not np.isfinite(boost) or int(boost) != boost or boost < 1):
+                or not np.isfinite(boost) or int(boost) != boost or 1 > boost):
             raise ValueError("Feedback boost must be a positive integer.")
         axes = {}
         for name, supplied in (
@@ -118,8 +118,8 @@ class FeedbackPair:
                 order="C",
                 copy=True,
             )
-            if (values.ndim != 1 or values.size < 4 or not np.all(np.isfinite(values))
-                    or np.any(np.diff(values) <= 0.0)):
+            if (1 != values.ndim or 4 > values.size or not np.all(np.isfinite(values))
+                    or np.any(0.0 >= np.diff(values))):
                 raise ValueError(f"Feedback {name} needs four increasing finite nodes.")
             uniform = np.linspace(
                 values[0],
@@ -138,13 +138,13 @@ class FeedbackPair:
                 raise ValueError("Dense feedback axis exceeds the native integer range.")
             width = float(values[-1]) - float(values[0])
             dense_intervals = int(boost) * (values.size - 1)
-            if (not np.isfinite(width) or width <= 0.0
+            if (not np.isfinite(width) or 0.0 >= width
                     or width < dense_intervals / np.finfo(float).max):
                 raise ValueError("Feedback axis has unrepresentable dense spacing.")
             axes[name] = values
-        if axes["z"][0] < 0. or axes["logu"][-1] > 0.:
+        if 0. > axes["z"][0] or 0. < axes["logu"][-1]:
             raise ValueError("Feedback needs z>=0 and logu<=0.")
-        if axes["v"][0] < 0. or axes["v"][-1] > 1.:
+        if 0. > axes["v"][0] or 1. < axes["v"][-1]:
             raise ValueError("Feedback v must stay within [0,1].")
         power = np.asarray(log_power, dtype=np.float64)
         bispectrum = np.asarray(log_bispectrum, dtype=np.float64)
@@ -171,7 +171,7 @@ class FeedbackPair:
         self.native["log_power"] = np.ascontiguousarray(power).ravel()
         self.native["log_bispectrum"] = np.ascontiguousarray(bispectrum).ravel()
         self.native["boost"] = int(boost)
-        self.native["clamp"] = int(metadata["domain"] == "clamp")
+        self.native["clamp"] = int("clamp" == metadata["domain"])
 
     def record(self):
         """Return an independent JSON-compatible copy of this fixed pair's provenance."""
@@ -196,7 +196,7 @@ def feedback_power_tables(
     if not np.isfinite(amplitude):
         raise ValueError("Feedback amplitude must be finite.")
     result = dict(tables)
-    if amplitude == 0.0:
+    if 0.0 == amplitude:
         return result
     wave, redshift = np.meshgrid(tables["k"], tables["z"])
     ratio = model.power_response(
@@ -259,7 +259,7 @@ class BaccoSettings:
             "boost",
         ):
             value = getattr(self, name)
-            minimum = 1 if name == "boost" else 4
+            minimum = 1 if "boost" == name else 4
             if (isinstance(value, (bool, np.bool_)) or not isinstance(value, Real)
                     or not np.isfinite(value) or int(value) != value or value < minimum):
                 raise ValueError(f"BACCO {name} must be an integer >= {minimum}.")
@@ -276,8 +276,8 @@ class BaccoSettings:
                     or not np.isfinite(value)):
                 raise ValueError(f"BACCO {name} must be a finite number.")
         if (not 0.0 < self.low_k_anchor < self.high_k_anchor
-                or self.high_z_width <= 0.0 or self.logu_min >= 0.0
-                or self.logk_min + self.logu_min <= -700.0
+                or 0.0 >= self.high_z_width or 0.0 <= self.logu_min
+                or -700.0 >= self.logk_min + self.logu_min
                 or not -700.0 < self.logk_min < self.logk_max < 700.0):
             raise ValueError(
                 "BACCO requires ordered physical anchors and finite domains.",
@@ -318,8 +318,8 @@ def continued_triangles(
       ValueError for invalid physical sides or float32 boundary failures.
     """
     original = np.asarray(sides, dtype=float)
-    if (original.ndim != 2 or original.shape[1] != 3
-            or not np.all(np.isfinite(original)) or np.any(original <= 0.0)):
+    if (2 != original.ndim or 3 != original.shape[1]
+            or not np.all(np.isfinite(original)) or np.any(0.0 >= original)):
         raise ValueError("BACCO continuation needs positive finite [n,3] sides.")
     ordered = np.sort(original, axis=1)
     # A native v=1 grid node is exactly flattened. Allow that boundary;
@@ -328,7 +328,7 @@ def continued_triangles(
     if np.any(ordered[:, 0] + ordered[:, 1] < ordered[:, 2] - tolerance):
         raise ValueError("The supplied sides do not form a triangle.")
     longest = ordered[:, 2]
-    if settings.high_k_mode == "shape_preserving":
+    if "shape_preserving" == settings.high_k_mode:
         scale = np.minimum(1.0, settings.high_k_anchor / longest)
         mapped = ordered * scale[:, None]
     else:
@@ -363,17 +363,17 @@ def total_power_response(
       positivity, unlike freezing a nonzero cold-neutrino cross-spectrum.
     """
     response, weight = np.broadcast_arrays(cold_response, cold_weight)
-    if (not np.all(np.isfinite(response)) or np.any(response <= 0.0)
-            or not np.all(np.isfinite(weight)) or np.any(weight < 0.0)
-            or np.any(weight > 1.0)):
+    if (not np.all(np.isfinite(response)) or np.any(0.0 >= response)
+            or not np.all(np.isfinite(weight)) or np.any(0.0 > weight)
+            or np.any(1.0 < weight)):
         raise ValueError("Responses must be positive and cold weights lie in [0,1].")
-    if mode == "cold_on_total":
+    if "cold_on_total" == mode:
         return np.array(response, copy=True)
-    if mode != "coherent_linear_neutrinos":
+    if "coherent_linear_neutrinos" != mode:
         raise ValueError("Unknown BACCO neutrino response model.")
     mixed = (1.0 - weight + weight * np.sqrt(response))**2
     return np.where(
-        weight == 1.0,
+        1.0 == weight,
         response,
         mixed,
     )
@@ -401,7 +401,7 @@ def total_bispectrum_response(
     response = np.asarray(cold_response, dtype=float)
     power = np.asarray(leg_power, dtype=float)
     weight = np.asarray(cold_weight, dtype=float)
-    if (response.ndim != 1 or power.shape != (response.size, 3)
+    if (1 != response.ndim or power.shape != (response.size, 3)
             or weight.shape != power.shape):
         raise ValueError("B response needs [n] ratios and [n,3] powers/weights.")
     # This shared check also rejects invalid modes, nonfinite values and
@@ -411,9 +411,9 @@ def total_bispectrum_response(
         cold_weight=weight,
         mode=mode,
     )
-    if not np.all(np.isfinite(response)) or np.any(response <= 0.0):
+    if not np.all(np.isfinite(response)) or np.any(0.0 >= response):
         raise ValueError("Cold bispectrum response must be positive and finite.")
-    if mode == "cold_on_total":
+    if "cold_on_total" == mode:
         return response.copy()
     cold = weight * np.sqrt(power)
     neutrino = 1.0 - weight
@@ -500,7 +500,7 @@ class BaccoFeedback:
         controls = dict(accuracy or {})
         sampling = controls.get("accuracy_boost", 1.0)
         for name, value in controls.items():
-            if not np.isfinite(value) or value < 1.0:
+            if not np.isfinite(value) or 1.0 > value:
                 raise ValueError(f"{name} must be finite and >=1.")
         feedback_key = self.parameter_key(parameters=parameters)
         # An independent caller must supply the same cosmology that produced
@@ -546,7 +546,7 @@ class BaccoFeedback:
                 raise ValueError(f"Regenerate CAMB tables with BACCO input {name}.")
         h = float(parameters["h"])
         omega_m = float(parameters["omega_m"])
-        if h <= 0.0 or omega_m <= 0.0:
+        if 0.0 >= h or 0.0 >= omega_m:
             raise ValueError(
                 "BACCO requires positive h and Omega_m; check the cosmology.",
             )
@@ -554,7 +554,7 @@ class BaccoFeedback:
         if not 0.0 <= omega_nu < omega_m:
             raise ValueError("CAMB neutrino density must lie between zero and Omega_m.")
         fraction = omega_nu / omega_m
-        if fraction > 0.0 and "p_linear_nu" not in tables:
+        if 0.0 < fraction and "p_linear_nu" not in tables:
             raise ValueError("Regenerate CAMB tables with explicit p_linear_nu.")
         # Hash the physical arrays used below, even for a caller outside
         # PhysicalProvider. A notebook can pass a mutable array directly;
@@ -565,7 +565,7 @@ class BaccoFeedback:
             "z",
             "p_nonlinear",
         ]
-        if fraction > 0.0:
+        if 0.0 < fraction:
             names.append("p_linear_nu")
         for name in names:
             values = np.asarray(tables[name], dtype=np.float64)
@@ -589,19 +589,19 @@ class BaccoFeedback:
         source_k = np.asarray(tables["k"], dtype=float)
         source_z = np.asarray(tables["z"], dtype=float)
         for axis, name in ((source_k, "k"), (source_z, "z")):
-            if (axis.ndim != 1 or axis.size < 4 or not np.all(np.isfinite(axis))
-                    or np.any(np.diff(axis) <= 0.0)):
+            if (1 != axis.ndim or 4 > axis.size or not np.all(np.isfinite(axis))
+                    or np.any(0.0 >= np.diff(axis))):
                 raise ValueError(
                     f"BACCO needs at least four increasing finite {name} nodes.",
                 )
-        if source_k[0] <= 0.0 or source_z[0] != 0.0:
+        if 0.0 >= source_k[0] or 0.0 != source_z[0]:
             raise ValueError(
                 "BACCO tables need positive k and a redshift grid from zero.",
             )
         for name in names[2:]:
             values = np.asarray(tables[name])
             if (values.shape != (source_z.size, source_k.size)
-                    or not np.all(np.isfinite(values)) or np.any(values <= 0.0)):
+                    or not np.all(np.isfinite(values)) or np.any(0.0 >= values)):
                 raise ValueError(f"BACCO needs positive finite {name}[nz,nk].")
         if key == self._cached_key:
             return self._cached_pair
@@ -626,7 +626,7 @@ class BaccoFeedback:
         dense_cells = 1
         for count in counts.values():
             dense_cells *= (count - 1) * dense_boost + 1
-        if np.prod(list(counts.values()), dtype=float) > 8.e6 or dense_cells > 128.e6:
+        if 8.e6 < np.prod(list(counts.values()), dtype=float) or 128.e6 < dense_cells:
             raise ValueError(
                 "BACCO response exceeds the preparation memory limit; refine one axis "
                 "at a time or reduce the native feedback-table boost.",
@@ -694,7 +694,7 @@ class BaccoFeedback:
             np.log(tables["p_nonlinear"]),
         )
         neutrino = None
-        if fraction > 0.0:
+        if 0.0 < fraction:
             neutrino = RectBivariateSpline(
                 source_z,
                 source_k,
@@ -703,7 +703,7 @@ class BaccoFeedback:
         for index, redshift in enumerate(z):
             evaluated_z = min(float(redshift), 3.0)
             fade = 1.0
-            if settings.high_z_mode == "fade_to_unity":
+            if "fade_to_unity" == settings.high_z_mode:
                 fade = 1.0 - smooth_turn_on(
                     value=(redshift - 3.0) / settings.high_z_width,
                 )
@@ -738,7 +738,7 @@ class BaccoFeedback:
             leg_response = np.asarray(leg_response, dtype=float).reshape(-1)
             leg_response = leg_response[inverse]
             leg_response = leg_response.reshape(sides.shape)
-            if np.any(leg_response <= 0.0) or not np.all(np.isfinite(leg_response)):
+            if np.any(0.0 >= leg_response) or not np.all(np.isfinite(leg_response)):
                 raise ValueError("BACCO supplied invalid triangle-leg power responses.")
             leg_taper = smooth_turn_on(value=sides / settings.low_k_anchor)
             leg_response = np.exp(np.log(leg_response) * leg_taper * fade)
@@ -847,7 +847,7 @@ def _cold_weights(
       ValueError when the neutrino amplitude exceeds total nonlinear matter.
     """
     values = np.asarray(k)
-    if fraction == 0.0:
+    if 0.0 == fraction:
         return np.ones_like(values)
     wave = np.clip(
         np.log(values.ravel()),
@@ -860,7 +860,7 @@ def _cold_weights(
         neutrino.ev(redshifts, wave) - nonlinear.ev(redshifts, wave)
     ),
     )
-    if (not np.all(np.isfinite(neutrino_weight)) or np.any(neutrino_weight > 1.0)
-            or np.any(neutrino_weight < 0.0)):
+    if (not np.all(np.isfinite(neutrino_weight)) or np.any(1.0 < neutrino_weight)
+            or np.any(0.0 > neutrino_weight)):
         raise ValueError("Linear neutrino power leaves no nonnegative cold amplitude.")
     return (1.0 - neutrino_weight).reshape(values.shape)

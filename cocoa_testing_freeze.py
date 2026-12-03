@@ -315,7 +315,7 @@ def _retype_descriptor_line(
             replaced += 1
         else:
             out_lines.append(line)
-    if replaced != 1:
+    if 1 != replaced:
         raise RuntimeError(
             f"{source}: expected exactly one {key} line, "
             f"found {replaced}",
@@ -805,7 +805,7 @@ def _run_worker(
 
     completed = subprocess.run([sys.executable, script_file]
                                + list(args))
-    if completed.returncode != 0:
+    if 0 != completed.returncode:
         raise RuntimeError(f"{what} failed")
 
 

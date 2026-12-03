@@ -132,7 +132,7 @@ def covariance_accuracy(
                 np.integer,
                 np.floating,
             ),
-        ) or not np.isfinite(value) or value < 1 or value != int(value):
+        ) or not np.isfinite(value) or 1 > value or value != int(value):
             raise ValueError(f"{name} must be a positive integer")
         internal[name] = int(value)
 
@@ -152,7 +152,7 @@ def covariance_accuracy(
     # silently truncate; they must arrive as integers.
     if (isinstance(nonlimber_lmax, (bool, np.bool_))
             or not isinstance(nonlimber_lmax, (int, np.integer))
-            or nonlimber_lmax < 2):
+            or 2 > nonlimber_lmax):
         raise ValueError("nonlimber_lmax must be an integer >= 2")
 
     if isinstance(integration_accuracy, (bool, np.bool_)) or not isinstance(
@@ -177,12 +177,12 @@ def covariance_accuracy(
     ):
         if isinstance(value, (bool, np.bool_)) or not isinstance(
             value, (int, np.integer)
-        ) or value < 1:
+        ) or 1 > value:
             raise ValueError(f"{name} must be a positive integer")
 
     # ell_max must leave room for the grid anchors at ell=2 and ell_max,
     # and the centered log-derivative needs a positive half-width.
-    if ell_max < 3 or not np.isfinite(response_step) or response_step <= 0:
+    if 3 > ell_max or not np.isfinite(response_step) or 0 >= response_step:
         raise ValueError("ell_max must exceed two and response_step must be positive")
 
     # --- 4. RESOLVED SCALARS USED BY THE GRID CONSTRUCTION BELOW ---
@@ -304,13 +304,13 @@ def non_gaussian_multipoles(
     # --- 1. THE SUPPLIED GRID: FINITE, INCREASING, ANCHORED AT ELL=2 ---
 
     grid = np.asarray(samples, dtype=float)
-    if (grid.ndim != 1 or len(grid) < 2 or not np.all(np.isfinite(grid))
-            or grid[0] != 2.0 or np.any(np.diff(grid) <= 0.0)):
+    if (1 != grid.ndim or 2 > len(grid) or not np.all(np.isfinite(grid))
+            or 2.0 != grid[0] or np.any(0.0 >= np.diff(grid))):
         raise ValueError("ng_ell needs increasing finite samples starting at ell=2")
 
     # The grid must reach the signal cutoff, or the bracketing node below
     # could not exist.
-    if not np.isfinite(ell_max) or ell_max < 2 or grid[-1] < ell_max:
+    if not np.isfinite(ell_max) or 2 > ell_max or grid[-1] < ell_max:
         raise ValueError("ng_ell must cover the signal range 2 <= ell <= ell_max")
 
     # --- 2. UNIFORMITY IN ln(ell+1/2), THE GRID'S DEFINING PROPERTY ---

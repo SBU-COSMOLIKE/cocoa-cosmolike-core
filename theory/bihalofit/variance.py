@@ -99,7 +99,7 @@ def reference_physics_model(
     from .model import BiHalofitProducer, bispectrum_axes
 
     if "omega_de" in inputs:
-        if abs(inputs["omega_m"] + inputs["omega_de"] - 1.0) > 1.0e-8:
+        if 1.0e-8 < abs(inputs["omega_m"] + inputs["omega_de"] - 1.0):
             raise ValueError(
                 "flat geometry requires abs(omega_m + omega_de - 1) <= 1e-8"
             )
@@ -337,7 +337,7 @@ class SharedVariance:
         )
         wave = np.ascontiguousarray(tables["k"], dtype=np.float64)
         redshift = np.ascontiguousarray(tables["z"], dtype=np.float64)
-        if np.any(wave <= 0.0):
+        if np.any(0.0 >= wave):
             raise ValueError("Shared variance requires positive k in h/Mpc.")
         uniform_segments(
             coordinates=np.log10(wave),
@@ -345,9 +345,9 @@ class SharedVariance:
             maximum=1,
         )
         uniform_segments(coordinates=redshift, name="variance redshift")
-        if redshift[0] != 0.0:
+        if 0.0 != redshift[0]:
             raise ValueError("Shared variance power must include z=0.")
-        if growth_mode == "evolving":
+        if "evolving" == growth_mode:
             if "p_linear" not in tables:
                 raise ValueError("Evolving variance requires supplied p_linear[z,k].")
             power = np.ascontiguousarray(tables["p_linear"], dtype=np.float64)
@@ -358,14 +358,14 @@ class SharedVariance:
                 raise ValueError(
                     "Factorized variance requires P(k,0) and D(z) on their declared axes.",
                 )
-            if (not np.all(np.isfinite(growth)) or np.any(growth <= 0.0)
-                    or abs(growth[0] - 1.0) > 1.0e-12):
+            if (not np.all(np.isfinite(growth)) or np.any(0.0 >= growth)
+                    or 1.0e-12 < abs(growth[0] - 1.0)):
                 raise ValueError(
                     "Factorized variance requires positive growth with D(0)=1.",
                 )
             power = growth[:, None]**2 * linear[None, :]
         if (power.shape != (redshift.size, wave.size)
-                or not np.all(np.isfinite(power)) or np.any(power <= 0.0)):
+                or not np.all(np.isfinite(power)) or np.any(0.0 >= power)):
             raise ValueError("Shared linear power must be positive finite [nz,nk].")
         query = np.array(
             z,
@@ -373,8 +373,8 @@ class SharedVariance:
             order="C",
             copy=True,
         )
-        if (query.ndim != 1 or query.size == 0 or not np.all(np.isfinite(query))
-                or np.any(np.diff(query) <= 0.0) or query[0] < redshift[0]
+        if (1 != query.ndim or 0 == query.size or not np.all(np.isfinite(query))
+                or np.any(0.0 >= np.diff(query)) or query[0] < redshift[0]
                 or query[-1] > redshift[-1]):
             raise ValueError(
                 "Variance output redshifts must increase within the supplied power range.",
@@ -387,8 +387,8 @@ class SharedVariance:
                 order="C",
                 copy=True,
             )
-            if (masses.ndim != 1 or masses.size == 0 or not np.all(np.isfinite(masses))
-                    or np.any(masses <= 0.0) or np.any(np.diff(masses) <= 0.0)):
+            if (1 != masses.ndim or 0 == masses.size or not np.all(np.isfinite(masses))
+                    or np.any(0.0 >= masses) or np.any(0.0 >= np.diff(masses))):
                 raise ValueError(
                     "Variance masses must be a positive finite increasing vector.",
                 )
@@ -396,12 +396,12 @@ class SharedVariance:
             raise ValueError(
                 "Variance request must include fit quantities or halo masses.",
             )
-        if not np.isfinite(reference_rho) or reference_rho < 0.0:
+        if not np.isfinite(reference_rho) or 0.0 > reference_rho:
             raise ValueError("Variance reference_rho must be finite and nonnegative.")
         matter = float(tables["omega_m"])
         baryon = float(parameters["omega_b"])
         hubble = 100.0 * float(parameters["h"])
-        if parameters.get("mnu", 0.0) > 0.0 and "omega_nu_h2" not in metadata:
+        if 0.0 < parameters.get("mnu", 0.0) and "omega_nu_h2" not in metadata:
             raise ValueError(
                 "Massive-neutrino variance needs provider omega_nu_h2 metadata.",
             )
@@ -412,8 +412,8 @@ class SharedVariance:
             hubble,
             neutrino,
         ]))
-                or hubble <= 0.0 or baryon < 0.0 or matter <= baryon
-                or neutrino < 0.0 or neutrino / (hubble / 100.0)**2 >= matter):
+                or 0.0 >= hubble or 0.0 > baryon or matter <= baryon
+                or 0.0 > neutrino or neutrino / (hubble / 100.0)**2 >= matter):
             raise ValueError(
                 "Variance cosmology requires finite physical matter/baryon/neutrino densities and h>0.",
             )

@@ -43,14 +43,14 @@ def compare_templates(
     responses = np.asarray([target, mimic], dtype=float)
     matrix = np.asarray(covariance, dtype=float)
     second = np.asarray(two_point)
-    if (responses.ndim != 2 or responses.shape[1] < 2
+    if (2 != responses.ndim or 2 > responses.shape[1]
             or not np.all(np.isfinite(responses))):
         raise ValueError("Supply two finite response vectors with at least two rows.")
     nrow = responses.shape[1]
     if (matrix.shape != (nrow, nrow) or not np.all(np.isfinite(matrix))
-            or np.any(np.diag(matrix) <= 0.0)):
+            or np.any(0.0 >= np.diag(matrix))):
         raise ValueError("Supply a finite covariance with positive row variances.")
-    if (second.shape != (nrow,) or second.dtype.kind != "b"
+    if (second.shape != (nrow,) or "b" != second.dtype.kind
             or not np.any(second) or np.all(second)):
         raise ValueError("Supply a boolean row selection containing xi and Map3.")
 
@@ -94,7 +94,7 @@ def compare_templates(
         whitened = np.linalg.solve(selected_factor, templates[:, selected].T)
         target_norm2 = float(whitened[:, 0] @ whitened[:, 0])
         mimic_norm2 = float(whitened[:, 1] @ whitened[:, 1])
-        if target_norm2 <= 0.0 or mimic_norm2 <= 0.0:
+        if 0.0 >= target_norm2 or 0.0 >= mimic_norm2:
             raise ValueError(f"The {name} selection has a zero parameter response.")
         overlap = float(whitened[:, 0] @ whitened[:, 1])
         coefficient = overlap / mimic_norm2
@@ -146,17 +146,17 @@ def plot_derivative_templates(
     Returns: 0 for bad input, None after showing, or (fig, axes).
     """
     try:
-        if not panels or len(parameter_labels) != 2:
+        if not panels or 2 != len(parameter_labels):
             raise ValueError("supply panels and two parameter labels")
         checked = []
         for panel in panels:
             coordinate = np.asarray(panel["coordinate"], dtype=float)
             templates = np.asarray(panel["templates"], dtype=float)
             residuals = np.asarray(panel["residuals"], dtype=float)
-            if (coordinate.ndim != 1 or coordinate.size < 2
+            if (1 != coordinate.ndim or 2 > coordinate.size
                     or not np.all(np.isfinite(coordinate))
-                    or np.any(coordinate <= 0.0)
-                    or np.any(np.diff(coordinate) <= 0.0)
+                    or np.any(0.0 >= coordinate)
+                    or np.any(0.0 >= np.diff(coordinate))
                     or templates.shape != (2, coordinate.size)
                     or residuals.shape != templates.shape
                     or not np.all(np.isfinite(templates))
@@ -231,7 +231,7 @@ def plot_derivative_templates(
                     linestyle=style,
                     markersize=4,
                 )
-                if column == 0:
+                if 0 == column:
                     handles.append(line)
             axis.axhline(
                 y=0.0,
@@ -240,7 +240,7 @@ def plot_derivative_templates(
                 zorder=0,
             )
             axis.set_xscale("log")
-            if coordinate.size <= 5:
+            if 5 >= coordinate.size:
                 # Sparse aperture radii read directly as 7,14,25,40 arcmin;
                 # logarithmic minor labels would crowd the small panels.
                 axis.set_xticks(coordinate, labels=[f"{value:g}" for value in coordinate])

@@ -93,7 +93,7 @@ def third_order(vectors):
         # n=3 recursion with denominator (2n+3)(n-1) = 18 and 2n+1 = 7:
         # the m=1 term pairs G1(first)=1 with F2/G2(second, third), the
         # m=2 term pairs G2(first, second) with F1=G1=1 of third.
-        if np.dot(right, right) != 0.0:
+        if 0.0 != np.dot(right, right):
             f2 = second_order(
                 first=second,
                 second=third,
@@ -106,7 +106,7 @@ def third_order(vectors):
                 symmetric=False,
             )
             value += 7*alpha(first, right)*f2+2*beta(first, right)*g2
-        if np.dot(left, left) != 0.0:
+        if 0.0 != np.dot(left, left):
             g2 = second_order(
                 first=first,
                 second=second,
@@ -168,7 +168,7 @@ def tree_trispectrum(
         for left, right in permutations(linear):
             internal = vectors[first]+vectors[left]
             norm = np.linalg.norm(internal)
-            if norm == 0.0:
+            if 0.0 == norm:
                 continue  # this exact zero-momentum channel belongs to SSC
             f_left = second_order(first=-vectors[left], second=internal)
             f_right = second_order(first=-vectors[right], second=-internal)
@@ -220,7 +220,7 @@ def paired_f3_average(
     (Q/K)^2 <= 1 and > 1, meet at -4/63 when K=Q.
     """
     ratio2 = (other_k/paired_k)**2
-    if ratio2 <= 1:
+    if 1 >= ratio2:
         return -ratio2*(9-ratio2)/126
     return -(21*ratio2-12+7/ratio2)/252
 

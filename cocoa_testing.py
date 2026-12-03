@@ -384,7 +384,7 @@ import tempfile
 # Project entry points read the same override before setting OMP_NUM_THREADS.
 REQUIRED_OMP_THREADS = os.environ.get("COCOA_TEST_OMP_THREADS", "4")
 if (not REQUIRED_OMP_THREADS.isdecimal()
-        or int(REQUIRED_OMP_THREADS) < 2):
+        or 2 > int(REQUIRED_OMP_THREADS)):
     raise ValueError(
         f"COCOA_TEST_OMP_THREADS={REQUIRED_OMP_THREADS!r}; "
         "choose an integer >= 2 so the race checks use multiple threads",
@@ -561,7 +561,7 @@ def _baryon_method(label):
       ValueError when label names no entry.
     """
     matches = [b for b in BARYON_METHODS if b[0] == label]
-    if len(matches) != 1:
+    if 1 != len(matches):
         raise ValueError(f"unknown baryon method {label!r}")
     return matches[0]
 
@@ -1021,7 +1021,7 @@ def assert_aborts(attempt):
       signal.
     """
     child = os.fork()
-    if child == 0:
+    if 0 == child:
         # Child: the expected [critical] line is noise in the test
         # log, so stdout and stderr go to /dev/null before the call.
         quiet = os.open(os.devnull, os.O_WRONLY)
@@ -1043,7 +1043,7 @@ def assert_aborts(attempt):
     # a crash inside the call): that is a bug, not a refusal.
     assert os.WIFEXITED(status), \
         "malformed-input child died by a signal"
-    assert os.WEXITSTATUS(status) != 0, "malformed input was accepted"
+    assert 0 != os.WEXITSTATUS(status), "malformed input was accepted"
 
 
 # The cosmolike C layer keeps the data-vector dimensions in C globals
@@ -1120,7 +1120,7 @@ def own_process(test_file):
             # .get returns None when the variable is absent: only
             # the child process, which carries the flag, runs the
             # body
-            if os.environ.get(OWN_PROCESS_FLAG) == "1":
+            if "1" == os.environ.get(OWN_PROCESS_FLAG):
                 return test_method(self)
             import subprocess
 
@@ -1239,7 +1239,7 @@ def evaluate_chi2(
     # point; cached=False forces recomputation (see docstring)
     posterior = model.logposterior(point, cached=False)
     # loglikes = one ln L per likelihood component, in model order
-    if len(posterior.loglikes) != 1:
+    if 1 != len(posterior.loglikes):
         raise RuntimeError(
             f"expected exactly one likelihood: {posterior.loglikes}")
     chi2 = -2.0 * posterior.loglikes[0]
@@ -1278,7 +1278,7 @@ def _evaluate_cached(
     import numpy as np
 
     posterior = model.logposterior(point, cached=True)
-    if len(posterior.loglikes) != 1:
+    if 1 != len(posterior.loglikes):
         raise RuntimeError(
             f"expected exactly one likelihood: {posterior.loglikes}")
     chi2 = -2.0 * posterior.loglikes[0]
@@ -1308,9 +1308,9 @@ def _load_datavector(path):
 
     table = np.loadtxt(path)
     # ndim == 1 means one number per line: the values themselves
-    if table.ndim == 1:
+    if 1 == table.ndim:
         return table
-    if table.shape[1] == 2:
+    if 2 == table.shape[1]:
         # [:, 1] selects the second column (all rows): the values
         return table[:, 1]
     raise RuntimeError(
@@ -1693,7 +1693,7 @@ def build_original_ee2(prefix_dir):
         ],
         capture_output=True,
     )
-    if probe.returncode != 0:
+    if 0 != probe.returncode:
         raise RuntimeError(
             f"the local euclidemu2 clone does not carry commit "
             f"{EE2_ORIGINAL_COMMIT} (shallow checkout?)",
@@ -1846,7 +1846,7 @@ def draw_nmodels_prior_rows(
             row = prior.sample(ignore_external=True, random_state=rng)[0]
             log_priors = prior.logps(x=row)
             if np.isfinite(log_priors).all():
-                if np.any(np.asarray(log_priors[1:]) != 0.0):
+                if np.any(0.0 != np.asarray(log_priors[1:])):
                     raise ValueError(
                         "The random-model draw needs external priors with hard cuts. "
                         f"Seed {model_seed} returned external weights {log_priors[1:]}.",
@@ -2210,7 +2210,7 @@ def _sequence_nz_table(
         source_multihisto_file=like.source_file,
         source_ntomo=int(like.source_ntomo),
     )
-    if kind == "lens":
+    if "lens" == kind:
         table = np.array(tables[0], dtype=float)
     else:
         table = np.array(tables[1], dtype=float)
@@ -2356,11 +2356,11 @@ def _sequence_op_init_data(
     import numpy as np
     like = ctx["like"]
     mask_file = like.mask_file
-    if mask != "frozen":
+    if "frozen" != mask:
         mask_file = os.path.join(os.path.dirname(like.mask_file), mask)
-    if drop > 0:
+    if 0 < drop:
         table = np.loadtxt(mask_file)
-        kept = np.flatnonzero(table[:, 1] > 0)
+        kept = np.flatnonzero(0 < table[:, 1])
         table[kept[:int(drop)], 1] = 0.0
         mask_file = os.path.join(ctx["scratch"], f"mask_drop{int(drop)}.mask")
         np.savetxt(
@@ -2370,14 +2370,14 @@ def _sequence_op_init_data(
         )
     ci = ctx["ci"]
     extended = (hasattr(ci, "compute_data_vector_fourier_with_gg_cross_sizes")
-                and int(ci.compute_data_vector_fourier_with_gg_cross_sizes()[3]) > 0)
+                and 0 < int(ci.compute_data_vector_fourier_with_gg_cross_sizes()[3]))
     if extended:
         ci.init_data_fourier_gg_cross(
             like.cov_file,
             mask_file,
             like.data_vector_file,
         )
-    elif hasattr(ci, "init_data_fourier") and ctx["space"] == "fourier":
+    elif hasattr(ci, "init_data_fourier") and "fourier" == ctx["space"]:
         ci.init_data_fourier(
             like.cov_file,
             mask_file,
@@ -2615,10 +2615,10 @@ def _sequence_masked(ctx):
     ci = ctx["ci"]
     # a single-space interface binds the generic name to its own space; a
     # dual-space one keeps it on the real layout and adds Fourier twins
-    if (ctx["space"] == "fourier"
+    if ("fourier" == ctx["space"]
             and hasattr(ci, "compute_data_vector_fourier_masked")):
         if (hasattr(ci, "compute_data_vector_fourier_with_gg_cross_sizes")
-                and int(ci.compute_data_vector_fourier_with_gg_cross_sizes()[3]) > 0):
+                and 0 < int(ci.compute_data_vector_fourier_with_gg_cross_sizes()[3])):
             return np.array(ci.compute_data_vector_fourier_gg_cross_masked())
         return np.array(ci.compute_data_vector_fourier_masked())
     return np.array(ci.compute_data_vector_masked())
@@ -2634,7 +2634,7 @@ def _sequence_sizes(ctx):
     """The probe-block sizes of the current layout (the pair counts)."""
     import numpy as np
     ci = ctx["ci"]
-    if (ctx["space"] == "fourier"
+    if ("fourier" == ctx["space"]
             and hasattr(ci, "compute_data_vector_3x2pt_fourier_sizes")):
         return np.array(ci.compute_data_vector_3x2pt_fourier_sizes(),
                         dtype=float)
@@ -2884,9 +2884,9 @@ class CocoaTestHarness:
             # os.walk's own list in place, which stops the walk from
             # entering the dropped folders (a plain dirs = ... would
             # not)
-            dirs[:] = [d for d in dirs if d != "__pycache__"]
+            dirs[:] = [d for d in dirs if "__pycache__" != d]
             for name in sorted(names):
-                if name == ".DS_Store" or name.endswith(".pyc"):
+                if ".DS_Store" == name or name.endswith(".pyc"):
                     continue
                 full = os.path.join(base, name)
                 rel = os.path.relpath(full, self.tests_dir).replace(
@@ -3388,7 +3388,7 @@ class CocoaTestHarness:
             # it, so matches is a list with one member (or none:
             # unknown label)
             matches = [k for k in self.accuracy_knobs if k[0] == knob]
-            if len(matches) != 1:
+            if 1 != len(matches):
                 raise ValueError(f"unknown accuracy knob {knob!r}")
             overrides = (matches[0][1], matches[0][2])
             ia_label += f", knob: {knob}"
@@ -3708,7 +3708,7 @@ class CocoaTestHarness:
                     replaced += 1
                 else:
                     out_lines.append(line)
-            if replaced != 1:
+            if 1 != replaced:
                 raise RuntimeError(
                     "expected exactly one data_file line, found "
                     f"{replaced}",
@@ -3726,7 +3726,7 @@ class CocoaTestHarness:
                     for k in self.accuracy_knobs
                     if k[0] == knob
                 ]
-                if len(matches) != 1:
+                if 1 != len(matches):
                     raise ValueError(f"unknown accuracy knob {knob!r}")
                 overrides = (matches[0][1], matches[0][2])
             info_high = self.load_frozen_info(
@@ -3969,7 +3969,7 @@ class CocoaTestHarness:
                         "or a prefix ending in '_'",
                     )
         if amplitude_cut is not None:
-            if not amplitude_cut > 1.0:
+            if not 1.0 < amplitude_cut:
                 raise ValueError(
                     f"amplitude_cut = {amplitude_cut}: the cut must exceed "
                     "1, the amplitude ratio of the fiducial",
@@ -4025,7 +4025,7 @@ class CocoaTestHarness:
                     box_overrides=box_overrides,
                 )
                 draws += 1
-            is_held = hold is not None and m % 2 == 1
+            is_held = hold is not None and 1 == m % 2
             if is_held:
                 for name in point:
                     if held_parameter(name, hold):
@@ -4072,7 +4072,7 @@ class CocoaTestHarness:
             if isinstance(value, dict):
                 kept = {}
                 for key in value:
-                    if key != "path":
+                    if "path" != key:
                         kept[key] = without_paths(value[key])
                 return kept
             if isinstance(value, list):
@@ -4323,8 +4323,8 @@ class CocoaTestHarness:
         # the flags arrive as text (command-line arguments are
         # strings); comparing against "1" turns them back into
         # booleans
-        tatt = tatt == "1"
-        high_accuracy = high_accuracy == "1"
+        tatt = "1" == tatt
+        high_accuracy = "1" == high_accuracy
         if function in ("single", "single_fastpt"):
             # `knob or None` turns the empty string (no knob) into
             # None: `or` hands back its second operand when the first
@@ -4336,12 +4336,12 @@ class CocoaTestHarness:
                 high_accuracy=high_accuracy,
                 knob=knob or None,
                 baryon=baryon or None,
-                fastpt=(function == "single_fastpt"),
+                fastpt=("single_fastpt" == function),
             )
-        elif function == "bdelta":
+        elif "bdelta" == function:
             value = self._baryon_accuracy_delta_impl(baryon,
                                                      knob=knob or None)
-        elif function == "bdrift":
+        elif "bdrift" == function:
             value = self._baryon_drift_chi2_impl(baryon)
         else:
             # "race" and "race_ee2" both land here; the ee2 flag is
@@ -4351,7 +4351,7 @@ class CocoaTestHarness:
                 self._ten_in_a_row_impl(
                     example,
                     tatt,
-                    ee2=(function == "race_ee2"),
+                    ee2=("race_ee2" == function),
                 ),
             )
         # json.dump writes the value into the file as json text; the
@@ -4465,7 +4465,7 @@ class CocoaTestHarness:
 
         vectors = {}
         tatt = bool(spec.get("tatt", False))
-        if spec["leg"] == "inprocess":
+        if "inprocess" == spec["leg"]:
             self._sequence_build(
                 ctx,
                 spec["base"],
@@ -4485,7 +4485,7 @@ class CocoaTestHarness:
             ops = []
             for step in spec.get("fresh_steps", spec["steps"])[:upto]:
                 for name, kwargs in step:
-                    if name == "rebuild":
+                    if "rebuild" == name:
                         # the fresh leg starts from the rebuilt model
                         base = kwargs["example"]
                         overrides = kwargs.get("overrides")
@@ -4499,7 +4499,7 @@ class CocoaTestHarness:
                 overrides,
                 tatt,
             )
-            if spec.get("fresh", "ops_first") == "ops_first":
+            if "ops_first" == spec.get("fresh", "ops_first"):
                 apply(ops)
                 evaluate_chi2(ctx["model"], ctx["point"])
                 check()
@@ -4559,7 +4559,7 @@ class CocoaTestHarness:
                 text=True,
             )
             vectors = None
-            if completed.returncode == 0 and os.path.exists(result_path):
+            if 0 == completed.returncode and os.path.exists(result_path):
                 with np.load(result_path) as data:
                     vectors = {}
                     for name in data.files:
@@ -4654,7 +4654,7 @@ class CocoaTestHarness:
         # exception included, so once the worker has exited the
         # temporary file never outlives this call
         try:
-            if completed.returncode != 0:
+            if 0 != completed.returncode:
                 raise RuntimeError(
                     f"worker for ({function}, {example}, tatt={tatt}) "
                     f"exited with code {completed.returncode} before "
@@ -4714,7 +4714,7 @@ class CocoaTestHarness:
         # .get returns None when the variable is absent, so a normal
         # (parent) process fails this test and spawns a worker
         # instead
-        if os.environ.get(_WORKER_FLAG) == "1":
+        if "1" == os.environ.get(_WORKER_FLAG):
             return self._single_model_chi2_impl(
                 example,
                 tatt,
@@ -4761,7 +4761,7 @@ class CocoaTestHarness:
           RuntimeError when the worker dies without writing a result
           (_run_isolated).
         """
-        if os.environ.get(_WORKER_FLAG) == "1":
+        if "1" == os.environ.get(_WORKER_FLAG):
             return self._baryon_accuracy_delta_impl(baryon, knob=knob)
         return float(
             self._run_isolated(
@@ -4789,7 +4789,7 @@ class CocoaTestHarness:
           RuntimeError when the worker dies without writing a result
           (_run_isolated).
         """
-        if os.environ.get(_WORKER_FLAG) == "1":
+        if "1" == os.environ.get(_WORKER_FLAG):
             return self._baryon_drift_chi2_impl(baryon)
         return float(self._run_isolated(
             "bdrift",
@@ -4830,7 +4830,7 @@ class CocoaTestHarness:
         # .get returns None when the variable is absent, so a normal
         # (parent) process fails this test and spawns a worker
         # instead
-        if os.environ.get(_WORKER_FLAG) == "1":
+        if "1" == os.environ.get(_WORKER_FLAG):
             return self._ten_in_a_row_impl(
                 example,
                 tatt,
@@ -4908,7 +4908,7 @@ class CocoaTestHarness:
         )
         likelihood_block = info["likelihood"][
             self.examples[example]["likelihood"]]
-        if mask != "frozen":
+        if "frozen" != mask:
             # the variant descriptor follows the naming rule the
             # class docstring states; str.removesuffix drops the
             # ".dataset" tail so the mask lands before it
@@ -5090,7 +5090,7 @@ class CocoaTestHarness:
             )
         n_points = len(self.fastpt_points)
         fiducial_truth = None
-        if mask != "frozen":
+        if "frozen" != mask:
             # Under a non-frozen mask the shipped TATT data vector
             # does not apply: it was generated under the frozen
             # contract's mask, so rows this mask newly unmasks would
@@ -5503,7 +5503,7 @@ class CocoaTestHarness:
                 f"mask {mask!r} is not offered by this project; the "
                 f"choices are {self.fastpt_masks}",
             )
-        code = "EE2" if emul == 1 else "HALOFIT"
+        code = "EE2" if 1 == emul else "HALOFIT"
         print(
             f"  building model ({example}, NLA, {code}, "
             f"mask {mask}) ...",
@@ -5513,7 +5513,7 @@ class CocoaTestHarness:
         likelihood_block = info["likelihood"][
             self.examples[example]["likelihood"]]
         likelihood_block["non_linear_emul"] = emul
-        if mask != "frozen":
+        if "frozen" != mask:
             # the variant descriptor follows the fastpt_masks naming
             # rule; its data vector is never read by the metric
             stem = self.examples[example][
@@ -5841,7 +5841,7 @@ def _emulator_baryon_density_allowed(
     omegab,  # present-day baryon density fraction
     hubble,  # Hubble constant in km/s/Mpc
 ):
-    return omegab * (hubble / 100.0)**2 < 0.035
+    return 0.035 > omegab * (hubble / 100.0)**2
 
 
 def _emulator_baryon_sample_mask(
@@ -5929,7 +5929,7 @@ def freeze_matter_emulator_reference(
             quality_note += " Contour omitted."
         names = record["names"].tolist()
         covariance_weights = samples["weights"]
-        positive = covariance_weights > 0
+        positive = 0 < covariance_weights
         values = samples["values"][positive]
         normalized = covariance_weights[positive] / covariance_weights[positive].sum()
         centered = values - normalized @ values
@@ -6127,10 +6127,10 @@ def _matter_emulator_configuration(source):
     # the sum coordinate above (w0pwa itself, or w with a fixed wa offset).
     for parameter, (side, value) in box_caps.items():
         name = parameter
-        if parameter == "w0pwa":
+        if "w0pwa" == parameter:
             name, value = sum_coordinate, value - offset
         lo, hi = test_bounds.get(name, (-np.inf, np.inf))
-        if side == "upper":
+        if "upper" == side:
             hi = min(hi, value)
         else:
             lo = max(lo, value)
@@ -6141,7 +6141,7 @@ def _matter_emulator_configuration(source):
         if isinstance(spec, dict) and "prior" in spec:
             prior = spec["prior"]
             lo, hi = max(lo, float(prior["min"])), min(hi, float(prior["max"]))
-            if name == sum_coordinate and lo + (hi - lo) + offset >= -0.4:
+            if name == sum_coordinate and -0.4 <= lo + (hi - lo) + offset:
                 # Cobaya reconstructs uniform endpoints from loc and scale.
                 hi = min(hi, float(lo + np.nextafter(hi - lo, -np.inf)))
             if not lo < hi:
@@ -6163,7 +6163,7 @@ def _matter_emulator_configuration(source):
     fiducial = fixed_baryon_coordinates | base_point
     if not _emulator_baryon_density_allowed(fiducial["omegab"], fiducial["H0"]):
         raise ValueError("Emulator-test fiducial must satisfy omegabh2 < 0.035.")
-    if len(info["likelihood"]) != 1:
+    if 1 != len(info["likelihood"]):
         raise ValueError("Choose one project's likelihood for this comparison.")
     likelihood_name = next(iter(info["likelihood"]))
     return (
@@ -6719,7 +6719,7 @@ def _matter_emulator_candidate(
         neutrino_fraction = params.get("omegan")
         if "omegan2" not in params and isinstance(neutrino_fraction, dict):
             if (
-                neutrino_fraction.get("derived") == "lambda omegan2, H0: omegan2/((H0/100)**2)"
+                "lambda omegan2, H0: omegan2/((H0/100)**2)" == neutrino_fraction.get("derived")
             ):
                 del params["omegan"]
 
@@ -6766,7 +6766,7 @@ def _matter_emulator_candidate(
         matter_args.update(candidate_extra_args)
     lin_source = str(matter_args.get("lin_source", "emul")).lower()
     boost_source = str(matter_args.get("boost_source", "emul")).lower()
-    if lin_source == "camb" or boost_source == "camb":
+    if "camb" == lin_source or "camb" == boost_source:
         raise ValueError(
             "The emulator candidate requires emulmps lin_source and "
             "boost_source to be 'emul'",
@@ -7048,7 +7048,7 @@ def run_matter_emulator_prior_check(
     rank = 0 if mpi_comm is None else mpi_comm.Get_rank()
     size = 1 if mpi_comm is None else mpi_comm.Get_size()
 
-    if not isinstance(focused_models, int) or focused_models < 0:
+    if not isinstance(focused_models, int) or 0 > focused_models:
         raise ValueError("focused_models must be a nonnegative integer.")
     if fisher and save_fisher_contours and fisher_accuracy_ladder is not None:
         # freeze_matter_emulator_reference reads fisher/refined_accuracy,
@@ -7256,7 +7256,7 @@ def run_matter_emulator_prior_check(
     if output_dir is None:
         output = output / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         if mpi_comm is not None:
-            output = mpi_comm.bcast(output if rank == 0 else None, root=0)
+            output = mpi_comm.bcast(output if 0 == rank else None, root=0)
     if output_dir is not None:
         output = Path(output_dir).resolve()
         if not output.is_relative_to(project / "chains"):
@@ -7278,7 +7278,7 @@ def run_matter_emulator_prior_check(
             raise ValueError(
                 "fisher_top_settings belongs to the cheap test without a ladder.",
             )
-        if fisher_accuracy_ladder is not None and len(fisher_accuracy_ladder) < 2:
+        if fisher_accuracy_ladder is not None and 2 > len(fisher_accuracy_ladder):
             raise ValueError("fisher_accuracy_ladder needs at least two rungs.")
         if fisher_accuracy_ladder is not None and (
                 fisher_accuracy_likelihood is not None
@@ -7293,7 +7293,7 @@ def run_matter_emulator_prior_check(
         start = perf_counter()
         try:
             setup_error = None
-            if rank == 0:
+            if 0 == rank:
                 try:
                     output.mkdir(parents=True, exist_ok=True)
                     (output / "source.yaml").write_text(source.read_text())
@@ -7493,7 +7493,7 @@ def run_matter_emulator_prior_check(
             if not hasattr(interface, "init_nonlimber_tolerance"):
                 mcmc_note = ("The interface has no non-Limber early exit: MCMC (as run) "
                              "is the Default calculation, not recomputed.")
-            elif all(value is not None and float(value) == 0. for value in configured):
+            elif all(value is not None and 0. == float(value) for value in configured):
                 mcmc_note = ("The benchmark sets nonlimber_tolerance_gg = "
                              "nonlimber_tolerance_gs = 0: MCMC (as run) is the Default "
                              "calculation, not recomputed.")
@@ -7512,7 +7512,7 @@ def run_matter_emulator_prior_check(
                 # refined, which later stages (MCMC as run, the rungs,
                 # Highest) copy again
                 current = copy.deepcopy(normal if refined is None else refined)
-                if stage == "confirmation_accuracy":
+                if "confirmation_accuracy" == stage:
                     current = copy.deepcopy(refined)
                     if fisher_confirmation_settings is None:
                         options = refined["likelihood"][likelihood_name]
@@ -7540,7 +7540,7 @@ def run_matter_emulator_prior_check(
                     current["likelihood"][likelihood_name].update(native_controls)
                     current["theory"]["camb"]["extra_args"].update(camb_controls)
                     highest = current
-                if stage == "top_accuracy":
+                if "top_accuracy" == stage:
                     # Highest+1: the third setting raised to the floors
                     # below; larger values stay, and the non-Limber radial
                     # boost stays fixed
@@ -7554,7 +7554,7 @@ def run_matter_emulator_prior_check(
                         native_controls, camb_controls = fisher_top_settings
                     current["likelihood"][likelihood_name].update(native_controls)
                     current["theory"]["camb"]["extra_args"].update(camb_controls)
-                if stage == "mcmc_as_run":
+                if "mcmc_as_run" == stage:
                     current = copy.deepcopy(normal)
                 if stage.startswith("rung_"):
                     native_controls, camb_controls = fisher_accuracy_ladder[int(stage[5
@@ -7564,7 +7564,7 @@ def run_matter_emulator_prior_check(
                     current["theory"]["camb"]["extra_args"].update(camb_controls)
                 error = None
                 try:
-                    if stage != "mcmc_as_run":
+                    if "mcmc_as_run" != stage:
                         zero_early_exit(current)
                     model = get_model(info_or_yaml_or_file=current)
                     likelihood = model.likelihood[likelihood_name]
@@ -7581,7 +7581,7 @@ def run_matter_emulator_prior_check(
                 errors = [error] if mpi_comm is None else mpi_comm.allgather(error)
                 if any(item is not None for item in errors):
                     raise ValueError(f"Fisher model setup failed: {errors}")
-                if stage == "mcmc_as_run":
+                if "mcmc_as_run" == stage:
                     # every rank builds the same likelihood, so every rank
                     # takes the same decision
                     mcmc_note = _mcmc_as_run_skip_note(likelihood)
@@ -7589,7 +7589,7 @@ def run_matter_emulator_prior_check(
                         model.close()
                         model = None
                         continue
-                if stage == "default_accuracy":
+                if "default_accuracy" == stage:
                     # Advance the numerical controls from their ordinary values.
                     refined = copy.deepcopy(normal)
                     options = refined["likelihood"][likelihood_name]
@@ -7638,25 +7638,25 @@ def run_matter_emulator_prior_check(
                     fine_camb.update(fisher_accuracy_camb or {})
                 fisher_rows, fisher_covariance = None, None
                 if fisher_probe is not None:
-                    if fisher_probe != "xi" or get_covariance is None:
+                    if "xi" != fisher_probe or get_covariance is None:
                         raise ValueError(
                             "Shear Fisher requires probe xi and a covariance reader.",
                         )
                     nsource = likelihood.source_ntomo
                     nshear = nsource*(nsource+1)*likelihood.ntheta
                     fisher_rows = np.flatnonzero(
-                        (np.diag(reference_precision)>0.)
+                        (0. < np.diag(reference_precision))
                         & (np.arange(len(reference_precision))<nshear),
                     )
                     fisher_covariance = np.asarray(get_covariance())
                 destination = output/"fisher"
-                baseline_stage = stage == "default_accuracy"
+                baseline_stage = "default_accuracy" == stage
                 if (
                     (single_step and not baseline_stage)
                         or (not single_step and stage != stages[-1])
                 ):
                     destination = destination/stage
-                with derivative_mode(likelihood, early_exit=stage == "mcmc_as_run"):
+                with derivative_mode(likelihood, early_exit="mcmc_as_run" == stage):
                     compute_matter_emulator_fisher(
                         model=model,
                         likelihood=likelihood,
@@ -7678,11 +7678,11 @@ def run_matter_emulator_prior_check(
                         noise_screen=True,
                         single_step=single_step,
                         noise_reference=None if baseline_stage
-                            or stage == "mcmc_as_run" else (
+                            or "mcmc_as_run" == stage else (
                             output/"fisher" if single_step else output
                                 /"fisher"/"default_accuracy"),
                     )
-                if rank == 0:
+                if 0 == rank:
                     seconds = perf_counter() - stage_start
                     counts = (destination / "evaluation_counts.txt").read_text().rstrip()
                     (destination / "wall_time.txt").write_text(
@@ -7707,11 +7707,11 @@ def run_matter_emulator_prior_check(
                            "nonlimber_tolerance_gg, nonlimber_tolerance_gs = "
                            f"{configured} (None = core default "
                            "0.002, 0.01); full Fisher, every column.\n"
-                           if stage == "mcmc_as_run" else
+                           if "mcmc_as_run" == stage else
                            "Non-Limber early exit off: tolerances 0 during the stencils.\n")
                         + (destination/"fiducial_likelihood.txt").read_text(),
                     )
-                    if single_step and stage == "mcmc_as_run":
+                    if single_step and "mcmc_as_run" == stage:
                         mcmc_row = settings_file.relative_to(output / "fisher")
                     elif single_step:
                         # the baseline has no shift file: every target is 1
@@ -7735,7 +7735,7 @@ def run_matter_emulator_prior_check(
                 model.close()
                 model = None
             gate_error = None
-            if rank == 0 and not single_step:
+            if 0 == rank and not single_step:
                 try:
                     compare_matter_emulator_fisher_accuracy(
                         base=output/"fisher"/stages[-2],
@@ -7749,7 +7749,7 @@ def run_matter_emulator_prior_check(
                 gate_error = mpi_comm.bcast(gate_error, root=0)
             if gate_error is not None:
                 raise ValueError(gate_error)
-            if rank == 0:
+            if 0 == rank:
                 destination = output / "fisher"
                 if single_step:
                     mcmc = {
@@ -7833,7 +7833,7 @@ def run_matter_emulator_prior_check(
         return failed if mpi_comm is None else mpi_comm.bcast(failed, root=0)
 
     reference_note = ""
-    if rank == 0 and (focused_models > 0 or fisher_reference is not None):
+    if 0 == rank and (0 < focused_models or fisher_reference is not None):
         reference_start = perf_counter()
         try:
             if (
@@ -7894,7 +7894,7 @@ def run_matter_emulator_prior_check(
     window_note = ""
     window_error = None
     if sigma8_window is not None and points_file is None:
-        if rank == 0:
+        if 0 == rank:
             try:
                 saved_points = output / "points.txt"
                 saved_provenance = output / "provenance.txt"
@@ -7968,7 +7968,7 @@ def run_matter_emulator_prior_check(
         emul2_theory=emul2_example.get("theory"),
     )
     metadata_error = None
-    if rank == 0:
+    if 0 == rank:
         try:
             output.mkdir(parents=True, exist_ok=True)
             if (output / "source.yaml").exists():
@@ -8047,7 +8047,7 @@ def run_matter_emulator_prior_check(
                         check=False,
                     )
                     revision = (
-                        result.stdout.strip() if result.returncode == 0 else "unversioned"
+                        result.stdout.strip() if 0 == result.returncode else "unversioned"
                     )
                     record.write(f"{directory}: {revision}\n")
                 # A Git revision survives local edits. Hash the survey inputs,
@@ -8122,14 +8122,14 @@ def run_matter_emulator_prior_check(
     vectors = {}
     loglikes = {}
     reference_precision = None
-    status = (output / "status.txt").open("a") if rank == 0 else io.StringIO()
+    status = (output / "status.txt").open("a") if 0 == rank else io.StringIO()
     try:
         # Finish one model before initializing the next: the C library has
         # one global state. Holding two live likelihood instances would make
         # their setters and caches interfere with each other.
         for route in ("camb", "candidate"):
             route_start = perf_counter()
-            if route == "camb":
+            if "camb" == route:
                 settings = copy.deepcopy(info)
                 if use_emulator_switch:
                     settings["likelihood"][likelihood_name]["use_emulator"] = 0
@@ -8139,7 +8139,7 @@ def run_matter_emulator_prior_check(
             model_error = None
             try:
                 model = get_model(info_or_yaml_or_file=settings)
-                if route == "candidate" and use_emulator_switch:
+                if "candidate" == route and use_emulator_switch:
                     matter = model.theory["emulmps"]
                     if matter._use_camb or any(
                         type(theory).__module__.startswith("cobaya.theories.camb")
@@ -8176,13 +8176,13 @@ def run_matter_emulator_prior_check(
                         raise ValueError(
                             "Supply H0 directly in the fixed vector comparison",
                         )
-                    if rank == 0:
+                    if 0 == rank:
                         print(
                             "EMUL2 candidate providers verified: emulbaosn distance, "
                             "emulmps P(k) and sigma8, emulrdrag, direct H0",
                             flush=True,
                         )
-                if (route == "camb" and sigma8_window is not None
+                if ("camb" == route and sigma8_window is not None
                         and "sigma8" not in model.parameterization.derived_params()):
                     raise ValueError(
                         "The sigma8 window needs sigma8 as a derived "
@@ -8198,7 +8198,7 @@ def run_matter_emulator_prior_check(
                     model.close()
                 raise RuntimeError(f"MPI model initialization failed: {errors}")
             likelihood = model.likelihood[likelihood_name]
-            if rank == 0 and route == "camb":
+            if 0 == rank and "camb" == route:
                 (output / "effective_reference.yaml").write_text(yaml_dump(settings))
                 print(f"Effective matched CAMB settings: {camb_args}", flush=True)
             precision = np.asarray(get_precision())
@@ -8206,7 +8206,7 @@ def run_matter_emulator_prior_check(
             try:
                 if reference_precision is None:
                     reference_precision = precision.copy()
-                    if rank == 0:
+                    if 0 == rank:
                         if (output / "precision.npy").exists():
                             np.testing.assert_array_equal(
                                 np.load(
@@ -8231,13 +8231,13 @@ def run_matter_emulator_prior_check(
             sigma8_rows = np.full(n_models, np.nan)
             done = np.zeros(n_models, dtype=bool)
             resume_error = None
-            if rank == 0:
+            if 0 == rank:
                 try:
                     vector_path = output / f"{route}_vectors.npy"
                     loglike_path = output / f"{route}_loglikes.npy"
                     done_path = output / f"{route}_done.npy"
                     sigma8_path = output / f"{route}_sigma8.npy"
-                    if route == "camb" and sigma8_path.exists():
+                    if "camb" == route and sigma8_path.exists():
                         sigma8_rows = np.load(sigma8_path)
                         if sigma8_rows.shape != (n_models,):
                             raise ValueError(
@@ -8300,7 +8300,7 @@ def run_matter_emulator_prior_check(
                         "support, not scored",
                         sigma8,
                     )
-                if route == "candidate" and outside_window[index]:
+                if "candidate" == route and outside_window[index]:
                     return (
                         index,
                         None,
@@ -8330,7 +8330,7 @@ def run_matter_emulator_prior_check(
                             ),
                         )
                         vector = np.asarray(likelihood.get_datavector(**inputs))
-                    if vector.ndim != 1 or not np.all(np.isfinite(vector)):
+                    if 1 != vector.ndim or not np.all(np.isfinite(vector)):
                         raise ValueError("Prediction shape or finite-value check failed.")
                     # Re-score the saved vector through the same likelihood.
                     # A disagreement means the repeated getter changed state;
@@ -8354,7 +8354,7 @@ def run_matter_emulator_prior_check(
                             "Selected prediction does not match its precision.",
                         )
                     loglike = posterior.loglike
-                    if route == "camb" and sigma8_window is not None:
+                    if "camb" == route and sigma8_window is not None:
                         # sigma8 for the window; a failed read leaves NaN
                         # (scored) and never discards the vector
                         try:
@@ -8401,9 +8401,9 @@ def run_matter_emulator_prior_check(
                         jobs,
                         evaluate_point,
                     )
-                    gathered = list(results.values()) if rank == 0 else None
+                    gathered = list(results.values()) if 0 == rank else None
                 checkpoint_error = None
-                if rank == 0:
+                if 0 == rank:
                     try:
                         for item in gathered:
                             if item is None:
@@ -8426,7 +8426,7 @@ def run_matter_emulator_prior_check(
                         np.save(output / f"{route}_vectors.npy", rows)
                         np.save(output / f"{route}_loglikes.npy", loglike_rows)
                         np.save(output / f"{route}_done.npy", done)
-                        if route == "camb":
+                        if "camb" == route:
                             np.save(output / "camb_sigma8.npy", sigma8_rows)
                     except Exception as error:
                         checkpoint_error = f"{type(error).__name__}: {error}"
@@ -8448,7 +8448,7 @@ def run_matter_emulator_prior_check(
                     root=0,
                 )
             vectors[route], loglikes[route] = rows, loglike_rows
-            if route == "camb":
+            if "camb" == route:
                 # The candidate scores only points whose CAMB sigma8 lies in
                 # the window; a failed CAMB row (NaN) stays scored, so it
                 # still counts as an incomplete reference.
@@ -8460,7 +8460,7 @@ def run_matter_emulator_prior_check(
                                       & ((camb_sigma8 < lower) | (camb_sigma8 > upper)))
             if model is not None:
                 model.close()
-            if rank == 0:
+            if 0 == rank:
                 elapsed = perf_counter() - route_start
                 print(
                     f"{output.name} {route}: {elapsed:.3f} s; "
@@ -8470,7 +8470,7 @@ def run_matter_emulator_prior_check(
     finally:
         status.close()
 
-    if rank == 0:
+    if 0 == rank:
         residuals = vectors["candidate"] - vectors["camb"]
         distances = np.einsum(
             "ij,jk,ik->i",
@@ -8479,7 +8479,7 @@ def run_matter_emulator_prior_check(
             residuals,
         )
         finite = np.isfinite(distances)
-        passed = finite & (distances >= 0.0) & (distances < limit)
+        passed = finite & (0.0 <= distances) & (distances < limit)
         log_weights = loglikes["camb"] - loglikes["candidate"]
         # Scored points: inside the emulator support and the sigma8 window.
         scored = inside & ~outside_window
@@ -8563,7 +8563,7 @@ def run_matter_emulator_prior_check(
             4.0,
         ):
             count = np.count_nonzero(
-                finite & (distances >= 0.0) & (distances < threshold),
+                finite & (0.0 <= distances) & (distances < threshold),
             )
             summary += f"delta_chi2 < {threshold}: {count}/{n_scored}\n"
         summary += f"delta_chi2 >= 4: {np.count_nonzero(finite & (distances >= 4.0))}/{n_scored}\n"
@@ -8572,7 +8572,7 @@ def run_matter_emulator_prior_check(
     local_input = None
     setup_error = None
     focused_note = ""
-    if rank == 0 and focused_models > 0 and local_points_file is not None:
+    if 0 == rank and 0 < focused_models and local_points_file is not None:
         try:
             local_input = local_points_file
             supplied = np.atleast_1d(np.genfromtxt(local_input, names=True))
@@ -8697,7 +8697,7 @@ def run_matter_emulator_prior_check(
             sigma8_window=sigma8_window,
         )
     result = None
-    if rank == 0:
+    if 0 == rank:
         if setup_error is not None:
             summary += f"Focused setup FAILED {setup_error}\n"
         elif local_input is not None:
@@ -8731,10 +8731,10 @@ def run_matter_emulator_prior_check(
         complete_reference = finite_reference[inside].all()
         calculation_failed = (setup_error is not None
             or focused_failed or not complete_reference
-                              or not np.any(finite & (distances >= 0.0)))
+                              or not np.any(finite & (0.0 <= distances)))
         if not complete_reference:
             summary += "CAMB reference evaluations incomplete; comparison cannot pass.\n"
-        if not np.any(finite & (distances >= 0.0)):
+        if not np.any(finite & (0.0 <= distances)):
             summary += "No finite nonnegative prediction distances were obtained.\n"
         (output / "summary.txt").write_text(summary)
         print(summary, flush=True)
@@ -8775,7 +8775,7 @@ def draw_matter_emulator_focused_points(
     import numpy as np
 
     output = Path(output)
-    if not isinstance(n_models, int) or n_models < 1:
+    if not isinstance(n_models, int) or 1 > n_models:
         raise ValueError(
             "The focused sample must contain a positive integer number of points.",
         )
@@ -8789,7 +8789,7 @@ def draw_matter_emulator_focused_points(
         upper = record["upper"]
         valid = np.all(np.isfinite(values), axis=1)
         valid &= np.all((values >= lower) & (values <= upper), axis=1)
-        valid &= np.isfinite(weights) & (weights > 0.0)
+        valid &= np.isfinite(weights) & (0.0 < weights)
         valid &= _emulator_baryon_sample_mask(
             names,
             values,
@@ -8797,9 +8797,9 @@ def draw_matter_emulator_focused_points(
         )
         if "omegam" in names:
             omega_m = values[:, names.index("omegam")]
-            valid &= (omega_m > 0.2) & (omega_m < 0.5)
+            valid &= (0.2 < omega_m) & (0.5 > omega_m)
         if "As_1e9" in names:
-            valid &= values[:, names.index("As_1e9")] <= 3.5
+            valid &= 3.5 >= values[:, names.index("As_1e9")]
     if np.count_nonzero(valid) < n_models:
         raise ValueError(
             "Too few bounded Fisher samples for the requested focused points.",
@@ -8941,7 +8941,7 @@ def compute_matter_emulator_fisher(
 
     rank = 0 if mpi_comm is None else mpi_comm.Get_rank()
     output = Path(output)
-    if rank == 0:
+    if 0 == rank:
         output.mkdir(parents=True, exist_ok=True)
     cuts = {} if amplitude_bias_cuts is None else dict(amplitude_bias_cuts)
     external = getattr(
@@ -8957,11 +8957,11 @@ def compute_matter_emulator_fisher(
     sampled = list(model.parameterization.sampled_params())
     names = sampled if parameters is None else list(parameters)
     inactive_nla = []
-    if parameters is None and getattr(
+    if parameters is None and 0 == getattr(
         likelihood,
         "IA_model",
         None,
-    ) == 0:
+    ):
         # These are the ordinary likelihoods' amplitude, redshift slope
         # and density-weighting names. IA.c and the IA_MODEL_TATT branches
         # in cosmo2D.c exclude their terms throughout NLA, not just at the
@@ -9016,13 +9016,13 @@ def compute_matter_emulator_fisher(
         if not isinstance(prior, dict):
             raise ValueError(f"Prior for {name} must be an explicit mapping.")
         distribution = prior.get("dist", "uniform")
-        if distribution == "uniform":
+        if "uniform" == distribution:
             lo, hi = float(prior["min"]), float(prior["max"])
             scale = (hi - lo) / 10.0
         elif distribution in ("norm", "truncnorm"):
             scale = float(prior.get("scale", 1.0))
             widths[name] = scale
-            if distribution == "truncnorm":
+            if "truncnorm" == distribution:
                 location = float(prior.get("loc", 0.0))
                 lo = location + float(prior["a"]) * scale
                 hi = location + float(prior["b"]) * scale
@@ -9030,7 +9030,7 @@ def compute_matter_emulator_fisher(
                 lo, hi = -np.inf, np.inf
         else:
             raise ValueError(f"Fisher prior {distribution} for {name} is unsupported.")
-        if not lo < center[name] < hi or not np.isfinite(scale) or scale <= 0.0:
+        if not lo < center[name] < hi or not np.isfinite(scale) or 0.0 >= scale:
             raise ValueError(f"Fisher center for {name} must lie inside a proper prior.")
         lower.append(lo)
         upper.append(hi)
@@ -9042,7 +9042,7 @@ def compute_matter_emulator_fisher(
         if single_step:
             # An explicit absolute step takes precedence. Otherwise use 2.5%
             # of the nonzero fiducial or 10% of its proposal width at zero.
-            if name not in steps and center[name] != 0.0:
+            if name not in steps and 0.0 != center[name]:
                 step = 0.025 * abs(center[name])
             # The five-point stencil needs room for two steps on both sides.
             step = min(step, 0.49 * min(center[name] - lo, hi - center[name]))
@@ -9052,13 +9052,13 @@ def compute_matter_emulator_fisher(
                 0.2*(center[name]-lo),
                 0.2*(hi-center[name]),
             )
-        if not np.isfinite(step) or step <= 0.0:
+        if not np.isfinite(step) or 0.0 >= step:
             raise ValueError(f"Fisher step for {name} must be finite and positive.")
         absolute_steps[name] = step
 
     cut_parameters, cut_scales = [], []
     for label, specification in cuts.items():
-        if len(specification) != 5:
+        if 5 != len(specification):
             raise ValueError(f"Hard cut {label} needs two names and three scales.")
         (
             amplitude,
@@ -9074,7 +9074,7 @@ def compute_matter_emulator_fisher(
             bias0,
             limit,
         ], dtype=float)
-        if not np.all(np.isfinite(scales)) or np.any(scales <= 0.):
+        if not np.all(np.isfinite(scales)) or np.any(0. >= scales):
             raise ValueError(f"Hard cut {label} needs finite positive scales.")
         if (center[amplitude]/amplitude0)*(center[bias]/bias0)**2 >= limit:
             raise ValueError(f"Fisher center must be strictly inside hard cut {label}.")
@@ -9082,19 +9082,19 @@ def compute_matter_emulator_fisher(
         cut_scales.append(scales)
 
     precision = np.asarray(precision, dtype=float)
-    if precision.ndim != 2 or precision.shape[0] != precision.shape[1]:
+    if 2 != precision.ndim or precision.shape[0] != precision.shape[1]:
         raise ValueError("Native precision must be square.")
     cf.symmetric_matrix(precision, name="Native precision")
-    if np.any(np.diag(precision) < 0.0):
+    if np.any(0.0 > np.diag(precision)):
         raise ValueError("Native precision has negative diagonal entries.")
-    active = np.flatnonzero(np.diag(precision) > 0.0)
+    active = np.flatnonzero(0.0 < np.diag(precision))
     if rows is None:
         selected = active
         metric = precision[np.ix_(selected, selected)]
         arguments = {"precision": metric}
     else:
         selected = np.asarray(rows)
-        if (selected.ndim != 1 or selected.dtype.kind not in "iu"
+        if (1 != selected.ndim or selected.dtype.kind not in "iu"
                 or len(np.unique(selected)) != len(selected)
                 or not np.all(np.isin(selected, active))):
             raise ValueError("Fisher rows must be unique unmasked integer indices.")
@@ -9146,7 +9146,7 @@ def compute_matter_emulator_fisher(
                 dtype=float,
                 copy=True,
             )
-        if vector.ndim != 1 or not np.all(np.isfinite(vector)):
+        if 1 != vector.ndim or not np.all(np.isfinite(vector)):
             raise ValueError("Fisher prediction has wrong shape or nonfinite entries.")
         if not np.isclose(
             likelihood.compute_logp(datavector=vector),
@@ -9175,7 +9175,7 @@ def compute_matter_emulator_fisher(
         center_loglike = float(
             model.logposterior(params_values=center, cached=False).loglike,
         )
-    if rank == 0:
+    if 0 == rank:
         (output / "fiducial_likelihood.txt").write_text(
             f"CAMB Fisher reference: logL={center_loglike:.17g}; -2logL={-2*center_loglike:.17g}\n"
             "This is the declared Fisher fiducial and theory; consult numerical_settings.txt for the runner's choices.\n"
@@ -9200,7 +9200,7 @@ def compute_matter_emulator_fisher(
         columns = {}
         stencil_columns = {}
         for name, pair in supplied.items():
-            if len(pair) != 2:
+            if 2 != len(pair):
                 raise ValueError(
                     f"Supplied derivative {name} needs its h and h/2 entries.",
                 )
@@ -9227,7 +9227,7 @@ def compute_matter_emulator_fisher(
                 mask = np.asarray(mask)
                 if (
                     name not in remaining or mask.shape != (len(precision),)
-                        or mask.dtype.kind != "b"
+                        or "b" != mask.dtype.kind
                 ):
                     raise ValueError(
                         f"Stencil row mask for {name} must match the data metric.",
@@ -9263,7 +9263,7 @@ def compute_matter_emulator_fisher(
                     values = np.asarray(stencil)
                     result = {}
                     for name in members:
-                        column = values if len(members) == 1 else np.where(
+                        column = values if 1 == len(members) else np.where(
                             row_support[name],
                             values,
                             0.,
@@ -9303,7 +9303,7 @@ def compute_matter_emulator_fisher(
                         2.,
                     ):
                         point = dict(center)
-                        if multiple != 0.:
+                        if 0. != multiple:
                             point[name] += multiple * (absolute_steps[name]/divisor)
                         values.append(cache(point))
                     stencils.append(np.asarray(values))
@@ -9347,9 +9347,9 @@ def compute_matter_emulator_fisher(
                 for index in order:
                     chosen.append(names[index])
                     accumulated += importance[index]
-                    if total > 0. and accumulated >= noise_fraction*total:
+                    if 0. < total and accumulated >= noise_fraction*total:
                         break
-                    if total == 0. and len(chosen) >= min(2, len(order)):
+                    if 0. == total and len(chosen) >= min(2, len(order)):
                         break
                 # Always inspect the target coordinates, even when a baseline
                 # fourth difference happens to cancel exactly for either one.
@@ -9363,7 +9363,7 @@ def compute_matter_emulator_fisher(
         for group_index, group in enumerate(groups):
             jobs = group
             candidates = [name for name in group if name in row_support]
-            if len(candidates) > 1:
+            if 1 < len(candidates):
                 # A spectrum changed by both parameters forbids combining
                 # their displacements in the same exact numerical stencil.
                 pairs = [
@@ -9398,7 +9398,7 @@ def compute_matter_emulator_fisher(
                         evaluate=evaluate_column,
                     )
             derivative_error = None
-            if rank == 0:
+            if 0 == rank:
                 try:
                     for job in jobs:
                         error, job_columns = results[job]
@@ -9414,7 +9414,7 @@ def compute_matter_emulator_fisher(
                                     if single_step else [coarse_column, fine_column]
                             )
                             stencil_columns[name] = stencils
-                    if baseline is not None and group_index == 0:
+                    if baseline is not None and 0 == group_index:
                         partial = dict(baseline)
                         partial.update(
                             stencil_names=np.asarray(selected_names),
@@ -9531,7 +9531,7 @@ def compute_matter_emulator_fisher(
         predict(center)
 
     counts = [evaluations] if mpi_comm is None else mpi_comm.gather(evaluations, root=0)
-    if rank == 0:
+    if 0 == rank:
         (output / "evaluation_counts.txt").write_text(
             f"Model evaluations per rank: {counts}; total={sum(counts)}.\n",
         )
@@ -9542,7 +9542,7 @@ def compute_matter_emulator_fisher(
     # receive its success or failure before continuing the comparison.
     result = None
     assembly_error = None
-    if rank == 0:
+    if 0 == rank:
         try:
             coarse = np.column_stack([columns[name][0] for name in names])
             first = cf.fisher_matrix(
@@ -9551,7 +9551,7 @@ def compute_matter_emulator_fisher(
                 priors=widths,
                 **arguments,
             )
-            zero = np.all(coarse == 0.0, axis=0)
+            zero = np.all(0.0 == coarse, axis=0)
             if single_step:
                 derivatives = {"derivatives": coarse, "fisher": first}
             else:
@@ -9562,7 +9562,7 @@ def compute_matter_emulator_fisher(
                     priors=widths,
                     **arguments,
                 )
-                zero &= np.all(fine == 0.0, axis=0)
+                zero &= np.all(0.0 == fine, axis=0)
                 derivatives = dict(
                     derivatives_coarse=coarse,
                     derivatives_fine=fine,
@@ -9845,11 +9845,11 @@ def _mcmc_as_run_skip_note(likelihood):
     if hasattr(likelihood, "band_ells") or hasattr(likelihood, "ncl"):
         return ("Fourier-space C_l: the non-Limber early exit never acts, so MCMC "
                 "(as run) is the Default calculation, not recomputed.")
-    if getattr(
+    if "xi" == getattr(
         likelihood,
         "probe",
         None,
-    ) == "xi":
+    ):
         return ("Cosmic shear only: the non-Limber early exit never acts, so MCMC "
                 "(as run) is the Default calculation, not recomputed.")
     return None
@@ -10092,8 +10092,8 @@ def _fom_accuracy_table(
                     1. + shifts["targets"][label][1] if label
                         in shifts["targets"] else np.nan
                 )
-            valid &= bool(np.isfinite(ratio) and ratio > 0.)
-            change = ratio / previous - 1. if previous > 0. else np.nan
+            valid &= bool(np.isfinite(ratio) and 0. < ratio)
+            change = ratio / previous - 1. if 0. < previous else np.nan
             verdict = "-"
             if index == len(stage_rows) - 1:
                 passed = valid and bool(np.isfinite(change)) and abs(change) < tolerance
@@ -10330,7 +10330,7 @@ def compare_matter_emulator_fisher_accuracy(
     base, refined = Path(base), Path(refined)
     first, second = np.load(base/"fisher.npz"), np.load(refined/"fisher.npz")
     score = matter_emulator_fisher_noise(second, reference=first)
-    if not np.isfinite(tolerance) or tolerance <= 0.:
+    if not np.isfinite(tolerance) or 0. >= tolerance:
         raise ValueError("FoM convergence tolerance must be positive and finite.")
     names, pair = score["names"], score["pair"]
     values = np.array(
@@ -10368,7 +10368,7 @@ def compare_matter_emulator_fisher_accuracy(
     # E5 uses the ellipse to select test cosmologies. A finite shift in
     # its area is reported even when the requested accuracy is missed.
     # A standalone convergence test still enforces its original tolerance.
-    if not np.all(np.isfinite(values) & (values > 0.0)) or not np.all(
+    if not np.all(np.isfinite(values) & (0.0 < values)) or not np.all(
         np.isfinite(changes),
     ):
         raise ValueError(
@@ -10446,11 +10446,11 @@ def sample_matter_emulator_fisher(
         name="Coarse Fisher",
     )
     seeds = tuple(seeds)
-    if len(seeds) < 2 or len(set(seeds)) != len(seeds):
+    if 2 > len(seeds) or len(set(seeds)) != len(seeds):
         raise ValueError("Use at least two distinct sampling seeds.")
     if not isinstance(sample_power, int) or not 1 <= sample_power <= 24:
         raise ValueError("sample_power must be an integer between 1 and 24.")
-    if not np.isfinite(min_effective) or min_effective <= 0.0:
+    if not np.isfinite(min_effective) or 0.0 >= min_effective:
         raise ValueError("min_effective must be positive.")
     cosmological = {
         "As_1e9",
@@ -10466,7 +10466,7 @@ def sample_matter_emulator_fisher(
         "S8",
     }
     finite = np.isfinite(lower) & np.isfinite(upper)
-    null = (np.diag(fisher) == 0.0) & (np.diag(coarse) == 0.0)
+    null = (0.0 == np.diag(fisher)) & (0.0 == np.diag(coarse))
     if np.any(null & ~finite):
         raise ValueError("A zero-information parameter needs proper finite bounds.")
     uniform = np.array(
@@ -10617,8 +10617,8 @@ def sample_matter_emulator_fisher(
         )
         weight = np.exp(log_weight)
         total = np.sum(weight)
-        effective = total**2 / np.sum(weight**2) if total > 0.0 else 0.0
-        if total > 0.0:
+        effective = total**2 / np.sum(weight**2) if 0.0 < total else 0.0
+        if 0.0 < total:
             normalized = weight / total
             mean = normalized @ values
             sigma = np.sqrt(normalized @ ((values-mean)**2))
@@ -10662,12 +10662,12 @@ def sample_matter_emulator_fisher(
     average_width = np.mean(seed_widths, axis=0)
     width_spread = np.max(np.ptp(seed_widths, axis=0) / average_width)
     mean_spread = np.max(np.ptp(seed_means, axis=0) / average_width)
-    mass_spread = np.ptp(masses) / np.mean(masses) if np.mean(masses) > 0.0 else np.inf
+    mass_spread = np.ptp(masses) / np.mean(masses) if 0.0 < np.mean(masses) else np.inf
     # Effective count alone is not a convergence test. Independent
     # scramblings must also agree on means, widths and normalization.
     sampling_valid = bool(
         np.all(diagnostics[:, 1] >= min_effective)
-        and width_spread <= 0.2 and mean_spread <= 0.25 and mass_spread <= 0.25,
+        and 0.2 >= width_spread and 0.25 >= mean_spread and 0.25 >= mass_spread,
     )
     # Fine-proposal convergence does not establish coarse reweighting
     # convergence: a broader coarse Gaussian may need tails absent from
@@ -10717,8 +10717,8 @@ def sample_matter_emulator_fisher(
     coarse_mass_spread = np.ptp(coarse_masses)/np.mean(coarse_masses)
     coarse_valid = bool(
         np.all(coarse_diagnostics[:, 1] >= min_effective)
-                        and coarse_width_spread <= .2 and coarse_mean_spread <= .25
-                        and coarse_mass_spread <= .25,
+                        and .2 >= coarse_width_spread and .25 >= coarse_mean_spread
+                        and .25 >= coarse_mass_spread,
     )
     if not single_step:
         np.savetxt(
@@ -10856,13 +10856,13 @@ def _matter_emulator_contours(
     # All constraints apply before integrating over omitted nuisance parameters.
     weights = record["weights"]
     values = record["values"]
-    positive = (weights > 0) & np.all((values >= lower) & (values <= upper), axis=1)
+    positive = (0 < weights) & np.all((values >= lower) & (values <= upper), axis=1)
     positive &= _emulator_baryon_sample_mask(
         all_names,
         values,
         record,
     )
-    if np.count_nonzero(positive) < 3:
+    if 3 > np.count_nonzero(positive):
         raise ValueError("Too few Fisher samples remain within the plot bounds.")
     index = [all_names.index(name) for name in names]
     ranges = {name: [float(lower[i]), float(upper[i])] for name, i in zip(names, index)}
@@ -10956,7 +10956,7 @@ def plot_matter_emulator_fisher(
             (
                 p.name
                 for p in output.parents
-                if p.parent.name == "projects"
+                if "projects" == p.parent.name
             ),
             "Project",
         )
@@ -10967,7 +10967,7 @@ def plot_matter_emulator_fisher(
         contours = json.loads(contour_path.read_text())
         if names is not None and list(names) != contours["names"]:
             raise ValueError("Use the saved plot coordinates for frozen contours.")
-        if amplitude_max != 3.5 or tuple(omega_m_bounds) != (0.2, 0.5):
+        if 3.5 != amplitude_max or tuple(omega_m_bounds) != (0.2, 0.5):
             raise ValueError("New bounds require the original bounded Fisher samples.")
         names = contours["names"]
         all_names = contours["parameters"]
@@ -11006,14 +11006,14 @@ def plot_matter_emulator_fisher(
             header = stream.readline().lstrip("#").split()
         diagnostic |= "below_limit_diagnostic" in header
         if "inside_emulator_support" in header:
-            inside = distances[:, header.index("inside_emulator_support")] == 1
+            inside = 1 == distances[:, header.index("inside_emulator_support")]
         else:
             inside = np.ones(len(distances), dtype=bool)
         if "inside_sigma8_window" in header:
             window_cut |= not np.all(
-                distances[:, header.index("inside_sigma8_window")] == 1,
+                1 == distances[:, header.index("inside_sigma8_window")],
             )
-            inside &= distances[:, header.index("inside_sigma8_window")] == 1
+            inside &= 1 == distances[:, header.index("inside_sigma8_window")]
         if (len(points) != len(distances)
                 or not np.array_equal(distances[:, 0], np.arange(len(points)))):
             raise ValueError("Comparison points and distance row indices disagree.")
@@ -11040,7 +11040,7 @@ def plot_matter_emulator_fisher(
             for name in _matter_emulator_plot_names
             if name in all_names and name in comparisons[0][0].dtype.names
         ]
-    if len(names) < 2 or any(name not in all_names for name in names):
+    if 2 > len(names) or any(name not in all_names for name in names):
         raise ValueError("Select at least two cosmological names in the Fisher sample.")
     for (
         points,
@@ -11124,7 +11124,7 @@ def plot_matter_emulator_fisher(
                 local,
                 inside,
             ) in comparisons:
-                valid = np.isfinite(error) & (error >= 0.0)
+                valid = np.isfinite(error) & (0.0 <= error)
                 within = np.ones(len(points), dtype=bool)
                 for j, parameter in enumerate(all_names):
                     if parameter in points.dtype.names:
@@ -11133,11 +11133,11 @@ def plot_matter_emulator_fisher(
                             & (points[parameter] <= upper[j])
                         )
                 categories = [
-                    valid & (error < 0.2),
-                    valid & (error >= 0.2) & (error < 0.5),
-                    valid & (error >= 0.5) & (error < 1.0),
-                    valid & (error >= 1.0) & (error < 4.0),
-                    valid & (error >= 4.0),
+                    valid & (0.2 > error),
+                    valid & (0.2 <= error) & (0.5 > error),
+                    valid & (0.5 <= error) & (1.0 > error),
+                    valid & (1.0 <= error) & (4.0 > error),
+                    valid & (4.0 <= error),
                 ]
                 for (
                     chosen,
@@ -11180,13 +11180,13 @@ def plot_matter_emulator_fisher(
                     zorder=4,
                 )
             axis.set_xlabel("$" + labels.get(name, name) + "$", fontsize=14)
-            if panel % columns == 0:
+            if 0 == panel % columns:
                 axis.set_ylabel("$" + labels.get(amplitude, amplitude) + "$", fontsize=15)
             axis.tick_params(labelsize=11)
             for variable, setter in ((name, axis.set_xlim), (amplitude, axis.set_ylim)):
                 if np.all(np.isfinite(ranges[variable])):
                     setter(*ranges[variable])
-            if amplitude == "As_1e9":
+            if "As_1e9" == amplitude:
                 lo, hi = ranges[amplitude]
                 ticks = np.arange(
                     np.ceil(np.nextafter(lo, -np.inf)*2)/2,

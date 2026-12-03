@@ -83,28 +83,28 @@ def count_matter_cross(
     # --- 2. SHAPE AND VALUE CHECKS ---
 
     # distance fixes the radial state axis and linear_power the k axis.
-    if distance.ndim != 1 or distance.size == 0:
+    if 1 != distance.ndim or 0 == distance.size:
         raise ValueError("distance must be nonempty [state]")
-    if (dchi.shape != distance.shape or np.any(distance <= 0.0)
-            or np.any(dchi <= 0.0)):
+    if (dchi.shape != distance.shape or np.any(0.0 >= distance)
+            or np.any(0.0 >= dchi)):
         raise ValueError("distance and dchi must be positive matching vectors")
     nstate = distance.size
-    if power.ndim != 2 or power.shape[0] != nstate or power.shape[1] == 0:
+    if 2 != power.ndim or power.shape[0] != nstate or 0 == power.shape[1]:
         raise ValueError("linear_power must have shape [state,k], with k nonempty")
     nk = power.shape[1]
-    if full_i11.shape != power.shape or np.any(power < 0.0):
+    if full_i11.shape != power.shape or np.any(0.0 > power):
         raise ValueError("i11 must match nonnegative linear_power[state,k]")
 
     # pair_window fixes the observable axis; transfer needs one row of
     # spin factors per observable, sampled on the same k columns.
-    if (window.ndim != 2 or window.shape[0] == 0 or window.shape[1] != nstate
+    if (2 != window.ndim or 0 == window.shape[0] or window.shape[1] != nstate
             or transfer.shape != (window.shape[0], nk)):
         raise ValueError("need pair_window[observable,state], transfer[observable,k]")
 
     # J11 fixes the count axis. J02 stores one value per unordered (K,Q)
     # pair, nk*(nk+1)/2 of them, in the np.triu_indices order used below.
-    if (j11.ndim != 3 or j11.shape[0] != nstate
-            or j11.shape[1] == 0 or j11.shape[2] != nk):
+    if (3 != j11.ndim or j11.shape[0] != nstate
+            or 0 == j11.shape[1] or j11.shape[2] != nk):
         raise ValueError("moments['J11'] must have shape [state,count,k]")
     ncount = j11.shape[1]
     if j02.shape != (
@@ -242,12 +242,12 @@ def count_statistics(
 
     # distance fixes the radial node axis. covariance_counts_shell checks
     # the [ncount,nnode] density and derivative shapes itself.
-    if distance.ndim != 1 or distance.size == 0:
+    if 1 != distance.ndim or 0 == distance.size:
         raise ValueError("distance must be a nonempty 1D array")
     for name, values in (("dchi", dchi), ("background_variance", variance)):
         if values.shape != distance.shape or not np.all(np.isfinite(values)):
             raise ValueError(f"{name} must be finite and match distance.shape")
-    if np.any(dchi <= 0.0) or np.any(variance < 0.0):
+    if np.any(0.0 >= dchi) or np.any(0.0 > variance):
         raise ValueError("dchi must be positive and background_variance nonnegative")
 
     # --- 2. OPTIONAL COUNT-TWO-POINT RESPONSES ---
@@ -258,7 +258,7 @@ def count_statistics(
     other = None
     if two_point_response is not None:
         other = np.ascontiguousarray(two_point_response, dtype=float)
-        if (other.ndim != 2 or other.shape[0] == 0
+        if (2 != other.ndim or 0 == other.shape[0]
                 or other.shape[1] != distance.size
                 or not np.all(np.isfinite(other))):
             raise ValueError("two_point_response must be finite [ndata,nnode]")

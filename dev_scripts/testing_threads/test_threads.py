@@ -59,5 +59,5 @@ class TestValidationThreads(unittest.TestCase):
                 self.assertIn("choose an integer >= 2", result.stderr)
 
 
-if __name__ == "__main__":
+if "__main__" == __name__:
     unittest.main()

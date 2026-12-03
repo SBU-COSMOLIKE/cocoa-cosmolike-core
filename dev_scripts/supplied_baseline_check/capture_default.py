@@ -45,14 +45,14 @@ def capture(
         ValueError for unsupported worker counts or non-unit BLAS settings.
         FileNotFoundError when the extension or fixture is absent.
     """
-    if threads < 1 or threads > 6:
+    if 1 > threads or 6 < threads:
         raise ValueError("threads must be between one and six")
     for name in (
         "OPENBLAS_NUM_THREADS",
         "MKL_NUM_THREADS",
         "VECLIB_MAXIMUM_THREADS",
     ):
-        if os.environ.get(name, "1") != "1":
+        if "1" != os.environ.get(name, "1"):
             raise ValueError(f"{name} must be one; assign workers to OpenMP")
         os.environ[name] = "1"
     os.environ["OMP_NUM_THREADS"] = str(threads)
@@ -200,5 +200,5 @@ def main():
     )
 
 
-if __name__ == "__main__":
+if "__main__" == __name__:
     main()

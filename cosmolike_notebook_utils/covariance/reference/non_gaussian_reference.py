@@ -120,7 +120,7 @@ def partition_terms(
                     right.append(index)
             internal = legs[0]+legs[partner]
             norm = np.linalg.norm(internal)
-            if norm != 0.0:
+            if 0.0 != norm:
                 terms[2] += (power(norm)*moment(legs=left, biased=True)
                              *moment(legs=right, biased=True))
         # 3h: combinations gives the six unordered leg pairs. A pair shares
@@ -133,7 +133,7 @@ def partition_terms(
                 if index not in pair:
                     singles.append(index)
             internal = legs[pair[0]]+legs[pair[1]]
-            if np.dot(internal, internal) == 0.0:
+            if 0.0 == np.dot(internal, internal):
                 continue
             triangle = np.array([
                 internal,

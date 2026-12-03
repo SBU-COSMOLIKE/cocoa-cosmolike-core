@@ -66,14 +66,14 @@ def observable_layout(
         ("nrichness", nrichness),
         ("nbin", nbin),
     ):
-        if not isinstance(value, (int, np.integer)) or value < 1:
+        if not isinstance(value, (int, np.integer)) or 1 > value:
             raise ValueError(f"{name}={value} must be a positive integer")
 
     # dtype.kind "iu" accepts signed or unsigned integers only, so a float
     # bin index such as 1.0 is rejected rather than silently truncated.
     matched = np.asarray(cg_lens_bin)
     if (matched.shape != (ncluster_z,) or matched.dtype.kind not in "iu"
-            or np.any(matched < 0) or np.any(matched >= nlens)):
+            or np.any(0 > matched) or np.any(matched >= nlens)):
         raise ValueError(
             "cg_lens_bin needs one valid integer galaxy bin per cluster z bin",
         )
@@ -188,10 +188,10 @@ def selected_windows(
     # --- 1. RADIAL GEOMETRY: ROWS a, chi, f_K, dchi ---
 
     geometry = np.asarray(geometry, dtype=float)
-    if (geometry.ndim != 2 or geometry.shape[0] != 4
-            or geometry.shape[1] == 0 or not np.all(np.isfinite(geometry))
-            or np.any(geometry[0] <= 0.0) or np.any(geometry[0] >= 1.0)
-            or np.any(geometry[2:] <= 0.0)):
+    if (2 != geometry.ndim or 4 != geometry.shape[0]
+            or 0 == geometry.shape[1] or not np.all(np.isfinite(geometry))
+            or np.any(0.0 >= geometry[0]) or np.any(1.0 <= geometry[0])
+            or np.any(0.0 >= geometry[2:])):
         raise ValueError("geometry needs finite [4,nstate], 0<a<1 and positive f_K,dchi")
 
     # --- 2. SELECTION FUNCTIONS AT THE RADIAL NODES ---
@@ -218,7 +218,7 @@ def selected_windows(
     derivative = density*bias[None, :, :]
     density = np.ascontiguousarray(density.reshape(-1, len(a)))
     derivative = np.ascontiguousarray(derivative.reshape(-1, len(a)))
-    if (not np.all(np.isfinite(density)) or np.any(density < 0.0)
+    if (not np.all(np.isfinite(density)) or np.any(0.0 > density)
             or not np.all(np.isfinite(derivative))):
         raise ValueError(
             "selected abundance must be finite/nonnegative, response finite"
@@ -235,7 +235,7 @@ def selected_windows(
         right=unity,
         weight=geometry[2]**2*geometry[3],
     )[:, 0]
-    if np.any(per_sr <= 0.0):
+    if np.any(0.0 >= per_sr):
         raise ValueError(
             "a selected catalog is empty: check its bins and radial coverage",
         )

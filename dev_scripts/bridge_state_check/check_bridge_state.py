@@ -266,7 +266,7 @@ def locate_toolchain():
       missing.
     """
     prefix = os.environ.get("CONDA_PREFIX", "")
-    assert prefix != "", (
+    assert "" != prefix, (
         "CONDA_PREFIX is not set: activate the cocoa environment first "
         "(conda activate cocoapy311; source start_cocoa.sh)")
     make = shutil.which("make")
@@ -281,7 +281,7 @@ def locate_toolchain():
             capture_output=True,
             text=True,
         )
-        assert probe.returncode == 0, (
+        assert 0 == probe.returncode, (
             f"this interpreter ({sys.executable}) cannot import {package}; "
             "activate the cocoa environment first")
     return {"make": make, "python": sys.executable}
@@ -316,7 +316,7 @@ def validate_reference(
             capture_output=True,
             text=True,
         )
-        assert probe.returncode == 0, (
+        assert 0 == probe.returncode, (
             f"git cannot read {name} at revision {revision}: "
             f"{probe.stderr.strip()}")
 
@@ -411,7 +411,7 @@ def build_extension(
         capture_output=True,
         text=True,
     )
-    assert build.returncode == 0, (
+    assert 0 == build.returncode, (
         f"extension build in {folder} failed with exit code "
         f"{build.returncode}:\n{build.stdout[-3000:]}\n{build.stderr[-3000:]}")
     library = os.path.join(folder, MODULE + ".so")
@@ -485,7 +485,7 @@ def require_success(
     Returns:
       the child's result dict.
     """
-    assert run["code"] == 0 and run["result"] is not None, (
+    assert 0 == run["code"] and run["result"] is not None, (
         f"sequence {name} must succeed; it exited {run['code']} with "
         f"output:\n{run['output']}")
     return run["result"]
@@ -510,7 +510,7 @@ def require_refusal(
     Returns:
       nothing.
     """
-    assert run["code"] == 1, (
+    assert 1 == run["code"], (
         f"sequence {name} must exit 1 through log_fatal; it exited "
         f"{run['code']} with output:\n{run['output']}")
     assert diagnostic in run["output"], (
@@ -547,7 +547,7 @@ def check_ia_switch(
         ),
         "binned_to_power_law",
     )
-    assert switched["ct"] == 0.0, (
+    assert 0.0 == switched["ct"], (
         f"after the binned-to-power-law switch C_t = {switched['ct']}; "
         "the old bin-2 A2 amplitude 1.7 leaked into the C_t slot")
     assert switched["ia"] == fresh["ia"], (
@@ -586,10 +586,10 @@ def check_round_trip(
         ),
         "power_law_round_trip",
     )
-    assert trip.pop("ct_installed") == 0.25, (
+    assert 0.25 == trip.pop("ct_installed"), (
         "the explicitly installed C_t = 0.25 did not read back before the "
         "round trip, so the sequence does not test its reset")
-    assert trip["ct"] == 0.0, (
+    assert 0.0 == trip["ct"], (
         f"after the round trip C_t = {trip['ct']}; neither the old C_t "
         "0.25 nor the bin-2 A2 amplitude 1.7 may survive the mode changes")
     assert trip["ia"] == fresh["ia"], (
@@ -1351,7 +1351,7 @@ def main():
             arguments.threads,
         )
         return
-    assert arguments.threads > 0, "--threads must be positive"
+    assert 0 < arguments.threads, "--threads must be positive"
 
     paths = locate_repository()
     toolchain = locate_toolchain()
@@ -1404,5 +1404,5 @@ def main():
     print("bridge state check: PASS")
 
 
-if __name__ == "__main__":
+if "__main__" == __name__:
     main()

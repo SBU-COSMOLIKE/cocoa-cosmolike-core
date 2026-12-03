@@ -120,7 +120,7 @@ def _select_bins(
     # np.atleast_1d turns a bare index into a one-element array, so
     # one index and a list of indices take the same path
     sel = [int(x) for x in np.atleast_1d(which)]
-    if len(sel) == 0 or min(sel) < 0 or max(sel) >= nbins:
+    if 0 == len(sel) or 0 > min(sel) or max(sel) >= nbins:
         return None
     return sel
 
@@ -404,13 +404,13 @@ def _plot_cluster_panels(
                 # panel (i, j), joined into one 1D array
                 v = np.abs(np.concatenate([y[:,:,i,j].ravel() for y in Y]))
                 pmax = np.max(v)
-                if pmax == 0:
+                if 0 == pmax:
                     continue
                 alpha[i,j] = -np.floor(np.log10(pmax))
                 # the glued floor only counts positive values: a curve
                 # touching zero (the last angular bin of Sigma) cannot
                 # set a log-axis lower limit
-                panlo.append(np.min(v[v > 0])*10.0**alpha[i,j])
+                panlo.append(np.min(v[0 < v])*10.0**alpha[i,j])
                 panhi.append(pmax*10.0**alpha[i,j])
         if not panhi:
             print("Bad Input (every panel is identically zero)")
@@ -468,7 +468,7 @@ def _plot_cluster_panels(
     )
     curvecolor = [cm(c/ncurve) for c in range(ncurve)]
     if linestyle is None:
-        linestyle = _RICHNESS_LINESTYLES if ncurve > 1 else ['solid']
+        linestyle = _RICHNESS_LINESTYLES if 1 < ncurve else ['solid']
     if linewidth is None:
         linewidth = [1.0]
 
@@ -483,8 +483,8 @@ def _plot_cluster_panels(
         """
         # k is the index the line styles follow; % wraps it around,
         # so a list shorter than the curves is cycled
-        k = c if ncurve > 1 else e
-        color = entrycolor[e] if nentry > 1 else curvecolor[c]
+        k = c if 1 < ncurve else e
+        color = entrycolor[e] if 1 < nentry else curvecolor[c]
         if marker is None:
             return dict(
                 color = color,
@@ -526,7 +526,7 @@ def _plot_cluster_panels(
                     # out of the minimum (a log axis cannot reach them);
                     # the data do not enter the range
                     v = np.abs(np.concatenate([y[:,:,i,j].ravel() for y in Y]))
-                    ax.set_ylim([ylim[0]*np.min(v[v > 0]), ylim[1]*np.max(v)])
+                    ax.set_ylim([ylim[0]*np.min(v[0 < v]), ylim[1]*np.max(v)])
                     ax.set_yscale('log')
             else:
                 # with a reference every curve is value/reference - 1, so ylim
@@ -536,7 +536,7 @@ def _plot_cluster_panels(
 
             ax.set_xscale('log')
 
-            if i == 0:
+            if 0 == i:
                 if Y_ref is None:
                     # with rescale the y label is global: one fig.supylabel
                     if rescale is None:
@@ -589,7 +589,7 @@ def _plot_cluster_panels(
                 ax.text(
                     alphatextpos[0],
                     alphatextpos[1],
-                    "$\\alpha=1$" if expo == 0 else f"$\\alpha=10^{{{expo}}}$",
+                    "$\\alpha=1$" if 0 == expo else f"$\\alpha=10^{{{expo}}}$",
                     horizontalalignment = 'left',
                     verticalalignment = 'center',
                     fontsize = bintextsize,
@@ -605,7 +605,7 @@ def _plot_cluster_panels(
                     # a zero of the reference (the last angular bin of
                     # Sigma) has no ratio: NaN breaks the line there
                     ref = np.where(
-                        ref != 0,
+                        0 != ref,
                         ref,
                         np.nan,
                     )
@@ -614,7 +614,7 @@ def _plot_cluster_panels(
                         tmp = np.abs(y[:,c,i,j])*fac
                         # zeros cannot sit on a log axis: NaN skips them
                         tmp = np.where(
-                            tmp > 0,
+                            0 < tmp,
                             tmp,
                             np.nan,
                         )
@@ -658,7 +658,7 @@ def _plot_cluster_panels(
                         d[keep],
                         yerr = None if err is None else err[keep],
                         fmt = 'o',
-                        color = 'black' if nentry > 1 else curvecolor[c],
+                        color = 'black' if 1 < nentry else curvecolor[c],
                         markersize = markersize,
                         capsize = 2,
                         elinewidth = 0.8,
@@ -685,14 +685,14 @@ def _plot_cluster_panels(
             ax.get_yticklabels()
         for ax in axes[nrow-1,:]:
             ax.get_xticklabels()
-        if nrow > 1:
+        if 1 < nrow:
             if Y_ref is None:
                 _hide_glued_edge_ticklabels(
                     [
                         (
                             axes[j,0],
                             j == nrow-1,
-                            j == 0,
+                            0 == j,
                         )
                         for j in range(nrow)
                     ],
@@ -705,7 +705,7 @@ def _plot_cluster_panels(
                         (
                             axes[j,0],
                             j == nrow-1,
-                            j == 0,
+                            0 == j,
                         )
                         for j in range(nrow)
                     ],
@@ -713,12 +713,12 @@ def _plot_cluster_panels(
                     ylim[1]-1.0,
                     log = False,
                 )
-        if ncol > 1:
+        if 1 < ncol:
             _hide_glued_edge_ticklabels(
                 [
                     (
                         axes[nrow-1,i],
-                        i == 0,
+                        0 == i,
                         i == ncol-1,
                     )
                     for i in range(ncol)
@@ -742,10 +742,10 @@ def _plot_cluster_panels(
                 **style(e, 0),
             ))
             labels.append(legend[e])
-    if not (richnesslegend is None) and ncurve > 1:
+    if not (richnesslegend is None) and 1 < ncurve:
         for c in range(ncurve):
             key = style(0, c)
-            if nentry > 1:
+            if 1 < nentry:
                 # the color belongs to the sweep: a black key shows
                 # the line style alone
                 key['color'] = 'black'
@@ -780,7 +780,7 @@ def _plot_cluster_panels(
         )
 
     # a single row is returned 1D, as the galaxy row plotters do
-    axes = axes[0,:] if nrow == 1 else axes
+    axes = axes[0,:] if 1 == nrow else axes
     # warn=False: outside a notebook, showing a figure on a
     # non-interactive backend would otherwise warn
     if not (show is None):
@@ -969,7 +969,7 @@ def plot_N_cluster(
             ax.set_xticklabels(["%g" % x for x in edges])
             ax.minorticks_off()
 
-        if i == 0:
+        if 0 == i:
             ax.set_ylabel(
                 ylabel if N_ref is None else "frac. diff.",
                 fontsize=yaxislabelsize,
@@ -1046,7 +1046,7 @@ def plot_N_cluster(
                 elinewidth = 0.8,
             )
 
-    if N_ref is None and np.log10(yrange[1]/yrange[0]) <= 3.0:
+    if N_ref is None and 3.0 >= np.log10(yrange[1]/yrange[0]):
         # counts read best as plain numbers: ticks at 1, 2 and 5
         # times each power of ten, written out in full (a log axis
         # would otherwise label only the powers of ten, often a
@@ -1084,7 +1084,7 @@ def plot_N_cluster(
         [
             (
                 axes[i],
-                i == 0,
+                0 == i,
                 i == ncluster-1,
             )
             for i in range(ncluster)
@@ -1562,7 +1562,7 @@ def _richness_pairs(
         return [(nl, nl) for nl in range(nrichness)]
     sel = [(int(p[0]), int(p[1])) for p in pairs]
     if (
-        len(sel) == 0 or min(min(p) for p in sel) < 0
+        0 == len(sel) or 0 > min(min(p) for p in sel)
             or max(max(p) for p in sel) >= nrichness
     ):
         return None
@@ -1826,9 +1826,9 @@ def _cg_pairs(
         ]
     else:
         sel = [(int(p[0]), int(p[1])) for p in pairs]
-        if any(i < 0 or i >= ncluster or g < 0 or g >= nlens for (i, g) in sel):
+        if any(0 > i or i >= ncluster or 0 > g or g >= nlens for (i, g) in sel):
             return None
-    return sel if len(sel) > 0 else None
+    return sel if 0 < len(sel) else None
 
 
 def _cg_panels(

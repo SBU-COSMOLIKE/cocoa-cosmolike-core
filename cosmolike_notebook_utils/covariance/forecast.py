@@ -132,7 +132,7 @@ def gaussian_model(
         # every source bin. An array must already hold one value per bin; a
         # two-element list is never read as a redshift power law.
         values = np.asarray(choices.get(name, 0.0), dtype=float)
-        if values.ndim == 0:
+        if 0 == values.ndim:
             values = np.full(nsource, float(values))
         if values.shape != (nsource,) or not np.all(np.isfinite(values)):
             raise ValueError(f"gaussian.{name} needs a finite scalar or {nsource} values")
@@ -141,9 +141,9 @@ def gaussian_model(
         # with zero amplitudes (set_gaussian_model), so a nonzero value would
         # switch IA on. NLA has no A2 or B_TA term, so a nonzero value there
         # would be dropped without notice.
-        if model == "none" and np.any(values != 0):
+        if "none" == model and np.any(0 != values):
             raise ValueError("nonzero IA amplitudes require gaussian.ia=NLA or TATT")
-        if model == "NLA" and name != "A1" and np.any(values != 0):
+        if "NLA" == model and "A1" != name and np.any(0 != values):
             raise ValueError("NLA permits A1 only; A2 and B_TA require TATT")
         result[name] = values.tolist()
     return result
@@ -173,7 +173,7 @@ def set_gaussian_model(
     requested = settings.get("gaussian", {"nonlimber": False, "ia": "none"})
     model = gaussian_model(gaussian=requested, nsource=nsource)
     interface.init_IA(
-        ia_model=1 if model["ia"] == "TATT" else 0,
+        ia_model=1 if "TATT" == model["ia"] else 0,
         ia_redshift_evolution=2,
         ia_code=0,
     )
@@ -265,7 +265,7 @@ def initialize_forecast(
     # massless neutrinos.
     nlens = len(settings["lens_density_arcmin2"])
     nsource = len(settings["source_density_arcmin2"])
-    if nlens < 1 or nsource < 1 or len(settings["bias"]) != nlens:
+    if 1 > nlens or 1 > nsource or len(settings["bias"]) != nlens:
         raise ValueError("forecast needs lens/source bins and one bias per lens")
 
     # Optional one-loop galaxy bias: one quadratic (bias2) and one tidal
@@ -284,7 +284,7 @@ def initialize_forecast(
             )
         higher[name] = values
     oneloop = has_oneloop_bias(settings)
-    if oneloop and np.all(higher["bias2"] == 0.0):
+    if oneloop and np.all(0.0 == higher["bias2"]):
         raise ValueError(
             "bias_s2 is nonzero while bias2 is zero in every "
             "lens bin; the core one-loop terms need a nonzero "
@@ -297,7 +297,7 @@ def initialize_forecast(
             "project interface.cpp and recompile",
         )
     cosmology = settings["cosmology"]
-    if cosmology["mnu"] != 0.0:
+    if 0.0 != cosmology["mnu"]:
         raise ValueError("the full halo forecast currently requires mnu=0")
 
     # Validate the catalog densities and dispersions before changing C
@@ -482,7 +482,7 @@ def compute_forecast(
     # The space is checked first, so a misspelled space leaves the core alone.
     if space not in ("real", "fourier"):
         raise ValueError("space must be 'real' or 'fourier'")
-    if space == "fourier" and settings.get("mask_pair_correlation") is not None:
+    if "fourier" == space and settings.get("mask_pair_correlation") is not None:
         raise ValueError("mask_pair_correlation describes real-space angular bins")
 
     # Reapply the core accuracy boost (the resolution of the C table
@@ -515,8 +515,8 @@ def compute_forecast(
         )
         # One E-mode spectrum supplies both shear correlations in Fourier
         # space, so the xi- rows (probe 1) are dropped.
-        if space == "fourier":
-            rows = rows[rows[:, 0] != 1]
+        if "fourier" == space:
+            rows = rows[1 != rows[:, 0]]
 
     # Caller rows may be a list or an int64 array. dtype.kind is "i" for
     # signed and "u" for unsigned integers; anything else, floats included,
@@ -549,7 +549,7 @@ def compute_forecast(
 
     # --- 4. G, SSC AND cNG IN THE REQUESTED SPACE ---
 
-    if space == "real":
+    if "real" == space:
         result = realspace_covariance(
             interface=interface,
             settings=resolved,

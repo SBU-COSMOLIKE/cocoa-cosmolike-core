@@ -56,7 +56,7 @@ for path in sys.argv[1:]:
             t = lines[j].rstrip()
             if t.endswith(";"):
                 break
-            if t == "{" or t.endswith("{"):
+            if "{" == t or t.endswith("{"):
                 isdef = True
                 break
         if not isdef:
@@ -64,9 +64,9 @@ for path in sys.argv[1:]:
         # collect the contiguous comment block directly above
         k = i - 1
         block = []
-        while k >= 0 and (lines[k].lstrip().startswith("//")
-                          or lines[k].strip() == ""):
-            if lines[k].strip() == "" and block:
+        while 0 <= k and (lines[k].lstrip().startswith("//")
+                          or "" == lines[k].strip()):
+            if "" == lines[k].strip() and block:
                 break
             if lines[k].lstrip().startswith("//"):
                 block.append(lines[k])

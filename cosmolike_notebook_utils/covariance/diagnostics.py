@@ -21,9 +21,9 @@ def _symmetric_matrix(matrix):
         empty, nonfinite or asymmetric input.
     """
     values = np.asarray(a=matrix, dtype=float)
-    if values.ndim != 2 or values.shape[0] != values.shape[1]:
+    if 2 != values.ndim or values.shape[0] != values.shape[1]:
         raise ValueError("covariance must be a square 2D array")
-    if len(values) == 0 or not np.all(np.isfinite(values)):
+    if 0 == len(values) or not np.all(np.isfinite(values)):
         raise ValueError("covariance must be nonempty and finite")
     # Symmetric eigensolvers read only one triangle, so an asymmetric input
     # would be analysed as a different matrix. The 1e-12 tolerance, relative
@@ -70,7 +70,7 @@ def covariance_modes(matrix):
     eigenvalues = np.linalg.eigvalsh(a=values)
     correlation_eigenvalues = None
     positive_definite = False
-    if np.all(diagonal > 0.0):
+    if np.all(0.0 < diagonal):
         # C = D R D, with D the positive standard deviations. The quadratic
         # forms v^T C v and (D v)^T R (D v) have identical possible signs.
         # Normalize one axis at a time so the product of two very small or
@@ -78,10 +78,10 @@ def covariance_modes(matrix):
         deviation = np.sqrt(diagonal)
         correlation = (values/deviation[:, None])/deviation[None, :]
         correlation_eigenvalues = np.linalg.eigvalsh(a=correlation)
-        positive_definite = bool(correlation_eigenvalues[0] > 0.0)
+        positive_definite = bool(0.0 < correlation_eigenvalues[0])
     return {
         "minimum_diagonal": float(np.min(diagonal)),
-        "positive_diagonal": bool(np.all(diagonal > 0.0)),
+        "positive_diagonal": bool(np.all(0.0 < diagonal)),
         "eigenvalues": eigenvalues,
         "correlation_eigenvalues": correlation_eigenvalues,
         "positive_definite": positive_definite,

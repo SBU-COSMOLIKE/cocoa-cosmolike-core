@@ -252,7 +252,7 @@ def locate_toolchain():
       is not active, the headers are absent, or no compiler is found.
     """
     prefix = os.environ.get("CONDA_PREFIX", "")
-    assert prefix != "", (
+    assert "" != prefix, (
         "CONDA_PREFIX is not set: activate the cocoa environment first "
         "(conda activate cocoapy311; source start_cocoa.sh)")
     fftw_header = os.path.join(
@@ -379,7 +379,7 @@ def build_probe(
         capture_output=True,
         text=True,
     )
-    assert build.returncode == 0, (
+    assert 0 == build.returncode, (
         "probe build failed with exit code "
         f"{build.returncode}:\n{build.stderr}")
     return executable
@@ -446,7 +446,7 @@ def build_kernel_probe(
         capture_output=True,
         text=True,
     )
-    assert build.returncode == 0, (
+    assert 0 == build.returncode, (
         "kernel probe build failed with exit code "
         f"{build.returncode}:\n{build.stderr}")
     return executable
@@ -493,7 +493,7 @@ def run_kernel_probe(
     )
     lines = probe.stdout.splitlines()
     header = lines[0].split()
-    assert header[0] == "sizes" and len(header) == 8, (
+    assert "sizes" == header[0] and 8 == len(header), (
         f"malformed kernel header line: {lines[0]!r}")
     assert int(header[1]) == size, (
         f"kernel probe echoed size {header[1]}, expected {size}")
@@ -512,13 +512,13 @@ def run_kernel_probe(
     cursor = 1
     for call in range(2):
         summary = lines[cursor].split()
-        assert summary[0] == "call" and int(summary[1]) == call, (
+        assert "call" == summary[0] and int(summary[1]) == call, (
             f"malformed call summary line: {lines[cursor]!r}")
         block_start = cursor + 1
         block_end = block_start + values_per_call
         calls.append(
             {
-                "finite": summary[3] == "1",
+                "finite": "1" == summary[3],
                 "peak": float(summary[5]),
                 "values": "\n".join(lines[block_start:block_end]),
             },
@@ -584,7 +584,7 @@ def check_production_route(
         ) = run["sizes"]
         minimal_even = even_lengths[bisect.bisect_left(even_lengths,
                                                        raw)]
-        assert selected % 2 == 0, (
+        assert 0 == selected % 2, (
             f"kernel route selected the odd length {selected} for raw "
             f"request {raw}")
         assert selected == minimal_even, (
@@ -627,7 +627,7 @@ def check_production_route(
         selected,
         ntotal,
     ) = default["sizes"]
-    assert selected % 2 == 0, (
+    assert 0 == selected % 2, (
         f"default route selected the odd length {selected}")
     assert (default["calls"][0]["values"]
             == default["calls"][1]["values"]), (
@@ -675,7 +675,7 @@ def enumerate_admissible():
     all_lengths = sorted(values)
     even_lengths = []
     for value in all_lengths:
-        if value % 2 == 0:
+        if 0 == value % 2:
             even_lengths.append(value)
     return all_lengths, even_lengths
 
@@ -735,10 +735,10 @@ def is_parity_trap(
     """
     even_start = request + request % 2
     first = all_lengths[bisect.bisect_left(all_lengths, even_start)]
-    if first % 2 == 0:
+    if 0 == first % 2:
         return False
     second = all_lengths[bisect.bisect_left(all_lengths, first + 1)]
-    return second % 2 == 1
+    return 1 == second % 2
 
 
 def parse_probe_lines(text):
@@ -756,7 +756,7 @@ def parse_probe_lines(text):
     rows = []
     for line in text.splitlines():
         fields = line.split()
-        assert len(fields) == 3, f"malformed probe line: {line!r}"
+        assert 3 == len(fields), f"malformed probe line: {line!r}"
         rows.append((
             int(fields[0]),
             int(fields[1]),
@@ -820,7 +820,7 @@ def check_exhaustive_range(
             f"direct={expected[0]}, even={expected[1]}")
         if is_parity_trap(request, all_lengths):
             traps = traps + 1
-    assert traps > 0, (
+    assert 0 < traps, (
         "no request below RANGE_LIMIT is a parity trap; the range no "
         "longer covers the defect this check exists for")
     print(
@@ -1001,7 +1001,7 @@ def check_refusals(
             text=True,
             timeout=REFUSAL_TIMEOUT_SECONDS,
         )
-        assert child.returncode == 1, (
+        assert 1 == child.returncode, (
             f"probe mode {mode} with request {request} must terminate "
             "through log_fatal with exit code 1; the child exited "
             f"{child.returncode} with stdout {child.stdout!r}")
@@ -1065,5 +1065,5 @@ def main():
     print("fft parity check: PASS")
 
 
-if __name__ == "__main__":
+if "__main__" == __name__:
     main()

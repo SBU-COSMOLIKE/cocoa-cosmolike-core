@@ -71,14 +71,14 @@ def localize_covariance(
     matrix = np.asarray(a=covariance, dtype=float)
     positions = np.asarray(a=indices)
     transform = np.asarray(a=operator, dtype=float)
-    if matrix.ndim != 2 or matrix.shape[0] == 0:
+    if 2 != matrix.ndim or 0 == matrix.shape[0]:
         raise ValueError("covariance must be a nonempty square matrix")
     if matrix.shape[0] != matrix.shape[1]:
         raise ValueError("covariance must be square")
 
     # indices holds one row per cluster-lensing combination and one column
     # per angular bin; dtype.kind "iu" admits signed or unsigned integers.
-    if positions.ndim != 2 or 0 in positions.shape:
+    if 2 != positions.ndim or 0 in positions.shape:
         raise ValueError("indices must be nonempty [nrow,ntheta]")
     if positions.dtype.kind not in "iu":
         raise ValueError("indices must contain integer joint-vector positions")
@@ -90,7 +90,7 @@ def localize_covariance(
     # Positions must be in range and distinct: fancy-index assignment keeps
     # only the last write to a repeated position, so a reused position
     # would silently lose one transformed row.
-    if np.any(positions < 0) or np.any(positions >= ndata):
+    if np.any(0 > positions) or np.any(positions >= ndata):
         raise ValueError("indices must be inside the supplied covariance")
     if np.unique(ar=positions).size != positions.size:
         raise ValueError("indices must not reuse a joint-vector position")

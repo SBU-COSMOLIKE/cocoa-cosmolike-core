@@ -65,5 +65,5 @@ class InputSnapshotTests(unittest.TestCase):
             verify_snapshot(tests=self.destination)
 
 
-if __name__ == "__main__":
+if "__main__" == __name__:
     unittest.main()

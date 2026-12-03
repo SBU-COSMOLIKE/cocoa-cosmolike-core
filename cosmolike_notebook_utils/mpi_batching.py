@@ -153,7 +153,7 @@ def peak_rss_mb():
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
 
     # macOS reports bytes, Linux kilobytes; MB here is 10^6 bytes
-    if sys.platform == "darwin":
+    if "darwin" == sys.platform:
         return peak/1.0e6
     return peak*1024.0/1.0e6
 
@@ -212,7 +212,7 @@ def run_owned_jobs(
     # gather returns a list of every rank's value on rank 0, None elsewhere
     gathered = comm.gather(mine, root=0)
     timings = comm.gather(timing, root=0)
-    if rank != 0:
+    if 0 != rank:
         return None, None
 
     results = {}

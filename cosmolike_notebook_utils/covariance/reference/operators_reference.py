@@ -61,7 +61,7 @@ def angular_operator(
                 measure,
                 eval_legendre(ell, cosine),
             )
-            if ell < 2:
+            if 2 > ell:
                 continue
             # Small Wigner d^ell_22, d^ell_2,-2 and d^ell_20 in Jacobi form,
             # with half-angle powers and polynomials P^(a,b)_{ell-2}.

@@ -73,7 +73,7 @@ def _timing_arrays(records):
                 or repetition not in range(10)):
             raise ValueError("repetition is a parameter-point index from 0 through 9")
         if (isinstance(elapsed, bool) or not isinstance(elapsed, Real)
-                or not np.isfinite(elapsed) or elapsed <= 0):
+                or not np.isfinite(elapsed) or 0 >= elapsed):
             raise ValueError("seconds must be positive finite measured numbers")
         key = (
             workload,
@@ -168,7 +168,7 @@ def plot_thread_scaling(
     ):
         speedup = baseline[:, None, None] / seconds
         median_speedup = baseline[:, None] / medians
-    if (not np.all(np.isfinite(speedup)) or np.any(speedup <= 0)
+    if (not np.all(np.isfinite(speedup)) or np.any(0 >= speedup)
             or not np.all(np.isfinite(median_speedup))):
         raise ValueError("speedup cannot be represented; check the measured time units")
     largest_time = float(np.max(seconds))
@@ -254,7 +254,7 @@ def plot_thread_scaling(
                 zorder=4,
                 label=names[workload],
             )
-            if panel == 0:
+            if 0 == panel:
                 handles.append(artist)
     ideal, = axes[1].plot(
         thread_counts,

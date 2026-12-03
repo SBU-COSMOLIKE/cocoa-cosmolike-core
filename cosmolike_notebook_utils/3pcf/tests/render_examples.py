@@ -206,7 +206,7 @@ def main():
 
     reference_path = project / "tests/data_vector/reference_physics_fastnc.json"
     record = json.loads(reference_path.read_text())
-    if record["source_commit"] != "7b2336ce37a909bed51f07f32a2a4f096e71b6ce":
+    if "7b2336ce37a909bed51f07f32a2a4f096e71b6ce" != record["source_commit"]:
         raise ValueError("Saved IA reference has an unexpected source commit")
     linear = np.asarray(record["alignment"]["0"]).T[:6]
     nonlinear = np.asarray(record["alignment"]["1"]).T[:6]
@@ -348,7 +348,7 @@ def main():
         "bintextsize": 20,
     }
     for part in ("real", "imag"):
-        component = 0 if part == "real" else 1
+        component = 0 if "real" == part else 1
         save(
             f"gamma_map_{part}",
             plots.plot_Gamma(
@@ -603,5 +603,5 @@ def main():
     print(f"Wrote {len(records)} figures and their manifest to {output}")
 
 
-if __name__ == "__main__":
+if "__main__" == __name__:
     main()

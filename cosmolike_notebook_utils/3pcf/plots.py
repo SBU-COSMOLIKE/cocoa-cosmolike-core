@@ -37,16 +37,16 @@ def _frames(
     grid = None
     arrays = []
     for entry in curves:
-        if not isinstance(entry, (list, tuple)) or len(entry) != 2:
+        if not isinstance(entry, (list, tuple)) or 2 != len(entry):
             raise ValueError(f"{name} entries must contain coordinate and values")
         coordinate = np.asarray(entry[0], dtype=float)
         values = np.asarray(entry[1])
-        if (coordinate.ndim != 1 or coordinate.size == 0
+        if (1 != coordinate.ndim or 0 == coordinate.size
                 or not np.all(np.isfinite(coordinate))
-                or np.any(np.diff(coordinate) <= 0)):
+                or np.any(0 >= np.diff(coordinate))):
             raise ValueError("coordinate must be finite, increasing and nonempty")
-        if (values.ndim != 2 or values.shape[1] != coordinate.size
-                or values.shape[0] == 0 or not np.all(np.isfinite(values))):
+        if (2 != values.ndim or values.shape[1] != coordinate.size
+                or 0 == values.shape[0] or not np.all(np.isfinite(values))):
             raise ValueError("values must be finite [panel,coordinate] arrays")
         if not complex_values and np.iscomplexobj(values):
             raise ValueError("these values must be real; select a Gamma component")
@@ -67,7 +67,7 @@ def _triplets(
     """Keep ordered zero-based source labels; print their one-based labels."""
     triples = np.asarray(values)
     if (triples.shape != (count, 3) or triples.dtype.kind not in "iu"
-            or np.any(triples < 0)):
+            or np.any(0 > triples)):
         raise ValueError("triplets must contain nonnegative integers [panel,3]")
     labels = []
     for (
@@ -90,15 +90,15 @@ def _residual(
     difference = values - reference[None, :, :]
     if not np.all(np.isfinite(difference)):
         raise ValueError("subtraction overflowed; use consistent physical units")
-    if mode == "absolute":
+    if "absolute" == mode:
         return (
             difference,
             r"$\Delta$",
             "original",
         )
-    if mode == "sigma":
+    if "sigma" == mode:
         errors = np.asarray(sigma, dtype=float)
-        if (errors.shape != reference.shape or np.any(errors <= 0)
+        if (errors.shape != reference.shape or np.any(0 >= errors)
                 or not np.all(np.isfinite(errors))):
             raise ValueError("sigma needs finite positive values [panel,coordinate]")
         with np.errstate(over="ignore", invalid="ignore"):
@@ -110,14 +110,14 @@ def _residual(
             r"$\Delta/\sigma$",
             "sigma",
         )
-    if mode == "scaled":
+    if "scaled" == mode:
         if reference_scale is None:
             scale = np.max(np.abs(reference), axis=1)
         else:
             scale = np.asarray(reference_scale, dtype=float)
-            if scale.ndim == 0:
+            if 0 == scale.ndim:
                 scale = np.full(reference.shape[0], float(scale))
-        if (scale.shape != (reference.shape[0],) or np.any(scale <= 0)
+        if (scale.shape != (reference.shape[0],) or np.any(0 >= scale)
                 or not np.all(np.isfinite(scale))):
             raise ValueError(
                 "scaled residual needs positive reference_scale per panel; "
@@ -132,7 +132,7 @@ def _residual(
             r"$100\Delta/s_{\rm ref}$ [%]",
             "scaled",
         )
-    if mode != "percent":
+    if "percent" != mode:
         raise ValueError("residual must be percent, sigma, scaled or absolute")
     answer = np.full(difference.shape, np.nan)
     # No division is evaluated where the reference is exactly zero. A NaN
@@ -141,12 +141,12 @@ def _residual(
         difference,
         reference[None, :, :],
         out=answer,
-        where=reference[None, :, :] != 0,
+        where=0 != reference[None, :, :],
     )
     answer *= 100.0
-    if np.any(~np.isfinite(answer) & (reference[None, :, :] != 0)):
+    if np.any(~np.isfinite(answer) & (0 != reference[None, :, :])):
         raise ValueError("percent residual overflowed; use scaled or absolute mode")
-    undefined = int(np.count_nonzero(reference == 0))
+    undefined = int(np.count_nonzero(0 == reference))
     if undefined:
         print(
             f"Percent residual undefined at {undefined} reference entries; "
@@ -162,12 +162,12 @@ def _residual(
 def _range(values):
     """Fit a signed linear band with zero and ten-percent padding."""
     finite = np.asarray(values)[np.isfinite(values)]
-    if finite.size == 0:
+    if 0 == finite.size:
         return -1.0, 1.0
     lower = min(0.0, float(np.min(finite)))
     upper = max(0.0, float(np.max(finite)))
     span = upper - lower
-    if span == 0:
+    if 0 == span:
         # The whole panel is exactly zero. This is an axis convention only.
         return -1.0, 1.0
     return lower - 0.1 * span, upper + 0.1 * span
@@ -312,9 +312,9 @@ def _line_panels(
         raise ValueError("one panel label is required for each value row")
     if xscale not in ("linear", "log"):
         raise ValueError("xscale must be linear or log")
-    if xscale == "log" and np.any(coordinate <= 0):
+    if "log" == xscale and np.any(0 >= coordinate):
         raise ValueError("a logarithmic coordinate must be strictly positive")
-    if isinstance(ncols, bool) or int(ncols) != ncols or ncols < 1:
+    if isinstance(ncols, bool) or int(ncols) != ncols or 1 > ncols:
         raise ValueError("ncols must be a positive integer")
     ncols = min(int(ncols), panels)
     nrows = (panels + ncols - 1) // ncols
@@ -322,7 +322,7 @@ def _line_panels(
         excluded = np.zeros(panels, dtype=bool)
     else:
         excluded = np.asarray(excluded)
-        if excluded.shape != (panels,) or excluded.dtype.kind != "b":
+        if excluded.shape != (panels,) or "b" != excluded.dtype.kind:
             raise ValueError("excluded must be a Boolean flag per panel")
     settings, mapping = _styles(
         count=count,
@@ -342,7 +342,7 @@ def _line_panels(
             raise ValueError("data must use exactly the curve grid and panel shape")
         observed = observed_bank[0]
         uncertainty = np.asarray(sigma, dtype=float)
-        if (uncertainty.shape != observed.shape or np.any(uncertainty < 0)
+        if (uncertainty.shape != observed.shape or np.any(0 > uncertainty)
                 or not np.all(np.isfinite(uncertainty))):
             raise ValueError("data need finite nonnegative sigma [panel,coordinate]")
         if reference is not None:
@@ -365,12 +365,12 @@ def _line_panels(
             sigma=sigma,
             reference_scale=reference_scale,
         )
-        ordinate = notation if units != "original" else notation + " " + quantity_label
+        ordinate = notation if "original" != units else notation + " " + quantity_label
     elif rescale is not None:
-        if rescale != 1:
+        if 1 != rescale:
             raise ValueError("rescale is None or 1 for an annotated power-of-ten scale")
         peaks = np.max(np.abs(values), axis=(0, 2))
-        nonzero = peaks > 0
+        nonzero = 0 < peaks
         scaled[nonzero] = 10.0 ** (-np.floor(np.log10(peaks[nonzero])))
         values = values * scaled[None, :, None]
         if observed is not None:
@@ -418,7 +418,7 @@ def _line_panels(
             )
         # A small aperture bank is clearer at its actual radii than with
         # several crowded logarithmic minor labels such as 2x10^1,3x10^1.
-        if xscale == "log" and coordinate.size <= 6:
+        if "log" == xscale and 6 >= coordinate.size:
             axis.xaxis.set_major_locator(FixedLocator(coordinate))
             axis.xaxis.set_major_formatter(FuncFormatter(lambda value, _: f"{value:g}"))
             axis.xaxis.set_minor_formatter(NullFormatter())
@@ -457,7 +457,7 @@ def _line_panels(
                 label="Data",
                 zorder=5,
             )
-        if reference is None and rescale == 1 and scaled[panel] != 1:
+        if reference is None and 1 == rescale and 1 != scaled[panel]:
             exponent = int(np.rint(np.log10(scaled[panel])))
             factor = rf"$\alpha=10^{{{exponent}}}$"
             if bintextpos is None:
@@ -486,18 +486,18 @@ def _line_panels(
     # Some Matplotlib versions merge logarithmic error-bar collection
     # coordinates into the automatic data limits. All curves and data use
     # this one declared coordinate grid, so set its bounds explicitly.
-    if coordinate.size > 1:
+    if 1 < coordinate.size:
         limits = np.array([coordinate[0], coordinate[-1]])
-        if xscale == "log":
+        if "log" == xscale:
             limits = np.log(limits)
         margin = 0.03 * (limits[1] - limits[0])
         limits = limits + np.array([-margin, margin])
-        if xscale == "log":
+        if "log" == xscale:
             limits = np.exp(limits)
         axes[0, 0].set_xlim(limits)
     # Residuals and rescaled panels share one band per row. Absolute
     # unscaled panels retain their own physical amplitude range.
-    shared = reference is not None or rescale == 1
+    shared = reference is not None or 1 == rescale
     for row in range(nrows):
         selection = slice(row * ncols, min((row + 1) * ncols, panels))
         displayed_row = values[:, selection].ravel()
@@ -558,7 +558,7 @@ def _line_panels(
             bar.set_label(colorbarlabel, fontsize=15)
     figure.supxlabel(coordinate_label, fontsize=xaxislabelsize)
     figure.supylabel(ordinate, fontsize=yaxislabelsize)
-    if shared and coordinate.size > 1:
+    if shared and 1 < coordinate.size:
         figure.get_layout_engine().set(wspace=0.02, hspace=0.02)
         figure.canvas.draw()
         for row in range(nrows):
@@ -566,13 +566,13 @@ def _line_panels(
             for column in range(ncols):
                 panel = row * ncols + column
                 if panel < panels:
-                    if column > 0:
+                    if 0 < column:
                         axes[row, column].sharey(axes[row, 0])
                         axes[row, column].tick_params(axis="y", labelleft=False)
                     visible.append(
                         (
                             axes[row, column],
-                            column == 0,
+                            0 == column,
                             panel == min((row+1)*ncols, panels)-1,
                         ),
                     )
@@ -581,7 +581,7 @@ def _line_panels(
                 lo=coordinate[0],
                 hi=coordinate[-1],
                 axis="x",
-                log=xscale == "log",
+                log="log" == xscale,
             )
     if show is not None:
         plt.show()
@@ -864,7 +864,7 @@ def plot_natural_components(
             name="gamma",
             complex_values=True,
         )
-        if values.shape[1] != 4 or not slice_label or not projection:
+        if 4 != values.shape[1] or not slice_label or not projection:
             raise ValueError("four components, slice_label and projection are required")
         curves = []
         for curve in values:
@@ -1016,7 +1016,7 @@ def plot_Gamma(
         labels = _triplets(values=triplets, count=values.shape[0])
         selected = values[:, int(component)].real
         symbol = rf"$\operatorname{{Re}}\Gamma_{component}$"
-        if part == "imag":
+        if "imag" == part:
             selected = values[:, int(component)].imag
             symbol = rf"$\operatorname{{Im}}\Gamma_{component}$"
         if gamma_ref is not None:
@@ -1030,7 +1030,7 @@ def plot_Gamma(
                     or values.shape != ref_values.shape):
                 raise ValueError("reference needs identical side grids and array shape")
             baseline = ref_values[:, int(component)].real
-            if part == "imag":
+            if "imag" == part:
                 baseline = ref_values[:, int(component)].imag
             errors = None
             if sigma is not None:
@@ -1054,15 +1054,15 @@ def plot_Gamma(
                 reference_scale=reference_scale,
             )
             selected = transformed[0].reshape(selected.shape)
-            symbol = notation if units != "original" else notation + " " + symbol
-        if isinstance(ncols, bool) or int(ncols) != ncols or ncols < 1:
+            symbol = notation if "original" != units else notation + " " + symbol
+        if isinstance(ncols, bool) or int(ncols) != ncols or 1 > ncols:
             raise ValueError("ncols must be a positive integer")
         ncols = min(int(ncols), len(labels))
         nrows = (len(labels) + ncols - 1) // ncols
         finite = selected[np.isfinite(selected)]
         if limits is None:
-            maximum = 1.0 if finite.size == 0 else float(np.max(np.abs(finite)))
-            if maximum == 0:
+            maximum = 1.0 if 0 == finite.size else float(np.max(np.abs(finite)))
+            if 0 == maximum:
                 maximum = 1.0
             limits = (-maximum, maximum)
         else:
@@ -1151,18 +1151,18 @@ def plot_Gamma(
 
 def _gamma_map(gamma):
     """Validate a rectangular two-side Gamma grid without changing its order."""
-    if not isinstance(gamma, (list, tuple)) or len(gamma) != 3:
+    if not isinstance(gamma, (list, tuple)) or 3 != len(gamma):
         raise ValueError("gamma needs (theta1,theta2,values)")
     first = np.asarray(gamma[0], dtype=float)
     second = np.asarray(gamma[1], dtype=float)
     for axis in (first, second):
-        if (axis.ndim != 1 or axis.size < 2 or not np.all(np.isfinite(axis))
-                or np.any(axis <= 0) or np.any(np.diff(axis) <= 0)):
+        if (1 != axis.ndim or 2 > axis.size or not np.all(np.isfinite(axis))
+                or np.any(0 >= axis) or np.any(0 >= np.diff(axis))):
             raise ValueError(
                 "both side grids need at least two positive increasing nodes",
             )
     values = np.asarray(gamma[2])
-    if (values.ndim != 4 or values.shape[0] == 0
+    if (4 != values.ndim or 0 == values.shape[0]
             or values.shape[1:] != (
                 4,
                 first.size,
@@ -1219,7 +1219,7 @@ def plot_code_comparison(
     """
     if labels is None:
         shape = np.shape(reference)
-        if len(shape) != 2:
+        if 2 != len(shape):
             print("Bad Input (code comparison): reference must have two axes")
             return 0
         labels = [f"Series {index+1}" for index in range(shape[0])]
@@ -1280,8 +1280,8 @@ def plot_parameter_errors(
                 or len(set(names)) != len(names)):
             raise ValueError("names must be a nonempty sequence of unique identifiers")
         values = np.asarray(errors, dtype=float)
-        if (values.ndim != 2 or values.shape[0] == 0
-                or values.shape[1] != len(names) or np.any(values <= 0)
+        if (2 != values.ndim or 0 == values.shape[0]
+                or values.shape[1] != len(names) or np.any(0 >= values)
                 or not np.all(np.isfinite(values))):
             raise ValueError("errors must be positive finite [calculation,parameter]")
         labels = names if labels is None else labels
@@ -1290,7 +1290,7 @@ def plot_parameter_errors(
         ylabel = r"Marginalized $\sigma(p)$ [declared units]"
         if errors_ref is not None:
             baseline = np.asarray(errors_ref, dtype=float)
-            if (baseline.shape != (len(names),) or np.any(baseline <= 0)
+            if (baseline.shape != (len(names),) or np.any(0 >= baseline)
                     or not np.all(np.isfinite(baseline))):
                 raise ValueError("errors_ref must be positive finite [parameter]")
             values = values / baseline[None, :]
