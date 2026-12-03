@@ -74,6 +74,7 @@ Each consequential operation is visible on its own line.
 | Containers | A mapping or structured sequence with three or more items puts one item per line. | A packed literal that hides keys, values, shapes or units. |
 | Signatures | A function with two or more arguments puts one argument per line, each with a short comment (meaning, unit or shape), as in C. | Several arguments packed on one line with no comment. |
 | Calls and unpacking | A call with three or more arguments puts one argument per line, closing parenthesis on its own line; a tuple unpacking with three or more targets puts one target per line. | Several keyword arguments packed per line across a long call; a packed tuple of targets. |
+| Comparisons | A comparison with a literal constant puts the constant first, as in the C code (`if 1 == limber:`); identity stays `x is None`. | `if limber == 1:` on project or core Python. |
 | Names | Names state the scientific quantity, its representation, its unit or its role. | One-letter names outside conventional local mathematics; names that collide with physics symbols. |
 | Errors | Validation happens before mutation, expensive set-up, or any file write. | A late check that permits partial state, or a silent fallback. |
 
