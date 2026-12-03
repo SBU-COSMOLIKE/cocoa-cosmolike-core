@@ -802,7 +802,7 @@ def compute_matter_emulator_fisher(
                         for suffix in suffixes
                     )
                     + (screen["target_note"] + "\n" if screen["target_note"] else "")
-                    + "Analytic columns: "+", ".join(screen["analytic"])+"\n"
+                    + "Analytic columns: "+(", ".join(screen["analytic"]) or "none")+"\n"
                     "Smooth curvature and correlated errors can invalidate the noise interpretation.\n",
                 )
             if sample:
