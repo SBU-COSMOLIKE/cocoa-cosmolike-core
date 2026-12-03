@@ -3858,3 +3858,691 @@ def pair_quadrature_suite(
     TestPairQuadrature.__name__ = name
     TestPairQuadrature.__qualname__ = name
     return TestPairQuadrature
+
+
+#   integration_accuracy    = the global level; it selects the base node
+#                             count of every radial integral (cosmic shear
+#                             96, galaxy-galaxy lensing 64 and galaxy
+#                             clustering 128 nodes at level 0);
+#   integration_accuracy_ss = multiplier of the cosmic-shear node count;
+#   integration_accuracy_gs = the same for galaxy-galaxy lensing;
+#   integration_accuracy_gg = the same for galaxy clustering.
+NATIVE_KEYS = (
+    "integration_accuracy",
+    "integration_accuracy_ss",
+    "integration_accuracy_gs",
+    "integration_accuracy_gg",
+)
+# The reference: level 7 with every multiplier at 1. Level 7 reaches the
+# 8192-node cap of the cosmic-shear, galaxy-galaxy lensing and galaxy
+# clustering rules, 85 times the level-0 cosmic-shear count.
+NATIVE_REFERENCE = (
+    7,
+    1.0,
+    1.0,
+    1.0,
+)
+# Columns follow NATIVE_KEYS. The order breaks ties within NATIVE_TIE_FRACTION.
+# The first five rows vary probe multipliers at level 0; the last four vary
+# the global level and, in one case, the two galaxy-probe multipliers.
+NATIVE_CANDIDATES = (
+    (0, 1.0, 1.0, 1.0),
+    (0, 1.0, 4.0, 2.0),
+    (0, 1.0, 2.0, 2.0),
+    (0, 1.0, 4.0, 4.0),
+    (0, 2.0, 4.0, 2.0),
+    (1, 1.0, 1.0, 1.0),
+    (1, 1.0, 2.0, 2.0),
+    (2, 1.0, 1.0, 1.0),
+    (3, 1.0, 1.0, 1.0),
+)
+
+# Two candidates whose timings differ by less than 5% count as equally
+# cheap, and the one listed first in NATIVE_CANDIDATES is selected: a
+# saving that small does not justify leaving the earlier setting.
+NATIVE_TIE_FRACTION = 0.05
+# The cost is the mean CosmoLike time per evaluation with the thread
+# layout of the published timings: 8 OpenMP threads, 1 BLAS thread. The
+# check runs only with this layout, so the selection never compares
+# timings taken with different thread counts.
+NATIVE_TIMING_THREADS = "8"
+# The class yamls whose shipped values the selection is compared with.
+NATIVE_NONLIMBER_KEYS = (
+    "lmax_nonlimber",
+    "nonlimber_tolerance_gg",
+    "nonlimber_tolerance_gs",
+)
+
+NATIVE_CLASS_YAMLS = (
+    "cosmic_shear.yaml",
+    "combo_2x2pt.yaml",
+    "combo_3x2pt.yaml",
+)
+
+
+def _check_fixed_physics(info):
+    """Stop when a frozen configuration lost its fixed physics choices.
+
+    Every trial must model the nonlinear power with HMCode2020
+    (halofit_version mead2020) and write N_eff = 3.046 as nnu and
+    standard_neutrino_neff (CAMB's own default is 3.044). A distance
+    measured after one of these moved would mix a physics change into
+    the numerical-error measurement.
+
+    Arguments:
+      info = Cobaya configuration dictionary of one trial.
+
+    Raises:
+      AssertionError naming the setting that moved and its value.
+    """
+    camb_args = info["theory"]["camb"]["extra_args"]
+    assert "mead2020" == camb_args["halofit_version"], (
+        f"halofit_version is {camb_args['halofit_version']!r}, expected "
+        "'mead2020': refreeze the configurations with HMCode2020")
+    for key in ("nnu", "standard_neutrino_neff"):
+        # .get returns None for a missing key, so the message names it
+        assert 3.046 == camb_args.get(key), (
+            f"{key} is {camb_args.get(key)}, expected 3.046 written in the "
+            "CAMB block: a missing value runs CAMB's default 3.044")
+
+
+def _family_point(
+    model,  # the Cobaya model of one likelihood
+    point,  # one N-random-models point of the 3x2pt configuration
+    seed,  # the seed of that point, printed on failure
+):
+    """Restrict a 3x2pt point to the sampled parameters of one model.
+
+    Cosmic shear samples a subset of the 3x2pt parameters (no lens
+    parameters). Each family keeps its production fixed parameters and
+    takes its sampled coordinates from the same draw. For Roman cosmic
+    shear the dark energy is fixed to a cosmological constant, while the
+    3x2pt draw also includes time-varying dark energy.
+
+    Arguments:
+      model = the Cobaya model of one likelihood.
+      point = {parameter name: value} of the 3x2pt configuration.
+      seed  = the seed of that point, printed on failure.
+
+    Returns:
+      {parameter name: value} over the model's sampled parameters.
+
+    Raises:
+      AssertionError naming a sampled parameter the 3x2pt point lacks.
+    """
+    family_point = {}
+    for name in model.parameterization.sampled_params():
+        assert name in point, (
+            f"seed {seed}: the model samples {name}, which the 3x2pt "
+            "point does not carry")
+        family_point[name] = point[name]
+    return family_point
+
+
+def _check_power_grids(
+    model,  # the Cobaya model after a logposterior evaluation
+    products,  # (density field, nonlinear flag) pairs used by this likelihood
+    seed,  # the seed of the evaluated point
+    stored_grids,  # {(seed, field, nonlinear): grid} written by the first trial
+):
+    """Store or compare the CAMB power grids handed to CosmoLike.
+
+    Every trial must receive identical power spectra, so the distance
+    measured afterwards comes from the native quadrature alone. The first
+    trial stores the linear and nonlinear total-matter grids and, when
+    requested by the likelihood, the linear cold-matter grid. Each later
+    trial of that family must reproduce those arrays bit for bit.
+
+    Arguments:
+      model = the Cobaya model after a logposterior evaluation.
+      products = the density fields and linear/nonlinear grids to compare.
+      seed  = the seed of the evaluated point.
+      stored_grids = {(seed, field, nonlinear): (k, z, P) arrays}, filled by the
+                     first trial and read by the others.
+
+    Raises:
+      AssertionError when a grid differs from the stored one.
+    """
+    import numpy as np
+
+    for field, nonlinear in products:
+        grid = model.theory["camb"].get_Pk_grid(
+            var_pair=(field, field),
+            nonlinear=nonlinear,
+        )
+        key = (seed, field, nonlinear)
+        if key not in stored_grids:
+            # get_Pk_grid returns arrays owned by the provider; copy them
+            # so the next evaluation cannot overwrite the record
+            copies = []
+            for array in grid:
+                copies.append(np.array(array, copy=True))
+            stored_grids[key] = copies
+        else:
+            # zip pairs the k, z and P arrays of the two grids in order;
+            # strict=True stops on a different number of arrays
+            for actual, expected in zip(
+                grid,
+                stored_grids[key],
+                strict=True,
+            ):
+                np.testing.assert_array_equal(actual, expected)
+
+
+def _check_native_threads(ci):
+    """Check the loaded project library and every loaded BLAS pool."""
+    from ctypes import CDLL
+    from threadpoolctl import threadpool_info
+
+    runtime = CDLL(ci.__file__)
+    omp = runtime.omp_get_max_threads()
+    limit = runtime.omp_get_thread_limit()
+    expected = int(NATIVE_TIMING_THREADS)
+    if expected != omp or limit < expected or runtime.omp_get_dynamic():
+        raise RuntimeError(
+            f"Expected a fixed {expected}-thread native OpenMP configuration. "
+            f"Runtime maximum {omp}, thread limit {limit}, "
+            f"dynamic adjustment {runtime.omp_get_dynamic()}."
+        )
+    blas = {
+        pool["num_threads"]
+        for pool in threadpool_info()
+        if "blas" == pool["user_api"]
+    }
+    if {1} != blas:
+        raise RuntimeError(f"Expected one thread per BLAS pool, observed {blas}.")
+
+
+def _native_trial(
+    u,  # project test inputs and native interface
+    config,  # example key and intrinsic-alignment model of this family
+    expected_camb,  # all CAMB extra_args in the ordinary survey example
+    family,  # one of the project's probe and IA labels
+    setting,  # one row of NATIVE_CANDIDATES, or NATIVE_REFERENCE
+    points,  # the (seed, point) pairs of _native_points
+    stored_grids,  # {(seed, field, nonlinear): grid} shared by the trials of the family
+    expected_precision,  # None in the first trial, else its masked C^-1
+):
+    """Evaluate one likelihood at the ten points with one quadrature setting.
+
+    The model is built from the family's frozen configuration (the MCMC
+    example settings of that likelihood) with the four NATIVE_KEYS set to
+    the setting under test. One evaluation at the frozen fiducial fills
+    the caches; Cobaya's timer discards that first call, so the timing
+    averages the ten points. The checks, in order:
+      1. the likelihood applied the four requested values;
+      2. the masked inverse covariance equals the first trial's, so every
+         trial is scored with the same metric;
+      3. CAMB handed every trial bit-identical P(k, z) grids
+         (_check_power_grids), so the distance measures the native
+         quadrature alone;
+      4. the vector read back through the interface reproduces the chi2
+         the likelihood scored, so the scored vector is the one compared.
+
+    Arguments:
+      u = project test inputs and compiled interface binding.
+      config = the family's example key and intrinsic-alignment choice.
+      expected_camb = the ordinary example's complete CAMB extra_args.
+      family  = one of the project's probe and IA labels.
+      setting = (integration_accuracy, _ss, _gs, _gg).
+      points  = the (seed, point) pairs of _native_points.
+      stored_grids = {(seed, field, nonlinear): grid}, shared by the trials of
+                     one family.
+      expected_precision = None in the family's first trial, else the
+                     masked inverse covariance that trial returned.
+
+    Returns:
+      (vectors, seconds, precision):
+        vectors   = array (10, n_data), the theory vectors (masked rows 0);
+        seconds   = mean CosmoLike time per evaluation after the warm-up
+                    [s] (Cobaya's likelihood timer; CAMB is a separate
+                    component and is not included);
+        precision = the masked inverse covariance (n_data, n_data), masked
+                    rows and columns zero.
+
+    Raises:
+      AssertionError from any check above, or on a non-finite posterior.
+    """
+    import time
+    import numpy as np
+
+    ci = _interface(u)
+    example = config["example"]
+    like_name = u.EXAMPLES[example]["likelihood"]
+    info = u.load_frozen_info(
+        example=example,
+        tatt=config["tatt"],
+    )
+    arguments = info["theory"]["camb"]["extra_args"]
+    if arguments != expected_camb:
+        changed = []
+        for key in sorted(arguments.keys() | expected_camb.keys()):
+            if key not in arguments or key not in expected_camb:
+                changed.append(key)
+            elif arguments[key] != expected_camb[key]:
+                changed.append(key)
+        raise ValueError(
+            f"{example}: frozen CAMB settings differ from the ordinary source: {changed}."
+        )
+    for key, value in u.NATIVE_SCAN_CAMB.items():
+        if value != arguments.get(key):
+            raise ValueError(
+                f"{example}: frozen CAMB {key}={arguments.get(key)!r}, "
+                f"expected {value}. Regenerate the scan configurations."
+            )
+    # Read the cap and exits of this likelihood once the non-Limber scan is applied.
+    filename = like_name.split(".")[-1] + ".yaml"
+    nonlimber = _shipped_setting(u, filename, keys=NATIVE_NONLIMBER_KEYS)
+    info["likelihood"][like_name].update(zip(NATIVE_NONLIMBER_KEYS, nonlimber))
+    # Cobaya times each component only when timing is on
+    info["timing"] = True
+    block = info["likelihood"][like_name]
+    for key, value in zip(
+        NATIVE_KEYS,
+        setting,
+        strict=True,
+    ):
+        block[key] = value
+    _check_fixed_physics(info)
+    print(f"  {family}: building the model at {setting} ...", flush=True)
+    start = time.time()
+    with u.make_model(info) as model:
+        like = model.likelihood[like_name]
+        products = [("delta_tot", False), ("delta_tot", True)]
+        requested = like.get_requirements()["Pk_interpolator"]["vars_pairs"]
+        if ("delta_nonu", "delta_nonu") in requested:
+            products.append(("delta_nonu", False))
+        for key, value in zip(
+            NATIVE_KEYS,
+            setting,
+            strict=True,
+        ):
+            assert value == getattr(like, key), (
+                f"{family}: the likelihood applied {key} = "
+                f"{getattr(like, key)}, requested {value}")
+        assert tuple(getattr(like, key) for key in NATIVE_NONLIMBER_KEYS) == nonlimber
+        precision = np.array(ci.get_inv_cov_masked(), dtype="float64")
+        if expected_precision is not None:
+            np.testing.assert_array_equal(precision, expected_precision)
+        data = np.array(ci.get_dv_masked(), dtype="float64")
+
+        # cached=False makes Cobaya recompute every component
+        warmup = u.build_point(
+            model=model,
+            example=example,
+            tatt=config["tatt"],
+        )
+        result = model.logposterior(warmup, cached=False)
+        assert np.isfinite(result.logpost), (
+            f"{family} {setting}: the warm-up point scored a non-finite "
+            "posterior")
+        _check_native_threads(ci)
+
+        vectors = []
+        for seed, point in points:
+            family_point = _family_point(
+                model=model,
+                point=point,
+                seed=seed,
+            )
+            result = model.logposterior(family_point, cached=False)
+            assert np.isfinite(result.logpost), (
+                f"{family} {setting} seed {seed}: non-finite posterior")
+            _check_power_grids(
+                model=model,
+                products=products,
+                seed=seed,
+                stored_grids=stored_grids,
+            )
+            # CosmoLike keeps the C_ell of the current parameters, so this
+            # call reads back the vector the likelihood just scored
+            vector = np.array(ci.compute_data_vector_masked(), dtype="float64")
+            assert vector.shape == data.shape and np.isfinite(vector).all(), (
+                f"{family} {setting} seed {seed}: the theory vector has shape "
+                f"{vector.shape} (data {data.shape}) or a non-finite entry")
+            residual = vector - data
+            np.testing.assert_allclose(
+                -2.0 * result.loglike,
+                residual @ precision @ residual,
+                rtol=1e-9,
+            )
+            vectors.append(vector)
+
+        _check_native_threads(ci)
+        assert len(points) == like.timer.n_avg(), (
+            f"{family} {setting}: the timer averaged {like.timer.n_avg()} "
+            f"calls, expected {len(points)}")
+        seconds = like.timer.get_time_avg()
+    print(
+        f"  {family} {setting}: {seconds:.3f} s per evaluation "
+        f"({time.time() - start:.0f} s for the trial)",
+        flush=True,
+    )
+    return np.array(vectors), seconds, precision
+
+
+def _shipped_setting(
+    u,  # project test inputs
+    name,  # survey likelihood class YAML filename
+    keys=NATIVE_KEYS,  # numerical settings in the requested order
+):
+    """Read the requested numerical settings from the survey likelihood class.
+
+    Arguments:
+      name = file name of a class yaml in likelihood/.
+
+    Returns:
+      Tuple of values in the order of keys.
+
+    Raises:
+      AssertionError naming a key the yaml does not declare.
+    """
+    from cobaya.yaml import yaml_load_file
+
+    path = os.path.join(
+        os.path.dirname(u.TESTS_DIR),
+        "likelihood",
+        name,
+    )
+    options = yaml_load_file(path)
+    values = []
+    for key in keys:
+        assert key in options, (
+            f"{path} does not declare {key}: every class yaml pins it")
+        values.append(options[key])
+    return tuple(values)
+
+
+def _write_family_table(
+    u,  # project test inputs
+    config,  # example key and intrinsic-alignment model of this family
+    directory,  # output folder under the project chains directory
+    survey,  # survey label in the table header
+    family,  # one of the project's probe and IA labels
+    points,  # the (seed, point) pairs of _native_points
+    distances,  # array (n_candidates, 10) of Δχ² against the reference
+    seconds,  # array (n_candidates,) of times per evaluation [s]
+    reference_seconds,  # time per evaluation of the reference [s]
+):
+    """Save one likelihood's distances and timings before any pass rule.
+
+    Arguments:
+      family    = one of the project's probe and IA labels.
+      points    = the (seed, point) pairs of _native_points.
+      distances = Δχ² of each candidate (rows, NATIVE_CANDIDATES order) at
+                  each point (columns in the order printed by _native_points).
+      seconds   = mean CosmoLike time per evaluation of each candidate [s].
+      reference_seconds = the same for the reference.
+
+    Returns:
+      None. Writes native_integration_<family>.txt in the output directory.
+    """
+    import numpy as np
+
+    # one column name per point: delta_chi2_seed<seed>
+    seeds = []
+    columns = []
+    for seed, unused_point in points:
+        seeds.append(str(seed))
+        columns.append(f"delta_chi2_seed{seed}")
+    rows = []
+    for setting, time_s, row in zip(
+        NATIVE_CANDIDATES,
+        seconds,
+        distances,
+        strict=True,
+    ):
+        rows.append(list(setting) + [time_s] + list(row))
+    like_name = u.EXAMPLES[config["example"]]["likelihood"].split(".")[-1]
+    nonlimber = _shipped_setting(u, like_name + ".yaml", keys=NATIVE_NONLIMBER_KEYS)
+    header = (
+        f"{survey} {config['label']}, frozen configuration {config['example']}\n"
+        f"CAMB {u.NATIVE_SCAN_CAMB}, HMCode2020, N_eff = 3.046\n"
+        f"Non-Limber cap, gg exit, gs exit = {nonlimber}\n"
+        f"reference {NATIVE_REFERENCE} = (integration_accuracy, _ss, _gs, _gg), "
+        f"{reference_seconds:.6f} s per evaluation\n"
+        f"time = mean CosmoLike time per evaluation after one warm-up, "
+        f"{NATIVE_TIMING_THREADS} OpenMP threads, 1 BLAS thread\n"
+        f"points = N-random-models seeds {' '.join(seeds)}\n"
+        "integration_accuracy integration_accuracy_ss integration_accuracy_gs "
+        "integration_accuracy_gg time_s " + " ".join(columns)
+    )
+    np.savetxt(
+        fname=os.path.join(directory, f"native_integration_{family}.txt"),
+        X=np.array(rows),
+        header=header,
+        fmt="%.6g",
+    )
+
+
+def native_integration_suite(
+    u,  # project inputs and survey interface
+    survey,  # name printed in results
+    families,  # example, IA flag and label for each survey probe
+    select_points,  # project function returning ten (seed, parameter dictionary) pairs
+):
+    """Build the project's native real-space quadrature check.
+
+    Arguments:
+      u = project configuration, stored survey inputs and native interface.
+      survey = survey name printed in the measured tables.
+      families = probe labels mapped to example keys and IA model choices.
+      select_points = callable returning ten (seed, sampled-coordinate) pairs.
+
+    Returns:
+      A unittest class that evaluates the candidates, writes distances and
+      timings, and compares the selected values with the shipped class YAMLs.
+    """
+    directory = os.path.join(os.path.dirname(u.TESTS_DIR), "chains", "native_integration")
+
+    class TestNativeIntegrationAccuracy(unittest.TestCase):
+        """Select the cheapest converged quadrature setting and check it ships.
+
+        The check holds CAMB fixed and compares, at ten points away from the
+        fiducial, every candidate of NATIVE_CANDIDATES with the level-7
+        reference on six likelihoods: cosmic shear, 2x2pt and 3x2pt, each with
+        NLA and TATT intrinsic alignments. Each distance is
+
+            Δχ² = delta^T C^-1 delta,
+
+        with delta the candidate vector minus the reference vector and C^-1
+        the masked inverse covariance of that likelihood: the χ² a model with
+        the candidate setting would score against data generated with the
+        reference.
+
+        Selection: a candidate passes when Δχ² < 0.2 at all 60 points (ten
+        per likelihood); its cost is the sum over the six likelihoods of the
+        mean CosmoLike time per evaluation. The selected candidate is the
+        first passing one in NATIVE_CANDIDATES whose cost is within
+        NATIVE_TIE_FRACTION of the cheapest passing cost. The test fails when
+        no candidate passes, or when a class yaml ships other values.
+        """
+
+        def test_native_integration_accuracy(self):
+            """Measure every candidate, select one, compare with the class yamls."""
+            if NATIVE_TIMING_THREADS != os.environ.get("COCOA_TEST_OMP_THREADS"):
+                self.skipTest(
+                    "the native integration check times the candidates with "
+                    f"{NATIVE_TIMING_THREADS} OpenMP threads: set "
+                    f"COCOA_TEST_OMP_THREADS={NATIVE_TIMING_THREADS}")
+            import numpy as np
+            from .figures import plot_native_integration
+            from .freeze import _read_freeze_source
+
+            u.require_cocoa_environment()
+            u.verify_frozen()
+            os.makedirs(directory, exist_ok=True)
+            points = select_points()
+
+            n_families = len(families)
+            n_candidates = len(NATIVE_CANDIDATES)
+            largest = np.zeros((n_candidates, n_families))
+            seconds = np.zeros((n_candidates, n_families))
+            reference_seconds = []
+            for column, family in enumerate(families):
+                example = families[family]["example"]
+                source = _read_freeze_source(
+                    project_dir=os.path.dirname(u.TESTS_DIR),
+                    source=u.EXAMPLES[example]["provenance"],
+                )
+                expected_camb = source["theory"]["camb"]["extra_args"]
+                stored_grids = {}
+                (
+                    reference,
+                    reference_time,
+                    precision,
+                ) = _native_trial(
+                    u=u,
+                    config=families[family],
+                    expected_camb=expected_camb,
+                    family=family,
+                    setting=NATIVE_REFERENCE,
+                    points=points,
+                    stored_grids=stored_grids,
+                    expected_precision=None,
+                )
+                reference_seconds.append(reference_time)
+                distances = np.zeros((n_candidates, len(points)))
+                for row, setting in enumerate(NATIVE_CANDIDATES):
+                    (
+                        vectors,
+                        candidate_time,
+                        unused_precision,
+                    ) = _native_trial(
+                        u=u,
+                        config=families[family],
+                        expected_camb=expected_camb,
+                        family=family,
+                        setting=setting,
+                        points=points,
+                        stored_grids=stored_grids,
+                        expected_precision=precision,
+                    )
+                    seconds[row, column] = candidate_time
+                    delta = vectors - reference
+                    # einsum "ni,ij,nj->n": for each point n, the sum over data
+                    # rows i and j of delta[n, i] C^-1[i, j] delta[n, j]
+                    distances[row] = np.einsum(
+                        "ni,ij,nj->n",
+                        delta,
+                        precision,
+                        delta,
+                    )
+                    assert np.all(np.isfinite(distances[row])), (
+                        f"{family} {setting}: a non-finite Δχ²")
+                    assert np.all(0 <= distances[row]), (
+                        f"{family} {setting}: a negative squared distance")
+                    largest[row, column] = distances[row].max()
+                    print(
+                        f"  {family} {setting}: largest Δχ² "
+                        f"{largest[row, column]:.6g}",
+                        flush=True,
+                    )
+                # save every measured distance before the pass rule, so a
+                # failed run keeps its numbers
+                _write_family_table(
+                    u=u,
+                    config=families[family],
+                    directory=directory,
+                    survey=survey,
+                    family=family,
+                    points=points,
+                    distances=distances,
+                    seconds=seconds[:, column],
+                    reference_seconds=reference_time,
+                )
+
+            # selection: pass at all 60 points, then the cheapest summed time
+            # (ties within NATIVE_TIE_FRACTION go to the earlier candidate)
+            passes = np.all(largest < u.CHI2_TOLERANCE, axis=1)
+            total = seconds.sum(axis=1)
+            chosen = None
+            if np.any(passes):
+                cheapest = total[passes].min()
+                limit = (1.0 + NATIVE_TIE_FRACTION) * cheapest
+                for row in range(n_candidates):
+                    if passes[row] and total[row] <= limit:
+                        chosen = row
+                        break
+            selected_flags = np.zeros(n_candidates)
+            if chosen is not None:
+                selected_flags[chosen] = 1.0
+
+            print("\n  candidate, largest Δχ² of each likelihood, summed time [s], "
+                  "passes")
+            for row, setting in enumerate(NATIVE_CANDIDATES):
+                text = ""
+                for value in largest[row]:
+                    text += f"{value:10.3g}"
+                print(f"  {str(setting):22s}{text}  {total[row]:8.3f}  {passes[row]}")
+
+            # the column names and the reference timings of the header, one
+            # entry per likelihood
+            reference_text = []
+            maximum_columns = []
+            time_columns = []
+            for name, value in zip(
+                families,
+                reference_seconds,
+                strict=True,
+            ):
+                reference_text.append(f"{name} {value:.6f}")
+                maximum_columns.append(f"max_delta_chi2_{name}")
+                time_columns.append(f"time_s_{name}")
+            header = (
+                f"{survey} native integration accuracy: candidates against the "
+                f"reference {NATIVE_REFERENCE} = (integration_accuracy, _ss, _gs, _gg)\n"
+                "largest delta chi2 over the ten points of each likelihood; time = "
+                "mean CosmoLike time per evaluation after one warm-up, "
+                f"{NATIVE_TIMING_THREADS} OpenMP threads, 1 BLAS thread\n"
+                "reference time per evaluation [s]: "
+                + " ".join(reference_text) + "\n"
+                f"selection: delta chi2 < {u.CHI2_TOLERANCE:g} at every point, "
+                "then the lowest summed time; candidates within "
+                f"{NATIVE_TIE_FRACTION:g} of it go to the first listed\n"
+                "integration_accuracy integration_accuracy_ss integration_accuracy_gs "
+                "integration_accuracy_gg "
+                + " ".join(maximum_columns) + " "
+                + " ".join(time_columns)
+                + " time_s_total passes selected"
+            )
+            summary = np.column_stack((
+                np.array(NATIVE_CANDIDATES, dtype=float),
+                largest,
+                seconds,
+                total,
+                passes.astype(float),
+                selected_flags,
+            ))
+            np.savetxt(
+                fname=os.path.join(directory, "native_integration_selection.txt"),
+                X=summary,
+                header=header,
+                fmt="%.6g",
+            )
+            plot_native_integration(
+                directory=directory,
+                families=families,
+                n_candidates=len(NATIVE_CANDIDATES),
+                tolerance=u.CHI2_TOLERANCE,
+            )
+            print(f"  wrote the tables and figure in {directory}", flush=True)
+
+            self.assertIsNotNone(
+                chosen,
+                f"no candidate keeps Δχ² < {u.CHI2_TOLERANCE:g} at every point; "
+                "add a finer candidate to NATIVE_CANDIDATES",
+            )
+            selected = NATIVE_CANDIDATES[chosen]
+            print(f"  selected setting {dict(zip(NATIVE_KEYS, selected))}", flush=True)
+            for name in NATIVE_CLASS_YAMLS:
+                shipped = _shipped_setting(u, name)
+                self.assertEqual(
+                    tuple(selected),
+                    shipped,
+                    f"likelihood/{name} ships {dict(zip(NATIVE_KEYS, shipped))}; "
+                    "the native integration check selects "
+                    f"{dict(zip(NATIVE_KEYS, selected))}: ship these values",
+                )
+
+    return TestNativeIntegrationAccuracy

@@ -876,3 +876,179 @@ def random_models_triangle(
             header=header,
         )
         print(f"wrote {data_path}")
+
+
+def plot_native_integration(
+    directory,  # folder containing the measured selection table
+    families,  # probe and IA labels in table column order
+    n_candidates,  # number of quadrature settings evaluated
+    tolerance,  # maximum allowed squared prediction distance
+):
+    """Draw the candidate comparison from a saved selection table.
+
+    Two stacked panels share the candidate axis: the largest Δχ² over the
+    ten points against the reference, and the CosmoLike time per
+    evaluation. Each likelihood keeps one color and marker per probe
+    (cosmic shear, 2x2pt, 3x2pt), filled for NLA and open for TATT, with
+    small horizontal offsets so equal values stay visible. The dashed line
+    is the 0.2 target; the gray band marks the selected candidate. The
+    legend sits above the panels, outside the data.
+
+    Arguments:
+      directory = folder holding native_integration_selection.txt.
+
+    Returns:
+      None. Writes native_integration_candidates.png (180 dpi) and .pdf
+      in directory.
+
+    Raises:
+      ValueError when the table does not have one row per candidate and
+      the columns _write_selection writes, or has a non-finite entry.
+    """
+    import os
+    import numpy as np
+    import matplotlib
+
+    matplotlib.use("Agg")
+    from matplotlib import pyplot as plt
+
+    path = os.path.join(directory, "native_integration_selection.txt")
+    table = np.loadtxt(fname=path, ndmin=2)
+    n_families = len(families)
+    # columns: 4 settings, max Δχ² per family, time per family, the summed
+    # time, the pass flag and the selected flag
+    n_columns = 4 + 2 * n_families + 3
+    if table.shape != (n_candidates, n_columns):
+        raise ValueError(
+            f"{path} has shape {table.shape}, expected "
+            f"({n_candidates}, {n_columns}): rerun the native "
+            "integration check")
+    if not np.all(np.isfinite(table)):
+        raise ValueError(f"{path} has a non-finite entry: rerun the check")
+
+    # rc_context restores matplotlib's global settings on exit, so the
+    # house style below stays local to this figure
+    with matplotlib.rc_context():
+        matplotlib.rcParams['mathtext.fontset'] = 'stix'
+        matplotlib.rcParams['font.family'] = 'STIXGeneral'
+        matplotlib.rcParams['mathtext.rm'] = 'Bitstream Vera Sans'
+        matplotlib.rcParams['mathtext.it'] = 'Bitstream Vera Sans:italic'
+        matplotlib.rcParams['mathtext.bf'] = 'Bitstream Vera Sans:bold'
+        matplotlib.rcParams['xtick.bottom'] = True
+        matplotlib.rcParams['xtick.top'] = False
+        matplotlib.rcParams['ytick.right'] = False
+        matplotlib.rcParams['axes.edgecolor'] = 'black'
+        matplotlib.rcParams['axes.linewidth'] = '1.0'
+        matplotlib.rcParams['axes.labelsize'] = 'medium'
+        matplotlib.rcParams['axes.grid'] = True
+        matplotlib.rcParams['grid.linewidth'] = '0.0'
+        matplotlib.rcParams['grid.alpha'] = '0.18'
+        matplotlib.rcParams['grid.color'] = 'lightgray'
+        matplotlib.rcParams['legend.labelspacing'] = 0.77
+        matplotlib.rcParams['savefig.bbox'] = 'tight'
+        matplotlib.rcParams['savefig.format'] = 'pdf'
+
+        # one color, marker and size per probe; NLA filled, TATT open
+        colors = {
+            "shear": "#0072B2",
+            "2x2pt": "#E69F00",
+            "3x2pt": "#CC79A7",
+        }
+        markers = {
+            "shear": "o",
+            "2x2pt": "s",
+            "3x2pt": "D",
+        }
+        sizes = {
+            "shear": 150,
+            "2x2pt": 120,
+            "3x2pt": 100,
+        }
+        x = np.arange(n_candidates)
+        offsets = np.linspace(-0.25, 0.25, n_families)
+        figure, axes = plt.subplots(
+            nrows=2,
+            ncols=1,
+            sharex=True,
+            figsize=(15, 10),
+            gridspec_kw={"hspace": 0.08},
+        )
+        selected = np.flatnonzero(1 == table[:, -1])
+        for ax in axes:
+            for column in selected:
+                ax.axvspan(
+                    column - 0.45,
+                    column + 0.45,
+                    color="0.92",
+                    linewidth=0,
+                    zorder=0,
+                )
+        for index, family in enumerate(families):
+            # family = "<probe>_<model>", for example "2x2pt_tatt"
+            probe, model_name = family.split("_")
+            facecolor = colors[probe]
+            if "tatt" == model_name:
+                facecolor = "white"
+            panels = (
+                (axes[0], table[:, 4 + index]),
+                (axes[1], table[:, 4 + n_families + index]),
+            )
+            for ax, values in panels:
+                ax.scatter(
+                    x + offsets[index],
+                    values,
+                    s=sizes[probe],
+                    marker=markers[probe],
+                    facecolors=facecolor,
+                    edgecolors=colors[probe],
+                    linewidths=2.0,
+                    zorder=3,
+                    label=families[family]["label"],
+                )
+        axes[0].axhline(
+            tolerance,
+            color="black",
+            linestyle="--",
+            linewidth=1.5,
+            zorder=2,
+        )
+        axes[0].set_yscale("log")
+        axes[1].set_yscale("log")
+        axes[0].set_ylabel(r"largest $\Delta\chi^2$", fontsize=24)
+        axes[1].set_ylabel("time per evaluation [s]", fontsize=24)
+        tick_labels = []
+        for row in table:
+            tick_labels.append(
+                f"{int(row[0])}\n{row[1]:g}, {row[2]:g}, {row[3]:g}")
+        axes[1].set_xticks(x)
+        axes[1].set_xticklabels(tick_labels)
+        axes[1].set_xlabel(
+            "global level (top line); ss, gs, gg multipliers (bottom line)",
+            fontsize=24,
+        )
+        axes[1].tick_params(axis="x", labelsize=22)
+        for ax in axes:
+            ax.tick_params(axis="y", labelsize=19)
+            ax.set_xlim(-0.6, n_candidates - 0.4)
+        # the legend sits above the top panel, outside every axis, so it
+        # cannot cover a marker or the target line
+        handles, labels = axes[0].get_legend_handles_labels()
+        figure.legend(
+            handles,
+            labels,
+            loc="lower center",
+            bbox_to_anchor=(0.5, 0.90),
+            ncol=3,
+            frameon=False,
+            fontsize=22,
+        )
+        figure.savefig(
+            os.path.join(directory, "native_integration_candidates.png"),
+            dpi=180,
+            format="png",
+        )
+        figure.savefig(
+            os.path.join(directory, "native_integration_candidates.pdf"),
+            format="pdf",
+        )
+        plt.close(figure)
