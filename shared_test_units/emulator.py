@@ -2666,7 +2666,8 @@ def run_matter_emulator_prior_check(
             )[0]
             model = window_model() if sigma8_window is not None else None
             try:
-                def inside(point):
+                def inside_focused_window(point):
+                    """Check sigma8 without replacing the broad support mask."""
                     return model is None or _inside_sigma8_window(
                         model,
                         point,
@@ -2674,7 +2675,7 @@ def run_matter_emulator_prior_check(
                     )
 
                 in_window = [
-                    bool(good) and inside(row)
+                    bool(good) and inside_focused_window(row)
                     for good, row in zip(in_support, rows)
                 ]
                 kept = [row for row, good in zip(rows, in_window) if good]
@@ -2705,7 +2706,7 @@ def run_matter_emulator_prior_check(
                         fixed_baryon_coordinates,
                         info,
                         emul2_example,
-                        inside,
+                        inside_focused_window,
                         np.random.default_rng([seed, 2]),
                     )
                     local_input = output / "focused_points.txt"
