@@ -361,10 +361,11 @@ def main(u, argv):
                       "nonlimber_accuracyboost", "nonlimber_tolerance_gg",
                       "nonlimber_tolerance_gs", "data_file", "IA_model")
     ordinary = info["likelihood"][like]
-    print("Ordinary survey settings:", {k: ordinary[k] for k in numerical_keys if k in ordinary})
-    print(f"Ordinary CAMB arguments: {json.dumps(info['theory']['camb']['extra_args'])}")
+    print("MCMC baseline CosmoLike controls:", {k: ordinary[k] for k in numerical_keys if k in ordinary})
+    print(f"MCMC baseline CAMB arguments: {json.dumps(info['theory']['camb']['extra_args'])}")
     for name, changes in cases.items():
-        print(f"  {name}: {changes}")
+        label = "MCMC baseline" if "ordinary" == name else name
+        print(f"  {label}: {changes}")
     if args.dry_run:
         return
 

@@ -301,7 +301,7 @@ and handle their saved outputs. [Package entry point](__init__.py)
 | [fisher.py](fisher.py) | Derivatives, baseline Fisher information, noise estimates and bounded samples. |
 | [emulator.py](emulator.py) | Matched theory predictions, reference archives and FoM stage selection. |
 | [freeze.py](freeze.py) | Creating reference configurations, data, statistics and manifests. |
-| [figures.py](figures.py) | Shared plots of photo-z changes, accuracy and comparison results. |
+| [figures.py](figures.py) | Plots photo-z and accuracy comparisons. Computes shear responses to matter-power scales and redraws them from saved arrays. |
 
 # Checking the shared code itself <a name="core_tests"></a>
 
