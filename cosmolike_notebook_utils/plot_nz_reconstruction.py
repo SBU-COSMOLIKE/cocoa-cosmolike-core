@@ -8,10 +8,9 @@ A distribution is one source or lens tomographic bin. A histogram cell is
 one redshift interval WITHIN that distribution. Keeping those two meanings
 of "bin" separate is essential when choosing the close-up and labelling bars.
 
-Run a project's tests/studies/generate_nz_reconstruction_figures.py to call this
-shared function with its saved JSON measurements and NPZ arrays. The
-project's tests/studies/README.md explains the metric and how to recompute
-the measurements; this module only draws them.
+Run this file with the directory containing probability.json and probability.npz
+to redraw reconstructions.png. Each project's tests/studies/README.md describes
+the measurements and the command for computing them.
 """
 from pathlib import Path
 import json
@@ -239,3 +238,22 @@ def plot_nz_four_reconstructions(
     ))
     fig.savefig(fname=output_file, dpi=180)
     plt.close(fig)
+
+
+if "__main__" == __name__:
+    import argparse
+
+    parser = argparse.ArgumentParser(
+        description="Redraw the n(z) reconstruction figure from saved measurements.",
+    )
+    parser.add_argument(
+        "directory",
+        type=Path,
+        help="directory containing probability.json and probability.npz",
+    )
+    directory = parser.parse_args().directory
+    plot_nz_four_reconstructions(
+        report_file=directory / "probability.json",
+        arrays_file=directory / "probability.npz",
+        output_file=directory / "reconstructions.png",
+    )

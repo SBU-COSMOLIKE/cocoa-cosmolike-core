@@ -237,7 +237,7 @@ level 7. The original n(z) interpretation and all physical inputs stay fixed.
 | DES cluster | 1 / 1 | 0.0249203 |
 
 These studies are **not collected by ordinary pytest**. Run each project's
-`tests/studies/run_nz_reconstruction.py` explicitly; its `tests/studies/README.md`
+`tests/studies/study_nz_reconstruction.py` explicitly; its `tests/studies/README.md`
 provides commands, two-panel compiled-reader plots, area accounting and raw
 records. The first preparation factor stays fixed under numerical refinement.
 Lightweight synthetic reader checks and frozen likelihood regressions remain

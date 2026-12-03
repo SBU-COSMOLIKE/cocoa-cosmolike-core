@@ -164,12 +164,12 @@ reproduce the saved vectors, inverse covariances, area arrays and distances.
 This reproducibility evidence is specific to the recorded configurations.
 
 `cocoa_nz_study.py` implements the shared calculation and area audit.
-Each physical-covariance project exposes
-`tests/studies/run_nz_reconstruction.py` and
-`tests/studies/study_nz_reconstruction.py`. Results and the interpretation of
+Each physical-covariance project uses one driver,
+`tests/studies/study_nz_reconstruction.py`, for direct execution and
+the explicitly selected pytest check. Results and the interpretation of
 figures belong in `tests/studies/README.md` and `tests/studies/results/`.
 The shared plotter is `cosmolike_notebook_utils/plot_nz_reconstruction.py`;
-project `generate_nz_reconstruction_figures.py` scripts redraw saved results.
+its command line redraws a saved result directory without importing CosmoLike.
 Explanations and settings belong in the guide, not in figure footers.
 
 The maintained numerical summary is `dev_scripts/nz_akima_manual_study.json`.

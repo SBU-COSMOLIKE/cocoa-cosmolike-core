@@ -663,13 +663,12 @@ or area corrections.
 
 ### The survey figure
 
-The explicit `tests/studies/run_nz_reconstruction.py` in each survey
+The explicit `tests/studies/study_nz_reconstruction.py` in each survey
 measures the four reconstructions, then calls
 [plot_nz_reconstruction.py](plot_nz_reconstruction.py). To redraw only
-the saved figure, run that survey's
-`tests/studies/generate_nz_reconstruction_figures.py`. This helper
-saves a PNG; it uses the recorded C-reader curves and never fits a
-replacement spline.
+the saved figure, give the shared plotter the survey's
+`tests/studies/results` directory. It reads the recorded C-reader
+curves and writes `reconstructions.png`.
 
 **How the panels are constructed.** The left close-up follows the same
 rule for every project:
@@ -714,7 +713,7 @@ Results are saved in the temporary directory printed at completion. To
 keep the results in a directory of your choice, run instead:
 
 ```bash
-python projects/<project>/tests/studies/run_nz_reconstruction.py --output <folder>
+python projects/<project>/tests/studies/study_nz_reconstruction.py --output <folder>
 ```
 
 Use a new output directory to preserve earlier results. To run one
