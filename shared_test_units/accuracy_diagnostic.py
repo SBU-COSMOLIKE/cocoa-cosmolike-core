@@ -278,8 +278,8 @@ def plot_diagnostic(directory):
         matplotlib.rcParams['legend.labelspacing'] = 0.77
         matplotlib.rcParams['savefig.bbox'] = 'tight'
         matplotlib.rcParams['savefig.format'] = 'pdf'
-        fig, (accuracy, cost) = plt.subplots(
-            1, 2, sharey=True, figsize=(9, 7), layout="constrained",
+        fig, (accuracy, wall_cost, native_cost) = plt.subplots(
+            1, 3, sharey=True, figsize=(11, 7), layout="constrained",
         )
         labels = []
         for row, (name, measurement) in enumerate(results.items()):
@@ -298,8 +298,8 @@ def plot_diagnostic(directory):
             cosmolike_change = 100 * (
                 measurement["mean_likelihood_seconds"] / reference_cosmolike - 1
             )
-            cost.plot(wall_change, row, "o", color="#0072B2")
-            cost.plot(cosmolike_change, row, "^", color="#E69F00")
+            wall_cost.plot(wall_change, row, "o", color="#0072B2")
+            native_cost.plot(cosmolike_change, row, "^", color="#E69F00")
         accuracy.axvline(record["limit"], linestyle="--", color="0.35")
         accuracy.set_xscale("symlog", linthresh=record["limit"] / 10)
         largest = max(item["delta_chi2"] for item in results.values())
@@ -307,16 +307,16 @@ def plot_diagnostic(directory):
         accuracy.set_xlabel(r"Prediction distance $\Delta\chi^2$")
         accuracy.set_yticks(rows, labels=labels)
         accuracy.invert_yaxis()
-        cost.set_xlabel(
-            "Runtime change relative to reference [%]\n"
-            f"{record['omp_threads']} OpenMP threads; "
+        wall_cost.set_title("CAMB + CosmoLike")
+        native_cost.set_title("CosmoLike")
+        wall_cost.set_xlabel("Change from full reference [%]")
+        native_cost.set_xlabel("Change from CosmoLike reference [%]")
+        for axis in (wall_cost, native_cost):
+            axis.axvline(0, linestyle="--", color="0.35")
+        fig.suptitle(
+            f"{record['point_label']} · {record['omp_threads']} OpenMP threads; "
             f"{record['blas_threads']} BLAS thread"
         )
-        cost.axvline(0, linestyle="--", color="0.35")
-        cost.plot([], [], "o", color="#0072B2", label="CAMB + CosmoLike")
-        cost.plot([], [], "^", color="#E69F00", label="CosmoLike")
-        cost.legend(loc="upper center", bbox_to_anchor=(.5, 1.09), ncol=2, frameon=False)
-        fig.suptitle(record["point_label"])
         fig.savefig(directory / "accuracy_cost.png", dpi=180)
         plt.close(fig)
 
