@@ -1,0 +1,43 @@
+# Shared data-vector checks
+
+Project tests import `cocoa_testing` for the model builder, prediction
+comparisons and Fisher calculations. Each project supplies its likelihood
+names, parameter points, reference files and native interface through
+`tests/cocoa_test_utils.py`. A test can therefore run the same change in
+two projects while using each survey’s covariance and mask.
+
+| Module | Purpose |
+| --- | --- |
+| [harness.py](harness.py) | Project workers and settings sequences |
+| [common.py](common.py) | Parameter draws, model setup and prediction distances |
+| [suites.py](suites.py) | Shared data-vector checks |
+| [projection_suites.py](projection_suites.py) | Photo-z, non-Limber, scale cuts and pair quadrature |
+| [redshift.py](redshift.py) | Histogram preparation and n(z) reconstruction |
+| [fisher.py](fisher.py) | Fisher derivatives and parameter covariances |
+| [emulator.py](emulator.py) | Emulator comparisons and checkpoint records |
+| [freeze.py](freeze.py) | Reference vectors, configurations and manifests |
+| [figures.py](figures.py) | Photo-z and numerical accuracy plots |
+
+`CocoaTestHarness` loads each project configuration. The projection
+checks are also available from `cocoa_testing.suites`.
+`run_matter_emulator_prior_check` evaluates matched predictions at broad
+and focused draws. `compute_matter_emulator_fisher` recomputes selected
+derivative columns to measure changes in the figure of merit.
+
+## Running a check
+
+Activate Cocoa and run pytest from `cocoa/Cocoa`. The chosen project’s
+`tests/README.md` or `tests/data_vector/README.md` gives the configurations,
+commands and reference data for that survey. The core guide walks through
+the LSST Y1 example. [Running the tests](../README.md#tests)
+
+For a settings change, the shared worker evaluates the changed model and
+a second worker builds its end state from a fresh process. This catches
+native tables that retain values from the first cosmology. For emulator
+comparisons, each theory predicts the same observables at the same point.
+The Fisher calculation instead measures the effect of local derivatives
+on parameter uncertainties. [Data-vector comparisons](../README.md#dv_checks)
+
+Older project revisions import `cocoa_testing_suites`, `cocoa_testing_figures`,
+`cocoa_testing_freeze` and `cocoa_nz_testing` as top-level modules. These
+names import the corresponding functions from this package.

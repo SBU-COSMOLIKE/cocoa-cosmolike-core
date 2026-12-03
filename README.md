@@ -189,20 +189,20 @@ comments define their inputs, units and equations.
 | [cfastpt/](cfastpt/) | C implementation of FAST-PT mode-coupling integrals. |
 | [cosmolike_notebook_utils/](cosmolike_notebook_utils/) | Shared cosmology preparation, plotting, Fisher and covariance tools. |
 | [cocoa_hybrid_sampling.py](cocoa_hybrid_sampling.py) | Shared CPU/MPI hybrid minimization, profiles and Nautilus entry points, reading each project's evaluate YAML. |
-| [cocoa_testing.py](cocoa_testing.py) | Shared harness of the project test suites: frozen-state loading, worker processes and the measurement helpers. |
-| [cocoa_testing_suites.py](cocoa_testing_suites.py) | Factories that build the shared test classes for one project; their docstrings are the test reports' documentation. |
-| [cocoa_testing_freeze.py](cocoa_testing_freeze.py) | The freeze generator behind each project's `tests/generate_frozen_reference.py`: it writes the frozen references the tests compare against. |
-| [cocoa_testing_figures.py](cocoa_testing_figures.py) | The shared diagnostic figures of the data-vector checks (photo-z conventions, N-random-models). |
+| [cocoa_testing/](cocoa_testing/README.md) | Shared harness of the project test suites: frozen-state loading, worker processes and the measurement helpers. |
+| [cocoa_testing/suites.py](cocoa_testing/suites.py) | Factories that build the shared test classes for one project; their docstrings are the test reports' documentation. |
+| [cocoa_testing/freeze.py](cocoa_testing/freeze.py) | The freeze generator behind each project's `tests/generate_frozen_reference.py`: it writes the frozen references the tests compare against. |
+| [cocoa_testing/figures.py](cocoa_testing/figures.py) | The shared diagnostic figures of the data-vector checks (photo-z conventions, N-random-models). |
 | [cocoa_covariance_testing.py](cocoa_covariance_testing.py) | The shared per-project covariance forecast check. |
-| [cocoa_nz_testing.py](cocoa_nz_testing.py), [cocoa_nz_study.py](cocoa_nz_study.py), [cocoa_nz_figures.py](cocoa_nz_figures.py), [cocoa_nz_cache_testing.py](cocoa_nz_cache_testing.py) | The n(z) reconstruction comparison, its opt-in study driver and figures, and the n(z) selection cache round-trip checks. |
+| [cocoa_testing/redshift.py](cocoa_testing/redshift.py), [cocoa_nz_study.py](cocoa_nz_study.py), [cocoa_nz_figures.py](cocoa_nz_figures.py), [cocoa_nz_cache_testing.py](cocoa_nz_cache_testing.py) | The n(z) reconstruction comparison, its opt-in study driver and figures, and the n(z) selection cache round-trip checks. |
 | [log.c/](log.c/README.md) | C logging library. |
 | [dev_scripts/](dev_scripts/) | Source-comment and function-header checks. |
 | [future_port_unfinished/](future_port_unfinished/) | Uncompiled matter/tSZ halo work and experimental analytic Fisher derivatives. |
 
 The testing modules divide the work in one direction: a project's
 `tests/cocoa_test_utils.py` shim supplies its survey configuration, the
-shared factories in `cocoa_testing_suites.py` construct the test classes
-from it, and `cocoa_testing.py` runs each model build in a worker process
+shared factories in `cocoa_testing/suites.py` construct the test classes
+from it, and `cocoa_testing/harness.py` runs each model build in a worker process
 that owns the initialized compiled state. Ordinary `pytest` runs only
 read the stored references; `tests/generate_frozen_reference.py`
 deliberately replaces them, and nothing else writes them.
@@ -557,7 +557,7 @@ covariance check.
 
 A data-vector-only build reports skips for the optional covariance tests.
 Each project separates `tests/data_vector` from `tests/covariance`.
-[cocoa_testing.py](cocoa_testing.py) supplies the data-vector test machinery;
+[cocoa_testing/](cocoa_testing/README.md) supplies the data-vector test machinery;
 project `tests/cocoa_test_utils.py` files supply their configurations.
 [cocoa_covariance_testing.py](cocoa_covariance_testing.py) checks each
 project's galaxy/shear forecast adapter with small measured subsets.

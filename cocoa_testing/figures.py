@@ -1,0 +1,879 @@
+"""The shared figures of the data-vector checks.
+
+Two figure families live here.
+
+The photo-z convention figures: every project's
+tests/data_vector/generate_photoz_convention_figure.py evaluates the
+frozen cosmic-shear fiducial under the four runtime photo-z settings
+and plots the fractional data-vector differences against the default,
+per tomographic pair and per angular bin. The settings vary two
+choices in reading the tabulated n(z): which redshift a histogram row
+is attached to (Z_LOW, the lower cell edge and the default, or Z_MID,
+the cell center - a half-cell shift of every distribution), and how
+the table is interpolated (cubic spline, the default; linear;
+Steffen's monotone cubic). The core README's shared data-vector
+checks section discusses the conventions in full. Each plotted curve
+is (changed - default)/default: a relative change with no covariance
+weighting, so its size is not a statistical significance, and it
+grows without bound where the reference signal crosses zero. The
+machinery is the same in every project, so it lives here; the thin
+script keeps the survey data (binning, mask file, panel grid) and
+calls photoz_convention_figures with it.
+
+The N-random-models figure: the N-random-models accuracy check
+(test_ax99_nmodels of every project's test_accuracy.py) evaluates N
+reproducible stress points (uniform draws of the box-prior
+parameters, with the project's cuts and holds; see
+cocoa_testing.nmodels_points) and scores each with the pushed
+accuracy settings against its own default-settings vector.
+random_models_triangle draws each point's delta chi2 against two
+diagnostic coordinates, Omega_m and the clustering-amplitude proxy
+A_s b^2, plus the plane of the two, so the reader sees where in the
+sampled region the numerical error grows.
+
+This module imports matplotlib, so the test shims never import it at
+module level: the figure scripts import it after their own
+OMP_NUM_THREADS line, and the N-random-models check imports it inside
+its test method, after the models are evaluated.
+"""
+
+import os
+import shutil
+import tempfile
+
+# "Agg" is matplotlib's file-only backend: figures are written to PNG
+# files without opening a window, so the scripts also run on a machine
+# without a display. It must be chosen before pyplot is imported.
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+
+# (report tag, photoz_interpolation_type, photoz_zmid_convention); the
+# first entry is the default every other setting is compared with
+SETTINGS = (
+    (
+        "cspline/Z_LOW (default)",
+        0,
+        0,
+    ),
+    (
+        "linear",
+        1,
+        0,
+    ),
+    (
+        "steffen",
+        2,
+        0,
+    ),
+    (
+        "Z_MID",
+        0,
+        1,
+    ),
+)
+
+# The fixed y half-ranges of the two figures: a fractional difference
+# grows without bound where the reference signal crosses zero, and a
+# fixed range keeps the broad offsets readable while those spikes run
+# off-panel. The figures therefore show a chosen band, not a bound on
+# the whole vector: a clipped point only says the ratio lies outside
+# the displayed range - a near-zero reference entry is the common
+# cause, but a large change in the numerator clips the same way - and
+# the panels say nothing about its covariance-weighted size. On the
+# frozen fiducial the Z_MID half-cell shift produces
+# percent-level offsets and the interpolant differences are
+# 1e-4-level, which sets the two ranges.
+ZMID_YLIM = 4.0
+INTERP_YLIM = 8.0
+
+
+def _datavectors(
+    u,  # the project's cocoa_test_utils module
+    example,  # the key of u.EXAMPLES to evaluate
+):
+    """Return the printed theory vector under each setting, keyed by tag.
+
+    Builds one model per SETTINGS entry on the frozen fiducial, with
+    print_datavector writing the theory vector into a temporary folder
+    that is removed afterwards, also after an error.
+
+    Arguments:
+      u       = the project's cocoa_test_utils module.
+      example = the key of u.EXAMPLES to evaluate.
+
+    Returns:
+      {tag: 1D float array of the full data-vector length}.
+    """
+    vectors_dir = tempfile.mkdtemp(prefix="photoz_conventions_fig_")
+    out = {}
+    try:
+        for (
+            tag,
+            interp,
+            zmid,
+        ) in SETTINGS:
+            print(f"building model ({example}, NLA, {tag}) ...",
+                  flush=True)
+            info = u.load_frozen_info(example, tatt=False)
+            block = info["likelihood"][u.EXAMPLES[example]["likelihood"]]
+            block["photoz_interpolation_type"] = interp
+            block["photoz_zmid_convention"] = zmid
+            path = os.path.join(vectors_dir,
+                                f"dv_{interp}_{zmid}.modelvector")
+            block["print_datavector"] = True
+            block["print_datavector_file"] = path
+            model = u.make_model(info)
+            point = u.build_point(
+                model,
+                example,
+                tatt=False,
+            )
+            u.evaluate_chi2(model, point)
+            out[tag] = u._load_datavector(path)
+    finally:
+        shutil.rmtree(vectors_dir, ignore_errors=True)
+    return out
+
+
+def _plot(
+    curves,  # {label: per-pair curve data}
+    path,  # the PNG path to write
+    title,  # figure title
+    grid,  # (nrows, ncols) of the panel grid
+    x,  # the angular-bin or band centers
+    x_label,  # the x-axis label of the bottom row
+    y_label,  # the y-axis label of the first column
+    real,  # True for xi_pm curves
+    panel_fontsize,  # the font size of the per-panel pair label
+    scale,  # factor applied to the fractions before plotting (100 for percent)
+    ylim,  # limits on the displayed vertical coordinate
+):
+    """Draw one grid of glued panels, one per source pair, and save it.
+
+    The layout of the notebook plotters: the source pairs (i <= j)
+    fill the grid row by row, panels share both axes, and the bin
+    labels count from 1. A panel the pair count does not reach is
+    switched off, and the panel above a switched-off one carries the
+    x label of its column.
+
+    Arguments:
+      curves         = {label: per-pair curve data}; in a real-space
+                       figure each value is a (dxi_plus, dxi_minus)
+                       pair of (npair, nlen) arrays, in a Fourier one
+                       a single (npair, nlen) array. NaN marks masked
+                       bins.
+      path           = the PNG path to write.
+      title          = figure title.
+      grid           = (nrows, ncols) of the panel grid.
+      x              = the angular-bin or band centers.
+      x_label        = the x-axis label of the bottom row.
+      y_label        = the y-axis label of the first column.
+      real           = True for xi_pm curves (solid xi_+, dashed
+                       xi_-), False for one C_l curve per label.
+      panel_fontsize = the font size of the per-panel pair label.
+      scale          = factor applied to the fractions before
+                       plotting (100 for percent).
+      ylim           = None, or the half-width of a fixed symmetric
+                       y range in plotted units.
+
+    Returns:
+      nothing; the PNG file is written and the figure closed.
+    """
+    nrows, ncols = grid
+    # the number of pairs comes from any curve's first dimension
+    first = next(iter(curves.values()))
+    npair = (first[0] if real else first).shape[0]
+    # ntomo from npair = ntomo (ntomo + 1) / 2, solved by search
+    ntomo = 1
+    while ntomo * (ntomo + 1) // 2 < npair:
+        ntomo += 1
+    # every source pair (i, j) with i <= j, in data-vector order
+    pairs = [(i, j) for i in range(ntomo) for j in range(i, ntomo)]
+    # the figure height follows the row count (the widths the
+    # projects always used: 7 for two rows, 9 for three, 16 beyond)
+    height = {2: 7, 3: 9}.get(nrows, 16)
+    fig, axes = plt.subplots(
+        nrows=nrows,
+        ncols=ncols,
+        figsize=(20, height),
+        sharex=True,
+        sharey=True,
+        gridspec_kw={"wspace": 0, "hspace": 0},
+    )
+    cm = plt.get_cmap("gist_rainbow")
+    # axes.ravel() lists the panels row by row; panel p shows pair p.
+    # Only panel 0 labels its curves, so the legend lists each once.
+    for p, (i, j) in enumerate(pairs):
+        ax = axes.ravel()[p]
+        for q, (label, data) in enumerate(curves.items()):
+            color = cm(q / max(len(curves) - 1, 1) * 0.8)
+            if real:
+                dp, dm = data
+                ax.semilogx(
+                    x,
+                    scale * dp[p],
+                    color=color,
+                    lw=1.6,
+                    label=rf"$\xi_+$: {label}"
+                            if 0 == p else None,
+                )
+                ax.semilogx(
+                    x,
+                    scale * dm[p],
+                    color=color,
+                    lw=1.6,
+                    ls="--",
+                    label=rf"$\xi_-$: {label}"
+                            if 0 == p else None,
+                )
+            else:
+                ax.semilogx(
+                    x,
+                    scale * data[p],
+                    color=color,
+                    lw=1.6,
+                    label=label if 0 == p else None,
+                )
+        ax.axhline(
+            0.0,
+            color="k",
+            lw=0.5,
+        )
+        ax.text(
+            0.08,
+            0.85,
+            f"$({i+1},{j+1})$",
+            transform=ax.transAxes,
+            fontsize=panel_fontsize,
+        )
+        # the bottom row carries the x labels; p + ncols >= npair
+        # also catches a panel whose below-neighbor is switched off
+        if p + ncols >= len(pairs):
+            ax.set_xlabel(x_label, fontsize=16)
+        if 0 == p % ncols:
+            ax.set_ylabel(y_label, fontsize=16 if real else 14)
+    # a grid larger than the pair count leaves blank panels at the
+    # end; switching them off removes their frames
+    for ax in axes.ravel()[len(pairs):]:
+        ax.axis("off")
+    if ylim is not None:
+        axes.ravel()[0].set_ylim(-ylim, ylim)
+    axes.ravel()[0].legend(fontsize=9, loc="lower left")
+    fig.suptitle(title, fontsize=17)
+    fig.savefig(
+        path,
+        dpi=120,
+        bbox_inches="tight",
+    )
+    plt.close(fig)
+    print(f"wrote {os.path.basename(path)}")
+
+
+def photoz_convention_figures(
+    u,  # the project's cocoa_test_utils module
+    out_dir,  # the folder the PNG files go into
+    kind,  # "real" (xi_pm over theta) or "fourier" (C_l over the bands)
+    ntomo,  # the number of source tomographic bins
+    nlen,  # angular bins (real) or bands (fourier) per block
+    x_min,  # the lower edge of the angular range
+    x_max,  # the upper edge, same units
+    mask_file,  # the scale-cut mask of the frozen contract
+    grid,  # (nrows, ncols) of the panel grid; the pairs fill it row by row
+    example="example1",  # the key of u.EXAMPLES to evaluate
+):
+    """Evaluate the four settings and write the two figures.
+
+    The vector layout is assumed, not read from the data: shear
+    pairs in pair-major order, xi_+ then xi_- in real space, the
+    cosmic-shear block leading the vector in Fourier space, and nlen
+    logarithmically binned entries per pair between x_min and x_max.
+    The plotted centers are reconstructed from those logarithmic
+    edges (area-weighted in real space, geometric in Fourier space),
+    so the supplied bounds and counts must describe the frozen
+    vector's actual binning.
+
+    Arguments:
+      u         = the project's cocoa_test_utils module.
+      out_dir   = the folder the PNG files go into (the figure
+                  script's own folder, tests/data_vector/).
+      kind      = "real" (xi_pm over theta) or "fourier" (C_l over
+                  the bands).
+      ntomo     = the number of source tomographic bins.
+      nlen      = angular bins (real) or bands (fourier) per block.
+      x_min     = the lower edge of the angular range (arcminutes,
+                  real space) or band range (dimensionless
+                  multipoles, Fourier space).
+      x_max     = the upper edge, same units.
+      mask_file = the scale-cut mask of the frozen contract (two
+                  columns, entry index and 0/1; one column accepted).
+      grid      = (nrows, ncols) of the panel grid; the pairs fill
+                  it row by row.
+      example   = the key of u.EXAMPLES to evaluate.
+
+    Returns:
+      nothing; photoz_zmid_*.png and photoz_interp_*.png are written
+      into out_dir.
+
+    Raises:
+      RuntimeError when Cocoa is not activated; AssertionError when
+      the frozen state does not match the manifest.
+    """
+    u.require_cocoa_environment()
+    u.verify_frozen()
+    dv = _datavectors(u, example)
+
+    # the mask file has two columns (entry index, 0/1); keep the
+    # second
+    mask = np.loadtxt(mask_file)
+    mask = mask[:, 1] if 2 == mask.ndim else mask
+    npair = ntomo * (ntomo + 1) // 2
+    # entries of one block: xi_+ or xi_- in real space, the leading
+    # cosmic-shear block in Fourier space
+    nblock = npair * nlen
+
+    real = "real" == kind
+    edges = np.geomspace(
+        x_min,
+        x_max,
+        nlen + 1,
+    )
+    if real:
+        # the area-weighted centers of the log-spaced bins,
+        # (2/3)(t_max^3 - t_min^3)/(t_max^2 - t_min^2) per bin, the
+        # convention of cosmolike's angular bins
+        x = (2.0 / 3.0) * (edges[1:]**3 - edges[:-1]**3) \
+                        / (edges[1:]**2 - edges[:-1]**2)
+    else:
+        # geometric band centers
+        x = np.sqrt(edges[1:] * edges[:-1])
+
+    def frac(tag):
+        """One setting's fractional difference against the default.
+
+        Real space returns the (dxi_plus, dxi_minus) pair, Fourier
+        space the single C_l array, each (npair, nlen) with NaN at
+        masked bins. errstate silences numpy's division warnings on
+        masked entries (0 in both vectors), which np.where replaces
+        by NaN anyway.
+        """
+        ref, cur = dv[SETTINGS[0][0]], dv[tag]
+        out = []
+        for s in range(2 if real else 1):
+            sl = slice(s * nblock, (s + 1) * nblock)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                d = np.where(
+                    0 < mask[sl],
+                    cur[sl] / ref[sl] - 1.0,
+                    np.nan,
+                )
+            out.append(d.reshape(npair, nlen))
+        return tuple(out) if real else out[0]
+
+    # the figure files and labels of the two spaces
+    project = os.path.basename(os.path.dirname(u.TESTS_DIR))
+    suffix = "dxi" if real else "dcl"
+    x_label = r"$\theta$ [arcmin]" if real else r"$\ell$"
+    y_unit_pct = "%"
+    y_unit_1em4 = r"$10^{-4}$"
+    if real:
+        y_label_pct = rf"$\Delta\xi_\pm/\xi_\pm$ [{y_unit_pct}]"
+        y_label_1em4 = rf"$\Delta\xi_\pm/\xi_\pm$ [{y_unit_1em4}]"
+    else:
+        y_label_pct = rf"$\Delta C_\ell/C_\ell$ [{y_unit_pct}]"
+        y_label_1em4 = rf"$\Delta C_\ell/C_\ell$ [{y_unit_1em4}]"
+    panel_fontsize = 15 if real else 13
+
+    _plot(
+        {"Z_MID": frac("Z_MID")},
+        os.path.join(out_dir, f"photoz_zmid_{suffix}.png"),
+        f"{project} cosmic shear: n(z) z-column read as Z_MID "
+        "instead of Z_LOW (frozen fiducial)",
+        grid,
+        x,
+        x_label,
+        y_label_pct,
+        real,
+        panel_fontsize,
+        scale=100.0,
+        ylim=ZMID_YLIM,
+    )
+    _plot(
+        {"linear": frac("linear"), "steffen": frac("steffen")},
+        os.path.join(out_dir, f"photoz_interp_{suffix}.png"),
+        f"{project} cosmic shear: linear and Steffen n(z) "
+        "interpolation vs cubic spline (frozen fiducial)",
+        grid,
+        x,
+        x_label,
+        y_label_1em4,
+        real,
+        panel_fontsize,
+        scale=1.0e4,
+        ylim=INTERP_YLIM,
+    )
+
+
+# ---- the N-random-models figure ---------------------------------------------
+
+# The floor of the delta chi2 axes and of the color scale: a
+# logarithmic axis has no place for zero, and two settings whose chi2
+# agree to 1e-6 are identical for every purpose of the 0.2 budget
+NMODELS_DELTA_FLOOR = 1.0e-6
+
+# The top of the delta chi2 color scale: the scale resolves the range
+# around the 0.2 limit, and every delta above 100 is far outside the
+# budget, so those points saturate at the top color instead of
+# stretching the scale over decades nothing distinguishes
+NMODELS_COLOR_CEILING = 100.0
+
+
+def random_models_amplitude(
+    point,  # the drawn {parameter name: value} point
+    fiducial,  # the frozen {parameter name: value} point, with the same names
+):
+    """Return the largest clustering-amplitude ratio of one drawn point.
+
+    For linear, density-only galaxy clustering at fixed shape, the
+    power of lens bin i is proportional to A_s b_i^2 (A_s the
+    primordial amplitude, b_i the bin's linear bias), which motivates
+    A_i = (A_s b_i^2) / (A_s b_i^2)_fid as a diagnostic coordinate.
+    IF an entire error vector scaled by one common factor A_i at
+    fixed covariance, its delta chi2 would grow by A_i^2; velocity
+    terms, other probes, nonlinear shape changes and unequal per-bin
+    factors break that single-factor picture. The figure plots the
+    largest A_i of each point to sort the scan - it does not name the
+    bin contributing the largest covariance-weighted discrepancy.
+
+    Arguments:
+      point    = the drawn {parameter name: value} point.
+      fiducial = the frozen {parameter name: value} point, with the
+                 same names.
+
+    Returns:
+      the largest A_i as a float, or None when the point samples no
+      linear bias (a cosmic-shear configuration) or no As_1e9.
+    """
+    # the harness owns the definition, so the draw's cut and the
+    # figure's axis can never disagree
+    from cocoa_testing import largest_amplitude_ratio
+    return largest_amplitude_ratio(point, fiducial)
+
+
+def saved_nmodels_fisher_panel(path):
+    """Read the stored Ωm–10⁹Aₛ contours of the matching emulator reference.
+
+    Arguments:
+      path = contours.json from the chosen hybrid-emulator benchmark.
+
+    Returns:
+      The saved 95% and 68% lists of (Ωm, 10⁹Aₛ) polylines, in that order.
+    """
+    import json
+
+    with open(path, encoding="utf-8") as stream:
+        contours = json.load(stream)
+    if "As_1e9" != contours["names"][0] or "omegam" not in contours["names"]:
+        raise ValueError(f"{path} does not contain the Ωm–10⁹Aₛ Fisher plane.")
+    return contours["panels"]["omegam"]
+
+
+def random_models_triangle(
+    points,  # the drawn points
+    deltas,  # the per-model delta chi2 floats, in the same order
+    fiducial,  # the frozen {parameter name: value} point
+    path,  # the PNG path to write
+    limit,  # the delta chi2 of the dashed line
+    colorbarlabel,  # the text of the color bar
+    held=None,  # results retained from the earlier evaluation
+    label=None,  # None, or the text naming the case
+    color_ceiling=NMODELS_COLOR_CEILING,  # upper delta chi-squared color limit
+    data_path=None,  # file containing the selected cosmological points
+    fisher_panel=None,  # Fisher contour information shown on the figure
+):
+    """Draw the N-random-models delta chi2 as an Omega_m - amplitude triangle.
+
+    The figure examines how the numerical error of a point associates
+    with two diagnostic coordinates. The matter density Omega_m
+    raises the shear signal and pushes the matter power deeper into
+    the nonlinear regime, where the relative error itself grows. The
+    clustering-amplitude proxy of random_models_amplitude scales the
+    linear galaxy power, so an error vector scaled by one common
+    factor would grow by its square against the fixed fiducial
+    covariance (the proxy's density-only limit). These are
+    associations across the evaluated sample, not a causal
+    decomposition of each discrepancy. The two coordinates often
+    move together, so the figure is a
+    triangle: the diagonal panels show delta chi2 against each
+    quantity (logarithmic delta chi2, the limit as a dashed line), and
+    the lower panel shows Omega_m against the amplitude ratio, which
+    tells whether a failing point at low amplitude sits at high
+    Omega_m. All x axes are linear. Every point is colored by its
+    delta chi2 on one logarithmic scale shared by the panels and the
+    color bar, and the largest deltas are drawn last, on top. A
+    configuration that samples no linear bias (cosmic shear) draws the
+    Omega_m panel only.
+
+    Models flagged in `held` are drawn as black-edged diamonds. The
+    fixed legend says only what was done - the hold list was reset to
+    the frozen point - and names no parameters, so the actual hold
+    list belongs in `label`. With the usual hold list (Omega_m, A_s
+    and the biases) the diamonds stack at Omega_m = fiducial and
+    amplitude ratio 1, and the height of the stack is the error the
+    other parameters cause.
+
+    Arguments:
+      points        = the drawn points, one {parameter name: value}
+                      dict per model, in model order; they must
+                      include omegam.
+      deltas        = the per-model delta chi2 floats, in the same
+                      order. Each must be the nonnegative quadratic
+                      prediction distance
+                      (v_high - v_default)^T C^-1 (v_high - v_default)
+                      the N-models check computes; a signed
+                      difference of likelihood chi2 values is not an
+                      acceptable input (the display would hide its
+                      sign).
+      fiducial      = the frozen {parameter name: value} point.
+      path          = the PNG path to write.
+      limit         = the delta chi2 of the dashed line (the pass
+                      limit, or the 0.2 band of an advisory check).
+      colorbarlabel = the text of the color bar.
+      held          = None, or one bool per model: True draws the
+                      model as a held diamond.
+      label         = None, or the text naming the case (project,
+                      example, number of models, seed base), drawn
+                      above the panels.
+      color_ceiling = positive upper limit of the delta chi2 color
+                      scale. Larger distances keep the top color.
+      data_path     = optional text path for the plotted coordinates and
+                      original distances, in model order.
+      fisher_panel  = optional saved 95% and 68% polylines in
+                      (Omega_m, 10^9 A_s) coordinates. In a clustering
+                      figure they occupy the upper-right panel.
+
+    Returns:
+      nothing; the PNG and optional table are written.
+
+    Raises:
+      ValueError when the points and the deltas differ in number, when
+      a delta is not finite, the color ceiling is not positive and
+      finite, or the points do not sample omegam.
+    """
+    from matplotlib.colors import LogNorm
+    from matplotlib.lines import Line2D
+
+    if len(points) != len(deltas):
+        raise ValueError(
+            f"{len(points)} points but {len(deltas)} delta chi2 values: "
+            "pass one delta per drawn point, in model order",
+        )
+    delta_values = np.array(deltas, dtype=float)
+    if not np.all(np.isfinite(delta_values)):
+        raise ValueError(
+            f"non-finite delta chi2 among {deltas}: every model must "
+            "evaluate before the figure is drawn",
+        )
+    if "omegam" not in points[0]:
+        raise ValueError(
+            f"the points do not sample omegam (names {list(points[0])}): "
+            "the figure needs the drawn matter density",
+        )
+    if not np.isfinite(color_ceiling) or 0.0 >= color_ceiling:
+        raise ValueError(
+            f"color_ceiling must be positive and finite, got {color_ceiling}",
+        )
+    # The expected input is the quadratic form of the docstring,
+    # negative only by round-off. abs() and the floor are display
+    # operations for the log axes; they would also silently flip a
+    # genuinely negative input, so they validate nothing - the
+    # deltas contract above is what rules such inputs out.
+    delta_plot = np.maximum(np.abs(delta_values), NMODELS_DELTA_FLOOR)
+    omegam = np.array([point["omegam"] for point in points])
+    amplitudes = []
+    for point in points:
+        amplitudes.append(random_models_amplitude(point, fiducial))
+    has_amplitude = amplitudes[0] is not None
+    if fisher_panel is not None and not has_amplitude:
+        raise ValueError("A saved Fisher panel requires the clustering layout.")
+    omegam_label = r"$\Omega_\mathrm{m}$"
+    amplitude_label = r"$A_\mathrm{s} b^2/(A_\mathrm{s} b^2)_\mathrm{fid}$"
+
+    delta_low = min(float(np.min(delta_plot)), limit) / 3.0
+    delta_high = max(float(np.max(delta_plot)), limit) * 3.0
+    color_low = min(float(np.min(delta_plot)), color_ceiling / 10.0)
+    norm = LogNorm(
+        vmin=color_low,
+        vmax=color_ceiling,
+        clip=True,
+    )
+    if held is None:
+        held_mask = np.zeros(len(points), dtype=bool)
+    else:
+        held_mask = np.array(held, dtype=bool)
+    # each kind of model, drawn in its own call: (index array, marker,
+    # edge color, legend label). argsort lists a kind's models from the
+    # smallest delta to the largest, so the largest land on top.
+    kinds = []
+    for (
+        mask,
+        marker,
+        edge,
+        kind_label,
+    ) in (
+        (
+            ~held_mask,
+            "o",
+            "white",
+            "all box-prior parameters drawn",
+        ),
+        (
+            held_mask,
+            "D",
+            "black",
+            "hold list reset to the frozen point",
+        ),
+    ):
+        indices = np.nonzero(mask)[0]
+        if 0 == len(indices):
+            continue
+        indices = indices[np.argsort(delta_plot[indices])]
+        kinds.append((
+            indices,
+            marker,
+            edge,
+            kind_label,
+        ))
+
+    def scatter_kinds(
+        ax,  # Matplotlib axis receiving the points
+        x_values,  # horizontal coordinates of the points
+        y_values,  # vertical coordinates of the points
+    ):
+        """Draw every kind of model at (x, y); return the last mappable."""
+        mappable = None
+        for (
+            indices,
+            marker,
+            edge,
+            kind_label,
+        ) in kinds:
+            mappable = ax.scatter(
+                x_values[indices],
+                y_values[indices],
+                c=delta_plot[indices],
+                cmap="viridis",
+                norm=norm,
+                s=55,
+                marker=marker,
+                edgecolors=edge,
+                linewidths=0.6,
+            )
+        return mappable
+
+    def delta_panel(
+        ax,  # Matplotlib axis receiving the points
+        x_values,  # horizontal coordinates of the points
+    ):
+        """One diagonal panel: delta chi2 against one quantity."""
+        mappable = scatter_kinds(
+            ax,
+            x_values,
+            delta_plot,
+        )
+        ax.set_yscale("log")
+        ax.set_ylim(delta_low, delta_high)
+        ax.axhline(
+            limit,
+            color="0.5",
+            linestyle="--",
+            linewidth=1.0,
+        )
+        ax.grid(alpha=0.3)
+        return mappable
+
+    if not has_amplitude:
+        fig, ax = plt.subplots(figsize=(5.8, 4.6))
+        mappable = delta_panel(ax, omegam)
+        ax.set_xlabel(omegam_label, fontsize=13)
+        ax.set_ylabel(r"$\Delta\chi^2$", fontsize=13)
+        # extend="max" draws the triangle that marks the saturation
+        colorbar = fig.colorbar(
+            mappable,
+            ax=ax,
+            pad=0.02,
+            extend="max",
+        )
+        legend_axes = ax
+        legend_place = "upper left"
+        title_height = 0.98
+    else:
+        amplitude = np.array(amplitudes)
+        spacing = {"wspace": 0.06, "hspace": 0.06}
+        if fisher_panel is not None:
+            spacing = {"wspace": 0.26, "hspace": 0.25}
+        fig, axes = plt.subplots(
+            nrows=2,
+            ncols=2,
+            figsize=(9.5, 9),
+            gridspec_kw=spacing,
+        )
+        # top left: delta chi2 against Omega_m, sharing the x range of
+        # the plane below it
+        delta_panel(axes[0][0], omegam)
+        axes[0][0].set_ylabel(r"$\Delta\chi^2$", fontsize=13)
+        axes[0][0].tick_params(labelbottom=False)
+        # bottom left: the Omega_m - amplitude plane
+        mappable = scatter_kinds(
+            axes[1][0],
+            omegam,
+            amplitude,
+        )
+        axes[1][0].set_xlabel(omegam_label, fontsize=13)
+        axes[1][0].set_ylabel(amplitude_label, fontsize=13)
+        axes[1][0].grid(alpha=0.3)
+        axes[0][0].set_xlim(axes[1][0].get_xlim())
+        # bottom right: delta chi2 against the amplitude; its delta
+        # axis moves to the right, the left edge belonging to the row
+        delta_panel(axes[1][1], amplitude)
+        axes[1][1].yaxis.tick_right()
+        axes[1][1].set_xlabel(amplitude_label, fontsize=13)
+        if fisher_panel is None:
+            # The upper-right corner holds the shared color bar.
+            axes[0][1].axis("off")
+            colorbar_axes = fig.add_axes([
+                0.60,
+                0.58,
+                0.03,
+                0.30,
+            ])
+            title_height = 0.93
+        else:
+            # The saved contour coordinates are Ωm and 10⁹ Aₛ. The
+            # other parameter plane retains the sampled galaxy biases.
+            axis = axes[0][1]
+            primordial_amplitude = np.array([point["As_1e9"] for point in points])
+            scatter_kinds(
+                axis,
+                omegam,
+                primordial_amplitude,
+            )
+            for (
+                level,
+                segments,
+                linestyle,
+                width,
+            ) in zip(
+                ("95%", "68%"),
+                fisher_panel,
+                ("--", "-"),
+                (1.4, 1.8),
+                strict=True,
+            ):
+                visible = [segment for segment in segments if len(segment)]
+                for index, segment in enumerate(visible):
+                    coordinates = np.asarray(segment, dtype=float)
+                    axis.plot(
+                        coordinates[:, 0],
+                        coordinates[:, 1],
+                        color="0.25",
+                        linewidth=width,
+                        linestyle=linestyle,
+                        label=level if 0 == index else None,
+                    )
+            axis.set_xlabel(omegam_label, fontsize=13)
+            axis.set_ylabel(r"$10^9 A_\mathrm{s}$", fontsize=13)
+            axis.legend(
+                loc="lower right",
+                bbox_to_anchor=(1, 1.01),
+                ncol=2,
+                frameon=False,
+                fontsize=10,
+            )
+            fig.subplots_adjust(right=0.84, top=0.87)
+            colorbar_axes = fig.add_axes([
+                0.91,
+                0.30,
+                0.023,
+                0.40,
+            ])
+            title_height = 0.96
+        colorbar = fig.colorbar(
+            mappable,
+            cax=colorbar_axes,
+            extend="max",
+        )
+        # the legend sits in the same empty corner, under the color bar
+        legend_axes = axes[0][1]
+        legend_place = "lower left"
+    colorbar.set_label(colorbarlabel, fontsize=12)
+    if label is not None:
+        fig.suptitle(
+            label,
+            fontsize=13,
+            y=title_height,
+        )
+    if 1 < len(kinds):
+        # the legend names the two kinds by their markers alone (gray,
+        # since the color is the delta chi2)
+        handles = []
+        for (
+            indices,
+            marker,
+            edge,
+            kind_label,
+        ) in kinds:
+            handles.append(
+                Line2D(
+                    [],
+                    [],
+                    linestyle="",
+                    marker=marker,
+                    markersize=8,
+                    markerfacecolor="0.6",
+                    markeredgecolor=edge,
+                    label=kind_label,
+                ),
+            )
+        if fisher_panel is None or not has_amplitude:
+            legend_axes.legend(
+                handles=handles,
+                loc=legend_place,
+                frameon=False,
+                fontsize=10,
+            )
+        else:
+            fig.legend(
+                handles=handles,
+                loc="lower left",
+                bbox_to_anchor=(0.12, 0.87),
+                frameon=False,
+                fontsize=9,
+            )
+    dpi = 180 if fisher_panel is not None else 110
+    fig.savefig(
+        path,
+        dpi=dpi,
+        bbox_inches="tight",
+    )
+    plt.close(fig)
+    print(f"wrote {path}")
+    if data_path is not None:
+        if has_amplitude:
+            values = np.column_stack((
+                omegam,
+                amplitudes,
+                delta_values,
+            ))
+            header = "omegam max_As_b2_ratio delta_chi2"
+        else:
+            values = np.column_stack((omegam, delta_values))
+            header = "omegam delta_chi2"
+        np.savetxt(
+            fname=data_path,
+            X=values,
+            fmt="%.17g",
+            header=header,
+        )
+        print(f"wrote {data_path}")

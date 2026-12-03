@@ -1,0 +1,1794 @@
+"""Shared numerical checks, thread settings and comparison reports."""
+
+import hashlib
+import os
+
+
+
+# =============================================================================
+# SECTION 1: MODULE CONSTANTS (identical in every project)
+# =============================================================================
+
+# The race tests must run multi-threaded: with one thread there is no
+# thread scheduling, so an OpenMP race could never show up. Every
+# worker subprocess runs at this count too (_run_isolated and the
+# comparison sweeps' child programs set it). The value is a string,
+# not a number: environment variables only carry text.
+# Four is the reproducible default. A long validation run can explicitly
+# select another multi-threaded count before importing any native library.
+# Project entry points read the same override before setting OMP_NUM_THREADS.
+REQUIRED_OMP_THREADS = os.environ.get("COCOA_TEST_OMP_THREADS", "4")
+if (not REQUIRED_OMP_THREADS.isdecimal()
+        or 2 > int(REQUIRED_OMP_THREADS)):
+    raise ValueError(
+        f"COCOA_TEST_OMP_THREADS={REQUIRED_OMP_THREADS!r}; "
+        "choose an integer >= 2 so the race checks use multiple threads",
+    )
+
+# Reference tests: |chi2(now) - chi2(frozen reference)| must stay
+# below this. The bound is a chosen regression tolerance: wide enough
+# to tolerate compiler and library-version noise, tight enough that a
+# code or input change is unlikely to hide under it. It is NOT a
+# physical detectability limit: with r the residual of the reference
+# prediction against the data and e the prediction change,
+#   delta chi2 = 2 r^T C^-1 e + e^T C^-1 e,
+# so far from a minimum the signed cross term can cancel a large
+# prediction change. The zero-based comparisons in harness.py set r = 0.
+# Their delta chi2 is the squared prediction distance e^T C^-1 e. Reports
+# retain enough decimals to show changes below the bound.
+CHI2_TOLERANCE = 0.2
+
+# Race tests: |chi2(10th of a row) - chi2(fresh model)|. The two
+# numbers come from the same code on the same inputs, so only float
+# noise is allowed; a state leak produces a much larger shift.
+RACE_TOLERANCE = 1.0e-4
+
+# The nine cosmologies a race test evaluates between its two
+# evaluations of the fiducial point. Each entry replaces the named
+# parameters in the frozen point; a name the configuration does not
+# sample is skipped (_ten_in_a_row_impl), so one table serves every
+# project. They stay inside the priors of the frozen configurations
+# (an out-of-prior point would evaluate to -inf and abort the test),
+# and they change the chi2 by orders of magnitude, so state leaked
+# from any of them would visibly move the final fiducial evaluation.
+RACE_PERTURBATIONS = [
+    {"As_1e9": 1.95},
+    {"As_1e9": 2.25},
+    {"omegam": 0.28},
+    {"omegam": 0.33},
+    {"H0": 64.0},
+    {"H0": 71.0},
+    {"ns": 0.95},
+    # a configuration that samples w0pwa = w + wa in place of wa
+    # keeps wa = 0 when w0pwa moves together with w
+    {"w": -1.1, "w0pwa": -1.1},
+    {"omegab": 0.052, "mnu": 0.15},
+]
+
+# High-accuracy CAMB settings for the accuracy advisory checks: the
+# same physics evaluated with the numerical knobs pushed far beyond
+# the defaults. The LIKELIHOOD-side table is project data (real-space
+# projects push lmax; Fourier-space projects have no lmax option), so
+# it lives in each project's spec. halofit_version, dark_energy_model
+# and accurate_massive_neutrino_transfers are physics choices, not
+# accuracy knobs: they repeat the frozen configurations' values, so
+# the update changes the numerics only.
+HIGH_ACCURACY_CAMB_EXTRA_ARGS = {
+    "halofit_version": "mead2020",
+    "AccuracyBoost": 2.0,       # default 1.05
+    "dark_energy_model": "ppf",
+    "accurate_massive_neutrino_transfers": False,
+    "k_per_logint": 50,         # default 10
+    "kmax": 50.0,               # default 5.0-7.5
+}
+
+# ---- baryonic feedback methods (bfmt theory block) --------------------------
+
+# One entry per feedback method the bfmt theory block implements:
+# (label, theory-block options selecting it, fixed evaluation point
+# for its sampled parameters). The SP(k) points are pyspk's
+# documented examples; the emulator points are the fiducial values
+# quoted in the example yamls. test_accuracy_baryons.py evaluates
+# each method at the default and the pushed numerical settings.
+BARYON_METHODS = [
+    (
+        "spk power law",
+        {"baryon_model": 1, "spk_fb_model": 1},
+        {"fb_a_spk": 0.4, "fb_pow_spk": 0.3},
+    ),
+    (
+        "spk akino",
+        {"baryon_model": 1, "spk_fb_model": 2},
+        {
+            "alpha_spk": 4.189,
+            "beta_spk": 1.273,
+            "gamma_spk": 0.298,
+        },
+    ),
+    # pyspk's documented double-power-law example (epsilon 0.3,
+    # alpha 1.1, beta 0.2, gamma 0.5) pushes fb outside SP(k)'s
+    # calibrated band at z >~ 1.4 (pyspk then returns NaN and the
+    # block falls back to unity per redshift): a check with that
+    # point would test the fallback, not the method. This point
+    # matches the Akino relation's amplitude and mass slope at the
+    # pivot and stays inside the band over the full z grid.
+    (
+        "spk double power law",
+        {"baryon_model": 1, "spk_fb_model": 3},
+        {
+            "epsilon_spk": 0.66,
+            "alpha_spk": 0.35,
+            "beta_spk": 0.2,
+            "gamma_spk": 0.3,
+        },
+    ),
+    (
+        "bcemu",
+        {"baryon_model": 2},
+        {
+            "log10Mc_bcemu": 13.32,
+            "mu_bcemu": 0.93,
+            "thej_bcemu": 4.235,
+            "gamma_bcemu": 2.25,
+            "delta_bcemu": 6.40,
+            "eta_bcemu": 0.15,
+            "deta_bcemu": 0.14,
+        },
+    ),
+    (
+        "flamingo",
+        {"baryon_model": 3},
+        {
+            "fgas_sigma_flamingo": 0.0,
+            "mstar_sigma_flamingo": 0.0,
+            "jet_frac_flamingo": 0.0,
+        },
+    ),
+    (
+        "baccoemu",
+        {"baryon_model": 4},
+        {
+            "M_c_baccoemu": 14.0,
+            "eta_baccoemu": -0.3,
+            "beta_baccoemu": -0.22,
+            "M1_z0_cen_baccoemu": 10.5,
+            "theta_inn_baccoemu": -0.86,
+        },
+    ),
+    (
+        "bcemu2025",
+        {"baryon_model": 5},
+        {
+            "Theta_co_bcemu25": 0.3,
+            "log10Mc_bcemu25": 13.1,
+            "mu_bcemu25": 1.0,
+            "delta_bcemu25": 6.0,
+            "eta_bcemu25": 0.10,
+            "deta_bcemu25": 0.22,
+            "Nstar_bcemu25": 0.028,
+        },
+    ),
+]
+
+# Cosmology shifts a method needs so its OWN training box contains
+# the evaluation point. BACCOemu's omega_baryon floor is 0.04001,
+# just above the fiducial omegab = 0.04, so its checks (and its
+# generated data vector) evaluate at omegab = 0.049, inside the box
+# and inside the yaml prior. Generator and checks apply the SAME
+# override, so the chi2 still sits at the minimum by construction.
+BARYON_POINT_OVERRIDES = {
+    "baccoemu": {"omegab": 0.049},
+}
+
+
+def _baryon_method(label):
+    """Look one BARYON_METHODS entry up by its label.
+
+    Arguments:
+      label = the first field of one BARYON_METHODS entry.
+
+    Returns:
+      the (label, theory options, parameter point) tuple.
+
+    Raises:
+      ValueError when label names no entry.
+    """
+    matches = [b for b in BARYON_METHODS if b[0] == label]
+    if 1 != len(matches):
+        raise ValueError(f"unknown baryon method {label!r}")
+    return matches[0]
+
+
+def _baryon_dataset(label):
+    """Return the descriptor name of one feedback method's own vector.
+
+    Arguments:
+      label = a BARYON_METHODS label.
+
+    Returns:
+      the frozen/data descriptor file name, e.g.
+      baryon_spk_akino.dataset for "spk akino".
+
+    Raises:
+      nothing.
+    """
+    return "baryon_" + label.replace(" ", "_") + ".dataset"
+
+
+# ---- the CFASTPT-vs-FASTPT comparison points --------------------------------
+
+# The comparison evaluates the SAME intrinsic-alignment points in
+# every project: each project's five TATT parameters carry the same
+# [-5, 5] and [0, 2] prior boxes, so the same tuples are valid
+# everywhere and a divergence can be chased at one shared point.
+# The scalar per-point numbers are still each project's own - the
+# observables, masks and covariance weights differ - so they are
+# not directly interchangeable between projects. The first 20
+# points are hard-coded draws:
+# drawn ONCE, uniformly across the prior boxes, with
+# numpy.random.default_rng(20250922), and written out here so every
+# run evaluates exactly these points. Points 21-30 are the
+# one-parameter-at-a-time family that names the TATT parameter
+# driving a divergence: an all-zero null, each amplitude alone at
+# both signs, and the redshift powers and BTA riding on the amplitude
+# that activates them (alone they are exact nulls). Each tuple is
+# (A1_1, A1_2, A2_1, A2_2, BTA_1); fastpt_comparison_points attaches
+# a project's parameter prefix.
+_FASTPT_COMPARISON_VALUES = [
+    (
+        -2.347878,
+        -2.631529,
+        -4.548776,
+        4.089803,
+        1.299591,
+    ),
+    (
+        -4.5757,
+        1.842436,
+        -2.778512,
+        2.349448,
+        1.771619,
+    ),
+    (
+        -1.885483,
+        -4.988485,
+        -1.485879,
+        -4.495962,
+        0.884889,
+    ),
+    (
+        4.467901,
+        -3.113044,
+        0.788438,
+        4.321531,
+        0.595105,
+    ),
+    (
+        2.925418,
+        2.106288,
+        3.514003,
+        -4.307538,
+        0.106922,
+    ),
+    (
+        0.737236,
+        -2.601612,
+        -3.525379,
+        -2.532121,
+        1.551288,
+    ),
+    (
+        -2.208689,
+        1.166122,
+        -3.89846,
+        -3.625951,
+        1.458385,
+    ),
+    (
+        3.577859,
+        -2.150368,
+        3.68132,
+        -0.800727,
+        1.338299,
+    ),
+    (
+        -3.301099,
+        -1.899991,
+        2.247241,
+        -2.085669,
+        1.21194,
+    ),
+    (
+        -1.957003,
+        2.044701,
+        1.357407,
+        3.861245,
+        0.112379,
+    ),
+    (
+        1.56864,
+        -1.191915,
+        2.709754,
+        -3.689616,
+        0.581821,
+    ),
+    (
+        0.092758,
+        4.358014,
+        -0.665741,
+        -1.574787,
+        0.158704,
+    ),
+    (
+        1.205006,
+        1.544994,
+        -2.161392,
+        -0.047689,
+        1.065058,
+    ),
+    (
+        2.623534,
+        -4.583449,
+        4.401911,
+        3.545763,
+        1.463577,
+    ),
+    (
+        -4.459096,
+        3.114698,
+        -0.526033,
+        2.268589,
+        1.739542,
+    ),
+    (
+        0.206121,
+        -4.811619,
+        4.734078,
+        -2.90544,
+        1.16909,
+    ),
+    (
+        3.56276,
+        -0.662237,
+        -0.174979,
+        4.150983,
+        1.275072,
+    ),
+    (
+        3.593366,
+        -4.875329,
+        2.680328,
+        -3.169156,
+        0.538465,
+    ),
+    (
+        1.290369,
+        0.975332,
+        -0.422358,
+        -2.637129,
+        0.641767,
+    ),
+    (
+        1.835056,
+        -1.493955,
+        1.138184,
+        4.009877,
+        1.228736,
+    ),
+    (
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+    ),
+    (
+        4.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+    ),
+    (
+        -4.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+    ),
+    (
+        0.0,
+        0.0,
+        4.0,
+        0.0,
+        0.0,
+    ),
+    (
+        0.0,
+        0.0,
+        -4.0,
+        0.0,
+        0.0,
+    ),
+    (
+        4.0,
+        4.0,
+        0.0,
+        0.0,
+        0.0,
+    ),
+    (
+        4.0,
+        -4.0,
+        0.0,
+        0.0,
+        0.0,
+    ),
+    (
+        0.0,
+        0.0,
+        4.0,
+        4.0,
+        0.0,
+    ),
+    (
+        0.0,
+        0.0,
+        4.0,
+        -4.0,
+        0.0,
+    ),
+    (
+        4.0,
+        0.0,
+        0.0,
+        0.0,
+        2.0,
+    ),
+]
+
+
+def fastpt_comparison_points(prefix):
+    """Return the 30 comparison points under one project's parameter prefix.
+
+    Arguments:
+      prefix = the sampled-parameter prefix of the project's five
+               TATT parameters, e.g. "roman" (roman_A1_1, ...),
+               "DES", or "ROMAN_KL".
+
+    Returns:
+      a list of 30 {parameter name: value} dictionaries, one per
+      comparison point, index-aligned with _FASTPT_COMPARISON_VALUES.
+
+    Raises:
+      nothing.
+    """
+    names = [
+        f"{prefix}_A1_1",
+        f"{prefix}_A1_2",
+        f"{prefix}_A2_1",
+        f"{prefix}_A2_2",
+        f"{prefix}_BTA_1",
+    ]
+    return [
+        dict(zip(names, values))
+        for values in _FASTPT_COMPARISON_VALUES
+    ]
+
+
+# ---- the Halofit-vs-EE2 comparison points -----------------------------------
+
+# Advisory checks NL1/NL2 evaluate the SAME ten cosmologies with the
+# two nonlinear-P(k) sources the likelihoods can consume
+# (EuclidEmulator2, non_linear_emul: 1, and CAMB's nonlinear P(k),
+# non_linear_emul: 2, HMCode2020 through halofit_version mead2020,
+# Cocoa's nonlinear model) and compare the
+# data vectors. The points are hard-coded draws shared by every
+# project: drawn ONCE, uniformly in omegam [0.26, 0.38], ns
+# [0.93, 0.99], and As_1e9 [1.8, 2.4] (a box inside the sampled
+# priors and EE2's training box) with
+# numpy.random.default_rng(20260923), and written out here so every
+# run of every project evaluates exactly these cosmologies (the
+# parameter names are cosmology-level, so no project prefix is
+# involved). Every other parameter keeps the project's frozen
+# fiducial value.
+NONLINEAR_COMPARISON_POINTS = [
+    {
+        "omegam": 0.378775,
+        "ns": 0.961148,
+        "As_1e9": 2.311486,
+    },
+    {
+        "omegam": 0.285929,
+        "ns": 0.948020,
+        "As_1e9": 2.395017,
+    },
+    {
+        "omegam": 0.264959,
+        "ns": 0.937756,
+        "As_1e9": 1.960748,
+    },
+    {
+        "omegam": 0.351034,
+        "ns": 0.972406,
+        "As_1e9": 1.905972,
+    },
+    {
+        "omegam": 0.374796,
+        "ns": 0.956464,
+        "As_1e9": 2.191216,
+    },
+    {
+        "omegam": 0.355271,
+        "ns": 0.978809,
+        "As_1e9": 1.844406,
+    },
+    {
+        "omegam": 0.299391,
+        "ns": 0.985365,
+        "As_1e9": 2.345031,
+    },
+    {
+        "omegam": 0.338220,
+        "ns": 0.953241,
+        "As_1e9": 2.074333,
+    },
+    {
+        "omegam": 0.377881,
+        "ns": 0.930398,
+        "As_1e9": 2.193133,
+    },
+    {
+        "omegam": 0.291721,
+        "ns": 0.965774,
+        "As_1e9": 2.088667,
+    },
+]
+
+
+# =============================================================================
+# SECTION 2: MODULE FUNCTIONS (no project state)
+# =============================================================================
+def require_cocoa_environment():
+    """Refuse to run outside a started Cocoa shell, then move to ROOTDIR.
+
+    start_cocoa.sh exports ROOTDIR (the absolute path of the Cocoa/
+    folder) and prepares the library paths the compiled cosmolike
+    interface needs. Without it, importing the likelihood would fail
+    with a confusing linker error, so this check turns that failure
+    into an instruction. The chdir matters because component paths in
+    the frozen configuration (for example CAMB's
+    ./external_modules/code/CAMB) are relative to ROOTDIR.
+
+    Arguments:
+      none.
+
+    Returns:
+      nothing; on success the process working directory is ROOTDIR.
+
+    Raises:
+      RuntimeError telling the user to activate the cocoa environment
+      and source start_cocoa.sh when ROOTDIR is not exported.
+    """
+    if "ROOTDIR" not in os.environ:
+        raise RuntimeError(
+            "ROOTDIR is not set. Activate the cocoa conda environment and run "
+            "`source start_cocoa.sh` from the Cocoa/ folder before running "
+            "these tests.",
+        )
+    os.chdir(os.environ["ROOTDIR"])
+
+
+def assert_omp_threads():
+    """Require the configured race-test thread count (four by default).
+
+    OpenMP reads OMP_NUM_THREADS once, when the compiled library is
+    first loaded, so the value must be in the environment before any
+    cobaya or cosmolike import. The test modules set it at their first
+    line. This check is an environment prerequisite read at call time:
+    it verifies the variable's CURRENT value, but it cannot see when
+    an already-loaded library read it, so a stack imported earlier
+    under a different value can still pass. The stronger control is
+    the worker isolation: each worker subprocess receives the variable
+    in its environment before its first import (_run_isolated).
+
+    Arguments:
+      none.
+
+    Returns:
+      nothing when OMP_NUM_THREADS equals REQUIRED_OMP_THREADS.
+
+    Raises:
+      RuntimeError naming the observed value and the required one.
+    """
+    # .get returns None when the variable is unset, so the error can
+    # show "None" rather than crash on a missing key
+    observed = os.environ.get("OMP_NUM_THREADS")
+    if observed != REQUIRED_OMP_THREADS:
+        # !r prints the value in its python literal form: None and
+        # the text '4' stay distinguishable in the message
+        raise RuntimeError(
+            f"OMP_NUM_THREADS={observed!r}; the race-condition tests require "
+            f"OMP_NUM_THREADS={REQUIRED_OMP_THREADS} and it must be set "
+            "before cobaya/cosmolike are imported.",
+        )
+
+
+def assert_aborts(attempt):
+    """Run attempt() in a forked child; require a nonzero exit status.
+
+    The compiled layers validate their inputs by printing one line
+    through the shared logger ([critical] with the function name and
+    the reason) and ending the whole process with exit(1). They never
+    raise a Python exception, so pytest.raises cannot observe a
+    refusal - the exit would take the test runner down with it.
+
+    assert_aborts therefore runs the call in a forked copy of the
+    test process. os.fork() duplicates the process at the call site,
+    so the child inherits the already-initialized interface, tables
+    and test inputs at no cost; only the one malformed call runs
+    there. The child must die with a nonzero exit status:
+
+      - compiled layer: the validation prints [critical] and calls
+        exit(1);
+      - a Python-level check that raises instead: the uncaught
+        exception also ends the child with status 1.
+
+    Either way the parent's waitpid sees a nonzero status, so this
+    check does not depend on which layer catches the bad input. A
+    child that reaches os._exit(0) means the malformed input was
+    ACCEPTED, and the test fails.
+
+    Forking a process that already started OpenMP threads is safe
+    here because a refused call ends before any parallel region
+    starts; an accepted call could misbehave in the child, but
+    acceptance is already the failure this check exists to catch.
+
+    Arguments:
+      attempt = argument-free function performing exactly one call
+        with one malformed input. It runs only in the child process.
+
+    Returns:
+      nothing; an AssertionError in the parent fails the test when
+      the child accepted the input (exit status 0) or died by a
+      signal.
+    """
+    child = os.fork()
+    if 0 == child:
+        # Child: the expected [critical] line is noise in the test
+        # log, so stdout and stderr go to /dev/null before the call.
+        quiet = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(quiet, 1)
+        os.dup2(quiet, 2)
+        # The child must never return into the test runner it
+        # inherited from the fork: every outcome of attempt() ends in
+        # os._exit, which leaves immediately without unwinding into
+        # pytest. BaseException also catches SystemExit, so a
+        # Python-level refusal (raise) and an accepted call both take
+        # a defined exit.
+        try:
+            attempt()
+        except BaseException:
+            os._exit(1)
+        os._exit(0)
+    status = os.waitpid(child, 0)[1]
+    # WIFEXITED is False when a signal killed the child (for example
+    # a crash inside the call): that is a bug, not a refusal.
+    assert os.WIFEXITED(status), \
+        "malformed-input child died by a signal"
+    assert 0 != os.WEXITSTATUS(status), "malformed input was accepted"
+
+
+# The cosmolike C layer keeps the data-vector dimensions in C globals
+# and aborts a process that initializes a second configuration with
+# different dimensions (WORKER ISOLATION above). In a project whose
+# suite holds more than one data-vector layout, the tests that go
+# through the harness are covered by its workers, but a test that
+# must build its models IN PROCESS (it reads the full data vector
+# from the compiled interface, or needs several model builds to share
+# the C caches) is not. The own_process decorator gives such a test a
+# python process of its own, so two layouts never meet in one
+# process. The variable marks the process that runs such a test's
+# body.
+OWN_PROCESS_FLAG = "COCOA_TESTS_OWN_PROCESS"
+
+
+def own_process(test_file):
+    """Decorator: run one test method in a python process of its own.
+
+    Used as @own_process(__file__) on a unittest test method. In the
+    process pytest (or unittest discover) collected the test in, the
+    decorated method does not run its body: it starts a fresh python
+    on the test's own file, naming that one test on the command line
+    (unittest.main runs exactly the test it is given), and passes
+    when the child exits with code 0. The child carries
+    OWN_PROCESS_FLAG, so there the decorated method runs the body in
+    process, as written. The child's report streams to the same
+    terminal, so a failure prints its assertion there; the parent
+    only relays the verdict.
+
+    Arguments:
+      test_file = the path of the test module (__file__ in that
+                  module), the file the child process runs.
+
+    Returns:
+      the decorator to apply to the test method.
+
+    Raises:
+      nothing at decoration time; the decorated method fails with an
+      AssertionError naming the test when its process exits nonzero.
+    """
+    # functools.wraps copies the method's name and docstring onto the
+    # wrapper, so unittest and pytest still collect and report the
+    # test under its own name
+    import functools
+
+    def decorator(test_method):
+        """Return the replacement of test_method running it in a child.
+
+        Arguments:
+          test_method = the unittest test method being decorated.
+
+        Returns:
+          wrapper, which keeps test_method's name and docstring.
+        """
+        @functools.wraps(test_method)
+        def wrapper(self):
+            """Run the body here in the child, else start the child.
+
+            functools.wraps replaces this docstring by the test
+            method's.
+
+            Arguments:
+              self = the unittest.TestCase instance of the test.
+
+            Returns:
+              the body's result in the child process; nothing in the
+              parent.
+
+            Raises:
+              AssertionError in the parent when the child exits
+              nonzero.
+            """
+            # .get returns None when the variable is absent: only
+            # the child process, which carries the flag, runs the
+            # body
+            if "1" == os.environ.get(OWN_PROCESS_FLAG):
+                return test_method(self)
+            import subprocess
+
+            # "Class.method", the form unittest.main accepts as a
+            # command-line test name inside the file it runs
+            test_id = f"{type(self).__name__}.{self._testMethodName}"
+            # dict(os.environ) is a COPY of the environment: the
+            # edits below reach only the child process
+            environment = dict(os.environ)
+            environment[OWN_PROCESS_FLAG] = "1"
+            # OpenMP reads this at library load inside the fresh
+            # process (the test file sets it at its first line too)
+            environment["OMP_NUM_THREADS"] = REQUIRED_OMP_THREADS
+            print(f"  running {test_id} in its own process ...",
+                  flush=True)
+            # subprocess.run starts the child (sys.executable = this
+            # same python) and BLOCKS until it exits
+            import sys
+            completed = subprocess.run(
+                [
+                    sys.executable,
+                    os.path.abspath(test_file),
+                    test_id,
+                ],
+                env=environment,
+            )
+            self.assertEqual(
+                completed.returncode,
+                0,
+                f"{test_id} failed in its own process (exit code "
+                f"{completed.returncode}); its report is printed "
+                "above",
+            )
+        return wrapper
+    return decorator
+
+
+def sha256_of(path):
+    """Fingerprint one file with SHA-256.
+
+    Arguments:
+      path = absolute path of the file to hash.
+
+    Returns:
+      the 64-character lowercase hexadecimal SHA-256 digest of the
+      file's bytes. Reading happens in 1 MiB blocks so a frozen
+      covariance (some reach hundreds of MB) never sits in memory at
+      once.
+
+    Raises:
+      OSError when the file cannot be opened or read.
+    """
+    hasher = hashlib.sha256()
+    # "rb" reads raw bytes (hashing is byte-level); the with block
+    # closes the file on every exit, an exception included
+    with open(path, "rb") as f:
+        # the lambda is an unnamed one-line function wrapping f.read;
+        # two-argument iter calls it again and again until it returns
+        # b"" (end of file); 1 << 20 is 2**20 bytes = 1 MiB per read
+        for block in iter(lambda: f.read(1 << 20), b""):
+            hasher.update(block)
+    return hasher.hexdigest()
+
+
+def make_model(info):
+    """Build a cobaya model (theory plus likelihood, ready to evaluate).
+
+    Arguments:
+      info = a cobaya input dictionary from load_frozen_info.
+
+    Returns:
+      the cobaya Model. Building one loads CAMB and the compiled
+      cosmolike interface and reads the frozen data files, which takes
+      a few seconds; the callers print a progress line first.
+
+    Raises:
+      whatever cobaya's get_model raises on an invalid configuration
+      (the frozen strings were valid at freeze time, so a failure
+      here signals an environment or code change, not a data change).
+    """
+    from cobaya.model import get_model
+
+    return get_model(info)
+
+
+def evaluate_chi2(
+    model,  # initialized Cobaya model
+    point,  # {parameter name: value} covering the sampled parameters
+):
+    """Evaluate one point and return the likelihood chi2.
+
+    cached=False turns off cobaya's own component reuse, so CAMB and
+    the likelihood recompute at the point: the race tests evaluate
+    the same point twice on one model, and letting cobaya return a
+    cached value would compare a number with itself. Tables cached
+    inside the compiled layers follow their own rebuild rules; the
+    race sequence exercises them by changing the cosmology between
+    its two fiducial evaluations.
+
+    Arguments:
+      model = the cobaya Model to evaluate on.
+      point = {parameter name: value} covering the sampled parameters.
+
+    Returns:
+      chi2 = -2 ln L of the single likelihood, as a plain float.
+
+    Raises:
+      RuntimeError when the model holds more than one likelihood
+      (the -2*loglikes[0] extraction would then be ambiguous);
+      AssertionError when the chi2 is not finite, which is how an
+      out-of-prior or rejected point shows up.
+    """
+    import numpy as np
+
+    # logposterior runs the full pipeline (theory + likelihood) at the
+    # point; cached=False forces recomputation (see docstring)
+    posterior = model.logposterior(point, cached=False)
+    # loglikes = one ln L per likelihood component, in model order
+    if 1 != len(posterior.loglikes):
+        raise RuntimeError(
+            f"expected exactly one likelihood: {posterior.loglikes}")
+    chi2 = -2.0 * posterior.loglikes[0]
+    if not np.isfinite(chi2):
+        raise AssertionError(f"non-finite chi2 at point {point}")
+    # float() converts the numpy scalar into a plain python float,
+    # which json can store and print cleanly
+    return float(chi2)
+
+
+def _evaluate_cached(
+    model,  # initialized Cobaya model
+    point,  # {parameter name: value} covering the sampled parameters
+):
+    """Evaluate one point with cobaya's caching left on.
+
+    The CFASTPT-vs-FASTPT comparison points share one cosmology and
+    differ only in the five IA parameters, so letting cobaya skip
+    components whose inputs did not change (CAMB, and the fastpt
+    theory block) makes each point cost only the likelihood's
+    data-vector rebuild. evaluate_chi2 forces cached=False because
+    the race tests need full recomputation; this comparison does not.
+
+    Arguments:
+      model = the cobaya Model to evaluate on.
+      point = {parameter name: value} covering the sampled
+              parameters.
+
+    Returns:
+      chi2 = -2 ln L of the single likelihood, as a plain float.
+
+    Raises:
+      RuntimeError on more than one likelihood; AssertionError on a
+      non-finite chi2 (an out-of-prior or rejected point).
+    """
+    import numpy as np
+
+    posterior = model.logposterior(point, cached=True)
+    if 1 != len(posterior.loglikes):
+        raise RuntimeError(
+            f"expected exactly one likelihood: {posterior.loglikes}")
+    chi2 = -2.0 * posterior.loglikes[0]
+    if not np.isfinite(chi2):
+        raise AssertionError(f"non-finite chi2 at point {point}")
+    return float(chi2)
+
+
+def _load_datavector(path):
+    """Read one printed theory data vector as a 1D numpy array.
+
+    print_datavector writes one line per data point; cosmolike's
+    format carries the entry index in the first column and the value
+    in the second, so a two-column file is reduced to its value
+    column. A one-column file is used as it is.
+
+    Arguments:
+      path = the .modelvector file a likelihood evaluation printed.
+
+    Returns:
+      the vector values as a 1D float array.
+
+    Raises:
+      RuntimeError when the file has more than two columns.
+    """
+    import numpy as np
+
+    table = np.loadtxt(path)
+    # ndim == 1 means one number per line: the values themselves
+    if 1 == table.ndim:
+        return table
+    if 2 == table.shape[1]:
+        # [:, 1] selects the second column (all rows): the values
+        return table[:, 1]
+    raise RuntimeError(
+        f"{path}: expected 1 or 2 columns, found {table.shape[1]}")
+
+
+# ---- terminal reports -------------------------------------------------------
+# Each printer returns the difference it printed; the assertion on
+# that difference lives in the calling test method, not here.
+# The frozen FAST-PT references (the tests that evaluate TATT with the
+# python FAST-PT package against their own stored chi2) were computed
+# on one 1100-point grid shared by the convolutions and the output
+# table. In the fastpt block's boost convention (1.0 = the converged
+# two-grid configuration) that table is accuracyboost = 1/5120;
+# pinning it here keeps those tests on the configuration their
+# references were computed with.
+FASTPT_FROZEN_SETTINGS = {
+    "accuracyboost": 1.0 / 5120.0,
+    "internal_accuracyboost": 1.0,
+    "kmax_boltzmann": 7.5,
+    "extrap_kmax": 250.0,
+}
+
+
+# Base of the per-model random seeds of the N-random-models accuracy
+# check (CocoaTestHarness.nmodels_points): model m draws its point from
+# numpy.random.default_rng(RANDOM_MODEL_SEED + m). The value 137 is
+# arbitrary; what matters is that it is fixed, so every run on every
+# machine evaluates the same points, and that each model has its own
+# seed, so model m's point does not depend on how many models exist.
+RANDOM_MODEL_SEED = 137
+
+# The number of points of the N-random-models check. It is fixed, like
+# the seed: the high-accuracy vector of every point is computed once by
+# generate_frozen_reference.py --nmodels and stored in
+# frozen/nmodels_<example>.npz, and the check compares the default
+# settings against those stored vectors. Other points (another
+# cosmology, another prior) mean regenerating the stored vectors.
+NMODELS_COUNT = 50
+
+# The EuclidEmulator2 commit that precedes the Cocoa modifications, in
+# the repository EE2_URL of set_installation_options.sh (the
+# commented-out EE2_GIT_COMMIT alternative there). The EE2 modification
+# test builds it side by side and scores the installed, modified EE2
+# against it.
+EE2_ORIGINAL_COMMIT = "ff59f6683069417f6b4d2fb5d59197044d424445"
+
+# The compatibility patch the original needs to run inside Cocoa at
+# all, injected into the original-EE2 worker before the model builds
+# (it replaces euclidemu2.get_boost2 in the child process only):
+#   - the original has no get_boost2 (the Cocoa addition that takes a
+#     pre-built PyEuclidEmulator), so the adapter maps it onto the
+#     original get_boost, which builds its own emulator internally;
+#   - the original computes at most 101 redshifts per call (its
+#     training-grid size) and silently overflows beyond that (the
+#     likelihood sends about 110), so the adapter batches the
+#     redshifts in chunks of 100 and stacks the per-chunk results
+#     (the original returns a per-redshift dict, the likelihood
+#     expects a 2D array). The numerics inside each chunk are the
+#     original's, untouched.
+EE2_ORIGINAL_SHIM = """
+import numpy as _np
+_orig_get_boost = euclidemu2.get_boost
+def _get_boost2(cosmo_par_in, redshifts, ee2_obj, custom_kvec=None):
+    redshifts = _np.atleast_1d(_np.asarray(redshifts, dtype=float))
+    rows = []
+    k = None
+    for start in range(0, len(redshifts), 100):
+        k, b = _orig_get_boost(cosmo_par_in,
+                               redshifts[start:start + 100],
+                               custom_kvec)
+        if isinstance(b, dict):
+            rows.extend(_np.asarray(b[i]) for i in sorted(b))
+        else:
+            rows.extend(_np.asarray(b))
+    return k, _np.array(rows)
+euclidemu2.get_boost2 = _get_boost2
+"""
+
+
+def report_chi2_test(
+    number,  # the test number shown in the header
+    label,  # one line naming the example, probe, and IA model
+    chi2,  # the chi2 computed in this run
+    ref,  # the frozen reference chi2
+    tol,  # the pass limit on |chi2 - ref| (CHI2_TOLERANCE)
+):
+    """Print one reference-comparison test as a readable block.
+
+    A bare pytest PASSED does not say what was compared, so each test
+    prints its own numbers: the freshly computed chi2, the frozen
+    reference, their absolute difference, and the limit the assertion
+    uses. flush=True makes the block appear immediately (pytest runs
+    with -s, so nothing buffers it).
+
+    Arguments:
+      number = the test number shown in the header.
+      label  = one line naming the example, probe, and IA model.
+      chi2   = the chi2 computed in this run.
+      ref    = the frozen reference chi2.
+      tol    = the pass limit on |chi2 - ref| (CHI2_TOLERANCE).
+
+    Returns:
+      |chi2 - ref|, the printed difference.
+
+    Raises:
+      nothing.
+    """
+    delta = abs(chi2 - ref)
+    # one multi-line f-string: '-' * 66 repeats the dash 66 times (a
+    # rule), :.6f prints a fixed six decimals, and the a-if-else
+    # inside the last braces picks the verdict word
+    print(
+        f"""
+{'-' * 66}
+TEST {number}: {label}
+  chi2 (this run)     = {chi2:.6f}
+  frozen reference    = {ref:.6f}
+  |delta chi2|        = {delta:.6f}   (limit: < {tol})
+  -> {'OK' if delta < tol else 'EXCEEDS LIMIT'}
+{'-' * 66}""",
+        flush=True,
+    )
+    return delta
+
+
+def report_race_test(
+    number,  # the test number shown in the header
+    label,  # one line naming the example, probe, and IA model
+    fresh,  # chi2 of the fiducial point evaluated first on the model
+    tenth,  # chi2 of the same point evaluated as the 10th of a row
+    tol,  # the pass limit on |tenth - fresh| (RACE_TOLERANCE)
+):
+    """Print one race-condition test as a readable block.
+
+    Arguments:
+      number = the test number shown in the header.
+      label  = one line naming the example, probe, and IA model.
+      fresh  = chi2 of the fiducial point evaluated first on the model.
+      tenth  = chi2 of the same point evaluated as the 10th of a row.
+      tol    = the pass limit on |tenth - fresh| (RACE_TOLERANCE).
+
+    Returns:
+      |tenth - fresh|, the printed difference.
+
+    Raises:
+      nothing.
+    """
+    delta = abs(tenth - fresh)
+    # the same construct as report_chi2_test's block, at :.8f (a
+    # fixed eight decimals: the race limit is 1e-4)
+    print(
+        f"""
+{'-' * 66}
+TEST {number}: {label}
+  fresh-model chi2    = {fresh:.8f}
+  10th of 10 in a row = {tenth:.8f}
+  |delta chi2|        = {delta:.8f}   (limit: < {tol})
+  OMP_NUM_THREADS     = {os.environ.get('OMP_NUM_THREADS')}
+  -> {'OK' if delta < tol else 'EXCEEDS LIMIT'}
+{'-' * 66}""",
+        flush=True,
+    )
+    return delta
+
+
+def report_accuracy(
+    label,  # one line naming the probe and IA model
+    chi2_high,  # chi2 with HIGH_ACCURACY settings, this run
+    default_ref,  # the frozen default-settings reference chi2
+    default_name="default, frozen",  # the label printed in parentheses on the default-settings line
+):
+    """Print one default-vs-high-accuracy check. Advisory only.
+
+    The default-settings chi2 is the frozen reference (recorded at
+    freeze time); the high-accuracy chi2 is computed in this run. The
+    difference is a refinement comparison at this one point: the
+    measured sensitivity of the chi2 to pushing every numerical
+    setting, under the same physical model. The pushed settings are a
+    finer calculation, not the continuum answer, so the difference
+    estimates the defaults' numerical error rather than measuring it
+    exactly.
+    There is no pass/fail because how much numerical error an
+    analysis tolerates is a judgment call, not a fixed bound.
+
+    Arguments:
+      label        = one line naming the probe and IA model.
+      chi2_high    = chi2 with HIGH_ACCURACY settings, this run.
+      default_ref  = the frozen default-settings reference chi2.
+      default_name = the label printed in parentheses on the
+                     default-settings line.
+
+    Returns:
+      chi2_high - default_ref, the printed difference.
+
+    Raises:
+      nothing.
+    """
+    delta = chi2_high - default_ref
+    # ljust(28) pads each name to the same column so the = signs line
+    # up whatever the default is called; :+.6f prints six decimals
+    # with the sign ALWAYS shown, so a shift reads as +0.01 at a
+    # glance
+    line_high = "  chi2 (high accuracy)".ljust(28)
+    line_default = f"  chi2 ({default_name})".ljust(28)
+    line_delta = "  delta chi2 (high-default) "
+    print(
+        f"""
+{'-' * 66}
+ACCURACY: {label}
+{line_high}= {chi2_high:.6f}
+{line_default}= {default_ref:.6f}
+{line_delta}= {delta:+.6f}
+{'-' * 66}""",
+        flush=True,
+    )
+    return delta
+
+
+def report_knob(
+    label,  # the ACCURACY_KNOBS entry evaluated
+    chi2,  # chi2 with only that knob changed, this run
+    default_ref,  # the frozen default-settings reference chi2
+):
+    """Print one entry of the one-knob-at-a-time scan. Advisory only.
+
+    Arguments:
+      label       = the ACCURACY_KNOBS entry evaluated.
+      chi2        = chi2 with only that knob changed, this run.
+      default_ref = the frozen default-settings reference chi2.
+
+    Returns:
+      chi2 - default_ref, the printed difference.
+
+    Raises:
+      nothing.
+    """
+    delta = chi2 - default_ref
+    # :30s pads the label to 30 characters so the columns line up;
+    # :12.6f = width 12 with six decimals; the + forces the sign
+    print(
+        f"  KNOB {label:30s} chi2 = {chi2:12.6f}  "
+        f"delta = {delta:+12.6f}",
+        flush=True,
+    )
+    return delta
+
+
+def report_fastpt_comparison(
+    number,  # the test number shown in the header
+    label,  # one line naming the example
+    chi2_cfastpt,  # the per-point chi2 list under IA_code 0
+    chi2_fastpt_low,  # the list under IA_code 1 at FASTPT_LOW_SETTINGS
+    chi2_fastpt_high,  # the list under IA_code 1 at FASTPT_HIGH_SETTINGS
+    dchi2_low,  # per point
+    dchi2_high,  # the same for FASTPT(high)
+    tol,  # the pass limit on max of dchi2_low
+):
+    """Print the CFASTPT-vs-FASTPT sweep as a readable block.
+
+    Two lines per comparison point. The first carries the raw chi2
+    of each configuration against the shipped data; those values are
+    large across the IA prior and are printed only as information,
+    because their differences ride the local chi2 slope. The second
+    line carries the tested quantities: the chi2 of each FASTPT
+    vector against the CFASTPT vector at the same point. The
+    fastpt-low entry is the pass/fail quantity; the doubled-grid
+    entry is advisory.
+
+    Arguments:
+      number           = the test number shown in the header.
+      label            = one line naming the example, probe, and the
+                         camb/cosmolike settings.
+      chi2_cfastpt     = the per-point chi2 list under IA_code 0.
+      chi2_fastpt_low  = the list under IA_code 1 at
+                         FASTPT_LOW_SETTINGS.
+      chi2_fastpt_high = the list under IA_code 1 at
+                         FASTPT_HIGH_SETTINGS.
+      dchi2_low        = per point, the chi2 of the FASTPT(low)
+                         vector against the CFASTPT vector.
+      dchi2_high       = the same for FASTPT(high).
+      tol              = the pass limit on max of dchi2_low.
+
+    Returns:
+      max of dchi2_low over the points, the quantity the calling
+      test asserts on.
+
+    Raises:
+      nothing.
+    """
+    import numpy as np
+
+    largest = float(np.max(dchi2_low))
+    middle = float(np.median(dchi2_low))
+    high_largest = float(np.max(dchi2_high))
+    print(f"""
+{'-' * 66}
+TEST {number}: {label}""", flush=True)
+    # zip walks the five lists in step, handing every per-point
+    # quantity at once; start=1 makes the rows read 1..30
+    for i, (
+        c,
+        fl,
+        fh,
+        dl,
+        dh,
+    ) in enumerate(
+        zip(
+            chi2_cfastpt,
+            chi2_fastpt_low,
+            chi2_fastpt_high,
+            dchi2_low,
+            dchi2_high,
+        ),
+        start=1,
+    ):
+        # :14.6f = six decimals in a 14-wide field so the columns
+        # line up
+        print(
+            f"  point {i:2d}:  CFASTPT = {c:14.6f}   "
+            f"FASTPT(low) = {fl:14.6f}   FASTPT(high) = {fh:14.6f}",
+            flush=True,
+        )
+        print(
+            f"             dchi2 vs the CFASTPT vector:  "
+            f"low = {dl:.6f}   high = {dh:.6f}",
+            flush=True,
+        )
+    print(
+        f"""  max dchi2(FASTPT low vs CFASTPT)    = {largest:.6f}   \
+(limit: < {tol})
+  median dchi2(FASTPT low vs CFASTPT) = {middle:.6f}
+  max dchi2(FASTPT high vs CFASTPT)   = {high_largest:.6f}   (advisory)
+  -> {'OK' if largest < tol else 'EXCEEDS LIMIT'}
+{'-' * 66}""",
+        flush=True,
+    )
+    return largest
+
+
+def build_original_ee2(prefix_dir):
+    """Build the pre-modification EE2 into prefix_dir, offline.
+
+    Clones the local euclidemu2 checkout (no internet: the pinned
+    clone's history carries the original commit), checks out
+    EE2_ORIGINAL_COMMIT, and pip-installs it with the offline flags
+    the compile scripts use plus --ignore-installed: without that
+    flag pip uninstalls the same-name distribution from .local
+    before installing into the prefix, breaking the environment.
+
+    Arguments:
+      prefix_dir = the directory the build is installed under (a
+                temporary directory owned by the caller).
+
+    Returns:
+      the site-packages path inside prefix_dir, for PYTHONPATH.
+
+    Raises:
+      RuntimeError when the original commit is not present in the
+      local clone (a shallow checkout); the caller turns this into
+      a test skip rather than a failure.
+    """
+    import subprocess
+    import sys
+
+    clone_src = os.path.join(
+        os.environ["ROOTDIR"],
+        "external_modules",
+        "code",
+        "euclidemu2",
+    )
+    probe = subprocess.run(
+        [
+            "git",
+            "-C",
+            clone_src,
+            "cat-file",
+            "-e",
+            EE2_ORIGINAL_COMMIT,
+        ],
+        capture_output=True,
+    )
+    if 0 != probe.returncode:
+        raise RuntimeError(
+            f"the local euclidemu2 clone does not carry commit "
+            f"{EE2_ORIGINAL_COMMIT} (shallow checkout?)",
+        )
+    workdir = os.path.join(prefix_dir, "src")
+    subprocess.run([
+        "git",
+        "clone",
+        "-q",
+        clone_src,
+        workdir,
+    ],
+                   check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            workdir,
+            "checkout",
+            "-q",
+            EE2_ORIGINAL_COMMIT,
+        ],
+        check=True,
+    )
+    env = dict(os.environ)
+    # the compile scripts export the compiler pair; pass it through
+    # the same way when present
+    if "CXX_COMPILER" in env:
+        env["CXX"] = env["CXX_COMPILER"]
+    if "C_COMPILER" in env:
+        env["CC"] = env["C_COMPILER"]
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pip",
+            "install",
+            workdir,
+            "--no-dependencies",
+            "--no-index",
+            "--no-build-isolation",
+            "--ignore-installed",
+            f"--prefix={prefix_dir}",
+            "--quiet",
+        ],
+        check=True,
+        env=env,
+    )
+    return os.path.join(
+        prefix_dir,
+        "lib",
+        f"python{sys.version_info.major}.{sys.version_info.minor}",
+        "site-packages",
+    )
+
+
+def report_fastpt_test(
+    number,  # the test number shown in the header
+    label,  # one line naming the example and IA model
+    chi2,  # the FASTPT chi2 computed in this run
+    ref,  # the frozen FASTPT reference chi2
+    cfastpt_ref,  # the frozen cfastpt (IA_code: 0) reference chi2
+    tol,  # the pass limit on |chi2 - ref| (CHI2_TOLERANCE)
+):
+    """Print one frozen-FASTPT reference test as a readable block.
+
+    Two numbers matter here: how far the FASTPT chi2 moved from its
+    own frozen reference (the pass/fail criterion, same rule as every
+    other reference test), and the difference between the FASTPT and
+    cfastpt scalar chi2 values at the same point (informational).
+    Both chi2 values are measured against the shipped data, so their
+    difference rides the local chi2 slope: it is a difference of
+    likelihood scores, not the chi2 distance between the two theory
+    vectors. The comparison sweep computes that distance directly,
+    as delta^T C^-1 delta of the vectors (_fastpt_comparison_block).
+
+    Arguments:
+      number      = the test number shown in the header.
+      label       = one line naming the example and IA model.
+      chi2        = the FASTPT chi2 computed in this run.
+      ref         = the frozen FASTPT reference chi2.
+      cfastpt_ref = the frozen cfastpt (IA_code: 0) reference chi2.
+      tol         = the pass limit on |chi2 - ref| (CHI2_TOLERANCE).
+
+    Returns:
+      |chi2 - ref|, the printed pass/fail difference.
+    """
+    delta = abs(chi2 - ref)
+    # :+.6f = fixed six decimals with the + forcing a sign, so the
+    # direction of the FASTPT-minus-CFASTPT difference always shows
+    print(
+        f"""
+{'-' * 66}
+TEST {number}: {label}
+  chi2 (this run, FASTPT)  = {chi2:.6f}
+  frozen FASTPT reference  = {ref:.6f}
+  |delta chi2|             = {delta:.6f}   (limit: < {tol})
+  frozen CFASTPT reference = {cfastpt_ref:.6f}
+  FASTPT - CFASTPT         = {chi2 - cfastpt_ref:+.6f}   (informational)
+  -> {'OK' if delta < tol else 'EXCEEDS LIMIT'}
+{'-' * 66}""",
+        flush=True,
+    )
+    return delta
+
+
+# Rejection sampling needs far fewer trials when the joint cuts retain
+# at least 0.1% of the prior volume. This limit identifies cuts that
+# keep almost none of the trial distribution.
+NMODELS_MAX_DRAWS = 100000
+
+
+def draw_nmodels_prior_rows(
+    info,  # resolved Cobaya configuration with its params and prior blocks
+    n_models=NMODELS_COUNT,  # number of stress points
+    seed=RANDOM_MODEL_SEED,  # base of the per-model seeds, which increase from zero
+):
+    """Draw the random-model stress points from a resolved Cobaya prior.
+
+    Each model uses its own random generator to draw every sampled
+    coordinate, including nuisance parameters. Joint hard cuts reject
+    points after the one-dimensional priors generate them, so a rejection
+    changes only that model's draw.
+
+    Arguments:
+      info = resolved Cobaya configuration with its params and prior blocks.
+      n_models = number of stress points.
+      seed = base of the per-model seeds, which increase from zero.
+
+    Returns:
+      (names, values), the sampled column names in Cobaya order and
+      the (n_models, len(names)) float64 array in that order.
+
+    Raises:
+      ValueError if a seed exhausts the draw budget or a finite external
+      prior contributes a nonzero weight instead of a hard cut.
+    """
+    import numpy as np
+    from cobaya.parameterization import Parameterization
+    from cobaya.prior import Prior
+
+    parameterization = Parameterization(info_params=info["params"])
+    prior = Prior(parameterization=parameterization, info_prior=info.get("prior"))
+    names = tuple(prior.params)
+    values = np.empty((n_models, len(names)))
+    for index in range(n_models):
+        model_seed = seed + index
+        rng = np.random.default_rng(model_seed)
+        for _ in range(NMODELS_MAX_DRAWS):
+            row = prior.sample(ignore_external=True, random_state=rng)[0]
+            log_priors = prior.logps(x=row)
+            if np.isfinite(log_priors).all():
+                if np.any(0.0 != np.asarray(log_priors[1:])):
+                    raise ValueError(
+                        "The random-model draw needs external priors with hard cuts. "
+                        f"Seed {model_seed} returned external weights {log_priors[1:]}.",
+                    )
+                values[index] = row
+                break
+        else:
+            raise ValueError(
+                f"No prior draw accepted for random-model seed {model_seed}.",
+            )
+    return names, values
+
+
+# Every project names its linear galaxy-bias parameters
+# <SURVEY>_B1_<bin> (LSST_B1_1, DESI_B1_3, ...), and its amplitude
+# As_1e9 (10^9 A_s)
+LINEAR_BIAS_TAG = "_B1_"
+AMPLITUDE_NAME = "As_1e9"
+
+
+def largest_amplitude_ratio(
+    point,  # {parameter name: value}
+    fiducial,  # the frozen {parameter name: value} point
+):
+    """Return the largest clustering-amplitude ratio of a point.
+
+    For linear, density-only galaxy clustering at fixed shape, the
+    power of lens bin i is proportional to A_s b_i^2 (A_s the
+    primordial amplitude, b_i the bin's linear bias), so a point's
+    amplitude relative to the fiducial is
+    A_i = (A_s/A_s,fid)(b_i/b_i,fid)^2. IF an entire error vector
+    scaled by one common factor A_i at fixed covariance, its delta
+    chi2 would grow by A_i^2. Velocity terms, other probes,
+    nonlinear shape changes and unequal per-bin factors break that
+    single-factor picture, so A_i is a diagnostic proxy for sorting
+    a scan, not a decomposition of each error's cause.
+
+    Arguments:
+      point    = {parameter name: value}.
+      fiducial = the frozen {parameter name: value} point.
+
+    Returns:
+      the largest A_i over the linear biases (LINEAR_BIAS_TAG) as a
+      float, or None when the point samples no bias or no amplitude.
+    """
+    if AMPLITUDE_NAME not in point:
+        return None
+    as_ratio = point[AMPLITUDE_NAME]/fiducial[AMPLITUDE_NAME]
+    largest = None
+    for name in point:
+        if LINEAR_BIAS_TAG not in name:
+            continue
+        amplitude = as_ratio*(point[name]/fiducial[name])**2
+        if largest is None or amplitude > largest:
+            largest = amplitude
+    return largest
+
+
+def held_parameter(
+    name,  # a sampled parameter name
+    hold,  # the hold list, a tuple of names and prefixes
+):
+    """Return whether the N-random-models hold list covers one parameter.
+
+    An entry ending in "_" is a name prefix (<SURVEY>_B1_ covers every
+    <SURVEY>_B1_<bin>); any other entry is an exact name.
+
+    Arguments:
+      name = a sampled parameter name.
+      hold = the hold list, a tuple of names and prefixes.
+
+    Returns:
+      True when an entry covers the name.
+    """
+    for entry in hold:
+        if entry.endswith("_"):
+            if name.startswith(entry):
+                return True
+        elif name == entry:
+            return True
+    return False
+
+
+def report_random_model(
+    index,  # the model counter, 0-based (printed 1-based)
+    n_models,  # how many models the run evaluates in total
+    point,  # the drawn {parameter name: value} point
+    chi2_high,  # the delta chi2 of the point
+):
+    """Print one N-random-models block. Advisory only.
+
+    The delta is (v_high - v_default)^T C^-1 (v_high - v_default),
+    with v_high the stored high-accuracy vector of the point and
+    v_default the vector at the default settings, both masked, and C
+    the frozen covariance. The three printed parameters locate the
+    point inside the prior at a glance; the full point is
+    reproducible from RANDOM_MODEL_SEED + index.
+
+    Arguments:
+      index     = the model counter, 0-based (printed 1-based).
+      n_models  = how many models the run evaluates in total.
+      point     = the drawn {parameter name: value} point.
+      chi2_high = the delta chi2 of the point.
+
+    Returns:
+      chi2_high, the printed delta.
+    """
+    # inside the triple-quoted f-string, a backslash at the end of a
+    # source line eats the newline: As_1e9, omegam, and ns print on
+    # one line
+    print(
+        f"""
+{'-' * 66}
+RANDOM MODEL {index + 1}/{n_models}
+  As_1e9 = {point['As_1e9']:.6f}   omegam = {point['omegam']:.6f}   \
+ns = {point['ns']:.6f}
+  delta chi2 = {chi2_high:+.6f}
+{'-' * 66}""",
+        flush=True,
+    )
+    return chi2_high
+
+
+def report_random_model_summary(deltas):
+    """Print the spread of the N-random-models deltas. Advisory only.
+
+    The median rather than the mean: one point near a prior edge can
+    carry a delta far above the rest, and the median keeps the
+    typical numerical error readable next to that outlier (which the
+    max still shows).
+
+    Arguments:
+      deltas = the per-model delta chi2 list of the
+               N-random-models check, one float per model.
+
+    Returns:
+      (minimum, median, maximum) of the deltas as floats.
+    """
+    import numpy as np
+
+    lowest = float(np.min(deltas))
+    middle = float(np.median(deltas))
+    highest = float(np.max(deltas))
+    print(
+        f"  RANDOM MODELS SUMMARY ({len(deltas)} models): delta chi2 "
+        f"min = {lowest:+.6f}  median = {middle:+.6f}  "
+        f"max = {highest:+.6f}",
+        flush=True,
+    )
+    return (
+        lowest,
+        middle,
+        highest,
+    )
+
+
+def report_emul2_advisory(
+    label,  # one line naming the emulated configuration
+    chi2,  # the emulator chi2 computed in this run
+    frozen_ref,  # the frozen emulator reference chi2
+    exact_ref,  # the non-emulated reference chi2
+    limit,  # maximum prediction distance permitted by the advisory
+):
+    """Print one EMUL2 accuracy check: measurements and an agreement verdict.
+
+    There is no pass/fail here. An emulator is an approximation, so
+    the useful outputs are the numbers themselves: the change against
+    the frozen emulator reference (nonzero: the installed emulator no
+    longer reproduces the chi2 it gave at freeze time), the
+    difference against the non-emulated reference calculation at the
+    same cosmology, and a verdict saying whether that difference
+    stays below the threshold. The non-emulated counterpart is itself
+    a numerical model (the frozen pipeline without the emulator), so
+    the number measures agreement between two calculations at this
+    one configuration, mask and covariance - not a general accuracy
+    certificate - and the printed verdict claims agreement or
+    disagreement at this configuration only. Emulated configuration
+    and non-emulated counterpart both evaluate the counterpart's
+    synthetic NLA vector (see load_frozen_info), and the
+    counterpart's own reference is 0.000000 there by construction, so
+    |emulator - non-emulated| is the disagreement at the same data
+    and nothing else.
+
+    Arguments:
+      label      = one line naming the emulated configuration.
+      chi2       = the emulator chi2 computed in this run.
+      frozen_ref = the frozen emulator reference chi2.
+      exact_ref  = the non-emulated reference chi2 (from the matching
+                   example's frozen reference).
+      limit      = the threshold on |chi2 - exact_ref| that separates
+                   the two printed verdicts.
+
+    Returns:
+      |chi2 - exact_ref|, the difference the printed verdict reports.
+    """
+    drift = chi2 - frozen_ref
+    delta_exact = abs(chi2 - exact_ref)
+    if delta_exact < limit:
+        verdict = f"agrees at this configuration (|delta chi2| < {limit})"
+    else:
+        verdict = f"does not agree at this configuration (|delta chi2| >= {limit})"
+    # one multi-line f-string; the drift prints at :+.6f (fixed six
+    # decimals, sign always shown)
+    print(
+        f"""
+{'-' * 66}
+EMUL2 ADVISORY: {label}
+  chi2 (this run, emulator)   = {chi2:.6f}
+  frozen emulator reference   = {frozen_ref:.6f}  (drift {drift:+.6f})
+  non-emulated reference      = {exact_ref:.6f}
+  |emulator - non-emulated|   = {delta_exact:.6f}   (threshold: {limit})
+  -> {verdict}
+{'-' * 66}""",
+        flush=True,
+    )
+    return delta_exact
+
+
+def report_emul2_race(
+    label,  # one line naming the emulated configuration
+    fresh,  # chi2 of the point evaluated first on the model
+    tenth,  # chi2 of the same point as the 10th of a row
+):
+    """Print one EMUL2 race check, advisory only.
+
+    Arguments:
+      label = one line naming the emulated configuration.
+      fresh = chi2 of the point evaluated first on the model.
+      tenth = chi2 of the same point as the 10th of a row.
+
+    Returns:
+      |tenth - fresh|, the printed difference. A value above
+      RACE_TOLERANCE is flagged as a possible race or state leak, but
+      nothing fails: the emulator checks only alert.
+    """
+    delta = abs(tenth - fresh)
+    # the a-if-else expression picks the note from the comparison
+    note = ("consistent" if delta < RACE_TOLERANCE
+            else "WARNING: possible race condition or state leak")
+    print(
+        f"""
+{'-' * 66}
+EMUL2 ADVISORY: {label}
+  fresh-model chi2    = {fresh:.8f}
+  10th of 10 in a row = {tenth:.8f}
+  |delta chi2|        = {delta:.8f}   ({note})
+  OMP_NUM_THREADS     = {os.environ.get('OMP_NUM_THREADS')}
+{'-' * 66}""",
+        flush=True,
+    )
+    return delta
+
+
+def report_nonlinear_comparison(
+    label,  # one line naming the example, probe, and mask
+    dchi2s,  # the per-cosmology list from halofit_vs_ee2_dchi2s
+):
+    """Print the Halofit-vs-EE2 sweep as a readable block (advisory).
+
+    One row per cosmology with its drawn parameters and the chi2 of
+    the Halofit vector against the EE2 vector, then the max and the
+    median. There is no pass limit: the caller only checks that
+    every cosmology produced a number.
+
+    Arguments:
+      label  = one line naming the example, probe, and mask.
+      dchi2s = the per-cosmology list from halofit_vs_ee2_dchi2s,
+               index-aligned with NONLINEAR_COMPARISON_POINTS.
+
+    Returns:
+      nothing; the report goes to stdout.
+    """
+    import numpy as np
+
+    print(f"\n==== {label} ====", flush=True)
+    for i, (cosmology, d) in enumerate(
+            zip(NONLINEAR_COMPARISON_POINTS, dchi2s), start=1):
+        print(
+            f"  cosmology {i:2d}: omegam = {cosmology['omegam']:.6f}"
+            f"  ns = {cosmology['ns']:.6f}"
+            f"  As_1e9 = {cosmology['As_1e9']:.6f}"
+            f"   dchi2(HALOFIT vs EE2) = {d:.4f}",
+            flush=True,
+        )
+    print(f"  max dchi2    = {max(dchi2s):.4f}   (advisory; no pass "
+          "limit)", flush=True)
+    print(f"  median dchi2 = {float(np.median(dchi2s)):.4f}",
+          flush=True)
+
+
+def _emulator_baryon_density_allowed(
+    omegab,  # present-day baryon density fraction
+    hubble,  # Hubble constant in km/s/Mpc
+):
+    return 0.035 > omegab * (hubble / 100.0)**2
+
+
+def _emulator_baryon_sample_mask(
+    names,  # sampled parameter column names
+    values,  # sampled values in column order
+    record,  # saved cosmological parameter information
+):
+    coordinates = {}
+    for name in ("omegab", "H0"):
+        if name in names:
+            coordinates[name] = values[..., names.index(name)]
+        elif f"fixed_{name}" in record:
+            coordinates[name] = float(record[f"fixed_{name}"])
+        else:
+            # Analytic fixtures and legacy archives can omit these coordinates.
+            return True
+    return _emulator_baryon_density_allowed(coordinates["omegab"], coordinates["H0"])

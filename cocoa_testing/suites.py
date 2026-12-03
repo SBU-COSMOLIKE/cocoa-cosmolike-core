@@ -1,0 +1,3084 @@
+"""Factories that build the shared test classes for one project.
+
+Every project's test suite runs the same checks on its own survey:
+the test classes are therefore shared code, and this module is where
+they live. Each factory takes a project's cocoa_test_utils module
+(the shim that binds the shared harness in cocoa_testing/harness.py to that
+project's tables) and returns a ready test class closed over it. A
+project's test file binds the class to the module-level name pytest
+collects:
+
+    import cocoa_test_utils as u
+    TestBaryonDrift = u.baryon_drift_suite(u)
+
+The binding changes nothing about collection or test ids: pytest
+finds the class through the module attribute exactly as it found the
+class statement the factory replaced. The docstrings on the classes
+and their methods are the documentation the test reports show, and
+keeping them here keeps them identical across the projects.
+
+What each check means physically is documented once in this
+repository's README (the "shared data-vector checks" section); the
+factories' docstrings describe what runs, not why.
+"""
+
+import os
+import re
+import unittest
+
+from .projection_suites import (
+    _interface,
+    _make_evaluate_model,
+    _native_space,
+    _masked_vector_fn,
+    _ggx_len,
+    _ggl_excluded,
+    _fourier_nlen,
+    photoz_conventions_suite,
+    nonlimber_suite,
+    lowrank_gg_suite,
+    NONLIMBER_TOL_STEP,
+    NONLIMBER_TOL_FKEM_LMAX,
+    NONLIMBER_TOL_SVD_LMAX,
+    NONLIMBER_TOL_CORE_DEFAULTS,
+    NONLIMBER_TOL_SVD_RANK,
+    NONLIMBER_TOL_NOISE_FLOOR,
+    NONLIMBER_TOL_CHANGE_FLOOR,
+    _cube_diagonal_at_one_ell,
+    nonlimber_tolerance_suite,
+    W_GG_SCALE_CUT_KMAX_RANGE,
+    W_GG_SCALE_CUT_KMAX_HIGH,
+    W_GG_SCALE_CUT_ALPHA,
+    W_GG_SCALE_CUT_ENGINES,
+    W_GG_SCALE_CUT_NONLIMBER_RTOL,
+    W_GG_SCALE_CUT_PARTITION_RTOL,
+    W_GG_SCALE_CUT_PARTITION_KMAX,
+    W_GG_SCALE_CUT_LIMBER_RTOL,
+    W_GG_SCALE_CUT_LIMBER_KMAX,
+    W_GG_SCALE_CUT_ELL_CHUNK,
+    _w_gg_scale_cut_kmax,
+    _w_gg_legendre_kernel,
+    w_gg_scale_cut_suite,
+    SS_GS_SCALE_CUT_KMAX_RANGE,
+    SS_GS_SCALE_CUT_KMAX_HIGH,
+    SS_GS_SCALE_CUT_ALPHA,
+    SS_GS_SCALE_CUT_GS_ENGINES,
+    SS_GS_SCALE_CUT_PARTITION_RTOL,
+    SS_GS_SCALE_CUT_PARTITION_KMAX,
+    SS_GS_SCALE_CUT_LIMBER_RTOL,
+    SS_GS_SCALE_CUT_LIMBER_KMAX,
+    SS_GS_SCALE_CUT_REFERENCE_NZ,
+    _ss_gs_scale_cut_kmax,
+    _source_bin_values,
+    _ss_limber_reference,
+    fourier_ss_gs_scale_cut_suite,
+    PAIR_QUADRATURE_FISHER_DCHI2,
+    PAIR_QUADRATURE_FISHER_BAND,
+    PAIR_QUADRATURE_REFERENCE_DCHI2,
+    PAIR_QUADRATURE_FLOOR,
+    PAIR_QUADRATURE_DEEP_FLAG,
+    _pair_block_scores,
+    pair_quadrature_suite,
+)
+
+
+def _chi2_method(
+    u,  # the project's cocoa_test_utils module
+    example,  # the key of u.EXAMPLES the method evaluates
+    number,  # the test number as a string, possibly x-prefixed
+    label,  # the opening of the printed report line, up to the IA model, e.g
+    tatt,  # True for the TATT variant of the frozen point
+):
+    """Build one chi2-vs-frozen-reference test method.
+
+    Arguments:
+      u       = the project's cocoa_test_utils module.
+      example = the key of u.EXAMPLES the method evaluates.
+      number  = the test number as a string, possibly x-prefixed; the
+                prefix stays in the method name and drops out of the
+                printed report.
+      label   = the opening of the printed report line, up to the IA
+                model, e.g. "example1 (cosmic shear".
+      tatt    = True for the TATT variant of the frozen point.
+
+    Returns:
+      the test method, named and documented; example_suite installs
+      it on the class it builds.
+    """
+    ia_key = "tatt" if tatt else "nla"
+    ia_label = "TATT" if tatt else "NLA"
+
+    def test(self):
+        chi2 = u.single_model_chi2(example, tatt=tatt)
+        # reference_chi2.json names each entry <example>_<IA model>
+        ref = self.reference[f"{example}_{ia_key}"]
+        # report_chi2_test prints chi2, the reference, their
+        # difference and the limit; it never asserts (the assertion
+        # follows)
+        u.report_chi2_test(
+            int(number.lstrip("x")),
+            f"{label}, {ia_label}) chi2 vs frozen reference",
+            chi2,
+            ref,
+            u.CHI2_TOLERANCE,
+        )
+        # assertLess(a, b) passes when a < b and fails with msg
+        # otherwise; in that message, :.6f prints fixed six decimals
+        self.assertLess(
+            abs(chi2 - ref),
+            u.CHI2_TOLERANCE,
+            msg=f"chi2 = {chi2:.6f} vs frozen reference {ref:.6f} "
+                f"(|delta| >= {u.CHI2_TOLERANCE})",
+        )
+
+    # the method name carries the test number; pytest and unittest
+    # find the method under this name on the built class
+    test.__name__ = (f"test_{number}_chi2_matches_frozen_reference"
+                     + ("_tatt" if tatt else ""))
+    if tatt:
+        test.__doc__ = (
+            "The chi2 check repeated with the TATT IA model.\n\n"
+            "        TATT replaces the NLA point's zero second-order\n"
+            "        amplitudes with the nonzero values of TATT_POINT,\n"
+            "        so the frozen TATT reference genuinely exercises\n"
+            "        the tidal second-order terms.\n        ")
+    else:
+        test.__doc__ = (
+            "chi2 at the frozen NLA point stays within 0.2 of the "
+            "reference.\n\n"
+            "        u.single_model_chi2 starts one worker, which\n"
+            "        builds the cobaya model (CAMB plus the\n"
+            "        likelihood) from the frozen configuration, checks\n"
+            "        that the frozen point names exactly the\n"
+            "        parameters the model samples, and returns\n"
+            "        chi2 = -2 ln L at that point. The pass limit\n"
+            "        CHI2_TOLERANCE = 0.2 is a chosen regression\n"
+            "        tolerance for every frozen chi2: wide enough for\n"
+            "        compiler and library-version noise, tight enough\n"
+            "        that a code or input change is unlikely to hide\n"
+            "        under it; it is not a physical detectability\n"
+            "        limit. A failure means the code or the frozen\n"
+            "        inputs changed the prediction.\n        ")
+    return test
+
+
+def _race_method(
+    u,  # project test utilities
+    example,  # configuration key in the project examples
+    number,  # identifier used in the test report
+    label,  # description of the probe and model under test
+    tatt,  # activate the tidal-alignment and tidal-torquing model
+):
+    """Build one ten-in-a-row race-check test method.
+
+    Arguments: as in _chi2_method.
+
+    Returns:
+      the test method, named and documented; example_suite installs
+      it on the class it builds.
+    """
+    ia_label = "TATT" if tatt else "NLA"
+
+    def test(self):
+        # with one thread no race can occur: a process that did not
+        # get the 4 threads set at the top of the test file stops here
+        u.assert_omp_threads()
+        # the function returns a (fresh, tenth) pair; the assignment
+        # unpacks it into the two names
+        fresh, tenth = u.ten_in_a_row_chi2(example, tatt=tatt)
+        u.report_race_test(
+            int(number.lstrip("x")),
+            f"{label}, {ia_label}) race check: "
+            "10 cosmologies in a row",
+            fresh,
+            tenth,
+            u.RACE_TOLERANCE,
+        )
+        self.assertLess(
+            abs(tenth - fresh),
+            u.RACE_TOLERANCE,
+            msg=f"10th-in-a-row chi2 = {tenth:.8f} vs fresh "
+                f"{fresh:.8f}",
+        )
+
+    test.__name__ = (f"test_{number}_no_race_condition_ten_in_a_row"
+                     + ("_tatt" if tatt else ""))
+    if tatt:
+        test.__doc__ = ("The race check repeated with the TATT IA "
+                        "model.\n        ")
+    else:
+        test.__doc__ = (
+            "The fiducial as 10th of 10 cosmologies matches a fresh "
+            "run.\n\n"
+            "        u.ten_in_a_row_chi2 starts one worker that\n"
+            "        builds one model and evaluates on it, in order:\n"
+            "        the frozen fiducial point (the fresh value), the\n"
+            "        nine cosmologies of RACE_PERTURBATIONS, and the\n"
+            "        fiducial again, the 10th point of the row.\n"
+            "        The worker captures the actual scored vectors\n"
+            "        and checks every restored entry at rtol=1e-11.\n"
+            "        This separate scalar check uses RACE_TOLERANCE\n"
+            "        = 1e-4. Equal scores alone would not establish\n"
+            "        equal vectors: different residuals can lie on\n"
+            "        the same chi-squared surface. Agreement tests\n"
+            "        this sequence, not every possible race.\n        ")
+    return test
+
+
+def example_suite(
+    u,  # the project's cocoa_test_utils module
+    name,  # the class name to build
+    example,  # the key of u.EXAMPLES the class evaluates
+    label,  # the opening of every printed report line, up to the IA model, e.g
+    numbers,  # the (chi2 test, race test) numbers as strings, e.g
+    tatt_numbers=None,  # the same pair for the TATT variants
+):
+    """Build one frozen-example test class (chi2 + race, maybe TATT).
+
+    Arguments:
+      u            = the project's cocoa_test_utils module.
+      name         = the class name to build; the caller assigns the
+                     class to this same module-level name, which is
+                     what pytest collects, so the test ids do not
+                     change.
+      example      = the key of u.EXAMPLES the class evaluates.
+      label        = the opening of every printed report line, up to
+                     the IA model, e.g. "example1 (cosmic shear".
+      numbers      = the (chi2 test, race test) numbers as strings,
+                     e.g. ("1", "2") or ("x11", "x12"); an x prefix
+                     only keeps unittest's alphabetical ordering
+                     aligned with the numbering (test_11 would sort
+                     before test_2) and drops out of the printed
+                     reports.
+      tatt_numbers = the same pair for the TATT variants, or None for
+                     a configuration without them (the cluster
+                     combinations use no TATT variant).
+
+    Returns:
+      a unittest.TestCase subclass named `name`.
+    """
+    # each helper returns a ready method; the dict keys must equal
+    # the methods' own __name__ for unittest to find and run them
+    methods = [
+        _chi2_method(
+            u,
+            example,
+            numbers[0],
+            label,
+            tatt=False,
+        ),
+        _race_method(
+            u,
+            example,
+            numbers[1],
+            label,
+            tatt=False,
+        ),
+    ]
+    if tatt_numbers is not None:
+        methods.append(_chi2_method(
+            u,
+            example,
+            tatt_numbers[0],
+            label,
+            tatt=True,
+        ))
+        methods.append(_race_method(
+            u,
+            example,
+            tatt_numbers[1],
+            label,
+            tatt=True,
+        ))
+
+    @classmethod
+    def setUpClass(cls):
+        """Move to ROOTDIR, verify the frozen state, load the references."""
+        u.require_cocoa_environment()
+        u.verify_frozen()
+        cls.reference = u.load_reference()
+
+    # the class docstring names the test-number range; int(...) of
+    # the x-stripped strings recovers the printed numbers
+    spanned = [
+        int(n.lstrip("x"))
+        for n in tuple(numbers) + tuple(tatt_numbers or ())
+    ]
+    doc = f"""Tests {min(spanned)}-{max(spanned)}, sharing one frozen-state verification.
+
+    setUpClass runs once before the tests: it moves to ROOTDIR,
+    verifies every frozen file against the SHA-256 manifest (an edited
+    frozen state must fail loudly before any physics runs), and loads
+    the frozen reference chi2 values.
+    """
+
+    # type(name, bases, namespace) builds the class exactly as a
+    # class statement would, with the name chosen at run time
+    namespace = {"__doc__": doc, "setUpClass": setUpClass}
+    for method in methods:
+        namespace[method.__name__] = method
+    return type(
+        name,
+        (unittest.TestCase,),
+        namespace,
+    )
+
+
+def nmodels_file(
+    u,  # the project's cocoa_test_utils module
+    example,  # a key of u.EXAMPLES
+):
+    """Return the path of an example's stored N-random-models vectors.
+
+    generate_frozen_reference.py --nmodels writes the file; the
+    manifest pins it with the rest of frozen/.
+
+    Arguments:
+      u       = the project's cocoa_test_utils module.
+      example = a key of u.EXAMPLES.
+
+    Returns:
+      the path frozen/nmodels_<example>.npz.
+    """
+    return os.path.join(u.FROZEN_DIR, f"nmodels_{example}.npz")
+
+
+def nmodels_current_info(
+    u,  # the project's cocoa_test_utils module
+    example,  # an EXAMPLES key whose provenance names the evaluation YAML
+    high_accuracy=False,  # use all the numerical refinements together
+):
+    """Return the live evaluation of the current-prior N-models check.
+
+    It keeps the example's survey files, parameter prescriptions,
+    physical theory, IA model and MCMC accuracy: the ordinary prediction
+    is the example exactly as its samplers run it. The pushed prediction
+    adds the project's established likelihood accuracy settings and the
+    shared higher CAMB transfer resolution, keeping any numerical CAMB
+    control the example already sets higher.
+
+    Arguments:
+      u = the project's cocoa_test_utils module.
+      example = an EXAMPLES key whose provenance names the evaluation YAML.
+      high_accuracy = use all the numerical refinements together.
+
+    Returns:
+      The fully resolved Cobaya input and the evaluation's fiducial overrides.
+    """
+    from pathlib import Path
+
+    from cobaya.input import update_info
+    from cobaya.yaml import yaml_load_file
+    from .common import HIGH_ACCURACY_CAMB_EXTRA_ARGS
+
+    project = Path(u.TESTS_DIR).parent
+    case = u.EXAMPLES[example]
+    path = project / case["provenance"]
+    info = yaml_load_file(str(path))
+    fiducial = info.pop("sampler")["evaluate"]["override"]
+    info.pop("output", None)
+    info["debug"] = 30
+    info["timing"] = False
+    info["stop_at_error"] = True
+    likelihood = info["likelihood"][case["likelihood"]]
+    likelihood["print_datavector"] = False
+    camb = info["theory"]["camb"]
+    camb["stop_at_error"] = True
+    arguments = camb["extra_args"]
+    if high_accuracy:
+        likelihood.update(u.HIGH_ACCURACY_LIKELIHOOD)
+        # A numerical CAMB control takes the larger of the example's and
+        # the pushed value, so the pushed side never lowers one; the
+        # physics keys of the table (strings, booleans) are copied.
+        for key, value in HIGH_ACCURACY_CAMB_EXTRA_ARGS.items():
+            numeric = isinstance(value, (int, float)) and not isinstance(value, bool)
+            if numeric and key in arguments:
+                arguments[key] = max(arguments[key], value)
+            else:
+                arguments[key] = value
+    return update_info(info), fiducial
+
+
+def nmodels_draw(
+    u,  # the project's cocoa_test_utils module
+    example,  # a key of u.EXAMPLES
+):
+    """Return the fixed N-random-models points of one example.
+
+    The current-prior projects sample every coordinate from the
+    resolved Cobaya prior. Historical suites use their recorded
+    box-draw, hold and amplitude settings. The check and explicit
+    reference generator share this function.
+
+    Arguments:
+      u       = the project's cocoa_test_utils module.
+      example = a key of u.EXAMPLES.
+
+    Returns:
+      (points, held), sampled parameter dictionaries and hold flags.
+    """
+    if getattr(
+        u,
+        "NMODELS_CURRENT_PRIOR",
+        False,
+    ):
+        from .common import draw_nmodels_prior_rows
+
+        info, _ = nmodels_current_info(u=u, example=example)
+        names, values = draw_nmodels_prior_rows(info=info)
+        points = [
+            dict(zip(
+                names,
+                row,
+                strict=True,
+            ))
+            for row in values
+        ]
+        return points, [False] * len(points)
+    return u.nmodels_points(
+        example,
+        box_overrides=getattr(
+            u,
+            "NMODELS_BOX",
+            None,
+        ),
+        hold=getattr(
+            u,
+            "NMODELS_HOLD",
+            None,
+        ),
+        amplitude_cut=getattr(
+            u,
+            "NMODELS_AMPLITUDE_CUT",
+            None,
+        ),
+    )
+
+
+def nmodels_vectors(
+    u,  # the project's cocoa_test_utils module
+    example,  # a key of u.EXAMPLES
+    points,  # the {sampled name: value} points
+    high_accuracy,  # True builds the model with the project's pushed accuracy settings
+    expected_precision=None,  # saved masked inverse covariance
+):
+    """Return the masked theory vector of every point, from one model.
+
+    One cobaya model is built for the whole list and each point costs
+    one evaluation. The compiled interface holds one model at a time,
+    so the default and the high-accuracy vectors come from two
+    separate calls, never from two live models.
+
+    Arguments:
+      u             = the project's cocoa_test_utils module.
+      example       = a key of u.EXAMPLES.
+      points        = the {sampled name: value} points.
+      high_accuracy = True builds the model with the project's pushed
+                      accuracy settings, False with ordinary settings.
+      expected_precision = saved masked inverse covariance. The current-prior
+                           replay checks this before calculating any vectors.
+
+    Returns:
+      (vectors, inv_cov): a (len(points), n) float64 array of masked
+      theory vectors, and the (n, n) masked inverse covariance of the
+      frozen data set.
+
+    Raises:
+      AssertionError when a point and the model disagree on the
+      sampled parameters (the likelihood or theory code changed its
+      parameters since the freeze).
+    """
+    from contextlib import chdir, nullcontext
+    import time
+
+    import numpy as np
+
+    ci = _interface(u)
+    masked_vector = _masked_vector_fn(u, ci)
+    current = getattr(
+        u,
+        "NMODELS_CURRENT_PRIOR",
+        False,
+    )
+    if current:
+        info, _ = nmodels_current_info(
+            u=u,
+            example=example,
+            high_accuracy=high_accuracy,
+        )
+        where = chdir(os.environ["ROOTDIR"])
+    else:
+        info = u.load_frozen_info(
+            example,
+            tatt=False,
+            high_accuracy=high_accuracy,
+        )
+        where = nullcontext()
+    if high_accuracy:
+        label = "high-accuracy"
+    else:
+        label = "default-settings"
+    print(f"  building the {label} model of {example} ...", flush=True)
+    start = time.time()
+    with where, u.make_model(info) as model:
+        print(f"  built in {time.time() - start:.0f} s", flush=True)
+        inv_cov = np.array(ci.get_inv_cov_masked(), dtype="float64")
+        if expected_precision is not None:
+            np.testing.assert_allclose(
+                inv_cov,
+                expected_precision,
+                rtol=1e-10,
+                atol=1e-12,
+            )
+        if current:
+            like_name = u.EXAMPLES[example]["likelihood"]
+            like = model.likelihood[like_name]
+            options = info["likelihood"][like_name]
+            effective = {}
+            for name in u.HIGH_ACCURACY_LIKELIHOOD:
+                effective[name] = getattr(like, name)
+                assert effective[name] == options[name], (
+                    example,
+                    name,
+                    effective[name],
+                )
+            print(f"  native controls {effective}", flush=True)
+        sampled = set(model.parameterization.sampled_params())
+        vectors = []
+        for index, point in enumerate(points):
+            if sampled != set(point):
+                raise AssertionError(
+                    "sampled-parameter set differs from the saved point:\n"
+                    f"  new: {sorted(sampled - set(point))}\n"
+                    f"  gone: {sorted(set(point) - sampled)}",
+                )
+            start = time.time()
+            u.evaluate_chi2(model, point)
+            vector = np.array(masked_vector(), dtype="float64")
+            if vector.shape != (len(inv_cov),) or not np.isfinite(vector).all():
+                raise ValueError(
+                    f"{example} model {index + 1} returned an invalid vector.",
+                )
+            vectors.append(vector)
+            if current and 0 == index:
+                from ctypes import CDLL
+
+                from threadpoolctl import threadpool_info
+
+                _, transfer = model.theory["camb.transfers"].get_CAMB_transfers()
+                params = transfer.Params
+                requested = info["theory"]["camb"]["extra_args"]
+                boost = params.Accuracy.AccuracyBoost
+                spacing = params.Transfer.k_per_logint
+                assert boost == requested["AccuracyBoost"]
+                assert spacing == requested["k_per_logint"]
+                assert params.Transfer.kmax >= requested["kmax"]
+                print(
+                    f"  CAMB boost={boost:g}, k_per_logint={spacing}, "
+                    f"requested/effective kmax={requested['kmax']:g}/"
+                    f"{params.Transfer.kmax:g}",
+                    flush=True,
+                )
+                native_threads = CDLL(ci.__file__).omp_get_max_threads()
+                blas = {
+                    pool["num_threads"]
+                    for pool in threadpool_info()
+                    if "blas" == pool["user_api"]
+                }
+                print(
+                    f"  native OpenMP={native_threads}, BLAS={sorted(blas)}",
+                    flush=True,
+                )
+                expected_threads = int(os.environ["OMP_NUM_THREADS"])
+                assert native_threads == expected_threads and blas == {1}, (
+                    f"{example}: measured OpenMP={native_threads}, BLAS={sorted(blas)}. "
+                    f"Expected OpenMP={expected_threads} and BLAS=[1]."
+                )
+            print(
+                f"  model {index + 1}/{len(points)}: {label} vector "
+                f"({time.time() - start:.1f} s)",
+                flush=True,
+            )
+    return np.array(vectors), inv_cov
+
+
+def _nmodels_figure_dir():
+    """Return the folder the N-random-models figure is written into.
+
+    COCOA_ACCURACY_NMODELS_FIGURES names it. Unset, the figure goes
+    into the system temporary folder, so an ordinary test run changes
+    no project file. The check calls this before evaluating any model,
+    so a wrong folder fails in seconds, not after minutes of models.
+
+    Returns:
+      the folder path.
+
+    Raises:
+      AssertionError when the named folder does not exist.
+    """
+    import tempfile
+
+    figure_dir = os.environ.get("COCOA_ACCURACY_NMODELS_FIGURES", "")
+    if "" == figure_dir:
+        return tempfile.gettempdir()
+    if not os.path.isdir(figure_dir):
+        raise AssertionError(
+            f"COCOA_ACCURACY_NMODELS_FIGURES={figure_dir!r} is not an "
+            "existing folder: create it, or unset the variable to write "
+            "the figure into the system temporary folder",
+        )
+    return figure_dir
+
+
+def _nmodels_figure(
+    u,  # the project's cocoa_test_utils module
+    example,  # configuration key in the project examples
+    points,  # the drawn points, one {name: value} dict per model
+    deltas,  # the per-model delta chi2, in the same order
+    figure_dir,  # the folder of _nmodels_figure_dir
+    seed,  # the seed base of the points
+    limit,  # the delta chi2 of the dashed line
+    held=None,  # results retained from the earlier evaluation
+    case=None,  # None, or the check's label of the example
+):
+    """Draw the N-random-models figure of one example; return its path.
+
+    The file name carries the example and the seed base, so the figure
+    names how to redraw its points. matplotlib is imported here, inside
+    the call, so importing the suites never loads it.
+
+    Arguments:
+      u          = the project's cocoa_test_utils module.
+      example    = the key of u.EXAMPLES the models were drawn for.
+      points     = the drawn points, one {name: value} dict per model.
+      deltas     = the per-model delta chi2, in the same order.
+      figure_dir = the folder of _nmodels_figure_dir.
+      seed       = the seed base of the points.
+      limit      = the delta chi2 of the dashed line.
+      held       = None, or one bool per model: True for a model that
+                   kept the hold list at the frozen point.
+      case       = None, or the check's label of the example (for
+                   instance "example4 (Delta z = 0.2, NLA)"); with the
+                   project name, the number of models and the seed base
+                   it titles the figure.
+
+    Returns:
+      the PNG path.
+    """
+    import matplotlib
+
+    from . import figures
+
+    path = os.path.join(figure_dir,
+                        f"accuracy_nmodels_{example}_seed{seed}.png")
+    if case is None:
+        case = example
+    color_ceiling = figures.NMODELS_COLOR_CEILING
+    data_path = None
+    current = getattr(
+        u,
+        "NMODELS_CURRENT_PRIOR",
+        False,
+    )
+    if current:
+        _, fiducial = nmodels_current_info(u=u, example=example)
+        label = case
+    else:
+        fiducial = u.load_frozen_point(example)
+        project = os.path.basename(os.path.dirname(u.TESTS_DIR))
+        label = (f"{project}, {case.replace('Delta z', 'Δz')}: "
+                 f"{len(points)} models, seed base {seed}")
+    fisher_panel = None
+    reference = u.EXAMPLES[example].get("nmodels_fisher")
+    if reference is not None:
+        fisher_panel = figures.saved_nmodels_fisher_panel(
+            path=os.path.join(u.TESTS_DIR, reference),
+        )
+    if current or fisher_panel is not None:
+        color_ceiling = 1.0
+        data_path = os.path.splitext(path)[0] + ".txt"
+    with matplotlib.rc_context():
+        if current:
+            # Match the other current survey figures without changing the legacy style.
+            matplotlib.rcParams['mathtext.fontset'] = 'stix'
+            matplotlib.rcParams['font.family'] = 'STIXGeneral'
+            matplotlib.rcParams['mathtext.rm'] = 'Bitstream Vera Sans'
+            matplotlib.rcParams['mathtext.it'] = 'Bitstream Vera Sans:italic'
+            matplotlib.rcParams['mathtext.bf'] = 'Bitstream Vera Sans:bold'
+            matplotlib.rcParams['xtick.bottom'] = True
+            matplotlib.rcParams['xtick.top'] = False
+            matplotlib.rcParams['ytick.right'] = False
+            matplotlib.rcParams['axes.edgecolor'] = 'black'
+            matplotlib.rcParams['axes.linewidth'] = '1.0'
+            matplotlib.rcParams['axes.labelsize'] = 'medium'
+            matplotlib.rcParams['axes.grid'] = True
+            matplotlib.rcParams['grid.linewidth'] = '0.0'
+            matplotlib.rcParams['grid.alpha'] = '0.18'
+            matplotlib.rcParams['grid.color'] = 'lightgray'
+            matplotlib.rcParams['legend.labelspacing'] = 0.77
+            matplotlib.rcParams['savefig.bbox'] = 'tight'
+            matplotlib.rcParams['savefig.format'] = 'pdf'
+        figures.random_models_triangle(
+            points=points,
+            deltas=deltas,
+            fiducial=fiducial,
+            path=path,
+            limit=limit,
+            held=held,
+            label=label,
+            colorbarlabel=r"$\Delta\chi^2$",
+            color_ceiling=color_ceiling,
+            data_path=data_path,
+            fisher_panel=fisher_panel,
+        )
+    return path
+
+
+def accuracy_suite(
+    u,  # the project's cocoa_test_utils module
+    name,  # the class name to build
+    checks,  # numerical accuracy cases used to create the test methods
+    knob_scan=None,  # the EXAMPLES key the one-knob-at-a-time scan evaluates
+):
+    """Build the accuracy-advisory class (A-checks, K-scan, N-models).
+
+    Arguments:
+      u               = the project's cocoa_test_utils module.
+      name            = the class name to build; the caller assigns
+                        the class to this same module-level name, so
+                        pytest collects unchanged test ids.
+      checks          = one (method_name, advisory, example, tatt,
+                        label) tuple per A-check: the full collected
+                        method name (e.g. "test_a1_cosmic_shear_nla"),
+                        the printed advisory label (e.g. "A1"), the
+                        key of u.EXAMPLES, the IA-model flag, and the
+                        printed report line (e.g. "example1 (cosmic
+                        shear, NLA)").
+      knob_scan       = the EXAMPLES key the one-knob-at-a-time scan
+                        evaluates (the method
+                        test_a0_one_knob_at_a_time, reading the
+                        "<key>_nla" reference), a tuple of keys for
+                        one scan per example (the first keeps that
+                        name, each further key adds
+                        test_a0_one_knob_at_a_time_<key>), or None
+                        for a project without the scan.
+
+    The N-random-models check (test_ax99_nmodels, one per example) is
+    configured in the project's cocoa_test_utils, which
+    generate_frozen_reference.py --nmodels also reads:
+      NMODELS_EXAMPLES      = (EXAMPLES key, display label) pairs, or
+                              () for a project without the check; the
+                              first keeps the name test_ax99_nmodels,
+                              each further key adds
+                              test_ax99_nmodels_<key>.
+      NMODELS_LIMIT         = None keeps the check advisory (finite
+                              deltas only); a number makes every
+                              model's |delta chi2| stay below it.
+      NMODELS_CURRENT_PRIOR = True uses the corresponding current
+                              evaluation as its samplers run it (CAMB
+                              settings and IA model included) and all
+                              its sampled priors.
+      NMODELS_BOX, NMODELS_HOLD, NMODELS_AMPLITUDE_CUT
+                            = the draw settings of nmodels_points.
+
+    Returns:
+      a unittest.TestCase subclass named `name`.
+    """
+
+    class TestAccuracy(unittest.TestCase):
+        """The advisory accuracy checks, one test method each.
+
+        They share one frozen-state verification (setUpClass) and one
+        implementation (_accuracy_check), which evaluates a
+        configuration in a worker subprocess and prints the report
+        block. For the A-checks and the K scan there is no pass/fail
+        on the size of the delta: how much numerical error an
+        analysis tolerates is a judgment call, so only a broken
+        evaluation fails. The N-random-models check on this class is
+        the exception: with NMODELS_LIMIT set it enforces that bound
+        on every model's delta.
+        """
+
+        # @classmethod is a decorator (a line starting with @ that
+        # wraps the function defined below it): it hands the method
+        # the class itself (cls), not an instance; unittest calls
+        # setUpClass once before the first test of the class
+        @classmethod
+        def setUpClass(cls):
+            """Check the environment and the frozen state once for all tests.
+
+            Runs once, before the first test of the class: it moves
+            to ROOTDIR (the Cocoa/ folder; the frozen configurations
+            name paths relative to it), verifies every frozen file
+            against the SHA-256 manifest (an edited frozen state must
+            fail loudly before any physics runs), and loads the
+            frozen reference chi2 values.
+
+            Arguments:
+              cls = this test class (the classmethod decorator passes
+                    the class itself, not an instance).
+
+            Returns:
+              nothing; cls.reference holds the dictionary of
+              frozen/reference_chi2.json: {"<example>_nla" or
+              "<example>_tatt": reference chi2} plus a "_meta" entry.
+
+            Raises:
+              RuntimeError when ROOTDIR is not set (start_cocoa.sh
+              was not sourced); AssertionError when a frozen file
+              differs from the manifest.
+            """
+            u.require_cocoa_environment()
+            u.verify_frozen()
+            cls.reference = u.load_reference()
+
+        def _accuracy_check(
+            self,
+            check,  # the advisory label (e.g. "A1") for the report
+            example,  # a key of u.EXAMPLES (non-emulated configurations only)
+            tatt,  # activate the tidal-alignment and tidal-torquing model
+            label,  # one line naming the probe and IA model
+        ):
+            """Evaluate one configuration at high accuracy and report.
+
+            u.single_model_chi2(..., high_accuracy=True) starts a
+            worker subprocess (a fresh python process, so no
+            cosmolike state of another model can reach it) that loads
+            the frozen configuration, applies the high-accuracy
+            settings on top of it, builds the cobaya model, evaluates
+            the chi2 at the frozen point, and hands it back as a
+            float. The default-settings value is the frozen
+            reference, so the printed difference is a refinement
+            comparison at the frozen point: the measured sensitivity
+            of the chi2 to pushing every numerical setting under the
+            same physical model. It estimates the defaults' numerical
+            error; the pushed settings are a finer calculation, not
+            the continuum answer.
+
+            Arguments:
+              check   = the advisory label (e.g. "A1") for the
+                        report.
+              example = a key of u.EXAMPLES (non-emulated
+                        configurations only).
+              tatt    = True evaluates the TATT variant against the
+                        TATT-generated data vector, False the NLA
+                        one.
+              label   = one line naming the probe and IA model.
+
+            Returns:
+              nothing; the delta is printed and nothing is asserted.
+            """
+            chi2_high = u.single_model_chi2(
+                example,
+                tatt,
+                high_accuracy=True,
+            )
+            # `"tatt" if tatt else "nla"` picks the reference-key
+            # suffix, the naming the frozen reference file uses
+            suffix = "tatt" if tatt else "nla"
+            default_ref = self.reference[f"{example}_{suffix}"]
+            u.report_accuracy(
+                f"{check}: {label}",
+                chi2_high,
+                default_ref,
+            )
+
+    # the A-check methods: one small closure per roster row, named
+    # by the row's method_name so the collected ids do not change
+    def make_check(
+        check_name,  # test method name
+        advisory,  # identifier in the advisory report
+        example,  # configuration key in the project examples
+        tatt,  # activate the tidal-alignment and tidal-torquing model
+        label,  # probe and configuration shown in the report
+    ):
+        def test(self):
+            self._accuracy_check(
+                advisory,
+                example,
+                tatt,
+                label,
+            )
+        test.__name__ = check_name
+        test.__doc__ = (f"{advisory}: {label}, default vs high "
+                        "accuracy.\n        ")
+        return test
+
+    for row in checks:
+        method = make_check(*row)
+        setattr(
+            TestAccuracy,
+            method.__name__,
+            method,
+        )
+
+    # the K scans: one method per bound example. A single key (a str)
+    # builds the one scan most projects bind; a tuple builds one scan
+    # per listed example, and None builds none (tuple(None or ()) is
+    # the empty tuple).
+    scans = ((knob_scan,) if isinstance(knob_scan, str)
+             else tuple(knob_scan or ()))
+
+    def make_scan(example):
+        def test_a0_one_knob_at_a_time(self):
+            """K scan: each accuracy knob alone (check A0).
+
+            Advisory: each knob's chi2 and its difference to the
+            frozen default reference print as the scan runs, on the
+            NLA configuration the project binds for the scan. A knob
+            whose delta rivals the all-knobs delta is the driver; a
+            knob whose delta explodes (orders of magnitude beyond the
+            others) signals an interface breakdown, not a numerics
+            improvement.
+            """
+            default_ref = self.reference[f"{example}_nla"]
+            print("", flush=True)
+            # each entry is (label, likelihood overrides, camb
+            # overrides); the two _ discard the overrides, only the
+            # label is needed here (the worker looks the knob up
+            # again by its label)
+            for (
+                label,
+                _,
+                _,
+            ) in u.ACCURACY_KNOBS:
+                chi2 = u.single_model_chi2(
+                    example,
+                    False,
+                    knob=label,
+                )
+                # with several scans, each line names its example
+                tag = f"{example}: " if 1 < len(scans) else ""
+                u.report_knob(
+                    tag + label,
+                    chi2,
+                    default_ref,
+                )
+        return test_a0_one_knob_at_a_time
+
+    for k, example in enumerate(scans):
+        method = make_scan(example)
+        method.__name__ = ("test_a0_one_knob_at_a_time" if 0 == k
+                           else f"test_a0_one_knob_at_a_time_{example}")
+        setattr(
+            TestAccuracy,
+            method.__name__,
+            method,
+        )
+
+    # NMODELS_EXAMPLES is a tuple of (example key, display label)
+    # pairs; the generator copies each pair into a plain tuple, and a
+    # project without the constant yields no pairs and no check
+    nmodels_pairs = tuple(
+        tuple(pair)
+        for pair
+                          in getattr(
+                              u,
+                              "NMODELS_EXAMPLES",
+                              (),
+                          )
+    )
+    nmodels_limit = getattr(
+        u,
+        "NMODELS_LIMIT",
+        None,
+    )
+
+    def make_nmodels(
+        nm_example,  # configuration used for the cosmological draws
+        nm_label,  # description shown in the draw report
+    ):
+        def test_ax99_nmodels(self):
+            """N-random-models check at the fixed stress points.
+
+            The A-checks report the measured sensitivity to the
+            pushed accuracy settings at the one frozen fiducial
+            point. This check measures that sensitivity at
+            NMODELS_COUNT fixed points of the designed stress sample
+            (nmodels_points). For each point
+
+                delta chi2 = (v_high - v_default)^T C^-1 (v_high - v_default),
+
+            with v_high the stored vector at the pushed accuracy
+            settings (frozen/nmodels_<example>.npz, written once by
+            generate_frozen_reference.py --nmodels), v_default the
+            vector at the default settings, computed here, and C the
+            frozen covariance. Storing the expensive half keeps the
+            check to one model build and one evaluation per point.
+
+            Model m draws with seed RANDOM_MODEL_SEED + m. Current
+            checks use the full Cobaya prior and historical checks
+            use their recorded stress settings. The test verifies
+            that the points and reference settings match the saved
+            file. Current checks also compare the precision matrix
+            before calculating their ordinary predictions.
+
+            The deltas have to be finite. With NMODELS_LIMIT set,
+            each |delta| must also stay below it; with the limit
+            None the check is advisory. Before the limit applies, the check
+            draws the Omega_m - clustering-amplitude triangle of the
+            points (cocoa_testing_figures.random_models_triangle)
+            into the folder COCOA_ACCURACY_NMODELS_FIGURES names, or
+            the system temporary folder. The ax99 in the method name
+            sorts this check after the A-checks (unittest runs
+            methods in name order).
+            """
+            import json
+            import math
+
+            import numpy as np
+            from cocoa_testing import (
+                RANDOM_MODEL_SEED, report_random_model, report_random_model_summary,
+            )
+
+            path = nmodels_file(u, nm_example)
+            if not os.path.isfile(path):
+                self.skipTest(
+                    f"no stored N-random-models vectors for "
+                    f"{nm_example} (frozen/{os.path.basename(path)}); "
+                    "generate them with generate_frozen_reference.py "
+                    "--nmodels",
+                )
+            # checked before the models run, which take minutes
+            figure_dir = _nmodels_figure_dir()
+            seed = RANDOM_MODEL_SEED
+            points, held = nmodels_draw(u, nm_example)
+            n_models = len(points)
+            print(
+                f"\n  N-random-models check: {n_models} models, "
+                f"{nm_label}, seed base {seed}",
+                flush=True,
+            )
+            nmodels_box = getattr(
+                u,
+                "NMODELS_BOX",
+                None,
+            )
+            nmodels_hold = getattr(
+                u,
+                "NMODELS_HOLD",
+                None,
+            )
+            nmodels_cut = getattr(
+                u,
+                "NMODELS_AMPLITUDE_CUT",
+                None,
+            )
+            if nmodels_box is not None:
+                for box_name in nmodels_box:
+                    box_low, box_high = nmodels_box[box_name]
+                    print(
+                        f"  box override: {box_name} drawn in "
+                        f"[{box_low}, {box_high}]",
+                        flush=True,
+                    )
+            if nmodels_cut is not None:
+                print(
+                    "  amplitude cut: (A_s/A_s,fid)(b_i/b_i,fid)^2 <= "
+                    f"{nmodels_cut:g} in every bin",
+                    flush=True,
+                )
+            if nmodels_hold is not None:
+                print(
+                    "  odd models hold at the fiducial: "
+                    f"{', '.join(nmodels_hold)}",
+                    flush=True,
+                )
+
+            # the stored vectors must belong to these points and to
+            # today's high-accuracy configuration
+            stored = np.load(path, allow_pickle=False)
+            regenerate = ("regenerate the stored vectors with "
+                          "generate_frozen_reference.py --nmodels")
+            self.assertEqual(int(stored["seed"]), seed)
+            names = []
+            for name in stored["names"]:
+                names.append(str(name))
+            self.assertEqual(
+                names,
+                sorted(points[0]),
+                msg="the stored points have other parameters than "
+                    f"today's draw; {regenerate}",
+            )
+            values = np.zeros((n_models, len(names)))
+            for index in range(n_models):
+                for column in range(len(names)):
+                    values[index, column] = points[index][names[column]]
+            self.assertTrue(
+                np.array_equal(values, stored["values"]),
+                msg="the stored points differ from today's draw (the "
+                    "prior, the draw settings or the fiducial "
+                    f"changed); {regenerate}",
+            )
+            expected_precision = None
+            if getattr(
+                u,
+                "NMODELS_CURRENT_PRIOR",
+                False,
+            ):
+                pushed, _ = nmodels_current_info(
+                    u=u,
+                    example=nm_example,
+                    high_accuracy=True,
+                )
+                configuration = json.dumps(pushed, sort_keys=True)
+                self.assertEqual(
+                    str(stored["pushed_configuration"]),
+                    configuration,
+                    msg=f"the pushed reference configuration changed; {regenerate}",
+                )
+                expected_precision = stored["precision"]
+            else:
+                self.assertEqual(
+                    str(stored["config_hash"]),
+                    u.nmodels_config_hash(nm_example),
+                    msg=f"the pushed reference configuration changed; {regenerate}",
+                )
+            high_vectors = stored["vectors"]
+            stored.close()
+            self.assertTrue(2 == high_vectors.ndim and len(high_vectors) == n_models)
+            self.assertTrue(np.isfinite(high_vectors).all())
+
+            default_vectors, inv_cov = nmodels_vectors(
+                u,
+                nm_example,
+                points,
+                high_accuracy=False,
+                expected_precision=expected_precision,
+            )
+            self.assertEqual(
+                high_vectors.shape,
+                default_vectors.shape,
+                msg="the stored vectors have another length than "
+                    f"today's masked data vector; {regenerate}",
+            )
+            deltas = []
+            for index in range(n_models):
+                difference = high_vectors[index] - default_vectors[index]
+                delta = float(difference @ inv_cov @ difference)
+                report_random_model(
+                    index,
+                    n_models,
+                    points[index],
+                    delta,
+                )
+                deltas.append(delta)
+            # enumerate pairs each delta with its position, counted
+            # from 0, so a broken model is named by number
+            for index, delta in enumerate(deltas):
+                # advisory: the size of the delta is a judgment
+                # call, but a non-finite one means the evaluation
+                # itself broke
+                self.assertTrue(
+                    math.isfinite(delta) and 0.0 <= delta,
+                    msg=f"model {index}: invalid delta chi2 "
+                        f"{delta!r}",
+                )
+            report_random_model_summary(deltas)
+            if nmodels_hold is not None:
+                drawn_deltas = []
+                held_deltas = []
+                for index in range(n_models):
+                    if held[index]:
+                        held_deltas.append(deltas[index])
+                    else:
+                        drawn_deltas.append(deltas[index])
+                print("  models drawn across the prior:", flush=True)
+                report_random_model_summary(drawn_deltas)
+                if 0 < len(held_deltas):
+                    print(
+                        "  models holding "
+                        f"{', '.join(nmodels_hold)} at the fiducial:",
+                        flush=True,
+                    )
+                    report_random_model_summary(held_deltas)
+            # drawn before the limit applies, so a failing run still
+            # shows where in the prior its deltas sit; an advisory
+            # check draws the 0.2 band of the reference tests
+            if nmodels_limit is not None:
+                figure_limit = nmodels_limit
+            else:
+                figure_limit = u.CHI2_TOLERANCE
+            figure_path = _nmodels_figure(
+                u,
+                example=nm_example,
+                points=points,
+                deltas=deltas,
+                figure_dir=figure_dir,
+                seed=seed,
+                limit=figure_limit,
+                held=held,
+                case=nm_label,
+            )
+            print(f"  N-random-models figure: {figure_path}",
+                  flush=True)
+            if nmodels_limit is not None:
+                # the comprehension collects the (index, delta) pair
+                # of every model at or over the limit, so the failure
+                # message names each offending model and its seed
+                above = [
+                    (index, delta)
+                    for index, delta
+                         in enumerate(deltas)
+                    if abs(delta) >= nmodels_limit
+                ]
+                self.assertFalse(
+                    above,
+                    msg="models with |delta chi2| >= "
+                        f"{nmodels_limit}: " + ", ".join(
+                            f"{index} (seed {seed + index}): "
+                            f"{delta:+.4f}"
+                            for index, delta in above
+                        ),
+                )
+
+        return test_ax99_nmodels
+
+    for k, (nm_example, nm_label) in enumerate(nmodels_pairs):
+        method = make_nmodels(nm_example, nm_label)
+        method.__name__ = ("test_ax99_nmodels" if 0 == k
+                           else f"test_ax99_nmodels_{nm_example}")
+        setattr(
+            TestAccuracy,
+            method.__name__,
+            method,
+        )
+
+    # rename the class last; type(name, ...) is not needed because
+    # the class statement above already built it, so only the two
+    # name attributes change
+    TestAccuracy.__name__ = name
+    TestAccuracy.__qualname__ = name
+    return TestAccuracy
+
+
+def fastpt_reference_suite(
+    u,  # the project's cocoa_test_utils module
+    name,  # the class name to build
+    cases,  # FAST-PT configurations and reference vectors to test
+):
+    """Build the FASTPT frozen-reference class (TATT via python FAST-PT).
+
+    Arguments:
+      u     = the project's cocoa_test_utils module.
+      name  = the class name to build (assigned by the caller to the
+              same module-level name, so test ids do not change).
+      cases = one (method_name, number, example, label) tuple per
+              check: the collected method name, the printed test
+              number, the key of u.EXAMPLES (one that carries a
+              frozen FASTPT reference), and the full report line,
+              e.g. "example1 (cosmic shear, TATT+FASTPT) chi2 vs
+              frozen reference".
+
+    Returns:
+      a unittest.TestCase subclass named `name`.
+    """
+
+    class TestFastptReference(unittest.TestCase):
+        """The FASTPT TATT checks, sharing one frozen-state verification.
+
+        Each check evaluates the frozen TATT point with the python
+        FAST-PT package (IA_code: 1) instead of the built-in cfastpt,
+        compares the chi2 with its own frozen FASTPT reference under
+        the usual CHI2_TOLERANCE rule, and prints the frozen
+        FASTPT-minus-CFASTPT difference next to it, so a numerics
+        change in either implementation is visible at a glance.
+        """
+
+        @classmethod
+        def setUpClass(cls):
+            """Move to ROOTDIR, verify the frozen state, load the references."""
+            u.require_cocoa_environment()
+            u.verify_frozen()
+            cls.reference = u.load_reference()
+
+        def _run_fastpt_case(
+            self,
+            number,  # the test number shown in the report header
+            example,  # a key of u.EXAMPLES
+            label,  # one line naming the example and probe
+        ):
+            """Evaluate one FASTPT TATT case against its frozen reference.
+
+            Arguments:
+              number  = the test number shown in the report header.
+              example = a key of u.EXAMPLES.
+              label   = one line naming the example and probe.
+
+            Returns:
+              nothing; the assertion fails the test when
+              |chi2 - ref| >= CHI2_TOLERANCE.
+            """
+            chi2 = u.single_model_chi2(
+                example,
+                tatt=True,
+                fastpt=True,
+            )
+            ref = self.reference[f"{example}_tatt_fastpt"]
+            cfastpt_ref = self.reference[f"{example}_tatt"]
+            u.report_fastpt_test(
+                number,
+                label,
+                chi2,
+                ref,
+                cfastpt_ref,
+                u.CHI2_TOLERANCE,
+            )
+            frozen_diff = self.reference[
+                f"{example}_fastpt_minus_cfastpt"]
+            # the + in :+.6f forces a sign, so the direction of the
+            # frozen difference always shows
+            print(
+                "  frozen FASTPT - CFASTPT difference = "
+                f"{frozen_diff:+.6f}",
+                flush=True,
+            )
+            self.assertLess(
+                abs(chi2 - ref),
+                u.CHI2_TOLERANCE,
+                msg=f"FASTPT chi2 = {chi2:.6f} vs frozen reference "
+                    f"{ref:.6f} (|delta| >= {u.CHI2_TOLERANCE})",
+            )
+
+    def make_case(
+        method_name,  # Python method name generated for this check
+        number,  # identifier used in the test report
+        example,  # configuration key in the project examples
+        label,  # description of the FAST-PT reference comparison
+    ):
+        def test(self):
+            self._run_fastpt_case(
+                number,
+                example,
+                label,
+            )
+        test.__name__ = method_name
+        test.__doc__ = (f"{example} TATT with python FAST-PT stays "
+                        "on its reference.\n        ")
+        return test
+
+    for row in cases:
+        method = make_case(*row)
+        setattr(
+            TestFastptReference,
+            method.__name__,
+            method,
+        )
+    TestFastptReference.__name__ = name
+    TestFastptReference.__qualname__ = name
+    return TestFastptReference
+
+
+def fastpt_sweep_suite(
+    u,  # the project's cocoa_test_utils module
+    name,  # the class name to build
+    cases,  # configurations and parameter sweeps to compare
+):
+    """Build the CFASTPT-vs-FASTPT sweep class.
+
+    Arguments:
+      u     = the project's cocoa_test_utils module.
+      name  = the class name to build (assigned by the caller to the
+              same module-level name, so test ids do not change).
+      cases = one (method_name, number, example, label) tuple per
+              sweep: the collected method name, the printed test
+              number, the key of u.EXAMPLES, and the opening of the
+              report line up to the IA model, e.g. "example2 (3x2pt".
+
+    Returns:
+      a unittest.TestCase subclass named `name`.
+    """
+
+    class TestFastptSweep(unittest.TestCase):
+        """The direct CFASTPT-vs-FASTPT comparison, one sweep per probe.
+
+        Each sweep evaluates the project's hard-coded points across
+        the intrinsic-alignment prior (u.FASTPT_COMPARISON_POINTS,
+        cosmology fixed at the frozen fiducial) three times: with
+        cfastpt, with FASTPT at the converged two-grid defaults, and
+        with FASTPT at the doubled boosts. The CFASTPT vector is the
+        fiducial of each point, so the pass rule is the chi2 of the
+        FASTPT(low) vector against it (delta^T C^-1 delta), under
+        u.FASTPT_COMPARISON_TOLERANCE; FASTPT(high)'s deviation
+        prints as the advisory grid response. The sweeps read the
+        --high and --mask options (conftest.py). setUpClass loads no
+        reference chi2: these tests compare the two implementations
+        against each other, so the frozen state only supplies the
+        configuration and the data files.
+        """
+
+        @classmethod
+        def setUpClass(cls):
+            """Move to ROOTDIR and verify the frozen state, once per class."""
+            u.require_cocoa_environment()
+            u.verify_frozen()
+
+    def make_sweep(
+        method_name,  # Python method name generated for this check
+        number,  # identifier used in the test report
+        example,  # configuration key in the project examples
+        label,  # description of the numerical sweep
+    ):
+        def test(self):
+            # the conftest copies the --high command line option into
+            # this variable; .get with the "0" default keeps a run
+            # outside pytest on the default settings unless the
+            # variable is exported by hand
+            high = "1" == os.environ.get("COCOA_FASTPT_HIGH", "0")
+            setting = "high accuracy" if high else "default settings"
+            mask = os.environ.get("COCOA_FASTPT_MASK", "frozen")
+            (
+                chi2_cfastpt,
+                chi2_fastpt_low,
+                chi2_fastpt_high,
+                dchi2_low,
+                dchi2_high,
+            ) = u.cfastpt_vs_fastpt_chi2s(
+                example,
+                high=high,
+                mask=mask,
+            )
+            largest = u.report_fastpt_comparison(
+                number,
+                f"{label}, TATT, camb/cosmolike {setting}, "
+                f"mask {mask}): CFASTPT vs FASTPT at 30 "
+                "hard-coded points",
+                chi2_cfastpt,
+                chi2_fastpt_low,
+                chi2_fastpt_high,
+                dchi2_low,
+                dchi2_high,
+                u.FASTPT_COMPARISON_TOLERANCE,
+            )
+            self.assertLess(
+                largest,
+                u.FASTPT_COMPARISON_TOLERANCE,
+                msg="max chi2 of the FASTPT(low)-vs-CFASTPT "
+                    f"data-vector difference = {largest:.6f} over "
+                    f"the comparison points ({setting}); limit "
+                    f"{u.FASTPT_COMPARISON_TOLERANCE}",
+            )
+        test.__name__ = method_name
+        test.__doc__ = (f"{example}: cfastpt and FASTPT agree at the "
+                        "30 IA points.\n        ")
+        return test
+
+    for row in cases:
+        method = make_sweep(*row)
+        setattr(
+            TestFastptSweep,
+            method.__name__,
+            method,
+        )
+    TestFastptSweep.__name__ = name
+    TestFastptSweep.__qualname__ = name
+    return TestFastptSweep
+
+
+def ee2_suite(
+    u,  # the project's cocoa_test_utils module
+    name,  # the class name to build
+    race,  # optional thread-consistency check specification
+    original=None,  # optional original prediction comparison
+):
+    """Build the EuclidEmulator2 class (race check, maybe original).
+
+    Arguments:
+      u        = the project's cocoa_test_utils module.
+      name     = the class name to build (assigned by the caller to
+                 the same module-level name, so test ids do not
+                 change).
+      race     = a (method_name, number, example, label) tuple for
+                 the EE2 race check, label up to " race check", e.g.
+                 "example1 (cosmic shear, NLA+EE2)".
+      original = a (method_name, number, example) tuple enabling the
+                 comparison of the installed, modified EE2 against
+                 the pre-modification build (u.EE2_ORIGINAL_COMMIT),
+                 or None for a project without that check.
+
+    Returns:
+      a unittest.TestCase subclass named `name`.
+    """
+
+    class TestEE2(unittest.TestCase):
+        """The EuclidEmulator2 checks, sharing one frozen-state verification.
+
+        setUpClass loads no reference chi2: the original-vs-modified
+        check compares the two EE2 builds against each other and the
+        race check compares one build against itself, so the frozen
+        state only supplies the configuration and the data files.
+        """
+
+        @classmethod
+        def setUpClass(cls):
+            """Move to ROOTDIR and verify the frozen state, once per class."""
+            u.require_cocoa_environment()
+            u.verify_frozen()
+
+    (
+        race_name,
+        race_number,
+        race_example,
+        race_label,
+    ) = race
+
+    def race_test(self):
+        """The fiducial with EE2 as 10th of 10 matches a fresh run.
+
+        EE2's OpenMP-threaded compute runs inside every evaluation
+        of the row, so a thread race or leaked state in it moves
+        the second fiducial value.
+        """
+        u.assert_omp_threads()
+        fresh, tenth = u.ten_in_a_row_chi2(
+            race_example,
+            tatt=False,
+            ee2=True,
+        )
+        u.report_race_test(
+            race_number,
+            f"{race_label} race check: 10 cosmologies in a row",
+            fresh,
+            tenth,
+            u.RACE_TOLERANCE,
+        )
+        self.assertLess(
+            abs(tenth - fresh),
+            u.RACE_TOLERANCE,
+            msg=f"10th-in-a-row chi2 = {tenth:.8f} vs fresh "
+                f"{fresh:.8f}",
+        )
+
+    race_test.__name__ = race_name
+    setattr(
+        TestEE2,
+        race_name,
+        race_test,
+    )
+
+    if original is not None:
+        (
+            orig_name,
+            orig_number,
+            orig_example,
+        ) = original
+
+        def original_test(self):
+            """The modified EE2 reproduces the original's data vectors.
+
+            The per-cosmology delta chi2 of the pre-modification
+            build against the installed one, at the ten shared
+            cosmologies, must stay below CHI2_TOLERANCE (0.2), the
+            band of the reference tests.
+            """
+            try:
+                dchi2s = u.ee2_original_vs_cocoa_dchi2s(orig_example)
+            except RuntimeError as error:
+                # a shallow local clone cannot supply the original
+                # commit; that is an installation limitation, not an
+                # EE2 regression
+                self.skipTest(str(error))
+            print(
+                f"\n==== test {orig_number}: modified EE2 vs "
+                f"original EE2 ({orig_example}, NLA, 10 "
+                "cosmologies) ====",
+                flush=True,
+            )
+            for i, d in enumerate(dchi2s, start=1):
+                print(f"  cosmology {i:2d}: dchi2 = {d:.8f}",
+                      flush=True)
+            largest = max(dchi2s)
+            print(
+                f"  max dchi2 = {largest:.8f}   (limit: < "
+                f"{u.CHI2_TOLERANCE})",
+                flush=True,
+            )
+            self.assertLess(
+                largest,
+                u.CHI2_TOLERANCE,
+                msg=f"max dchi2 of the original-vs-modified EE2 data "
+                    f"vectors = {largest:.8f} over the ten "
+                    f"cosmologies (limit {u.CHI2_TOLERANCE})",
+            )
+
+        original_test.__name__ = orig_name
+        setattr(
+            TestEE2,
+            orig_name,
+            original_test,
+        )
+
+    TestEE2.__name__ = name
+    TestEE2.__qualname__ = name
+    return TestEE2
+
+
+def nonlinear_suite(
+    u,  # the project's cocoa_test_utils module
+    name,  # the class name to build
+    cases,  # nonlinear-spectrum configurations to check
+):
+    """Build the Halofit-vs-EuclidEmulator2 advisory class.
+
+    Arguments:
+      u     = the project's cocoa_test_utils module.
+      name  = the class name to build (assigned by the caller to the
+              same module-level name, so test ids do not change).
+      cases = one (method_name, advisory, example, label) tuple per
+              check: the collected method name, the printed advisory
+              label (e.g. "NL1"), the key of u.EXAMPLES, and the
+              opening of the report line up to the IA model, e.g.
+              "example1 (cosmic shear".
+
+    Returns:
+      a unittest.TestCase subclass named `name`.
+    """
+
+    class TestNonlinear(unittest.TestCase):
+        """Halofit scored against EE2, one advisory check per probe.
+
+        Each check evaluates the probe's data vector with both
+        nonlinear-P(k) sources at the ten fixed cosmologies of
+        u.NONLINEAR_COMPARISON_POINTS and reports, per cosmology, the
+        chi2 of the Halofit vector against the EE2 vector (the EE2
+        vector is that cosmology's fiducial, so the baseline is zero
+        by construction). Advisory: the printed report is the
+        product, and the only assertion is structural. The checks
+        read the --mask option (conftest.py). setUpClass loads no
+        reference chi2: the frozen state only supplies the
+        configuration and the data files.
+        """
+
+        @classmethod
+        def setUpClass(cls):
+            """Move to ROOTDIR and verify the frozen state, once per class."""
+            u.require_cocoa_environment()
+            u.verify_frozen()
+
+    def make_check(
+        method_name,  # Python method name generated for this check
+        advisory,  # identifier in the advisory report
+        example,  # configuration key in the project examples
+        label,  # description of the nonlinear-spectrum comparison
+    ):
+        def test(self):
+            mask = os.environ.get("COCOA_FASTPT_MASK", "frozen")
+            dchi2s = u.halofit_vs_ee2_dchi2s(example, mask=mask)
+            u.report_nonlinear_comparison(
+                f"{advisory}: {label}, NLA, mask {mask}): HALOFIT "
+                "vs EE2 at 10 fixed cosmologies",
+                dchi2s,
+            )
+            self.assertEqual(len(dchi2s),
+                             len(u.NONLINEAR_COMPARISON_POINTS))
+        test.__name__ = method_name
+        test.__doc__ = (f"{advisory}: Halofit scored against EE2 at "
+                        "ten cosmologies, advisory.\n        ")
+        return test
+
+    for row in cases:
+        method = make_check(*row)
+        setattr(
+            TestNonlinear,
+            method.__name__,
+            method,
+        )
+    TestNonlinear.__name__ = name
+    TestNonlinear.__qualname__ = name
+    return TestNonlinear
+
+
+def baryon_accuracy_suite(u):
+    """Build the BF0-BF7 baryonic-feedback accuracy class for a project.
+
+    Arguments:
+      u = the project's cocoa_test_utils module. The class reads its
+          BARYON_METHODS labels, ACCURACY_KNOBS table and
+          baryon_accuracy_delta through it, so the returned class is
+          bound to that project's frozen state and tables.
+
+    Returns:
+      a unittest.TestCase subclass; the caller assigns it to the name
+      TestBaryonAccuracyAdvisory so pytest collects it with the same
+      test ids as before the factory existed.
+    """
+
+    class TestBaryonAccuracyAdvisory(unittest.TestCase):
+        """Advisory checks BF0-BF7: accuracy with baryonic feedback on.
+
+        Each check evaluates this project's example1 configuration
+        (cosmic shear, NLA) with the bfmt theory block computing one
+        feedback method, and reports
+
+            delta chi2 = chi2(high accuracy) - chi2(default)
+
+        against a vector the default-settings model generated on the
+        fly (so the default chi2 is zero by construction and nothing
+        is stored in frozen/). The delta is advisory: only a
+        non-finite value fails. BF0 additionally runs the
+        one-knob-at-a-time scan with the Akino SP(k) method on, so a
+        large delta names the knob causing it.
+
+        setUpClass runs once: it moves to ROOTDIR and verifies every
+        frozen file against the SHA-256 manifest before any physics
+        runs.
+        """
+
+        @classmethod
+        def setUpClass(cls):
+            """Move to ROOTDIR and verify the frozen state, once per class."""
+            u.require_cocoa_environment()
+            u.verify_frozen()
+
+        def _baryon_accuracy_check(
+            self,
+            name,  # the advisory label (BF1-BF7) for the report
+            baryon,  # a label of cocoa_test_utils.BARYON_METHODS
+            label,  # one line naming the feedback method
+        ):
+            """Print the default-vs-high-accuracy delta with one method on.
+
+            Arguments:
+              name   = the advisory label (BF1-BF7) for the report.
+              baryon = a label of cocoa_test_utils.BARYON_METHODS.
+              label  = one line naming the feedback method.
+
+            Returns:
+              nothing; only a non-finite delta fails the check.
+            """
+            # the default chi2 is zero by construction (the default
+            # model produced the very vector it is compared with), so
+            # the pushed evaluation's chi2 is the delta; only that is
+            # printed
+            delta = u.baryon_accuracy_delta(baryon)
+            # delta == delta is False only for NaN (NaN compares
+            # unequal to itself); with the infinity check, the
+            # assertion demands a finite delta
+            self.assertTrue(
+                delta == delta and abs(delta) != float("inf"),
+                f"{name}: non-finite delta",
+            )
+            print(
+                f"""
+{'-' * 66}
+ACCURACY: {name}: {label}
+  delta chi2 (high-default) = {delta:+.6f}
+{'-' * 66}""",
+                flush=True,
+            )
+
+        def test_bf0_one_knob_at_a_time(self):
+            """BF0: each accuracy knob alone, Akino SP(k) feedback on.
+
+            Advisory: the same K-scan as test_accuracy.py, with the
+            bfmt block computing the Akino SP(k) suppression and the
+            chi2 measured against that method's own generated vector.
+            A knob whose delta rivals the all-knobs delta of BF2 is
+            the driver of the numerical error under feedback.
+            """
+            print("", flush=True)
+            # each entry is (label, likelihood overrides, camb
+            # overrides); the two _ discard the tables, which
+            # baryon_accuracy_delta looks up again by label
+            for (
+                label,
+                _,
+                _,
+            ) in u.ACCURACY_KNOBS:
+                # each knob's chi2 against the on-the-fly vector is
+                # its delta (the default against that vector is zero)
+                delta = u.baryon_accuracy_delta("spk akino", knob=label)
+                print(f"  KNOB {label:30s} delta chi2 = {delta:+12.6f}",
+                      flush=True)
+
+        def test_bf1_spk_power_law(self):
+            """BF1: SP(k) with the power-law fb relation."""
+            self._baryon_accuracy_check(
+                "BF1",
+                "spk power law",
+                "SP(k), power-law fb relation",
+            )
+
+        def test_bf2_spk_akino(self):
+            """BF2: SP(k) with the Akino et al. 2022 fb relation."""
+            self._baryon_accuracy_check(
+                "BF2",
+                "spk akino",
+                "SP(k), Akino et al. 2022",
+            )
+
+        def test_bf3_spk_double_power_law(self):
+            """BF3: SP(k) with the double power-law fb relation."""
+            self._baryon_accuracy_check(
+                "BF3",
+                "spk double power law",
+                "SP(k), double power-law fb relation",
+            )
+
+        def test_bf4_bcemu(self):
+            """BF4: BCEmu."""
+            self._baryon_accuracy_check(
+                "BF4",
+                "bcemu",
+                "BCEmu",
+            )
+
+        def test_bf5_flamingo(self):
+            """BF5: FlamingoBaryonResponseEmulator."""
+            self._baryon_accuracy_check(
+                "BF5",
+                "flamingo",
+                "FlamingoBaryonResponseEmulator",
+            )
+
+        def test_bf6_baccoemu(self):
+            """BF6: BACCOemu."""
+            self._baryon_accuracy_check(
+                "BF6",
+                "baccoemu",
+                "BACCOemu",
+            )
+
+        def test_bf7_bcemu2025(self):
+            """BF7: BCemu2025."""
+            self._baryon_accuracy_check(
+                "BF7",
+                "bcemu2025",
+                "BCemu2025",
+            )
+
+    return TestBaryonAccuracyAdvisory
+
+
+def baryon_drift_suite(u):
+    """Build the BD1-BD7 baryonic-feedback drift class for a project.
+
+    Arguments:
+      u = the project's cocoa_test_utils module. The class reads its
+          BARYON_METHODS labels, CHI2_TOLERANCE and baryon_drift_chi2
+          through it, so the returned class is bound to that
+          project's frozen state and tables.
+
+    Returns:
+      a unittest.TestCase subclass; the caller assigns it to the name
+      TestBaryonDrift so pytest collects it with the same test ids as
+      before the factory existed.
+    """
+
+    class TestBaryonDrift(unittest.TestCase):
+        """Drift tests BD1-BD7: the feedback pipeline against its freeze.
+
+        Each test evaluates this project's example1 configuration
+        (cosmic shear, NLA) with the bfmt theory block computing one
+        feedback method, against that method's frozen data vector
+        (written at freeze time by generate_frozen_reference.py
+        --baryons, when the chi2 against it was zero by
+        construction). The assertion chi2 <= CHI2_TOLERANCE therefore
+        pins the whole feedback pipeline: a failure means cosmolike
+        or the bfmt theory block changed its prediction since the
+        freeze. The accuracy checks (BF) regenerate their vector per
+        run and can never see drift; these tests hold the frozen
+        vector still, so they measure drift and nothing else.
+
+        setUpClass runs once: it moves to ROOTDIR and verifies every
+        frozen file against the SHA-256 manifest before any physics
+        runs.
+        """
+
+        @classmethod
+        def setUpClass(cls):
+            """Move to ROOTDIR and verify the frozen state, once per class."""
+            u.require_cocoa_environment()
+            u.verify_frozen()
+
+        def _baryon_drift_check(
+            self,
+            name,  # the test label (BD1-BD7) for the report
+            baryon,  # a label of cocoa_test_utils.BARYON_METHODS
+            label,  # one line naming the feedback method
+        ):
+            """Check one method's chi2 against its frozen feedback vector.
+
+            Arguments:
+              name   = the test label (BD1-BD7) for the report.
+              baryon = a label of cocoa_test_utils.BARYON_METHODS.
+              label  = one line naming the feedback method.
+
+            Returns:
+              nothing; the assertion fails when the chi2 exceeds
+              CHI2_TOLERANCE.
+            """
+            chi2 = u.baryon_drift_chi2(baryon)
+            print(
+                f"""
+{'-' * 66}
+DRIFT: {name}: {label}
+  chi2 against the frozen feedback vector = {chi2:.6f}
+  (zero at freeze time; tolerance {u.CHI2_TOLERANCE})
+{'-' * 66}""",
+                flush=True,
+            )
+            self.assertLessEqual(
+                chi2,
+                u.CHI2_TOLERANCE,
+                f"{name}: chi2 {chi2:.6f} exceeds the tolerance "
+                f"{u.CHI2_TOLERANCE}; cosmolike or the bfmt theory "
+                "block changed its prediction since the freeze",
+            )
+
+        def test_bd1_spk_power_law(self):
+            """BD1: SP(k) with the power-law fb relation."""
+            self._baryon_drift_check(
+                "BD1",
+                "spk power law",
+                "SP(k), power-law fb relation",
+            )
+
+        def test_bd2_spk_akino(self):
+            """BD2: SP(k) with the Akino et al. 2022 fb relation."""
+            self._baryon_drift_check(
+                "BD2",
+                "spk akino",
+                "SP(k), Akino et al. 2022",
+            )
+
+        def test_bd3_spk_double_power_law(self):
+            """BD3: SP(k) with the double power-law fb relation."""
+            self._baryon_drift_check(
+                "BD3",
+                "spk double power law",
+                "SP(k), double power-law fb relation",
+            )
+
+        def test_bd4_bcemu(self):
+            """BD4: BCEmu."""
+            self._baryon_drift_check(
+                "BD4",
+                "bcemu",
+                "BCEmu",
+            )
+
+        def test_bd5_flamingo(self):
+            """BD5: FlamingoBaryonResponseEmulator."""
+            self._baryon_drift_check(
+                "BD5",
+                "flamingo",
+                "FlamingoBaryonResponseEmulator",
+            )
+
+        def test_bd6_baccoemu(self):
+            """BD6: BACCOemu."""
+            self._baryon_drift_check(
+                "BD6",
+                "baccoemu",
+                "BACCOemu",
+            )
+
+        def test_bd7_bcemu2025(self):
+            """BD7: BCemu2025."""
+            self._baryon_drift_check(
+                "BD7",
+                "bcemu2025",
+                "BCemu2025",
+            )
+
+    return TestBaryonDrift
+
+
+# ---- the sector-ladder cache checks -----------------------------------------
+
+# Sector membership by sampled-parameter name. re.compile builds a
+# regular-expression matcher: ^(a|b)$ matches exactly the names a or
+# b, "_A1_|_A2_" matches a name containing either text, and "_M[0-9]+$"
+# a name ending in _M plus digits. _ladder_sector_of returns the first
+# sector whose pattern matches, so the order matters and "other" (the
+# pattern "." matches any name) collects the rest. "fog" holds the
+# finger-of-god velocity dispersions of spectroscopic samples. A sector
+# outside the suite's phases (by default bias, fog and other) moves only
+# in the scramble step.
+LADDER_SECTORS = (
+    ("cosmo",
+     re.compile(r"^(As_1e9|H0|ns|omegab|omegam|mnu|w|w0pwa)$")),
+    ("ia", re.compile(r"_A1_|_A2_|_BTA_")),
+    ("dz_source", re.compile(r"_DZ_S")),
+    ("dz_lens", re.compile(r"_DZ_L")),
+    ("nz_source_modes", re.compile(r"_U_S[0-9]+$")),
+    ("nz_lens_modes", re.compile(r"_U_L[0-9]+_[0-9]+$")),
+    ("m", re.compile(r"_M[0-9]+$")),
+    ("bias", re.compile(r"_B1_|_B2_|_BMAG_")),
+    ("fog", re.compile(r"_SIGV_")),
+    ("other", re.compile(r".")),
+)
+
+# Ladder phases (the default sector order of the forward walk; a
+# project passes its own through cache_ladder_suite) and the per-step
+# offsets: parameter value = fiducial + step * delta, deterministic.
+# A key of LADDER_DELTAS is either an exact parameter name (a string)
+# or a compiled pattern matched against the names. The offsets are
+# small moves inside the priors that still change the data vector
+# visibly.
+LADDER_PHASES = (
+    "cosmo",
+    "ia",
+    "dz_source",
+    "dz_lens",
+    "m",
+)
+LADDER_DELTAS = {
+    "cosmo": {
+        "omegam": 0.002,
+        "H0": 0.2,
+        "As_1e9": 0.02,
+    },
+    "ia": {
+        re.compile(r"_A1_1$"): 0.05,
+        re.compile(r"_A1_2$"): 0.05,
+        re.compile(r"_A2_1$"): 0.05,
+        re.compile(r"_A2_2$"): 0.05,
+        re.compile(r"_BTA_1$"): 0.05,
+    },
+    "dz_source": {re.compile(r"_DZ_S"): 0.001},
+    "dz_lens": {re.compile(r"_DZ_L"): 0.001},
+    # The n(z) coefficients are in units of a standard-normal draw. The
+    # furthest point, the four-step scramble, moves each mode by 0.20.
+    "nz_source_modes": {re.compile(r"_U_S[0-9]+$"): 0.05},
+    "nz_lens_modes": {re.compile(r"_U_L[0-9]+_[0-9]+$"): 0.05},
+    "m": {re.compile(r"_M[0-9]+$"): 0.005},
+    "bias": {re.compile(r"_B1_"): 0.05},
+    "fog": {re.compile(r"_SIGV_"): 5.0},  # km/s
+}
+# LADDER_NSTEP = steps per sector on the ladder; LADDER_SCRAMBLE_STEP
+# = the step count of every sector at the scramble point, beyond the
+# ladder's end; LADDER_RESCALE_RTOL = relative tolerance of the
+# analytic shear-calibration rescale, a few roundings of a product of
+# double-precision factors.
+LADDER_NSTEP = 3
+LADDER_SCRAMBLE_STEP = 4  # every sector at step 4, bias included
+LADDER_RESCALE_RTOL = 1.0e-12
+
+
+def _ladder_sector_of(name):
+    """Return the sector of one sampled-parameter name.
+
+    Arguments:
+      name = a sampled-parameter name, e.g. a survey's "..._DZ_S1".
+
+    Returns:
+      the name of the first LADDER_SECTORS entry whose pattern
+      matches (pat.search looks for the pattern anywhere in the
+      name).
+    """
+    for sector, pat in LADDER_SECTORS:
+        if pat.search(name):
+            return sector
+    return "other"
+
+
+def _ladder_deltas_for(
+    sector,  # a LADDER_SECTORS name
+    names,  # the sampled-parameter names that belong to the sector
+):
+    """Return {parameter: per-step delta} for one sector's sampled names.
+
+    Arguments:
+      sector = a LADDER_SECTORS name.
+      names  = the sampled-parameter names that belong to the sector.
+
+    Returns:
+      a dictionary with one entry per name that a LADDER_DELTAS key
+      of the sector matches; names no key matches are left out.
+    """
+    # .get(sector, {}) returns an empty table for a sector without
+    # offsets (bias moves only in the scramble, "other" never)
+    table = LADDER_DELTAS.get(sector, {})
+    out = {}
+    for n in names:
+        for key, d in table.items():
+            # the condition reads: when key is a string, compare it
+            # with n; otherwise key is a compiled pattern, so search
+            # n for it
+            if (key == n) if isinstance(key, str) else key.search(n):
+                out[n] = d
+                break
+    return out
+
+
+def cache_ladder_suite(
+    u,  # the project's cocoa_test_utils module
+    name,  # the class name to build
+    example="example2",  # the key of u.EXAMPLES the ladder evaluates
+    required_sectors=(
+        "cosmo",
+        "dz_source",
+        "m",
+    ),  # sectors requiring at least one sampled parameter
+    phases=LADDER_PHASES,  # the sectors of the ladder, in forward order
+    *,
+    evaluate_inputs=None,  # inputs needed to initialize the Evaluate configuration
+    interface=None,  # the compiled survey module when evaluate_inputs is supplied
+):
+    """Build the sector-wise cache-invalidation class (the ladder).
+
+    cosmolike keeps the result of every expensive stage in memory and
+    recomputes it only when an input it depends on changed. The class
+    walks a deterministic parameter ladder in one process (three
+    steps per sector: cosmology, IA, source photo-z, lens photo-z,
+    shear calibration; a sector the configuration samples no
+    parameters in drops out), evaluating after every step, and
+    asserts: every step changes the vector; each M-only step is the
+    analytic (1+m_i)(1+m_j) rescale; a no-op update is bitwise
+    neutral; returning to the ladder's final point after a scramble
+    reproduces vector and chi2 bit for bit; and a second model
+    walking the mirrored ladder lands on the same final vector. Both
+    IA models run (the TATT ladder exercises the FAST-PT rebuild
+    machinery NLA never touches), and every evaluation bypasses
+    cobaya's cache, so the checks test cosmolike's own invalidation.
+
+    Arguments:
+      u       = the project's cocoa_test_utils module.
+      name    = the class name to build (assigned by the caller to
+                the same module-level name, so test ids do not
+                change).
+      example = the key of u.EXAMPLES the ladder evaluates (the
+                flagship combination, so every sector enters its
+                data vector).
+      required_sectors = the sectors that must sample at least one
+                parameter: the typo net (an accidentally empty
+                sector would pass every later check vacuously).
+                Projects that declare no source nuisance parameters
+                shrink this to the sectors they sample.
+      phases  = the sectors of the ladder, in forward order (the
+                mirrored walk reverses it); every other sector moves
+                only at the scramble point. A clustering-only project
+                walks ("cosmo", "bias", "fog").
+      evaluate_inputs = optional callable receiving example and tatt
+                keywords and returning a Cobaya configuration and
+                fiducial. Supply this for a ladder on live Evaluate inputs.
+      interface = the compiled survey module when evaluate_inputs is supplied.
+
+    Returns:
+      a unittest.TestCase subclass named `name`.
+    """
+
+    if (evaluate_inputs is None) != (interface is None):
+        raise ValueError("supply evaluate_inputs and interface together")
+    if evaluate_inputs is None:
+        evaluate_chi2 = u.evaluate_chi2
+        require_cocoa_environment = u.require_cocoa_environment
+    else:
+        from .common import evaluate_chi2, require_cocoa_environment
+
+    class TestCacheLadder(unittest.TestCase):
+        """Sector-ladder cache check at the configuration's fiducial."""
+
+        @classmethod
+        def setUpClass(cls):
+            """Move to ROOTDIR and verify frozen inputs when supplied."""
+            require_cocoa_environment()
+            if evaluate_inputs is None:
+                u.verify_frozen()
+
+        def _point_at(
+            self,
+            fid,  # the fiducial {parameter name: value} point
+            steps,  # {sector name: step count}
+        ):
+            """Return the ladder point with each sector at its step count.
+
+            Arguments:
+              fid   = the fiducial {parameter name: value} point.
+              steps = {sector name: step count}; each parameter of
+                      the sector moves to fiducial + step * delta.
+
+            Returns:
+              a new {parameter name: value} dictionary (fid is not
+              changed).
+            """
+            point = dict(fid)
+            for sector, step in steps.items():
+                for n, d in self.sector_deltas[sector].items():
+                    point[n] = fid[n] + step * d
+            return point
+
+        def _mpairs(
+            self,
+            like,  # the likelihood object
+            np_,  # the numpy module
+        ):
+            """Per data-vector entry, the source bins of its (1+m) factors.
+
+            Cosmic shear scales by both bins' factors (1+m_i)(1+m_j),
+            gamma_t (and the ks cross where present) by the source
+            bin's, clustering, gk and kk by nothing. Fourier data
+            vectors use ncl entries per block, real ones ntheta; the
+            xi_pm split doubles the shear block in real space.
+
+            Arguments:
+              like = the likelihood object (read for its bin counts
+                     and, when present, its ggl_exclude pairs).
+              np_  = the numpy module, passed in because numpy is
+                     imported inside the test methods.
+
+            Returns:
+              int array [n_data, 2]: row k = (i, j), the source bins
+              whose factors multiply entry k; -1 marks "no factor"
+              (for gamma_t the row is (-1, source bin); for
+              clustering both are -1).
+            """
+            ci = _interface(u) if evaluate_inputs is None else interface
+            real = "real" == _native_space(u, ci)
+            sizes = [
+                int(x)
+                for x in
+                     (ci.compute_data_vector_3x2pt_real_sizes()
+                      if real else
+                      ci.compute_data_vector_3x2pt_fourier_sizes())
+            ]
+            nlen = int(like.ntheta) if real else _fourier_nlen(like)
+            nsrc = int(like.source_ntomo)
+            # sspairs = every source pair (i, j) with i <= j, in
+            # data-vector order (the two for clauses nest like two C
+            # loops, i outer)
+            sspairs = [
+                (i, j)
+                for i in range(nsrc)
+                for j in range(i, nsrc)
+            ]
+            # excluded = the set of (lens, source) pairs the
+            # likelihood drops from gamma_t ("all" excludes every
+            # pair)
+            excluded = _ggl_excluded(like)
+            # gglpairs = every (lens, source) pair kept in gamma_t,
+            # lens bin outer, source bin inner
+            gglpairs = []
+            if 0 < sizes[1]:
+                gglpairs = [
+                    (zl, zs)
+                    for zl in range(int(like.lens_ntomo))
+                    for zs in range(nsrc)
+                    if (zl, zs) not in excluded
+                ]
+            # start with -1 ("no factor") everywhere; the loops below
+            # fill the shear and gamma_t rows block by block
+            # an appended gg-cross block carries no factor: its rows
+            # stay (-1, -1) like the rest of clustering
+            fac = np_.zeros((sum(sizes) + _ggx_len(ci), 2),
+                            dtype=int) - 1
+            k = 0
+            # xi_plus + xi_minus in real space
+            ssrep = sspairs + sspairs if real else sspairs
+            for (i, j) in ssrep:
+                for t in range(nlen):
+                    fac[k] = (i, j)
+                    k += 1
+            for (zl, zs) in gglpairs:
+                for t in range(nlen):
+                    fac[k] = (-1, zs)
+                    k += 1
+            # skip clustering
+            k = sizes[0] + sizes[1] + sizes[2]
+            # 6x2pt: gk (no factor), ks (source), kk (none)
+            if 3 < len(sizes):
+                k += sizes[3]
+                for zs in range(nsrc):
+                    for t in range(nlen):
+                        fac[k] = (-1, zs)
+                        k += 1
+            return fac
+
+        def _run_ladder(self, tatt):
+            """Walk the forward and mirrored ladders; assert checks 1-5.
+
+            Each order builds its own model in this process (the two
+            models share the compiled library's C globals); check 5
+            compares their final vectors bit for bit.
+
+            Arguments:
+              tatt = True runs the TATT variant, False the NLA one.
+
+            Returns:
+              nothing; a failed check raises AssertionError.
+            """
+            import numpy as np
+            ci = _interface(u) if evaluate_inputs is None else interface
+            masked_vector = _masked_vector_fn(u, ci)
+
+            results = {}
+            for order in ("forward", "mirrored"):
+                if evaluate_inputs is None:
+                    lk_name = u.EXAMPLES[example]["likelihood"]
+                    info = u.load_frozen_info(example, tatt=tatt)
+                    model = u.make_model(info)
+                    fid = dict(u.build_point(
+                        model,
+                        example,
+                        tatt=tatt,
+                    ))
+                else:
+                    (
+                        model,
+                        lk_name,
+                        fid,
+                    ) = _make_evaluate_model(
+                        evaluate_inputs=evaluate_inputs,
+                        example=example,
+                        tatt=tatt,
+                    )
+                    self.addCleanup(model.close)
+                # sector_deltas = {sector: {parameter: per-step
+                # delta}}; the inner comprehension lists the
+                # fiducial's names that belong to sector s
+                self.sector_deltas = {
+                    s: _ladder_deltas_for(
+                        s, [
+                            n
+                            for n in fid
+                            if _ladder_sector_of(n) == s
+                        ])
+                    for s, _ in LADDER_SECTORS
+                }
+                for s in required_sectors:
+                    self.assertTrue(
+                        self.sector_deltas[s],
+                        f"no sampled parameters in sector {s}",
+                    )
+                # a sector nothing samples drops out of the ladder:
+                # lenses that are the source sample carry no separate
+                # DZ_L shifts, and a configuration may fix every IA
+                # amplitude
+                active = tuple(
+                    s
+                    for s in phases
+                    if self.sector_deltas[s]
+                )
+
+                walk = (active if "forward" == order
+                        else tuple(reversed(active)))
+                # every sector starts at step 0 (the fiducial point)
+                steps = {s: 0 for s in self.sector_deltas}
+                if evaluate_inputs is not None:
+                    # The endpoints bound the independent scalar priors along
+                    # the ladder. The evaluations also check the coupled priors.
+                    scramble = dict.fromkeys(self.sector_deltas, LADDER_SCRAMBLE_STEP)
+                    for point in (fid, self._point_at(fid, scramble)):
+                        names = model.parameterization.sampled_params()
+                        values = np.array([point[name] for name in names])
+                        self.assertTrue(
+                            np.isfinite(model.prior.logps_internal(values)),
+                            f"the ladder endpoint {point} must lie in the sampled prior",
+                        )
+                evaluate_chi2(model, self._point_at(fid, steps))
+                # compute_data_vector_masked returns the theory
+                # vector of the state the last evaluation left in
+                # cosmolike
+                prev = np.array(masked_vector())
+                mfac = self._mpairs(model.likelihood[lk_name], np)
+
+                for sector in walk:
+                    for r in range(1, LADDER_NSTEP + 1):
+                        m_prev = {
+                            n: fid[n] + steps["m"] * d
+                            for n, d in
+                            self.sector_deltas["m"].items()
+                        }
+                        steps[sector] = r
+                        point = self._point_at(fid, steps)
+                        evaluate_chi2(model, point)
+                        dv = np.array(masked_vector())
+                        self.assertFalse(
+                            np.array_equal(dv, prev),
+                            f"{order}: {sector} step {r} left the "
+                            "data vector unchanged (dead sector flag, "
+                            "or a sector cache that did not rebuild)",
+                        )
+                        if "m" == sector:
+                            # check 2: the expected ratio dv/prev of
+                            # every entry is the product of
+                            # (1+m_new)/(1+m_old) over the source
+                            # bins mfac names for it
+                            m_now = {
+                                n: point[n]
+                                for n in self.sector_deltas["m"]
+                            }
+                            # M1..M5 in bin order
+                            mp = sorted(m_prev)
+                            ratio = np.ones(dv.size)
+                            for k in range(dv.size):
+                                i, j = mfac[k]
+                                if 0 <= j:
+                                    ratio[k] *= ((1 + m_now[mp[j]]) /
+                                                 (1 + m_prev[mp[j]]))
+                                if 0 <= i:
+                                    ratio[k] *= ((1 + m_now[mp[i]]) /
+                                                 (1 + m_prev[mp[i]]))
+                            # nz = boolean mask of the entries where
+                            # prev is nonzero (masked entries are 0
+                            # and cannot carry a ratio); rel =
+                            # relative deviation from the analytic
+                            # rescale on those entries
+                            nz = 0 != prev
+                            rel = np.abs(
+                                dv[nz]/(prev[nz]*ratio[nz]) - 1.0)
+                            self.assertLess(
+                                rel.max(),
+                                LADDER_RESCALE_RTOL,
+                                f"{order}: M step {r} is not the "
+                                "analytic (1+m_i)(1+m_j) rescale "
+                                f"(max {rel.max():.2e})",
+                            )
+                        prev = dv
+
+                final_point = self._point_at(fid, steps)
+                final_chi2 = evaluate_chi2(model, final_point)
+                final_dv = np.array(masked_vector())
+
+                # no-op probe: identical point again, bitwise
+                evaluate_chi2(model, dict(final_point))
+                self.assertTrue(
+                    np.array_equal(
+                        np.array(masked_vector()),
+                        final_dv),
+                    f"{order}: a no-op re-evaluation changed the "
+                    "data vector",
+                )
+
+                # scramble: every sector at once, bias included
+                scr = {
+                    s: LADDER_SCRAMBLE_STEP
+                    for s in self.sector_deltas
+                }
+                evaluate_chi2(model, self._point_at(fid, scr))
+
+                # return: the ladder's final point must reproduce
+                # bitwise
+                back_chi2 = evaluate_chi2(model, final_point)
+                back_dv = np.array(masked_vector())
+                self.assertTrue(
+                    np.array_equal(back_dv, final_dv),
+                    f"{order}: returning after the scramble did not "
+                    "reproduce the data vector bit for bit (a "
+                    "sector cache that did not rebuild)",
+                )
+                self.assertEqual(
+                    back_chi2,
+                    final_chi2,
+                    f"{order}: chi2 after the scramble return "
+                    "differs",
+                )
+                results[order] = final_dv
+                print(
+                    f"  {order} ladder "
+                    f"({'TATT' if tatt else 'NLA'}): "
+                    f"final chi2 = {final_chi2:.6f}",
+                    flush=True,
+                )
+
+            self.assertTrue(
+                np.array_equal(results["forward"],
+                               results["mirrored"]),
+                "the mirrored-order ladder landed on a different "
+                "data vector: the answer depends on the invalidation "
+                "history",
+            )
+
+        def test_cache_consistency_nla(self):
+            """The ladder checks 1-5 hold for the NLA configuration."""
+            self._run_ladder(tatt=False)
+
+        def test_cache_consistency_tatt(self):
+            """The ladder checks 1-5 hold for the TATT configuration."""
+            if evaluate_inputs is None and not getattr(
+                u,
+                "TATT_POINT",
+                None,
+            ):
+                self.skipTest(
+                    "the project declares no TATT parameters")
+            self._run_ladder(tatt=True)
+
+    TestCacheLadder.__name__ = name
+    TestCacheLadder.__qualname__ = name
+    return TestCacheLadder
+
+
+# ---- the setting-sequence checks --------------------------------------------
+
+def nonlimber_endpoint_suite(
+    u,  # the project's cocoa_test_utils module
+    name,  # name assigned to the returned unittest class
+    example,  # frozen example containing the lens and source samples
+    project_endpoint,  # endpoint explicitly selected by the project YAML
+    tatt=True,  # whether this example has a TATT variant
+    cluster=False,  # whether to read the joint cluster vector
+    galaxy_lensing=True,  # whether the likelihood supports adopt_limber_gs
+):
+    """Check endpoint validation, reset behavior and cached projections.
+
+    The endpoint sets the largest redshift of the FFTLog distance grid.
+    It does not set the number of nodes. Each numerical sequence starts
+    at zmax = 4, moves to 5, then 4.5, then returns to 4. The shared
+    sequence tests compare the intermediate and restored vectors against
+    fresh processes, bit for bit. Galaxy tests exercise FKEM and rank-5
+    SVD clustering, with NLA and, when supported, TATT. A cluster test
+    reads the joint cluster vector with both cluster projections enabled.
+
+    Arguments:
+      u = the project's cocoa_test_utils module.
+      name = name assigned to the returned unittest class.
+      example = frozen example containing the lens and source samples.
+      project_endpoint = endpoint explicitly selected by the project YAML.
+      tatt = whether this example has a TATT variant.
+      cluster = whether to read the joint cluster vector.
+      galaxy_lensing = whether the likelihood supports adopt_limber_gs.
+                       Shear-plus-clustering layouts can omit this probe.
+    Returns:
+      A unittest.TestCase subclass. Invalid settings run in child processes
+      because the C++ initialization contract exits on invalid input.
+    """
+    sequences = []
+    variants = [False]
+    if tatt:
+        variants.append(True)
+    for use_tatt in variants:
+        for engine in [0, 1]:
+            suffix = "tatt" if use_tatt else "nla"
+            overrides = {
+                "nonlimber_zmax": 4.0,
+                "adopt_limber_gg": 0,
+                "nonlimber_lowrank_gg": engine,
+                "nonlimber_lowrank_rank": 5,
+                "nonlimber_lowrank_lmax": 200,
+                "lmax_nonlimber": 200,
+                "nonlimber_tolerance_gg": 0.0,
+                "nonlimber_tolerance_gs": 0.0,
+            }
+            if galaxy_lensing:
+                overrides["adopt_limber_gs"] = 0
+            evaluator = "masked"
+            if cluster:
+                overrides["cluster_adopt_limber_cc"] = 0
+                overrides["cluster_adopt_limber_cg"] = 0
+                evaluator = "cluster"
+            steps = []
+            for endpoint in [
+                5.0,
+                4.5,
+                4.0,
+            ]:
+                operation = ("call", {
+                    "name": "init_nonlimber_zmax",
+                    "zmax": endpoint,
+                })
+                steps.append([operation])
+            sequences.append(
+                {
+                    "name": f"endpoint_{suffix}_engine{engine}",
+                    "base": example,
+                    "tatt": use_tatt,
+                    "overrides": overrides,
+                    "steps": steps,
+                    "evaluate": evaluator,
+                    "compare": [
+                        1,
+                        2,
+                        3,
+                    ],
+                    "expect": "bitwise",
+                },
+            )
+    numerical = setting_sequence_suite(
+        u=u,
+        name=name,
+        sequences=sequences,
+    )
+
+    class TestEndpoint(numerical):
+        """The radial endpoint is a validated, resettable numerical setting."""
+
+        def test_default_and_accuracy_independence(self):
+            """Reset restores 4 and sampling boosts preserve an explicit endpoint."""
+            ci = _interface(u)
+            ci.initial_setup()
+            self.assertEqual(ci.get_nonlimber_zmax(), 4.0)
+            ci.init_nonlimber_zmax(zmax=5.0)
+            ci.init_accuracy_boost(accuracy_boost=2.0, integration_accuracy=3)
+            ci.init_nonlimber_accuracy_boost(nonlimber_boost=2.0)
+            self.assertEqual(ci.get_nonlimber_zmax(), 5.0)
+            ci.initial_setup()
+            self.assertEqual(ci.get_nonlimber_zmax(), 4.0)
+
+        def test_project_yaml_endpoint(self):
+            """An omitted example override receives the explicit project preset."""
+            info = u.load_frozen_info(example=example, tatt=False)
+            likelihood_name = u.EXAMPLES[example]["likelihood"]
+            # Remove any explicit value so this check tests the live YAML.
+            info["likelihood"][likelihood_name].pop("nonlimber_zmax", None)
+            model = u.make_model(info=info)
+            try:
+                endpoint = _interface(u).get_nonlimber_zmax()
+                self.assertEqual(endpoint, project_endpoint)
+            finally:
+                model.close()
+
+        def test_notebook_endpoint_validation(self):
+            """A rejected notebook setting preserves its previous configuration."""
+            import importlib.util
+            from pathlib import Path
+
+            native = _interface(u)
+            project = native.__name__[len("cosmolike_"):-len("_interface")]
+            module_name = "cosmolike_" + project + "_notebook_wrappers"
+            directory = Path(os.environ["ROOTDIR"]) / "projects" / project
+            filename = directory / "interface" / (module_name + ".py")
+            spec = importlib.util.spec_from_file_location(
+                name=module_name,
+                location=filename,
+            )
+            wrapper = importlib.util.module_from_spec(spec=spec)
+            spec.loader.exec_module(module=wrapper)
+            for endpoint in [
+                4.0,
+                4.5,
+                5.0,
+            ]:
+                wrapper.configure(nonlimber_zmax=endpoint)
+                self.assertEqual(wrapper._CONFIG["nonlimber_zmax"], endpoint)
+                self.assertEqual(native.get_nonlimber_zmax(), endpoint)
+            for value in [
+                3.999,
+                3.0,
+                0.0,
+                -1.0,
+                float("nan"),
+                float("inf"),
+                -float("inf"),
+            ]:
+                with self.subTest(value=value):
+                    with self.assertRaisesRegex(ValueError, "finite value >= 4.0"):
+                        wrapper.configure(nonlimber_zmax=value)
+                    self.assertEqual(wrapper._CONFIG["nonlimber_zmax"], 5.0)
+                    self.assertEqual(native.get_nonlimber_zmax(), 5.0)
+
+        def test_endpoint_changes_projection(self):
+            """The two endpoints must produce different finite predictions."""
+            import numpy as np
+
+            info = u.load_frozen_info(example=example, tatt=False)
+            likelihood_name = u.EXAMPLES[example]["likelihood"]
+            block = info["likelihood"][likelihood_name]
+            block["nonlimber_zmax"] = 4.0
+            block["adopt_limber_gg"] = 0
+            if galaxy_lensing:
+                block["adopt_limber_gs"] = 0
+            if cluster:
+                block["cluster_adopt_limber_cc"] = 0
+                block["cluster_adopt_limber_cg"] = 0
+            model = u.make_model(info=info)
+            try:
+                point = u.build_point(
+                    model=model,
+                    example=example,
+                    tatt=False,
+                )
+                u.evaluate_chi2(model=model, point=point)
+                ci = _interface(u)
+                evaluate = _masked_vector_fn(u, ci)
+                if cluster:
+                    evaluate = ci.compute_data_vector_cluster_masked
+                first = np.asarray(evaluate()).copy()
+                ci.init_nonlimber_zmax(zmax=5.0)
+                second = np.asarray(evaluate()).copy()
+                self.assertTrue(np.isfinite(first).all())
+                self.assertTrue(np.isfinite(second).all())
+                self.assertFalse(np.array_equal(first, second))
+                ci.init_nonlimber_zmax(zmax=4.0)
+                restored = np.asarray(evaluate()).copy()
+                self.assertTrue(np.array_equal(first, restored))
+            finally:
+                model.close()
+
+        def test_invalid_endpoints(self):
+            """Reject values below four, NaN and either infinity before prediction."""
+            import subprocess
+            import sys
+
+            ci = _interface(u)
+            directory = os.path.dirname(os.path.abspath(ci.__file__))
+            module = ci.__name__
+            code = (
+                "import importlib, sys\n"
+                "sys.path.insert(0, sys.argv[1])\n"
+                "ci = importlib.import_module(sys.argv[2])\n"
+                "ci.initial_setup()\n"
+                "ci.init_nonlimber_zmax(zmax=float(sys.argv[3]))\n"
+            )
+            for value in [
+                "3.999",
+                "3",
+                "0",
+                "-1",
+                "nan",
+                "inf",
+                "-inf",
+            ]:
+                with self.subTest(value=value):
+                    command = [
+                        sys.executable,
+                        "-B",
+                        "-c",
+                        code,
+                        directory,
+                        module,
+                        value,
+                    ]
+                    result = subprocess.run(
+                        args=command,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(
+                        "must be finite and >= 4.0",
+                        result.stdout + result.stderr,
+                    )
+
+    TestEndpoint.__name__ = name
+    TestEndpoint.__qualname__ = name
+    return TestEndpoint
+
+
+def common_sequences(
+    space,  # "real" or "fourier", the examples' binning space
+    shear_example=None,  # an EXAMPLES key whose evaluation computes cosmic shear
+    lens_example=None,  # an EXAMPLES key with lens bins in its vector
+    nsource=0,  # number of source redshift bins
+    nlens=0,  # number of lens redshift bins
+    tatt=False,  # True when shear_example has a TATT variant
+    rebuild_example=None,  # the EXAMPLES key S10 builds after lens_example
+    baryons=None,  # baryonic-feedback choices for the checks
+    lens_bins=True,  # False skips S2
+):
+    """The setting sequences every project with these examples can run.
+
+    Each sequence reproduces one class of notebook-safety gap (the
+    catalog of the notebook-safety plan): bin counts changed in one
+    process (S1, S2, and S2-without-recount, which must stop with a
+    named error), the IA model (S6), the bias model (S7), the run mode
+    (S8), a baryon scenario loaded and reset (S9), a second model built
+    after initial_setup (S10), init_data called twice (S11), and a
+    binning or probe change after init_data (S12, a named error).
+
+    Arguments:
+      space           = "real" or "fourier", the examples' binning space.
+      shear_example   = an EXAMPLES key whose evaluation computes cosmic
+                        shear (S1, S6, S8), or None.
+      lens_example    = an EXAMPLES key with lens bins in its vector
+                        (S2, S7, S9, S11, S12), or None.
+      nsource, nlens  = the source and lens bin counts of those examples.
+      tatt            = True when shear_example has a TATT variant (S6
+                        starts from the TATT point, whose second-order
+                        amplitudes are not zero).
+      rebuild_example = the EXAMPLES key S10 builds after lens_example,
+                        or None to skip S10.
+      baryons         = (scenario, HDF5 library file in the dataset
+                        folder) for S9 and S10, or None.
+      lens_bins       = False skips S2 (a gg cross-pair list names lens
+                        bins, so the lens count cannot change under it).
+
+    Returns:
+      a list of sequence dictionaries (setting_sequence_suite).
+    """
+    if "real" == space:
+        shear = ["xi_pm_tomo"]
+        lens = ["w_gg_tomo", "w_gammat_tomo"]
+    else:
+        shear = ["C_ss_tomo_limber"]
+        lens = ["C_gg_tomo", "C_gs_tomo_limber"]
+    sequences = []
+    if shear_example is not None:
+        sequences.append(
+            {
+                "name": "S1_source_bins",
+                "base": shear_example,
+                "steps": [
+                    [("source_bins", {"nbin": nsource - 1})],
+                    [("source_bins", {"nbin": nsource + 1})],
+                    [("source_bins", {"nbin": nsource})],
+                ],
+                "evaluate": shear,
+                "fresh": "base_first",
+                "compare": [2, 3],
+                "expect": "bitwise",
+            },
+        )
+        sequences.append(
+            {
+                "name": "S8_runmode_round_trip",
+                "base": shear_example,
+                "steps": [
+                    [("call", {"name": "init_cosmo_runmode",
+                                 "is_linear": True})],
+                    [("call", {"name": "init_cosmo_runmode",
+                                 "is_linear": False})],
+                ],
+                "evaluate": "masked",
+                "compare": [1, 2],
+                "expect": "bitwise",
+            },
+        )
+        if tatt:
+            sequences.append(
+                {
+                    "name": "S6_ia_model_round_trip",
+                    "base": shear_example,
+                    "tatt": True,
+                    "steps": [[("ia_model", {"model": 0})],
+                          [("ia_model", {"model": 1})]],
+                    "evaluate": "masked",
+                    "compare": [1, 2],
+                    "expect": "bitwise",
+                },
+            )
+    if lens_example is not None:
+        recount = [
+            ("call", {"name": "init_adopt_limber_gg",
+                             "adopt_limber_gg": 0}),
+            ("lens_bins", {"nbin": nlens - 1}),
+        ]
+    if lens_example is not None and lens_bins:
+        sequences.append(
+            {
+                "name": "S2_lens_bins",
+                "base": lens_example,
+                "steps": [recount, [("lens_bins", {"nbin": nlens + 1})]],
+                "evaluate": lens,
+                "fresh": "base_first",
+                "compare": [1, 2],
+                "expect": "bitwise",
+            },
+        )
+        if "real" == space:
+            sequences.append(
+                {
+                    "name": "S2_lens_bins_without_recount",
+                    "base": lens_example,
+                    "steps": [
+                        recount,
+                        [("lens_bins", {"nbin": nlens + 1,
+                                          "recount": False})],
+                    ],
+                    "evaluate": "w_gg_tomo",
+                    "fresh": "base_first",
+                    "expect": "fatal:call init_ntomo_powerspectra",
+                },
+            )
+    if lens_example is not None:
+        sequences.append(
+            {
+                "name": "S7_bias_model_round_trip",
+                "base": lens_example,
+                "steps": [[("bias_b1", {"code": 2})], [("bias_b1", {})]],
+                "evaluate": "masked",
+                "compare": [1, 2],
+                "expect": "bitwise",
+            },
+        )
+        sequences.append(
+            {
+                "name": "S11_init_data_twice",
+                "base": lens_example,
+                "steps": [[("init_data", {"drop": 40})],
+                      [("init_data", {"drop": 120})]],
+                "evaluate": "chi2",
+                "compare": [1, 2],
+                "expect": "bitwise",
+            },
+        )
+        sequences.append(
+            {
+                "name": "S12_binning_change_after_init_data",
+                "base": lens_example,
+                "steps": [[("halve_binning", {})]],
+                "evaluate": "masked",
+                "expect": "fatal:re-run init_data",
+            },
+        )
+        sequences.append(
+            {
+                "name": "S12_probe_change_after_init_data",
+                "base": lens_example,
+                "steps": [[("call", {"name": "init_probes",
+                                 "possible_probes": "xi"})]],
+                "evaluate": "masked",
+                "expect": "fatal:re-run init_data",
+            },
+        )
+        if baryons is not None:
+            load = ("baryons", {"sim": baryons[0], "allsims": baryons[1]})
+            sequences.append(
+                {
+                    "name": "S9_baryons_load_and_reset",
+                    "base": lens_example,
+                    "steps": [[load], [("call", {"name": "reset_bary_struct"})]],
+                    "evaluate": "masked",
+                    "compare": [1, 2],
+                    "expect": "bitwise",
+                },
+            )
+        if rebuild_example is not None:
+            # the first model turns settings on (linear P(k), a baryon
+            # scenario); the rebuild then constructs a second model in
+            # the same process, whose initialize runs initial_setup, so
+            # any first-model state that survives the reset shows up
+            # against a fresh build of the second model
+            setup = [("call", {"name": "init_cosmo_runmode",
+                               "is_linear": True})]
+            if baryons is not None:
+                setup.append(("baryons", {"sim": baryons[0],
+                                          "allsims": baryons[1]}))
+            setup.append(("rebuild", {"example": rebuild_example}))
+            sequences.append(
+                {
+                    "name": "S10_second_model_after_initial_setup",
+                    "base": lens_example,
+                    "steps": [setup],
+                    "evaluate": "masked",
+                    "expect": "bitwise",
+                },
+            )
+    return sequences
+
+
+def setting_sequence_suite(
+    u,  # the project's cocoa_test_utils module
+    name,  # the class name to build
+    sequences,  # the list of sequence dictionaries
+):
+    """Build the class that changes settings in one process.
+
+    A notebook changes cosmolike settings between evaluations without
+    restarting the kernel. Every such change must give the numbers a
+    process seeing only the final settings gives. Each sequence is a
+    plain dictionary:
+
+      {"name": str, "base": EXAMPLES key, "overrides": optional
+       {likelihood key: value} of the base build,
+       "steps": [[(op, kwargs), ...], ...], "evaluate": an evaluator
+       name or a list of them, "expect": "bitwise" or "fatal:<text>",
+       "compare": optional step numbers whose vectors are compared
+       (default: the last), "fresh": optional "ops_first" or
+       "base_first", "fresh_steps": optional steps of the fresh leg
+       (default: "steps"), "check": optional (check name, kwargs)}
+
+    The operations, evaluators and checks are the SEQUENCE_OPS,
+    SEQUENCE_EVALUATORS and SEQUENCE_CHECKS tables in cocoa_testing/harness.py;
+    _sequence_worker documents the two legs. For "bitwise" the class
+    runs the in-process leg once and one fresh leg per compared step,
+    each in its own worker, and asserts exact float64 equality. For
+    "fatal:<text>" the in-process leg must exit with an error whose
+    output contains <text>.
+
+    Arguments:
+      u         = the project's cocoa_test_utils module.
+      name      = the class name to build (the caller assigns the class
+                  to this same module-level name).
+      sequences = the list of sequence dictionaries; each becomes one
+                  test method test_<sequence name>.
+
+    Returns:
+      a unittest.TestCase subclass named `name`.
+    """
+
+    class TestSettingSequences(unittest.TestCase):
+        """Settings changed in one process against a fresh process."""
+
+        @classmethod
+        def setUpClass(cls):
+            """Move to ROOTDIR and verify saved inputs when the project uses them."""
+            u.require_cocoa_environment()
+            if u._H.sequence_inputs is None:
+                u.verify_frozen()
+
+    def make_test(sequence):
+        def test(self):
+            import numpy as np
+            print(
+                f"\n  sequence {sequence['name']} (base "
+                f"{sequence['base']}, {len(sequence['steps'])} steps)",
+                flush=True,
+            )
+            (
+                code,
+                output,
+                inprocess,
+            ) = u._H.run_sequence_leg(
+                sequence, "inprocess")
+            expect = sequence["expect"]
+            if expect.startswith("fatal:"):
+                text = expect[len("fatal:"):]
+                self.assertNotEqual(
+                    code,
+                    0,
+                    f"{sequence['name']}: the sequence ran to the end; it "
+                    f"must stop with an error naming '{text}'",
+                )
+                self.assertIn(
+                    text,
+                    output,
+                    f"{sequence['name']}: the process stopped (exit code "
+                    f"{code}) without the message '{text}':\n"
+                    f"{output[-3000:]}",
+                )
+                return
+            self.assertEqual(
+                code,
+                0,
+                f"{sequence['name']}: the in-process leg failed (exit code "
+                f"{code}):\n{output[-3000:]}",
+            )
+            compare = sequence.get("compare", [len(sequence["steps"])])
+            for upto in compare:
+                (
+                    code,
+                    output,
+                    fresh,
+                ) = u._H.run_sequence_leg(
+                    sequence,
+                    "fresh",
+                    upto=upto,
+                )
+                self.assertEqual(
+                    code,
+                    0,
+                    f"{sequence['name']}: the fresh leg of step {upto} "
+                    f"failed (exit code {code}):\n{output[-3000:]}",
+                )
+                key = f"v{upto}"
+                same = np.array_equal(inprocess[key], fresh[key])
+                print(
+                    f"    step {upto}: {inprocess[key].size} entries, "
+                    f"in-process {'==' if same else '!='} fresh",
+                    flush=True,
+                )
+                self.assertTrue(
+                    same,
+                    f"{sequence['name']}: after step {upto} the in-process "
+                    "vector differs from a fresh process at the same "
+                    "settings: a cached table did not follow the change",
+                )
+
+        test.__name__ = f"test_{sequence['name']}"
+        test.__doc__ = f"Setting sequence {sequence['name']}."
+        return test
+
+    for sequence in sequences:
+        test = make_test(sequence)
+        setattr(
+            TestSettingSequences,
+            test.__name__,
+            test,
+        )
+    TestSettingSequences.__name__ = name
+    TestSettingSequences.__qualname__ = name
+    return TestSettingSequences
