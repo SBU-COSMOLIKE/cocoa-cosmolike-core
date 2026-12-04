@@ -559,7 +559,8 @@ def random_models_triangle(
                       original distances, in model order.
       fisher_panel  = optional saved 95% and 68% polylines in
                       (Omega_m, 10^9 A_s) coordinates. In a clustering
-                      figure they occupy the upper-right panel.
+                      figure they share the upper-right panel with the draws. A
+                      separate close-up shows the same saved contour coordinates.
       focused       = optional boolean per model, disjoint from held. Triangles
                       mark the focused draws. When the figure includes prior
                       draws, their distances define the color scale shared by
@@ -742,20 +743,20 @@ def random_models_triangle(
         title_height = 0.98
     else:
         amplitude = np.array(amplitudes)
-        spacing = {"wspace": 0.06, "hspace": 0.06}
+        spacing = {"wspace": 0.06, "hspace": 0.32}
         if fisher_panel is not None:
-            spacing = {"wspace": 0.26, "hspace": 0.25}
+            spacing = {"wspace": 0.28, "hspace": 0.34}
         fig, axes = plt.subplots(
             nrows=2,
             ncols=2,
-            figsize=(9.5, 9),
+            figsize=(11.8, 9) if fisher_panel is not None else (9.5, 9),
             gridspec_kw=spacing,
         )
         # top left: delta chi2 against Omega_m, sharing the x range of
         # the plane below it
         delta_panel(axes[0][0], omegam)
+        axes[0][0].set_xlabel(omegam_label, fontsize=13)
         axes[0][0].set_ylabel(r"$\Delta\chi^2$", fontsize=13)
-        axes[0][0].tick_params(labelbottom=False)
         # bottom left: the Omega_m - amplitude plane
         mappable = scatter_kinds(
             axes[1][0],
@@ -770,6 +771,8 @@ def random_models_triangle(
         # axis moves to the right, the left edge belonging to the row
         delta_panel(axes[1][1], amplitude)
         axes[1][1].yaxis.tick_right()
+        axes[1][1].yaxis.set_label_position("right")
+        axes[1][1].set_ylabel(r"$\Delta\chi^2$", fontsize=13)
         axes[1][1].set_xlabel(amplitude_label, fontsize=13)
         if fisher_panel is None:
             # The upper-right corner holds the shared color bar.
@@ -785,6 +788,19 @@ def random_models_triangle(
             # The saved contour coordinates are Ωm and 10⁹ Aₛ. The
             # other parameter plane retains the sampled galaxy biases.
             axis = axes[0][1]
+            # A full-prior axis can compress the 95% contour into a few pixels.
+            # Give its saved polylines their own limits outside the data panels.
+            contour_axis = fig.add_axes([
+                0.80,
+                0.61,
+                0.16,
+                0.22,
+            ])
+            contour_axis.set_title("Fisher contours (zoom)", fontsize=11)
+            contour_axis.set_xlabel(omegam_label, fontsize=11)
+            contour_axis.set_ylabel(r"$10^9 A_\mathrm{s}$", fontsize=11)
+            contour_axis.ticklabel_format(useOffset=False)
+            contour_axis.margins(0.09)
             primordial_amplitude = np.array([point["As_1e9"] for point in points])
             scatter_kinds(
                 axis,
@@ -814,6 +830,13 @@ def random_models_triangle(
                         linestyle=linestyle,
                         label=level if 0 == index else None,
                     )
+                    contour_axis.plot(
+                        coordinates[:, 0],
+                        coordinates[:, 1],
+                        color="0.25",
+                        linewidth=width,
+                        linestyle=linestyle,
+                    )
             axis.set_xlabel(omegam_label, fontsize=13)
             axis.set_ylabel(r"$10^9 A_\mathrm{s}$", fontsize=13)
             axis.legend(
@@ -823,12 +846,16 @@ def random_models_triangle(
                 frameon=False,
                 fontsize=10,
             )
-            fig.subplots_adjust(right=0.84, top=0.87)
+            fig.subplots_adjust(
+                left=0.08,
+                right=0.71,
+                top=0.87,
+            )
             colorbar_axes = fig.add_axes([
-                0.91,
-                0.30,
-                0.023,
-                0.40,
+                0.84,
+                0.14,
+                0.020,
+                0.31,
             ])
             title_height = 0.96
         colorbar = fig.colorbar(

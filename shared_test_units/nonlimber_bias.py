@@ -217,6 +217,7 @@ class BiasStudy:
     fisher_integration: int
     sizes_getter: str
     fisher_camb: dict | None = None
+    survey_name: str = ""
 
     def configuration(
         self,
@@ -1064,10 +1065,13 @@ class BiasStudy:
 
     def plot_comparison(self, output):
         """Redraw the FKEM–rank-16 comparison at each saved cap without new models."""
+        from cobaya.yaml import yaml_load_file
+
         with np.load(output / "bias_comparison.npz") as table:
             scores = table["scores"]
             if "caps" not in table or len(table["caps"]) == 1:
-                panels = [(None, scores[0], "bias_comparison")]
+                primary = int(table["caps"][0]) if "caps" in table else None
+                panels = [(primary, scores[0], "bias_comparison")]
             else:
                 primary, secondary = table["caps"]
                 names = table["pair_names"].tolist()
@@ -1081,12 +1085,34 @@ class BiasStudy:
         positive = np.concatenate([score[score > 0.] for _, score, _ in panels])
         lower = min(.1, 10. ** np.floor(np.log10(positive.min()))) if positive.size else .1
         for cap, score, stem in panels:
+            # Older archives keep their numerical controls in the paired model files.
+            suffix = stem.removeprefix("bias_comparison")
+            radial = None
+            fkem_config = output / f"fkem{suffix}_config.yaml"
+            if fkem_config.exists():
+                fkem = yaml_load_file(str(fkem_config))["model"]["likelihood"][self.likelihood]
+                svd_config = output / f"svd16{suffix}_config.yaml"
+                svd = yaml_load_file(str(svd_config))["model"]["likelihood"][self.likelihood]
+                if cap is not None and cap != fkem["lmax_nonlimber"]:
+                    raise ValueError("The score archive and saved model use different caps.")
+                radial = fkem["nonlimber_accuracyboost"]
+                cap = fkem["lmax_nonlimber"]
+                if (
+                    0 != fkem["nonlimber_lowrank_gg"]
+                    or 1 != svd["nonlimber_lowrank_gg"]
+                    or radial != svd["nonlimber_accuracyboost"]
+                    or cap != svd["lmax_nonlimber"]
+                    or cap != svd["nonlimber_lowrank_lmax"]
+                    or 16 != svd["nonlimber_lowrank_rank"]
+                ):
+                    raise ValueError("The saved FKEM and rank-16 SVD settings disagree.")
             self.draw_bias_planes(
                 output=output,
                 cap=cap,
                 score=score,
                 stem=stem,
                 lower=lower,
+                radial=radial,
             )
 
     def draw_bias_planes(
@@ -1097,6 +1123,8 @@ class BiasStudy:
         stem,  # basename of the PNG and PDF to write
         lower,  # common positive lower limit of the log color scale
         svd_rank=16,  # rank of the matched clustering projection
+        radial=None,  # non-Limber radial boost common to both projections
+        gs_cap=None,  # galaxy–shear limit when distinct from the clustering limit
     ):
         """Draw each bias against matter density on its bounded Fisher marginal."""
         import matplotlib
@@ -1121,8 +1149,16 @@ class BiasStudy:
                 figsize=(4.5*columns, 3.9*rows),
                 layout="constrained",
             )
+            survey = self.survey_name or self.likelihood.split(".")[0]
+            heading = f"{survey}: FKEM versus SVD ({svd_rank} basis functions)"
+            settings = []
+            if radial is not None:
+                settings.append(f"Both at non-Limber radial boost {radial:g}")
             if cap is not None:
-                fig.suptitle(rf"Matched non-Limber limit $\ell_{{\max}}={cap}$")
+                settings.append(rf"clustering limit $\ell_{{\max}}={cap}$")
+            if gs_cap is not None and gs_cap != cap:
+                settings.append(rf"galaxy–shear limit $\ell_{{\max}}={gs_cap}$")
+            fig.suptitle(heading + "\n" + ", ".join(settings))
             norm = LogNorm(
                 vmin=lower,
                 vmax=1.,
