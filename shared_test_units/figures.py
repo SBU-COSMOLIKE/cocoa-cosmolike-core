@@ -1,7 +1,8 @@
 """The shared figures of the data-vector checks.
 
 The figures cover photo-z conventions, numerical accuracy, native integration
-and the response of cosmic shear to different matter-power scales.
+and cosmic-shear responses to different matter-power scales. The nonlinear
+comparison plots the distances of two HMCode2020 variants from EE2.
 
 The photo-z convention figures: every project's
 tests/data_vector/generate_photoz_convention_figure.py evaluates the
@@ -285,6 +286,7 @@ def photoz_convention_figures(
     example="example1",  # the key of u.EXAMPLES to evaluate
     *,
     zmid_ylim=ZMID_YLIM,  # half-range of the Z_MID plot, in percent
+    interp_ylim=INTERP_YLIM,  # interpolant half-range in units of 1e-4
 ):
     """Evaluate the four settings and write the two figures.
 
@@ -315,7 +317,8 @@ def photoz_convention_figures(
                   it row by row.
       example   = the key of u.EXAMPLES to evaluate.
       zmid_ylim = symmetric Z_MID axis half-range in percent (4 by default).
-                  Pass None to show the full range across source-bin pairs.
+      interp_ylim = symmetric interpolant half-range in units of 1e-4 (8 by default).
+                   Pass None for either limit to show all pairs on a shared axis.
 
     Returns:
       nothing; photoz_zmid_*.png and photoz_interp_*.png are written
@@ -416,7 +419,7 @@ def photoz_convention_figures(
         real,
         panel_fontsize,
         scale=1.0e4,
-        ylim=INTERP_YLIM,
+        ylim=interp_ylim,
     )
 
 
@@ -994,8 +997,9 @@ def plot_native_integration(
     """Draw the candidate comparison from a saved selection table.
 
     Two stacked panels share the candidate axis: the largest Δχ² over the
-    ten points against the reference, and the CosmoLike time per
-    evaluation. Each likelihood keeps one color and marker per probe
+    ten points against the reference, and the percent change in CosmoLike
+    evaluation time relative to each family’s level-7 reference. Each
+    likelihood keeps one color and marker per probe
     (cosmic shear, 2x2pt, 3x2pt), filled for NLA and open for TATT, with
     small horizontal offsets so equal values stay visible. The dashed line
     is the 0.2 target; the gray band marks the selected candidate. The
@@ -1018,6 +1022,7 @@ def plot_native_integration(
 
     matplotlib.use("Agg")
     from matplotlib import pyplot as plt
+    from matplotlib.ticker import AutoMinorLocator, MaxNLocator
 
     path = os.path.join(directory, "native_integration_selection.txt")
     table = np.loadtxt(fname=path, ndmin=2)
@@ -1032,6 +1037,24 @@ def plot_native_integration(
             "integration check")
     if not np.all(np.isfinite(table)):
         raise ValueError(f"{path} has a non-finite entry: rerun the check")
+
+    timing_header = "# reference time per evaluation [s]:"
+    with open(path, encoding="utf-8") as stream:
+        for line in stream:
+            if line.startswith(timing_header):
+                fields = line[len(timing_header):].split()
+                break
+        else:
+            raise ValueError(f"{path} has no measured reference times.")
+    if fields[::2] != list(families) or len(fields) != 2 * n_families:
+        raise ValueError(f"{path} has different reference timing columns.")
+    reference_seconds = np.array(fields[1::2], dtype=float)
+    seconds = table[:, 4 + n_families:4 + 2 * n_families]
+    if not np.isfinite(reference_seconds).all() or np.any(reference_seconds <= 0):
+        raise ValueError(f"{path} contains an invalid reference time.")
+    if np.any(seconds <= 0):
+        raise ValueError(f"{path} contains an invalid candidate time.")
+    time_change = 100 * (seconds / reference_seconds - 1)
 
     # rc_context restores matplotlib's global settings on exit, so the
     # house style below stays local to this figure
@@ -1098,7 +1121,7 @@ def plot_native_integration(
                 facecolor = "white"
             panels = (
                 (axes[0], table[:, 4 + index]),
-                (axes[1], table[:, 4 + n_families + index]),
+                (axes[1], time_change[:, index]),
             )
             for ax, values in panels:
                 ax.scatter(
@@ -1120,9 +1143,11 @@ def plot_native_integration(
             zorder=2,
         )
         axes[0].set_yscale("log")
-        axes[1].set_yscale("log")
+        axes[1].margins(y=0.10)
+        axes[1].yaxis.set_major_locator(MaxNLocator(nbins=6))
+        axes[1].yaxis.set_minor_locator(AutoMinorLocator(2))
         axes[0].set_ylabel(r"largest $\Delta\chi^2$", fontsize=24)
-        axes[1].set_ylabel("time per evaluation [s]", fontsize=24)
+        axes[1].set_ylabel("time change from level 7 [%]", fontsize=24)
         tick_labels = []
         for row in table:
             tick_labels.append(
@@ -1357,3 +1382,288 @@ def shear_response_main(
             samples=args.samples,
         )
     plot_shear_responses(destination)
+
+
+def redraw_nonlinear_comparison(directory):
+    """Draw both HMCode2020 distances from paired cosmic-shear and 3x2pt tables.
+
+    Each row of panels shows one probe. Each column places the same ten
+    distances against one of the three varied cosmological coordinates.
+    directory = folder containing nonlinear_example1.txt and nonlinear_example2.txt.
+    Both tables must use the ten shared cosmologies in their original order.
+    Returns the PNG path and writes a matching PDF in the same directory.
+    """
+    from .common import NONLINEAR_COMPARISON_POINTS
+    from matplotlib.ticker import MaxNLocator
+
+    parameters = ("omegam", "ns", "As_1e9")
+    header = (*parameters, "delta_chi2_hmcode2020", "delta_chi2_hmcode2020_feedback")
+    coordinates = []
+    for point in NONLINEAR_COMPARISON_POINTS:
+        coordinates.append([point[name] for name in parameters])
+    expected = np.array(coordinates)
+    tables = []
+    for example in ("example1", "example2"):
+        path = directory / f"nonlinear_{example}.txt"
+        with path.open() as stream:
+            names = stream.readline().removeprefix("#").split()
+        if tuple(names) != header:
+            raise ValueError(f"{path}: expected the coordinates and both distance columns.")
+        table = np.loadtxt(path, ndmin=2)
+        if table.shape != (len(expected), len(header)) or not np.all(np.isfinite(table)):
+            raise ValueError(f"{path}: expected ten finite rows and five columns.")
+        if not np.array_equal(table[:, :3], expected) or np.any(table[:, 3:] < 0):
+            raise ValueError(f"{path}: check the fixed coordinates and nonnegative scores.")
+        tables.append(table)
+
+    with matplotlib.rc_context():
+        matplotlib.rcParams['mathtext.fontset'] = 'stix'
+        matplotlib.rcParams['font.family'] = 'STIXGeneral'
+        matplotlib.rcParams['mathtext.rm'] = 'Bitstream Vera Sans'
+        matplotlib.rcParams['mathtext.it'] = 'Bitstream Vera Sans:italic'
+        matplotlib.rcParams['mathtext.bf'] = 'Bitstream Vera Sans:bold'
+        matplotlib.rcParams['xtick.bottom'] = True
+        matplotlib.rcParams['xtick.top'] = False
+        matplotlib.rcParams['ytick.right'] = False
+        matplotlib.rcParams['axes.edgecolor'] = 'black'
+        matplotlib.rcParams['axes.linewidth'] = '1.0'
+        matplotlib.rcParams['axes.labelsize'] = 'medium'
+        matplotlib.rcParams['axes.grid'] = True
+        matplotlib.rcParams['grid.linewidth'] = '0.0'
+        matplotlib.rcParams['grid.alpha'] = '0.18'
+        matplotlib.rcParams['grid.color'] = 'lightgray'
+        matplotlib.rcParams['legend.labelspacing'] = 0.77
+        matplotlib.rcParams['savefig.bbox'] = 'tight'
+        matplotlib.rcParams['savefig.format'] = 'pdf'
+        figure, axes = plt.subplots(
+            nrows=2,
+            ncols=3,
+            figsize=(13, 7),
+            sharex="col",
+            sharey=True,
+        )
+        figure.subplots_adjust(
+            left=.105,
+            right=.91,
+            bottom=.14,
+            top=.85,
+            hspace=.12,
+            wspace=.06,
+        )
+        variants = (
+            ("Gravity-only HMCode2020", "#0072B2", "o", 90, "#0072B2", 1.4),
+            ("HMCode2020 with feedback", "#E69F00", "s", 120, "none", 2.4),
+        )
+        labels = (r"$\Omega_m$", r"$n_s$", r"$10^9 A_s$")
+        for row, (probe, table) in enumerate(zip(("Cosmic shear", "3×2pt"), tables)):
+            axes[row, -1].set_ylabel(
+                ylabel=probe,
+                fontsize=22,
+                rotation=270,
+                labelpad=28,
+            )
+            axes[row, -1].yaxis.set_label_position("right")
+            for col, coordinate in enumerate(labels):
+                axis = axes[row, col]
+                for offset, variant in enumerate(variants):
+                    (
+                        label,
+                        color,
+                        marker,
+                        size,
+                        face,
+                        edge,
+                    ) = variant
+                    axis.scatter(
+                        x=table[:, col],
+                        y=table[:, 3 + offset],
+                        marker=marker,
+                        s=size,
+                        facecolors=face,
+                        edgecolors=color,
+                        linewidths=edge,
+                        label=label,
+                    )
+                axis.xaxis.set_major_locator(MaxNLocator(nbins=4))
+                axis.tick_params(axis="both", labelsize=19)
+                axis.margins(x=.10, y=.10)
+                if 1 == row:
+                    axis.set_xlabel(coordinate, fontsize=24)
+        # A shared logarithmic axis makes several decades readable when both
+        # prescriptions give strictly positive distances. Zero remains visible
+        # on the linear scale used otherwise.
+        distances = np.concatenate([table[:, 3:] for table in tables])
+        if 0 < distances.min() and 100 <= distances.max() / distances.min():
+            axes[0, 0].set_yscale("log")
+        else:
+            axes[0, 0].set_ylim(bottom=0)
+        figure.supylabel(
+            r"$\Delta\chi^2$ relative to EE2",
+            x=.015,
+            fontsize=24,
+        )
+        handles, names = axes[0, 0].get_legend_handles_labels()
+        legend = figure.legend(
+            handles=handles,
+            labels=names,
+            loc="upper center",
+            frameon=False,
+            ncol=2,
+            fontsize=20,
+        )
+        figure.canvas.draw()
+        renderer = figure.canvas.get_renderer()
+        if any(legend.get_window_extent(renderer).overlaps(ax.bbox) for ax in axes.flat):
+            raise RuntimeError("The legend overlaps a panel in the nonlinear comparison.")
+        prefix = directory / "hmcode2020_vs_ee2"
+        figure.savefig(prefix.with_suffix(".pdf"))
+        figure.savefig(prefix.with_suffix(".png"), dpi=180)
+        plt.close(figure)
+    return prefix.with_suffix(".png")
+
+
+def plot_fourier_scale_cuts(directory):
+    """Redraw the largest retained band center versus the matter-power cut.
+
+    directory = folder containing fourier_{ss,gs_limber,gs_fkem}.npz.
+    Each lmax[pair, cut] is zero or one of the survey's band centers. The
+    shaded envelope spans redshift pairs; its center line gives the median.
+    The high-k endpoint checks that all bands survive and stays in the NPZ.
+    Returns the PNG path and writes a PDF alongside it without running models.
+    """
+    import json
+    from pathlib import Path
+
+    directory = Path(directory)
+    panels = (
+        ("ss", "Cosmic shear (Limber)"),
+        ("gs_limber", "Galaxy–galaxy lensing (Limber)"),
+        ("gs_fkem", "Galaxy–galaxy lensing (FKEM)"),
+    )
+    grids = []
+    for tag, title in panels:
+        path = directory / f"fourier_{tag}.npz"
+        with np.load(path, allow_pickle=False) as saved:
+            grid = saved["kmax"].ravel()
+            ell = saved["ell"].ravel()
+            pairs = saved["pairs"]
+            largest = saved["lmax"]
+            controls = json.loads(saved["settings_json"].item())
+            # Galaxy–galaxy lensing deliberately differs in this single option.
+            limber = controls.pop("adopt_limber_gs")
+            if (("gs_limber" == tag and 1 != limber)
+                    or ("gs_fkem" == tag and 0 != limber)):
+                raise ValueError(f"{path}: the stored galaxy-lensing engine is incorrect.")
+            identity = (
+                controls,
+                saved["native_nonlimber_zmax"].item(),
+                tuple(saved["native_tolerances_gg_gs"].ravel()),
+                saved["frozen_sha256"].item(),
+                saved["survey_mask_sha256"].item(),
+                saved["likelihood"].item(),
+                saved["alpha"].item(),
+            )
+            if saved["probe"].item().replace(" ", "_").lower() != tag:
+                raise ValueError(f"{path}: the saved probe does not match the filename.")
+        if 3 > grid.size or np.any(grid <= 0) or not np.all(np.diff(grid) > 0):
+            raise ValueError(f"{path}: expected increasing positive cuts and an endpoint.")
+        if largest.shape != (len(pairs), grid.size) or not np.all(np.isfinite(largest)):
+            raise ValueError(f"{path}: expected a finite lmax for each pair and cut.")
+        if not grids:
+            reference = identity
+            k = grid
+            bands = ell
+        elif (identity != reference or not np.array_equal(k, grid)
+              or not np.array_equal(bands, ell)):
+            raise ValueError(f"{path}: use three archives from the same survey and run.")
+        grids.append(largest)
+
+    with matplotlib.rc_context():
+        matplotlib.rcParams['mathtext.fontset'] = 'stix'
+        matplotlib.rcParams['font.family'] = 'STIXGeneral'
+        matplotlib.rcParams['mathtext.rm'] = 'Bitstream Vera Sans'
+        matplotlib.rcParams['mathtext.it'] = 'Bitstream Vera Sans:italic'
+        matplotlib.rcParams['mathtext.bf'] = 'Bitstream Vera Sans:bold'
+        matplotlib.rcParams['xtick.bottom'] = True
+        matplotlib.rcParams['xtick.top'] = False
+        matplotlib.rcParams['ytick.right'] = False
+        matplotlib.rcParams['axes.edgecolor'] = 'black'
+        matplotlib.rcParams['axes.linewidth'] = '1.0'
+        matplotlib.rcParams['axes.labelsize'] = 'medium'
+        matplotlib.rcParams['axes.grid'] = True
+        matplotlib.rcParams['grid.linewidth'] = '0.0'
+        matplotlib.rcParams['grid.alpha'] = '0.18'
+        matplotlib.rcParams['grid.color'] = 'lightgray'
+        matplotlib.rcParams['legend.labelspacing'] = 0.77
+        matplotlib.rcParams['savefig.bbox'] = 'tight'
+        matplotlib.rcParams['savefig.format'] = 'pdf'
+        fig, axes = plt.subplots(
+            nrows=1,
+            ncols=3,
+            figsize=(13, 3.8),
+            sharex=True,
+            sharey=True,
+        )
+        fig.subplots_adjust(
+            left=.09,
+            right=.98,
+            bottom=.24,
+            top=.74,
+            wspace=.12,
+        )
+        # The last cut is an isolated closure test (50 h/Mpc). Joining it
+        # to the physically sampled range would imply unmeasured transitions.
+        x = k[:-1]
+        for axis, (_, title), largest in zip(axes, panels, grids):
+            displayed = largest[:, :-1]
+            axis.fill_between(
+                x=x,
+                y1=displayed.min(axis=0),
+                y2=displayed.max(axis=0),
+                step="post",
+                color="0.83",
+                label="Range across redshift pairs",
+            )
+            axis.step(
+                x,
+                np.median(displayed, axis=0),
+                where="post",
+                marker="o",
+                markersize=4,
+                color="#0072B2",
+                linewidth=2.1,
+                label="Median across pairs",
+            )
+            axis.set_title(title, fontsize=17)
+            axis.set_xscale("log")
+            axis.set_xticks(
+                [.05, .1, .3, 1.],
+                labels=["0.05", "0.1", "0.3", "1"],
+            )
+            axis.set_xlim(x[0], x[-1])
+            axis.tick_params(axis="both", labelsize=15)
+        # All panels share this axis. Include the largest displayed band
+        # across all projections; the separate high-k check is not plotted.
+        largest_band = max(values[:, :-1].max() for values in grids)
+        axes[0].set_ylim(bottom=0, top=max(1.0, 1.05 * largest_band))
+        axes[0].set_ylabel(r"Largest retained $\ell$", fontsize=18)
+        fig.supxlabel(r"$k_{\max}$ at $z=0$ [$h$/Mpc]", fontsize=18)
+        handles, labels = axes[0].get_legend_handles_labels()
+        legend = fig.legend(
+            handles=handles,
+            labels=labels,
+            loc="upper center",
+            ncol=2,
+            frameon=False,
+            fontsize=15,
+        )
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        bounds = legend.get_window_extent(renderer)
+        if any(bounds.overlaps(axis.title.get_window_extent(renderer)) for axis in axes):
+            raise RuntimeError("The Fourier scale-cut legend overlaps a panel title.")
+        prefix = directory / "fourier_scale_cuts"
+        fig.savefig(prefix.with_suffix(".pdf"))
+        fig.savefig(prefix.with_suffix(".png"), dpi=180)
+        plt.close(fig)
+    return prefix.with_suffix(".png")

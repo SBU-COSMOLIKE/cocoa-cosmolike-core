@@ -2904,50 +2904,31 @@ def fourier_ss_gs_scale_cut_suite(
     u,  # the project's cocoa_test_utils module
     name,  # the class name to build
     example="example2",  # the key of u.EXAMPLES the checks evaluate
+    output_directory=None,  # optional folder for the three saved Fourier cut grids
 ):
     """Build the class that checks the UV-fraction cut of C_ss and C_gs.
 
-    The cut (arXiv:2603.13031) splits each Fourier spectrum as
-    C_l = C_l^IR + C_l^UV with a step on the 3D power spectrum at
-    k_max/D(z), and keeps a band while |C_l^UV|/(|C_l^UV| + |C_l^IR|) <
-    alpha. The bindings under test: C_ss_kwindow_tomo and
-    C_gs_kwindow_tomo (the drivers: C, C_IR or C_UV at the data-vector
-    band centers) and ss_scale_cuts_tomo and gs_scale_cuts_tomo (the cut
-    on a k_max grid).
+    Split C_ell into infrared and ultraviolet contributions at k_max/D(z).
+    Keep consecutive low-ell bands while |C_UV|/(|C_IR| + |C_UV|) < alpha
+    (arXiv:2603.13031). Shear uses Limber, galaxy–galaxy lensing uses either
+    Limber or FKEM. Each projection checks the same frozen Fourier fiducial:
 
-    Cosmic shear is Limber. Galaxy-galaxy lensing runs the projection the
-    likelihood selected; one test method per engine of
-    SS_GS_SCALE_CUT_GS_ENGINES (Limber, FKEM) builds the frozen fiducial
-    of `example` with that engine. The checks, per probe and gs engine:
-      1. window off, the driver against the data-vector path, bit for
-         bit: C_ss against the EE spectra of C_ss_tomo_limber at the band
-         centers, C_gs against the gs block of the masked data vector
-         (each kept entry there is the driver's value times 1 + m, m the
-         shear calibration of the pair's source bin);
-      2. C_IR (keep_ir = 1) plus an independently computed C_UV
-         (keep_ir = 0) equals C to SS_GS_SCALE_CUT_PARTITION_RTOL;
-      4. at the largest cut, SS_GS_SCALE_CUT_KMAX_HIGH (50 h/Mpc), the UV
-         fraction is below alpha in every band;
-      5. l_max does not decrease as k_max increases, per pair, and every
-         row of the mask is the enforced prefix: the kept bands of one
-         cut are the lowest multipoles, and each cut keeps every band a
-         smaller cut keeps;
-      and that running the cut leaves the model as it was: the next
-      ordinary evaluation gives the same data vector bit for bit.
-    test_shear_limber_reference adds:
-      3. with the intrinsic alignment off, the driver's C_ss^IR agrees on
-         the kept bands with the independent numpy Limber integral of
-         _ss_limber_reference, to SS_GS_SCALE_CUT_LIMBER_RTOL.
-    Runtimes of the drivers and the cuts are printed (informational,
-    never asserted).
+      1. Unfiltered spectra match the data-vector path bitwise after applying
+         the source-bin shear calibration (1 + m) to galaxy–galaxy lensing.
+      2. Independently computed IR and UV parts sum to the unfiltered spectrum.
+      3. With intrinsic alignments disabled, the separate NumPy Limber shear
+         integral reproduces the IR spectrum on retained bands.
+      4. At 50 h/Mpc all bands lie below the UV-fraction threshold.
+      5. Each pair retains a prefix of bands that grows or stays fixed
+         with increasing k_max. The subsequent data vector is bitwise intact.
+
+    The checks report driver timings. SS_GS_SCALE_CUT_PARTITION_RTOL and
+    SS_GS_SCALE_CUT_LIMBER_RTOL bound checks 2 and 3, respectively.
 
     Arguments:
-      u       = the project's cocoa_test_utils module.
-      name    = the class name to build (the caller assigns the class
-                to this same module-level name).
-      example = the key of u.EXAMPLES the checks evaluate; its
-                likelihood must compute cosmic shear and galaxy-galaxy
-                lensing in Fourier space.
+      u = project test inputs; name = public test class name.
+      example = frozen Fourier cosmic-shear and galaxy–galaxy lensing configuration.
+      output_directory = optional destination for native cut grids and configuration.
 
     Returns:
       a unittest.TestCase subclass named `name`.
@@ -3018,12 +2999,7 @@ def fourier_ss_gs_scale_cut_suite(
             return cls._like
 
         def _point_values(self):
-            """The evaluated point merged with the model's fixed parameters.
-
-            Returns:
-              {parameter name: value} of every sampled and fixed input
-              parameter.
-            """
+            """Return all fixed and sampled input parameters at the evaluated point."""
             values = dict(self._model.parameterization.constant_params())
             values.update(self._point)
             return values
@@ -3034,14 +3010,7 @@ def fourier_ss_gs_scale_cut_suite(
             driver,  # the binding (C_ss_kwindow_tomo or C_gs_kwindow_tomo)
             full,  # numpy array (nspec, nell), the window-off spectra
         ):
-            """Check 2 for one probe: C_IR + C_UV = C at three cuts.
-
-            Arguments:
-              probe  = "ss" or "gs" plus the engine, for the messages.
-              driver = the binding (C_ss_kwindow_tomo or
-                       C_gs_kwindow_tomo).
-              full   = numpy array (nspec, nell), the window-off spectra.
-            """
+            """Check C_IR + C_UV against the unfiltered spectrum at three cuts."""
             import numpy as np
             for kmax in SS_GS_SCALE_CUT_PARTITION_KMAX:
                 c_ir = np.array(driver(kmax=kmax, keep_ir=1))
@@ -3071,16 +3040,7 @@ def fourier_ss_gs_scale_cut_suite(
             probe,  # "ss" or "gs" plus the engine, for the messages
             cutter,  # the binding (ss_scale_cuts_tomo or gs_scale_cuts_tomo)
         ):
-            """Checks 4 and 5 for one probe on the cut grid.
-
-            Arguments:
-              probe  = "ss" or "gs" plus the engine, for the messages.
-              cutter = the binding (ss_scale_cuts_tomo or
-                       gs_scale_cuts_tomo).
-
-            Returns:
-              the dict the binding returned.
-            """
+            """Check the high-k endpoint and nested masks, then return the native grid."""
             import time
 
             import numpy as np
@@ -3128,6 +3088,46 @@ def fourier_ss_gs_scale_cut_suite(
                 np.all(0.0 <= np.diff(mask, axis=2)),
                 f"{probe}: a smaller k_max keeps a band a larger k_max cuts",
             )
+            if output_directory is not None:
+                import json
+                from pathlib import Path
+
+                # Preserve both masks. The proposed UV cut has one prefix per
+                # k_max and pair; the survey mask belongs to the data.
+                destination = Path(output_directory)
+                destination.mkdir(parents=True, exist_ok=True)
+                ci = _interface(u)
+                module = u.EXAMPLES[example]["frozen_module"]
+                frozen = Path(u.FROZEN_DIR) / module
+                controls = {}
+                for key in (
+                    "accuracyboost",
+                    "internal_accuracyboost",
+                    "integration_accuracy",
+                    "integration_accuracy_ss",
+                    "integration_accuracy_gs",
+                    "integration_accuracy_gg",
+                    "nonlimber_accuracyboost",
+                    "lmax_nonlimber",
+                    "adopt_limber_gs",
+                    "adopt_limber_gg",
+                ):
+                    controls[key] = getattr(self._like, key)
+                tag = probe.replace(" ", "_").lower()
+                np.savez_compressed(
+                    destination / f"fourier_{tag}.npz",
+                    probe=probe,
+                    likelihood=u.EXAMPLES[example]["likelihood"],
+                    frozen_module=module,
+                    frozen_sha256=u.sha256_of(frozen),
+                    settings_json=json.dumps(controls, sort_keys=True),
+                    native_nonlimber_zmax=ci.get_nonlimber_zmax(),
+                    native_tolerances_gg_gs=ci.get_nonlimber_tolerance(),
+                    survey_mask=ci.get_mask(),
+                    survey_mask_file=Path(self._like.mask_file).name,
+                    survey_mask_sha256=u.sha256_of(self._like.mask_file),
+                    **cuts,
+                )
             return cuts
 
         def _model_untouched(self, probe):
@@ -3906,11 +3906,15 @@ NATIVE_TIE_FRACTION = 0.05
 # check runs only with this layout, so the selection never compares
 # timings taken with different thread counts.
 NATIVE_TIMING_THREADS = "8"
-# The class YAMLs whose ordinary values are printed beside the tail study.
 NATIVE_NONLIMBER_KEYS = (
     "lmax_nonlimber",
     "nonlimber_tolerance_gg",
     "nonlimber_tolerance_gs",
+)
+NATIVE_SVD_KEYS = (
+    "nonlimber_lowrank_gg",
+    "nonlimber_lowrank_rank",
+    "nonlimber_lowrank_lmax",
 )
 
 NATIVE_CLASS_YAMLS = (
@@ -4068,6 +4072,7 @@ def _native_trial(
     inputs=None,  # optional pair of survey model configuration and warm-up point
     expected_threads=int(NATIVE_TIMING_THREADS),  # desired OpenMP team size
     timing_count=None,  # number of changing points in the mean native time
+    projection_controls=None,  # record the instantiated likelihood settings across trials
 ):
     """Evaluate one likelihood at all supplied points with one quadrature setting.
 
@@ -4099,6 +4104,8 @@ def _native_trial(
                Fisher calibration samples parameters fixed in the example.
       expected_threads = OpenMP thread count to check after evaluations.
       timing_count = time the first such number of points, or all if omitted.
+      projection_controls = optional dictionary for recording and checking
+                            the instantiated non-Limber controls across trials.
 
     Returns:
       (vectors, seconds, precision):
@@ -4180,6 +4187,17 @@ def _native_trial(
                 f"{family}: the likelihood applied {key} = "
                 f"{getattr(like, key)}, requested {value}")
         assert tuple(getattr(like, key) for key in NATIVE_NONLIMBER_KEYS) == nonlimber
+        if projection_controls is not None:
+            actual = {
+                key: getattr(like, key)
+                for key in (*NATIVE_NONLIMBER_KEYS, *NATIVE_SVD_KEYS)
+                if hasattr(like, key)
+            }
+            if projection_controls:
+                assert actual == projection_controls, (
+                    f"{family}: projection controls changed from "
+                    f"{projection_controls} to {actual}")
+            projection_controls.update(actual)
         precision = np.array(ci.get_inv_cov_masked(), dtype="float64")
         if expected_precision is not None:
             np.testing.assert_array_equal(precision, expected_precision)
@@ -4296,6 +4314,7 @@ def _write_family_table(
     distances,  # array (n_candidates, 10) of Δχ² against the reference
     seconds,  # array (n_candidates,) of times per evaluation [s]
     reference_seconds,  # time per evaluation of the reference [s]
+    projection_controls,  # non-Limber controls read from the model in every trial
     candidates=NATIVE_CANDIDATES,  # quadrature settings in the saved row order
 ):
     """Save one likelihood's distances and timings before any pass rule.
@@ -4328,12 +4347,10 @@ def _write_family_table(
         strict=True,
     ):
         rows.append(list(setting) + [time_s] + list(row))
-    like_name = u.EXAMPLES[config["example"]]["likelihood"].split(".")[-1]
-    nonlimber = _shipped_setting(u, like_name + ".yaml", keys=NATIVE_NONLIMBER_KEYS)
     header = (
         f"{survey} {config['label']}, frozen configuration {config['example']}\n"
         f"CAMB {u.NATIVE_SCAN_CAMB}, HMCode2020, N_eff = 3.046\n"
-        f"Non-Limber cap, gg exit, gs exit = {nonlimber}\n"
+        f"Configured non-Limber likelihood controls: {projection_controls}\n"
         f"reference {NATIVE_REFERENCE} = (integration_accuracy, _ss, _gs, _gg), "
         f"{reference_seconds:.6f} s per evaluation\n"
         f"time = mean CosmoLike time per evaluation after one warm-up, "
@@ -4357,7 +4374,7 @@ def native_integration_suite(
     select_points,  # project function returning ten (seed, parameter dictionary) pairs
     candidates=NATIVE_CANDIDATES,  # controls compared on the broad stress sample
 ):
-    """Build the project's native real-space quadrature check.
+    """Build the project's native projection quadrature check.
 
     Arguments:
       u = project configuration, stored survey inputs and native interface.
@@ -4424,6 +4441,7 @@ def native_integration_suite(
                 )
                 expected_camb = source["theory"]["camb"]["extra_args"]
                 stored_grids = {}
+                projection_controls = {}
                 (
                     reference,
                     reference_time,
@@ -4437,6 +4455,7 @@ def native_integration_suite(
                     points=points,
                     stored_grids=stored_grids,
                     expected_precision=None,
+                    projection_controls=projection_controls,
                 )
                 reference_seconds.append(reference_time)
                 distances = np.zeros((n_candidates, len(points)))
@@ -4454,6 +4473,7 @@ def native_integration_suite(
                         points=points,
                         stored_grids=stored_grids,
                         expected_precision=precision,
+                        projection_controls=projection_controls,
                     )
                     seconds[row, column] = candidate_time
                     delta = vectors - reference
@@ -4487,6 +4507,7 @@ def native_integration_suite(
                     distances=distances,
                     seconds=seconds[:, column],
                     reference_seconds=reference_time,
+                    projection_controls=projection_controls,
                     candidates=candidates,
                 )
 
@@ -4581,10 +4602,15 @@ def native_integration_suite(
             for name in NATIVE_CLASS_YAMLS:
                 shipped = _shipped_setting(u, name)
                 print(
-                    f"  likelihood/{name}: ordinary {dict(zip(NATIVE_KEYS, shipped))}; "
-                    "its accuracy is determined by the focused comparison.",
+                    f"  likelihood/{name}: class defaults "
+                    f"{dict(zip(NATIVE_KEYS, shipped))}",
                     flush=True,
                 )
+            print(
+                "  Example YAML overrides set the effective MCMC controls. "
+                "The focused comparison tests those resolved controls.",
+                flush=True,
+            )
 
     return TestNativeIntegrationAccuracy
 
@@ -4596,7 +4622,7 @@ def _focused_native_inputs(
     directory,  # folder containing the probe's Fisher benchmark and draws
     table_hash,  # SHA-256 of the saved full-coordinate table
 ):
-    """Resolve the benchmark and verify the joint Fisher rows and ordinary controls."""
+    """Verify the benchmark's joint Fisher draws and MCMC baseline settings."""
     import json
     from pathlib import Path
     from cobaya.yaml import yaml_load_file
@@ -4625,7 +4651,18 @@ def _focused_native_inputs(
         names = saved["names"].tolist()
         values = saved["values"]
         indices = saved["original_indices"]
-        extra = json.loads(saved[extra_key].item())
+        extras = json.loads(saved[extra_key].item())
+        # A Fisher row may omit sampled alignment amplitudes, or the benchmark
+        # may fix them as Cobaya parameter values. Only sampled inputs go into
+        # the point passed to logposterior.
+        extra = {}
+        for name, value in extras.items():
+            if name in warmup:
+                extra[name] = value
+            else:
+                parameter = info["params"][name]
+                assert "value" in parameter and "prior" not in parameter, name
+                parameter["value"] = value
         assert (25, len(names)) == values.shape
         assert 25 == len(set(indices))
         assert np.all(np.isfinite(values))
@@ -4661,14 +4698,18 @@ def _focused_native_inputs(
         "nonlimber_zmax",
         *NATIVE_NONLIMBER_KEYS,
     )
-    # Fourier band powers take their multipole range from the dataset.
-    if "lmax" in live or "lmax" in benchmark:
-        controls += ("lmax",)
-    if "pk_z_refinement" in live or "pk_z_refinement" in benchmark:
-        controls += ("pk_z_refinement",)
+    # Surveys can omit controls they do not use. Compare each control
+    # declared on either side, including the clustering projection method.
+    for key in (
+        "lmax",
+        "pk_z_refinement",
+        *NATIVE_SVD_KEYS,
+    ):
+        if key in live or key in benchmark:
+            controls += (key,)
     for key in controls:
         assert live[key] == benchmark[key], (
-            f"{family}: benchmark {key}={benchmark[key]}, ordinary {live[key]}"
+            f"{family}: benchmark {key}={benchmark[key]}, MCMC baseline {live[key]}"
         )
     ordinary = tuple(live[key] for key in NATIVE_KEYS)
     common = {
@@ -4691,7 +4732,7 @@ def check_focused_native_accuracy(
     directory,  # folder containing the probe's Fisher benchmark and draws
     table_hash,  # SHA-256 of the saved full-coordinate table
 ):
-    """Check ordinary quadrature against level seven in the Fisher region.
+    """Check the MCMC quadrature against level seven in the Fisher region.
 
     Each compact row contains the cosmology and nuisance parameters of
     one draw from the probe's bounded Fisher distribution. Its original
@@ -4700,8 +4741,8 @@ def check_focused_native_accuracy(
     calibration measures the TATT response at those same coordinates.
 
     Both trials use the physical model of the calibration, including its
-    sampled dark-energy parameters. Ordinary quadrature comes from the
-    current likelihood class. The CAMB grids and survey precision must
+    sampled dark-energy parameters. The MCMC quadrature includes the
+    example's overrides of the class defaults. CAMB grids and survey precision must
     agree between trials. Every prediction distance must be below the
     project's tolerance.
 
@@ -4745,7 +4786,7 @@ def check_focused_native_accuracy(
         X=np.column_stack((indices, scores)),
         fmt=("%d", "%.17g"),
         header=(
-            f"{family}; {NATIVE_KEYS}\nordinary {ordinary}; "
+            f"{family}; {NATIVE_KEYS}\nMCMC baseline {ordinary}; "
             f"reference {NATIVE_REFERENCE}\n"
             f"focused_nuisance_25.npz SHA-256 {table_hash}\n"
             "original_fisher_row delta_chi2"
@@ -4753,7 +4794,7 @@ def check_focused_native_accuracy(
     )
     worst = int(np.argmax(scores))
     print(
-        f"{family}: ordinary {ordinary}, largest focused prediction "
+        f"{family}: MCMC baseline {ordinary}, largest focused prediction "
         f"distance {scores[worst]:.6g} at Fisher row {indices[worst]}",
         flush=True,
     )
@@ -4851,7 +4892,10 @@ def search_native_integration_cost(
                 # The NLA Fisher leaves three alignment coordinates fixed.
                 # Its paired TATT response uses the designated nonzero values.
                 if config["tatt"]:
-                    point = point | u.TATT_POINT
+                    point = point.copy()
+                    for name, value in u.TATT_POINT.items():
+                        if name in point:
+                            point[name] = value
                 assert point == focused[index][1], f"Different Fisher row {index}"
             # The broad table samples these same coordinates, so the TATT
             # prediction uses the actual draw in every active parameter.

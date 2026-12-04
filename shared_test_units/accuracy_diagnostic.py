@@ -185,6 +185,7 @@ def _measure(
     timing,  # ten changing complete cosmology and nuisance points
     precision,  # masked survey precision from the reference, or None
     threads,  # required OpenMP count, with one BLAS thread
+    timed_vectors=None,  # optional list receiving each survey mean after both timers stop
 ):
     """Capture the target mean and time ten fresh model and survey-component calls."""
     ci = _interface(u)
@@ -220,9 +221,18 @@ def _measure(
         if readback["effective_kmax"] < requested["kmax"]:
             raise ValueError("Effective CAMB kmax falls below the requested cutoff.")
         readback["requested_kmax"] = requested["kmax"]
-        native_controls = (*u.HIGH_ACCURACY_LIKELIHOOD, *LOCAL, "lmax_nonlimber",
-                           "nonlimber_accuracyboost", "nonlimber_tolerance_gg",
-                           "nonlimber_tolerance_gs")
+        native_controls = (
+            *u.HIGH_ACCURACY_LIKELIHOOD,
+            *LOCAL,
+            "lmax_nonlimber",
+            "nonlimber_accuracyboost",
+            "nonlimber_tolerance_gg",
+            "nonlimber_tolerance_gs",
+            "nonlimber_zmax",
+            "nonlimber_lowrank_gg",
+            "nonlimber_lowrank_rank",
+            "nonlimber_lowrank_lmax",
+        )
         for key in native_controls:
             if key not in info["likelihood"][like_name]:
                 continue
@@ -239,6 +249,8 @@ def _measure(
             survey.append(like.timer.time_sum - before)
             if not np.isfinite(result.logpost):
                 raise ValueError(f"Nonfinite posterior at timing row {index}.")
+            if timed_vectors is not None:
+                timed_vectors.append(np.array(read_vector(), dtype=float))
         if len(timing) != like.timer.n_avg() or min(survey) <= 0:
             raise RuntimeError("The likelihood timer did not measure all changing points.")
         _check_native_threads(ci=ci, expected=threads)
@@ -357,9 +369,20 @@ def main(u, argv):
     print(f"{label}; {len(cases)} builds, one target and 10 changing rows per build.")
     print(f"Target: {json.dumps(target)}")
     print(f"Input files and SHA-256: {json.dumps(hashes, indent=2)}")
-    numerical_keys = (*u.HIGH_ACCURACY_LIKELIHOOD, *LOCAL, "lmax_nonlimber",
-                      "nonlimber_accuracyboost", "nonlimber_tolerance_gg",
-                      "nonlimber_tolerance_gs", "data_file", "IA_model")
+    numerical_keys = (
+        *u.HIGH_ACCURACY_LIKELIHOOD,
+        *LOCAL,
+        "lmax_nonlimber",
+        "nonlimber_accuracyboost",
+        "nonlimber_tolerance_gg",
+        "nonlimber_tolerance_gs",
+        "nonlimber_zmax",
+        "nonlimber_lowrank_gg",
+        "nonlimber_lowrank_rank",
+        "nonlimber_lowrank_lmax",
+        "data_file",
+        "IA_model",
+    )
     ordinary = info["likelihood"][like]
     print("MCMC baseline CosmoLike controls:", {k: ordinary[k] for k in numerical_keys if k in ordinary})
     print(f"MCMC baseline CAMB arguments: {json.dumps(info['theory']['camb']['extra_args'])}")

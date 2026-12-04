@@ -1,0 +1,1588 @@
+"""Compare FKEM and SVD using independently varying quadratic galaxy biases.
+
+A project binds its resolved ΛCDM likelihood, sampled bias coordinates and
+native vector layout. The steps, fisher, points and contours stages validate
+local derivatives, form the full Fisher matrix and prepare 25 broad and 25
+focused draws with bounded marginal contours. Compare saves every predicted
+mean and its common survey precision before checking the distances. Agreement
+between the two engines is a relative numerical test.
+"""
+import argparse
+import ast
+from dataclasses import dataclass, replace
+import hashlib
+import json
+import os
+from pathlib import Path
+
+import numpy as np
+from cobaya.parameterization import Parameterization
+from cobaya.prior import Prior
+from cobaya.yaml import yaml_dump
+from scipy.linalg import solve_triangular
+from scipy.stats import chi2
+
+from shared_test_units.fisher import compute_matter_emulator_fisher
+from shared_test_units.freeze import configure_nmodels_threads
+from shared_test_units.projection_suites import _check_native_threads
+from shared_test_units.suites import nmodels_current_info
+
+
+def describe(
+    info,  # resolved Cobaya model with the study controls
+    center,  # named fiducial cosmology and nuisance coordinates
+):
+    """Serialize the resolved physics and numerical controls for each stage.
+
+    Return YAML with the expanded model and ordered fiducial coordinates.
+    """
+    from cobaya.input import update_info
+
+    # Cobaya resolves the sampled coordinates here without constructing CAMB.
+    prior = Prior(Parameterization(info["params"]), info_prior=info["prior"])
+    values = np.array([center[n] for n in prior.params])
+    if set(center) != set(prior.params) or not np.isfinite(prior.logps(x=values)).all():
+        raise ValueError("The complete fiducial is outside the run's prior.")
+    update_info(info)
+    return yaml_dump({"center": center, "model": info})
+
+
+def check_focused_agreement(
+    distances,  # full-vector squared distances for one pair of projections
+    groups,  # prior or focused label of each saved row
+    limit,  # strict upper bound for focused squared distances
+):
+    """Require every focused prediction to pass, retaining broad-tail diagnostics."""
+    focused = distances["focused" == np.asarray(groups)]
+    if 25 != focused.size or not np.all(focused < limit):
+        raise ValueError(
+            "Expected 25 focused FKEM–SVD distances strictly below the limit.",
+        )
+
+
+def projection_distances(
+    full,  # 50 complete survey means per engine and cap
+    sizes,  # shear, galaxy–shear and galaxy-clustering block lengths
+    precision,  # shared masked inverse covariance of the three probes
+    compare_cap=None,  # optional suffix identifying the second cap
+):
+    """Score matched engine and cap pairs; verify every unaffected survey bin.
+
+    Each distance uses the full survey precision. Changing the clustering engine
+    leaves both shear and galaxy–shear fixed. Raising the shared non-Limber cap
+    can change galaxy–shear as well as clustering.
+    """
+    if 3 != len(sizes) or sum(sizes) != full["fkem"].shape[1]:
+        raise ValueError(f"Unexpected 3×2pt layout: {sizes}")
+    clustering_offset = sum(sizes[:2])
+    records = {}
+    scores = []
+    engine_pairs = [("fkem", "svd16"), ("fkem", "svd5"), ("svd5", "svd16")]
+    pairs = [(a, b, clustering_offset) for a, b in engine_pairs]
+    if compare_cap is not None:
+        suffix = f"_cap{compare_cap}"
+        pairs.extend((a+suffix, b+suffix, clustering_offset) for a, b in engine_pairs)
+        # The FKEM cap also controls galaxy–shear. Shear itself is invariant.
+        pairs.extend((mode, mode+suffix, sizes[0]) for mode in ("fkem", "svd5", "svd16"))
+    for a, b, unchanged in pairs:
+        delta = full[a] - full[b]
+        np.testing.assert_array_equal(delta[:, :unchanged], 0.)
+        distance = np.einsum(
+            "ij,ij->i",
+            delta @ precision,
+            delta,
+        )
+        if not np.isfinite(distance).all() or 0 > min(distance):
+            raise ValueError("The survey prediction distance is invalid.")
+        scores.append(distance)
+        records[a+"_"+b] = {
+            "broad_max": float(max(distance[:25])),
+            "focused_max": float(max(distance[25:])),
+            "broad_below_0p2": int(sum(.2 > distance[:25])),
+            "focused_below_0p2": int(sum(.2 > distance[25:])),
+        }
+    return pairs, scores, records
+
+
+def paired_bias_distances(
+    free_residual,  # FKEM minus SVD at the full input coordinates
+    zero_residual,  # FKEM minus SVD after setting only b₂ to zero
+    precision,  # common masked inverse covariance
+):
+    """Separate the change of the engine residual and its covariance cross term."""
+    change = free_residual - zero_residual
+    zero_weighted = zero_residual @ precision
+    free = np.einsum("ij,ij->i", free_residual @ precision, free_residual)
+    zero = np.einsum("ij,ij->i", zero_weighted, zero_residual)
+    increment = np.einsum("ij,ij->i", change @ precision, change)
+    cross = 2. * np.einsum("ij,ij->i", zero_weighted, change)
+    # Scale the roundoff tolerance by all terms, including cancellation.
+    remainder = abs(free - zero - increment - cross)
+    scale = abs(free) + abs(zero) + abs(increment) + abs(cross)
+    if not np.all(remainder <= 1.e-12 * scale + 1.e-15):
+        raise ValueError("The paired covariance decomposition did not close.")
+    return np.array([free, zero, increment, cross])
+
+
+def set_figure_style():
+    """Use the shared typeface and line conventions inside an rc_context."""
+    import matplotlib
+
+    matplotlib.rcParams['mathtext.fontset'] = 'stix'
+    matplotlib.rcParams['font.family'] = 'STIXGeneral'
+    matplotlib.rcParams['mathtext.rm'] = 'Bitstream Vera Sans'
+    matplotlib.rcParams['mathtext.it'] = 'Bitstream Vera Sans:italic'
+    matplotlib.rcParams['mathtext.bf'] = 'Bitstream Vera Sans:bold'
+    matplotlib.rcParams['xtick.bottom'] = True
+    matplotlib.rcParams['xtick.top'] = False
+    matplotlib.rcParams['ytick.right'] = False
+    matplotlib.rcParams['axes.edgecolor'] = 'black'
+    matplotlib.rcParams['axes.linewidth'] = '1.0'
+    matplotlib.rcParams['axes.labelsize'] = 'medium'
+    matplotlib.rcParams['axes.grid'] = True
+    matplotlib.rcParams['grid.linewidth'] = '0.0'
+    matplotlib.rcParams['grid.alpha'] = '0.18'
+    matplotlib.rcParams['grid.color'] = 'lightgray'
+    matplotlib.rcParams['legend.labelspacing'] = 0.77
+    matplotlib.rcParams['savefig.bbox'] = 'tight'
+    matplotlib.rcParams['savefig.format'] = 'pdf'
+
+
+def plot_ranks(output):
+    """Draw maximum differences at fixed cap from the saved fifty-point scan."""
+    import matplotlib
+    import matplotlib.pyplot as plt
+    with np.load(output / "bias_ranks.npz") as saved:
+        ranks = saved["ranks"]
+        groups = saved["groups"]
+        cap = int(saved["cap"])
+        scores = [saved["against_rank16"], saved["against_fkem"]]
+    with matplotlib.rc_context():
+        set_figure_style()
+        fig, axes = plt.subplots(1, 2, figsize=(10.4, 4.6), layout="constrained")
+        for ax, values, reference in zip(axes, scores, ("SVD rank 16", "FKEM"), strict=True):
+            for group, marker, name in (("prior","o","Broad prior"), ("focused","D","Fisher-focused")):
+                ax.plot(ranks, values[:, groups == group].max(axis=1), marker=marker, label=name)
+            ax.axhline(.2, color=".35", linestyle="--")
+            ax.set_yscale("symlog", linthresh=1.e-6)
+            ax.set_ylim(bottom=0.)
+            ax.set_xticks(ranks)
+            ax.set_xlabel("SVD rank")
+            ax.set_ylabel(r"Maximum $\Delta\chi^2$ among 25 points")
+            ax.set_title(f"Relative to {reference}")
+        axes[0].legend()
+        fig.suptitle(rf"Clustering projection at $\ell_{{\max}}={cap}$")
+        fig.savefig(output / "bias_ranks.png", dpi=180)
+        fig.savefig(output / "bias_ranks.pdf")
+        plt.close(fig)
+
+
+def native_projection_controls(ci):
+    """Read the actual FKEM cap, SVD cap, SVD switch and rank from the library."""
+    # cosmo2D.h exposes the SVD settings. structs.h defines the initial
+    # fields of the single native limits object containing the FKEM cap.
+    import ctypes
+
+    class LimitsPrefix(ctypes.Structure):
+        """Leading fields of structs.h’s native limits object, through the FKEM cap."""
+
+        _fields_ = [
+            ("a_min", ctypes.c_double),
+            ("a_min_hm", ctypes.c_double),
+            ("k_cH0", ctypes.c_double * 2),
+            ("LMIN_tab", ctypes.c_int),
+            ("LMAX_NOLIMBER", ctypes.c_int),
+        ]
+
+    library = ctypes.CDLL(ci.__file__)
+    return (
+        LimitsPrefix.in_dll(library, "limits").LMAX_NOLIMBER,
+        library.get_lowrank_DD_GG_lmax(),
+        library.get_use_lowrank_DD_GG(),
+        library.get_lowrank_DD_GG_nrank(),
+    )
+
+
+@dataclass(frozen=True)
+class BiasStudy:
+    """Project inputs for one matched-cap, free-bias projection study."""
+
+    likelihood: str
+    linear_names: tuple
+    bias_names: tuple
+    dimension: int
+    amplitude: float
+    cap: int
+    radial: int
+    fisher_integration: int
+    sizes_getter: str
+    fisher_camb: dict | None = None
+
+    def configuration(
+        self,
+        u,  # project test configuration and model constructor
+        mode,  # FKEM, a declared SVD rank or the refined Fisher configuration
+        gs_cap=None,  # optional independent FKEM galaxy–shear cap for an SVD run
+    ):
+        """Expand the live 3×2pt ΛCDM model, then change only declared study controls.
+
+        Return Cobaya settings, the named fiducial and the per-bin amplitude cuts.
+        """
+        info, center = nmodels_current_info(u=u, example="example2")
+        likelihood = info["likelihood"][self.likelihood]
+        if (
+            likelihood["bias_model"] != [
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+            ]
+            or 0 != likelihood["IA_model"]
+            or -1. != info["params"]["w"]["value"]
+            or -1. != info["params"]["w0pwa"]["value"]
+        ):
+            raise ValueError("The source NLA, bias or ΛCDM model has changed.")
+        svd_ranks = {f"svd{r}": r for r in (1, 2, 3, 5, 8, 12, 16)}
+        if mode not in ("fisher", "fkem") and mode not in svd_ranks:
+            raise ValueError(f"Unknown projection configuration {mode}.")
+        likelihood.update(
+            lmax_nonlimber=self.cap if gs_cap is None else gs_cap,
+            nonlimber_lowrank_lmax=self.cap,
+            nonlimber_tolerance_gg=0.,
+            nonlimber_tolerance_gs=0.,
+            nonlimber_lowrank_gg=int(mode in svd_ranks),
+            nonlimber_lowrank_rank=svd_ranks.get(mode, 5),
+        )
+        if "fisher" == mode:
+            likelihood.update(accuracyboost=2., integration_accuracy=self.fisher_integration)
+            if self.fisher_camb:
+                info["theory"]["camb"]["extra_args"].update(self.fisher_camb)
+        # Rewrite the one max-over-bins amplitude prior as independent equivalent
+        # inequalities. The shared Fisher accepts each declared hard cut in
+        # the form (amplitude / A) * (bias / B)**2 <= limit.
+        prior = info["prior"]
+        if set(prior) != {"emulator_omegabh2_cap", "amplitude_cut"}:
+            raise ValueError("Review the live extra priors before using this study.")
+        from cobaya.yaml import yaml_load_file
+
+        benchmark = Path(u.TESTS_DIR) / "fisher_reference/3x2pt/benchmark.yaml"
+        split = yaml_load_file(str(benchmark))["prior"]
+        cuts = {"emulator_omegabh2_cap": (
+            "omegab",
+            "H0",
+            1.,
+            100.,
+            .035,
+        )}
+        ratios = []
+        for linear, quadratic in zip(self.linear_names, self.bias_names, strict=True):
+            b = center[linear]
+            ratio = f"({linear}/{b})**2"
+            ratios.append(ratio)
+            label = "amplitude_cut_" + linear
+            expected = (f"lambda As_1e9, {linear}: "
+                        f"0.0 if (As_1e9/{self.amplitude})*{ratio} <= 8 else -np.inf")
+            if ast.dump(ast.parse(split[label])) != ast.dump(ast.parse(expected)):
+                raise ValueError(f"Review the per-bin amplitude cut for {linear}.")
+            cuts[label] = (
+                "As_1e9",
+                linear,
+                self.amplitude,
+                b,
+                8.,
+            )
+            # Lazeyras et al. Eq. 5.2 (https://arxiv.org/abs/1511.01096) gives
+            # nonzero centers only. Each quadratic bias is sampled independently.
+            center[quadratic] = .412 - 2.143*b + .929*b**2 + .008*b**3
+            spec = info["params"][quadratic]
+            if 0. != spec.pop("value"):
+                raise ValueError(f"Changed production fiducial for {quadratic}.")
+            spec["prior"] = {"min": -3., "max": 3.}
+        if split["emulator_omegabh2_cap"] != prior["emulator_omegabh2_cap"]:
+            raise ValueError("The physical baryon-density support changed.")
+        linear_names = ", ".join(self.linear_names)
+        expected = (f"lambda As_1e9, {linear_names}: 0.0 if "
+                    f"(As_1e9/{self.amplitude})*max({', '.join(ratios)}) <= 8 else -np.inf")
+        if ast.dump(ast.parse(prior["amplitude_cut"])) != ast.dump(ast.parse(expected)):
+            raise ValueError("The source max-over-bins amplitude prior changed.")
+        info["prior"] = {name: split[name] for name in cuts}
+        if self.dimension != len(center):
+            raise ValueError(f"Expected {self.dimension} jointly sampled parameters.")
+        if not all(0 < abs(center[n]) < 3 for n in self.bias_names):
+            raise ValueError("Quadratic-bias fiducials must be nonzero and inside (-3, 3).")
+        return (
+            info,
+            center,
+            cuts,
+        )
+
+    def prediction(
+        self,
+        model,  # active Cobaya model owning the native project state
+        ci,  # loaded project native interface for this process
+        point,  # one complete named cosmology and nuisance vector
+    ):
+        """Read the native full-precision mean and confirm its evaluated likelihood.
+
+        Return one survey mean including zero entries for discarded survey entries.
+        """
+        result = model.logposterior(params_values=point, cached=True)
+        vector = np.array(ci.compute_data_vector_masked())
+        native = model.likelihood[self.likelihood].compute_logp(datavector=vector)
+        if not np.isfinite(result.logpost) or not np.isfinite(vector).all():
+            raise ValueError(f"Invalid survey prediction at {point}")
+        np.testing.assert_allclose(
+            result.loglike,
+            native,
+            rtol=1.e-12,
+            atol=1.e-8,
+        )
+        return vector
+
+    def model_at_center(
+        self,
+        u,  # project test configuration and model constructor
+        ci,  # loaded project native interface for this process
+        info,  # resolved Cobaya model with the study controls
+        center,  # named fiducial cosmology and nuisance coordinates
+    ):
+        """Initialize one native model per process and verify its actual thread maximum.
+
+        Return the open model, native mean and masked survey precision.
+        """
+        model = u.make_model(info)
+        model.likelihood[self.likelihood].set_cache_size(0)
+        vector = self.prediction(
+            model=model,
+            ci=ci,
+            point=center,
+        )
+        _check_native_threads(ci=ci, expected=int(os.environ["COCOA_TEST_OMP_THREADS"]))
+        np.testing.assert_array_equal(ci.get_nonlimber_tolerance(), [0., 0.])
+        controls = native_projection_controls(ci)
+        like = info["likelihood"][self.likelihood]
+        expected = (
+            like["lmax_nonlimber"],
+            like["nonlimber_lowrank_lmax"],
+            like["nonlimber_lowrank_gg"],
+            like["nonlimber_lowrank_rank"],
+        )
+        if controls != expected:
+            raise ValueError(f"Compiled FKEM/SVD controls {controls} differ from {expected}.")
+        print(
+            f"Native FKEM/SVD caps, SVD switch and rank: {controls}; "
+            f"OpenMP maximum {os.environ['COCOA_TEST_OMP_THREADS']}; BLAS 1",
+            flush=True,
+        )
+        return (
+            model,
+            vector,
+            np.array(ci.get_inv_cov_masked()),
+        )
+
+    def fisher_stage(
+        self,
+        u,  # project test configuration and model constructor
+        ci,  # loaded project native interface for this process
+        output,  # directory holding this study’s models, predictions and plots
+        comm,  # MPI communicator, or None for a single process
+    ):
+        """Verify the saved bias step checks, then build the local full-dimensional Fisher.
+
+        The step record must match the resolved high-accuracy configuration.
+        The shared five-point derivative code adds the stated Gaussian prior precision.
+        """
+        (
+            info,
+            center,
+            cuts,
+        ) = self.configuration(u, "fisher")
+        checks = json.loads((output / "quadratic_stencils.json").read_text())
+        model_hash = hashlib.sha256(describe(info, center).encode()).hexdigest()
+        if checks.get("config_sha256") != model_hash:
+            raise ValueError("The quadratic-bias step check used a different configuration.")
+        if not all(.01 > checks[n]["relative_derivative_difference"] for n in self.bias_names):
+            raise ValueError(
+                "A quadratic-bias derivative changed by at least 1% from h to 2h.",
+            )
+        (
+            model,
+            _,
+            metric,
+        ) = self.model_at_center(
+            u=u,
+            ci=ci,
+            info=info,
+            center=center,
+        )
+        with model:
+            compute_matter_emulator_fisher(
+                model=model,
+                likelihood=model.likelihood[self.likelihood],
+                center=center,
+                precision=metric,
+                params=info["params"],
+                output=output,
+                amplitude_bias_cuts=cuts,
+                single_step=True,
+                sample=False,
+                mpi_comm=comm,
+            )
+
+    def step_stage(
+        self,
+        u,  # project test configuration and model constructor
+        ci,  # loaded project native interface for this process
+        output,  # directory holding this study’s models, predictions and plots
+    ):
+        """Test five-point derivatives at h and 2h; isolate the zero-bias switch.
+
+        Save the six centered offsets needed for each pair of five-point derivatives.
+        In lens bin 1, b₂ = 0 switches the coevolution tidal-bias term for that
+        bin. The other bins keep nonzero b₂. Save this symmetric jump separately.
+        """
+        (
+            info,
+            center,
+            _,
+        ) = self.configuration(u, "fisher")
+        (
+            model,
+            vector,
+            metric,
+        ) = self.model_at_center(
+            u=u,
+            ci=ci,
+            info=info,
+            center=center,
+        )
+        with model:
+            model_hash = hashlib.sha256(describe(info, center).encode()).hexdigest()
+            checked = {"config_sha256": model_hash}
+            raw = {}
+            for name in self.bias_names:
+                h = .025 * abs(center[name])
+                shifted = {}
+                for j in (
+                    -4,
+                    -2,
+                    -1,
+                    1,
+                    2,
+                    4,
+                ):
+                    trial = dict(center)
+                    trial[name] += j*h
+                    shifted[j] = self.prediction(
+                        model=model,
+                        ci=ci,
+                        point=trial,
+                    ) - vector
+                derivatives = []
+                for j in (1, 2):
+                    slope = (shifted[-2*j] - 8*shifted[-j] + 8*shifted[j] - shifted[2*j])
+                    derivatives.append(slope/(12*j*h))
+                base, double = derivatives
+                change = double-base
+                norm = base @ metric @ base
+                if not np.isfinite(norm) or 0. >= norm:
+                    raise ValueError(f"The local {name} response is unresolved.")
+                change_fraction = float(np.sqrt((change @ metric @ change) / norm))
+                checked[name] = {
+                    "center": center[name],
+                    "h": h,
+                    "relative_derivative_difference": change_fraction,
+                }
+                raw[name] = np.array([shifted[j] for j in (
+                    -4,
+                    -2,
+                    -1,
+                    1,
+                    2,
+                    4,
+                )])
+            zero = []
+            epsilon = 1.e-5
+            for sign in (
+                -2,
+                -1,
+                0,
+                1,
+                2,
+            ):
+                trial = dict(center)
+                trial[self.bias_names[0]] = sign*epsilon
+                zero.append(self.prediction(
+                    model=model,
+                    ci=ci,
+                    point=trial,
+                ))
+            jump = .5*(zero[1]+zero[3]) - zero[2]
+            checked["zero_switch"] = {
+                "name": self.bias_names[0],
+                "epsilon": epsilon,
+                "even_jump_delta_chi2_at_zero": float(jump @ metric @ jump),
+            }
+            np.testing.assert_array_equal(
+                vector,
+                self.prediction(
+                    model=model,
+                    ci=ci,
+                    point=center,
+                ),
+            )
+            np.savez_compressed(
+                output / "quadratic_stencils.npz",
+                shifted_multipliers=[
+                    -4,
+                    -2,
+                    -1,
+                    1,
+                    2,
+                    4,
+                ],
+                fiducial=vector,
+                precision=metric,
+                zero_multipliers=[
+                    -2,
+                    -1,
+                    0,
+                    1,
+                    2,
+                ],
+                zero_vectors=zero,
+                **raw,
+            )
+            (output / "quadratic_stencils.json").write_text(
+                json.dumps(checked, indent=2)+"\n",
+            )
+            print(json.dumps(checked, indent=2), flush=True)
+
+    def point_stage(
+        self,
+        u,  # project test configuration and model constructor
+        output,  # directory holding this study’s models, predictions and plots
+    ):
+        """Keep exactly 25 joint prior draws and 25 bounded full-dimensional Fisher draws.
+
+        The focused proposal uses the Cholesky factor of the full Fisher precision.
+        Both groups obey the Cobaya priors, including the amplitude–bias cuts.
+        """
+        (
+            info,
+            center,
+            _,
+        ) = self.configuration(u, "fisher")
+        definition = describe(info, center)
+        if definition != (output / "fisher_config.yaml").read_text():
+            raise ValueError(
+                "Fisher configuration changed before selecting the model points.",
+            )
+        prior = Prior(Parameterization(info["params"]), info_prior=info["prior"])
+        with np.load(output / "fisher.npz") as saved:
+            names = saved["names"].tolist()
+            fisher = saved["fisher"]
+            mu = saved["center"]
+            np.testing.assert_array_equal(mu, [center[n] for n in names])
+        factor = np.linalg.cholesky(fisher)
+        selected = []
+        trials = []
+        threshold = chi2.ppf(.95, len(names))
+        for group, seed in (("prior", 25025), ("focused", 25026)):
+            rng = np.random.default_rng(seed)
+            rows = []
+            ids = []
+            for i in range(1000000):
+                if "prior" == group:
+                    proposal = prior.sample(ignore_external=True, random_state=rng)[0]
+                    values = dict(zip(
+                        prior.params,
+                        proposal,
+                        strict=True,
+                    ))
+                    row = [values[n] for n in names]
+                else:
+                    normal = rng.normal(size=len(names))
+                    if normal @ normal > threshold:
+                        continue
+                    row = mu + solve_triangular(
+                        factor.T,
+                        normal,
+                        lower=False,
+                    )
+                    values = dict(zip(
+                        names,
+                        row,
+                        strict=True,
+                    ))
+                parameters = np.array([values[n] for n in prior.params])
+                if not np.isfinite(prior.logps(x=parameters)).all():
+                    continue
+                if not all(-3. < values[n] < 3. for n in self.bias_names):
+                    continue
+                ids.append(i)
+                rows.append(row)
+                if 25 == len(rows):
+                    break
+            if 25 != len(rows) or not np.all(0 < np.ptp(rows, axis=0)):
+                raise ValueError(f"Insufficient joint {group} draws: {len(rows)}")
+            selected.extend(rows)
+            trials.extend(ids)
+        deviations = np.array(selected) - mu
+        distances = np.einsum(
+            "ij,ij->i",
+            deviations @ fisher,
+            deviations,
+        )
+        if np.any(distances[25:] > threshold):
+            raise ValueError("A focused draw falls outside the joint 95% region.")
+        np.savez_compressed(
+            output / "bias_points.npz",
+            names=names,
+            values=selected,
+            group=["prior"]*25+["focused"]*25,
+            proposal_indices=trials,
+            group_seeds=[25025, 25026],
+            mahalanobis2=distances,
+            cutoff=threshold,
+            fisher_sha256=hashlib.sha256((output / "fisher.npz").read_bytes()).hexdigest(),
+        )
+
+    def contour_stage(self, output):
+        """Marginalize the prior-bounded Fisher over each bias–matter-density plane."""
+        from shared_test_units.fisher import (
+            _matter_emulator_contours,
+            sample_matter_emulator_fisher,
+        )
+
+        sample_matter_emulator_fisher(output=output)
+        panels = {}
+        with np.load(output / "bounded_samples.npz") as record:
+            for bias in self.bias_names:
+                contours = _matter_emulator_contours(record=record, names=[bias, "omegam"])
+                panels[bias] = contours["panels"]["omegam"]
+        saved = {"panels": panels, "levels": [.95, .68]}
+        (output / "bias_contours.json").write_text(json.dumps(saved) + "\n")
+
+    def compare_stage(
+        self,
+        u,  # project test configuration and model constructor
+        ci,  # loaded project native interface for this process
+        output,  # directory holding this study’s models, predictions and plots
+        comm,  # MPI communicator, or None for a single process
+        compare_cap=None,  # optional second matched FKEM/SVD cap at the same 50 points
+        task="compare",  # all engines, paired-zero, missing ranks or mixed caps
+        gs_cap=None,  # separate galaxy–shear cap for the mixed SVD prediction
+    ):
+        """Compare common cosmologies with FKEM, SVD rank 5, and SVD rank 16.
+
+        Evaluate the requested engines and ranks, then restore the initial projection
+        at the fiducial. Save vectors and precision before checking focused distances.
+        The paired-zero control retains each row’s other sampled parameters. All
+        raw b₂ values zero also disable the derived tidal and nonlinear-bias terms;
+        the residual change includes that model switch.
+        """
+        paired_zero = task == "paired-zero"
+        rank_scan = task == "ranks"
+        mixed_caps = task == "mixed"
+        rank = 0 if comm is None else comm.rank
+        size = 1 if comm is None else comm.size
+        with np.load(output / "bias_points.npz") as table:
+            names = table["names"].tolist()
+            values = table["values"]
+            groups = table["group"]
+            if values.shape != (50, self.dimension):
+                raise ValueError("The bank must contain all 50 full-dimensional points.")
+            np.testing.assert_array_equal(groups, ["prior"]*25 + ["focused"]*25)
+            fisher_hash = hashlib.sha256((output / "fisher.npz").read_bytes()).hexdigest()
+            if table["fisher_sha256"].item() != fisher_hash:
+                raise ValueError("The saved points and Fisher calculation do not match.")
+        indices = list(range(
+            rank,
+            len(values),
+            size,
+        ))
+        point_hash = hashlib.sha256((output / "bias_points.npz").read_bytes()).hexdigest()
+        free_file = output / "bias_comparison.npz"
+        if paired_zero or rank_scan or mixed_caps:
+            free_hash = hashlib.sha256(free_file.read_bytes()).hexdigest()
+            with np.load(free_file) as original:
+                if original["point_table_sha256"].item() != point_hash:
+                    raise ValueError("The free-bias comparison used a different point bank.")
+                if original["fisher_sha256"].item() != fisher_hash:
+                    raise ValueError("The free-bias comparison used a different Fisher.")
+                expected_metric = original["precision"]
+        if paired_zero:
+            zero_columns = [names.index(name) for name in self.bias_names]
+            values = values.copy()
+            values[:, zero_columns] = 0.
+        predictions = {}
+        precision = None
+        modes = ("fkem", "svd16") if paired_zero else ("fkem", "svd5", "svd16")
+        if rank_scan:
+            modes = ("svd1", "svd2", "svd3", "svd8", "svd12")
+        if mixed_caps:
+            modes = ("svd16",)
+        runs = [(self, mode, mode) for mode in modes]
+        if compare_cap is not None:
+            second = replace(self, cap=compare_cap)
+            runs.extend((second, mode, f"{mode}_cap{compare_cap}") for mode in modes)
+        if len(runs) > 1:
+            runs.append((self, modes[0], "restore"))
+        prefix = "paired_zero_" if paired_zero else "mixed_" if mixed_caps else ""
+        for study, mode, label in runs:
+            (
+                info,
+                center,
+                _,
+            ) = study.configuration(u, mode, gs_cap=gs_cap)
+            if paired_zero:
+                for bias in self.bias_names:
+                    center[bias] = 0.
+            (
+                model,
+                fiducial,
+                metric,
+            ) = self.model_at_center(
+                u=u,
+                ci=ci,
+                info=info,
+                center=center,
+            )
+            with model:
+                if "restore" == label:
+                    np.testing.assert_array_equal(fiducial, first_center)
+                    break
+                if precision is None:
+                    first_center = fiducial
+                    precision = metric
+                np.testing.assert_array_equal(metric, precision)
+                if paired_zero or rank_scan or mixed_caps:
+                    np.testing.assert_array_equal(metric, expected_metric)
+                rows = []
+                for i in indices:
+                    group = "broad" if 25 > i else "focused"
+                    print(f"[rank {rank}] {label} point {i} ({group})", flush=True)
+                    point = dict(zip(
+                        names,
+                        values[i],
+                        strict=True,
+                    ))
+                    rows.append(self.prediction(
+                        model=model,
+                        ci=ci,
+                        point=point,
+                    ))
+                np.savez_compressed(
+                    output / f"{prefix}{label}_rank{rank}.npz",
+                    point_indices=indices,
+                    predictions=rows,
+                    fiducial=fiducial,
+                    source_sha256=point_hash,
+                )
+                np.testing.assert_array_equal(
+                    fiducial,
+                    self.prediction(
+                        model=model,
+                        ci=ci,
+                        point=center,
+                    ),
+                )
+                sizes = getattr(ci, self.sizes_getter)()
+                predictions[label] = np.array(rows)
+        metric_hash = hashlib.sha256(precision.tobytes()).hexdigest()
+        batch = (indices, predictions, metric_hash, point_hash)
+        if comm is None:
+            gathered = [batch]
+        else:
+            gathered = comm.gather(batch, root=0)
+        if rank:
+            return
+        if any(batch[2:] != (metric_hash, point_hash) for batch in gathered):
+            raise ValueError("MPI ranks used different survey precision or point banks.")
+        ids = np.concatenate([batch[0] for batch in gathered])
+        order = np.argsort(ids)
+        np.testing.assert_array_equal(ids[order], np.arange(50))
+        full = {}
+        for mode in predictions:
+            full[mode] = np.concatenate([batch[1][mode] for batch in gathered])[order]
+        if mixed_caps:
+            if hashlib.sha256(free_file.read_bytes()).hexdigest() != free_hash:
+                raise ValueError("The matched-cap reference changed during this run.")
+            boundary = sum(sizes[:2])
+            mixed = full["svd16"]
+            with np.load(free_file) as original:
+                primary, higher = original["caps"].tolist()
+                references = ["svd16", f"svd16_cap{higher}", f"fkem_cap{higher}"]
+                audit = []
+                for label in references:
+                    difference = mixed - original[label]
+                    np.testing.assert_array_equal(difference[:, :sizes[0]], 0.)
+                    lens = difference[:, sizes[0]:boundary]
+                    cluster = difference[:, boundary:]
+                    cgs = precision[sizes[0]:boundary, sizes[0]:boundary]
+                    cross = precision[sizes[0]:boundary, boundary:]
+                    cgg = precision[boundary:, boundary:]
+                    total = np.sum((difference @ precision) * difference, axis=1)
+                    gs = np.sum((lens @ cgs) * lens, axis=1)
+                    gg = np.sum((cluster @ cgg) * cluster, axis=1)
+                    gs_gg = 2. * np.sum((lens @ cross) * cluster, axis=1)
+                    audit.append([total, gs, gg, gs_gg])
+                same_gg = np.array_equal(mixed[:, boundary:], original["svd16"][:, boundary:])
+            np.savez_compressed(
+                output / "mixed_caps.npz",
+                gs_cap=gs_cap,
+                gg_cap=primary,
+                higher_reference_cap=higher,
+                references=references,
+                terms=["full", "galaxy_shear", "clustering", "gs_gg_cross"],
+                against_references=audit,
+                same_primary_gg=same_gg,
+                point_table_sha256=point_hash,
+                free_comparison_sha256=free_hash,
+                precision=precision,
+                predictions=mixed,
+            )
+            if not same_gg:
+                raise ValueError("Changing only the global cap altered SVD clustering.")
+            summary = {}
+            for label, (total, gs, gg, gs_gg) in zip(references, audit, strict=True):
+                np.testing.assert_allclose(total, gs+gg+gs_gg, rtol=1.e-12, atol=1.e-15)
+                summary[label] = {
+                    "broad_max": float(max(total[:25])),
+                    "focused_max": float(max(total[25:])),
+                    "broad_below_0p2": int(sum(total[:25] < .2)),
+                    "focused_below_0p2": int(sum(total[25:] < .2)),
+                }
+            (output / "mixed_caps.json").write_text(json.dumps(summary, indent=2)+"\n")
+            print(json.dumps(summary, indent=2), flush=True)
+            return
+        if rank_scan:
+            if hashlib.sha256(free_file.read_bytes()).hexdigest() != free_hash:
+                raise ValueError("The free-bias reference changed during the rank scan.")
+            rank_values = [1, 2, 3, 5, 8, 12, 16]
+            with np.load(free_file) as original:
+                fkem = original["fkem"]
+                full["svd5"] = original["svd5"]
+                full["svd16"] = original["svd16"]
+            against_rank16 = []
+            against_fkem = []
+            for svd_rank in rank_values:
+                vector = full[f"svd{svd_rank}"]
+                delta = vector - full["svd16"]
+                np.testing.assert_array_equal(delta[:, :sum(sizes[:2])], 0.)
+                against_rank16.append(np.einsum("ij,ij->i", delta @ precision, delta))
+                delta = vector - fkem
+                against_fkem.append(np.einsum("ij,ij->i", delta @ precision, delta))
+            if not np.isfinite([against_rank16, against_fkem]).all():
+                raise ValueError("The rank scan produced a nonfinite projection distance.")
+            np.savez_compressed(
+                output / "bias_ranks.npz",
+                cap=self.cap,
+                ranks=rank_values,
+                groups=groups,
+                against_rank16=against_rank16,
+                against_fkem=against_fkem,
+                point_table_sha256=point_hash,
+                free_comparison_sha256=free_hash,
+                precision=precision,
+                **full,
+            )
+            plot_ranks(output)
+            return
+        if paired_zero:
+            caps = [self.cap] if compare_cap is None else [self.cap, compare_cap]
+            audit = []
+            if hashlib.sha256(free_file.read_bytes()).hexdigest() != free_hash:
+                raise ValueError("The free-bias reference changed during this run.")
+            with np.load(free_file) as original:
+                for i, cap in enumerate(caps):
+                    suffix = "" if i == 0 else f"_cap{cap}"
+                    fkem = "fkem"+suffix
+                    svd = "svd16"+suffix
+                    free = original[fkem] - original[svd]
+                    zero = full[fkem] - full[svd]
+                    np.testing.assert_array_equal(zero[:, :sum(sizes[:2])], 0.)
+                    audit.append(paired_bias_distances(
+                        free_residual=free,
+                        zero_residual=zero,
+                        precision=precision,
+                    ))
+            np.savez_compressed(
+                output / "paired_zero.npz",
+                caps=caps,
+                names=names,
+                values=values,
+                audit=audit,
+                terms=["free_distance", "zero_distance", "residual_change", "cross_term"],
+                point_table_sha256=point_hash,
+                fisher_sha256=fisher_hash,
+                free_comparison_sha256=free_hash,
+                precision=precision,
+                **full,
+            )
+            self.plot_paired_zero(output)
+            return
+        pairs, scores, records = projection_distances(
+            full=full,
+            sizes=sizes,
+            precision=precision,
+            compare_cap=compare_cap,
+        )
+        np.savez_compressed(
+            output / "bias_comparison.npz",
+            precision=precision,
+            scores=scores,
+            pair_names=[a+"_"+b for a, b, _ in pairs],
+            point_table_sha256=point_hash,
+            fisher_sha256=fisher_hash,
+            caps=[self.cap] if compare_cap is None else [self.cap, compare_cap],
+            **full,
+        )
+        (output / "bias_comparison.json").write_text(json.dumps(records, indent=2)+"\n")
+        print(json.dumps(records, indent=2), flush=True)
+        self.plot_comparison(output)
+        # This compares two numerical models. The broad prior is diagnostic;
+        # every focused pair must meet the stated survey-distance tolerance.
+        for (a, b, _), distance in zip(pairs, scores, strict=True):
+            try:
+                check_focused_agreement(
+                    distances=distance,
+                    groups=groups,
+                    limit=u.CHI2_TOLERANCE,
+                )
+            except ValueError as error:
+                raise ValueError(f"{a} versus {b}: {error}") from error
+
+    def radial_stage(
+        self,
+        u,  # project test configuration and model constructor
+        ci,  # loaded project native interface for this process
+        output,  # directory holding this study’s models, predictions and plots
+    ):
+        """Double radial resolution at the largest discrepancy in each group."""
+        with np.load(output / "bias_comparison.npz") as previous:
+            distance = previous["scores"][0]
+            precision = previous["precision"]
+            old = {name: previous[name] for name in ("fkem", "svd16")}
+        indices = [int(np.argmax(distance[:25])), 25+int(np.argmax(distance[25:]))]
+        with np.load(output / "bias_points.npz") as points:
+            names = points["names"].tolist()
+            coords = points["values"][indices]
+        predictions = {}
+        base = self.radial
+        high = 2 * base
+        for boost in (base, high):
+            for mode in ("fkem", "svd16"):
+                label = mode+f"_radial{boost}"
+                print(f"BEGIN {label} fiducial", flush=True)
+                (
+                    info,
+                    center,
+                    _,
+                ) = self.configuration(u, mode)
+                info["likelihood"][self.likelihood]["nonlimber_accuracyboost"] = float(boost)
+                (
+                    model,
+                    fiducial,
+                    metric,
+                ) = self.model_at_center(
+                    u=u,
+                    ci=ci,
+                    info=info,
+                    center=center,
+                )
+                with model:
+                    np.testing.assert_array_equal(precision, metric)
+                    rows = []
+                    for index, values in zip(
+                        indices,
+                        coords,
+                        strict=True,
+                    ):
+                        print(f"BEGIN {label} point {index}", flush=True)
+                        point = dict(zip(
+                            names,
+                            values,
+                            strict=True,
+                        ))
+                        rows.append(self.prediction(
+                            model=model,
+                            ci=ci,
+                            point=point,
+                        ))
+                        print(f"END {label} point {index}", flush=True)
+                    print(f"BEGIN {label} fiducial restoration", flush=True)
+                    np.testing.assert_array_equal(
+                        self.prediction(
+                            model=model,
+                            ci=ci,
+                            point=center,
+                        ),
+                        fiducial,
+                    )
+                predictions[label] = np.asarray(rows)
+                if base == boost:
+                    # Replaying with a different OpenMP team may change rounding.
+                    difference = predictions[label] - old[mode][indices]
+                    if 1.e-12 < np.max(np.einsum(
+                        "ij,ij->i",
+                        difference @ metric,
+                        difference,
+                    )):
+                        raise ValueError(f"{label} does not reproduce the saved predictions.")
+        scores = {}
+        for a,b in (
+            (f"fkem_radial{base}",f"svd16_radial{base}"),
+            (f"fkem_radial{high}",f"svd16_radial{high}"),
+            (f"fkem_radial{base}",f"fkem_radial{high}"),
+            (f"svd16_radial{base}",f"svd16_radial{high}"),
+        ):
+            diff = predictions[a]-predictions[b]
+            scores[a+"__"+b] = np.einsum(
+                "ij,ij->i",
+                diff @ precision,
+                diff,
+            ).tolist()
+        np.savez_compressed(
+            output / "radial_comparison.npz",
+            point_indices=indices,
+            names=names,
+            coordinates=coords,
+            precision=precision,
+            **predictions,
+        )
+        (output / "radial_comparison.json").write_text(
+            json.dumps(
+                {"point_indices":indices, "delta_chi2":scores},
+                indent=2,
+            )+"\n",
+        )
+        print(json.dumps(scores, indent=2), flush=True)
+
+    def plot_comparison(self, output):
+        """Redraw the FKEM–rank-16 comparison at each saved cap without new models."""
+        with np.load(output / "bias_comparison.npz") as table:
+            scores = table["scores"]
+            if "caps" not in table or len(table["caps"]) == 1:
+                panels = [(None, scores[0], "bias_comparison")]
+            else:
+                primary, secondary = table["caps"]
+                names = table["pair_names"].tolist()
+                primary_pair = names.index("fkem_svd16")
+                other_pair = names.index(f"fkem_cap{secondary}_svd16_cap{secondary}")
+                panels = [
+                    (primary, scores[primary_pair], "bias_comparison"),
+                    (secondary, scores[other_pair], f"bias_comparison_cap{secondary}"),
+                ]
+        # Use the same color limits so one cap can be compared directly with the other.
+        positive = np.concatenate([score[score > 0.] for _, score, _ in panels])
+        lower = min(.1, 10. ** np.floor(np.log10(positive.min()))) if positive.size else .1
+        for cap, score, stem in panels:
+            self.draw_bias_planes(
+                output=output,
+                cap=cap,
+                score=score,
+                stem=stem,
+                lower=lower,
+            )
+
+    def draw_bias_planes(
+        self,
+        output,  # directory containing the point bank and stored bounded contours
+        cap,  # shared FKEM and SVD limit, labeled when comparing two caps
+        score,  # full-survey distance for each named point
+        stem,  # basename of the PNG and PDF to write
+        lower,  # common positive lower limit of the log color scale
+        svd_rank=16,  # rank of the matched clustering projection
+    ):
+        """Draw each bias against matter density on its bounded Fisher marginal."""
+        import matplotlib
+        import matplotlib.pyplot as plt
+        from matplotlib.colors import LogNorm
+
+        with np.load(output / "bias_points.npz") as table:
+            labels = table["names"].tolist()
+            x = table["values"][:, labels.index("omegam")]
+            biases = table["values"][:, [labels.index(name) for name in self.bias_names]]
+            groups = table["group"]
+        curves = json.loads((output / "bias_contours.json").read_text())
+        if curves["levels"] != [.95, .68]:
+            raise ValueError("Expected the 95% and 68% bounded Fisher contours in order.")
+        with matplotlib.rc_context():
+            set_figure_style()
+            columns = 3 if len(self.bias_names) <= 5 else 4
+            rows = (len(self.bias_names) + columns) // columns
+            fig, axes = plt.subplots(
+                rows,
+                columns,
+                figsize=(4.5*columns, 3.9*rows),
+                layout="constrained",
+            )
+            if cap is not None:
+                fig.suptitle(rf"Matched non-Limber limit $\ell_{{\max}}={cap}$")
+            norm = LogNorm(
+                vmin=lower,
+                vmax=1.,
+                clip=True,
+            )
+            for index, bias in enumerate(self.bias_names):
+                ax = axes.flat[index]
+                for level, segments in zip(
+                    curves["levels"],
+                    curves["panels"][bias],
+                    strict=True,
+                ):
+                    for number, segment in enumerate(segments):
+                        vertices = np.asarray(segment)
+                        ax.plot(
+                            vertices[:, 0],
+                            vertices[:, 1],
+                            color="0.25",
+                            linestyle="--" if .95 == level else "-",
+                            linewidth=1.4 if .95 == level else 1.8,
+                            zorder=1,
+                            label=f"{level:.0%} Fisher contour" if 0 == number else None,
+                        )
+                for (
+                    kind,
+                    marker,
+                    label,
+                ) in (
+                    (
+                        "prior",
+                        "o",
+                        "Broad prior",
+                    ),
+                    (
+                        "focused",
+                        "D",
+                        "Fisher-focused",
+                    ),
+                ):
+                    keep = groups == kind
+                    dots = ax.scatter(
+                        x[keep],
+                        biases[keep, index],
+                        c=np.maximum(score[keep], lower),
+                        marker=marker,
+                        edgecolors="black",
+                        s=48,
+                        linewidths=.65,
+                        cmap="viridis",
+                        norm=norm,
+                        label=label,
+                    )
+                ax.set_xlabel(r"$\Omega_{\rm m}$", fontsize=18)
+                ax.set_ylabel(rf"$b_2^{{({index+1})}}$", fontsize=18)
+                ax.set_ylim(-3.15, 3.15)
+                ax.tick_params(labelsize=14)
+            spare = list(axes.flat)[len(self.bias_names):-1]
+            if spare:
+                zoom = spare[0]
+                focused = groups == "focused"
+                zoom.scatter(
+                    x[focused],
+                    biases[focused, 0],
+                    c=np.maximum(score[focused], lower),
+                    s=15,
+                    marker="D",
+                    cmap="viridis",
+                    norm=norm,
+                )
+                for level, segments in zip(
+                    curves["levels"],
+                    curves["panels"][self.bias_names[0]],
+                    strict=True,
+                ):
+                    for segment in segments:
+                        vertices = np.asarray(segment)
+                        zoom.plot(
+                            vertices[:, 0],
+                            vertices[:, 1],
+                            color=".2",
+                            linestyle="--" if level == .95 else "-",
+                            linewidth=1.3,
+                            zorder=3,
+                        )
+                zoom.set_xlabel(r"$\Omega_{\rm m}$", fontsize=18)
+                zoom.set_ylabel(r"$b_2^{(1)}$", fontsize=18)
+                zoom.set_title("Focused points, bin 1")
+                zoom.tick_params(labelsize=13)
+                for empty in spare[1:]:
+                    empty.set_axis_off()
+            legend_ax = axes.flat[-1]
+            legend_ax.set_axis_off()
+            handles, names = ax.get_legend_handles_labels()
+            legend_ax.legend(
+                handles,
+                names,
+                loc="upper left",
+                frameon=False,
+                fontsize=16,
+                title="Marginalized parameter planes",
+                title_fontsize=16,
+            )
+            color_ax = legend_ax.inset_axes([
+                .07,
+                .15,
+                .86,
+                .08,
+            ])
+            bar = fig.colorbar(
+                dots,
+                cax=color_ax,
+                orientation="horizontal",
+                extend="max" if 1. < score.max() else "neither",
+            )
+            bar.set_label(rf"FKEM–SVD rank {svd_rank} $\Delta\chi^2$", fontsize=16)
+            fig.savefig(output / f"{stem}.png", dpi=180)
+            fig.savefig(output / f"{stem}.pdf")
+            plt.close(fig)
+
+    def plot_paired_zero(self, output):
+        """Show the two engine distances for each paired row and a Fisher marginal."""
+        import matplotlib
+        import matplotlib.pyplot as plt
+
+        with np.load(output / "paired_zero.npz") as saved:
+            caps = saved["caps"]
+            scores = saved["audit"]
+            point_hash = saved["point_table_sha256"].item()
+        point_file = output / "bias_points.npz"
+        if hashlib.sha256(point_file.read_bytes()).hexdigest() != point_hash:
+            raise ValueError("The plot coordinates differ from the paired comparison.")
+        with np.load(point_file) as points:
+            groups = points["group"]
+            names = points["names"].tolist()
+            matter = points["values"][:, names.index("omegam")]
+            bias = points["values"][:, names.index(self.bias_names[0])]
+        contours = json.loads((output / "bias_contours.json").read_text())
+        with matplotlib.rc_context():
+            set_figure_style()
+            fig, axes = plt.subplots(
+                1,
+                len(caps)+1,
+                figsize=(5.1*(len(caps)+1), 4.8),
+                layout="constrained",
+            )
+            # A linear interval near zero retains exact matches in both coordinates.
+            upper = max(.2, float(np.max(scores[:, :2]))) * 1.10
+            for ax, cap, row in zip(axes[:-1], caps, scores, strict=True):
+                ax.plot([0., upper], [0., upper], color=".65", lw=1.)
+                ax.axhline(.2, color=".35", ls="--", lw=1.)
+                ax.axvline(.2, color=".35", ls="--", lw=1.)
+                ax.set_xscale("symlog", linthresh=1.e-4)
+                ax.set_yscale("symlog", linthresh=1.e-4)
+                ax.set_xlim(0., upper)
+                ax.set_ylim(0., upper)
+                ax.set_title(rf"Matched limit $\ell_{{\max}}={cap}$")
+                ax.set_xlabel(r"FKEM–SVD $\Delta\chi^2$, all $b_2=0$")
+                ax.set_ylabel(r"FKEM–SVD $\Delta\chi^2$, free $b_2$")
+            params = axes[-1]
+            for level, polygons in zip(
+                contours["levels"], contours["panels"][self.bias_names[0]], strict=True,
+            ):
+                for poly in polygons:
+                    xx, yy = np.asarray(poly).T
+                    params.plot(xx, yy, color=".35", ls="--" if level == .95 else "-")
+            for group, label, marker, color in (
+                ("prior", "Broad prior", "o", "#2878B5"),
+                ("focused", "Fisher-focused", "D", "#CD6327"),
+            ):
+                subset = groups == group
+                for ax, row in zip(axes[:-1], scores, strict=True):
+                    ax.scatter(row[1,subset], row[0,subset], marker=marker, color=color)
+                params.scatter(matter[subset], bias[subset], marker=marker, color=color, label=label)
+            params.set_xlabel(r"$\Omega_{\rm m}$")
+            params.set_ylabel(r"Sampled $b_2^{(1)}$")
+            params.set_title("Free-bias Fisher marginal")
+            params.legend()
+            fig.savefig(output / "paired_zero.png", dpi=180)
+            fig.savefig(output / "paired_zero.pdf")
+            plt.close(fig)
+
+    def measure_ranks(self, u, ci, output, gs_cap):
+        """Time the lowest qualified rank, the standard rank five and rank sixteen.
+
+        One untimed focused point warms each fresh model. Both timers use the
+        same ten following points. Relative times use the matching rank-16 mean
+        separately for the CAMB + CosmoLike and CosmoLike columns.
+        """
+        from shared_test_units.accuracy_diagnostic import _measure
+        from threadpoolctl import threadpool_info
+
+        if int(os.environ["COCOA_TEST_OMP_THREADS"]) != 4:
+            raise ValueError("Use four OpenMP threads and one BLAS thread for timing.")
+        points_file = output / "bias_points.npz"
+        point_hash = hashlib.sha256(points_file.read_bytes()).hexdigest()
+        with np.load(output / "bias_ranks.npz") as saved:
+            if saved["point_table_sha256"].item() != point_hash or saved["cap"] != self.cap:
+                raise ValueError("The rank scan used different points or a different gg cap.")
+            qualified = [
+                int(rank)
+                for rank, scores in zip(saved["ranks"], saved["against_rank16"], strict=True)
+                if rank < 16 and np.all(scores[25:] < u.CHI2_TOLERANCE)
+            ]
+            if 5 not in qualified:
+                raise ValueError("Rank five did not pass the focused accuracy check.")
+            ranks = sorted({min(qualified), 5, 16})
+            metric = saved["precision"]
+        with np.load(points_file) as points:
+            values = points["values"]
+            names = points["names"].tolist()
+            focused = np.flatnonzero(points["group"] == "focused")
+        indices = focused[:11]
+        if len(indices) != 11 or len(np.unique(values[indices], axis=0)) != 11:
+            raise ValueError("The warm-up and ten timing points must all be distinct.")
+        rows = [dict(zip(names, values[i], strict=True)) for i in indices]
+        results = {}
+        for rank in ranks:
+            info, _, _ = self.configuration(u, f"svd{rank}", gs_cap=gs_cap)
+            info["timing"] = True
+            vector, _, readback, wall, native = _measure(
+                u=u,
+                info=info,
+                like_name=self.likelihood,
+                target=rows[0],
+                timing=rows[1:],
+                precision=metric,
+                threads=4,
+            )
+            blas = sorted({pool["num_threads"] for pool in threadpool_info()
+                           if pool["user_api"] == "blas"})
+            if blas != [1]:
+                raise ValueError(f"Expected all BLAS runtimes at one thread, got {blas}.")
+            controls = native_projection_controls(ci)
+            if controls != (gs_cap, self.cap, 1, rank):
+                raise ValueError(f"Unexpected native controls after timing: {controls}.")
+            with np.load(output / "bias_ranks.npz") as saved:
+                original = saved[f"svd{rank}"][indices[0]]
+            shear, ggl, _ = getattr(ci, self.sizes_getter)()
+            np.testing.assert_array_equal(vector[:shear], original[:shear])
+            np.testing.assert_array_equal(vector[shear+ggl:], original[shear+ggl:])
+            results[rank] = dict(
+                wall_seconds=wall,
+                cosmolike_seconds=native,
+                controls=controls,
+                resolved_controls=readback,
+                blas_threads=blas,
+            )
+        baseline = results[16]
+        lines = ["svd_rank\tCAMB_plus_CosmoLike_percent\tCosmoLike_percent"]
+        for rank, record in results.items():
+            wall = 100.*(np.mean(record["wall_seconds"])/np.mean(baseline["wall_seconds"])-1.)
+            native = 100.*(np.mean(record["cosmolike_seconds"])/np.mean(baseline["cosmolike_seconds"])-1.)
+            lines.append(f"{rank}\t{wall:.6g}\t{native:.6g}")
+        report = dict(
+            reference_rank=16,
+            gg_cap=self.cap,
+            gs_cap=gs_cap,
+            openmp=4,
+            blas=1,
+            point_table_sha256=point_hash,
+            warmup_index=int(indices[0]),
+            timed_indices=indices[1:].tolist(),
+            results=results,
+        )
+        (output / "bias_timing.json").write_text(json.dumps(report, indent=2)+"\n")
+        (output / "bias_timing.tsv").write_text("\n".join(lines)+"\n")
+        print("\n".join(lines), flush=True)
+
+    def main(
+        self,
+        u,  # project test configuration and model constructor
+        ci,  # loaded project native interface for this process
+        argv,  # arguments following the data-vector test module name
+        windows_stage=None,  # optional real-space window evaluation
+        plot_windows=None,  # matching saved-window redraw
+    ):
+        """Inspect, calibrate, draw or compare the free-quadratic-bias projection study."""
+        parser = argparse.ArgumentParser(description=__doc__)
+        parser.add_argument(
+            "--bias-study",
+            choices=(
+                "preflight",
+                "steps",
+                "fisher",
+                "points",
+                "contours",
+                "compare",
+                "paired-zero",
+                "redraw-paired-zero",
+                "ranks",
+                "mixed",
+                "timing",
+                "redraw-ranks",
+                "radial",
+                *(("windows", "redraw-windows") if windows_stage else ()),
+                "redraw-comparison",
+            ),
+            required=True,
+        )
+        parser.add_argument(
+            "--output",
+            type=Path,
+            required=True,
+        )
+        parser.add_argument(
+            "--samples",
+            type=int,
+            default=513,
+            help="Logarithmic cutoff nodes for windows (default 513, minimum 129).",
+        )
+        parser.add_argument(
+            "--cap",
+            type=int,
+            default=self.cap,
+            help="Matched FKEM/SVD limit, including the FKEM Fisher stage.",
+        )
+        parser.add_argument(
+            "--compare-cap",
+            type=int,
+            help="Also compare this cap on exactly the same saved points.",
+        )
+        parser.add_argument(
+            "--gs-cap",
+            type=int,
+            help="Galaxy–shear FKEM limit for mixed or timing; --cap is the SVD gg limit.",
+        )
+        parser.add_argument("--mpi", action="store_true")
+        args = parser.parse_args(argv)
+        if args.gs_cap is not None and (
+            args.bias_study not in ("mixed", "timing", "preflight")
+            or not 0 < args.gs_cap < args.cap
+        ):
+            parser.error("--gs-cap requires mixed or preflight and 0 < gs-cap < cap.")
+        if args.bias_study in ("mixed", "timing") and args.gs_cap is None:
+            parser.error("Supply the galaxy–shear FKEM limit using --gs-cap.")
+        if args.cap <= 0 or (args.compare_cap is not None and args.compare_cap <= 0):
+            parser.error("Caps must be positive.")
+        if args.compare_cap is not None and (
+            args.cap == args.compare_cap or args.bias_study not in ("preflight", "compare")
+        ):
+            parser.error("--compare-cap requires a distinct cap and preflight or compare.")
+        if args.bias_study in ("windows", "redraw-windows") and args.cap != self.cap:
+            parser.error("The real-space window study uses its original multipole cap.")
+        self = replace(self, cap=args.cap)
+        comm = None
+        if args.mpi:
+            from mpi4py import MPI
+            comm = MPI.COMM_WORLD
+        output = args.output.resolve()
+        if args.bias_study.startswith("redraw-"):
+            if comm is not None:
+                raise ValueError("Redraw the saved figures in one process.")
+            if "redraw-windows" == args.bias_study:
+                plot_windows(output)
+            elif "redraw-ranks" == args.bias_study:
+                plot_ranks(output)
+            elif "redraw-paired-zero" == args.bias_study:
+                self.plot_paired_zero(output)
+            else:
+                self.plot_comparison(output)
+            return
+        if comm is not None and args.bias_study in (
+            "timing",
+            "steps",
+            "radial",
+            "windows",
+        ):
+            raise ValueError("Use one process for step, radial and window comparisons.")
+        if "windows" == args.bias_study and 129 > args.samples:
+            raise ValueError("The cutoff scan requires at least 129 logarithmic samples.")
+        rank = 0 if comm is None else comm.rank
+        if 0 == rank:
+            output.mkdir(parents=True, exist_ok=True)
+        if comm is not None:
+            comm.Barrier()
+        if args.bias_study in ("paired-zero", "ranks", "mixed"):
+            with np.load(output / "bias_comparison.npz") as original:
+                caps = original["caps"].tolist()
+                if len(caps) not in (1, 2) or self.cap != caps[0]:
+                    raise ValueError("Use the primary cap saved in the free-bias comparison.")
+                if args.bias_study == "mixed" and len(caps) != 2:
+                    raise ValueError("The mixed run needs both matched-cap references.")
+                if args.bias_study == "paired-zero" and len(caps) == 2:
+                    args.compare_cap = caps[1]
+        caps = [self.cap]
+        if args.compare_cap is not None:
+            caps.append(args.compare_cap)
+        for cap in caps:
+            study = replace(self, cap=cap)
+            modes = ("fkem", "svd5", "svd16")
+            if cap == self.cap:
+                modes = ("fisher", *modes)
+            if args.bias_study == "ranks":
+                modes = ("svd1", "svd2", "svd3", "svd8", "svd12")
+            for mode in modes:
+                info, center, _ = study.configuration(u, mode)
+                digest = describe(info, center)
+                tag = mode if cap == self.cap else f"{mode}_cap{cap}"
+                path = output / (tag + "_config.yaml")
+                if not rank:
+                    if path.exists() and path.read_text() != digest:
+                        raise ValueError(f"The supplied model definition has changed: {path}")
+                    path.write_text(digest)
+        if args.gs_cap is not None:
+            info, center, _ = self.configuration(u, "svd16", gs_cap=args.gs_cap)
+            digest = describe(info, center)
+            path = output / "mixed_svd16_config.yaml"
+            if not rank:
+                if path.exists() and path.read_text() != digest:
+                    raise ValueError(f"The mixed model definition has changed: {path}")
+                path.write_text(digest)
+        if "preflight" == args.bias_study:
+            if not rank:
+                print(f"Validated FKEM/SVD caps {caps} and {len(center)} named coordinates.")
+                print({n: center[n] for n in self.bias_names})
+            return
+        if args.bias_study in ("points", "contours"):
+            if 0 == rank:
+                if "points" == args.bias_study:
+                    self.point_stage(u, output)
+                else:
+                    self.contour_stage(output)
+            return
+        configure_nmodels_threads(u=u)
+        if args.bias_study == "timing":
+            self.measure_ranks(u, ci, output, args.gs_cap)
+            return
+        if "steps" == args.bias_study:
+            self.step_stage(
+                u=u,
+                ci=ci,
+                output=output,
+            )
+        elif "radial" == args.bias_study:
+            self.radial_stage(
+                u=u,
+                ci=ci,
+                output=output,
+            )
+        elif "windows" == args.bias_study:
+            windows_stage(
+                u=u,
+                ci=ci,
+                output=output,
+                samples=args.samples,
+            )
+        elif "fisher" == args.bias_study:
+            self.fisher_stage(
+                u=u,
+                ci=ci,
+                output=output,
+                comm=comm,
+            )
+        else:
+            self.compare_stage(
+                u=u,
+                ci=ci,
+                output=output,
+                comm=comm,
+                compare_cap=args.compare_cap,
+                task=args.bias_study,
+                gs_cap=args.gs_cap,
+            )
