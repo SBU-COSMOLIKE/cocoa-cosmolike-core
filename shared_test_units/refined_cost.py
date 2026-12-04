@@ -16,7 +16,14 @@ from pathlib import Path
 
 import numpy as np
 
-from .accuracy_diagnostic import _measure, _read_inputs, plot_diagnostic
+from .accuracy_diagnostic import (
+    _check_rank_errors,
+    _check_root_error,
+    _measure,
+    _measure_cases,
+    _read_inputs,
+    plot_diagnostic,
+)
 from .freeze import configure_nmodels_threads
 
 
@@ -117,6 +124,8 @@ def refine(
     args,  # parsed CLI inputs, including --seed and --refine-from
 ):
     """Verify and rescore a saved diagnosis; resume verified reference measurements."""
+    mpi_comm = args.mpi_comm
+    root = mpi_comm is None or 0 == mpi_comm.Get_rank()
     old_dir = args.refine_from.resolve()
     out = args.output.resolve()
     if old_dir == out or old_dir in out.parents:
@@ -238,65 +247,138 @@ def refine(
     third_factor = 2.0 * second_factor
     full_native = high_local(first_factor)
     full_native["likelihood"].update(native_changes["likelihood"])
-    print(json.dumps({
-        "point": label, "native_setting": [level, *factors],
-        "native_choice_kind": choice_kind, "existing_case": native_existing,
-        "reference_start": high_local(first_factor),
-        "reference_stability_check": None if unverified else high_local(second_factor),
-        "accuracy_only_finer": external_finer,
-        "unverified_reference": unverified,
-        "full_native_case": full_native,
-    }, indent=2), flush=True)
+    if root:
+        print(json.dumps({
+            "point": label, "native_setting": [level, *factors],
+            "native_choice_kind": choice_kind, "existing_case": native_existing,
+            "reference_start": high_local(first_factor),
+            "reference_stability_check": None if unverified else high_local(second_factor),
+            "accuracy_only_finer": external_finer,
+            "unverified_reference": unverified,
+            "full_native_case": full_native,
+        }, indent=2), flush=True)
     if args.dry_run:
         return
 
-    out.mkdir(parents=True, exist_ok=True)
     cache_dir = out / "measurements"
-    cache_dir.mkdir(exist_ok=True)
-    fingerprint = {
-        "input_sha256": hashes,
-        "original_record_sha256": _digest(old_path),
-        "original_vectors_sha256": _digest(vectors_path),
-        "native_selection_sha256": _digest(native_table),
-    }
-    configure_nmodels_threads(u=u)
-    threads = int(u._cct.REQUIRED_OMP_THREADS)
-    if threads != 4 or old["omp_threads"] != 4 or old["blas_threads"] != 1:
-        raise ValueError("Require four OpenMP and one BLAS thread")
+    error = None
+    if root:
+        try:
+            out.mkdir(parents=True, exist_ok=True)
+            cache_dir.mkdir(exist_ok=True)
+            (out / "complete.rc").unlink(missing_ok=True)
+        except Exception as exc:
+            error = f"Cannot prepare refinement output {out}: {type(exc).__name__}: {exc}"
+    _check_root_error(mpi_comm=mpi_comm, error=error)
+    error = None
+    try:
+        fingerprint = {
+            "input_sha256": hashes,
+            "original_record_sha256": _digest(old_path),
+            "original_vectors_sha256": _digest(vectors_path),
+            "native_selection_sha256": _digest(native_table),
+        }
+        configure_nmodels_threads(u=u)
+        threads = int(u._cct.REQUIRED_OMP_THREADS)
+        if threads != 4 or old["omp_threads"] != 4 or old["blas_threads"] != 1:
+            raise ValueError("Require four OpenMP and one BLAS thread")
+    except Exception as exc:
+        error = f"Cannot configure refinement threads: {type(exc).__name__}: {exc}"
+    _check_rank_errors(mpi_comm=mpi_comm, error=error)
+
+    available = {}
+
+    def measure_many(requested):
+        """Broadcast cache status, measure missing cases, and share verified results."""
+        pending = None
+        complete = {}
+        error = None
+        if root:
+            try:
+                pending = {}
+                for key, changes in requested.items():
+                    data = cache_dir / f"{key}.npz"
+                    meta = cache_dir / f"{key}.json"
+                    if data.exists() or meta.exists():
+                        if not (data.is_file() and meta.is_file()):
+                            raise ValueError(f"Incomplete cached measurement {key}")
+                        saved_meta = json.loads(meta.read_text())
+                        if (saved_meta["fingerprint"] != fingerprint or
+                                saved_meta["changes"] != changes):
+                            raise ValueError(f"Cached measurement {key} has different inputs")
+                        with np.load(data, allow_pickle=False) as saved:
+                            vector = saved["vector"].copy()
+                        complete[key] = (
+                            vector,
+                            saved_meta["readback"],
+                            saved_meta["wall"],
+                            saved_meta["native"],
+                        )
+                    else:
+                        pending[key] = changes
+            except Exception as exc:
+                error = f"Cannot read refinement cache: {type(exc).__name__}: {exc}"
+        _check_root_error(mpi_comm=mpi_comm, error=error)
+        if mpi_comm is not None:
+            pending = mpi_comm.bcast(pending, root=0)
+        if pending:
+            measured, actual_metric = _measure_cases(
+                u=u,
+                info=info,
+                like=like,
+                target=target,
+                timing=timing,
+                cases=pending,
+                threads=threads,
+                precision=metric,
+                mpi_comm=mpi_comm,
+            )
+            error = None
+            if root:
+                try:
+                    np.testing.assert_array_equal(actual_metric, metric)
+                    for key, result in measured.items():
+                        vector, readback, wall, native_time = result
+                        data = cache_dir / f"{key}.npz"
+                        meta = cache_dir / f"{key}.json"
+                        temporary = data.with_suffix(".npz.tmp")
+                        with temporary.open("wb") as stream:
+                            np.savez_compressed(stream, vector=vector)
+                        temporary.replace(data)
+                        temporary = meta.with_suffix(".json.tmp")
+                        temporary.write_text(json.dumps({
+                            "fingerprint": fingerprint,
+                            "changes": pending[key],
+                            "readback": readback,
+                            "wall": wall,
+                            "native": native_time,
+                            "mpi_ranks": 1 if mpi_comm is None else mpi_comm.Get_size(),
+                        }, indent=2) + "\n")
+                        temporary.replace(meta)
+                        complete[key] = result
+                except Exception as exc:
+                    error = f"Cannot save refinement cache: {type(exc).__name__}: {exc}"
+            _check_root_error(mpi_comm=mpi_comm, error=error)
+        if mpi_comm is not None:
+            complete = mpi_comm.bcast(complete, root=0)
+        available.update(complete)
 
     def measure(
         key,  # cache name for this exact numerical configuration
-        changes,  # likelihood and CAMB overrides applied to the saved base model
+        changes,  # numerical overrides applied to the ordinary model
     ):
-        data = cache_dir / f"{key}.npz"
-        meta = cache_dir / f"{key}.json"
-        if data.exists() or meta.exists():
-            if not (data.is_file() and meta.is_file()):
-                raise ValueError(f"Incomplete cached measurement {key}")
-            saved_meta = json.loads(meta.read_text())
-            if saved_meta["fingerprint"] != fingerprint or saved_meta["changes"] != changes:
-                raise ValueError(f"Cached measurement {key} has different inputs")
-            with np.load(data, allow_pickle=False) as z:
-                vector = z["vector"].copy()
-            return vector, saved_meta["readback"], saved_meta["wall"], saved_meta["native"]
-        trial = deepcopy(info)
-        trial["likelihood"][like].update(changes.get("likelihood", {}))
-        trial["theory"]["camb"]["extra_args"].update(changes.get("camb", {}))
-        print(f"Measuring {key}: {changes}", flush=True)
-        with chdir(os.environ["ROOTDIR"]):
-            vector, actual_metric, readback, wall, native_time = _measure(
-                u=u, info=trial, like_name=like, target=target, timing=timing,
-                precision=metric, threads=threads,
-            )
-        np.testing.assert_array_equal(actual_metric, metric)
-        if not np.all(np.asarray(wall) > np.asarray(native_time)):
-            raise ValueError(f"{key}: native component time exceeds enclosing wall time")
-        np.savez_compressed(data, vector=vector)
-        meta.write_text(json.dumps({
-            "fingerprint": fingerprint, "changes": changes,
-            "readback": readback, "wall": wall, "native": native_time,
-        }, indent=2) + "\n")
-        return vector, readback, wall, native_time
+        """Return a verified cached result or collectively measure the missing case."""
+        if key not in available:
+            measure_many({key: changes})
+        return available[key]
+
+    independent = {f"reference_local{first_factor:g}": high_local(first_factor)}
+    if not unverified and not external_finer:
+        independent[f"reference_local{second_factor:g}"] = high_local(second_factor)
+    if native_existing is None:
+        independent["native_scan_setting"] = native_changes
+    independent["native_scan_with_high_controls"] = full_native
+    measure_many(independent)
 
     first_reference = measure(
         f"reference_local{first_factor:g}", high_local(first_factor)
@@ -358,9 +440,9 @@ def refine(
         finer = third_reference
         drift = second_drift
     finer_factor = None if unverified else second_factor if external_finer else 2.0 * factor
-    if unverified:
+    if root and unverified:
         print(f"Reference local×{factor:g}; independent finer-grid convergence unverified", flush=True)
-    else:
+    elif root:
         method = f"accuracy-only at {accuracy_only_threads} OMP" if external_finer else "timed at 4 OMP"
         print(
             f"Reference local×{factor:g} stability Δχ²={drift:.6g}; "
@@ -373,6 +455,8 @@ def refine(
     else:
         native_raw = None
     full_native_result = measure("native_scan_with_high_controls", full_native)
+    if not root:
+        return
 
     previous = "high controls, local ×1"
     setting_label = f"L{level}({factors[0]:g},{factors[1]:g},{factors[2]:g})"
@@ -418,6 +502,7 @@ def refine(
         for name, vector in new_vectors.items():
             new_results[name]["delta_chi2_finer"] = distance(vector, finer[0])
     record = deepcopy(old)
+    record["refinement_mpi_ranks"] = 1 if mpi_comm is None else mpi_comm.Get_size()
     record["case_overrides"] = new_cases
     record["results"] = new_results
     record["archived_ordinary_distance_original_reference"] = record.pop("archived_ordinary_distance")
@@ -482,14 +567,20 @@ def refine(
     record["qualified_by_likelihood_time"] = sorted(
         passed, key=lambda name: new_results[name]["mean_likelihood_seconds"]
     )
+    temporary_vectors = out / "vectors.partial.npz"
     np.savez_compressed(
-        out / "vectors.npz", names=list(new_cases),
+        temporary_vectors, names=list(new_cases),
         vectors=np.vstack([new_vectors[name] for name in new_cases]),
         precision=metric,
     )
+    temporary_vectors.replace(out / "vectors.npz")
     if finer is not None:
-        np.savez_compressed(out / "reference_stability.npz", finer_vector=finer[0])
-    (out / "diagnostic.json").write_text(json.dumps(record, indent=2) + "\n")
+        temporary_stability = out / "reference_stability.partial.npz"
+        np.savez_compressed(temporary_stability, finer_vector=finer[0])
+        temporary_stability.replace(out / "reference_stability.npz")
+    temporary_record = out / "diagnostic.partial.json"
+    temporary_record.write_text(json.dumps(record, indent=2) + "\n")
+    temporary_record.replace(out / "diagnostic.json")
     plot_diagnostic(out)
     (out / "complete.rc").write_text("0\n")
     if unverified:

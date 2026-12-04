@@ -4418,6 +4418,118 @@ def _native_tail_choice(
     return passes, total, chosen
 
 
+def _native_array_digest(array):
+    import hashlib
+    import numpy as np
+
+    contiguous = np.ascontiguousarray(array)
+    digest = hashlib.sha256()
+    digest.update(contiguous.dtype.str.encode("ascii"))
+    digest.update(str(contiguous.shape).encode("ascii"))
+    digest.update(contiguous.tobytes())
+    return digest.hexdigest()
+
+
+def _native_mpi_trials(
+    u,  # project inputs
+    families,  # ordered probe and intrinsic-alignment choices
+    settings,  # reference, candidates, and optional finer reference
+    points,  # identical named coordinates on every rank
+    comm,  # independent MPI communicator
+    expected_threads=int(NATIVE_TIMING_THREADS),  # fixed team size for each trial
+):
+    from .freeze import _read_freeze_source
+
+    rank = comm.Get_rank()
+    size = comm.Get_size()
+    local = []
+    task = 0
+    for family, config in families.items():
+        source = _read_freeze_source(
+            project_dir=os.path.dirname(u.TESTS_DIR),
+            source=u.EXAMPLES[config["example"]]["provenance"],
+        )
+        for setting_index, setting in enumerate(settings):
+            if rank == task % size:
+                grids = {}
+                controls = {}
+                vectors, elapsed, precision = _native_trial(
+                    u=u,
+                    config=config,
+                    expected_camb=source["theory"]["camb"]["extra_args"],
+                    family=family,
+                    setting=setting,
+                    points=points,
+                    stored_grids=grids,
+                    expected_precision=None,
+                    projection_controls=controls,
+                    expected_threads=expected_threads,
+                )
+                grid_digests = {}
+                for key, arrays in grids.items():
+                    grid_digests[key] = []
+                    for array in arrays:
+                        grid_digests[key].append(_native_array_digest(array))
+                precision_digest = _native_array_digest(precision)
+                if 0 != setting_index:
+                    precision = None
+                local.append({
+                    "task": task,
+                    "family": family,
+                    "setting_index": setting_index,
+                    "vectors": vectors,
+                    "seconds": elapsed,
+                    "precision": precision,
+                    "precision_digest": precision_digest,
+                    "grid_digests": grid_digests,
+                    "controls": controls,
+                })
+                del grids
+            task += 1
+    gathered = comm.gather(local, root=0)
+    if 0 != rank:
+        return None
+    return _collect_native_mpi_trials(
+        gathered=gathered,
+        families=families,
+        settings=settings,
+    )
+
+
+def _collect_native_mpi_trials(
+    gathered,  # trial records grouped by MPI rank
+    families,  # requested family order
+    settings,  # requested setting order within each family
+):
+    ordered = {}
+    for records in gathered:
+        for record in records:
+            task_index = record["task"]
+            if task_index in ordered:
+                raise RuntimeError("Duplicate native MPI trial.")
+            ordered[task_index] = record
+    if sorted(ordered) != list(range(len(families) * len(settings))):
+        raise RuntimeError("Incomplete native MPI trial collection.")
+    results = {}
+    task = 0
+    for family in families:
+        means = []
+        times = []
+        reference = ordered[task]
+        for setting_index in range(len(settings)):
+            record = ordered[task]
+            if family != record["family"] or setting_index != record["setting_index"]:
+                raise RuntimeError("Native MPI trial order differs from the requested scan.")
+            for key in ("precision_digest", "grid_digests", "controls"):
+                if record[key] != reference[key]:
+                    raise RuntimeError(f"{family}: native MPI precision, CAMB grids or controls differ.")
+            means.append(record["vectors"])
+            times.append(record["seconds"])
+            task += 1
+        results[family] = (means, times, reference["precision"], reference["controls"])
+    return results
+
+
 def native_integration_suite(
     u,  # project inputs and survey interface
     survey,  # name printed in results
@@ -4450,7 +4562,7 @@ def native_integration_suite(
         raise ValueError("A reference quadrature cannot also be a candidate.")
     if finer_setting == reference_setting:
         raise ValueError("The two reference quadratures must differ.")
-    directory = os.path.join(os.path.dirname(u.TESTS_DIR), "chains", "native_integration")
+    default_directory = os.path.join(os.path.dirname(u.TESTS_DIR), "chains", "native_integration")
 
     class TestNativeIntegrationAccuracy(unittest.TestCase):
         """Measure broad-prior errors and settings suitable for postprocessing.
@@ -4474,8 +4586,15 @@ def native_integration_suite(
         validated separately on focused cosmology and nuisance points.
         """
 
+        native_output = None
+
         def test_native_integration_accuracy(self):
             """Report numerical errors without imposing tail settings on chains."""
+            launched_ranks = 1
+            for key in ("OMPI_COMM_WORLD_SIZE", "PMI_SIZE", "PMIX_SIZE", "MV2_COMM_WORLD_SIZE"):
+                launched_ranks = max(launched_ranks, int(os.environ.get(key, "1")))
+            if 1 < launched_ranks and "1" != os.environ.get("COCOA_NATIVE_MPI"):
+                raise RuntimeError("Native MPI launch requires --native-mpi or COCOA_NATIVE_MPI=1.")
             if NATIVE_TIMING_THREADS != os.environ.get("COCOA_TEST_OMP_THREADS"):
                 self.skipTest(
                     "the native integration check times the candidates with "
@@ -4487,8 +4606,51 @@ def native_integration_suite(
 
             u.require_cocoa_environment()
             u.verify_frozen()
+            comm = None
+            if "1" == os.environ.get("COCOA_NATIVE_MPI"):
+                if "1" != os.environ.get("COBAYA_NOMPI"):
+                    raise RuntimeError("Native MPI requires COBAYA_NOMPI=1 before Python starts.")
+                from mpi4py import MPI
+
+                comm = MPI.COMM_WORLD
+                if 2 > comm.Get_size():
+                    raise RuntimeError("Native MPI requires at least two MPI ranks.")
+            directory = default_directory
+            if self.native_output is not None:
+                if comm is None:
+                    raise RuntimeError("An explicit native output directory requires MPI execution.")
+                directory = os.path.abspath(self.native_output)
+            settings = (reference_setting, *candidates)
+            if finer_setting is not None:
+                settings = (*settings, finer_setting)
+            points = None
+            mpi_results = None
+            if comm is None:
+                points = select_points()
+            else:
+                try:
+                    if 0 == comm.Get_rank():
+                        if self.native_output is not None:
+                            os.makedirs(directory, exist_ok=False)
+                        points = select_points()
+                    directory = comm.bcast(directory, root=0)
+                    points = comm.bcast(points, root=0)
+                    mpi_results = _native_mpi_trials(
+                        u=u,
+                        families=families,
+                        settings=settings,
+                        points=points,
+                        comm=comm,
+                    )
+                except BaseException:
+                    import traceback
+
+                    traceback.print_exc()
+                    comm.Abort(1)
+                    raise
+                if 0 != comm.Get_rank():
+                    return
             os.makedirs(directory, exist_ok=True)
-            points = select_points()
             seeds = [seed for seed, point in points]
             if excluded_seed is not None and seeds.count(excluded_seed) != 1:
                 raise ValueError(f"Expected one measured point with excluded seed {excluded_seed}.")
@@ -4520,20 +4682,23 @@ def native_integration_suite(
                 means = []
                 times = []
                 precision = None
-                for setting in settings:
-                    vectors, elapsed, precision = _native_trial(
-                        u=u,
-                        config=families[family],
-                        expected_camb=expected_camb,
-                        family=family,
-                        setting=setting,
-                        points=points,
-                        stored_grids=stored_grids,
-                        expected_precision=precision,
-                        projection_controls=projection_controls,
-                    )
-                    means.append(vectors)
-                    times.append(elapsed)
+                if mpi_results is not None:
+                    means, times, precision, projection_controls = mpi_results[family]
+                else:
+                    for setting in settings:
+                        vectors, elapsed, precision = _native_trial(
+                            u=u,
+                            config=families[family],
+                            expected_camb=expected_camb,
+                            family=family,
+                            setting=setting,
+                            points=points,
+                            stored_grids=stored_grids,
+                            expected_precision=precision,
+                            projection_controls=projection_controls,
+                        )
+                        means.append(vectors)
+                        times.append(elapsed)
 
                 reference_time = times[0]
                 reference_seconds.append(reference_time)

@@ -287,6 +287,169 @@ def _measure(
     return vector, metric, readback, elapsed, survey
 
 
+def _check_rank_errors(
+    mpi_comm,  # communicator, or None for serial execution
+    error,  # local failure text, or None when preparation succeeded
+):
+    """Reject rank preparation failures before any rank enters the next collective."""
+    errors = [error]
+    if mpi_comm is not None:
+        errors = mpi_comm.allgather(error)
+    failures = []
+    for failure in errors:
+        if failure is not None:
+            failures.append(failure)
+    if failures:
+        raise RuntimeError("Diagnostic rank failure: " + "; ".join(failures))
+
+
+def _check_root_error(
+    mpi_comm,  # communicator, or None for serial execution
+    error,  # root failure text, or None when the operation succeeded
+):
+    """Make every rank reject a failed root operation before its next collective."""
+    if mpi_comm is not None:
+        error = mpi_comm.bcast(error, root=0)
+    if error is not None:
+        raise RuntimeError(error)
+
+
+def _measure_cases(
+    u,  # project model builder and native interface
+    info,  # resolved ordinary model
+    like,  # survey likelihood name
+    target,  # shared warm-up and accuracy point
+    timing,  # changing points in their measured order
+    cases,  # ordered configuration names and numerical overrides
+    threads,  # OpenMP threads per process
+    precision=None,  # common masked survey precision, when already known
+    mpi_comm=None,  # MPI communicator, or None for serial execution
+    measure_fn=_measure,  # complete single-configuration measurement
+):
+    """Measure whole configurations and gather ordered results on rank zero.
+
+    Each model retains its target warm-up and complete changing-point sequence.
+    All ranks check input agreement and failures before gathering vectors and
+    timing lists. Rank zero receives (measurements, precision); workers receive
+    (None, None). The model context closes on the rank that built it.
+    """
+    rank = 0
+    size = 1
+    if mpi_comm is not None:
+        rank = mpi_comm.Get_rank()
+        size = mpi_comm.Get_size()
+        signature = None
+        error = None
+        try:
+            serialized = json.dumps({
+                "info": info,
+                "target": target,
+                "timing": timing,
+                "cases": cases,
+                "threads": threads,
+            }, sort_keys=True)
+            encoded = serialized.encode()
+            input_hash = sha256(encoded)
+            signature = input_hash.hexdigest()
+        except Exception as exc:
+            error = f"Rank {rank} input serialization failed: {type(exc).__name__}: {exc}"
+        _check_rank_errors(mpi_comm=mpi_comm, error=error)
+        signatures = mpi_comm.allgather(signature)
+        if 1 != len(set(signatures)):
+            raise ValueError("MPI ranks loaded different model, point or timing inputs")
+    local = {}
+    local_metric = precision
+    error = None
+    try:
+        with chdir(os.environ["ROOTDIR"]):
+            for index, (name, changes) in enumerate(cases.items()):
+                if rank != index % size:
+                    continue
+                trial = deepcopy(info)
+                trial["likelihood"][like].update(changes.get("likelihood", {}))
+                trial["theory"]["camb"]["extra_args"].update(changes.get("camb", {}))
+                print(f"Rank {rank}: measuring {name}", flush=True)
+                measured = measure_fn(
+                    u=u,
+                    info=trial,
+                    like_name=like,
+                    target=target,
+                    timing=timing,
+                    precision=local_metric,
+                    threads=threads,
+                )
+                (
+                    vector,
+                    metric,
+                    readback,
+                    elapsed,
+                    survey,
+                ) = measured
+                if not np.isfinite(vector).all() or not np.isfinite(metric).all():
+                    raise ValueError(f"{name}: nonfinite vector or masked precision")
+                if len(elapsed) != len(timing) or len(survey) != len(timing):
+                    raise ValueError(f"{name}: incomplete changing-point timings")
+                wall = np.asarray(elapsed, dtype=float)
+                native = np.asarray(survey, dtype=float)
+                if wall.shape != (len(timing),) or native.shape != (len(timing),):
+                    raise ValueError(f"{name}: changing-point timings must be one-dimensional")
+                if not np.isfinite(wall).all() or not np.isfinite(native).all():
+                    raise ValueError(f"{name}: nonfinite changing-point timings")
+                if np.any(native <= 0) or np.any(wall <= native):
+                    raise ValueError(f"{name}: invalid enclosing/component timing pair")
+                if local_metric is None:
+                    local_metric = metric
+                np.testing.assert_array_equal(metric, local_metric)
+                local[name] = (vector, readback, elapsed, survey)
+    except Exception as exc:
+        error = f"Rank {rank}: {type(exc).__name__}: {exc}"
+    if mpi_comm is None:
+        if error is not None:
+            raise RuntimeError(error)
+        return local, local_metric
+    _check_rank_errors(mpi_comm=mpi_comm, error=error)
+    digest = None
+    error = None
+    try:
+        if local_metric is not None:
+            contiguous_metric = np.ascontiguousarray(local_metric)
+            metric_bytes = contiguous_metric.tobytes()
+            metric_hash = sha256(metric_bytes)
+            digest = metric_hash.hexdigest()
+            digest = (local_metric.shape, str(local_metric.dtype), digest)
+    except Exception as exc:
+        error = f"Rank {rank} precision digest failed: {type(exc).__name__}: {exc}"
+    _check_rank_errors(mpi_comm=mpi_comm, error=error)
+    gathered = mpi_comm.gather((local, digest), root=0)
+    ordered = None
+    error = None
+    if 0 == rank:
+        try:
+            combined = {}
+            expected_digest = None
+            for measurements, metric_digest in gathered:
+                if metric_digest is not None:
+                    if expected_digest is None:
+                        expected_digest = metric_digest
+                    if expected_digest != metric_digest:
+                        raise ValueError("MPI configurations have different masked precision matrices")
+                for name, measured in measurements.items():
+                    if name in combined:
+                        raise ValueError(f"Duplicate MPI configuration {name}")
+                    combined[name] = measured
+            if set(combined) != set(cases):
+                raise ValueError("MPI results do not contain every requested configuration")
+            ordered = {}
+            for name in cases:
+                ordered[name] = combined[name]
+        except Exception as exc:
+            error = f"MPI result validation failed: {type(exc).__name__}: {exc}"
+    _check_root_error(mpi_comm=mpi_comm, error=error)
+    if 0 != rank:
+        return None, None
+    return ordered, local_metric
+
+
 def plot_diagnostic(directory):
     """Redraw fixed-point residuals and observed mean costs from the saved record."""
     import matplotlib
@@ -382,7 +545,7 @@ def plot_diagnostic(directory):
         plt.close(fig)
 
 
-def main(u, argv, *, extended=False):
+def _main(u, argv, *, extended=False, mpi_comm=None):
     """Run the point diagnosis, print its preflight, or redraw a measured result."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, help="Saved survey stress-point seed (default 191)")
@@ -399,9 +562,13 @@ def main(u, argv, *, extended=False):
     parser.add_argument("--accuracy-only-anchor", type=Path, help="Reduced-thread local reference at the timed reference factor")
     parser.add_argument("--accuracy-only-finer", type=Path, help="Reduced-thread independent finer reference vector")
     parser.add_argument("--unverified-reference", action="store_true", help="Rescore against timed local ×4 when a finer grid is unavailable; make no pass claim")
+    parser.add_argument("--mpi", action="store_true", help="Distribute complete configurations across MPI ranks; retain ten sequential timing rows")
     args = parser.parse_args(argv)
+    args.mpi_comm = mpi_comm
+    root = mpi_comm is None or 0 == mpi_comm.Get_rank()
     if args.replot:
-        plot_diagnostic(args.replot)
+        if root:
+            plot_diagnostic(args.replot)
         return
     if args.reference_only_local is not None:
         if (args.refine_from is not None or args.native_selection is not None or
@@ -409,7 +576,8 @@ def main(u, argv, *, extended=False):
             parser.error("--reference-only-local requires --output and no refinement options")
         from .refined_cost import measure_accuracy_only
 
-        measure_accuracy_only(u=u, args=args)
+        if root:
+            measure_accuracy_only(u=u, args=args)
         return
     if args.refine_from is not None:
         if args.native_selection is None or args.output is None:
@@ -430,7 +598,13 @@ def main(u, argv, *, extended=False):
         parser.error("--unverified-reference requires --refine-from")
     if args.output is None and not args.dry_run:
         parser.error("--output is required for a measured run")
-    inputs = _read_inputs(u=u, args=args, extended=extended)
+    inputs = None
+    error = None
+    try:
+        inputs = _read_inputs(u=u, args=args, extended=extended)
+    except Exception as exc:
+        error = f"Cannot prepare diagnostic inputs: {type(exc).__name__}: {exc}"
+    _check_rank_errors(mpi_comm=mpi_comm, error=error)
     info, like, target, timing, cases, label, hashes, saved_score = inputs
     threads = int(u._cct.REQUIRED_OMP_THREADS)
     record = {
@@ -446,76 +620,90 @@ def main(u, argv, *, extended=False):
         "omp_threads": threads,
         "blas_threads": 1,
         "results": {},
+        "mpi_ranks": 1 if mpi_comm is None else mpi_comm.Get_size(),
+        "timing_sequence": "one target warmup followed by ten changing rows per configuration",
     }
-    print(f"{label}; {len(cases)} builds, one target and 10 changing rows per build.")
-    print(f"Target: {json.dumps(target)}")
-    print(f"Input files and SHA-256: {json.dumps(hashes, indent=2)}")
-    numerical_keys = (
-        *u.HIGH_ACCURACY_LIKELIHOOD,
-        *LOCAL,
-        "lmax_nonlimber",
-        "nonlimber_accuracyboost",
-        "nonlimber_tolerance_gg",
-        "nonlimber_tolerance_gs",
-        "nonlimber_zmax",
-        "nonlimber_lowrank_gg",
-        "nonlimber_lowrank_rank",
-        "nonlimber_lowrank_lmax",
-        "data_file",
-        "IA_model",
-    )
-    ordinary = info["likelihood"][like]
-    print("MCMC baseline CosmoLike controls:", {k: ordinary[k] for k in numerical_keys if k in ordinary})
-    print(f"MCMC baseline CAMB arguments: {json.dumps(info['theory']['camb']['extra_args'])}")
-    for name, changes in cases.items():
-        label = "MCMC baseline" if "ordinary" == name else name
-        print(f"  {label}: {changes}")
+    if root:
+        print(f"{label}; {len(cases)} builds, one target and 10 changing rows per build.")
+        print(f"Execution: {record['mpi_ranks']} ranks; {threads} OpenMP threads per rank; one BLAS thread per rank.")
+        print(f"Target: {json.dumps(target)}")
+        print(f"Input files and SHA-256: {json.dumps(hashes, indent=2)}")
+        numerical_keys = (
+            *u.HIGH_ACCURACY_LIKELIHOOD,
+            *LOCAL,
+            "lmax_nonlimber",
+            "nonlimber_accuracyboost",
+            "nonlimber_tolerance_gg",
+            "nonlimber_tolerance_gs",
+            "nonlimber_zmax",
+            "nonlimber_lowrank_gg",
+            "nonlimber_lowrank_rank",
+            "nonlimber_lowrank_lmax",
+            "data_file",
+            "IA_model",
+        )
+        ordinary = info["likelihood"][like]
+        print("MCMC baseline CosmoLike controls:", {k: ordinary[k] for k in numerical_keys if k in ordinary})
+        print(f"MCMC baseline CAMB arguments: {json.dumps(info['theory']['camb']['extra_args'])}")
+        for name, changes in cases.items():
+            label = "MCMC baseline" if "ordinary" == name else name
+            print(f"  {label}: {changes}")
     if args.dry_run:
         return
 
     output = args.output.resolve()
-    output.mkdir(parents=True, exist_ok=False)
-    configure_nmodels_threads(u=u)
+    error = None
+    if root:
+        try:
+            output.mkdir(parents=True, exist_ok=False)
+        except Exception as exc:
+            error = f"Cannot create diagnostic output {output}: {type(exc).__name__}: {exc}"
+    _check_root_error(mpi_comm=mpi_comm, error=error)
+    error = None
+    try:
+        configure_nmodels_threads(u=u)
+    except Exception as exc:
+        error = f"Cannot configure diagnostic threads: {type(exc).__name__}: {exc}"
+    _check_rank_errors(mpi_comm=mpi_comm, error=error)
+    execution_cases = {"reference": cases["reference"]}
+    for name, changes in cases.items():
+        if "reference" != name:
+            execution_cases[name] = changes
+    measurements, precision = _measure_cases(
+        u=u,
+        info=info,
+        like=like,
+        target=target,
+        timing=timing,
+        cases=execution_cases,
+        threads=threads,
+        mpi_comm=mpi_comm,
+    )
+    if not root:
+        return
     vectors = {}
-    precision = None
-    # The first target vector defines the common reference, also at custom physics.
-    order = ["reference"] + [name for name in cases if name != "reference"]
-    with chdir(os.environ["ROOTDIR"]):
-        for name in order:
-            trial = deepcopy(info)
-            changes = cases[name]
-            trial["likelihood"][like].update(changes.get("likelihood", {}))
-            trial["theory"]["camb"]["extra_args"].update(changes.get("camb", {}))
-            label = "MCMC baseline" if "ordinary" == name else name
-            print(f"Measuring {label} ...", flush=True)
-            vector, precision, readback, elapsed, survey = _measure(
-                u=u,
-                info=trial,
-                like_name=like,
-                target=target,
-                timing=timing,
-                precision=precision,
-                threads=threads,
-            )
-            vectors[name] = vector
-            residual = vector - vectors["reference"]
-            distance = float(residual @ precision @ residual)
-            if not np.isfinite(distance) or distance < 0:
-                raise ValueError(f"{name}: invalid prediction distance {distance}.")
-            record["results"][name] = {
-                "delta_chi2": distance,
-                "actual_controls": readback,
-                "wall_seconds": elapsed,
-                "likelihood_seconds": survey,
-                "mean_wall_seconds": float(np.mean(elapsed)),
-                "mean_likelihood_seconds": float(np.mean(survey)),
-            }
-            print(
-                f"{label}: delta chi2 = {distance:.6g}; "
-                f"CAMB + CosmoLike {np.mean(elapsed):.4g} s, "
-                f"CosmoLike {np.mean(survey):.4g} s",
-                flush=True,
-            )
+    reference = measurements["reference"][0]
+    for name in cases:
+        vector, readback, elapsed, survey = measurements[name]
+        vectors[name] = vector
+        residual = vector - reference
+        distance = float(residual @ precision @ residual)
+        if not np.isfinite(distance) or distance < 0:
+            raise ValueError(f"{name}: invalid prediction distance {distance}.")
+        record["results"][name] = {
+            "delta_chi2": distance,
+            "actual_controls": readback,
+            "wall_seconds": elapsed,
+            "likelihood_seconds": survey,
+            "mean_wall_seconds": float(np.mean(elapsed)),
+            "mean_likelihood_seconds": float(np.mean(survey)),
+        }
+        print(
+            f"{name}: delta chi2 = {distance:.6g}; "
+            f"CAMB + CosmoLike {np.mean(elapsed):.4g} s, "
+            f"CosmoLike {np.mean(survey):.4g} s",
+            flush=True,
+        )
     if saved_score is not None:
         np.testing.assert_allclose(
             record["results"]["ordinary"]["delta_chi2"], saved_score, rtol=1e-8, atol=1e-12,
@@ -530,15 +718,43 @@ def main(u, argv, *, extended=False):
     record["qualified_by_likelihood_time"] = sorted(
         passed, key=lambda n: results[n]["mean_likelihood_seconds"],
     )
+    temporary_vectors = output / "vectors.partial.npz"
     np.savez_compressed(
-        output / "vectors.npz",
+        temporary_vectors,
         names=list(cases),
         vectors=np.vstack([vectors[name] for name in cases]),
         precision=precision,
     )
-    (output / "diagnostic.json").write_text(json.dumps(record, indent=2) + "\n")
+    temporary_vectors.replace(output / "vectors.npz")
+    temporary_record = output / "diagnostic.partial.json"
+    temporary_record.write_text(json.dumps(record, indent=2) + "\n")
+    temporary_record.replace(output / "diagnostic.json")
     plot_diagnostic(output)
+    (output / "complete.rc").write_text("0\n")
     if passed:
         print("Fastest qualifying model:", record["qualified_by_wall_time"][0])
     else:
         print("No tested candidate meets the target.")
+
+
+def main(u, argv, *, extended=False):
+    """Select serial or MPI execution and terminate peer ranks on an uncaught failure."""
+    mpi_comm = None
+    if "--mpi" in argv:
+        from mpi4py import MPI
+
+        mpi_comm = MPI.COMM_WORLD
+    try:
+        if mpi_comm is not None:
+            if "1" != os.environ.get("COBAYA_NOMPI"):
+                raise RuntimeError("Set COBAYA_NOMPI=1 before importing Cobaya for a diagnostic MPI run")
+        else:
+            for key in ("OMPI_COMM_WORLD_SIZE", "PMI_SIZE", "PMIX_SIZE", "MV2_COMM_WORLD_SIZE"):
+                if 1 < int(os.environ.get(key, "1")):
+                    raise RuntimeError("Multiple processes require diagnose --mpi to avoid concurrent output")
+        _main(u=u, argv=argv, extended=extended, mpi_comm=mpi_comm)
+    except Exception as exc:
+        if mpi_comm is not None:
+            print(f"Rank {mpi_comm.Get_rank()}: diagnostic failed: {type(exc).__name__}: {exc}", flush=True)
+            mpi_comm.Abort(1)
+        raise
