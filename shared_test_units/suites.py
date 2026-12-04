@@ -484,7 +484,7 @@ def nmodels_focused_points(
     u,  # project input paths and survey checks
     example,  # production likelihood evaluated at the focused points
 ):
-    """Read the complete draws conditional on this example's fixed cosmology.
+    """Read the complete Fisher-region draws for this example.
 
     The table pins the conditional Fisher precision, the original broad
     reference and the 50 published scores. Test the full-dimensional
@@ -493,6 +493,7 @@ def nmodels_focused_points(
     import numpy as np
     from cobaya.parameterization import Parameterization
     from cobaya.prior import Prior
+    from cobaya.yaml import yaml_load_file
     from scipy.linalg import solve_triangular
     from scipy.stats import chi2
 
@@ -512,7 +513,16 @@ def nmodels_focused_points(
         assert set(names) == set(prior.params) == set(center)
         assert len(names) == len(center) and (25, len(names)) == values.shape
         assert np.isfinite(values).all() and np.all(np.ptp(values, axis=0) > 0)
-        np.testing.assert_array_equal(data["center"], [center[n] for n in names])
+        evaluation_center = [center[n] for n in names]
+        if "evaluation_center" in data or "benchmark_sha256" in data:
+            # A separate diagnostic fiducial must match the published benchmark.
+            np.testing.assert_array_equal(data["evaluation_center"], evaluation_center)
+            benchmark = os.path.join(u.TESTS_DIR, "fisher_reference", "3x2pt", "benchmark.yaml")
+            assert u.sha256_of(benchmark) == data["benchmark_sha256"].item()
+            overrides = yaml_load_file(benchmark)["sampler"]["evaluate"]["override"]
+            np.testing.assert_array_equal(data["center"], [overrides[n] for n in names])
+        else:
+            np.testing.assert_array_equal(data["center"], evaluation_center)
         for name, value in zip(data["fixed_names"], data["fixed_values"], strict=True):
             assert info["params"][name]["value"] == value
         offsets = values - data["center"]
@@ -530,8 +540,7 @@ def nmodels_focused_points(
         assert data["broad_reference_sha256"].item() == u.sha256_of(nmodels_file(u, example))
         assert data["broad_point_sha256"].item() == u.NMODELS_POINT_TABLES[example][1]
 
-    # Fixing w and w0+wa at their shared fiducial removes their rows and
-    # columns from the full precision. It already includes nuisance priors.
+    # The saved precision includes nuisance priors and any fixed-coordinate conditioning.
     # If F = L L^T, solving L^T dx = z gives covariance F^{-1} for dx.
     order = [names.index(name) for name in prior.params]
     limit = getattr(u, "NMODELS_AMPLITUDE_CUT", None)

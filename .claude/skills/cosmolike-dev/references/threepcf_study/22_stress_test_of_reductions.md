@@ -42,9 +42,9 @@ the numerical transpose cannot detect that missing term.
 The measurement-level identities remain
 
 ```math
-C_{33}=A_3\operatorname{Cov}(\widehat\Gamma)A_3^T,
+C_{33}=A_3\mathrm{Cov}(\widehat\Gamma)A_3^T,
 \qquad
-C_{\xi3}=\operatorname{Cov}(\widehat\xi,\widehat\Gamma)A_3^T.
+C_{\xi3}=\mathrm{Cov}(\widehat\xi,\widehat\Gamma)A_3^T.
 ```
 
 They require the natural-component covariance and its cross-covariance
@@ -56,7 +56,7 @@ derives the missing fluctuations. [Aperture contraction](https://github.com/rchg
 Even agreement of unrestricted and truncated means does not bound their
 covariance difference. If a truncated statistic differs by
 $`\epsilon q`$ with $`\langle q\rangle=0`$, its variance changes by
-$`2\epsilon\operatorname{Cov}(d,q)+\epsilon^2\operatorname{Var}(q)`$.
+$`2\epsilon\mathrm{Cov}(d,q)+\epsilon^2\mathrm{Var}(q)`$.
 Consequently, the finite-domain covariance needs its own comparison.
 This is consistent with the estimator dependence discussed in
 [Linke et al., Section 4](https://arxiv.org/abs/2212.04485) and the

@@ -3897,6 +3897,21 @@ NATIVE_CANDIDATES = (
     (3, 1.0, 1.0, 1.0),
 )
 
+# Extra stress-test settings used by the surveys with extended comparisons.
+NATIVE_EXTENDED_CANDIDATES = NATIVE_CANDIDATES + (
+    (0, 4.0, 2.0, 2.0),
+    (0, 8.0, 2.0, 2.0),
+    (0, 16.0, 2.0, 2.0),
+    (4, 1.0, 1.0, 1.0),
+    (5, 1.0, 1.0, 1.0),
+    (6, 1.0, 1.0, 1.0),
+    (7, 1.0, 1.0, 1.0),
+    (7, 3.0, 3.0, 3.0),
+)
+# Compare each setting against 16384 and 32768 nodes per probe rule.
+NATIVE_EXTENDED_REFERENCE = (7, 2.0, 2.0, 2.0)
+NATIVE_EXTENDED_FINER = (7, 4.0, 4.0, 4.0)
+
 # Two candidates whose timings differ by less than 5% count as equally
 # cheap, and the one listed first in NATIVE_CANDIDATES is selected: a
 # saving that small does not justify leaving the earlier setting.
@@ -4316,6 +4331,8 @@ def _write_family_table(
     reference_seconds,  # time per evaluation of the reference [s]
     projection_controls,  # non-Limber controls read from the model in every trial
     candidates=NATIVE_CANDIDATES,  # quadrature settings in the saved row order
+    reference_setting=NATIVE_REFERENCE,  # quadrature used in the distance and timing columns
+    coverage_note="",  # identify a measured seed omitted from the accuracy maxima
 ):
     """Save one likelihood's distances and timings before any pass rule.
 
@@ -4351,11 +4368,12 @@ def _write_family_table(
         f"{survey} {config['label']}, frozen configuration {config['example']}\n"
         f"CAMB {u.NATIVE_SCAN_CAMB}, HMCode2020, N_eff = 3.046\n"
         f"Configured non-Limber likelihood controls: {projection_controls}\n"
-        f"reference {NATIVE_REFERENCE} = (integration_accuracy, _ss, _gs, _gg), "
+        f"reference {reference_setting} = (integration_accuracy, _ss, _gs, _gg), "
         f"{reference_seconds:.6f} s per evaluation\n"
         f"time = mean CosmoLike time per evaluation after one warm-up, "
         f"{NATIVE_TIMING_THREADS} OpenMP threads, 1 BLAS thread\n"
         f"points = N-random-models seeds {' '.join(seeds)}\n"
+        f"{coverage_note}"
         "integration_accuracy integration_accuracy_ss integration_accuracy_gs "
         "integration_accuracy_gg time_s " + " ".join(columns)
     )
@@ -4367,12 +4385,48 @@ def _write_family_table(
     )
 
 
+def _native_distances(
+    predictions,  # candidate vectors, shape (..., n_data)
+    reference,  # reference vector, shape (n_data,) or broadcastable prefix
+    precision,  # masked inverse covariance, shape (n_data, n_data)
+):
+    """Return each squared covariance-weighted distance, shape (...)."""
+    import numpy as np
+
+    delta = predictions - reference
+    distances = np.einsum("...i,ij,...j->...", delta, precision, delta)
+    if not np.all(np.isfinite(distances)) or np.any(distances < 0):
+        raise ValueError("The native quadrature comparison has an invalid prediction distance.")
+    return distances
+
+
+def _native_tail_choice(
+    largest,  # worst eligible distance, shape (n_candidates, n_families)
+    seconds,  # per-family mean native time, same shape as largest
+    finer_passes,  # Boolean independent-reference checks per candidate
+    tolerance,  # strict maximum allowed distance at every tested point
+):
+    """Select the first covering candidate within the fastest timing tie."""
+    import numpy as np
+
+    passes = finer_passes & np.all(largest < tolerance, axis=1)
+    total = seconds.sum(axis=1)
+    if not np.any(passes):
+        return passes, total, None
+    time_limit = (1 + NATIVE_TIE_FRACTION) * total[passes].min()
+    chosen = int(np.flatnonzero(passes & (total <= time_limit))[0])
+    return passes, total, chosen
+
+
 def native_integration_suite(
     u,  # project inputs and survey interface
     survey,  # name printed in results
     families,  # example, IA flag and label for each survey probe
     select_points,  # project function returning ten (seed, parameter dictionary) pairs
     candidates=NATIVE_CANDIDATES,  # controls compared on the broad stress sample
+    reference_setting=NATIVE_REFERENCE,  # nominal quadrature for the accuracy and time plots
+    finer_setting=None,  # separate quadrature used to validate the nominal reference
+    excluded_seed=None,  # named extreme stress point, still measured and included in timing
 ):
     """Build the project's native projection quadrature check.
 
@@ -4382,12 +4436,20 @@ def native_integration_suite(
       families = probe labels mapped to example keys and IA model choices.
       select_points = callable returning ten (seed, sampled-coordinate) pairs.
       candidates = quadrature settings to compare on those points.
+      reference_setting = quadrature used for the plotted distances and runtimes.
+      finer_setting = optional independent refinement. A tail setting qualifies when
+                      both references agree and it passes against each reference.
+      excluded_seed = optional seed to retain in the raw scores and timing only.
 
     Returns:
       A unittest class that writes broad-prior distances and timings.
       Large finite distances are advisory. Invalid model evaluations,
       mismatched physical inputs and inconsistent scored vectors fail.
     """
+    if reference_setting in candidates or finer_setting in candidates:
+        raise ValueError("A reference quadrature cannot also be a candidate.")
+    if finer_setting == reference_setting:
+        raise ValueError("The two reference quadratures must differ.")
     directory = os.path.join(os.path.dirname(u.TESTS_DIR), "chains", "native_integration")
 
     class TestNativeIntegrationAccuracy(unittest.TestCase):
@@ -4427,12 +4489,20 @@ def native_integration_suite(
             u.verify_frozen()
             os.makedirs(directory, exist_ok=True)
             points = select_points()
+            seeds = [seed for seed, point in points]
+            if excluded_seed is not None and seeds.count(excluded_seed) != 1:
+                raise ValueError(f"Expected one measured point with excluded seed {excluded_seed}.")
+            eligible = np.array([seed != excluded_seed for seed in seeds])
+            coverage_note = "" if excluded_seed is None else (
+                f"excluded seed {excluded_seed}: retained raw stress point; omitted from accuracy maxima and selection only\n"
+            )
 
             n_families = len(families)
             n_candidates = len(candidates)
             largest = np.zeros((n_candidates, n_families))
             seconds = np.zeros((n_candidates, n_families))
             reference_seconds = []
+            finer_passes = np.ones(n_candidates, dtype=bool)
             for column, family in enumerate(families):
                 example = families[family]["example"]
                 source = _read_freeze_source(
@@ -4442,29 +4512,16 @@ def native_integration_suite(
                 expected_camb = source["theory"]["camb"]["extra_args"]
                 stored_grids = {}
                 projection_controls = {}
-                (
-                    reference,
-                    reference_time,
-                    precision,
-                ) = _native_trial(
-                    u=u,
-                    config=families[family],
-                    expected_camb=expected_camb,
-                    family=family,
-                    setting=NATIVE_REFERENCE,
-                    points=points,
-                    stored_grids=stored_grids,
-                    expected_precision=None,
-                    projection_controls=projection_controls,
-                )
-                reference_seconds.append(reference_time)
-                distances = np.zeros((n_candidates, len(points)))
-                for row, setting in enumerate(candidates):
-                    (
-                        vectors,
-                        candidate_time,
-                        unused_precision,
-                    ) = _native_trial(
+                # Each model starts from the same fiducial. Its timer covers the
+                # same subsequent ten changing cosmology and nuisance points.
+                settings = (reference_setting, *candidates)
+                if finer_setting is not None:
+                    settings = (*settings, finer_setting)
+                means = []
+                times = []
+                precision = None
+                for setting in settings:
+                    vectors, elapsed, precision = _native_trial(
                         u=u,
                         config=families[family],
                         expected_camb=expected_camb,
@@ -4475,25 +4532,33 @@ def native_integration_suite(
                         expected_precision=precision,
                         projection_controls=projection_controls,
                     )
-                    seconds[row, column] = candidate_time
-                    delta = vectors - reference
-                    # einsum "ni,ij,nj->n": for each point n, the sum over data
-                    # rows i and j of delta[n, i] C^-1[i, j] delta[n, j]
-                    distances[row] = np.einsum(
-                        "ni,ij,nj->n",
-                        delta,
-                        precision,
-                        delta,
-                    )
-                    assert np.all(np.isfinite(distances[row])), (
-                        f"{family} {setting}: a non-finite Δχ²")
-                    assert np.all(0 <= distances[row]), (
-                        f"{family} {setting}: a negative squared distance")
-                    largest[row, column] = distances[row].max()
-                    print(
-                        f"  {family} {setting}: largest Δχ² "
-                        f"{largest[row, column]:.6g}",
-                        flush=True,
+                    means.append(vectors)
+                    times.append(elapsed)
+
+                reference_time = times[0]
+                reference_seconds.append(reference_time)
+                seconds[:, column] = times[1:n_candidates + 1]
+                predictions = np.stack(means[1:n_candidates + 1])
+                distances = _native_distances(predictions, means[0], precision)
+                largest[:, column] = distances[:, eligible].max(axis=1)
+                if finer_setting is not None:
+                    finer_distances = _native_distances(predictions, means[-1], precision)
+                    drift = _native_distances(means[0], means[-1], precision)
+                    finer_passes &= np.all(finer_distances[:, eligible] < u.CHI2_TOLERANCE, axis=1)
+                    finer_passes &= np.all(drift[eligible] < u.CHI2_TOLERANCE)
+                    print(f"  {family} reference refinement: largest eligible Δχ² {drift[eligible].max():.6g}",
+                          flush=True)
+                    np.savez_compressed(
+                        os.path.join(directory, f"native_reference_check_{family}.npz"),
+                        seeds=seeds,
+                        eligible=eligible,
+                        settings=settings,
+                        means=means,
+                        seconds=times,
+                        precision=precision,
+                        delta_chi2=distances,
+                        finer_delta_chi2=finer_distances,
+                        reference_delta_chi2=drift,
                     )
                 # save every measured distance before the pass rule, so a
                 # failed run keeps its numbers
@@ -4509,20 +4574,14 @@ def native_integration_suite(
                     reference_seconds=reference_time,
                     projection_controls=projection_controls,
                     candidates=candidates,
+                    reference_setting=reference_setting,
+                    coverage_note=coverage_note,
                 )
 
             # selection: pass at all 60 points, then the cheapest summed time
             # (ties within NATIVE_TIE_FRACTION go to the earlier candidate)
-            passes = np.all(largest < u.CHI2_TOLERANCE, axis=1)
-            total = seconds.sum(axis=1)
-            chosen = None
-            if np.any(passes):
-                cheapest = total[passes].min()
-                limit = (1.0 + NATIVE_TIE_FRACTION) * cheapest
-                for row in range(n_candidates):
-                    if passes[row] and total[row] <= limit:
-                        chosen = row
-                        break
+            passes, total, chosen = _native_tail_choice(
+                largest, seconds, finer_passes, u.CHI2_TOLERANCE)
             selected_flags = np.zeros(n_candidates)
             if chosen is not None:
                 selected_flags[chosen] = 1.0
@@ -4548,15 +4607,22 @@ def native_integration_suite(
                 reference_text.append(f"{name} {value:.6f}")
                 maximum_columns.append(f"max_delta_chi2_{name}")
                 time_columns.append(f"time_s_{name}")
+            finer_note = ""
+            if finer_setting is not None:
+                finer_note = (
+                    f"reference stability and candidate distances also checked against {finer_setting}; "
+                    "all must pass at every eligible point for selection\n"
+                )
             header = (
                 f"{survey} native integration accuracy: candidates against the "
-                f"reference {NATIVE_REFERENCE} = (integration_accuracy, _ss, _gs, _gg)\n"
-                "largest delta chi2 over the ten points of each likelihood; time = "
+                f"reference {reference_setting} = (integration_accuracy, _ss, _gs, _gg)\n"
+                f"{finer_note}{coverage_note}"
+                f"largest delta chi2 over {int(eligible.sum())} eligible points of each likelihood; time = "
                 "mean CosmoLike time per evaluation after one warm-up, "
                 f"{NATIVE_TIMING_THREADS} OpenMP threads, 1 BLAS thread\n"
                 "reference time per evaluation [s]: "
                 + " ".join(reference_text) + "\n"
-                f"tail recommendation: delta chi2 < {u.CHI2_TOLERANCE:g} at every point, "
+                f"tail recommendation: delta chi2 < {u.CHI2_TOLERANCE:g} at every eligible point, "
                 "then the lowest summed time; candidates within "
                 f"{NATIVE_TIE_FRACTION:g} of it go to the first listed\n"
                 "integration_accuracy integration_accuracy_ss integration_accuracy_gs "

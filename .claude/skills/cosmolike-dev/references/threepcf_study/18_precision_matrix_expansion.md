@@ -50,7 +50,7 @@ For Wishart sampling with $`\nu=N_s-1`$, the corrected quadratic term and corres
 
 ```math
 \widehat Q=
-\frac{\nu^2 S^2-\nu S\,\operatorname{tr}S}{\nu^2+\nu-2},
+\frac{\nu^2 S^2-\nu S\,\mathrm{tr}S}{\nu^2+\nu-2},
 \qquad
 \widehat\Psi_{(2)}=L^{-\mathsf T}
 \left[I-(S-S_0)+\widehat Q-SS_0-S_0S+S_0^2\right]L^{-1}.
@@ -93,8 +93,8 @@ The unbiased-estimator argument also treats $`M`$ as fixed. Fitting its halo amp
 A physical split can be defined through conditional expectation. Let $`s`$ specify a cosmic realization and $`n`$ its random shape noise. For the actual catalog estimator,
 
 ```math
-C=\underbrace{\operatorname{Cov}_s\!\left[\mathbb E_n(d\mid s)\right]}_{B}
-+\underbrace{\mathbb E_s\!\left[\operatorname{Cov}_n(d\mid s)\right]}_{A}.
+C=\underbrace{\mathrm{Cov}_s\!\left[\mathbb E_n(d\mid s)\right]}_{B}
++\underbrace{\mathbb E_s\!\left[\mathrm{Cov}_n(d\mid s)\right]}_{A}.
 ```
 
 Both terms are covariances. If the estimator's conditional mean equals its noiseless value, noiseless maps estimate $`B`$. This equality must be established for the finite estimator, including repeated-galaxy exclusions and noise subtraction. It cannot be assumed from the name “aperture statistic.”

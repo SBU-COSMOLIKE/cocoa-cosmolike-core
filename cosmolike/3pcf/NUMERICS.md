@@ -143,7 +143,7 @@ denominator uses the same
 cosmology, ordered source triplet and matter/baryon prescription, with all
 intrinsic-shape amplitudes set to zero. The code stores $`\ln E`$ and
 signed $`Q`$, prepares their cubic curves separately, and reconstructs
-$`\exp(\operatorname{interp}\ln E)\operatorname{interp}Q`$. The ratio can
+$`\exp(\mathrm{interp}\ln E)\mathrm{interp}Q`$. The ratio can
 pass through zero without any change of sign convention. At the original
 sample locations this is the same physical residual up to floating-point
 rounding. Between samples it is a different interpolation approximation,
@@ -215,7 +215,7 @@ tolerance applied to all three would conceal which calculation is failing.
 
 The angular multipoles use
 $`\mathrm{ELL}=\sqrt{\ell_1^2+\ell_2^2}`$ and
-$`\mathrm{PSI}=\operatorname{atan2}(\ell_2,\ell_1)`$. Two ordered charts
+$`\mathrm{PSI}=\mathrm{atan2}(\ell_2,\ell_1)`$. Two ordered charts
 retain $`\psi=\min(\mathrm{PSI},\pi/2-\mathrm{PSI})`$ and remember which
 leg was larger. A very wide Fourier range makes $`\psi_{\min}`$ tiny.
 Uniform spacing in $`\ln\psi`$ then devotes many samples to small angles

@@ -1018,13 +1018,13 @@ def plot_saved_nmodels(
 def plot_native_integration(
     directory,  # folder containing the measured selection table
     families,  # probe and IA labels in table column order
-    n_candidates,  # number of quadrature settings evaluated
+    n_candidates,  # expected rows, or None to read the grid from the saved table
     tolerance,  # maximum allowed squared prediction distance
 ):
     """Draw the candidate comparison from a saved selection table.
 
     Two stacked panels share the candidate axis: the largest Δχ² over the
-    ten points against the reference, and the percent change in CosmoLike
+    eligible stress points against the reference, and the percent change in CosmoLike
     evaluation time relative to each family’s level-7 reference. Each
     likelihood keeps one color and marker per probe
     (cosmic shear, 2x2pt, 3x2pt), filled for NLA and open for TATT, with
@@ -1057,6 +1057,8 @@ def plot_native_integration(
     # columns: 4 settings, max Δχ² per family, time per family, the summed
     # time, the pass flag and the selected flag
     n_columns = 4 + 2 * n_families + 3
+    if n_candidates is None:
+        n_candidates = len(table)
     if table.shape != (n_candidates, n_columns):
         raise ValueError(
             f"{path} has shape {table.shape}, expected "
@@ -1066,8 +1068,19 @@ def plot_native_integration(
         raise ValueError(f"{path} has a non-finite entry: rerun the check")
 
     timing_header = "# reference time per evaluation [s]:"
+    time_label = "time change [%]"
+    accuracy_label = r"largest $\Delta\chi^2$"
+    reference_note = "relative to level 7"
+    exclusion_note = None
     with open(path, encoding="utf-8") as stream:
         for line in stream:
+            if n_candidates > 9 and "against the reference (" in line:
+                settings = line.split("against the reference (", 1)[1].split(")", 1)[0]
+                level, ss, gs, gg = map(float, settings.split(","))
+                reference_note = f"relative to L{level:g} ({ss:g},{gs:g},{gg:g})"
+            if line.startswith("# excluded seed "):
+                seed = int(line.split(":", 1)[0].split()[-1])
+                exclusion_note = f"{seed} excluded from accuracy selection"
             if line.startswith(timing_header):
                 fields = line[len(timing_header):].split()
                 break
@@ -1154,7 +1167,7 @@ def plot_native_integration(
                 ax.scatter(
                     x + offsets[index],
                     values,
-                    s=sizes[probe],
+                    s=sizes[probe] * min(1.0, 9.0 / n_candidates),
                     marker=markers[probe],
                     facecolors=facecolor,
                     edgecolors=colors[probe],
@@ -1170,22 +1183,32 @@ def plot_native_integration(
             zorder=2,
         )
         axes[0].set_yscale("log")
+        if exclusion_note is not None:
+            axes[0].text(
+                0.98, 0.96, exclusion_note,
+                transform=axes[0].transAxes, ha="right", va="top", fontsize=17,
+            )
         axes[1].margins(y=0.10)
         axes[1].yaxis.set_major_locator(MaxNLocator(nbins=6))
         axes[1].yaxis.set_minor_locator(AutoMinorLocator(2))
-        axes[0].set_ylabel(r"largest $\Delta\chi^2$", fontsize=24)
-        axes[1].set_ylabel("time change from level 7 [%]", fontsize=24)
+        axes[1].text(
+            0.02, 0.96, reference_note,
+            transform=axes[1].transAxes, ha="left", va="top", fontsize=17,
+        )
+        axes[0].set_ylabel(accuracy_label, fontsize=20)
+        axes[1].set_ylabel(time_label, fontsize=20)
         tick_labels = []
         for row in table:
-            tick_labels.append(
-                f"{int(row[0])}\n{row[1]:g}, {row[2]:g}, {row[3]:g}")
+            separator = "," if n_candidates > 9 else ", "
+            local = separator.join(f"{factor:g}" for factor in row[1:4])
+            tick_labels.append(f"{int(row[0])}\n{local}")
         axes[1].set_xticks(x)
         axes[1].set_xticklabels(tick_labels)
         axes[1].set_xlabel(
             "global level (top line); ss, gs, gg multipliers (bottom line)",
             fontsize=24,
         )
-        axes[1].tick_params(axis="x", labelsize=22)
+        axes[1].tick_params(axis="x", labelsize=15 if n_candidates > 9 else 22)
         for ax in axes:
             ax.tick_params(axis="y", labelsize=19)
             ax.set_xlim(-0.6, n_candidates - 0.4)

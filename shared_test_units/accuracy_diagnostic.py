@@ -1,4 +1,4 @@
-"""Measure one numerical change at a fixed survey point against a common reference."""
+"""Measure numerical settings at a fixed survey point against a common reference."""
 import argparse
 from contextlib import chdir
 from copy import deepcopy
@@ -52,8 +52,9 @@ def _settings(
     info,  # resolved ordinary model (never mutated)
     like,  # component name of the survey
     overrides,  # optional numerical reference overrides by component
+    extended=False,  # include higher global levels and combined native settings
 ):
-    """Return ordinary, single-control changes, and a common higher reference."""
+    """Return baseline and candidate settings with their common refined reference."""
     normal = {
         "likelihood": info["likelihood"][like],
         "camb": info["theory"]["camb"]["extra_args"],
@@ -95,22 +96,39 @@ def _settings(
             stop = options.get(key, base)
             if key in LOCAL:
                 values = [2 * base, 4 * base]
+                if extended and key == "integration_accuracy_ss":
+                    values.extend([8 * base, 16 * base])
                 if stop > base:
                     values.append(stop)
             elif key == "accuracyboost":
                 values = [min(value, stop) for value in (1.5, 2)] + [stop]
             elif key == "integration_accuracy":
-                values = [min(value, stop) for value in (1, 2, 3)] + [stop]
+                levels = (1, 2, 3, 4, 5, 6) if extended else (1, 2, 3)
+                values = [min(value, stop) for value in levels] + [stop]
             else:
                 values = [stop]
             for value in values:
                 if value > base:
                     candidates[f"{group}.{key}={value:g}"] = {group: {key: value}}
+    if extended:
+        for ss in (4, 8, 16):
+            changes = {}
+            for key, factor in zip(LOCAL, (ss, 2, 2), strict=True):
+                changes[key] = factor * normal["likelihood"][key]
+            candidates[f"local factors ×({ss},2,2)"] = {"likelihood": changes}
+        level = max(normal["likelihood"]["integration_accuracy"], 6)
+        boost = max(normal["likelihood"]["accuracyboost"], 3)
+        candidates[f"native boost {boost:g}, level {level}"] = {
+            "likelihood": {
+                "accuracyboost": boost,
+                "integration_accuracy": level,
+            },
+        }
     candidates["reference"] = high
     return candidates
 
 
-def _read_inputs(u, args):
+def _read_inputs(u, args, extended=False):
     """Load the teaching example or a supplied model with its complete input points."""
     from cobaya.input import update_info
     from cobaya.yaml import yaml_load_file
@@ -172,7 +190,13 @@ def _read_inputs(u, args):
         overrides = yaml_load_file(str(args.reference_overrides))
         sources.append(args.reference_overrides)
         expected_score = None
-    cases = _settings(u=u, info=info, like=like, overrides=overrides)
+    cases = _settings(
+        u=u,
+        info=info,
+        like=like,
+        overrides=overrides,
+        extended=extended,
+    )
     hashes = {str(p.resolve()): sha256(p.read_bytes()).hexdigest() for p in sources}
     return info, like, target, timing, cases, label, hashes, expected_score
 
@@ -247,6 +271,10 @@ def _measure(
             result = model.logposterior(point, cached=False)
             elapsed.append(perf_counter() - start)
             survey.append(like.timer.time_sum - before)
+            if elapsed[-1] <= survey[-1]:
+                raise RuntimeError(
+                    f"Timing row {index}: CosmoLike component exceeds its enclosing wall time."
+                )
             if not np.isfinite(result.logpost):
                 raise ValueError(f"Nonfinite posterior at timing row {index}.")
             if timed_vectors is not None:
@@ -291,7 +319,9 @@ def plot_diagnostic(directory):
         matplotlib.rcParams['savefig.bbox'] = 'tight'
         matplotlib.rcParams['savefig.format'] = 'pdf'
         fig, (accuracy, wall_cost, native_cost) = plt.subplots(
-            1, 3, sharey=True, figsize=(11, 7), layout="constrained",
+            1, 3, sharey=True,
+            figsize=(11, max(7, 1.5 + 0.28 * len(results))),
+            layout="constrained",
         )
         labels = []
         for row, (name, measurement) in enumerate(results.items()):
@@ -299,8 +329,12 @@ def plot_diagnostic(directory):
             if "ordinary" == name:
                 labels[-1] = "MCMC baseline"
             distance = measurement["delta_chi2"]
-            symbol = "o" if distance < record["limit"] else "x"
-            color = "#0072B2" if distance < record["limit"] else "#D55E00"
+            finer_distance = measurement.get("delta_chi2_finer")
+            passed = distance < record["limit"] and (
+                finer_distance is None or finer_distance < record["limit"]
+            )
+            symbol = "o" if passed else "x"
+            color = "#0072B2" if passed else "#D55E00"
             if "reference" == name:
                 labels[-1] = "reference (zero by definition)"
                 symbol = "D"
@@ -318,6 +352,8 @@ def plot_diagnostic(directory):
         accuracy.set_xlim(left=0, right=1.5 * max(largest, record["limit"]))
         accuracy.set_xlabel(r"Prediction distance $\Delta\chi^2$")
         accuracy.set_yticks(rows, labels=labels)
+        if len(rows) > 24:
+            accuracy.tick_params(axis="y", labelsize=9)
         accuracy.invert_yaxis()
         wall_cost.set_title("CAMB + CosmoLike")
         native_cost.set_title("CosmoLike")
@@ -325,15 +361,19 @@ def plot_diagnostic(directory):
         native_cost.set_xlabel("Change from CosmoLike reference [%]")
         for axis in (wall_cost, native_cost):
             axis.axvline(0, linestyle="--", color="0.35")
-        fig.suptitle(
+        title = (
             f"{record['point_label']} · {record['omp_threads']} OpenMP threads; "
             f"{record['blas_threads']} BLAS thread"
         )
+        note = record.get("reference_note")
+        if note:
+            title += f"\nReference: {note}; pass requires both reference distances < {record['limit']:g}"
+        fig.suptitle(title)
         fig.savefig(directory / "accuracy_cost.png", dpi=180)
         plt.close(fig)
 
 
-def main(u, argv):
+def main(u, argv, *, extended=False):
     """Run the point diagnosis, print its preflight, or redraw a measured result."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, help="Saved survey stress-point seed (default 191)")
@@ -344,13 +384,25 @@ def main(u, argv):
     parser.add_argument("--output", type=Path, help="New directory for the measured results")
     parser.add_argument("--dry-run", action="store_true", help="Check inputs before model builds")
     parser.add_argument("--replot", type=Path, help="Redraw a previous result without model calls")
+    parser.add_argument("--refine-from", type=Path, help="Saved timed diagnosis to rescore against finer local grids")
+    parser.add_argument("--native-selection", type=Path, help="Measured native candidate selection table for refinement")
     args = parser.parse_args(argv)
     if args.replot:
         plot_diagnostic(args.replot)
         return
+    if args.refine_from is not None:
+        if args.native_selection is None or args.output is None:
+            parser.error("--refine-from requires --native-selection and --output")
+        from .refined_cost import refine
+
+        refine(u=u, args=args)
+        return
+    if args.native_selection is not None:
+        parser.error("--native-selection requires --refine-from")
     if args.output is None and not args.dry_run:
         parser.error("--output is required for a measured run")
-    info, like, target, timing, cases, label, hashes, saved_score = _read_inputs(u, args)
+    inputs = _read_inputs(u=u, args=args, extended=extended)
+    info, like, target, timing, cases, label, hashes, saved_score = inputs
     threads = int(u._cct.REQUIRED_OMP_THREADS)
     record = {
         "point_label": label,
@@ -460,4 +512,4 @@ def main(u, argv):
     if passed:
         print("Fastest qualifying model:", record["qualified_by_wall_time"][0])
     else:
-        print("No individual change passes. A combination must be checked explicitly.")
+        print("No tested candidate meets the target.")

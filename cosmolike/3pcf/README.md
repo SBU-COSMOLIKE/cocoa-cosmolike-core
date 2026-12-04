@@ -516,10 +516,10 @@ those complete weights, the C contraction is simply
 
 ```math
 \langle M_1M_2M_3\rangle_{\rm grid}
-=\operatorname{Re}\sum_{\alpha=0}^3\sum_b W_{\alpha b}\Gamma_{\alpha b}
+=\mathrm{Re}\sum_{\alpha=0}^3\sum_b W_{\alpha b}\Gamma_{\alpha b}
 =\sum_{\alpha,b}
-\left[\operatorname{Re}W_{\alpha b}\operatorname{Re}\Gamma_{\alpha b}
--\operatorname{Im}W_{\alpha b}\operatorname{Im}\Gamma_{\alpha b}\right].
+\left[\mathrm{Re}W_{\alpha b}\mathrm{Re}\Gamma_{\alpha b}
+-\mathrm{Im}W_{\alpha b}\mathrm{Im}\Gamma_{\alpha b}\right].
 ```
 
 Here $`b`$ visits measured triangle bins and $`\alpha`$ selects the natural

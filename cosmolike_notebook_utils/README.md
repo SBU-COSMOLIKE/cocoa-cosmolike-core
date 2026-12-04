@@ -348,7 +348,7 @@ negative fiducial value.
 The factors 70 and 130 are sums of squared stencil coefficients. They
 describe independent numerical errors, not a new physical covariance term.
 For large predicted shifts, the shared calculation also evaluates the exact
-ratio $`{\rm FoM}(F+\operatorname{diag}a)/{\rm FoM}(F)`$ instead of truncating
+ratio $`{\rm FoM}(F+\mathrm{diag}a)/{\rm FoM}(F)`$ instead of truncating
 the matrix calculation at first order.
 
 A full default-accuracy run can save the five vectors at both $`h`$ and

@@ -257,8 +257,8 @@ of these selections. The higher rungs recompute their stencils and retain
 the full baseline matrix for marginalization.
 
 ```math
-R(a)=\frac{\operatorname{FoM}(F_0+\operatorname{diag}a)}
-              {\operatorname{FoM}(F_0)},\qquad
+R(a)=\frac{\mathrm{FoM}(F_0+\mathrm{diag}\,a)}
+              {\mathrm{FoM}(F_0)},\qquad
 \text{estimated fractional shift}
 =\frac{R(a_{\rm higher})}{R(a_{\rm default})}-1 .
 ```

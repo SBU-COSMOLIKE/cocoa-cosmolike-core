@@ -1,6 +1,6 @@
 """Compare FKEM and SVD using independently varying quadratic galaxy biases.
 
-A project binds its resolved ΛCDM likelihood, sampled bias coordinates and
+A project binds its resolved likelihood, sampled bias coordinates and
 native vector layout. The steps, fisher, points and contours stages validate
 local derivatives, form the full Fisher matrix and prepare 25 broad and 25
 focused draws with bounded marginal contours. Compare saves every predicted
@@ -203,6 +203,96 @@ def native_projection_controls(ci):
     )
 
 
+def plot_windows(output):
+    """Show the fraction above each scale in the middle lens bin, for both engines."""
+    import matplotlib
+    import matplotlib.pyplot as plt
+
+    with matplotlib.rc_context(), np.load(output / "clustering_windows.npz") as tables:
+        set_figure_style()
+        fig, axes = plt.subplots(
+            2,
+            2,
+            figsize=(11., 7.5),
+            sharex=True,
+            sharey=True,
+            layout="constrained",
+        )
+        theta = tables["theta_arcmin"]
+        angles = [int(np.argmin(abs(np.log(theta/t)))) for t in (
+            5.,
+            30.,
+            100.,
+        )]
+        modes = (("fkem", "FKEM"), ("svd16", "SVD, rank 16"))
+        for row, (mode, title) in enumerate(modes):
+            for col, observable in enumerate(("Cl", "w")):
+                ax = axes[row, col]
+                lens_bin = tables[mode+"_"+observable+"_ir"].shape[1] // 2
+                ir = abs(tables[mode+"_"+observable+"_ir"][:, lens_bin, :])
+                uv = abs(tables[mode+"_"+observable+"_uv"][:, lens_bin, :])
+                fraction = np.divide(
+                    uv,
+                    ir+uv,
+                    out=np.full_like(uv, np.nan),
+                    where=0 < ir+uv,
+                )
+                indices = [
+                    0,
+                    1,
+                    2,
+                ] if 0 == col else angles
+                for (
+                    index,
+                    color,
+                    line,
+                ) in zip(
+                    indices,
+                    (
+                        "#0072B2",
+                        "#E69F00",
+                        "#CC79A7",
+                    ),
+                    (
+                        "-",
+                        "--",
+                        ":",
+                    ),
+                    strict=True,
+                ):
+                    label = (rf"$\ell={tables['ells'][index]:.0f}$" if 0 == col
+                             else rf"$\theta={theta[index]:.0f}^\prime$")
+                    ax.semilogx(
+                        tables["kcut_h_Mpc"],
+                        fraction[:, index],
+                        color=color,
+                        linestyle=line,
+                        linewidth=2.5,
+                        label=label,
+                    )
+                ax.set_ylim(-.03, 1.03)
+                ax.tick_params(labelsize=15)
+                if 0 == row:
+                    ax.set_title(
+                        ("Clustering power", "Angular correlation")[col],
+                        fontsize=21,
+                    )
+                    ax.legend(
+                        loc="upper center",
+                        bbox_to_anchor=(.5,1.24),
+                        ncol=3,
+                        frameon=False,
+                        fontsize=14,
+                    )
+                if 0 == col:
+                    ax.set_ylabel(title+"\nAbsolute UV fraction", fontsize=17)
+                if 1 == row:
+                    ax.set_xlabel(r"$k_{\rm cut}(z=0)\ [h\,{\rm Mpc}^{-1}]$", fontsize=19)
+        fig.savefig(output / "clustering_windows.png", dpi=180)
+        fig.savefig(output / "clustering_windows.pdf")
+        plt.close(fig)
+
+
 @dataclass(frozen=True)
 class BiasStudy:
     """Project inputs for one matched-cap, free-bias projection study."""
@@ -218,6 +308,138 @@ class BiasStudy:
     sizes_getter: str
     fisher_camb: dict | None = None
     survey_name: str = ""
+    sampled_cpl: bool = False
+
+    def windows_stage(
+        self,
+        u,  # project test configuration and model constructor
+        ci,  # loaded project native interface for this process
+        output,  # directory holding this study’s models, predictions and plots
+        samples,  # number of logarithmically spaced wavenumber cuts
+    ):
+        """Split both clustering observables at k_cut/D(z); save every lens bin.
+
+        A negative cut gives the full result. Each positive cut splits that same
+        observable into infrared and ultraviolet contributions. The output axes
+        are cutoff, lens bin and either angular bin or multipole.
+        """
+        from shared_test_units.projection_suites import (
+            W_GG_SCALE_CUT_NONLIMBER_RTOL,
+            W_GG_SCALE_CUT_PARTITION_RTOL,
+        )
+
+        cut = np.geomspace(
+            .015,
+            4.,
+            samples,
+        )
+        ells = np.array([
+            10.,
+            100.,
+            float(self.cap - 1),
+            float(self.cap),
+            500.,
+        ])
+        tables = {"kcut_h_Mpc": cut, "ells": ells}
+        for mode in ("fkem", "svd16"):
+            (
+                info,
+                center,
+                _,
+            ) = self.configuration(u, mode)
+            (
+                model,
+                original,
+                _,
+            ) = self.model_at_center(
+                u=u,
+                ci=ci,
+                info=info,
+                center=center,
+            )
+            try:
+                like = model.likelihood[self.likelihood]
+                tables["theta_arcmin"] = np.asarray(ci.get_binning_real_space()).ravel()
+                if tables["theta_arcmin"].shape != (like.ntheta,):
+                    raise ValueError("Native angular-bin centers have the wrong shape.")
+                direct = np.array(ci.w_gg_tomo()).diagonal(axis1=1, axis2=2).T
+                for observable in ("w", "Cl"):
+                    def window(
+                        kcut,  # present-day wavenumber cut in h/Mpc, negative to disable
+                        ir,  # 1 for the infrared part, 0 for the ultraviolet part
+                    ):
+                        """Read all lens-bin autos for one side of the physical wavenumber cut."""
+                        if "w" == observable:
+                            return np.array(ci.w_gg_kwindow_tomo(kmax=kcut, keep_ir=ir))
+                        autos, _ = ci.C_gg_kwindow_tomo_ells(
+                            kmax=kcut,
+                            keep_ir=ir,
+                            ells=ells,
+                        )
+                        autos = np.array(autos)
+                        if autos.shape != (len(self.bias_names), len(ells)):
+                            raise ValueError(
+                                "Clustering spectra must have one row per lens auto.",
+                            )
+                        return autos
+                    prefix = mode+"_"+observable
+                    full = window(-1., 1)
+                    if "w" == observable:
+                        relative = np.max(abs(direct-full), axis=1) / np.max(abs(direct), axis=1)
+                        if not np.all(relative <= W_GG_SCALE_CUT_NONLIMBER_RTOL):
+                            raise ValueError(
+                                f"The {mode} window-off correlation differs: {relative}",
+                            )
+                    # A C-library error terminates the interpreter. Preserve completed
+                    # nodes for long comparisons and verify their physics before reuse.
+                    snapshot = output / (prefix + "_partial.npz")
+                    digest = hashlib.sha256(describe(info, center).encode()).hexdigest()
+                    ir, uv = [], []
+                    if snapshot.exists():
+                        with np.load(snapshot) as saved:
+                            np.testing.assert_array_equal(saved["cut"], cut)
+                            np.testing.assert_array_equal(saved["full"], full)
+                            if saved["config_sha256"].item() != digest:
+                                raise ValueError(f"Stale window inputs in {snapshot}.")
+                            ir = list(saved["ir"])
+                            uv = list(saved["uv"])
+                    for index in range(len(ir), len(cut)):
+                        progress = f"{prefix}: {index+1}/{len(cut)}, kcut={cut[index]:.17g}"
+                        print(progress + " IR", flush=True)
+                        ir.append(window(cut[index], 1))
+                        print(progress + " UV", flush=True)
+                        uv.append(window(cut[index], 0))
+                        temporary = snapshot.with_suffix(".tmp.npz")
+                        np.savez(
+                            temporary,
+                            cut=cut,
+                            full=full,
+                            ir=ir,
+                            uv=uv,
+                            config_sha256=digest,
+                        )
+                        temporary.replace(snapshot)
+                    ir = np.array(ir)
+                    uv = np.array(uv)
+                    scale = np.abs(ir) + np.abs(uv)
+                    if not np.all(np.abs(ir+uv-full) <= W_GG_SCALE_CUT_PARTITION_RTOL*scale):
+                        raise ValueError(f"Window partition failed for {prefix}.")
+                    tables[prefix+"_full"] = full
+                    tables[prefix+"_ir"] = ir
+                    tables[prefix+"_uv"] = uv
+                np.testing.assert_array_equal(
+                    original,
+                    self.prediction(
+                        model=model,
+                        ci=ci,
+                        point=center,
+                    ),
+                )
+            finally:
+                model.close()
+        np.savez_compressed(output / "clustering_windows.npz", **tables)
+        plot_windows(output)
+
 
     def configuration(
         self,
@@ -225,7 +447,7 @@ class BiasStudy:
         mode,  # FKEM, a declared SVD rank or the refined Fisher configuration
         gs_cap=None,  # optional independent FKEM galaxy–shear cap for an SVD run
     ):
-        """Expand the live 3×2pt ΛCDM model, then change only declared study controls.
+        """Expand the live 3×2pt model, then change only declared study controls.
 
         Return Cobaya settings, the named fiducial and the per-bin amplitude cuts.
         """
@@ -241,10 +463,13 @@ class BiasStudy:
                 0,
             ]
             or 0 != likelihood["IA_model"]
-            or -1. != info["params"]["w"]["value"]
-            or -1. != info["params"]["w0pwa"]["value"]
         ):
-            raise ValueError("The source NLA, bias or ΛCDM model has changed.")
+            raise ValueError("The source NLA or bias model has changed.")
+        if self.sampled_cpl:
+            if not all(name in center and "prior" in info["params"][name] for name in ("w", "w0pwa")):
+                raise ValueError("The source must sample both CPL coordinates.")
+        elif not all(info["params"][name].get("value") == -1. for name in ("w", "w0pwa")):
+            raise ValueError("The source must fix both dark-energy coordinates at -1.")
         svd_ranks = {f"svd{r}": r for r in (1, 2, 3, 5, 8, 12, 16)}
         if mode not in ("fisher", "fkem") and mode not in svd_ranks:
             raise ValueError(f"Unknown projection configuration {mode}.")
