@@ -54,6 +54,64 @@ def _result(
     }
 
 
+def measure_accuracy_only(
+    u,  # project interface that owns the point bank and model builder
+    args,  # parsed seed, local factor, optional custom inputs and output path
+):
+    """Save one reduced-thread high-controls target vector, without timings."""
+    factor = args.reference_only_local
+    if not np.isfinite(factor) or factor < 4:
+        raise ValueError("Accuracy-only local factor must be finite and at least 4")
+    info, like, target, _, cases, label, hashes, _ = _read_inputs(
+        u=u, args=args, extended=True,
+    )
+    high = deepcopy(cases["reference"])
+    if int(high["likelihood"]["integration_accuracy"]) < 7:
+        raise ValueError("Accuracy-only reference requires native level at least 7")
+    high["likelihood"].update({key: float(factor) for key in LOCAL})
+    print(json.dumps({
+        "point": label,
+        "input_sha256": hashes,
+        "high_controls": high,
+        "omp_threads": int(u._cct.REQUIRED_OMP_THREADS),
+        "blas_threads": 1,
+    }, indent=2), flush=True)
+    if args.dry_run:
+        return
+    configure_nmodels_threads(u=u)
+    threads = int(u._cct.REQUIRED_OMP_THREADS)
+    if threads not in (1, 2):
+        raise ValueError("Accuracy-only reference requires one or two OpenMP threads")
+    if threads == 1 and os.environ.get("COCOA_ACCURACY_ONLY_SINGLE_THREAD") != "1":
+        raise ValueError("Single-thread reference mode was not enabled before project import")
+    trial = deepcopy(info)
+    trial["likelihood"][like].update(high["likelihood"])
+    trial["theory"]["camb"]["extra_args"].update(high["camb"])
+    with chdir(os.environ["ROOTDIR"]):
+        vector, metric, readback, elapsed, survey = _measure(
+            u=u, info=trial, like_name=like, target=target, timing=[],
+            precision=None, threads=threads,
+        )
+    if elapsed or survey or not np.isfinite(vector).all() or not np.isfinite(metric).all():
+        raise ValueError("Accuracy-only reference has invalid vector or timing output")
+    out = args.output.resolve()
+    out.mkdir(parents=True, exist_ok=False)
+    np.savez_compressed(out / "reference.npz", vector=vector, precision=metric)
+    (out / "reference.json").write_text(json.dumps({
+        "point_label": label,
+        "target": target,
+        "likelihood": like,
+        "input_sha256": hashes,
+        "high_controls": high,
+        "actual_controls": readback,
+        "omp_threads": threads,
+        "blas_threads": 1,
+        "local_factor": factor,
+        "timings_measured": False,
+    }, indent=2) + "\n")
+    print(f"Saved accuracy-only local×{factor:g} reference in {out}", flush=True)
+
+
 def refine(
     u,  # project interface that builds the native survey model
     args,  # parsed CLI inputs, including --seed and --refine-from
@@ -132,19 +190,61 @@ def refine(
         float(high["likelihood"].get(key, normal_likelihood[key])) for key in LOCAL
     )
     first_factor = max(4.0, 2.0 * base_local)
-    second_factor = 2.0 * first_factor
-    third_factor = 2.0 * second_factor
-    def high_local(factor):
+    def high_local(
+        factor,  # common local multiplier for all three native integration rules
+    ):
         change = deepcopy(high)
         change["likelihood"].update({key: float(factor) for key in LOCAL})
         return change
+    external_finer = args.accuracy_only_finer is not None
+    def read_accuracy_only(
+        directory,  # directory containing target-only vector and provenance
+        expected_factor,  # local multiplier required by this refinement stage
+    ):
+        metadata = directory.resolve() / "reference.json"
+        arrays = directory.resolve() / "reference.npz"
+        saved = json.loads(metadata.read_text())
+        if (saved["input_sha256"] != hashes or saved["target"] != target or
+                saved["likelihood"] != like or saved["point_label"] != label or
+                saved["high_controls"] != high_local(expected_factor) or
+                saved["local_factor"] != expected_factor or
+                saved["omp_threads"] not in (1, 2) or saved["blas_threads"] != 1 or
+                saved["timings_measured"]):
+            raise ValueError(f"Accuracy-only reference differs from the saved diagnosis: {directory}")
+        with np.load(arrays, allow_pickle=False) as z:
+            vector = z["vector"].copy()
+            np.testing.assert_array_equal(z["precision"], metric)
+        if vector.shape != next(iter(vectors.values())).shape or not np.isfinite(vector).all():
+            raise ValueError(f"Invalid accuracy-only reference vector: {directory}")
+        source = {"metadata_sha256": _digest(metadata), "vector_sha256": _digest(arrays)}
+        return (vector, saved["actual_controls"], None, None), source, saved
+    if external_finer:
+        finer_metadata = json.loads((args.accuracy_only_finer.resolve() / "reference.json").read_text())
+        second_factor = float(finer_metadata["local_factor"])
+        if not first_factor < second_factor <= 2.0 * first_factor:
+            raise ValueError("Accuracy-only finer factor must exceed the timed reference by at most 2×")
+        anchor, anchor_hashes, anchor_metadata = read_accuracy_only(
+            args.accuracy_only_anchor, first_factor,
+        )
+        external_second, finer_hashes, finer_metadata = read_accuracy_only(
+            args.accuracy_only_finer, second_factor,
+        )
+        if anchor_metadata["omp_threads"] != finer_metadata["omp_threads"]:
+            raise ValueError("Accuracy-only anchor and finer grid must use the same OpenMP count")
+        accuracy_only_threads = anchor_metadata["omp_threads"]
+    else:
+        second_factor = 2.0 * first_factor
+    unverified = args.unverified_reference
+    third_factor = 2.0 * second_factor
     full_native = high_local(first_factor)
     full_native["likelihood"].update(native_changes["likelihood"])
     print(json.dumps({
         "point": label, "native_setting": [level, *factors],
         "native_choice_kind": choice_kind, "existing_case": native_existing,
         "reference_start": high_local(first_factor),
-        "reference_stability_check": high_local(second_factor),
+        "reference_stability_check": None if unverified else high_local(second_factor),
+        "accuracy_only_finer": external_finer,
+        "unverified_reference": unverified,
         "full_native_case": full_native,
     }, indent=2), flush=True)
     if args.dry_run:
@@ -201,9 +301,14 @@ def refine(
     first_reference = measure(
         f"reference_local{first_factor:g}", high_local(first_factor)
     )
-    second_reference = measure(
-        f"reference_local{second_factor:g}", high_local(second_factor)
-    )
+    if unverified:
+        second_reference = None
+    elif external_finer:
+        second_reference = external_second
+    else:
+        second_reference = measure(
+            f"reference_local{second_factor:g}", high_local(second_factor)
+        )
     def distance(
         a,  # first masked target theory vector
         b,  # second masked target theory vector in the same data convention
@@ -213,13 +318,31 @@ def refine(
         if not np.isfinite(value) or value < 0:
             raise ValueError(f"Invalid reference or candidate distance {value}")
         return value
-    first_drift = distance(first_reference[0], second_reference[0])
-    if first_drift < old["limit"]:
+    first_drift = None if unverified else distance(first_reference[0], second_reference[0])
+    cross_thread_drift = None
+    if external_finer:
+        cross_thread_drift = distance(first_reference[0], anchor[0])
+        if cross_thread_drift >= 1e-8:
+            raise RuntimeError(
+                f"Two- versus four-thread local×{first_factor:g} vectors differ: "
+                f"Δχ²={cross_thread_drift:g}"
+            )
+    if unverified:
+        factor = first_factor
+        reference = first_reference
+        finer = None
+        drift = None
+    elif first_drift < old["limit"]:
         factor = first_factor
         reference = first_reference
         finer = second_reference
         drift = first_drift
     else:
+        if external_finer:
+            raise RuntimeError(
+                f"Accuracy-only local×{first_factor:g}→×{second_factor:g} "
+                f"reference drift {first_drift:g} exceeds {old['limit']:g}"
+            )
         third_reference = measure(
             f"reference_local{third_factor:g}", high_local(third_factor)
         )
@@ -234,8 +357,16 @@ def refine(
         reference = second_reference
         finer = third_reference
         drift = second_drift
-    finer_factor = 2.0 * factor
-    print(f"Reference local×{factor:g} stability Δχ²={drift:.6g}", flush=True)
+    finer_factor = None if unverified else second_factor if external_finer else 2.0 * factor
+    if unverified:
+        print(f"Reference local×{factor:g}; independent finer-grid convergence unverified", flush=True)
+    else:
+        method = f"accuracy-only at {accuracy_only_threads} OMP" if external_finer else "timed at 4 OMP"
+        print(
+            f"Reference local×{factor:g} stability Δχ²={drift:.6g}; "
+            f"finer local×{finer_factor:g} {method}",
+            flush=True,
+        )
 
     if native_existing is None:
         native_raw = measure("native_scan_setting", native_changes)
@@ -283,41 +414,68 @@ def refine(
     new_results["reference"] = _result(
         reference[0], metric, reference[0], *reference[1:],
     )
-    for name, vector in new_vectors.items():
-        new_results[name]["delta_chi2_finer"] = distance(vector, finer[0])
+    if finer is not None:
+        for name, vector in new_vectors.items():
+            new_results[name]["delta_chi2_finer"] = distance(vector, finer[0])
     record = deepcopy(old)
     record["case_overrides"] = new_cases
     record["results"] = new_results
     record["archived_ordinary_distance_original_reference"] = record.pop("archived_ordinary_distance")
-    record["reference_note"] = (
-        f"high controls, level {high['likelihood']['integration_accuracy']:g}, "
-        f"local ×{factor:g}; finer local ×{finer_factor:g} check"
-    )
+    record["reference_status"] = "unverified" if unverified else "validated"
+    if unverified:
+        record["reference_note"] = (
+            f"high controls, level {high['likelihood']['integration_accuracy']:g}, "
+            f"local ×{factor:g} (provisional)"
+        )
+    else:
+        method = f"accuracy-only at {accuracy_only_threads} OMP" if external_finer else "check"
+        record["reference_note"] = (
+            f"high controls, level {high['likelihood']['integration_accuracy']:g}, "
+            f"local ×{factor:g}; finer local ×{finer_factor:g} {method}"
+        )
     record["reference_refinement"] = {
         "first_local_factor": first_factor,
-        "second_local_factor": second_factor,
+        "second_local_factor": None if unverified else second_factor,
         "local_factor": factor,
         "finer_local_factor": finer_factor,
         "delta_chi2": drift,
         "first_to_second_delta_chi2": first_drift,
-        "finer_readback": finer[1],
+        "finer_readback": None if unverified else finer[1],
         "node_count_per_rule": ceil(8192 * factor),
-        "finer_node_count_per_rule": ceil(8192 * finer_factor),
+        "finer_node_count_per_rule": None if unverified else ceil(8192 * finer_factor),
+        "finer_omp_threads": None if unverified else accuracy_only_threads if external_finer else 4,
+        "finer_timing_measured": not external_finer and not unverified,
+        "cross_thread_anchor_delta_chi2": cross_thread_drift,
+        "previous_local1_to_local4_delta_chi2": distance(vectors["reference"], reference[0]),
+        "converged": not unverified,
     }
+    if external_finer:
+        record["reference_refinement"]["accuracy_only_sha256"] = {
+            "anchor": anchor_hashes,
+            "finer": finer_hashes,
+        }
     record["native_scan_choice"] = {
         "kind": choice_kind, "setting": [level, *factors],
         "case_name": native_existing or raw_name,
         "high_controls_case_name": high_name,
     }
     record["reprocessing_sha256"] = fingerprint
-    passed = [name for name, result in new_results.items()
-              if name != "reference" and result["delta_chi2"] < record["limit"]
-              and result["delta_chi2_finer"] < record["limit"]]
-    record["discordant_reference_verdicts"] = [
-        name for name, result in new_results.items() if name != "reference" and
-        ((result["delta_chi2"] < record["limit"]) !=
-         (result["delta_chi2_finer"] < record["limit"]))
-    ]
+    if unverified:
+        passed = []
+        record["discordant_reference_verdicts"] = None
+        record["provisional_below_threshold"] = [
+            name for name, result in new_results.items()
+            if name != "reference" and result["delta_chi2"] < record["limit"]
+        ]
+    else:
+        passed = [name for name, result in new_results.items()
+                  if name != "reference" and result["delta_chi2"] < record["limit"]
+                  and result["delta_chi2_finer"] < record["limit"]]
+        record["discordant_reference_verdicts"] = [
+            name for name, result in new_results.items() if name != "reference" and
+            ((result["delta_chi2"] < record["limit"]) !=
+             (result["delta_chi2_finer"] < record["limit"]))
+        ]
     record["qualified_by_wall_time"] = sorted(
         passed, key=lambda name: new_results[name]["mean_wall_seconds"]
     )
@@ -329,12 +487,22 @@ def refine(
         vectors=np.vstack([new_vectors[name] for name in new_cases]),
         precision=metric,
     )
-    np.savez_compressed(out / "reference_stability.npz", finer_vector=finer[0])
+    if finer is not None:
+        np.savez_compressed(out / "reference_stability.npz", finer_vector=finer[0])
     (out / "diagnostic.json").write_text(json.dumps(record, indent=2) + "\n")
     plot_diagnostic(out)
     (out / "complete.rc").write_text("0\n")
-    print(f"Finished reference local×{factor:g}, drift={drift:.6g}, "
-          f"native case={native_existing or raw_name}, "
-          f"distances=({new_results[native_existing or raw_name]['delta_chi2']:.6g}, "
-          f"{new_results[native_existing or raw_name]['delta_chi2_finer']:.6g}), "
-          f"discordant={record['discordant_reference_verdicts']}", flush=True)
+    if unverified:
+        print(
+            f"Finished provisional local×{factor:g} reference; "
+            f"native case={native_existing or raw_name}, "
+            f"distance={new_results[native_existing or raw_name]['delta_chi2']:.6g}; "
+            "no independent finer-grid pass verdict",
+            flush=True,
+        )
+    else:
+        print(f"Finished reference local×{factor:g}, drift={drift:.6g}, "
+              f"native case={native_existing or raw_name}, "
+              f"distances=({new_results[native_existing or raw_name]['delta_chi2']:.6g}, "
+              f"{new_results[native_existing or raw_name]['delta_chi2_finer']:.6g}), "
+              f"discordant={record['discordant_reference_verdicts']}", flush=True)

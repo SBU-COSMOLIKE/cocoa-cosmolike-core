@@ -21,6 +21,7 @@ Run this file with pytest from the activated Cocoa environment.
 
 from pathlib import Path
 from types import SimpleNamespace
+import json
 
 import numpy as np
 import pytest
@@ -31,8 +32,109 @@ from shared_test_units import (
     _inside_sigma8_window,
     _matter_emulator_window_draws,
 )
+from shared_test_units.emulator import (
+    _matter_emulator_emul2_example,
+    _matter_emulator_reference_complete,
+    _matter_emulator_score_counts,
+    draw_matter_emulator_focused_points,
+)
 
 WINDOW = (0.6, 1.0)
+
+
+def test_excluded_finite_row_cannot_inflate_e5_pass_count():
+    """An unsupported row stays excluded and leaves the reference incomplete."""
+    distances = np.array([0.1, 0.01, 2.0, np.nan])
+    scored = np.array([True, False, True, True])
+    counts = _matter_emulator_score_counts(distances, scored, limit=1.0)
+    assert counts["scored"] == 3
+    assert counts["passed"] == 1
+    assert counts["below"][0.2] == 1
+    assert counts["at_least_four"] == 0
+    complete = _matter_emulator_reference_complete(
+        scored,
+        finite_reference=np.array([True, True, True, False]),
+        camb_sigma8=np.array([0.8, 0.8, 0.9, np.nan]),
+        sigma8_window=WINDOW,
+    )
+    assert complete.tolist() == [True, False, True, False]
+    assert not complete.all()
+
+
+def test_unknown_dark_energy_model_has_no_implicit_emul2_match(tmp_path):
+    """A non-CPL expansion needs a declared support adapter."""
+    info = {
+        "params": {},
+        "theory": {"camb": {"extra_args": {"dark_energy_model": "oscillatory"}}},
+    }
+    with pytest.raises(ValueError, match="explicit support adapter"):
+        _matter_emulator_emul2_example(tmp_path, info, "toy.survey")
+
+
+def test_focused_draw_filters_matched_support_before_selection(tmp_path):
+    """A broad Fisher box retains joint nuisance rows only inside EMUL2 caps."""
+    fisher = tmp_path / "fisher"
+    fisher.mkdir()
+    names = np.array(["omegam", "ns", "As_1e9", "w", "w0pwa", "nuisance"])
+    values = np.array([
+        [0.30, 0.96, 2.1, -1.0, -1.0, 10.0],
+        [0.31, 0.96, 2.1, -1.6, -1.0, 11.0],
+        [0.32, 0.96, 2.1, -1.1, -0.8, 12.0],
+        [0.33, 0.96, 2.1, -1.0, -0.5, 13.0],
+        [0.34, 0.96, 2.1, -1.3, -1.2, 14.0],
+        [0.35, 0.96, 2.1, -1.2, -1.1, 15.0],
+    ])
+    np.savez(
+        fisher / "bounded_samples.npz",
+        names=names,
+        values=values,
+        weights=np.array([1.0, 1.0, 1000.0, 1.0, 1.0, 1.0]),
+        lower=np.array([0.2, 0.89, 1.0, -2.0, -2.0, -np.inf]),
+        upper=np.array([0.475, 1.04, 3.5, -0.01, -0.4, np.inf]),
+        sampling_valid=True,
+    )
+    example = {"prior": {
+        "emulator_w_cap": "lambda w: 0.0 if w >= -1.35 else -np.inf",
+        "emulator_w0pwa_cap": (
+            "lambda w0pwa: 0.0 if w0pwa <= -0.7 else -np.inf"
+        ),
+    }}
+    base = {name: float(value) for name, value in zip(names, values[0])}
+    base["fixed"] = 7.0
+    info = {"params": {name: {"value": value} for name, value in base.items()}}
+    first = draw_matter_emulator_focused_points(
+        fisher,
+        n_models=3,
+        seed=10137,
+        base_point=base,
+        support_example=example,
+        support_info=info,
+        destination=tmp_path / "first",
+        window_check=lambda point: point["nuisance"] != 12.0,
+        window_label="toy sigma8 in [0.6, 1.0]",
+    )
+    second = draw_matter_emulator_focused_points(
+        fisher,
+        n_models=3,
+        seed=10137,
+        base_point=base,
+        support_example=example,
+        support_info=info,
+        destination=tmp_path / "second",
+        window_check=lambda point: point["nuisance"] != 12.0,
+        window_label="toy sigma8 in [0.6, 1.0]",
+    )
+    assert first.read_bytes() == second.read_bytes()
+    rows = np.genfromtxt(first, names=True)
+    assert rows.shape == (3,)
+    assert all(rows["w"] >= -1.35)
+    assert all(rows["w0pwa"] <= -0.7)
+    assert {10.0, 14.0, 15.0} == set(rows["nuisance"])
+    assert set(rows["fixed"]) == {7.0}
+    selection = json.loads((tmp_path / "first/focused_selection.json").read_text())
+    assert selection["rejected_emul2_support"] == 2
+    assert selection["rejected_camb_sigma8_window"] == 1
+    assert selection["eligible_before_sigma8"] == 4
 
 
 class ToyModel:

@@ -257,6 +257,8 @@ def freeze_matter_emulator_reference(
         if Path(path).resolve() != target.resolve():
             shutil.copyfile(path, target)
     for name in (
+        "focused_definition.txt",
+        "focused_selection.json",
         "numerical_settings.txt",
         "noise_definition.txt",
         "noise_h.txt",
@@ -402,7 +404,11 @@ def _matter_emulator_configuration(source):
         ):
             sum_coordinate = "w0pwa"
     else:
-        raise ValueError("The emulator test requires fixed wa or wa derived from w0pwa.")
+        raise ValueError(
+            "The emulator test supports fixed wa or CPL wa derived from "
+            "w0pwa; an oscillatory or other w(z) parameterization needs an "
+            "explicit EMUL2 support adapter."
+        )
     lo = test_bounds.get(sum_coordinate, (-np.inf, np.inf))[0]
     test_bounds[sum_coordinate] = (lo, float(np.nextafter(-0.4 - offset, -np.inf)))
     # Fold the support caps into the box. The w0pwa cap bounds w0 + wa,
@@ -484,6 +490,16 @@ def _matter_emulator_emul2_example(
     import re
     from cobaya.yaml import yaml_load_file
 
+    camb_dark_energy = (
+        info.get("theory", {}).get("camb", {}).get("extra_args", {})
+            .get("dark_energy_model")
+    )
+    if camb_dark_energy != "ppf":
+        raise ValueError(
+            "EMUL2 H(z) matching supports the declared CAMB CPL/ΛCDM ppf "
+            f"background; dark_energy_model={camb_dark_energy!r} needs an "
+            "explicit support adapter for this model."
+        )
     params = info["params"]
     varies_dark_energy = any(
         isinstance(params.get(name), dict) and "prior" in params[name]
@@ -536,6 +552,7 @@ def _matter_emulator_support(
     example,  # loaded EMUL2 example ({} for none, which applies no cut)
     points,  # list of parameter dictionaries
     info,  # benchmark Cobaya configuration, for fixed parameter values
+    return_reasons=False,  # include each point's failed emulator_* cut names
 ):
     """Flag the points inside the EMUL2 example's emulator support.
 
@@ -548,10 +565,12 @@ def _matter_emulator_support(
       example = loaded EMUL2 example ({} for none, which applies no cut).
       points = list of parameter dictionaries.
       info = benchmark Cobaya configuration, for fixed parameter values.
+      return_reasons = also return failed cut names by point.
 
     Returns:
       (inside, cuts): one boolean per point, and the {name: expression}
-      cuts that were applied.
+      cuts that were applied. With return_reasons, append a list of failed
+      cut names for each point.
     """
     import inspect
     import numpy as np
@@ -563,6 +582,7 @@ def _matter_emulator_support(
         if name.startswith("emulator_")
     }
     inside = np.ones(len(points), dtype=bool)
+    reasons = [[] for _ in points] if return_reasons else None
     for name, expression in cuts.items():
         function = get_external_function(expression, name=name)
         arguments = list(inspect.signature(function).parameters)
@@ -579,8 +599,11 @@ def _matter_emulator_support(
                         f"The EMUL2 support cut {name} needs a value of {argument}.",
                     )
                 values.append(float(value))
-            inside[index] &= bool(np.isfinite(function(*values)))
-    return inside, cuts
+            accepted = bool(np.isfinite(function(*values)))
+            inside[index] &= accepted
+            if reasons is not None and not accepted:
+                reasons[index].append(name)
+    return (inside, cuts, reasons) if return_reasons else (inside, cuts)
 
 
 def _inside_sigma8_window(
@@ -611,6 +634,52 @@ def _inside_sigma8_window(
     if not (np.isfinite(posterior.loglike) and np.isfinite(value)):
         return True
     return bool(window[0] <= value <= window[1])
+
+
+def _matter_emulator_score_counts(
+    distances,  # one squared prediction distance per requested row
+    scored,  # eligibility mask after emulator support and CAMB sigma8 cuts
+    limit,  # strict comparison threshold
+):
+    """Count only eligible rows in the saved comparison summary."""
+    import numpy as np
+
+    distances = np.asarray(distances, dtype=float)
+    scored = np.asarray(scored, dtype=bool)
+    if distances.shape != scored.shape:
+        raise ValueError("Distance and eligibility arrays have different shapes.")
+    finite = np.isfinite(distances)
+    eligible = finite & scored
+    nonnegative = eligible & (0.0 <= distances)
+    return {
+        "scored": int(np.count_nonzero(scored)),
+        "passed": int(np.count_nonzero(nonnegative & (distances < limit))),
+        "nonfinite": int(np.count_nonzero(scored & ~finite)),
+        "median": float(np.median(distances[eligible])) if eligible.any() else None,
+        "maximum": float(np.max(distances[eligible])) if eligible.any() else None,
+        "below": {
+            threshold: int(np.count_nonzero(nonnegative & (distances < threshold)))
+            for threshold in (0.2, 0.5, 1.0, 4.0)
+        },
+        "at_least_four": int(np.count_nonzero(eligible & (distances >= 4.0))),
+    }
+
+
+def _matter_emulator_reference_complete(
+    scored,  # support and sigma8 eligibility mask
+    finite_reference,  # CAMB likelihood is finite at each row
+    camb_sigma8,  # CAMB sigma8 values, possibly nonfinite
+    sigma8_window,  # None when no CAMB sigma8 screen was requested
+):
+    """Return the per-row completeness mask used by the E5 failure gate."""
+    import numpy as np
+
+    complete = np.asarray(scored, dtype=bool) & np.asarray(
+        finite_reference, dtype=bool
+    )
+    if sigma8_window is not None:
+        complete &= np.isfinite(camb_sigma8)
+    return complete
 
 
 def _matter_emulator_window_draws(
@@ -1069,9 +1138,10 @@ def run_matter_emulator_prior_check(
     w0 > -2, 1 < 10^9 A_s <= 3.5, H0 < 85 and omegab*(H0/100)^2 < 0.035.
     EMULATOR_BOX_CAPS further limits ns, w and w0pwa. Fixed parameters stay
     fixed. Broad draws are uniform subject to the EMUL2 support priors and
-    optional CAMB sigma8_window. Focused draws outside support or the window
-    are redrawn. Calculation failures are recorded without redrawing the
-    point. Supplied rows outside
+    optional CAMB sigma8_window. Saved Fisher focused draws filter the
+    matched EMUL2 support before weighted selection; their CAMB sigma8 window
+    is checked by the comparison. Calculation failures are recorded without
+    redrawing the point. Supplied rows outside
     support or the window are listed as unscored. Any row outside the test
     box or its one-parameter caps rejects the table.
 
@@ -1901,12 +1971,33 @@ def run_matter_emulator_prior_check(
                             "matrix.",
                             flush=True,
                         )
-                    local_points_file = draw_matter_emulator_focused_points(
-                        destination,
-                        n_models=25,
-                        seed=seed + 10000,
-                        base_point=base_point,
+                    focus_window_model = (
+                        window_model() if sigma8_window is not None else None
                     )
+                    try:
+                        local_points_file = draw_matter_emulator_focused_points(
+                            destination,
+                            n_models=25,
+                            seed=seed + 10000,
+                            base_point=base_point,
+                            support_example=emul2_example,
+                            support_info=info,
+                            window_check=(
+                                lambda point: _inside_sigma8_window(
+                                    focus_window_model,
+                                    point,
+                                    sigma8_window,
+                                )
+                                if focus_window_model is not None else None
+                            ),
+                            window_label=(
+                                f"CAMB sigma8 in {list(sigma8_window)}"
+                                if sigma8_window is not None else None
+                            ),
+                        )
+                    finally:
+                        if focus_window_model is not None:
+                            focus_window_model.close()
                     box = {}
                     for name, (lo, hi) in test_bounds.items():
                         box[name] = [
@@ -1930,8 +2021,10 @@ def run_matter_emulator_prior_check(
                         ),
                         focused_name: (
                             "drawn by this reference: 25 joint bounded Fisher rows, "
-                            f"seed {seed + 10000}; EMUL2 support and the CAMB sigma8 "
-                            "window are checked by the comparison."
+                            f"seed {seed + 10000}; filtered through the matched "
+                            f"EMUL2 support cuts {draw_cuts} before selection; "
+                            f"CAMB sigma8 window {sigma8_window} screened during "
+                            "selection, with calculation failures retained."
                         ),
                     }
                     freeze_matter_emulator_reference(
@@ -2073,10 +2166,11 @@ def run_matter_emulator_prior_check(
         if window_error is not None:
             raise ValueError(window_error)
 
-    inside, support_cuts = _matter_emulator_support(
+    inside, support_cuts, support_reasons = _matter_emulator_support(
         emul2_example,
         points,
         info,
+        return_reasons=True,
     )
     candidate_settings = _matter_emulator_candidate(
         info=info,
@@ -2424,7 +2518,7 @@ def run_matter_emulator_prior_check(
                         None,
                         loglike,
                         f"{route} cosmology {index + 1}/{n_models}: outside emulator "
-                        "support, not scored",
+                        f"support ({', '.join(support_reasons[index])}), not scored",
                         sigma8,
                     )
                 if "candidate" == route and outside_window[index]:
@@ -2606,10 +2700,11 @@ def run_matter_emulator_prior_check(
             residuals,
         )
         finite = np.isfinite(distances)
-        passed = finite & (0.0 <= distances) & (distances < limit)
         log_weights = loglikes["camb"] - loglikes["candidate"]
         # Scored points: inside the emulator support and the sigma8 window.
         scored = inside & ~outside_window
+        passed = finite & scored & (0.0 <= distances) & (distances < limit)
+        counts = _matter_emulator_score_counts(distances, scored, limit)
         result_table = np.column_stack(
             (
                 np.arange(n_models),
@@ -2654,18 +2749,22 @@ def run_matter_emulator_prior_check(
             ),
             header="index logL_CAMB prescribed_nuisance_fit_penalty emulator_vector_error",
         )
-        n_scored = int(scored.sum())
+        n_scored = counts["scored"]
         if use_emulator_switch:
-            summary = f"{int(passed.sum())}/{n_scored} pass delta_chi2 < {limit}"
+            summary = f"{counts['passed']}/{n_scored} pass delta_chi2 < {limit}"
         else:
             summary = (
-                f"{int(passed.sum())}/{n_scored} below delta_chi2 < {limit} (diagnostic)"
+                f"{counts['passed']}/{n_scored} below delta_chi2 < {limit} (diagnostic)"
             )
-        summary += f"; {int((~finite & scored).sum())} nonfinite\n"
+        summary += f"; {counts['nonfinite']} nonfinite\n"
         if not inside.all():
+            failed_cuts = {
+                int(index): support_reasons[index]
+                for index in np.flatnonzero(~inside)
+            }
             summary += (f"{int((~inside).sum())} outside emulator support, not scored: "
-                        f"model_index {np.flatnonzero(~inside).tolist()} "
-                        f"(cuts {sorted(support_cuts)} of {emul2_path.name})\n")
+                        f"model_index {np.flatnonzero(~inside).tolist()}, "
+                        f"failed cuts {failed_cuts} of {emul2_path.name}\n")
         summary += window_note
         if (
             sigma8_window is not None
@@ -2677,19 +2776,20 @@ def run_matter_emulator_prior_check(
         if not use_emulator_switch:
             summary = ("Diagnostic: matter-power-only error (CAMB background and sigma8); "
                        "not a pass/fail. Compare with the full EMUL2 route.\n" + summary)
-        if finite.any():
-            summary += f"median={np.median(distances[finite]):.9g}; maximum={np.max(distances[finite]):.9g}\n"
+        if counts["median"] is not None:
+            summary += (
+                f"median={counts['median']:.9g}; "
+                f"maximum={counts['maximum']:.9g}\n"
+            )
         for threshold in (
             0.2,
             0.5,
             1.0,
             4.0,
         ):
-            count = np.count_nonzero(
-                finite & (0.0 <= distances) & (distances < threshold),
-            )
+            count = counts["below"][threshold]
             summary += f"delta_chi2 < {threshold}: {count}/{n_scored}\n"
-        summary += f"delta_chi2 >= 4: {np.count_nonzero(finite & (distances >= 4.0))}/{n_scored}\n"
+        summary += f"delta_chi2 >= 4: {counts['at_least_four']}/{n_scored}\n"
         (output / "summary.txt").write_text(summary)
     focused_failed = 0
     local_input = None
@@ -2757,9 +2857,12 @@ def run_matter_emulator_prior_check(
                 )
             except Exception as error:
                 summary += f"Fisher plot unavailable: {type(error).__name__}: {error}\n"
-        complete = scored & finite_reference
-        if sigma8_window is not None:
-            complete &= np.isfinite(camb_sigma8)
+        complete = _matter_emulator_reference_complete(
+            scored,
+            finite_reference,
+            camb_sigma8,
+            sigma8_window,
+        )
         if not complete.all():
             summary += (f"Incomplete reference: {int(complete.sum())}/{n_models} "
                         f"requested rows eligible; missing indices "
@@ -2788,13 +2891,19 @@ def draw_matter_emulator_focused_points(
     n_models=25,  # number of additional parameter points
     seed=10137,  # random seed for weighted sampling without replacement
     base_point=None,  # benchmark values for coordinates omitted from the Fisher
+    support_example=None,  # matched EMUL2 YAML with exact emulator_* priors
+    support_info=None,  # benchmark configuration for fixed support coordinates
+    destination=None,  # output folder; defaults to the Fisher directory
+    window_check=None,  # callable testing exact CAMB sigma8 at one joint point
+    window_label=None,  # human-readable CAMB window for the provenance text
 ):
     """Save parameter draws from a validated bounded CAMB Fisher calculation.
 
     Sample the full weighted Fisher distribution and retain cosmological and
     nuisance coordinates together. Their correlations determine which joint
-    physical points are tested by both theories. A given archive and seed fix
-    the draw. Sampling uses no emulator errors or observed-data fit scores.
+    physical points are tested by both theories. A given archive, matched
+    support example and seed fix the draw. Sampling uses no emulator errors
+    or observed-data fit scores.
     These are local Fisher draws, not samples from an inferred posterior.
 
     Arguments:
@@ -2802,6 +2911,11 @@ def draw_matter_emulator_focused_points(
       n_models = number of additional parameter points.
       seed = random seed for weighted sampling without replacement.
       base_point = benchmark coordinates for parameters absent from the Fisher.
+      support_example = matched EMUL2 example whose emulator_* priors define support.
+      support_info = benchmark configuration for fixed cut coordinates.
+      destination = optional output directory for the new table and definition.
+      window_check = optional exact CAMB sigma8 eligibility test for each draw.
+      window_label = description of the exact CAMB window when it is checked.
     Returns:
       path of focused_points.txt; the file contains named parameter columns.
     """
@@ -2809,6 +2923,11 @@ def draw_matter_emulator_focused_points(
     import numpy as np
 
     output = Path(output)
+    destination = output if destination is None else Path(destination)
+    if (support_example is None) != (support_info is None):
+        raise ValueError("EMUL2 support example and benchmark info must be supplied together.")
+    if support_example is not None and base_point is None:
+        raise ValueError("EMUL2 support filtering needs the full benchmark point.")
     if not isinstance(n_models, int) or 1 > n_models:
         raise ValueError(
             "The focused sample must contain a positive integer number of points.",
@@ -2824,11 +2943,17 @@ def draw_matter_emulator_focused_points(
         valid = np.all(np.isfinite(values), axis=1)
         valid &= np.all((values >= lower) & (values <= upper), axis=1)
         valid &= np.isfinite(weights) & (0.0 < weights)
-        valid &= _emulator_baryon_sample_mask(
+        rejected_bounds_or_weights = int(len(values) - np.count_nonzero(valid))
+        baryon_allowed = _emulator_baryon_sample_mask(
             names,
             values,
             record,
         )
+        rejected_baryon = int(np.count_nonzero(
+            valid & np.logical_not(baryon_allowed)
+        ))
+        valid &= baryon_allowed
+        before_analysis = int(np.count_nonzero(valid))
         if "omegam" in names:
             omega_m = values[:, names.index("omegam")]
             valid &= (0.2 < omega_m) & (0.475 > omega_m)
@@ -2837,10 +2962,31 @@ def draw_matter_emulator_focused_points(
             valid &= (0.89 <= tilt) & (1.04 >= tilt)
         if "As_1e9" in names:
             valid &= 3.5 >= values[:, names.index("As_1e9")]
+    rejected_analysis_box = before_analysis - int(np.count_nonzero(valid))
+    cuts = {}
+    before_support = int(np.count_nonzero(valid))
+    if support_example is not None:
+        candidate_indices = np.flatnonzero(valid)
+        support_valid = np.zeros(len(values), dtype=bool)
+        for start in range(0, len(candidate_indices), 4096):
+            indices = candidate_indices[start:start + 4096]
+            points = [
+                base_point | dict(zip(names, values[index], strict=True))
+                for index in indices
+            ]
+            inside, cuts = _matter_emulator_support(
+                support_example,
+                points,
+                support_info,
+            )
+            support_valid[indices] = inside
+        valid &= support_valid
+    rejected_emul2_support = before_support - int(np.count_nonzero(valid))
     if np.count_nonzero(valid) < n_models:
         raise ValueError(
             "Too few bounded Fisher samples for the requested focused points.",
         )
+    archive_indices = np.flatnonzero(valid)
     values = values[valid]
     weights = weights[valid]
     weights /= np.sum(weights)
@@ -2851,6 +2997,39 @@ def draw_matter_emulator_focused_points(
         replace=False,
         p=weights,
     )
+    window_discarded = 0
+    if window_check is not None:
+        if not window_label:
+            raise ValueError("A focused CAMB window check needs a provenance label.")
+        used = np.zeros(len(values), dtype=bool)
+        used[selected] = True
+
+        def as_point(index):
+            row = dict(zip(names, values[index], strict=True))
+            return base_point | row if base_point is not None else row
+
+        for position, index in enumerate(selected):
+            if window_check(as_point(index)):
+                continue
+            window_discarded += 1
+            for _ in range(20 * n_models):
+                available = weights.copy()
+                available[used] = 0.0
+                total = float(np.sum(available))
+                if total <= 0.0:
+                    raise ValueError("No remaining bounded Fisher draws for CAMB window.")
+                replacement = int(random.choice(
+                    a=len(values),
+                    size=None,
+                    p=available / total,
+                ))
+                used[replacement] = True
+                if window_check(as_point(replacement)):
+                    selected[position] = replacement
+                    break
+                window_discarded += 1
+            else:
+                raise ValueError("Too few focused Fisher draws inside CAMB window.")
     rows = values[selected]
     columns = names
     if base_point is not None:
@@ -2862,17 +3041,49 @@ def draw_matter_emulator_focused_points(
             point = base_point | dict(zip(names, row, strict=True))
             result.append([point[name] for name in columns])
         rows = result
-    destination = output / "focused_points.txt"
+    destination.mkdir(parents=True, exist_ok=True)
+    table = destination / "focused_points.txt"
     np.savetxt(
-        fname=destination,
+        fname=table,
         X=rows,
         header=" ".join(columns),
     )
-    (output / "focused_definition.txt").write_text(
+    support_note = (
+        f"Matched EMUL2 support cuts before weighted selection: {sorted(cuts)}.\n"
+        if support_example is not None else "No EMUL2 support filter requested.\n"
+    )
+    window_note = (
+        f"{window_label}; discarded {window_discarded} weighted candidates.\n"
+        if window_check is not None else "No CAMB sigma8 window requested.\n"
+    )
+    (destination / "focused_definition.txt").write_text(
         f"Weighted bounded Fisher draws; count={n_models}; seed={seed}.\n"
         "Joint cosmology and nuisance draws from the bounded Fisher Gaussian.\n"
         "0.2 < Omega_m < 0.475; 0.89 <= ns <= 1.04; 1e9 As <= 3.5; "
         "omegabh2 < 0.035; no selection on emulator error.\n"
+        f"{support_note}"
+        f"{window_note}"
+        f"Bounded sample SHA-256: {sha256_of(output / 'bounded_samples.npz')}.\n"
         "Both theories evaluate every saved coordinate at the same value.\n",
     )
-    return destination
+    import json
+
+    selection = {
+        "bounded_sample_sha256": sha256_of(output / "bounded_samples.npz"),
+        "seed": seed,
+        "requested_rows": n_models,
+        "bounded_input_rows": int(len(valid)),
+        "rejected_fisher_bounds_or_weights": rejected_bounds_or_weights,
+        "rejected_baryon_density": rejected_baryon,
+        "rejected_analysis_box": rejected_analysis_box,
+        "rejected_emul2_support": rejected_emul2_support,
+        "support_cuts": cuts,
+        "eligible_before_sigma8": int(len(values)),
+        "rejected_camb_sigma8_window": window_discarded,
+        "sigma8_window": window_label,
+        "selected_archive_indices": archive_indices[selected].tolist(),
+    }
+    (destination / "focused_selection.json").write_text(
+        json.dumps(selection, indent=2, sort_keys=True) + "\n"
+    )
+    return table

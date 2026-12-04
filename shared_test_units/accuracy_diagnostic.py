@@ -206,12 +206,12 @@ def _measure(
     info,  # resolved settings for this single configuration
     like_name,  # Gaussian survey likelihood
     target,  # fixed point, also used for the untimed warm-up
-    timing,  # ten changing complete cosmology and nuisance points
+    timing,  # ten changing points for cost, or empty for accuracy-only reference
     precision,  # masked survey precision from the reference, or None
     threads,  # required OpenMP count, with one BLAS thread
     timed_vectors=None,  # optional list receiving each survey mean after both timers stop
 ):
-    """Capture the target mean and time ten fresh model and survey-component calls."""
+    """Capture the target mean and optionally time ten changing points."""
     ci = _interface(u)
     read_vector = _masked_vector_fn(u, ci)
     with u.make_model(info) as model:
@@ -263,6 +263,8 @@ def _measure(
             readback[key] = getattr(like, key)
             if readback[key] != info["likelihood"][like_name][key]:
                 raise ValueError(f"Likelihood did not adopt requested {key}.")
+        if not timing:
+            return vector, metric, readback, [], []
         elapsed = []
         survey = []
         for index, point in enumerate(timing, start=1):
@@ -291,6 +293,7 @@ def plot_diagnostic(directory):
     import matplotlib.pyplot as plt
 
     record = json.loads((directory / "diagnostic.json").read_text())
+    unverified = record.get("reference_status") == "unverified"
     results = record["results"]
     reference_wall = results["reference"]["mean_wall_seconds"]
     reference_cosmolike = results["reference"]["mean_likelihood_seconds"]
@@ -330,11 +333,14 @@ def plot_diagnostic(directory):
                 labels[-1] = "MCMC baseline"
             distance = measurement["delta_chi2"]
             finer_distance = measurement.get("delta_chi2_finer")
-            passed = distance < record["limit"] and (
+            passed = not unverified and distance < record["limit"] and (
                 finer_distance is None or finer_distance < record["limit"]
             )
             symbol = "o" if passed else "x"
             color = "#0072B2" if passed else "#D55E00"
+            if unverified:
+                symbol = "o" if distance < record["limit"] else "x"
+                color = "#E69F00"
             if "reference" == name:
                 labels[-1] = "reference (zero by definition)"
                 symbol = "D"
@@ -367,7 +373,10 @@ def plot_diagnostic(directory):
         )
         note = record.get("reference_note")
         if note:
-            title += f"\nReference: {note}; pass requires both reference distances < {record['limit']:g}"
+            if unverified:
+                title += f"\nReference: {note}; independent finer-grid convergence unverified"
+            else:
+                title += f"\nReference: {note}; pass requires both reference distances < {record['limit']:g}"
         fig.suptitle(title)
         fig.savefig(directory / "accuracy_cost.png", dpi=180)
         plt.close(fig)
@@ -386,19 +395,39 @@ def main(u, argv, *, extended=False):
     parser.add_argument("--replot", type=Path, help="Redraw a previous result without model calls")
     parser.add_argument("--refine-from", type=Path, help="Saved timed diagnosis to rescore against finer local grids")
     parser.add_argument("--native-selection", type=Path, help="Measured native candidate selection table for refinement")
+    parser.add_argument("--reference-only-local", type=float, help="Measure one high-controls local-factor reference vector without timings")
+    parser.add_argument("--accuracy-only-anchor", type=Path, help="Reduced-thread local reference at the timed reference factor")
+    parser.add_argument("--accuracy-only-finer", type=Path, help="Reduced-thread independent finer reference vector")
+    parser.add_argument("--unverified-reference", action="store_true", help="Rescore against timed local ×4 when a finer grid is unavailable; make no pass claim")
     args = parser.parse_args(argv)
     if args.replot:
         plot_diagnostic(args.replot)
         return
+    if args.reference_only_local is not None:
+        if (args.refine_from is not None or args.native_selection is not None or
+                args.output is None or args.unverified_reference):
+            parser.error("--reference-only-local requires --output and no refinement options")
+        from .refined_cost import measure_accuracy_only
+
+        measure_accuracy_only(u=u, args=args)
+        return
     if args.refine_from is not None:
         if args.native_selection is None or args.output is None:
             parser.error("--refine-from requires --native-selection and --output")
+        if (args.accuracy_only_anchor is None) != (args.accuracy_only_finer is None):
+            parser.error("Supply both --accuracy-only-anchor and --accuracy-only-finer")
+        if args.unverified_reference and args.accuracy_only_finer is not None:
+            parser.error("An unverified reference cannot also use a finer reference file")
         from .refined_cost import refine
 
         refine(u=u, args=args)
         return
     if args.native_selection is not None:
         parser.error("--native-selection requires --refine-from")
+    if args.accuracy_only_anchor is not None or args.accuracy_only_finer is not None:
+        parser.error("Accuracy-only reference files require --refine-from")
+    if args.unverified_reference:
+        parser.error("--unverified-reference requires --refine-from")
     if args.output is None and not args.dry_run:
         parser.error("--output is required for a measured run")
     inputs = _read_inputs(u=u, args=args, extended=extended)

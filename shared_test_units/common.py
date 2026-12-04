@@ -574,9 +574,13 @@ def require_cocoa_environment():
 
 
 def _validate_test_threads():
-    """Require at least two OpenMP threads per worker for race checks."""
+    """Require race-test teams, with a scoped target-only reference exception."""
+    accuracy_only_single = (
+        REQUIRED_OMP_THREADS == "1" and
+        os.environ.get("COCOA_ACCURACY_ONLY_SINGLE_THREAD") == "1"
+    )
     if (not REQUIRED_OMP_THREADS.isdecimal()
-            or 2 > int(REQUIRED_OMP_THREADS)):
+            or (2 > int(REQUIRED_OMP_THREADS) and not accuracy_only_single)):
         raise ValueError(
             f"COCOA_TEST_OMP_THREADS={REQUIRED_OMP_THREADS!r}; "
             "choose an integer >= 2 so the race checks use multiple threads",
