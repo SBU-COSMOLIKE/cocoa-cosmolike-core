@@ -61,6 +61,7 @@ def get_camb_cosmology(
     halofit_version='mead2020',  # CAMB halofit flavor for the nonlinear P(k)
     camb_grid_reference_boost=1.0,  # CAMB boost at the supplied k sampling
     explicit_accuracy=False,  # use the supplied CAMB integration and grid settings
+    pk_z_refinement=1,  # positive integer multiplying only the power-table z grid
 ):
     """Run CAMB once and package the cosmology for ci.set_cosmology.
 
@@ -105,6 +106,8 @@ def get_camb_cosmology(
               and transfer k sampling directly, with AccuracyBoost=1.
               The CosmoLike boost then sets its distance and power grids
               as it does in the project likelihood.
+      pk_z_refinement = positive integer multiplying the power-table redshift
+              resolution after the global boost; other grids stay unchanged.
 
     Returns:
       (log10k_interp_2D, z_interp_2D, lnPL, lnPNL, G_growth, z_growth,
@@ -142,7 +145,15 @@ def get_camb_cosmology(
       G_growth is not on the z_2D nodes: it must go to set_cosmology
       together with z_G = z_growth (set_cosmology without z_G pairs G
       with z_2D, and the size mismatch aborts the process).
+
+    Raises:
+      ValueError when pk_z_refinement is not a finite positive integer.
     """
+    if (not np.isfinite(pk_z_refinement) or 1 > pk_z_refinement
+            or int(pk_z_refinement) != pk_z_refinement):
+        raise ValueError(
+            f"pk_z_refinement = {pk_z_refinement}; choose a positive integer.",
+        )
     # camb is imported at the first call, not at module top: the
     # package __init__ imports this module, so a top-level import would
     # make every import of cosmolike_notebook_utils (plots and
@@ -224,9 +235,10 @@ def get_camb_cosmology(
     # block with the same endpoints, so a boost increase is a true
     # refinement (the O(dz^2) interpolation residual falls like 1/m^2
     # instead of re-phasing); same grid as
-    # likelihood/_cosmolike_prototype_base.py at its default
-    # pk_z_refinement = 1.
+    # likelihood/_cosmolike_prototype_base.py. The local multiplier refines
+    # this redshift grid without increasing the other interpolation tables.
     m = int(min(2**np.ceil(np.log2(max(1.0, CLAccuracyBoost*AccuracyBoost))), 16))
+    m = m*int(pk_z_refinement)
     z_interp_2D = np.concatenate(
         (
             np.linspace(
