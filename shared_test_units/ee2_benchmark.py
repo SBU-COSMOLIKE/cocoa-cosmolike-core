@@ -191,6 +191,8 @@ def compare(u, output):
             ("original", 1),
         ):
             env = dict(os.environ)
+            shared_root = str(Path(__file__).resolve().parent.parent)
+            env["PYTHONPATH"] = shared_root + os.pathsep + env.get("PYTHONPATH", "")
             env.update(
                 OMP_NUM_THREADS="1",
                 OMP_THREAD_LIMIT=str(threads),
