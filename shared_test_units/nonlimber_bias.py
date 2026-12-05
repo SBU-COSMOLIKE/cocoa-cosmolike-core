@@ -309,6 +309,8 @@ class BiasStudy:
     fisher_camb: dict | None = None
     survey_name: str = ""
     sampled_cpl: bool = False
+    ia_model: int = 0
+    center_adjustments: dict | None = None
 
     def windows_stage(
         self,
@@ -452,6 +454,11 @@ class BiasStudy:
         Return Cobaya settings, the named fiducial and the per-bin amplitude cuts.
         """
         info, center = nmodels_current_info(u=u, example="example2")
+        if self.center_adjustments:
+            for name, (source_value, interior_value) in self.center_adjustments.items():
+                if center[name] != source_value:
+                    raise ValueError(f"Review the source fiducial for {name}.")
+                center[name] = interior_value
         likelihood = info["likelihood"][self.likelihood]
         if (
             likelihood["bias_model"] != [
@@ -462,9 +469,9 @@ class BiasStudy:
                 0,
                 0,
             ]
-            or 0 != likelihood["IA_model"]
+            or self.ia_model != likelihood["IA_model"]
         ):
-            raise ValueError("The source NLA or bias model has changed.")
+            raise ValueError("The source IA or bias model has changed.")
         if self.sampled_cpl:
             if not all(name in center and "prior" in info["params"][name] for name in ("w", "w0pwa")):
                 raise ValueError("The source must sample both CPL coordinates.")
