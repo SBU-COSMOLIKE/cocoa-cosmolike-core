@@ -1091,8 +1091,12 @@ Reject or push back unless all of these hold (details in
 
 Flag every issue once, clearly and concretely, with the failing case or the
 exact fix. If the author explicitly decides to keep something as-is, note it
-"for the record" and move on. A settled decision can be reopened, but never
-silently: bring new evidence to the maintainer. When the reviewer (human or
+"for the record" and move on. A settled decision can be reopened, but not
+lightly and never silently. Bring the maintainer the evidence for the change,
+the evidence against it, and its cost: projects made consistent again, tests
+and references rerun, documentation updated. Without that analysis the
+decision stands (Cocoa maintenance skill, references/maintainer_decisions.md).
+When the reviewer (human or
 Claude) makes an error, say so plainly and correct the record. No hedging, no
 filler: code and numbers over prose. Verify a finding against the code
 before implementing it; never answer with performative agreement ("You're
