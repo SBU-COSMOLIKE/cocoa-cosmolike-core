@@ -803,8 +803,8 @@ absolute clarity on how variables map to formulas.
   workspace, scratch array) for the same array. Keep exact physics and
   code terms; write the connecting words plainly ("use", "to", "then").
   Comment sentences follow the ASD-STE100 structure rules of the Cocoa
-  maintenance skill (Section 3.6): one idea per sentence, at most 20
-  words in a comment, active voice with a named actor.
+  maintenance skill (Section 3.6): one idea per sentence, about 20
+  words in a comment as a soft goal, active voice with a named actor.
 - `//` comments. Section separators in utility files use `// ---` lines.
   Comments explain *why*, with enough detail that the next person doesn't
   "simplify" a load-bearing idiom. Canonical example:
