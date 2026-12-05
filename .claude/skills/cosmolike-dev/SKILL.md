@@ -1070,6 +1070,8 @@ Reject or push back unless all of these hold (details in
 - [ ] Production SIMDe remains unconditional; any scalar comparison stays
       in external tests, without restoring a retired fallback switch.
 - [ ] Comments explain why, not what.
+- [ ] A regression test was seen failing with the fix reverted, then
+      passing with it.
 - [ ] PR cites `perf stat -r 3` numbers (mean ± stddev), never single-eval
       timings; claims of "no perf change" are backed by counters, not vibes.
 - [ ] Naming and structure of the surrounding code preserved; 2-space indent.
