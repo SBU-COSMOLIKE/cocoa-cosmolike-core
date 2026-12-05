@@ -1093,7 +1093,10 @@ Flag every issue once, clearly and concretely, with the failing case or the
 exact fix. If the author explicitly decides to keep something as-is, note it
 "for the record" and move on — do not re-litigate. When the reviewer (human or
 Claude) makes an error, say so plainly and correct the record. No hedging, no
-filler: code and numbers over prose.
+filler: code and numbers over prose. Verify a finding against the code
+before implementing it; never answer with performative agreement ("You're
+absolutely right", "Great point"). The full rules for writing and receiving
+reviews are in the Cocoa maintenance skill ("Reviews: writing and receiving").
 
 ### Data-vector-only 3PCF builds
 
