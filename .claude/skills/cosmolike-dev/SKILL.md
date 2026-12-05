@@ -749,6 +749,9 @@ explanation. Describe what is integrated, what an array holds, where extra
 nodes are placed, and why the calculation needs them. Use the detailed
 function headers in `halo.c` as the documentation model, including inputs,
 outputs, units, cache ownership, and a map from equations to code.
+The header also states the function's side effects in short lines:
+which file-scope static state it reads or changes, what must be
+initialized before the call, and whether several threads may call it.
 This applies to numerical helpers too: explain the algorithm and define
 its terminology. For example, an FFT-size helper must explain transform
 factorization, what a radix is, why the selected small factors help FFTW,
@@ -796,6 +799,12 @@ absolute clarity on how variables map to formulas.
 ## Code style
 
 - **2-space indentation. Never tabs.**
+- One name per concept within a file: do not rotate synonyms (buffer,
+  workspace, scratch array) for the same array. Keep exact physics and
+  code terms; write the connecting words plainly ("use", "to", "then").
+  Comment sentences follow the ASD-STE100 structure rules of the Cocoa
+  maintenance skill (Section 3.6): one idea per sentence, at most 20
+  words in a comment, active voice with a named actor.
 - `//` comments. Section separators in utility files use `// ---` lines.
   Comments explain *why*, with enough detail that the next person doesn't
   "simplify" a load-bearing idiom. Canonical example:
