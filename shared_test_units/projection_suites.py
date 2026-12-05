@@ -4962,6 +4962,7 @@ def check_focused_native_accuracy(
     config,  # the family's example and IA prescription
     directory,  # folder containing the probe's Fisher benchmark and draws
     table_hash,  # SHA-256 of the saved full-coordinate table
+    reference_setting=NATIVE_REFERENCE,  # quadrature used as the comparison reference
 ):
     """Check the MCMC quadrature against level seven in the Fisher region.
 
@@ -4981,6 +4982,8 @@ def check_focused_native_accuracy(
       u, family, config = survey test inputs, family label and IA model.
       directory = the matching Fisher reference directory.
       table_hash = expected SHA-256 of focused_nuisance_25.npz.
+      reference_setting = native quadrature used for the comparison;
+        projects with an independently checked finer grid can choose it.
 
     Returns:
       None. A failed comparison reports the original Fisher sample index.
@@ -4998,7 +5001,7 @@ def check_focused_native_accuracy(
     indices = [row for row, _ in common["points"]]
     project = Path(u.TESTS_DIR).parent
     reference, _, precision = _native_trial(
-        setting=NATIVE_REFERENCE,
+        setting=reference_setting,
         expected_precision=None,
         **common,
     )
@@ -5018,7 +5021,7 @@ def check_focused_native_accuracy(
         fmt=("%d", "%.17g"),
         header=(
             f"{family}; {NATIVE_KEYS}\nMCMC baseline {ordinary}; "
-            f"reference {NATIVE_REFERENCE}\n"
+            f"reference {reference_setting}\n"
             f"focused_nuisance_25.npz SHA-256 {table_hash}\n"
             "original_fisher_row delta_chi2"
         ),
