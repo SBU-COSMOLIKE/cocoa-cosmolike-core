@@ -27,8 +27,11 @@ description: >-
    higher setting for postprocessing. Broad-prior failures, however many, do
    not by themselves justify raising the ordinary defaults: the test reports
    and plots them, and the user decides whether to request more precision or
-   to correct the broad points in postprocessing. Fixed-nuisance
-   tests isolate mechanisms.
+   to correct the broad points in postprocessing. The accuracy figure shows
+   the broad draws and the focused points together, as lsst_y1's
+   accuracy_nmodels75 figure does: Δχ² against Ωm with the 0.2 line, and
+   the (Ωm, A_s) plane with the Fisher contours. Fixed-nuisance tests
+   isolate mechanisms.
    Try local probe controls before global boosts. Among accuracy-qualified
    candidates choose the cheapest measured on the same machine: one warm-up,
    then ten changing points, recording mean time, actual OpenMP
