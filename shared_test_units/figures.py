@@ -187,8 +187,8 @@ def _plot(
       panel_fontsize = the font size of the per-panel pair label.
       scale          = factor applied to the fractions before
                        plotting (100 for percent).
-      ylim           = None, or the half-width of a fixed symmetric
-                       y range in plotted units.
+      ylim           = None, a symmetric half-width, or (lower, upper)
+                       limits in plotted units.
       label_y        = pair-label height in axes coordinates; the
                        interpolation panels use the empty lower margin.
 
@@ -284,7 +284,12 @@ def _draw_photoz_grid(curves, path, title, grid, x, x_label, y_label,
     for ax in axes.ravel()[len(pairs):]:
         ax.axis("off")
     if ylim is not None:
-        axes.ravel()[0].set_ylim(-ylim, ylim)
+        if isinstance(ylim, (tuple, list)):
+            if len(ylim) != 2 or ylim[0] >= ylim[1]:
+                raise ValueError("ylim requires increasing lower and upper limits")
+            axes.ravel()[0].set_ylim(*ylim)
+        else:
+            axes.ravel()[0].set_ylim(-ylim, ylim)
     handles, labels = axes.ravel()[0].get_legend_handles_labels()
     fig.legend(handles, labels, ncol=len(labels), loc="upper center",
                bbox_to_anchor=(0.5, 0.96), fontsize=17, frameon=False)
@@ -342,9 +347,9 @@ def photoz_convention_figures(
       grid      = (nrows, ncols) of the panel grid; the pairs fill
                   it row by row.
       example   = the key of u.EXAMPLES to evaluate.
-      zmid_ylim = symmetric Z_MID axis half-range in percent (4 by default).
-      interp_ylim = symmetric interpolant half-range in units of 1e-4 (8 by default);
-                    the plotted axis converts this limit to percent.
+      zmid_ylim = symmetric half-range or (lower, upper) percent limits (4 by default).
+      interp_ylim = symmetric half-range or (lower, upper) limits in units
+                    of 1e-4 (8 by default); the plotted axis uses percent.
                    Pass None for either limit to show all pairs on a shared axis.
 
     Returns:
@@ -458,10 +463,9 @@ def photoz_convention_figures(
     )
 
     _plot(
-        {"Z_MID": frac("Z_MID")},
+        {"sample-point redshifts": frac("Z_MID")},
         os.path.join(out_dir, f"photoz_zmid_{suffix}.png"),
-        f"{survey} cosmic shear: n(z) redshifts read as sample points "
-        "instead of left bin edges (frozen fiducial)",
+        f"{survey} cosmic shear: bin-edge versus sample-point redshifts",
         grid,
         x,
         x_label,
@@ -472,10 +476,10 @@ def photoz_convention_figures(
         ylim=zmid_ylim,
     )
     _plot(
-        {"linear": frac("linear"), "steffen": frac("steffen")},
+        {"Linear interpolation": frac("linear"),
+         "Steffen interpolation": frac("steffen")},
         os.path.join(out_dir, f"photoz_interp_{suffix}.png"),
-        f"{survey} cosmic shear: linear and Steffen n(z) "
-        "interpolation vs cubic spline (frozen fiducial)",
+        f"{survey} cosmic shear: redshift interpolation versus cubic spline",
         grid,
         x,
         x_label,
@@ -483,8 +487,10 @@ def photoz_convention_figures(
         real,
         panel_fontsize,
         scale=100.0,
-        ylim=None if interp_ylim is None else interp_ylim / 100.0,
-        label_y=0.12,
+        ylim=(None if interp_ylim is None else
+              tuple(value / 100.0 for value in interp_ylim)
+              if isinstance(interp_ylim, (tuple, list)) else interp_ylim / 100.0),
+        label_y=0.04 if isinstance(interp_ylim, (tuple, list)) else 0.12,
     )
 
 
@@ -547,7 +553,7 @@ def saved_nmodels_fisher_panel(path):
 
     with open(path, encoding="utf-8") as stream:
         contours = json.load(stream)
-    if "As_1e9" != contours["names"][0] or "omegam" not in contours["names"]:
+    if not {"As_1e9", "omegam"}.issubset(contours["names"]):
         raise ValueError(f"{path} does not contain the Ωm–10⁹Aₛ Fisher plane.")
     return contours["panels"]["omegam"]
 

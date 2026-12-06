@@ -2211,20 +2211,26 @@ def run_matter_emulator_prior_check(
                 header=" ".join(columns),
             )
             (output / "source.yaml").write_text(source.read_text())
+            def source_label(path):
+                """Record a location relative to Cocoa while retaining its checksum."""
+                if path is None:
+                    return "None"
+                return os.path.relpath(Path(path).resolve(), root.resolve())
+
             with io.StringIO() as record:
                 record.write(f"models={n_models}\nseed={seed}\nlimit={limit}\n")
                 record.write(
                     f"effective emulator test bounds={test_bounds}; omegabh2 < 0.035\n",
                 )
                 record.write(
-                    f"EMUL2 example={emul2_path}; support cuts={support_cuts}; "
+                    f"EMUL2 example={source_label(emul2_path)}; support cuts={support_cuts}; "
                     f"outside support (model_index)={np.flatnonzero(~inside).tolist()}\n",
                 )
                 record.write(
                     f"sigma8 window (CAMB sigma8)={sigma8_window}\n" + window_note,
                 )
                 if points_file is not None:
-                    record.write(f"explicit parameter table={points_path}; seed unused\n")
+                    record.write(f"explicit parameter table={source_label(points_path)}; seed unused\n")
                 record.write(
                     f"mnu=0.06 eV; plain mead2020; CAMB extra_args={camb_args}\n",
                 )
@@ -2265,7 +2271,7 @@ def run_matter_emulator_prior_check(
                     revision = (
                         result.stdout.strip() if 0 == result.returncode else "unversioned"
                     )
-                    record.write(f"{directory}: {revision}\n")
+                    record.write(f"{source_label(directory)}: {revision}\n")
                 # A Git revision survives local edits. Hash the survey inputs,
                 # including the measured vector (its score is checkpointed),
                 # and the actual compiled module and networks selected here.
@@ -2320,7 +2326,7 @@ def run_matter_emulator_prior_check(
                 if emul2_path is not None:
                     files.add(emul2_path)
                 for path in sorted(files):
-                    record.write(f"{path.resolve()} {sha256_of(path)}\n")
+                    record.write(f"{source_label(path)} {sha256_of(path)}\n")
                 provenance = record.getvalue()
             previous_provenance = output / "provenance.txt"
             if not previous_provenance.exists() and any(output.glob("*_vectors.npy")):

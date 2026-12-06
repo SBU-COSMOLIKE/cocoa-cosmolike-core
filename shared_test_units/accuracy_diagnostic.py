@@ -220,7 +220,11 @@ def _read_inputs(u, args, extended=False):
         overrides=overrides,
         extended=extended,
     )
-    hashes = {str(p.resolve()): sha256(p.read_bytes()).hexdigest() for p in sources}
+    project = Path(u.TESTS_DIR).parent.resolve()
+    hashes = {
+        os.path.relpath(p.resolve(), project): sha256(p.read_bytes()).hexdigest()
+        for p in sources
+    }
     return info, like, target, timing, cases, label, hashes, expected_score
 
 
