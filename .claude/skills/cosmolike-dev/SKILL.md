@@ -24,8 +24,10 @@ description: >-
    At each focused point require $\Delta\chi^2=\delta d^\mathsf{T}C^{-1}\delta d
    <0.2$ against a stable refined prediction with the same parameters, mask
    and full retained-bin covariance. Report broad-prior errors and a measured
-   higher setting for postprocessing. Isolated broad-prior failures outside the
-   focused region do not justify raising the ordinary defaults. Fixed-nuisance
+   higher setting for postprocessing. Broad-prior failures, however many, do
+   not by themselves justify raising the ordinary defaults: the test reports
+   and plots them, and the user decides whether to request more precision or
+   to correct the broad points in postprocessing. Fixed-nuisance
    tests isolate mechanisms.
    Try local probe controls before global boosts. Among accuracy-qualified
    candidates choose the cheapest measured on the same machine: one warm-up,
