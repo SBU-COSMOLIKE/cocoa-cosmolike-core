@@ -30,8 +30,9 @@ description: >-
    to correct the broad points in postprocessing. The accuracy figure shows
    the broad draws and the focused points together, as lsst_y1's
    accuracy_nmodels75 figure does: Δχ² against Ωm with the 0.2 line, and
-   the (Ωm, A_s) plane with the Fisher contours. Fixed-nuisance tests
-   isolate mechanisms.
+   the (Ωm, A_s) plane with the Fisher contours. The contours belong to
+   the model the MCMC example runs (ΛCDM when w and wa are fixed) and are
+   centered on the fiducial. Fixed-nuisance tests isolate mechanisms.
    Try local probe controls before global boosts. Among accuracy-qualified
    candidates choose the cheapest measured on the same machine: one warm-up,
    then ten changing points, recording mean time, actual OpenMP
