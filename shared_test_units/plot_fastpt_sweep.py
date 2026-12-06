@@ -42,6 +42,7 @@ PROJECT_NAMES = {
     "roman_kl": "Roman KL",
     "roman_fourier": "Roman Fourier space",
     "des_y3": "DES Y3",
+    "desy1xplanck": "DES Y3 × Planck PR4",
 }
 BLUE = "#0072B2"
 ORANGE = "#E69F00"
@@ -77,6 +78,7 @@ def draw(
         raise ValueError("The FAST-PT record must contain three probes per setting")
     if [row["test_number"] for row in groups[0]] != [row["test_number"] for row in groups[1]]:
         raise ValueError("Default and raised settings must contain the same probes")
+    probe_names = ("Cosmic shear", "6×2pt", "2×2pt") if record["project"] == "desy1xplanck" else PROBE_NAMES
 
     figure, axes = plt.subplots(
         nrows=2,
@@ -128,7 +130,7 @@ def draw(
             axis.set_xticks((1, 10, 20, 30))
             axis.tick_params(labelsize=15)
             if 0 == setting_index:
-                axis.set_title(PROBE_NAMES[probe_index], fontsize=19)
+                axis.set_title(probe_names[probe_index], fontsize=19)
             if 0 == probe_index:
                 axis.set_ylabel(
                     CONTROL_NAMES[setting_index] + "\n" + r"Prediction distance $\Delta\chi^2$",

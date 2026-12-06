@@ -1112,6 +1112,7 @@ def _fom_accuracy_table(
     stage_labels,  # {stage: printed name of the setting}
     tolerance,  # relative FoM tolerance
     mcmc=None,  # None, or the "MCMC
+    physics=None,  # physical CAMB prescription shared by all accuracy rungs
 ):
     """Build fom_accuracy.tsv of the cheap test and its verdict.
 
@@ -1149,6 +1150,8 @@ def _fom_accuracy_table(
         "# One block per FoM target; the verdict compares the last two settings "
         f"(relative tolerance {tolerance}).",
     ]
+    if physics is not None:
+        lines.insert(0, f"# physics={physics}")
     if first["note"]:
         lines.append("# " + first["note"])
     if mcmc is not None:

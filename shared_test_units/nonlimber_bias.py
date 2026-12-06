@@ -62,8 +62,8 @@ def check_focused_agreement(
 
 def projection_distances(
     full,  # 50 complete survey means per engine and cap
-    sizes,  # shear, galaxy–shear and galaxy-clustering block lengths
-    precision,  # shared masked inverse covariance of the three probes
+    sizes,  # shear, galaxy–shear, clustering and optional CMB-lensing block lengths
+    precision,  # shared masked inverse covariance of the full survey
     compare_cap=None,  # optional suffix identifying the second cap
 ):
     """Score matched engine and cap pairs; verify every unaffected survey bin.
@@ -72,9 +72,10 @@ def projection_distances(
     leaves both shear and galaxy–shear fixed. Raising the shared non-Limber cap
     can change galaxy–shear as well as clustering.
     """
-    if 3 != len(sizes) or sum(sizes) != full["fkem"].shape[1]:
-        raise ValueError(f"Unexpected 3×2pt layout: {sizes}")
+    if len(sizes) not in (3, 6) or sum(sizes) != full["fkem"].shape[1]:
+        raise ValueError(f"Unexpected two-point layout: {sizes}")
     clustering_offset = sum(sizes[:2])
+    clustering_end = clustering_offset + sizes[2]
     records = {}
     scores = []
     engine_pairs = [("fkem", "svd16"), ("fkem", "svd5"), ("svd5", "svd16")]
@@ -87,6 +88,8 @@ def projection_distances(
     for a, b, unchanged in pairs:
         delta = full[a] - full[b]
         np.testing.assert_array_equal(delta[:, :unchanged], 0.)
+        if len(sizes) == 6:
+            np.testing.assert_array_equal(delta[:, clustering_end:], 0.)
         distance = np.einsum(
             "ij,ij->i",
             delta @ precision,

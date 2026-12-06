@@ -236,6 +236,7 @@ def compare(u, output):
         maximum_relative_boost_difference=fractional,
     )
     report = {
+        "project": Path(u.TESTS_DIR).parent.name,
         "system": platform.platform(),
         "processor": platform.machine(),
         "upstream_commit": EE2_ORIGINAL_COMMIT,
@@ -273,6 +274,16 @@ def redraw(directory):
         amplitude = 1.e9 * saved["parameters"][:, names.index("As")]
         scores = saved["delta_chi2"]
     report = json.loads((directory / "ee2_timing.json").read_text())
+    project_titles = {
+        "lsst_y1": "LSST Y1",
+        "roman_real": "Roman real space",
+        "roman_fourier": "Roman Fourier space",
+        "roman_kl": "Roman KL",
+        "des_y3": "DES Y3",
+        "desy1xplanck": "DES Y3 × Planck PR4",
+    }
+    project = report.get("project", "")
+    title = project_titles.get(project, project or "Survey")
     timings = report["timings"]
     serial = timings["original"]["mean_seconds"]
     lines = ["implementation\tOpenMP_threads\tmean_ms\tspeedup_vs_upstream"]
@@ -304,6 +315,10 @@ def redraw(directory):
         matplotlib.rcParams['savefig.bbox'] = 'tight'
         matplotlib.rcParams['savefig.format'] = 'pdf'
         figure, ax = plt.subplots(figsize=(7.4, 5.2), layout="constrained")
+        figure.suptitle(
+            f"{title}: Cocoa versus original EE2\nCosmic shear prediction distance",
+            fontsize=16,
+        )
         positive = scores[scores > 0]
         lower = 1.e-6
         if len(positive):

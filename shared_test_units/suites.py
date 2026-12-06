@@ -1922,6 +1922,8 @@ def nonlinear_suite(
                 fname=path,
                 X=np.column_stack(columns),
                 header=(
+                    f"source={example}; mask={mask}; HMCode2020 versus EuclidEmulator2; "
+                    f"{getattr(u, 'NONLINEAR_COMPARISON_PHYSICS', 'physics from frozen configuration')}\n"
                     "omegam ns As_1e9 delta_chi2_hmcode2020 "
                     "delta_chi2_hmcode2020_feedback"
                 ),

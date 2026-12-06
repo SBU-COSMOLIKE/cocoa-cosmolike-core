@@ -1950,6 +1950,7 @@ def run_matter_emulator_prior_check(
                         stage_rows,
                         stage_labels,
                         fisher_fom_tolerance,
+                        physics=_configuration_physics(effective),
                     )
                     (destination / "fom_accuracy.tsv").write_text(table)
                 else:

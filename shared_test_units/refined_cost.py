@@ -19,6 +19,7 @@ import numpy as np
 from .accuracy_diagnostic import (
     _check_rank_errors,
     _check_root_error,
+    _local_keys,
     _measure,
     _measure_cases,
     _read_inputs,
@@ -72,10 +73,11 @@ def measure_accuracy_only(
     info, like, target, _, cases, label, hashes, _ = _read_inputs(
         u=u, args=args, extended=True,
     )
+    local_keys = _local_keys(u=u)
     high = deepcopy(cases["reference"])
     if int(high["likelihood"]["integration_accuracy"]) < 7:
         raise ValueError("Accuracy-only reference requires native level at least 7")
-    high["likelihood"].update({key: float(factor) for key in LOCAL})
+    high["likelihood"].update({key: float(factor) for key in local_keys})
     print(json.dumps({
         "point": label,
         "input_sha256": hashes,
@@ -124,6 +126,7 @@ def refine(
     args,  # parsed CLI inputs, including --seed and --refine-from
 ):
     """Verify and rescore a saved diagnosis; resume verified reference measurements."""
+    local_keys = _local_keys(u=u)
     mpi_comm = args.mpi_comm
     root = mpi_comm is None or 0 == mpi_comm.Get_rank()
     old_dir = args.refine_from.resolve()
@@ -159,8 +162,16 @@ def refine(
         raise ValueError("Archived ordinary score changed")
     native_table = args.native_selection.resolve()
     native = np.loadtxt(native_table)
-    if native.shape != (17, 19) or not np.isfinite(native).all():
-        raise ValueError("Expected 17 native candidates and six families")
+    setting_columns = 1 + len(local_keys)
+    # Six distances, six times, total time, pass flag and selection flag.
+    expected_columns = setting_columns + 15
+    if (native.ndim != 2 or native.shape[0] < 1 or
+            native.shape[1] != expected_columns or
+            not np.isfinite(native).all()):
+        raise ValueError(
+            f"Expected a native candidate table for six families "
+            f"with {setting_columns} setting columns ({expected_columns} columns total)"
+        )
     if not np.all(np.isin(native[:, -2:], [0, 1])) or np.any(native[:, -1] > native[:, -2]):
         raise ValueError("Native selected and passing flags are inconsistent")
     chosen = np.flatnonzero(native[:, -1] == 1)
@@ -171,21 +182,21 @@ def refine(
         choice_kind = "accepted_native_tail_choice"
     else:
         # An unresolved survey still gets its best measured high-grid case.
-        row = native[np.argmin(native[:, 4:10].max(axis=1))]
+        row = native[np.argmin(native[:, setting_columns:setting_columns + 6].max(axis=1))]
         choice_kind = "best_accuracy_without_native_acceptance"
     if args.config is not None:
         choice_kind = f"project_scan_{choice_kind}_retested_at_custom_point"
     level = int(row[0])
-    factors = tuple(float(value) for value in row[1:4])
+    factors = tuple(float(value) for value in row[1:setting_columns])
     native_changes = {"likelihood": {"integration_accuracy": level}}
-    native_changes["likelihood"].update(dict(zip(LOCAL, factors, strict=True)))
+    native_changes["likelihood"].update(dict(zip(local_keys, factors, strict=True)))
     normal_likelihood = info["likelihood"][like]
     def effective_native(changes):
         settings = changes.get("likelihood", {})
-        if changes.get("camb") or set(settings) - {"integration_accuracy", *LOCAL}:
+        if changes.get("camb") or set(settings) - {"integration_accuracy", *local_keys}:
             return None
         return tuple(settings.get(key, normal_likelihood[key])
-                     for key in ("integration_accuracy", *LOCAL))
+                     for key in ("integration_accuracy", *local_keys))
     # Reuse a saved target vector when its effective controls are identical.
     native_existing = next(
         (name for name, changes in cases.items()
@@ -196,15 +207,28 @@ def refine(
     if abs(int(high["likelihood"]["integration_accuracy"])) < 7:
         raise ValueError("Refined cost reference requires |native integration level| ≥ 7")
     base_local = max(
-        float(high["likelihood"].get(key, normal_likelihood[key])) for key in LOCAL
+        float(high["likelihood"].get(key, normal_likelihood[key])) for key in local_keys
     )
     first_factor = max(4.0, 2.0 * base_local)
     def high_local(
-        factor,  # common local multiplier for all three native integration rules
+        factor,  # common local multiplier for every active native integration rule
     ):
         change = deepcopy(high)
-        change["likelihood"].update({key: float(factor) for key in LOCAL})
+        change["likelihood"].update({key: float(factor) for key in local_keys})
         return change
+    configured_finer = getattr(u, "ACCURACY_DIAGNOSTIC_FINER_LOCAL_FACTOR", None)
+    if configured_finer is not None:
+        if 6 != len(local_keys):
+            raise ValueError("A configured finer local factor requires the six-control diagnostic")
+        if (isinstance(configured_finer, bool) or
+                not isinstance(configured_finer, (int, float)) or
+                not np.isfinite(configured_finer) or
+                not first_factor < configured_finer <= 2.0 * first_factor):
+            raise ValueError(
+                "ACCURACY_DIAGNOSTIC_FINER_LOCAL_FACTOR must exceed the timed "
+                "reference factor by at most 2×"
+            )
+        configured_finer = float(configured_finer)
     external_finer = args.accuracy_only_finer is not None
     def read_accuracy_only(
         directory,  # directory containing target-only vector and provenance
@@ -230,6 +254,8 @@ def refine(
     if external_finer:
         finer_metadata = json.loads((args.accuracy_only_finer.resolve() / "reference.json").read_text())
         second_factor = float(finer_metadata["local_factor"])
+        if configured_finer is not None and second_factor != configured_finer:
+            raise ValueError("Accuracy-only finer factor differs from the configured finer factor")
         if not first_factor < second_factor <= 2.0 * first_factor:
             raise ValueError("Accuracy-only finer factor must exceed the timed reference by at most 2×")
         anchor, anchor_hashes, anchor_metadata = read_accuracy_only(
@@ -243,6 +269,8 @@ def refine(
         accuracy_only_threads = anchor_metadata["omp_threads"]
     else:
         second_factor = 2.0 * first_factor
+        if configured_finer is not None:
+            second_factor = configured_finer
     unverified = args.unverified_reference
     third_factor = 2.0 * second_factor
     full_native = high_local(first_factor)
@@ -439,7 +467,11 @@ def refine(
         reference = second_reference
         finer = third_reference
         drift = second_drift
-    finer_factor = None if unverified else second_factor if external_finer else 2.0 * factor
+    finer_factor = None
+    if not unverified:
+        finer_factor = second_factor
+        if factor != first_factor:
+            finer_factor = third_factor
     if root and unverified:
         print(f"Reference local×{factor:g}; independent finer-grid convergence unverified", flush=True)
     elif root:
@@ -459,7 +491,8 @@ def refine(
         return
 
     previous = "high controls, local ×1"
-    setting_label = f"L{level}({factors[0]:g},{factors[1]:g},{factors[2]:g})"
+    factor_label = ",".join(f"{factor:g}" for factor in factors)
+    setting_label = f"L{level}({factor_label})"
     raw_name = f"native {setting_label}"
     high_name = f"native {setting_label} + raised other controls"
     new_cases = {}

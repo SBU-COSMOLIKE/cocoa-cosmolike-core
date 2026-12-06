@@ -17,7 +17,19 @@ from .suites import nmodels_current_info, nmodels_draw, nmodels_focused_points
 
 
 LOCAL = ("integration_accuracy_ss", "integration_accuracy_gs", "integration_accuracy_gg")
+CMB_LOCAL = ("integration_accuracy_gk", "integration_accuracy_ks", "integration_accuracy_kk")
 CAMB = ("AccuracyBoost", "k_per_logint", "kmax")
+
+
+def _local_keys(u):
+    """Return the project's optical or explicitly enabled six-probe integration controls."""
+    keys = tuple(getattr(u, "ACCURACY_DIAGNOSTIC_LOCAL_KEYS", LOCAL))
+    if keys not in (LOCAL, LOCAL + CMB_LOCAL):
+        raise ValueError(
+            "ACCURACY_DIAGNOSTIC_LOCAL_KEYS must name ss, gs, gg, "
+            "or ss, gs, gg, gk, ks, kk in that order"
+        )
+    return keys
 
 
 def _validate_points(
@@ -55,6 +67,7 @@ def _settings(
     extended=False,  # include higher global levels and combined native settings
 ):
     """Return baseline and candidate settings with their common refined reference."""
+    local_keys = _local_keys(u=u)
     normal = {
         "likelihood": info["likelihood"][like],
         "camb": info["theory"]["camb"]["extra_args"],
@@ -70,7 +83,7 @@ def _settings(
             raise ValueError("Reference overrides use likelihood and camb mappings.")
         allowed = set(high[group])
         if group == "likelihood":
-            allowed.update(LOCAL)
+            allowed.update(local_keys)
         for key, value in options.items():
             if key not in allowed:
                 raise ValueError(f"Unsupported numerical override: {group}.{key}")
@@ -90,11 +103,11 @@ def _settings(
     for group, options in high.items():
         keys = list(options)
         if group == "likelihood":
-            keys = list(LOCAL) + [key for key in keys if key not in LOCAL]
+            keys = list(local_keys) + [key for key in keys if key not in local_keys]
         for key in keys:
             base = normal[group][key]
             stop = options.get(key, base)
-            if key in LOCAL:
+            if key in local_keys:
                 values = [2 * base, 4 * base]
                 if extended and key == "integration_accuracy_ss":
                     values.extend([8 * base, 16 * base])
@@ -113,9 +126,11 @@ def _settings(
     if extended:
         for ss in (4, 8, 16):
             changes = {}
-            for key, factor in zip(LOCAL, (ss, 2, 2), strict=True):
+            factors = [ss] + [2] * (len(local_keys) - 1)
+            for key, factor in zip(local_keys, factors, strict=True):
                 changes[key] = factor * normal["likelihood"][key]
-            candidates[f"local factors ×({ss},2,2)"] = {"likelihood": changes}
+            factor_label = ",".join(str(factor) for factor in factors)
+            candidates[f"local factors ×({factor_label})"] = {"likelihood": changes}
         level = max(normal["likelihood"]["integration_accuracy"], 6)
         boost = max(normal["likelihood"]["accuracyboost"], 3)
         candidates[f"native boost {boost:g}, level {level}"] = {
@@ -153,6 +168,14 @@ def _read_inputs(u, args, extended=False):
             timing.append({name: float(row[name]) for name in table.dtype.names})
         sources = [source, args.point, args.timing_points]
         label = "Supplied parameter point"
+        provenance = args.point.with_name("provenance.json")
+        if provenance.is_file():
+            metadata = json.loads(provenance.read_text())
+            supplied_label = metadata.get("point_label")
+            if supplied_label is not None:
+                if not isinstance(supplied_label, str) or not supplied_label.strip():
+                    raise ValueError("Point provenance has an invalid point_label.")
+                label = supplied_label.strip()
         expected_score = None
     else:
         if args.point is not None or args.timing_points is not None:
@@ -247,7 +270,7 @@ def _measure(
         readback["requested_kmax"] = requested["kmax"]
         native_controls = (
             *u.HIGH_ACCURACY_LIKELIHOOD,
-            *LOCAL,
+            *_local_keys(u=u),
             "lmax_nonlimber",
             "nonlimber_accuracyboost",
             "nonlimber_tolerance_gg",
@@ -630,7 +653,7 @@ def _main(u, argv, *, extended=False, mpi_comm=None):
         print(f"Input files and SHA-256: {json.dumps(hashes, indent=2)}")
         numerical_keys = (
             *u.HIGH_ACCURACY_LIKELIHOOD,
-            *LOCAL,
+            *_local_keys(u=u),
             "lmax_nonlimber",
             "nonlimber_accuracyboost",
             "nonlimber_tolerance_gg",

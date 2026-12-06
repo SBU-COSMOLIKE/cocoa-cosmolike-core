@@ -42,6 +42,7 @@ its test method, after the models are evaluated.
 import os
 import shutil
 import tempfile
+from hashlib import sha256
 
 # "Agg" is matplotlib's file-only backend: figures are written to PNG
 # files without opening a window, so the scripts also run on a machine
@@ -106,10 +107,13 @@ def _datavectors(
       example = the key of u.EXAMPLES to evaluate.
 
     Returns:
-      {tag: 1D float array of the full data-vector length}.
+      ({tag: 1D full theory vector}, masked inverse covariance).
     """
     vectors_dir = tempfile.mkdtemp(prefix="photoz_conventions_fig_")
     out = {}
+    precision = None
+    from .projection_suites import _interface
+    ci = _interface(u)
     try:
         for (
             tag,
@@ -126,17 +130,22 @@ def _datavectors(
                                 f"dv_{interp}_{zmid}.modelvector")
             block["print_datavector"] = True
             block["print_datavector_file"] = path
-            model = u.make_model(info)
-            point = u.build_point(
-                model,
-                example,
-                tatt=False,
-            )
-            u.evaluate_chi2(model, point)
-            out[tag] = u._load_datavector(path)
+            with u.make_model(info) as model:
+                point = u.build_point(
+                    model,
+                    example,
+                    tatt=False,
+                )
+                u.evaluate_chi2(model, point)
+                out[tag] = u._load_datavector(path)
+                current_precision = np.asarray(ci.get_inv_cov_masked(), dtype=float)
+            if precision is None:
+                precision = current_precision.copy()
+            elif not np.array_equal(precision, current_precision):
+                raise ValueError("Photo-z settings changed the masked covariance.")
     finally:
         shutil.rmtree(vectors_dir, ignore_errors=True)
-    return out
+    return out, precision
 
 
 def _plot(
@@ -151,6 +160,7 @@ def _plot(
     panel_fontsize,  # the font size of the per-panel pair label
     scale,  # factor applied to the fractions before plotting (100 for percent)
     ylim,  # limits on the displayed vertical coordinate
+    label_y=0.85,  # vertical panel-label position in axes coordinates
 ):
     """Draw one grid of glued panels, one per source pair, and save it.
 
@@ -179,6 +189,8 @@ def _plot(
                        plotting (100 for percent).
       ylim           = None, or the half-width of a fixed symmetric
                        y range in plotted units.
+      label_y        = pair-label height in axes coordinates; the
+                       interpolation panels use the empty lower margin.
 
     Returns:
       nothing; the PNG file is written and the figure closed.
@@ -195,12 +207,12 @@ def _plot(
     }):
         _draw_photoz_grid(
             curves, path, title, grid, x, x_label, y_label,
-            real, panel_fontsize, scale, ylim, height,
+            real, panel_fontsize, scale, ylim, height, label_y,
         )
 
 
 def _draw_photoz_grid(curves, path, title, grid, x, x_label, y_label,
-                      real, panel_fontsize, scale, ylim, height):
+                      real, panel_fontsize, scale, ylim, height, label_y):
     """Render the shared photo-z grid under the house figure style."""
     nrows, ncols = grid
     ntomo = 1
@@ -255,7 +267,7 @@ def _draw_photoz_grid(curves, path, title, grid, x, x_label, y_label,
         )
         ax.text(
             0.08,
-            0.85,
+            label_y,
             f"$({i+1},{j+1})$",
             transform=ax.transAxes,
             fontsize=panel_fontsize,
@@ -345,12 +357,20 @@ def photoz_convention_figures(
     """
     u.require_cocoa_environment()
     u.verify_frozen()
-    dv = _datavectors(u, example)
+    dv, precision = _datavectors(u, example)
 
     # the mask file has two columns (entry index, 0/1); keep the
     # second
     mask = np.loadtxt(mask_file)
     mask = mask[:, 1] if 2 == mask.ndim else mask
+    # The supplied survey mask may include joint-probe rows after the
+    # leading cosmic-shear block. This figure evaluates shear only.
+    mask = mask[:len(next(iter(dv.values())))]
+    if (precision.shape != (len(mask),) * 2
+            or any(len(vector) != len(mask) for vector in dv.values())):
+        raise ValueError(
+            f"Photo-z vector length {len(mask)}, retained {int(np.count_nonzero(mask))}, "
+            f"inverse covariance {precision.shape}: inconsistent survey inputs.")
     npair = ntomo * (ntomo + 1) // 2
     # entries of one block: xi_+ or xi_- in real space, the leading
     # cosmic-shear block in Fourier space
@@ -402,7 +422,7 @@ def photoz_convention_figures(
         "roman_fourier": "Roman Fourier space",
         "roman_kl": "Roman KL",
         "des_y3": "DES Y3",
-        "desy1xplanck": "DES Y1 × Planck",
+        "desy1xplanck": "DES Y3 × Planck PR4",
     }.get(project, project.replace("_", " ").title())
     suffix = "dxi" if real else "dcl"
     x_label = r"$\theta$ [arcmin]" if real else r"$\ell$"
@@ -413,11 +433,35 @@ def photoz_convention_figures(
         y_label_pct = rf"$\Delta C_\ell/C_\ell$ [{y_unit_pct}]"
     panel_fontsize = 15 if real else 13
 
+    # Keep the evaluated vectors behind the plots. The displayed ratios
+    # can be clipped near signal zeroes, so the arrays are the auditable
+    # record of every setting and every covariance-retained bin.
+    os.makedirs(out_dir, exist_ok=True)
+    with open(mask_file, "rb") as stream:
+        mask_digest = sha256(stream.read()).hexdigest()
+    vectors = np.stack([dv[tag] for tag, _, _ in SETTINGS])
+    delta = vectors - vectors[0]
+    distances = np.einsum("ij,jk,ik->i", delta, precision, delta)
+    if not np.isfinite(distances).all() or np.any(distances < -1e-10):
+        raise ValueError("Photo-z comparison has invalid covariance distances.")
+    np.savez_compressed(
+        os.path.join(out_dir, f"photoz_conventions_{suffix}.npz"),
+        settings=np.asarray([tag for tag, _, _ in SETTINGS]),
+        vectors=vectors,
+        precision=precision,
+        delta_chi2=distances,
+        mask=mask,
+        x=x,
+        project=project,
+        kind=kind,
+        mask_sha256=mask_digest,
+    )
+
     _plot(
         {"Z_MID": frac("Z_MID")},
         os.path.join(out_dir, f"photoz_zmid_{suffix}.png"),
-        f"{survey} cosmic shear: n(z) z-column read as Z_MID "
-        "instead of Z_LOW (frozen fiducial)",
+        f"{survey} cosmic shear: n(z) redshifts read as sample points "
+        "instead of left bin edges (frozen fiducial)",
         grid,
         x,
         x_label,
@@ -440,6 +484,7 @@ def photoz_convention_figures(
         panel_fontsize,
         scale=100.0,
         ylim=None if interp_ylim is None else interp_ylim / 100.0,
+        label_y=0.12,
     )
 
 
@@ -1046,7 +1091,7 @@ def plot_native_integration(
 
     Two stacked panels share the candidate axis: the largest Δχ² over the
     eligible stress points against the reference, and the percent change in CosmoLike
-    evaluation time relative to each family’s level-7 reference. Each
+    evaluation time relative to each family's measured reference. Each
     likelihood keeps one color and marker per probe
     (cosmic shear, 2x2pt, 3x2pt), filled for NLA and open for TATT, with
     small horizontal offsets so equal values stay visible. The dashed line
@@ -1480,7 +1525,7 @@ def shear_response_main(
     plot_shear_responses(destination)
 
 
-def redraw_nonlinear_comparison(directory):
+def redraw_nonlinear_comparison(directory, *, survey_label=None, joint_probe="3×2pt"):
     """Draw both HMCode2020 distances from paired cosmic-shear and 3x2pt tables.
 
     Each row of panels shows one probe. Each column places the same ten
@@ -1502,7 +1547,11 @@ def redraw_nonlinear_comparison(directory):
     for example in ("example1", "example2"):
         path = directory / f"nonlinear_{example}.txt"
         with path.open() as stream:
-            names = stream.readline().removeprefix("#").split()
+            names = ()
+            for line in stream:
+                if not line.startswith("#"):
+                    break
+                names = tuple(line.removeprefix("#").split())
         if tuple(names) != header:
             raise ValueError(f"{path}: expected the coordinates and both distance columns.")
         table = np.loadtxt(path, ndmin=2)
@@ -1542,7 +1591,7 @@ def redraw_nonlinear_comparison(directory):
             left=.105,
             right=.91,
             bottom=.14,
-            top=.85,
+            top=.82 if survey_label else .85,
             hspace=.12,
             wspace=.06,
         )
@@ -1551,7 +1600,7 @@ def redraw_nonlinear_comparison(directory):
             ("HMCode2020 with feedback", "#E69F00", "s", 120, "none", 2.4),
         )
         labels = (r"$\Omega_m$", r"$n_s$", r"$10^9 A_s$")
-        for row, (probe, table) in enumerate(zip(("Cosmic shear", "3×2pt"), tables)):
+        for row, (probe, table) in enumerate(zip(("Cosmic shear", joint_probe), tables)):
             axes[row, -1].set_ylabel(
                 ylabel=probe,
                 fontsize=22,
@@ -1598,11 +1647,18 @@ def redraw_nonlinear_comparison(directory):
             x=.015,
             fontsize=24,
         )
+        if survey_label:
+            figure.suptitle(
+                f"{survey_label}: HMCode2020 versus EuclidEmulator2",
+                fontsize=19,
+                y=.99,
+            )
         handles, names = axes[0, 0].get_legend_handles_labels()
         legend = figure.legend(
             handles=handles,
             labels=names,
             loc="upper center",
+            bbox_to_anchor=(.5, .93) if survey_label else None,
             frameon=False,
             ncol=2,
             fontsize=20,
