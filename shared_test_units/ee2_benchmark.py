@@ -118,7 +118,7 @@ def time_boost(
         "seconds": seconds,
         "mean_seconds": float(np.mean(seconds)),
         "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
-        "binary": str(binary),
+        "binary": binary.name,
         "training_sha256": hashlib.sha256(
             (binary.parent / "euclidemu2/ee2_bindata.dat").read_bytes()
         ).hexdigest(),
@@ -308,12 +308,14 @@ def redraw(directory):
         lower = 1.e-6
         if len(positive):
             lower = min(1.e-1, 10**np.floor(np.log10(positive.min())))
+        upper = (max(lower * 10., 10**np.ceil(np.log10(positive.max())))
+                 if len(positive) else lower * 10.)
         points = ax.scatter(
             omega,
             amplitude,
             c=np.maximum(scores, lower),
             cmap="cividis",
-            norm=LogNorm(vmin=lower, vmax=1., clip=True),
+            norm=LogNorm(vmin=lower, vmax=upper, clip=True),
             edgecolors="black",
             linewidths=0.8,
             s=100,

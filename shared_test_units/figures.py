@@ -183,34 +183,44 @@ def _plot(
     Returns:
       nothing; the PNG file is written and the figure closed.
     """
-    nrows, ncols = grid
-    # the number of pairs comes from any curve's first dimension
-    first = next(iter(curves.values()))
-    npair = (first[0] if real else first).shape[0]
-    # ntomo from npair = ntomo (ntomo + 1) / 2, solved by search
-    ntomo = 1
-    while ntomo * (ntomo + 1) // 2 < npair:
-        ntomo += 1
-    # every source pair (i, j) with i <= j, in data-vector order
-    pairs = [(i, j) for i in range(ntomo) for j in range(i, ntomo)]
+    nrows, _ = grid
     # the figure height follows the row count (the widths the
     # projects always used: 7 for two rows, 9 for three, 16 beyond)
     height = {2: 7, 3: 9}.get(nrows, 16)
+    with plt.rc_context({
+        "font.family": "serif",
+        "mathtext.fontset": "stix",
+        "font.size": 18,
+        "axes.linewidth": 1.2,
+    }):
+        _draw_photoz_grid(
+            curves, path, title, grid, x, x_label, y_label,
+            real, panel_fontsize, scale, ylim, height,
+        )
+
+
+def _draw_photoz_grid(curves, path, title, grid, x, x_label, y_label,
+                      real, panel_fontsize, scale, ylim, height):
+    """Render the shared photo-z grid under the house figure style."""
+    nrows, ncols = grid
+    ntomo = 1
+    first = next(iter(curves.values()))
+    npair = (first[0] if real else first).shape[0]
+    while ntomo * (ntomo + 1) // 2 < npair:
+        ntomo += 1
+    pairs = [(i, j) for i in range(ntomo) for j in range(i, ntomo)]
     fig, axes = plt.subplots(
-        nrows=nrows,
-        ncols=ncols,
-        figsize=(20, height),
-        sharex=True,
-        sharey=True,
+        nrows=nrows, ncols=ncols, figsize=(20, height),
+        sharex=True, sharey=True,
         gridspec_kw={"wspace": 0, "hspace": 0},
     )
-    cm = plt.get_cmap("gist_rainbow")
+    palette = ("#0072B2", "#E69F00", "#009E73", "#CC79A7")
     # axes.ravel() lists the panels row by row; panel p shows pair p.
     # Only panel 0 labels its curves, so the legend lists each once.
     for p, (i, j) in enumerate(pairs):
         ax = axes.ravel()[p]
         for q, (label, data) in enumerate(curves.items()):
-            color = cm(q / max(len(curves) - 1, 1) * 0.8)
+            color = palette[q % len(palette)]
             if real:
                 dp, dm = data
                 ax.semilogx(
@@ -253,17 +263,21 @@ def _plot(
         # the bottom row carries the x labels; p + ncols >= npair
         # also catches a panel whose below-neighbor is switched off
         if p + ncols >= len(pairs):
-            ax.set_xlabel(x_label, fontsize=16)
+            ax.set_xlabel(x_label, fontsize=21)
         if 0 == p % ncols:
-            ax.set_ylabel(y_label, fontsize=16 if real else 14)
+            ax.set_ylabel(y_label, fontsize=21)
+        ax.tick_params(labelsize=17)
     # a grid larger than the pair count leaves blank panels at the
     # end; switching them off removes their frames
     for ax in axes.ravel()[len(pairs):]:
         ax.axis("off")
     if ylim is not None:
         axes.ravel()[0].set_ylim(-ylim, ylim)
-    axes.ravel()[0].legend(fontsize=9, loc="lower left")
-    fig.suptitle(title, fontsize=17)
+    handles, labels = axes.ravel()[0].get_legend_handles_labels()
+    fig.legend(handles, labels, ncol=len(labels), loc="upper center",
+               bbox_to_anchor=(0.5, 0.96), fontsize=17, frameon=False)
+    fig.suptitle(title, fontsize=22, y=1.02)
+    fig.subplots_adjust(top=0.83)
     fig.savefig(
         path,
         dpi=120,
@@ -317,7 +331,8 @@ def photoz_convention_figures(
                   it row by row.
       example   = the key of u.EXAMPLES to evaluate.
       zmid_ylim = symmetric Z_MID axis half-range in percent (4 by default).
-      interp_ylim = symmetric interpolant half-range in units of 1e-4 (8 by default).
+      interp_ylim = symmetric interpolant half-range in units of 1e-4 (8 by default);
+                    the plotted axis converts this limit to percent.
                    Pass None for either limit to show all pairs on a shared axis.
 
     Returns:
@@ -381,22 +396,27 @@ def photoz_convention_figures(
 
     # the figure files and labels of the two spaces
     project = os.path.basename(os.path.dirname(u.TESTS_DIR))
+    survey = {
+        "lsst_y1": "LSST Y1",
+        "roman_real": "Roman real space",
+        "roman_fourier": "Roman Fourier space",
+        "roman_kl": "Roman KL",
+        "des_y3": "DES Y3",
+        "desy1xplanck": "DES Y1 × Planck",
+    }.get(project, project.replace("_", " ").title())
     suffix = "dxi" if real else "dcl"
     x_label = r"$\theta$ [arcmin]" if real else r"$\ell$"
     y_unit_pct = "%"
-    y_unit_1em4 = r"$10^{-4}$"
     if real:
         y_label_pct = rf"$\Delta\xi_\pm/\xi_\pm$ [{y_unit_pct}]"
-        y_label_1em4 = rf"$\Delta\xi_\pm/\xi_\pm$ [{y_unit_1em4}]"
     else:
         y_label_pct = rf"$\Delta C_\ell/C_\ell$ [{y_unit_pct}]"
-        y_label_1em4 = rf"$\Delta C_\ell/C_\ell$ [{y_unit_1em4}]"
     panel_fontsize = 15 if real else 13
 
     _plot(
         {"Z_MID": frac("Z_MID")},
         os.path.join(out_dir, f"photoz_zmid_{suffix}.png"),
-        f"{project} cosmic shear: n(z) z-column read as Z_MID "
+        f"{survey} cosmic shear: n(z) z-column read as Z_MID "
         "instead of Z_LOW (frozen fiducial)",
         grid,
         x,
@@ -410,16 +430,16 @@ def photoz_convention_figures(
     _plot(
         {"linear": frac("linear"), "steffen": frac("steffen")},
         os.path.join(out_dir, f"photoz_interp_{suffix}.png"),
-        f"{project} cosmic shear: linear and Steffen n(z) "
+        f"{survey} cosmic shear: linear and Steffen n(z) "
         "interpolation vs cubic spline (frozen fiducial)",
         grid,
         x,
         x_label,
-        y_label_1em4,
+        y_label_pct,
         real,
         panel_fontsize,
-        scale=1.0e4,
-        ylim=interp_ylim,
+        scale=100.0,
+        ylim=None if interp_ylim is None else interp_ylim / 100.0,
     )
 
 
@@ -1020,6 +1040,7 @@ def plot_native_integration(
     families,  # probe and IA labels in table column order
     n_candidates,  # expected rows, or None to read the grid from the saved table
     tolerance,  # maximum allowed squared prediction distance
+    keys=("integration_accuracy", "integration_accuracy_ss", "integration_accuracy_gs", "integration_accuracy_gg"),
 ):
     """Draw the candidate comparison from a saved selection table.
 
@@ -1054,9 +1075,10 @@ def plot_native_integration(
     path = os.path.join(directory, "native_integration_selection.txt")
     table = np.loadtxt(fname=path, ndmin=2)
     n_families = len(families)
-    # columns: 4 settings, max Δχ² per family, time per family, the summed
+    # columns: settings, max Δχ² per family, time per family, the summed
     # time, the pass flag and the selected flag
-    n_columns = 4 + 2 * n_families + 3
+    n_settings = len(keys)
+    n_columns = n_settings + 2 * n_families + 3
     if n_candidates is None:
         n_candidates = len(table)
     if table.shape != (n_candidates, n_columns):
@@ -1072,12 +1094,20 @@ def plot_native_integration(
     accuracy_label = r"largest $\Delta\chi^2$"
     reference_note = "relative to level 7"
     exclusion_note = None
+    survey_label = "Survey"
     with open(path, encoding="utf-8") as stream:
         for line in stream:
+            if line.startswith("# ") and " native integration accuracy:" in line:
+                survey_label = line[2:].split(" native integration accuracy:", 1)[0]
             if n_candidates > 9 and "against the reference (" in line:
                 settings = line.split("against the reference (", 1)[1].split(")", 1)[0]
-                level, ss, gs, gg = map(float, settings.split(","))
-                reference_note = f"relative to L{level:g} ({ss:g},{gs:g},{gg:g})"
+                values = tuple(map(float, settings.split(",")))
+                if len(values) != n_settings:
+                    raise ValueError(f"{path} has {len(values)} reference values for {n_settings} keys.")
+                reference_note = (
+                    f"relative to L{values[0]:g} ("
+                    + ",".join(f"{value:g}" for value in values[1:]) + ")"
+                )
             if line.startswith("# excluded seed "):
                 seed = int(line.split(":", 1)[0].split()[-1])
                 exclusion_note = f"{seed} excluded from accuracy selection"
@@ -1089,7 +1119,7 @@ def plot_native_integration(
     if fields[::2] != list(families) or len(fields) != 2 * n_families:
         raise ValueError(f"{path} has different reference timing columns.")
     reference_seconds = np.array(fields[1::2], dtype=float)
-    seconds = table[:, 4 + n_families:4 + 2 * n_families]
+    seconds = table[:, n_settings + n_families:n_settings + 2 * n_families]
     if not np.isfinite(reference_seconds).all() or np.any(reference_seconds <= 0):
         raise ValueError(f"{path} contains an invalid reference time.")
     if np.any(seconds <= 0):
@@ -1123,16 +1153,19 @@ def plot_native_integration(
             "shear": "#0072B2",
             "2x2pt": "#E69F00",
             "3x2pt": "#CC79A7",
+            "6x2pt": "#009E73",
         }
         markers = {
             "shear": "o",
             "2x2pt": "s",
             "3x2pt": "D",
+            "6x2pt": "P",
         }
         sizes = {
             "shear": 150,
             "2x2pt": 120,
             "3x2pt": 100,
+            "6x2pt": 110,
         }
         x = np.arange(n_candidates)
         offsets = np.linspace(-0.25, 0.25, n_families)
@@ -1142,6 +1175,12 @@ def plot_native_integration(
             sharex=True,
             figsize=(15, 10),
             gridspec_kw={"hspace": 0.08},
+        )
+        figure.subplots_adjust(top=0.78)
+        figure.suptitle(
+            f"{survey_label}: native integration accuracy and evaluation time",
+            y=0.99,
+            fontsize=20,
         )
         selected = np.flatnonzero(1 == table[:, -1])
         for ax in axes:
@@ -1160,7 +1199,7 @@ def plot_native_integration(
             if "tatt" == model_name:
                 facecolor = "white"
             panels = (
-                (axes[0], table[:, 4 + index]),
+                (axes[0], table[:, n_settings + index]),
                 (axes[1], time_change[:, index]),
             )
             for ax, values in panels:
@@ -1200,15 +1239,22 @@ def plot_native_integration(
         tick_labels = []
         for row in table:
             separator = "," if n_candidates > 9 else ", "
-            local = separator.join(f"{factor:g}" for factor in row[1:4])
-            tick_labels.append(f"{int(row[0])}\n{local}")
+            optical = separator.join(f"{factor:g}" for factor in row[1:4])
+            if n_settings > 4:
+                cmb = separator.join(f"{factor:g}" for factor in row[4:n_settings])
+                tick_labels.append(f"{int(row[0])}\n{optical}\n{cmb}")
+            else:
+                tick_labels.append(f"{int(row[0])}\n{optical}")
         axes[1].set_xticks(x)
         axes[1].set_xticklabels(tick_labels)
         axes[1].set_xlabel(
-            "global level (top line); ss, gs, gg multipliers (bottom line)",
-            fontsize=24,
+            ("global level; ss, gs, gg; gk, ks, kk multipliers (top to bottom)"
+             if n_settings == 7 else
+             "global level (top line); ss, gs, gg multipliers (bottom line)"),
+            fontsize=20 if n_settings > 4 else 24,
         )
-        axes[1].tick_params(axis="x", labelsize=15 if n_candidates > 9 else 22)
+        axes[1].tick_params(axis="x", labelsize=12 if n_settings > 4 else
+                            (15 if n_candidates > 9 else 22))
         for ax in axes:
             ax.tick_params(axis="y", labelsize=19)
             ax.set_xlim(-0.6, n_candidates - 0.4)
@@ -1219,7 +1265,7 @@ def plot_native_integration(
             handles,
             labels,
             loc="lower center",
-            bbox_to_anchor=(0.5, 0.90),
+            bbox_to_anchor=(0.5, 0.82),
             ncol=3,
             frameon=False,
             fontsize=22,

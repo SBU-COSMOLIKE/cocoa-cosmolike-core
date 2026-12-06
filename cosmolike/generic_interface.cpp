@@ -4180,8 +4180,8 @@ void set_nuisance_linear_bias(vector B1)
 
 // ---------------------------------------------------------------------------
 // Set the per-bin quadratic bias b2 = nuisance.gb[1][i] and derive the
-// coevolution tidal bias gb[2][i] = bs2 = -(4/7)(b1 - 1) (zero when b2 is
-// zero). Both are written for every bin whose b2 or derived bs2 changed
+// coevolution tidal bias gb[2][i] = bs2 = -(4/7)(b1 - 1). Both are written
+// for every bin whose b2 or derived bs2 changed
 // (fdiff on each), so a change of b1 alone still updates bs2.
 //
 // Cache invalidation:
@@ -4226,7 +4226,10 @@ void set_nuisance_nonlinear_bias(vector B1, vector B2)
     }
     // bs2 depends on both inputs: recompute the candidate first, so a
     // B1-only change with B2 fixed still updates the derived tidal bias
-    const double bs2 = almost_equal(B2(i), 0.) ? 0 : (-4./7.)*(B1(i)-1.0);
+    // Keep bs2 continuous when one bin's freely sampled b2 crosses zero.
+    // With every b2 fixed to zero, has_b2_galaxies() still disables the
+    // one-loop terms, preserving the ordinary linear-bias prediction.
+    const double bs2 = (-4./7.)*(B1(i)-1.0);
     if (fdiff(nuisance.gb[1][i], B2(i)) || fdiff(nuisance.gb[2][i], bs2)) {
       cache_update = 1;
       nuisance.gb[1][i] = B2(i);
@@ -4400,10 +4403,9 @@ void set_nuisance_bias_fastpt(vector B1, vector B2, vector B_MAG, vector B3nl, v
 // bias bs2 = nuisance.gb[2][i] as given, with no co-evolution tie.
 //
 // set_nuisance_nonlinear_bias derives bs2 from b1 through the
-// co-evolution relation bs2 = -(4/7)(b1 - 1), and zeroes it wherever b2
-// is zero. A model whose tidal bias departs from co-evolution, such as
-// one with a free offset per tracer sample, must pass bs2 itself. This
-// setter does exactly that.
+// co-evolution relation bs2 = -(4/7)(b1 - 1). A model whose tidal bias
+// departs from co-evolution, such as one with a free offset per tracer
+// sample, must pass bs2 itself. This setter does exactly that.
 //
 // The one-loop terms switch on only when some bin has b2 != 0
 // (has_b2_galaxies in cosmo2D.c). A nonzero bs2 with b2 = 0 in every

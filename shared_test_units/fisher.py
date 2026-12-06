@@ -2392,7 +2392,7 @@ def plot_matter_emulator_fisher(
                 marker="o",
                 linestyle="none",
                 markerfacecolor="none",
-                label="Prior (open)",
+                label="Broad-prior draws (open)",
             ),
         )
         if local_points_file is not None:
@@ -2403,7 +2403,7 @@ def plot_matter_emulator_fisher(
                     color="black",
                     marker="o",
                     linestyle="none",
-                    label=f"Local {len(comparisons[1][0])}",
+                    label=f"Fisher-focused draws ({len(comparisons[1][0])})",
                 ),
             )
         handles.extend(

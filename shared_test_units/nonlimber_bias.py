@@ -204,7 +204,7 @@ def native_projection_controls(ci):
 
 
 def plot_windows(output):
-    """Show the fraction above each scale in the middle lens bin, for both engines."""
+    """Show the middle-bin UV fraction and the SVD difference from FKEM."""
     import matplotlib
     import matplotlib.pyplot as plt
 
@@ -213,9 +213,8 @@ def plot_windows(output):
         fig, axes = plt.subplots(
             2,
             2,
-            figsize=(11., 7.5),
+            figsize=(12., 8.),
             sharex=True,
-            sharey=True,
             layout="constrained",
         )
         theta = tables["theta_arcmin"]
@@ -224,19 +223,19 @@ def plot_windows(output):
             30.,
             100.,
         )]
-        modes = (("fkem", "FKEM"), ("svd16", "SVD, rank 16"))
-        for row, (mode, title) in enumerate(modes):
+        for row in range(2):
             for col, observable in enumerate(("Cl", "w")):
                 ax = axes[row, col]
-                lens_bin = tables[mode+"_"+observable+"_ir"].shape[1] // 2
-                ir = abs(tables[mode+"_"+observable+"_ir"][:, lens_bin, :])
-                uv = abs(tables[mode+"_"+observable+"_uv"][:, lens_bin, :])
-                fraction = np.divide(
-                    uv,
-                    ir+uv,
-                    out=np.full_like(uv, np.nan),
-                    where=0 < ir+uv,
-                )
+                fractions = []
+                for mode in ("fkem", "svd16"):
+                    lens_bin = int(tables["display_lens_bin_index"])
+                    ir = abs(tables[mode+"_"+observable+"_ir"][:, lens_bin, :])
+                    uv = abs(tables[mode+"_"+observable+"_uv"][:, lens_bin, :])
+                    fractions.append(np.divide(
+                        uv, ir+uv, out=np.full_like(uv, np.nan), where=0 < ir+uv,
+                    ))
+                values = (fractions[0] if row == 0 else
+                          100. * (fractions[1] - fractions[0]))
                 indices = [
                     0,
                     1,
@@ -261,33 +260,39 @@ def plot_windows(output):
                     strict=True,
                 ):
                     label = (rf"$\ell={tables['ells'][index]:.0f}$" if 0 == col
-                             else rf"$\theta={theta[index]:.0f}^\prime$")
+                             else rf"$\theta={theta[index]:.1f}^\prime$")
                     ax.semilogx(
                         tables["kcut_h_Mpc"],
-                        fraction[:, index],
+                        values[:, index],
                         color=color,
                         linestyle=line,
                         linewidth=2.5,
                         label=label,
                     )
-                ax.set_ylim(-.03, 1.03)
-                ax.tick_params(labelsize=15)
+                ax.tick_params(labelsize=19)
                 if 0 == row:
                     ax.set_title(
                         ("Clustering power", "Angular correlation")[col],
-                        fontsize=21,
+                        fontsize=22,
                     )
                     ax.legend(
                         loc="upper center",
-                        bbox_to_anchor=(.5,1.24),
+                        bbox_to_anchor=(.5,1.30),
                         ncol=3,
                         frameon=False,
-                        fontsize=14,
+                        fontsize=18,
                     )
+                    ax.set_ylim(-.03, 1.03)
+                else:
+                    ax.axhline(0, color="0.35", linewidth=1)
+                    ax.set_ylim(*((-.32, .32) if col == 0 else (-.12, .12)))
                 if 0 == col:
-                    ax.set_ylabel(title+"\nAbsolute UV fraction", fontsize=17)
+                    ax.set_ylabel(
+                        "FKEM UV fraction" if row == 0 else
+                        "SVD − FKEM\n[percentage points]", fontsize=22,
+                    )
                 if 1 == row:
-                    ax.set_xlabel(r"$k_{\rm cut}(z=0)\ [h\,{\rm Mpc}^{-1}]$", fontsize=19)
+                    ax.set_xlabel(r"$k_{\rm cut}(z=0)\ [h\,{\rm Mpc}^{-1}]$", fontsize=24)
         fig.savefig(output / "clustering_windows.png", dpi=180)
         fig.savefig(output / "clustering_windows.pdf")
         plt.close(fig)
@@ -311,6 +316,8 @@ class BiasStudy:
     sampled_cpl: bool = False
     ia_model: int = 0
     center_adjustments: dict | None = None
+    benchmark_subdir: str = "3x2pt"
+    bias_model: tuple = (0, 0, 0, 1, 0, 0)
 
     def windows_stage(
         self,
@@ -342,13 +349,37 @@ class BiasStudy:
             float(self.cap),
             500.,
         ])
-        tables = {"kcut_h_Mpc": cut, "ells": ells}
+        tables = {
+            "kcut_h_Mpc": cut,
+            "ells": ells,
+            "display_lens_bin_index": len(self.bias_names) // 2,
+        }
         for mode in ("fkem", "svd16"):
             (
                 info,
                 center,
                 _,
             ) = self.configuration(u, mode)
+            if mode == "fkem":
+                tables["point_names"] = np.array(tuple(center))
+                tables["point_values"] = np.array(tuple(center.values()), dtype=float)
+            else:
+                np.testing.assert_array_equal(tables["point_names"], tuple(center))
+                np.testing.assert_array_equal(tables["point_values"], tuple(center.values()))
+            digest = hashlib.sha256(describe(info, center).encode()).hexdigest()
+            tables[mode + "_config_sha256"] = digest
+            tables[mode + "_likelihood_settings_json"] = json.dumps(
+                {key: info["likelihood"][self.likelihood][key] for key in (
+                    "accuracyboost", "integration_accuracy", "lmax_nonlimber",
+                    "nonlimber_lowrank_gg", "nonlimber_lowrank_lmax",
+                    "nonlimber_lowrank_rank", "nonlimber_accuracyboost",
+                    "nonlimber_tolerance_gg", "nonlimber_tolerance_gs",
+                    "IA_model", "bias_model",
+                )}, sort_keys=True,
+            )
+            tables[mode + "_camb_settings_json"] = json.dumps(
+                info["theory"]["camb"]["extra_args"], sort_keys=True,
+            )
             (
                 model,
                 original,
@@ -395,7 +426,6 @@ class BiasStudy:
                     # A C-library error terminates the interpreter. Preserve completed
                     # nodes for long comparisons and verify their physics before reuse.
                     snapshot = output / (prefix + "_partial.npz")
-                    digest = hashlib.sha256(describe(info, center).encode()).hexdigest()
                     ir, uv = [], []
                     if snapshot.exists():
                         with np.load(snapshot) as saved:
@@ -461,14 +491,7 @@ class BiasStudy:
                 center[name] = interior_value
         likelihood = info["likelihood"][self.likelihood]
         if (
-            likelihood["bias_model"] != [
-                0,
-                0,
-                0,
-                1,
-                0,
-                0,
-            ]
+            tuple(likelihood["bias_model"]) != self.bias_model
             or self.ia_model != likelihood["IA_model"]
         ):
             raise ValueError("The source IA or bias model has changed.")
@@ -500,7 +523,7 @@ class BiasStudy:
             raise ValueError("Review the live extra priors before using this study.")
         from cobaya.yaml import yaml_load_file
 
-        benchmark = Path(u.TESTS_DIR) / "fisher_reference/3x2pt/benchmark.yaml"
+        benchmark = Path(u.TESTS_DIR) / "fisher_reference" / self.benchmark_subdir / "benchmark.yaml"
         split = yaml_load_file(str(benchmark))["prior"]
         cuts = {"emulator_omegabh2_cap": (
             "omegab",
@@ -670,11 +693,11 @@ class BiasStudy:
         ci,  # loaded project native interface for this process
         output,  # directory holding this study’s models, predictions and plots
     ):
-        """Test five-point derivatives at h and 2h; isolate the zero-bias switch.
+        """Test five-point derivatives at h and 2h; check the zero crossing.
 
         Save the six centered offsets needed for each pair of five-point derivatives.
-        In lens bin 1, b₂ = 0 switches the coevolution tidal-bias term for that
-        bin. The other bins keep nonzero b₂. Save this symmetric jump separately.
+        Lens bin 1 crosses b₂ = 0 while the other bins keep nonzero b₂.
+        Save the symmetric residual to detect an unphysical switch.
         """
         (
             info,
@@ -1778,6 +1801,7 @@ class BiasStudy:
         caps = [self.cap]
         if args.compare_cap is not None:
             caps.append(args.compare_cap)
+        fisher_details = None
         for cap in caps:
             study = replace(self, cap=cap)
             modes = ("fkem", "svd5", "svd16")
@@ -1788,12 +1812,33 @@ class BiasStudy:
             for mode in modes:
                 info, center, _ = study.configuration(u, mode)
                 digest = describe(info, center)
+                if mode == "fisher" and cap == self.cap:
+                    fisher_details = (info, hashlib.sha256(digest.encode()).hexdigest())
                 tag = mode if cap == self.cap else f"{mode}_cap{cap}"
                 path = output / (tag + "_config.yaml")
                 if not rank:
                     if path.exists() and path.read_text() != digest:
                         raise ValueError(f"The supplied model definition has changed: {path}")
                     path.write_text(digest)
+        if rank == 0 and fisher_details is not None:
+            fisher_info, fisher_hash = fisher_details
+            like = fisher_info["likelihood"][self.likelihood]
+            settings = {
+                "study": "local Fisher matrix for selecting free-bias comparison points",
+                "fisher_config_sha256": fisher_hash,
+                "likelihood": {key: like[key] for key in (
+                    "accuracyboost", "integration_accuracy", "lmax_nonlimber",
+                    "nonlimber_accuracyboost", "nonlimber_lowrank_gg",
+                    "nonlimber_lowrank_lmax", "nonlimber_lowrank_rank",
+                    "nonlimber_tolerance_gg", "nonlimber_tolerance_gs",
+                    "IA_model", "bias_model",
+                )},
+                "camb": fisher_info["theory"]["camb"]["extra_args"],
+                "purpose": "Point selection only; the separate forecast Fisher uses its own documented ladder.",
+            }
+            (output / "numerical_settings.txt").write_text(
+                json.dumps(settings, indent=2, sort_keys=True) + "\n",
+            )
         if args.gs_cap is not None:
             info, center, _ = self.configuration(u, "svd16", gs_cap=args.gs_cap)
             digest = describe(info, center)
