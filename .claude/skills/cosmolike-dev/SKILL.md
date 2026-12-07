@@ -45,13 +45,25 @@ description: >-
    starting set only if it passes); if none passes, the script fails and lists
    the failing points. Higher accuracy wins when it costs little: the script
    selects the last candidate in the order that passes, is stricter than the
-   base (every control at least the base's, one higher) and adds, in CosmoLike
-   time and in CAMB time each, under 10% of the base or under 0.01 s per
-   evaluation. The added time is measured against the base, never chained. For
-   a w0wa example, the ΛCDM setting is tried first on the w0wa focused
-   sample and kept if it passes; otherwise the base is the first passing
-   candidate at least as strict as the ΛCDM setting. The guide reports how
-   much slower ΛCDM would run with the w0wa setting.
+   base (every control at least the base's, one higher), has a median gain of
+   at least 0.1 (the base's median Δχ² minus the candidate's, over the focused
+   or over the broad points), and adds, in CosmoLike time and in CAMB time
+   each, under 10% of the base or under 0.01 s per evaluation. The added time
+   is measured against the base, never chained. All selections whose controls
+   one example carries share one such budget, in CosmoLike time and in CAMB
+   time each, measured in committed times from the combination of their bases
+   (settings combine at each control's most accurate value); for a w0wa
+   example these are its w0wa selections, and the budget starts from the ΛCDM
+   bases. Over budget, the selections that add time where it is over return to
+   their bases in order of the smallest median gain (focused or broad,
+   whichever is larger) until the setting fits; the re-timing step times each
+   combination in that order. Bases never return; the guide reports any cost
+   over budget. The final combined setting goes in the yamls by rule 11 and
+   must pass at every focused point, or the script fails. For a w0wa example,
+   the ΛCDM setting is tried first on the w0wa focused sample and kept if it
+   passes; otherwise the base is the first passing candidate at least as
+   strict as the ΛCDM setting. The guide reports how much slower ΛCDM would
+   run with the w0wa setting.
    CosmoLike and CAMB are timed separately (one warm-up, ten changing
    points, same workload, actual OpenMP threads, one BLAS thread; EMUL2
    examples have no CAMB time), committed in the
