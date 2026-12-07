@@ -39,7 +39,8 @@ description: >-
    candidates in a fixed order written in it (ordered by expected cost) and
    selects the first that passes. Timings are measured and reported (one
    warm-up, then ten changing points, recording mean time, actual OpenMP
-   threads and one BLAS thread) but never used to select. Keep cross-machine timings descriptive and
+   threads and one BLAS thread) but never used to select. Keep cross-machine
+   timings descriptive and
    configuration changes explicit; the test must not rewrite YAMLs. Check
    bitwise equality when expected and determinism across calls and threads.
 2. Fisher convergence starts at the actual ordinary MCMC settings (native
