@@ -30,9 +30,10 @@ description: >-
    to correct the broad points in postprocessing. The accuracy figure shows
    the broad draws and the focused points together, as lsst_y1's
    accuracy_nmodels75 figure does: Δχ² against Ωm with the 0.2 line, and
-   the (Ωm, A_s) plane with the Fisher contours. As in lsst_y1, the focused
-   points are joint w0wa draws from the w0wa Fisher, and the contours are
-   that Fisher's, centered on the fiducial. Fixed-nuisance tests isolate
+   the (Ωm, A_s) plane with the Fisher contours. The focused bank uses the
+   model of the example the test runs (ΛCDM when that example fixes w and
+   wa, as lsst_y1's example 2 does), and the contours are that model's
+   Fisher contours, centered on the fiducial. Fixed-nuisance tests isolate
    mechanisms.
    Try local probe controls before global boosts. Among accuracy-qualified
    candidates choose the cheapest measured on the same machine: one warm-up,
