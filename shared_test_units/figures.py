@@ -572,6 +572,8 @@ def random_models_triangle(
     data_path=None,  # file containing the selected cosmological points
     fisher_panel=None,  # Fisher contour information shown on the figure
     focused=None,  # flags for joint draws from the focused Fisher region
+    color_floor=None,  # optional common lower color limit for comparable figures
+    delta_limits=None,  # optional common log-axis bounds for comparable figures
 ):
     """Draw the N-random-models delta chi2 as an Omega_m - amplitude triangle.
 
@@ -688,6 +690,11 @@ def random_models_triangle(
 
     delta_low = min(float(np.min(delta_plot)), limit) / 3.0
     delta_high = max(float(np.max(delta_plot)), limit) * 3.0
+    if delta_limits is not None:
+        delta_low, delta_high = map(float, delta_limits)
+        if not (np.isfinite(delta_low) and np.isfinite(delta_high)
+                and 0 < delta_low < limit < delta_high):
+            raise ValueError("delta_limits must be positive and bracket the limit")
     if held is None:
         held_mask = np.zeros(len(points), dtype=bool)
     else:
@@ -705,6 +712,10 @@ def random_models_triangle(
     if np.any(~focused_mask):
         color_sample = delta_plot[~focused_mask]
     color_low = min(float(np.min(color_sample)), color_ceiling / 10.0)
+    if color_floor is not None:
+        color_low = float(color_floor)
+        if not np.isfinite(color_low) or not 0 < color_low < color_ceiling:
+            raise ValueError("color_floor must be positive and below color_ceiling")
     norm = LogNorm(
         vmin=color_low,
         vmax=color_ceiling,
