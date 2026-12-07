@@ -35,10 +35,11 @@ description: >-
    wa, as lsst_y1's example 2 does), and the contours are that model's
    Fisher contours, centered on the fiducial. Fixed-nuisance tests isolate
    mechanisms.
-   Try local probe controls before global boosts. Among accuracy-qualified
-   candidates choose the cheapest measured on the same machine: one warm-up,
-   then ten changing points, recording mean time, actual OpenMP
-   threads and one BLAS thread. Keep cross-machine timings descriptive and
+   Try local probe controls before global boosts. The script tests the
+   candidates in a fixed order written in it (ordered by expected cost) and
+   selects the first that passes. Timings are measured and reported (one
+   warm-up, then ten changing points, recording mean time, actual OpenMP
+   threads and one BLAS thread) but never used to select. Keep cross-machine timings descriptive and
    configuration changes explicit; the test must not rewrite YAMLs. Check
    bitwise equality when expected and determinism across calls and threads.
 2. Fisher convergence starts at the actual ordinary MCMC settings (native
@@ -115,6 +116,11 @@ description: >-
     records (its `numerical_settings` output from a short first stage, or a
     dry run). A run whose configurations were not checked is not started, and
     results from a configuration that fails the check are not reported.
+14. Tests are reproducible end to end by running the committed scripts:
+    fixed seeds, point banks, candidate orders and pass thresholds written in
+    the scripts; no step of a run waits for a decision by a person or an
+    agent; timings are reported, never used to choose. Every proposal for a
+    new test states how it meets this rule.
 
 The detailed sections behind these rules: rule 1 — "Core principles" and the
 validation protocol below; rule 2 — "Fisher derivatives for publication";
