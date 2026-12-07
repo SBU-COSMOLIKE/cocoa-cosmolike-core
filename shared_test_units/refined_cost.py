@@ -183,14 +183,20 @@ def refine(
         expected_heading += ["time_s_total", "passes", "selected"]
         if len(headings) != 1 or headings[0] != expected_heading:
             raise ValueError("Native selection table has different controls or likelihood families")
-    if not np.all(np.isin(native[:, -2:], [0, 1])) or np.any(native[:, -1] > native[:, -2]):
-        raise ValueError("Native selected and passing flags are inconsistent")
+    # The selected row may fail the pass flag: when no candidate passes,
+    # the scan still selects the smallest largest-per-family median Δχ² and
+    # records a warning. Tables written before that rule select no failing
+    # row, so both kinds read here.
+    if not np.all(np.isin(native[:, -2:], [0, 1])):
+        raise ValueError("Native selected and passing flags must be 0 or 1")
     chosen = np.flatnonzero(native[:, -1] == 1)
     if len(chosen) > 1:
         raise ValueError("Multiple native settings selected")
     if len(chosen) == 1:
         row = native[chosen[0]]
         choice_kind = "accepted_native_tail_choice"
+        if 0 == row[-2]:
+            choice_kind = "native_choice_without_passing_candidate"
     else:
         # An unresolved survey still gets its best measured high-grid case.
         row = native[np.argmin(native[:, setting_columns:setting_columns + n_families].max(axis=1))]

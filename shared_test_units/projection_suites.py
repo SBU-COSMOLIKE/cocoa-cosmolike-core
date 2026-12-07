@@ -3886,8 +3886,9 @@ NATIVE_REFERENCE = (
     1.0,
     1.0,
 )
-# Columns follow NATIVE_KEYS. The order breaks ties between settings with
-# incomparable controls within NATIVE_TIE_FRACTION.
+# Columns follow NATIVE_KEYS. This is the row order of the saved tables and
+# of the figure; the selection walks the cost order of
+# _native_selection_order instead.
 # The first five rows vary probe multipliers at level 0; the last four vary
 # the global level and, in one case, the two galaxy-probe multipliers.
 NATIVE_CANDIDATES = (
@@ -3912,19 +3913,38 @@ NATIVE_EXTENDED_CANDIDATES = NATIVE_CANDIDATES + (
     (6, 1.0, 1.0, 1.0),
     (7, 1.0, 1.0, 1.0),
     (7, 3.0, 3.0, 3.0),
+    # The shear-only postprocessing setting of the lsst_y1 README (ss 4,
+    # gs and gg 1), with ss 2 and 8 on either side.
+    (0, 2.0, 1.0, 1.0),
+    (0, 4.0, 1.0, 1.0),
+    (0, 8.0, 1.0, 1.0),
 )
 # Compare each setting against 16384 and 32768 nodes per probe rule.
 NATIVE_EXTENDED_REFERENCE = (7, 2.0, 2.0, 2.0)
 NATIVE_EXTENDED_FINER = (7, 4.0, 4.0, 4.0)
 
-# Two candidates whose timings differ by less than 5% count as equally
-# cheap. Among comparable settings in that group, prefer componentwise
-# stricter controls when the largest measured error does not increase.
-NATIVE_TIE_FRACTION = 0.05
-# The cost is the mean CosmoLike time per evaluation with the thread
+# Gauss-Legendre node counts per panel of the three Limber rules, one entry
+# per integration_accuracy level 0..7. They copy the szint ladders of
+# cosmolike/cosmo2D.c:
+#
+#   - cosmic shear: C_ss_tomo_limber_nointerp_ells, lines 3500-3506;
+#   - galaxy-galaxy lensing: C_gs_tomo_limber_nl_lin_nointerp_ells,
+#     lines 5244-5250;
+#   - galaxy clustering: C_gg_tomo_limber_nl_lin_dd_nointerp_ells,
+#     lines 6740-6745 (levels 3 and 4 share 1024 nodes there).
+#
+# Every level above 7 keeps the 8192 nodes of level 7 in those ladders. A
+# probe multiplier m gives ceil(nodes*m) nodes (malloc_gslint_glfixed_scaled
+# in cosmolike/basics.c). The selection uses these counts only to order the
+# candidates from cheap to expensive; it never reads a timing.
+NATIVE_SHEAR_NODES = (96, 128, 256, 512, 1024, 2048, 4096, 8192)
+NATIVE_GGL_NODES = (64, 128, 256, 512, 1024, 2048, 4096, 8192)
+NATIVE_CLUSTERING_NODES = (128, 256, 512, 1024, 1024, 2048, 4096, 8192)
+# The time column is the mean CosmoLike time per evaluation with the thread
 # layout of the published timings: 8 OpenMP threads, 1 BLAS thread. The
-# check runs only with this layout, so the selection never compares
-# timings taken with different thread counts.
+# check runs only with this layout, so recorded times of different runs
+# are comparable. The times are reported for information only; they never
+# select a setting.
 NATIVE_TIMING_THREADS = "8"
 NATIVE_NONLIMBER_KEYS = (
     "lmax_nonlimber",
@@ -4449,32 +4469,406 @@ def _native_distances(
     return distances
 
 
-def _native_tail_choice(
-    largest,  # worst eligible distance, shape (n_candidates, n_families)
-    seconds,  # per-family mean native time, same shape as largest
-    finer_passes,  # Boolean independent-reference checks per candidate
-    tolerance,  # strict maximum allowed distance at every tested point
-    candidates,  # native settings, ordered as plotted
+def _native_setting_text(
+    setting,  # one quadrature setting, values in key order
 ):
-    """Prefer a more accurate comparable setting within the timing tie."""
+    """Write one quadrature setting as compact text, for example (0,4,1,1).
+
+    Arguments:
+      setting = the integration level and the probe multipliers, in the
+                order of the native keys.
+
+    Returns:
+      A string with the values in %g format, separated by commas without
+      spaces, inside parentheses, so a whole order fits on one header line.
+    """
+    values = []
+    for value in setting:
+        values.append(f"{float(value):g}")
+    return "(" + ",".join(values) + ")"
+
+
+def _native_node_counts(
+    setting,  # (level, m_ss, m_gs, m_gg, optional further multipliers)
+):
+    """Count the Gauss-Legendre nodes of the shear and galaxy Limber rules.
+
+    A setting fixes the global level L = integration_accuracy and one
+    multiplier per probe rule. Each rule uses ceil(nodes[L] * m) nodes per
+    panel, with nodes[L] read from the NATIVE_*_NODES ladders (copies of the
+    cosmolike/cosmo2D.c ladders). Two sums describe the cost:
+
+      S = shear-rule nodes  = ceil(shear[L] * m_ss);
+      G = galaxy-rule nodes = ceil(ggl[L] * m_gs) + ceil(clustering[L] * m_gg).
+
+    Only the first four values enter. Further multipliers (the CMB-lensing
+    rules of a 6x2pt setting, the cluster rules) are not counted here;
+    _native_selection_order compares them after the node counts.
+
+    Arguments:
+      setting = integration level (an integer, its sign ignored as in
+                cosmo2D.c) and the shear, galaxy-galaxy lensing and
+                clustering multipliers (positive numbers), in that order.
+
+    Returns:
+      (galaxy_nodes, shear_nodes), two integers: G and S above.
+
+    Raises:
+      ValueError when the level is not an integer or a multiplier is not
+      positive.
+    """
+    import math
+
+    level_value = float(setting[0])
+    if not level_value.is_integer():
+        raise ValueError(
+            f"Native setting {setting} has the level {setting[0]}: "
+            "integration_accuracy must be an integer.")
+    # cosmo2D.c reads abs(integration_accuracy); every level above 7 keeps
+    # the level-7 node counts (the last ladder entry)
+    level = abs(int(level_value))
+    ladder_index = min(level, len(NATIVE_SHEAR_NODES) - 1)
+    multiplier_ss = float(setting[1])
+    multiplier_gs = float(setting[2])
+    multiplier_gg = float(setting[3])
+    for multiplier in (multiplier_ss, multiplier_gs, multiplier_gg):
+        if not multiplier > 0:
+            raise ValueError(
+                f"Native setting {setting} has the multiplier {multiplier}: "
+                "every probe multiplier must be positive.")
+    # ceil(nodes * m) is the node count of malloc_gslint_glfixed_scaled
+    shear_nodes = math.ceil(NATIVE_SHEAR_NODES[ladder_index] * multiplier_ss)
+    ggl_nodes = math.ceil(NATIVE_GGL_NODES[ladder_index] * multiplier_gs)
+    clustering_nodes = math.ceil(
+        NATIVE_CLUSTERING_NODES[ladder_index] * multiplier_gg)
+    galaxy_nodes = ggl_nodes + clustering_nodes
+    return galaxy_nodes, shear_nodes
+
+
+def _native_selection_order(
+    candidates,  # quadrature settings in the saved table row order
+):
+    """Order the candidate settings from the cheapest to the most expensive.
+
+    The cost of a setting is measured by its Gauss-Legendre node counts
+    (_native_node_counts), never by a timing, so the order is the same on
+    every machine and in every run. The sort key of a setting is
+
+      (G, S, L, m_ss, m_gs, m_gg, further multipliers),
+
+    compared entry by entry (G = galaxy-rule nodes, S = shear-rule nodes,
+    L = level). G comes before S because a galaxy-rule node costs more
+    than a shear-rule node: galaxy-galaxy lensing and clustering integrate
+    up to two panels per lens bin with per-bin kernels, while cosmic shear
+    uses one shared table. The remaining entries only break ties between
+    settings with equal node counts.
+
+    The saved tables and the figure keep the row order of candidates; only
+    the selection walks this order.
+
+    Arguments:
+      candidates = sequence of settings, each (level, m_ss, m_gs, m_gg, ...)
+                   with the same length.
+
+    Returns:
+      A list of row indices into candidates, cheapest setting first.
+
+    Raises:
+      RuntimeError when the result is not a permutation of the candidate
+      rows (each row exactly once).
+    """
+    sort_keys = []
+    for row in range(len(candidates)):
+        setting = candidates[row]
+        galaxy_nodes, shear_nodes = _native_node_counts(setting=setting)
+        key = [galaxy_nodes, shear_nodes]
+        for value in setting:
+            key.append(float(value))
+        # the row index comes last: it never decides between two different
+        # settings, it carries the row through the sort
+        key.append(row)
+        sort_keys.append(tuple(key))
+    # list.sort compares tuples entry by entry, like sorting words
+    # letter by letter, and reorders the list in place
+    sort_keys.sort()
+    order = []
+    for key in sort_keys:
+        order.append(key[-1])
+    # every candidate row must appear once: the walk below may then skip no
+    # setting and visit none twice
+    if sorted(order) != list(range(len(candidates))):
+        raise RuntimeError(
+            f"The native selection order {order} is not a permutation of the "
+            f"{len(candidates)} candidate rows: check _native_selection_order.")
+    return order
+
+
+def _native_mcmc_floor(
+    u,  # project test inputs and compiled interface
+    families,  # example, IA flag and label for each tested likelihood
+    keys,  # integration controls, the level first
+    inputs_factory=None,  # optional project factory for live survey inputs
+):
+    """Find the loosest setting the postprocessing choice may return.
+
+    The postprocessing setting re-scores chains run with the MCMC setting
+    of each tested configuration, so it must be at least as strict as every
+    one of them: no control lower than the MCMC value. This function reads
+    the MCMC controls of each family and keeps, key by key, the largest
+    value. The level integration_accuracy is compared through its absolute
+    value, as cosmo2D.c reads it; the probe multipliers are compared as
+    numbers.
+
+    The MCMC controls come from the likelihood block of the configuration
+    the trials evaluate: u.load_frozen_info for a frozen configuration, or
+    the first entry of inputs_factory(config) for a live one.
+
+    Arguments:
+      u = project test inputs; supplies EXAMPLES and load_frozen_info.
+      families = mapping family name -> configuration with "example" and
+                 "tatt" entries, as passed to native_integration_suite.
+      keys = the integration control names, integration_accuracy first.
+      inputs_factory = None, or a callable returning (resolved info,
+                       warm-up point) for one family configuration.
+
+    Returns:
+      Tuple of floats, one per key: the absolute level, then the largest
+      multiplier of each probe rule over the families.
+
+    Raises:
+      ValueError when a configuration does not pin one of the keys or a
+      value is not a finite number.
+    """
+    import math
+
+    floor = None
+    for family in families:
+        config = families[family]
+        like_name = u.EXAMPLES[config["example"]]["likelihood"]
+        if inputs_factory is None:
+            info = u.load_frozen_info(
+                example=config["example"],
+                tatt=config["tatt"],
+            )
+        else:
+            # the factory returns (resolved info, warm-up point); only the
+            # resolved info holds the likelihood controls
+            factory_output = inputs_factory(config)
+            info = factory_output[0]
+        block = info["likelihood"][like_name]
+        values = []
+        for index in range(len(keys)):
+            key = keys[index]
+            if key not in block:
+                raise ValueError(
+                    f"{family}: the likelihood block of {config['example']} does "
+                    f"not pin {key}; the floor of the postprocessing choice needs "
+                    "every integration control. Pin it in the configuration.")
+            value = float(block[key])
+            if not math.isfinite(value):
+                raise ValueError(
+                    f"{family}: {key} = {block[key]} is not a finite number.")
+            # the level enters through its absolute value, as in cosmo2D.c
+            if 0 == index:
+                value = abs(value)
+            values.append(value)
+        if floor is None:
+            floor = values
+        else:
+            for index in range(len(keys)):
+                if values[index] > floor[index]:
+                    floor[index] = values[index]
+    return tuple(floor)
+
+
+def _native_at_least_floor(
+    setting,  # one quadrature setting, values in key order
+    floor,  # the loosest allowed setting, same order
+):
+    """Tell whether a setting is at least as strict as the floor.
+
+    Arguments:
+      setting = integration level and probe multipliers, in key order.
+      floor = the result of _native_mcmc_floor, in the same order.
+
+    Returns:
+      True when the absolute level and every multiplier are >= the floor
+      entry of the same key.
+    """
+    for index in range(len(floor)):
+        value = float(setting[index])
+        # the level enters through its absolute value, as in cosmo2D.c
+        if 0 == index:
+            value = abs(value)
+        if value < floor[index]:
+            return False
+    return True
+
+
+def _native_postprocessing_choice(
+    distances,  # per family: array (n_candidates, n_points) of eligible Δχ²
+    finer_passes,  # bool array (n_candidates,): passes against the finer reference
+    reference_stable,  # True when the reference agrees with the finer reference
+    floor,  # loosest allowed setting (_native_mcmc_floor), key order
+    tolerance,  # Δχ² limit at every eligible broad point (0.2)
+    candidates,  # quadrature settings in the saved table row order
+    families,  # family names, in the order of distances
+    seeds,  # eligible seeds, in the column order of every distances array
+):
+    """Choose the postprocessing setting from the measured broad-prior errors.
+
+    The goal is Δχ² < tolerance at every broad (wide-prior) point, not a
+    zero error. The rule uses only the measured Δχ² and the fixed cost order
+    of _native_selection_order; timings never enter, so the same table
+    always gives the same choice.
+
+      1. A candidate is eligible when it passes the check against the
+         finer reference (finer_passes) and is at least as strict as the
+         floor: no control below the MCMC setting of any tested
+         configuration (_native_mcmc_floor). When the reference itself
+         moves under refinement, or no candidate is eligible, the
+         function stops.
+      2. An eligible candidate passes when Δχ² < tolerance at every eligible
+         point of every family.
+      3. The choice is the first passing candidate in the cost order.
+      4. When no candidate passes, each eligible candidate gets a score: the
+         median Δχ² over the points of each family, then the largest of
+         those medians. The smallest score wins; on equal scores the earlier
+         row of the cost order wins. The warning lines then list, per family,
+         every point with Δχ² >= tolerance at the chosen row.
+
+    Arguments:
+      distances = list with one numpy array per family, shape
+                  (n_candidates, n_points): the Δχ² of each candidate (rows in
+                  candidates order) at each eligible point.
+      finer_passes = numpy bool array, shape (n_candidates,): True when the
+                     candidate has Δχ² < tolerance against the finer reference
+                     at every eligible point of every family. Without a finer
+                     reference every entry is True.
+      reference_stable = True when the reference and the finer reference
+                         agree within tolerance at every eligible point.
+      floor = tuple, one value per key: the absolute level and the
+              multipliers a candidate must reach or exceed.
+      tolerance = the Δχ² limit, u.CHI2_TOLERANCE (0.2).
+      candidates = the settings, one per row of every distances array.
+      families = the family names, in the order of distances.
+      seeds = the eligible seeds, one per column of every distances array.
+
+    Returns:
+      (order, passes, eligible, chosen, warning_lines):
+        order = list of row indices, cheapest setting first;
+        passes = numpy bool array, shape (n_candidates,), step 2 above;
+        eligible = numpy bool array, shape (n_candidates,), step 1 above;
+        chosen = row index of the chosen setting;
+        warning_lines = list of strings, empty when a candidate passes.
+
+    Raises:
+      RuntimeError when the reference is unstable or no candidate is
+      eligible. ValueError when the array shapes do not match.
+    """
     import numpy as np
 
-    passes = finer_passes & np.all(largest < tolerance, axis=1)
-    total = seconds.sum(axis=1)
-    if not np.any(passes):
-        return passes, total, None
-    time_limit = (1 + NATIVE_TIE_FRACTION) * total[passes].min()
-    near = np.flatnonzero(passes & (total <= time_limit))
-    chosen = int(near[0])
-    settings = np.asarray(candidates, dtype=float)
-    worst = np.max(largest, axis=1)
-    for index in near[1:]:
-        index = int(index)
-        if (np.all(settings[index] >= settings[chosen])
-                and np.any(settings[index] > settings[chosen])
-                and worst[index] <= worst[chosen]):
-            chosen = index
-    return passes, total, chosen
+    # validate every input before any choice
+    if not reference_stable:
+        raise RuntimeError(
+            "The reference quadrature differs from the finer reference by "
+            f"Δχ² >= {tolerance:g} at an eligible point: the measured errors "
+            "are not valid. Raise the reference setting and rerun the check.")
+    n_candidates = len(candidates)
+    family_names = list(families)
+    if len(distances) != len(family_names):
+        raise ValueError(
+            f"Got {len(distances)} distance arrays for {len(family_names)} "
+            "families: pass one array per family.")
+    for family, family_distances in zip(family_names, distances, strict=True):
+        if family_distances.shape != (n_candidates, len(seeds)):
+            raise ValueError(
+                f"{family}: distances have shape {family_distances.shape}, "
+                f"expected ({n_candidates}, {len(seeds)}) = "
+                "(candidates, eligible points).")
+    if finer_passes.shape != (n_candidates,):
+        raise ValueError(
+            f"finer_passes has shape {finer_passes.shape}, expected "
+            f"({n_candidates},): one flag per candidate.")
+    for setting in candidates:
+        if len(setting) != len(floor):
+            raise ValueError(
+                f"Native setting {setting} has {len(setting)} values but the "
+                f"floor {floor} has {len(floor)}: both follow the same keys.")
+
+    # step 1: eligible = passes against the finer reference and reaches
+    # the floor in every control
+    eligible = np.zeros(n_candidates, dtype=bool)
+    for row in range(n_candidates):
+        at_least_floor = _native_at_least_floor(
+            setting=candidates[row],
+            floor=floor,
+        )
+        eligible[row] = bool(finer_passes[row]) and at_least_floor
+    if not np.any(eligible):
+        raise RuntimeError(
+            "No candidate both passes the check against the finer reference "
+            f"and reaches the MCMC floor {_native_setting_text(setting=floor)}: "
+            "the measured errors cannot choose a setting. Add stricter "
+            "candidates and rerun the check.")
+
+    order = _native_selection_order(candidates=candidates)
+
+    # step 2: an eligible row passes when every family stays below the
+    # tolerance at every eligible point
+    passes = np.zeros(n_candidates, dtype=bool)
+    for row in range(n_candidates):
+        if not eligible[row]:
+            continue
+        row_passes = True
+        for family_distances in distances:
+            if np.any(family_distances[row] >= tolerance):
+                row_passes = False
+        passes[row] = row_passes
+
+    # step 3: the first passing row in the cost order
+    for row in order:
+        if passes[row]:
+            return order, passes, eligible, row, []
+
+    # step 4: no row passes; score each eligible row by its largest
+    # per-family median and keep the smallest, the earlier row on ties
+    chosen = None
+    best_score = None
+    for row in order:
+        if not eligible[row]:
+            continue
+        score = None
+        for family_distances in distances:
+            family_median = float(np.median(family_distances[row]))
+            if score is None or family_median > score:
+                score = family_median
+        # a strict comparison keeps the earlier row of the order on ties
+        if best_score is None or score < best_score:
+            best_score = score
+            chosen = row
+
+    warning_lines = [
+        f"WARNING: no candidate has delta chi2 < {tolerance:g} at every "
+        "eligible point of every likelihood; chosen "
+        f"{_native_setting_text(setting=candidates[chosen])}, the smallest "
+        f"largest-per-likelihood median delta chi2 ({best_score:.4g})",
+    ]
+    for family, family_distances in zip(family_names, distances, strict=True):
+        failures = []
+        for column in range(len(seeds)):
+            value = family_distances[chosen, column]
+            if value >= tolerance:
+                failures.append(f"seed {seeds[column]} ({value:.4g})")
+        if failures:
+            warning_lines.append(
+                f"WARNING {family}: delta chi2 >= {tolerance:g} at "
+                + ", ".join(failures))
+        else:
+            warning_lines.append(
+                f"WARNING {family}: delta chi2 < {tolerance:g} at every "
+                "eligible point")
+    return order, passes, eligible, chosen, warning_lines
 
 
 def _native_array_digest(array):
@@ -4616,17 +5010,20 @@ def native_integration_suite(
       select_points = callable returning full-coordinate broad-prior points.
       candidates = quadrature settings to compare on those points.
       reference_setting = quadrature used for the plotted distances and runtimes.
-      finer_setting = optional independent refinement. A tail setting qualifies when
-                      both references agree and it passes against each reference.
+      finer_setting = optional independent refinement. The check stops when the
+                      two references disagree; a candidate is eligible for the
+                      postprocessing choice only when it also passes against it.
       excluded_seed = optional seed to retain in the raw scores and timing only.
       keys = one control name per value in every setting tuple.
       class_yamls = likelihood class defaults to report.
       inputs_factory = optional callable returning (resolved info, warm-up point).
 
     Returns:
-      A unittest class that writes broad-prior distances and timings.
-      Large finite distances are advisory. Invalid model evaluations,
-      mismatched physical inputs and inconsistent scored vectors fail.
+      A unittest class that writes broad-prior distances and timings and
+      chooses the postprocessing setting (_native_postprocessing_choice).
+      Large finite distances give a warning, not a failure. Invalid model
+      evaluations, mismatched physical inputs, inconsistent scored vectors
+      and a reference that moves under refinement fail.
     """
     if reference_setting in candidates or finer_setting in candidates:
         raise ValueError("A reference quadrature cannot also be a candidate.")
@@ -4653,11 +5050,14 @@ def native_integration_suite(
         the candidate setting would score against data generated with the
         reference.
 
-        A candidate covers this stress sample when Δχ² < 0.2 at every point.
-        Its measured cost is summed over the likelihoods; candidates within
-        NATIVE_TIE_FRACTION of the least expensive covering choice are tied.
-        This recommendation is for the tested tails. Ordinary defaults are
-        validated separately on focused cosmology and nuisance points.
+        A candidate passes when Δχ² < 0.2 at every eligible point of every
+        likelihood. The postprocessing setting is the first passing
+        candidate in a fixed cost order, fewest galaxy-rule Gauss-Legendre
+        nodes first, then fewest shear-rule nodes (_native_selection_order).
+        When no candidate passes, the smallest largest-per-likelihood median
+        Δχ² is chosen and the table records a warning. Timings are recorded
+        for information only. Ordinary defaults are validated separately on
+        focused cosmology and nuisance points.
         """
 
         native_output = None
@@ -4680,6 +5080,26 @@ def native_integration_suite(
 
             u.require_cocoa_environment()
             u.verify_frozen()
+            # the loosest setting the choice may return: key by key, the
+            # largest MCMC control of the tested configurations; read before
+            # any trial so a configuration without pinned controls stops
+            # the check at once
+            mcmc_floor = _native_mcmc_floor(
+                u=u,
+                families=families,
+                keys=keys,
+                inputs_factory=inputs_factory,
+            )
+            # stop before any trial when no candidate reaches the floor
+            reachable = False
+            for setting in candidates:
+                if _native_at_least_floor(setting=setting, floor=mcmc_floor):
+                    reachable = True
+            if not reachable:
+                raise RuntimeError(
+                    "No native candidate reaches the MCMC floor "
+                    f"{_native_setting_text(setting=mcmc_floor)}: add a candidate "
+                    "at least as strict as the MCMC setting.")
             comm = None
             if "1" == os.environ.get("COCOA_NATIVE_MPI"):
                 if "1" != os.environ.get("COBAYA_NOMPI"):
@@ -4740,7 +5160,16 @@ def native_integration_suite(
             largest = np.zeros((n_candidates, n_families))
             seconds = np.zeros((n_candidates, n_families))
             reference_seconds = []
+            # inputs of the postprocessing choice: the Δχ² of every
+            # candidate at the eligible points of each family, the seeds of
+            # those points, and the two checks against the finer reference
+            eligible_distances = []
+            eligible_seeds = []
+            for seed, is_eligible in zip(seeds, eligible, strict=True):
+                if is_eligible:
+                    eligible_seeds.append(seed)
             finer_passes = np.ones(n_candidates, dtype=bool)
+            reference_stable = True
             for column, family in enumerate(families):
                 example = families[family]["example"]
                 source = _read_freeze_source(
@@ -4785,11 +5214,17 @@ def native_integration_suite(
                 predictions = np.stack(means[1:n_candidates + 1])
                 distances = _native_distances(predictions, means[0], precision)
                 largest[:, column] = distances[:, eligible].max(axis=1)
+                eligible_distances.append(distances[:, eligible])
                 if finer_setting is not None:
                     finer_distances = _native_distances(predictions, means[-1], precision)
                     drift = _native_distances(means[0], means[-1], precision)
+                    # a candidate is eligible only when it also passes
+                    # against the finer reference at every eligible point
                     finer_passes &= np.all(finer_distances[:, eligible] < u.CHI2_TOLERANCE, axis=1)
-                    finer_passes &= np.all(drift[eligible] < u.CHI2_TOLERANCE)
+                    # the reference must not move under refinement, or no
+                    # distance to it measures a numerical error
+                    if not np.all(drift[eligible] < u.CHI2_TOLERANCE):
+                        reference_stable = False
                     print(f"  {family} reference refinement: largest eligible Δχ² {drift[eligible].max():.6g}",
                           flush=True)
                     np.savez_compressed(
@@ -4825,21 +5260,57 @@ def native_integration_suite(
                                   else "frozen configuration"),
                 )
 
-            # Selection: pass at all requested points and families, then
-            # compare the settings within the timing tie for robustness.
-            passes, total, chosen = _native_tail_choice(
-                largest, seconds, finer_passes, u.CHI2_TOLERANCE, candidates)
+            # Selection: the first eligible candidate of the node-count
+            # order with Δχ² < tolerance at every eligible point of every
+            # family, or, when none passes, the eligible candidate with the
+            # smallest largest-per-family median, with a warning. Eligible =
+            # passes against the finer reference and reaches mcmc_floor. It
+            # stops when the reference is unstable or no candidate is
+            # eligible.
+            (
+                order,
+                passes,
+                candidate_eligible,
+                chosen,
+                warning_lines,
+            ) = _native_postprocessing_choice(
+                distances=eligible_distances,
+                finer_passes=finer_passes,
+                reference_stable=reference_stable,
+                floor=mcmc_floor,
+                tolerance=u.CHI2_TOLERANCE,
+                candidates=candidates,
+                families=list(families),
+                seeds=eligible_seeds,
+            )
             selected_flags = np.zeros(n_candidates)
-            if chosen is not None:
-                selected_flags[chosen] = 1.0
+            selected_flags[chosen] = 1.0
+            # the summed time is reported, never used by the selection
+            total = seconds.sum(axis=1)
+            order_texts = []
+            for row in order:
+                order_texts.append(_native_setting_text(setting=candidates[row]))
+            order_line = (
+                "selection order, fewest galaxy-rule then shear-rule "
+                "Gauss-Legendre nodes first: " + " ".join(order_texts)
+            )
 
             print("\n  candidate, largest Δχ² of each likelihood, summed time [s], "
-                  "passes")
+                  "eligible, passes")
             for row, setting in enumerate(candidates):
                 text = ""
                 for value in largest[row]:
                     text += f"{value:10.3g}"
-                print(f"  {str(setting):22s}{text}  {total[row]:8.3f}  {passes[row]}")
+                print(
+                    f"  {str(setting):22s}{text}  {total[row]:8.3f}  "
+                    f"{candidate_eligible[row]}  {passes[row]}"
+                )
+            print(f"  {order_line}", flush=True)
+            print(
+                "  MCMC floor of the postprocessing choice: "
+                f"{_native_setting_text(setting=mcmc_floor)}",
+                flush=True,
+            )
 
             # the column names and the reference timings of the header, one
             # entry per likelihood
@@ -4858,7 +5329,8 @@ def native_integration_suite(
             if finer_setting is not None:
                 finer_note = (
                     f"reference stability and candidate distances also checked against {finer_setting}; "
-                    "all must pass at every eligible point for selection\n"
+                    "the reference must agree with it and a candidate must pass "
+                    "against it at every eligible point to be eligible\n"
                 )
             header_lines = [
                 f"{survey} native integration accuracy: candidates against the "
@@ -4872,13 +5344,34 @@ def native_integration_suite(
                 "mean CosmoLike time per evaluation after one warm-up, "
                 f"{NATIVE_TIMING_THREADS} OpenMP threads, 1 BLAS thread",
                 "reference time per evaluation [s]: " + " ".join(reference_text),
-                f"tail recommendation: delta chi2 < {u.CHI2_TOLERANCE:g} at every eligible point, "
-                "then the lowest summed time; candidates within "
-                f"{NATIVE_TIE_FRACTION:g} of it prefer stricter comparable controls "
-                "when the largest measured error does not increase",
-                " ".join((*keys, *maximum_columns, *time_columns,
-                          "time_s_total", "passes", "selected")),
+                "postprocessing choice: the first eligible candidate (finer check "
+                "passed, no control below the MCMC floor) of the "
+                f"selection order with delta chi2 < {u.CHI2_TOLERANCE:g} at every "
+                "eligible point of every likelihood; if none passes, the eligible "
+                "candidate with the smallest largest-per-likelihood median delta "
+                "chi2, with a warning; times are for information only",
+                order_line,
+                "MCMC floor, the largest MCMC control of the tested likelihoods "
+                f"(level as absolute value): {_native_setting_text(setting=mcmc_floor)}; "
+                "a candidate below it in any control is not eligible; "
+                "passes = eligible (finer check passed, no control below the "
+                "MCMC floor) and delta chi2 < 0.2 at every eligible point",
             ))
+            # the warning lines exist only when no candidate passes
+            for line in warning_lines:
+                header_lines.append(line)
+            # column names: the controls, the largest distance and the time
+            # of every family, then the summary columns
+            heading_words = []
+            for word in keys:
+                heading_words.append(word)
+            for word in maximum_columns:
+                heading_words.append(word)
+            for word in time_columns:
+                heading_words.append(word)
+            for word in ("time_s_total", "passes", "selected"):
+                heading_words.append(word)
+            header_lines.append(" ".join(heading_words))
             header = "\n".join(header_lines)
             summary = np.column_stack((
                 np.array(candidates, dtype=float),
@@ -4903,18 +5396,13 @@ def native_integration_suite(
             )
             print(f"  wrote the tables and figure in {directory}", flush=True)
 
-            if chosen is None:
-                print(
-                    "  Advisory: no candidate covers every broad-prior point. "
-                    "The saved errors do not select ordinary chain settings.",
-                    flush=True,
-                )
-            else:
-                selected = candidates[chosen]
-                print(
-                    f"  Tail postprocessing setting {dict(zip(keys, selected, strict=True))}",
-                    flush=True,
-                )
+            for line in warning_lines:
+                print(f"  {line}", flush=True)
+            selected = candidates[chosen]
+            print(
+                f"  Postprocessing setting {dict(zip(keys, selected, strict=True))}",
+                flush=True,
+            )
             for name in class_yamls:
                 shipped = _shipped_setting(u, name, keys=keys)
                 print(
