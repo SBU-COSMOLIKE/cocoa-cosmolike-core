@@ -21,28 +21,42 @@ description: >-
    and nuisance parameters varied together**. Use a fixed seed and reuse the
    exact rows across candidates. Use posterior draws or a bounded Fisher
    approximation for the focused sample. Preserve known failures separately.
-   At each focused point require $\Delta\chi^2=\delta d^\mathsf{T}C^{-1}\delta d
+   The focused sample sets the minimum acceptable MCMC accuracy. At each
+   focused point require $\Delta\chi^2=\delta d^\mathsf{T}C^{-1}\delta d
    <0.2$ against a stable refined prediction with the same parameters, mask
-   and full retained-bin covariance. Report broad-prior errors and a measured
-   higher setting for postprocessing. Broad-prior failures, however many, do
-   not by themselves justify raising the ordinary defaults: the test reports
-   and plots them, and the user decides whether to request more precision or
-   to correct the broad points in postprocessing. The accuracy figure shows
-   the broad draws and the focused points together, as lsst_y1's
-   accuracy_nmodels75 figure does: Δχ² against Ωm with the 0.2 line, and
-   the (Ωm, A_s) plane with the Fisher contours. The focused bank uses the
-   model of the example the test runs (ΛCDM when that example fixes w and
-   wa, as lsst_y1's example 2 does), and the contours are that model's
-   Fisher contours, centered on the fiducial. Fixed-nuisance tests isolate
-   mechanisms.
-   Try local probe controls before global boosts. The script tests the
-   candidates in a fixed order written in it (ordered by expected cost) and
-   selects the first that passes. Timings are measured and reported (one
-   warm-up, then ten changing points, recording mean time, actual OpenMP
-   threads and one BLAS thread) but never used to select. Keep cross-machine
-   timings descriptive and
-   configuration changes explicit; the test must not rewrite YAMLs. Check
-   bitwise equality when expected and determinism across calls and threads.
+   and full retained-bin covariance. Report broad-prior errors at the MCMC
+   setting and at a higher postprocessing setting written in the script.
+   Broad-prior failures, however many, do not by themselves require a slower
+   MCMC default: the test reports and plots them with the number of failing
+   points, and the user decides whether to request more precision or to
+   correct the broad points in postprocessing.
+   The accuracy figure shows the broad draws and the focused points
+   together, as lsst_y1's accuracy_nmodels75 figure does: Δχ² against Ωm
+   with the 0.2 line, and the (Ωm, A_s) plane with the Fisher contours.
+   The focused bank uses the model of the example the test runs (ΛCDM
+   when that example fixes w and wa, as lsst_y1's example 2 does), and the
+   contours are that model's Fisher contours, centered on the fiducial.
+   Fixed-nuisance tests isolate mechanisms.
+   Selection: the script tests candidates in a fixed order written in it
+   (expected cost; local probe controls before global boosts). The base is
+   the first that passes at every focused point; if none passes, the script
+   fails and lists the failing points. Higher accuracy wins when it costs
+   little: the script selects the last candidate in the order that passes,
+   is stricter than the base (every control at least the base's, one
+   higher) and takes under 1.10 times the base time. Ratios are always
+   taken against the base, never chained. For a w0wa example, the ΛCDM
+   setting is tried first on the w0wa bank and kept if it passes;
+   otherwise the base is the first passing candidate at least as strict as
+   the ΛCDM setting. The guide reports how much slower ΛCDM would run with
+   the w0wa setting.
+   Times are CosmoLike only, never CAMB (one warm-up, ten changing points,
+   same workload, actual OpenMP threads, one BLAS thread), committed in the
+   script's record for every candidate with a hash of its settings; a
+   missing or mismatched entry fails the run. Re-timing is a separate
+   explicit step, outside the guide's reproduction order. Timings taken
+   during a run are reported and never select. Keep configuration changes
+   explicit; the test must not rewrite YAMLs. Check bitwise equality when
+   expected and determinism across calls and threads.
 2. Fisher convergence starts at the actual ordinary MCMC settings (native
    and CAMB), with the ordinary non-Limber cap. Disable both non-Limber
    early exits for every five-point derivative, including the baseline.
@@ -54,8 +68,8 @@ description: >-
 3. Use the converged Fisher settings for derivatives. For E5 and every
    emulator-versus-CAMB comparison, both predictions use the ordinary MCMC
    settings. Keep the E5 benchmarks in `tests/fisher_reference` at that
-   accuracy. A higher setting for postprocessing is chosen by comparing
-   predictions under numerical refinement as described in rule 1.
+   accuracy. The higher postprocessing setting is the one written in the
+   rule 1 script.
 4. EMUL2 (`use_emulator: 2`) — the hybrid emulator — means CAMB is out of the
    game: no EMUL2 run, example, chain or sampler configuration involves CAMB
    (no CAMB background, distances, σ8 or growth; no emulator option that
@@ -118,10 +132,28 @@ description: >-
     dry run). A run whose configurations were not checked is not started, and
     results from a configuration that fails the check are not reported.
 14. Tests are reproducible end to end by running the committed scripts:
-    fixed seeds, point banks, candidate orders and pass thresholds written in
-    the scripts; no step of a run waits for a decision by a person or an
-    agent; timings are reported, never used to choose. Every proposal for a
-    new test states how it meets this rule.
+    seeds, point banks, candidate orders and thresholds are fixed in them,
+    and no step of a run waits for a decision by a person or an agent ("if
+    it fails, investigate" is not a step; a script that scans and selects
+    is). Timings never choose, except rule 1's committed times. The tests
+    guide lists every script in reproduction order, with rule 1's re-timing
+    step listed separately. Every proposal for a new test or study states
+    how it meets this rule.
+15. Skill edits are gated, typos included. Before changing any
+    agent-instruction file (anything under .claude/skills/, a project
+    AGENTS.md or .claude/CLAUDE.md), write the edit as removed and added
+    lines in a brief with the maintainer's request in their own words. A
+    fresh adversarial subagent (never a fork; model named as the delegation
+    rules require) reads the whole of each file the edit touches and every
+    copy or restatement of the rule, and tries to show that the edit
+    misreads the request, contradicts or duplicates another rule, changes
+    an earlier ruling, leaves a loophole or is unclear, giving file, line
+    and a replacement. If it raises any problem, fix or answer each and run
+    a second round with a fresh adversary. Never more than two rounds:
+    anything still open goes to the maintainer, and the reply lists every
+    problem with its fix or answer. Apply the text to every copy of the
+    rule. Only the parent applies these edits; workers, Fable included,
+    return proposals. Show the maintainer the final diff, never a summary.
 
 The detailed sections behind these rules: rule 1 — "Core principles" and the
 validation protocol below; rule 2 — "Fisher derivatives for publication";
@@ -369,9 +401,9 @@ an array copy. Preserve axis order, ownership and input immutability, and
 test C-order, Fortran-order and sliced NumPy inputs through CARMA.
 
 **Integration validation.** Refine quadrature independently of interpolation
-until the measured numerical differences are small enough for the study's
-scientific purpose. Higher supported levels are available on laptops as
-well as servers; choose the workload using measured runtime and memory.
+along a fixed ladder written in the study script, up to the level it states
+for the study's purpose. The script states its workload and reports runtime
+and memory; higher levels run on laptops as well as servers.
 The fixed-rule ladders cap at 8,192 nodes. Retain completed results and
 identify the settings of each comparison reference. The highest tested
 level is not automatically a converged result.
