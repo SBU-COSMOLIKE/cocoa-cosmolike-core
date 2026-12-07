@@ -1108,8 +1108,12 @@ When the reviewer (human or
 Claude) makes an error, say so plainly and correct the record. No hedging, no
 filler: code and numbers over prose. Verify a finding against the code
 before implementing it; never answer with performative agreement ("You're
-absolutely right", "Great point"). The full rules for writing and receiving
-reviews are in the Cocoa maintenance skill ("Reviews: writing and receiving").
+absolutely right", "Great point"). A High finding, or one whose fix triggers
+computation, cites the file the code loads (traced through the loader, never
+by name) and survives an adversarial subagent that tries to refute it from the
+claim and the code alone before it is released. The full rules for writing and
+receiving reviews are in the Cocoa maintenance skill ("Reviews: writing and
+receiving").
 
 ### Data-vector-only 3PCF builds
 
