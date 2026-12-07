@@ -4112,7 +4112,8 @@ def _native_trial(
 
     Arguments:
       u = project test inputs and compiled interface binding.
-      config = the family's example key and intrinsic-alignment choice.
+      config = the family's example key and intrinsic-alignment choice;
+               space="cluster" selects the joint cluster vector and covariance.
       expected_camb = the ordinary example's complete CAMB extra_args.
       family  = one of the project's probe and IA labels.
       setting = one value per key in keys.
@@ -4219,10 +4220,17 @@ def _native_trial(
                     f"{family}: projection controls changed from "
                     f"{projection_controls} to {actual}")
             projection_controls.update(actual)
-        precision = np.array(ci.get_inv_cov_masked(), dtype="float64")
+        cluster_space = config.get("space") == "cluster"
+        precision = np.array(
+            ci.get_inv_cov_masked_cluster() if cluster_space else ci.get_inv_cov_masked(),
+            dtype="float64",
+        )
         if expected_precision is not None:
             np.testing.assert_array_equal(precision, expected_precision)
-        data = np.array(ci.get_dv_masked(), dtype="float64")
+        data = np.array(
+            ci.get_dv_masked_cluster() if cluster_space else ci.get_dv_masked(),
+            dtype="float64",
+        )
 
         # cached=False makes Cobaya recompute every component
         if inputs is None:
@@ -4270,7 +4278,9 @@ def _native_trial(
             )
             # CosmoLike keeps the C_ell of the current parameters, so this
             # call reads back the vector the likelihood just scored
-            if getattr(like, "use_baryon_pca", False):
+            if cluster_space:
+                vector = np.array(ci.compute_data_vector_cluster_masked(), dtype="float64")
+            elif getattr(like, "use_baryon_pca", False):
                 prefix = config.get("baryon_prefix")
                 if not prefix:
                     raise ValueError(f"{family}: baryon-PC readback needs a parameter prefix.")

@@ -427,6 +427,7 @@ def photoz_convention_figures(
         "roman_fourier": "Roman Fourier space",
         "roman_kl": "Roman KL",
         "des_y3": "DES Y3",
+        "des_cluster": "DES Cluster",
         "desy1xplanck": "DES Y3 × Planck PR4",
     }.get(project, project.replace("_", " ").title())
     suffix = "dxi" if real else "dcl"
@@ -1098,8 +1099,8 @@ def plot_native_integration(
     Two stacked panels share the candidate axis: the largest Δχ² over the
     eligible stress points against the reference, and the percent change in CosmoLike
     evaluation time relative to each family's measured reference. Each
-    likelihood keeps one color and marker per probe
-    (cosmic shear, 2x2pt, 3x2pt), filled for NLA and open for TATT, with
+    likelihood keeps one color and marker per probe, filled for NLA and
+    open for TATT, with
     small horizontal offsets so equal values stay visible. The dashed line
     is the 0.2 target; the gray band marks the selected candidate. The
     legend sits above the panels, outside the data.
@@ -1205,18 +1206,24 @@ def plot_native_integration(
             "2x2pt": "#E69F00",
             "3x2pt": "#CC79A7",
             "6x2pt": "#009E73",
+            "cluster_4x2pt_N": "#0072B2",
+            "cluster_6x2pt_N": "#CC79A7",
         }
         markers = {
             "shear": "o",
             "2x2pt": "s",
             "3x2pt": "D",
             "6x2pt": "P",
+            "cluster_4x2pt_N": "s",
+            "cluster_6x2pt_N": "D",
         }
         sizes = {
             "shear": 150,
             "2x2pt": 120,
             "3x2pt": 100,
             "6x2pt": 110,
+            "cluster_4x2pt_N": 120,
+            "cluster_6x2pt_N": 110,
         }
         x = np.arange(n_candidates)
         offsets = np.linspace(-0.25, 0.25, n_families)
@@ -1245,7 +1252,10 @@ def plot_native_integration(
                 )
         for index, family in enumerate(families):
             # family = "<probe>_<model>", for example "2x2pt_tatt"
-            probe, model_name = family.split("_")
+            if family.startswith("cluster_"):
+                probe, model_name = family, "nla"
+            else:
+                probe, model_name = family.split("_", 1)
             facecolor = colors[probe]
             if "tatt" == model_name:
                 facecolor = "white"
@@ -1298,10 +1308,17 @@ def plot_native_integration(
                 tick_labels.append(f"{int(row[0])}\n{optical}")
         axes[1].set_xticks(x)
         axes[1].set_xticklabels(tick_labels)
+        if n_settings == 8:
+            setting_label = (
+                "global level (top); ss, gs, gg (middle); "
+                "cg, n, cc, cs multipliers (bottom)"
+            )
+        elif n_settings == 7:
+            setting_label = "global level; ss, gs, gg; gk, ks, kk multipliers (top to bottom)"
+        else:
+            setting_label = "global level (top line); ss, gs, gg multipliers (bottom line)"
         axes[1].set_xlabel(
-            ("global level; ss, gs, gg; gk, ks, kk multipliers (top to bottom)"
-             if n_settings == 7 else
-             "global level (top line); ss, gs, gg multipliers (bottom line)"),
+            setting_label,
             fontsize=20 if n_settings > 4 else 24,
         )
         axes[1].tick_params(axis="x", labelsize=12 if n_settings > 4 else

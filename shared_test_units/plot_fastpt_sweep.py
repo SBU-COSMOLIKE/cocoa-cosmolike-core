@@ -42,6 +42,7 @@ PROJECT_NAMES = {
     "roman_kl": "Roman KL",
     "roman_fourier": "Roman Fourier space",
     "des_y3": "DES Y3",
+    "des_cluster": "DES Cluster optical DES Y3",
     "desy1xplanck": "DES Y3 × Planck PR4",
 }
 BLUE = "#0072B2"

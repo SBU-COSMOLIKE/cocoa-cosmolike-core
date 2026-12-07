@@ -163,15 +163,26 @@ def refine(
     native_table = args.native_selection.resolve()
     native = np.loadtxt(native_table)
     setting_columns = 1 + len(local_keys)
-    # Six distances, six times, total time, pass flag and selection flag.
-    expected_columns = setting_columns + 15
+    families = tuple(getattr(u, "ACCURACY_DIAGNOSTIC_NATIVE_FAMILIES", ()))
+    n_families = len(families) if families else 6
+    # One distance and one time per family, then total time and two flags.
+    expected_columns = setting_columns + 2 * n_families + 3
     if (native.ndim != 2 or native.shape[0] < 1 or
             native.shape[1] != expected_columns or
             not np.isfinite(native).all()):
         raise ValueError(
-            f"Expected a native candidate table for six families "
+            f"Expected a native candidate table for {n_families} families "
             f"with {setting_columns} setting columns ({expected_columns} columns total)"
         )
+    if families:
+        headings = [line.removeprefix("# ").split() for line in native_table.read_text().splitlines()
+                    if line.startswith("# integration_accuracy ")]
+        expected_heading = ["integration_accuracy", *local_keys]
+        expected_heading += [f"max_delta_chi2_{family}" for family in families]
+        expected_heading += [f"time_s_{family}" for family in families]
+        expected_heading += ["time_s_total", "passes", "selected"]
+        if len(headings) != 1 or headings[0] != expected_heading:
+            raise ValueError("Native selection table has different controls or likelihood families")
     if not np.all(np.isin(native[:, -2:], [0, 1])) or np.any(native[:, -1] > native[:, -2]):
         raise ValueError("Native selected and passing flags are inconsistent")
     chosen = np.flatnonzero(native[:, -1] == 1)
@@ -182,7 +193,7 @@ def refine(
         choice_kind = "accepted_native_tail_choice"
     else:
         # An unresolved survey still gets its best measured high-grid case.
-        row = native[np.argmin(native[:, setting_columns:setting_columns + 6].max(axis=1))]
+        row = native[np.argmin(native[:, setting_columns:setting_columns + n_families].max(axis=1))]
         choice_kind = "best_accuracy_without_native_acceptance"
     if args.config is not None:
         choice_kind = f"project_scan_{choice_kind}_retested_at_custom_point"
@@ -210,6 +221,16 @@ def refine(
         float(high["likelihood"].get(key, normal_likelihood[key])) for key in local_keys
     )
     first_factor = max(4.0, 2.0 * base_local)
+    configured_anchor = getattr(u, "ACCURACY_DIAGNOSTIC_ANCHOR_LOCAL_FACTOR", None)
+    if configured_anchor is not None:
+        if (isinstance(configured_anchor, bool) or
+                not isinstance(configured_anchor, (int, float)) or
+                not np.isfinite(configured_anchor) or configured_anchor < max(4.0, base_local)):
+            raise ValueError(
+                "ACCURACY_DIAGNOSTIC_ANCHOR_LOCAL_FACTOR must be finite and "
+                "at least 4 and every ordinary local factor"
+            )
+        first_factor = float(configured_anchor)
     def high_local(
         factor,  # common local multiplier for every active native integration rule
     ):
@@ -218,8 +239,6 @@ def refine(
         return change
     configured_finer = getattr(u, "ACCURACY_DIAGNOSTIC_FINER_LOCAL_FACTOR", None)
     if configured_finer is not None:
-        if 6 != len(local_keys):
-            raise ValueError("A configured finer local factor requires the six-control diagnostic")
         if (isinstance(configured_finer, bool) or
                 not isinstance(configured_finer, (int, float)) or
                 not np.isfinite(configured_finer) or

@@ -18,16 +18,20 @@ from .suites import nmodels_current_info, nmodels_draw, nmodels_focused_points
 
 LOCAL = ("integration_accuracy_ss", "integration_accuracy_gs", "integration_accuracy_gg")
 CMB_LOCAL = ("integration_accuracy_gk", "integration_accuracy_ks", "integration_accuracy_kk")
+CLUSTER_LOCAL = (
+    "integration_accuracy_cg", "integration_accuracy_n",
+    "integration_accuracy_cc", "integration_accuracy_cs",
+)
 CAMB = ("AccuracyBoost", "k_per_logint", "kmax")
 
 
 def _local_keys(u):
-    """Return the project's optical or explicitly enabled six-probe integration controls."""
+    """Return the project's optical, CMB-lensing or cluster integration controls."""
     keys = tuple(getattr(u, "ACCURACY_DIAGNOSTIC_LOCAL_KEYS", LOCAL))
-    if keys not in (LOCAL, LOCAL + CMB_LOCAL):
+    if keys not in (LOCAL, LOCAL + CMB_LOCAL, LOCAL + CLUSTER_LOCAL):
         raise ValueError(
             "ACCURACY_DIAGNOSTIC_LOCAL_KEYS must name ss, gs, gg, "
-            "or ss, gs, gg, gk, ks, kk in that order"
+            "ss, gs, gg, gk, ks, kk, or ss, gs, gg, cg, n, cc, cs in that order"
         )
     return keys
 
@@ -202,6 +206,9 @@ def _read_inputs(u, args, extended=False):
         sources = [source, broad_path, tests / u.NMODELS_FOCUSED_POINT_TABLES[example][0], scores]
         label = f"{dict(u.NMODELS_EXAMPLES)[example]}, seed {seed}"
     info["likelihood"][like]["print_datavector"] = False
+    allowed = getattr(u, "ACCURACY_DIAGNOSTIC_ALLOWED_LIKELIHOODS", None)
+    if allowed is not None and like not in allowed:
+        raise ValueError(f"The cost diagnostic does not support {like}.")
     info["timing"] = True
     info["stop_at_error"] = True
     info["debug"] = 30
@@ -240,18 +247,27 @@ def _measure(
 ):
     """Capture the target mean and optionally time ten changing points."""
     ci = _interface(u)
-    read_vector = _masked_vector_fn(u, ci)
+    cluster_space = bool(getattr(u, "ACCURACY_DIAGNOSTIC_CLUSTER", False))
+    allowed = getattr(u, "ACCURACY_DIAGNOSTIC_ALLOWED_LIKELIHOODS", None)
+    if allowed is not None and like_name not in allowed:
+        raise ValueError(f"The cost diagnostic does not support {like_name}.")
+    read_vector = (ci.compute_data_vector_cluster_masked if cluster_space
+                   else _masked_vector_fn(u, ci))
     with u.make_model(info) as model:
         like = model.likelihood[like_name]
         result = model.logposterior(target, cached=False)
         if not np.isfinite(result.logpost):
             raise ValueError("The target has a nonfinite posterior under these settings.")
         _check_native_threads(ci=ci, expected=threads)
-        metric = np.array(ci.get_inv_cov_masked())
+        metric = np.array(
+            ci.get_inv_cov_masked_cluster() if cluster_space else ci.get_inv_cov_masked()
+        )
         if precision is not None:
             np.testing.assert_array_equal(metric, precision)
         vector = np.array(read_vector(), dtype=float)
-        observed_residual = vector - np.asarray(ci.get_dv_masked())
+        observed_residual = vector - np.asarray(
+            ci.get_dv_masked_cluster() if cluster_space else ci.get_dv_masked()
+        )
         np.testing.assert_allclose(
             -2.0 * result.loglike,
             observed_residual @ metric @ observed_residual,
