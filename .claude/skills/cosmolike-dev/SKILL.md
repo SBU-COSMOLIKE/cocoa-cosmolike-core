@@ -38,19 +38,20 @@ description: >-
    contours are that model's Fisher contours, centered on the fiducial.
    Fixed-nuisance tests isolate mechanisms.
    Selection: the script tests candidates in a fixed order written in it
-   (expected cost; local probe controls before global boosts). The base is
-   the first that passes at every focused point; if none passes, the script
-   fails and lists the failing points. Higher accuracy wins when it costs
-   little: the script selects the last candidate in the order that passes,
-   is stricter than the base (every control at least the base's, one
-   higher) and takes under 1.10 times the base time. Ratios are always
-   taken against the base, never chained. For a w0wa example, the ΛCDM
-   setting is tried first on the w0wa bank and kept if it passes;
-   otherwise the base is the first passing candidate at least as strict as
-   the ΛCDM setting. The guide reports how much slower ΛCDM would run with
-   the w0wa setting.
-   Times are CosmoLike only, never CAMB (one warm-up, ten changing points,
-   same workload, actual OpenMP threads, one BLAS thread), committed in the
+   (expected cost; local probe controls before global boosts). The base is the
+   first candidate in that order that passes at every focused point (the
+   starting set only if it passes); if none passes, the script fails and lists
+   the failing points. Higher accuracy wins when it costs little: the script
+   selects the last candidate in the order that passes, is stricter than the
+   base (every control at least the base's, one higher) and costs under 1.10
+   times the base in CosmoLike time and in CAMB time, each. Ratios are always
+   taken against the base, never chained. For a w0wa example, the ΛCDM setting
+   is tried first on the w0wa bank and kept if it passes; otherwise the base
+   is the first passing candidate at least as strict as the ΛCDM setting. The
+   guide reports how much slower ΛCDM would run with the w0wa setting.
+   CosmoLike and CAMB are timed separately (one warm-up, ten changing
+   points, same workload, actual OpenMP threads, one BLAS thread; EMUL2
+   examples have no CAMB time), committed in the
    script's record for every candidate with a hash of its settings; a
    missing or mismatched entry fails the run. Re-timing is a separate
    explicit step, outside the guide's reproduction order. Timings taken
@@ -124,13 +125,14 @@ description: >-
     benchmark yamls, frozen configurations, fixtures, and every configuration
     the code derives at runtime (copies, merges, temporary yamls) — and check
     each against the current standard: `halofit_version: mead2020`, `nnu` and
-    `standard_neutrino_neff` 3.046, the pinned CAMB set, MCMC accuracy for
-    route comparisons, Fisher settings only for derivatives, the non-Limber
-    early exit off in derivatives. Check twice: once in the files (grep the
-    keys in every configuration read) and once in the settings the run itself
-    records (its `numerical_settings` output from a short first stage, or a
-    dry run). A run whose configurations were not checked is not started, and
-    results from a configuration that fails the check are not reported.
+    `standard_neutrino_neff` 3.046, each example's pinned CAMB set, MCMC
+    accuracy for route comparisons, Fisher settings only for derivatives, the
+    non-Limber early exit off in derivatives. Check twice: once in the files
+    (grep the keys in every configuration read) and once in the settings the
+    run itself records (its `numerical_settings` output from a short first
+    stage, or a dry run). A run whose configurations were not checked is not
+    started, and results from a configuration that fails the check are not
+    reported.
 14. Tests are reproducible end to end by running the committed scripts:
     seeds, point banks, candidate orders and thresholds are fixed in them,
     and no step of a run waits for a decision by a person or an agent ("if
@@ -597,8 +599,9 @@ Run all of these before declaring a change correct:
 
 ## Benchmarking standard
 
-**Time cosmolike, never CAMB (a repeated mistake).** Every speed
-judgment is made against cosmolike's OWN per-step time, with the
+**Judge CosmoLike code by cosmolike's own time, never CAMB's (a repeated
+mistake).** Every speed judgment of CosmoLike code is made against
+cosmolike's OWN per-step time, with the
 Boltzmann/theory time taken out: production will replace CAMB by the
 emul2 output emulator, so CAMB seconds are not the denominator. A
 whole-`evaluate_chi2` or `logposterior` wall time mixes both and
