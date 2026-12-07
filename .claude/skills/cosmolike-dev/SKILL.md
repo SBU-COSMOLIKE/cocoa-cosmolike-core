@@ -27,7 +27,12 @@ description: >-
    focused point require $\Delta\chi^2=\delta d^\mathsf{T}C^{-1}\delta d
    <0.2$ against a stable refined prediction with the same parameters, mask
    and full retained-bin covariance. Report broad-prior errors at the MCMC
-   setting and at a higher postprocessing setting written in the script.
+   setting and at the postprocessing setting. The script takes it from the
+   candidates at least as strict as the MCMC setting of each configuration it
+   tests (a tolerance no larger, every other control no lower), in a fixed
+   order of expected cost: the first with Δχ² below 0.2 at every broad point
+   or, if none passes, the one whose largest per-configuration median Δχ² is
+   smallest, with a warning that lists the points not below 0.2.
    Broad-prior failures, however many, do not by themselves require a slower
    MCMC default: the test reports and plots them with the number of failing
    points, and the user decides whether to request more precision or to
@@ -84,8 +89,8 @@ description: >-
 3. Use the converged Fisher settings for derivatives. For E5 and every
    emulator-versus-CAMB comparison, both predictions use the ordinary MCMC
    settings. Keep the E5 benchmarks in `tests/fisher_reference` at that
-   accuracy. The higher postprocessing setting is the one written in the
-   rule 1 script.
+   accuracy. The postprocessing setting is the one the rule 1 script
+   chooses.
 4. EMUL2 (`use_emulator: 2`) — the hybrid emulator — means CAMB is out of the
    game: no EMUL2 run, example, chain or sampler configuration involves CAMB
    (no CAMB background, distances, σ8 or growth; no emulator option that
