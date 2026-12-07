@@ -4780,6 +4780,7 @@ def _native_postprocessing_choice(
         raise ValueError(
             f"Got {len(distances)} distance arrays for {len(family_names)} "
             "families: pass one array per family.")
+    # zip(..., strict=True) pairs the lists entry by entry and raises if their lengths differ
     for family, family_distances in zip(family_names, distances, strict=True):
         if family_distances.shape != (n_candidates, len(seeds)):
             raise ValueError(
@@ -4854,6 +4855,7 @@ def _native_postprocessing_choice(
         f"{_native_setting_text(setting=candidates[chosen])}, the smallest "
         f"largest-per-likelihood median delta chi2 ({best_score:.4g})",
     ]
+    # zip(..., strict=True) pairs the lists entry by entry and raises if their lengths differ
     for family, family_distances in zip(family_names, distances, strict=True):
         failures = []
         for column in range(len(seeds)):
@@ -5031,7 +5033,13 @@ def native_integration_suite(
         raise ValueError("The two reference quadratures must differ.")
     if len(keys) != len(set(keys)) or not keys or keys[0] != "integration_accuracy":
         raise ValueError("Native integration controls need distinct keys and a global level.")
-    for setting in (*candidates, reference_setting, *((finer_setting,) if finer_setting else ())):
+    # every setting to check: the candidates, the reference and, when given,
+    # the finer reference
+    all_settings = list(candidates)
+    all_settings.append(reference_setting)
+    if finer_setting:
+        all_settings.append(finer_setting)
+    for setting in all_settings:
         if len(setting) != len(keys):
             raise ValueError(f"Native setting {setting} has {len(setting)} values for {len(keys)} keys.")
     default_directory = os.path.join(os.path.dirname(u.TESTS_DIR), "chains", "native_integration")
@@ -5645,7 +5653,12 @@ def _cheapest_native_setting(
     tolerance,  # strict prediction-distance limit
     include_broad,  # require the recommendation to cover both populations
 ):
-    """Return the fastest qualifying measured setting, or None if all missed."""
+    """Return the fastest qualifying measured setting, or None if all missed.
+
+    Report only: times depend on the machine and its load, so this never
+    chooses a shipped or postprocessing setting (golden rule 14). The
+    scripted choice is _native_postprocessing_choice.
+    """
     from math import isfinite
 
     best = None
@@ -5828,5 +5841,7 @@ def search_native_integration_cost(
             if postprocessing is not None:
                 break
         print("# ordinary", ordinary, "postprocessing", postprocessing, file=stream)
-    print(f"{probe}: ordinary {ordinary}, postprocessing {postprocessing}", flush=True)
+    # report only: the fastest passing settings on this machine (golden rule 14)
+    print(f"{probe}: fastest passing on this machine (report only): focused "
+          f"{ordinary}, focused and broad {postprocessing}", flush=True)
     assert ordinary is not None, f"{probe}: all measured settings miss the focused limit"
