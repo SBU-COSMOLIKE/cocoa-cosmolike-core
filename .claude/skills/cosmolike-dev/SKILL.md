@@ -153,12 +153,13 @@ description: >-
     an earlier ruling, leaves a loophole or is unclear, giving file, line
     and a replacement. Removing text is a change too: the adversary checks
     what the removed text was for (an exception, a pointer) before it goes.
-    If the adversary raises any problem, fix or answer each and run a
-    second round with a fresh adversary. Never more than two rounds:
-    anything still open goes to the maintainer, and the reply lists every
-    problem with its fix or answer. A point the adversary leaves to the
-    maintainer goes to the maintainer; the parent never settles it. Apply
-    the text to every copy of the rule. Only the parent applies these
+    If the adversary raises any problem, fix or answer each and run another
+    round with a fresh adversary. Never more than three rounds. Points
+    still open after the third round, and any the adversary leaves to the
+    maintainer, go to the maintainer, and the reply lists every problem
+    with its fix or answer. The parent never settles them, and the files
+    stay as they are at each disputed point until the maintainer rules.
+    Apply the text to every copy of the rule. Only the parent applies these
     edits; workers, Fable included, return proposals. Show the maintainer
     the final diff, never a summary.
 
