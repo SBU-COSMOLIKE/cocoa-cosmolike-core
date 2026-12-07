@@ -19,8 +19,10 @@ description: >-
 1. Runtime is critical for MCMC, evaluate, Nautilus, minimization and profiles.
    Per configuration, save 25 focused and 25 broad-prior draws with **cosmology
    and nuisance parameters varied together**. Use a fixed seed and reuse the
-   exact rows across candidates. Use posterior draws or a bounded Fisher
-   approximation for the focused sample. Preserve known failures separately.
+   exact rows across candidates. Take the focused sample from posterior draws
+   or a Fisher approximation. Keep every point, focused or broad, inside the
+   emulator-friendly region (cocoa-maintenance skill, section "The
+   emulator-friendly region for tests"). Preserve known failures separately.
    The focused sample sets the minimum acceptable MCMC accuracy. At each
    focused point require $\Delta\chi^2=\delta d^\mathsf{T}C^{-1}\delta d
    <0.2$ against a stable refined prediction with the same parameters, mask
