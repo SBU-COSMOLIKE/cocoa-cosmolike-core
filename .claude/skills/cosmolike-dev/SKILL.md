@@ -43,12 +43,13 @@ description: >-
    starting set only if it passes); if none passes, the script fails and lists
    the failing points. Higher accuracy wins when it costs little: the script
    selects the last candidate in the order that passes, is stricter than the
-   base (every control at least the base's, one higher) and costs under 1.10
-   times the base in CosmoLike time and in CAMB time, each. Ratios are always
-   taken against the base, never chained. For a w0wa example, the ΛCDM setting
-   is tried first on the w0wa bank and kept if it passes; otherwise the base
-   is the first passing candidate at least as strict as the ΛCDM setting. The
-   guide reports how much slower ΛCDM would run with the w0wa setting.
+   base (every control at least the base's, one higher) and adds, in CosmoLike
+   time and in CAMB time each, under 10% of the base or under 0.01 s per
+   evaluation. The added time is measured against the base, never chained. For
+   a w0wa example, the ΛCDM setting is tried first on the w0wa bank and kept
+   if it passes; otherwise the base is the first passing candidate at least as
+   strict as the ΛCDM setting. The guide reports how much slower ΛCDM would
+   run with the w0wa setting.
    CosmoLike and CAMB are timed separately (one warm-up, ten changing
    points, same workload, actual OpenMP threads, one BLAS thread; EMUL2
    examples have no CAMB time), committed in the
