@@ -4093,6 +4093,7 @@ def _native_trial(
     expected_threads=int(NATIVE_TIMING_THREADS),  # desired OpenMP team size
     timing_count=None,  # number of changing points in the mean native time
     projection_controls=None,  # record the instantiated likelihood settings across trials
+    settings_readback=None,  # optional record of instantiated numerical settings
     keys=NATIVE_KEYS,  # controls represented by setting, including optional CMB-lensing terms
 ):
     """Evaluate one likelihood at all supplied points with one quadrature setting.
@@ -4128,6 +4129,8 @@ def _native_trial(
       timing_count = time the first such number of points, or all if omitted.
       projection_controls = optional dictionary for recording and checking
                             the instantiated non-Limber controls across trials.
+      settings_readback = optional dictionary filled with the instantiated
+                          native controls, CAMB arguments and precision digest.
 
     Returns:
       (vectors, seconds, precision):
@@ -4227,6 +4230,21 @@ def _native_trial(
         )
         if expected_precision is not None:
             np.testing.assert_array_equal(precision, expected_precision)
+        if settings_readback is not None:
+            import hashlib
+
+            settings_readback.update({
+                "camb_extra_args": model.info()["theory"]["camb"]["extra_args"],
+                "native_settings": {
+                    key: getattr(like, key)
+                    for key in (*keys, *NATIVE_NONLIMBER_KEYS,
+                                "kmax_boltzmann", "nonlimber_zmax", "pk_z_refinement")
+                },
+                "lmax": like.lmax,
+                "IA_model": like.IA_model,
+                "precision_shape": list(precision.shape),
+                "precision_sha256": hashlib.sha256(precision.tobytes()).hexdigest(),
+            })
         data = np.array(
             ci.get_dv_masked_cluster() if cluster_space else ci.get_dv_masked(),
             dtype="float64",
