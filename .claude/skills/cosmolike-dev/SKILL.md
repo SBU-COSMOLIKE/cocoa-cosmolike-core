@@ -117,7 +117,21 @@ description: >-
     `nnu` line silently runs at 3.044. Example yamls stay short: their
     likelihood block lists only the options whose value differs from the class
     yaml, each with its comment, plus one line pointing to the class yaml for
-    the rest.
+    the rest. The class yaml carries the CosmoLike options of rule 1's w0wa
+    selection for its own probe combination. A class yaml with no w0wa
+    selection of its own takes that of the cheapest combination with a w0wa
+    selection that contains it: the lowest committed rule 1 CosmoLike time
+    at its selected setting, among combinations that compute every block of
+    its data vector with the same samples and bins (3x2pt, not 6x2pt, for
+    2x2pt). If none has one, the tests select w0wa for the largest
+    combination; until then the class yaml keeps the cheapest containing
+    ΛCDM selection, listed as missing in the tests guide. An example whose
+    selection differs overrides the options that differ in its own yaml
+    (for ΛCDM, an explicit optimization), with a comment naming the
+    selecting test; every yaml of that example (EVALUATE and each sampler
+    folder) carries the same override (a post/ yaml may raise it to rule
+    1's postprocessing setting), and its tests, benchmarks and Fisher
+    ladders read it, never the class default.
 12. Never push. Commit only in the repository you mean
     (`git rev-parse --show-toplevel`).
 13. Check every setting before an expensive run. Before starting anything
