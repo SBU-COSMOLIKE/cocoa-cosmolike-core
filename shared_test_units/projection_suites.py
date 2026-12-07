@@ -5030,6 +5030,7 @@ def check_focused_native_accuracy(
     directory,  # folder containing the probe's Fisher benchmark and draws
     table_hash,  # SHA-256 of the saved full-coordinate table
     reference_setting=NATIVE_REFERENCE,  # quadrature used as the comparison reference
+    finer_setting=None,  # independent refinement checking reference stability
 ):
     """Check the MCMC quadrature against level seven in the Fisher region.
 
@@ -5039,7 +5040,7 @@ def check_focused_native_accuracy(
     their saved values for this IA model. A TATT evaluation on an NLA
     calibration measures the TATT response at those same coordinates.
 
-    Both trials use the physical model of the calibration, including its
+    All trials use the physical model of the calibration, including its
     sampled dark-energy parameters. The MCMC quadrature includes the
     example's overrides of the class defaults. CAMB grids and survey precision must
     agree between trials. Every prediction distance must be below the
@@ -5051,6 +5052,10 @@ def check_focused_native_accuracy(
       table_hash = expected SHA-256 of focused_nuisance_25.npz.
       reference_setting = native quadrature used for the comparison;
         projects with an independently checked finer grid can choose it.
+      finer_setting = optional independent quadrature refinement. When
+        supplied, the saved record includes MCMC-to-finer and
+        reference-to-finer distances on the same 25 points, and both
+        must pass the same prediction-distance bound.
 
     Returns:
       None. A failed comparison reports the original Fisher sample index.
@@ -5079,18 +5084,33 @@ def check_focused_native_accuracy(
     )
     delta = model - reference
     scores = np.sum((delta @ precision) * delta, axis=1)
-    assert np.isfinite(scores).all() and np.all(0 <= scores)
+    columns = [indices, scores]
+    heading = "original_fisher_row mcmc_to_reference_delta_chi2"
+    if finer_setting is not None:
+        finer, _, _ = _native_trial(
+            setting=finer_setting,
+            expected_precision=precision,
+            **common,
+        )
+        mcmc_finer = model - finer
+        reference_finer = reference - finer
+        mcmc_finer_scores = np.sum((mcmc_finer @ precision) * mcmc_finer, axis=1)
+        stability_scores = np.sum((reference_finer @ precision) * reference_finer, axis=1)
+        columns.extend((mcmc_finer_scores, stability_scores))
+        heading += " mcmc_to_finer_delta_chi2 reference_to_finer_delta_chi2"
+    for column in columns[1:]:
+        assert np.isfinite(column).all() and np.all(0 <= column)
     output = project / "chains" / "native_integration"
     output.mkdir(parents=True, exist_ok=True)
     np.savetxt(
         fname=output / f"focused_{family}.txt",
-        X=np.column_stack((indices, scores)),
-        fmt=("%d", "%.17g"),
+        X=np.column_stack(columns),
+        fmt=("%d",) + ("%.17g",) * (len(columns) - 1),
         header=(
             f"{family}; {NATIVE_KEYS}\nMCMC baseline {ordinary}; "
-            f"reference {reference_setting}\n"
+            f"reference {reference_setting}; finer {finer_setting}\n"
             f"focused_nuisance_25.npz SHA-256 {table_hash}\n"
-            "original_fisher_row delta_chi2"
+            + heading
         ),
     )
     worst = int(np.argmax(scores))
@@ -5103,6 +5123,15 @@ def check_focused_native_accuracy(
         f"{family}: Fisher row {indices[worst]} gives "
         f"delta chi2 = {scores[worst]:.6g} at {ordinary}"
     )
+    if finer_setting is not None:
+        assert np.max(mcmc_finer_scores) < u.CHI2_TOLERANCE, (
+            f"{family}: MCMC-to-finer prediction distance "
+            f"{np.max(mcmc_finer_scores):.6g} exceeds {u.CHI2_TOLERANCE}"
+        )
+        assert np.max(stability_scores) < u.CHI2_TOLERANCE, (
+            f"{family}: reference-to-finer prediction distance "
+            f"{np.max(stability_scores):.6g} exceeds {u.CHI2_TOLERANCE}"
+        )
 
 
 def _cheapest_native_setting(
