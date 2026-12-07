@@ -354,8 +354,8 @@ to the portable 25-file design study in `references/threepcf_study/`.
 Both the mean and its covariance numerical work belong in
 `cosmolike/3pcf/`. Archived proposals are not completed features; retain
 separate DES Y3 and Y6 reproduction and forecast configurations.
-Project integration must follow the existing LSST Y1 and DES Y3 layout and
-calling conventions. Keep survey likelihoods in `likelihood/`, generated
+Project integration must follow lsst_y1's layout and calling
+conventions. Keep survey likelihoods in `likelihood/`, generated
 products in ignored `chains/`, and project-specific scripts in `scripts/`.
 Numerical preparation belongs in the existing C++ interfaces. Shared
 statistics and plotting belong in `cosmolike_notebook_utils/`; matter
