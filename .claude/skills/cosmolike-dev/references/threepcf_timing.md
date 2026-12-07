@@ -56,18 +56,18 @@ benchmark. These boundaries do not measure total Fisher or sampler wall time.
 
 ## Change physical states rather than manufacturing cache misses
 
-The LSST point bank comes from the existing `nmodels_points` test sampler.
+The LSST test sample comes from the existing `nmodels_points` test sampler.
 Retain its explicit boxes, amplitude rejection and alternating held
-parameters. The DES bank uses the same seed-plus-index convention with
-declared intervals. DES varies sigma8; LSST varies As. Their banks are
-separate, and the LSST test bank is not a draw from a joint survey prior.
+parameters. The DES test sample uses the same seed-plus-index convention with
+declared intervals. DES varies sigma8; LSST varies As. Their samples are
+separate, and the LSST test sample is not a draw from a joint survey prior.
 
 Process all ten points at one thread count before starting a fresh child
 for the next count. Timing one unchanged point repeatedly can measure a
 cache hit. Do not change an internal cache identifier or toggle the run
 mode to manufacture a miss. Parameter changes use ordinary setters; angular
 geometry remains reusable. A separate warmup prevents the first allocation
-and lazy table construction from dominating a reported sample.
+and lazy table construction from dominating a reported timing.
 
 LSST uses native IA_model 0 for NLA and 1 for TATT, with CFASTPT code 0 and
 redshift evolution 3. Its TATT warmup has nonzero quadratic amplitudes so

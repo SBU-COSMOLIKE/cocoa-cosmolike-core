@@ -35,7 +35,7 @@ description: >-
    The accuracy figure shows the broad draws and the focused points
    together, as lsst_y1's accuracy_nmodels75 figure does: Δχ² against Ωm
    with the 0.2 line, and the (Ωm, A_s) plane with the Fisher contours.
-   The focused bank uses the model of the example the test runs (ΛCDM
+   The focused sample uses the model of the example the test runs (ΛCDM
    when that example fixes w and wa, as lsst_y1's example 2 does), and the
    contours are that model's Fisher contours, centered on the fiducial.
    Fixed-nuisance tests isolate mechanisms.
@@ -48,10 +48,10 @@ description: >-
    base (every control at least the base's, one higher) and adds, in CosmoLike
    time and in CAMB time each, under 10% of the base or under 0.01 s per
    evaluation. The added time is measured against the base, never chained. For
-   a w0wa example, the ΛCDM setting is tried first on the w0wa bank and kept
-   if it passes; otherwise the base is the first passing candidate at least as
-   strict as the ΛCDM setting. The guide reports how much slower ΛCDM would
-   run with the w0wa setting.
+   a w0wa example, the ΛCDM setting is tried first on the w0wa focused
+   sample and kept if it passes; otherwise the base is the first passing
+   candidate at least as strict as the ΛCDM setting. The guide reports how
+   much slower ΛCDM would run with the w0wa setting.
    CosmoLike and CAMB are timed separately (one warm-up, ten changing
    points, same workload, actual OpenMP threads, one BLAS thread; EMUL2
    examples have no CAMB time), committed in the
@@ -151,7 +151,7 @@ description: >-
     started, and results from a configuration that fails the check are not
     reported.
 14. Tests are reproducible end to end by running the committed scripts:
-    seeds, point banks, candidate orders and thresholds are fixed in them,
+    seeds, test samples, candidate orders and thresholds are fixed in them,
     and no step of a run waits for a decision by a person or an agent ("if
     it fails, investigate" is not a step; a script that scans and selects
     is). Timings never choose, except rule 1's committed times. The tests

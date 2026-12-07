@@ -519,7 +519,7 @@ not establish independence when four footprints share a sky.
 ## Match the estimator before claiming a paper reproduction
 
 The project's `tests/studies/estimator_conventions.md` distinguishes the
-published side-bin bank, the pinned theory quadrature and unknown catalogue
+published side-bin set, the pinned theory quadrature and unknown catalogue
 weights. The Y3 paper starts with 20 logarithmic side bins over 0.5–80
 arcmin before its low-side cut. Ten replacement bins over 8–80 are a
 different quadrature. The pinned Y3 code also uses an empirical correction
