@@ -166,9 +166,12 @@ description: >-
     rules require) reads the whole of each file the edit touches and every
     copy or restatement of the rule, and tries to show that the edit
     misreads the request, contradicts or duplicates another rule, changes
-    an earlier ruling, leaves a loophole or is unclear, giving file, line
-    and a replacement. Removing text is a change too: the adversary checks
-    what the removed text was for (an exception, a pointer) before it goes.
+    an earlier ruling, leaves a loophole, is unclear or is longer than the
+    request needs, giving file, line and a replacement. The adversary
+    reports the edit's net added lines per file. Added agent-instruction
+    text beyond the request stays only if it prevents a likely mistake.
+    Removing text is a change too: the adversary checks what the removed
+    text was for (an exception, a pointer) before it goes.
     If the adversary raises any problem, fix or answer each and run another
     round with a fresh adversary. Never more than three rounds. Points
     still open after the third round, and any the adversary leaves to the
