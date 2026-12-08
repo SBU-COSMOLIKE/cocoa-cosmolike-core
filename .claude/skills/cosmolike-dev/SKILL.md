@@ -216,6 +216,14 @@ description: >-
     curl, make, cmake, compilers, `xz`), and `find`, `tar`, `unzip`,
     `patch`, `awk` and `grep`, each with options all common versions
     share. Never add a command outside these, such as `flock`.
+    Sbatch files may also call the cluster's `module` and `hostname`.
+    Python and pip run only from the .local environment that
+    start_cocoa.sh activates (`python`, `${PYTHON3}`, `${PIP3}`,
+    `${ROOTDIR}/.local/bin/python`), never from conda (`conda run`,
+    `$CONDA_PREFIX/bin/python*`, `${GLOBALPIP3}`), except
+    `${GLOBALPYTHON3} -m venv` in setup_cocoa.sh, which creates .local.
+    On an import error, fix the interpreter, never PYTHONPATH or the
+    Cobaya install.
 
 The detailed sections behind these rules: rule 1 — "Core principles" and the
 validation protocol below; rule 2 — "Fisher derivatives for publication";
