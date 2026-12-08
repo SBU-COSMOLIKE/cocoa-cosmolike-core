@@ -16,7 +16,12 @@ refreshes the 25 + 25 points and the comparison without a copy step:
       compare the engines at the new points;
   --bias-study redraw-comparison --output NEW --install
       draw the figure, then copy bias_points.npz and
-      bias_comparison.{json,npz,pdf,png} into the published folder.
+      bias_comparison.{json,npz,pdf,png} into the published folder, and
+      write its receipt (receipt.json: BiasStudy.receipt_parts);
+  --bias-study check-receipt --output PUBLISHED
+      no model: print "bias receipt: match" when every part of the
+      published receipt equals today's, else "bias receipt: repeat" with
+      the parts that differ (a test driver reruns the study only then).
 """
 import argparse
 import ast
@@ -53,6 +58,20 @@ STUDY_POINT_RECORDS = (
 # The records --install publishes (the radial stage is optional and keeps
 # its own published records until it is rerun).
 STUDY_INSTALLED = STUDY_POINT_RECORDS[:5]
+# The receipt of the published study, next to its records.
+RECEIPT_NAME = "receipt.json"
+# The configurations the study evaluates: the Fisher of the point draw,
+# then the FKEM reference and the two SVD ranks of the comparison.
+RECEIPT_MODES = ("fisher", "fkem", "svd5", "svd16")
+# The published records the next run starts from (the Fisher inputs of
+# the point draw) or that the receipt certifies (the points and the
+# comparison).
+RECEIPT_RECORDS = (
+    "fisher.npz",
+    "fisher_config.yaml",
+    "bias_points.npz",
+    "bias_comparison.npz",
+)
 
 
 def seed_study(
@@ -384,6 +403,66 @@ class BiasStudy:
     center_adjustments: dict | None = None
     benchmark_subdir: str = "3x2pt"
     bias_model: tuple = (0, 0, 0, 1, 0, 0)
+
+    def receipt_parts(
+        self,
+        u,  # project test configuration
+        published,  # folder of the published study
+    ):
+        """Return the digest of every part the published study is computed from.
+
+        No model is built. The parts:
+          store_identity     = the source files of the computation and the
+                               model physics of the FKEM configuration
+                               (params, prior, theory options);
+          numerical_settings = the resolved configuration (describe()) of
+                               every mode of RECEIPT_MODES;
+          published_records  = the bytes of each file of RECEIPT_RECORDS
+                               in the published folder;
+          grid               = the study definition (this dataclass) and
+                               RECEIPT_MODES.
+
+        Arguments:
+          u = the project's cocoa_test_utils module.
+          published = the published study folder.
+
+        Returns:
+          dict {part name: SHA-256 digest}.
+
+        Raises:
+          FileNotFoundError when a file of RECEIPT_RECORDS is missing.
+        """
+        from dataclasses import asdict
+        from shared_test_units import reference_store
+        from shared_test_units.common import computation_sources_digest
+
+        tests = Path(u.TESTS_DIR).resolve()
+        cocoa_root = tests.parents[2]
+        configurations = {}
+        physics = None
+        for mode in RECEIPT_MODES:
+            info, center, _ = self.configuration(u, mode)
+            text = describe(info, center)
+            configurations[mode] = hashlib.sha256(text.encode()).hexdigest()
+            if "fkem" == mode:
+                physics = reference_store.physics_digest(info=info, cocoa_root=cocoa_root)
+        records = {}
+        for name in RECEIPT_RECORDS:
+            records[name] = hashlib.sha256((Path(published) / name).read_bytes()).hexdigest()
+        identity = {
+            "computation_sources_sha256": computation_sources_digest(
+                cocoa_root=cocoa_root,
+                project=tests.parent.name,
+            ),
+            "physics_sha256": physics,
+        }
+        grid = {"study": asdict(self), "modes": list(RECEIPT_MODES)}
+        return {
+            "store_identity": reference_store.canonical_digest(value=identity),
+            "numerical_settings": reference_store.canonical_digest(value=configurations),
+            "published_records": reference_store.canonical_digest(value=records),
+            "grid": reference_store.canonical_digest(value=grid),
+        }
 
     def windows_stage(
         self,
@@ -1811,6 +1890,7 @@ class BiasStudy:
                 "radial",
                 *(("windows", "redraw-windows") if windows_stage else ()),
                 "redraw-comparison",
+                "check-receipt",
             ),
             required=True,
         )
@@ -1877,6 +1957,25 @@ class BiasStudy:
         if args.bias_study in ("windows", "redraw-windows") and args.cap != self.cap:
             parser.error("The real-space window study uses its original multipole cap.")
         self = replace(self, cap=args.cap)
+        if "check-receipt" == args.bias_study:
+            # no model, no file written: compare the receipt of the
+            # published folder (--output) with today's parts
+            receipt = args.output.resolve() / RECEIPT_NAME
+            if not receipt.is_file():
+                print(f"bias receipt: repeat: {receipt} does not exist", flush=True)
+                return
+            saved = json.loads(receipt.read_text())["parts"]
+            today = self.receipt_parts(u=u, published=args.output.resolve())
+            differing = []
+            for name in sorted(set(saved) | set(today)):
+                if saved.get(name) != today.get(name):
+                    differing.append(name)
+            if differing:
+                print(f"bias receipt: repeat: these parts differ from {receipt}: "
+                      f"{', '.join(differing)}", flush=True)
+            else:
+                print("bias receipt: match", flush=True)
+            return
         comm = None
         if args.mpi:
             from mpi4py import MPI
@@ -1895,6 +1994,15 @@ class BiasStudy:
                 self.plot_comparison(output)
                 if args.install:
                     install_study(output=output, published=Path(published))
+                    # the receipt of the installed records: run drivers
+                    # repeat the study only when a part differs from it
+                    parts = self.receipt_parts(u=u, published=Path(published))
+                    receipt = Path(published) / RECEIPT_NAME
+                    temporary = Path(published) / (RECEIPT_NAME + ".tmp")
+                    temporary.write_text(json.dumps({"parts": parts}, indent=2,
+                                                    sort_keys=True) + "\n")
+                    temporary.replace(receipt)
+                    print(f"Installed {receipt}", flush=True)
             return
         if comm is not None and args.bias_study in (
             "timing",

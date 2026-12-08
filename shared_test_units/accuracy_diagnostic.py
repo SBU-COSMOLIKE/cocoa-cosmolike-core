@@ -1,4 +1,12 @@
-"""Measure numerical settings at a fixed survey point against a common reference."""
+"""Measure numerical settings at a fixed survey point against a common reference.
+
+The published diagnosis carries a receipt (receipt.json in the published
+folder, written by --install with --native-selection): the digests of
+everything the diagnosis is computed from (diagnostic_receipt_parts).
+--check-receipt compares them with today's and prints "cost receipt:
+match" or "cost receipt: repeat" with the parts that differ; a test driver
+runs the diagnosis only after "repeat".
+"""
 import argparse
 from contextlib import chdir
 from copy import deepcopy
@@ -615,6 +623,134 @@ def plot_diagnostic(directory):
         plt.close(fig)
 
 
+# The receipt of a published diagnosis, next to its files.
+RECEIPT_NAME = "receipt.json"
+
+
+def diagnostic_receipt_parts(
+    u,  # project interface; its tests folder locates Cocoa and the project
+    seed,  # saved broad-point seed of the target (None: the default, 191)
+    native_selection,  # the native selection table the refinement reads
+    extended=True,  # the extended grid of the project's diagnose command
+):
+    """Return the digest of every part the published diagnosis is computed from.
+
+    No model is built. The parts:
+      store_identity     = the source files of the computation (CosmoLike,
+                           Cobaya, CAMB, the likelihood, the interface and
+                           the data) and the model physics (params, prior,
+                           theory options; reference_store.physics_digest);
+      numerical_settings = the resolved likelihood block and CAMB
+                           extra_args of the example (after Cobaya's
+                           update_info), the MCMC baseline of the grid;
+      points             = the target and the ten timing points (names and
+                           values; reference_store.points_digest);
+      native_selection   = the bytes of the native selection table;
+      grid               = the case grid (_settings), the seed, the local
+                           factors of the refinement and the limit.
+    Test scripts, thread counts and timings are not parts: they change no
+    computed number.
+
+    Arguments:
+      u = the project's cocoa_test_utils module.
+      seed = the target seed, or None for the default.
+      native_selection = path of native_integration_selection.txt.
+      extended = True for the extended grid (lsst_y1's diagnose).
+
+    Returns:
+      dict {part name: SHA-256 digest}.
+    """
+    from . import reference_store
+
+    inputs = argparse.Namespace(
+        config=None,
+        point=None,
+        timing_points=None,
+        seed=seed,
+        reference_overrides=None,
+    )
+    (
+        info,
+        like,
+        target,
+        timing,
+        cases,
+        _,
+        _,
+        _,
+    ) = _read_inputs(u=u, args=inputs, extended=extended)
+    tests = Path(u.TESTS_DIR).resolve()
+    cocoa_root = tests.parents[2]
+    numerical = {
+        "likelihood": info["likelihood"][like],
+        "camb": info["theory"]["camb"]["extra_args"],
+    }
+    grid = {
+        "cases": cases,
+        "seed": 191 if seed is None else seed,
+        "extended": extended,
+        "anchor_local_factor": getattr(u, "ACCURACY_DIAGNOSTIC_ANCHOR_LOCAL_FACTOR", None),
+        "finer_local_factor": getattr(u, "ACCURACY_DIAGNOSTIC_FINER_LOCAL_FACTOR", None),
+        "limit": float(u.CHI2_TOLERANCE),
+    }
+    identity = {
+        "computation_sources_sha256": diagnostic_computation_identity(u=u),
+        "physics_sha256": reference_store.physics_digest(info=info, cocoa_root=cocoa_root),
+    }
+    portable_numerical = reference_store.portable(value=numerical, cocoa_root=cocoa_root)
+    portable_grid = reference_store.portable(value=grid, cocoa_root=cocoa_root)
+    return {
+        "store_identity": reference_store.canonical_digest(value=identity),
+        "numerical_settings": reference_store.canonical_digest(value=portable_numerical),
+        "points": reference_store.points_digest(points=[target, *timing]),
+        "native_selection": sha256(Path(native_selection).read_bytes()).hexdigest(),
+        "grid": reference_store.canonical_digest(value=portable_grid),
+    }
+
+
+def check_diagnostic_receipt(
+    u,  # project interface
+    seed,  # saved broad-point seed of the target (None: 191)
+    native_selection,  # the native selection table the refinement reads
+    published,  # folder of the published diagnosis
+    extended=True,  # the extended grid of the project's diagnose command
+):
+    """Print whether the published diagnosis was computed from today's parts.
+
+    Arguments:
+      u = the project's cocoa_test_utils module.
+      seed = the target seed, or None.
+      native_selection = path of native_integration_selection.txt.
+      published = the published folder holding receipt.json.
+      extended = as in diagnostic_receipt_parts.
+
+    Returns:
+      0. The printed line is "cost receipt: match" when every part of the
+      receipt equals today's, else "cost receipt: repeat: <reason>".
+    """
+    path = Path(published) / RECEIPT_NAME
+    if not path.is_file():
+        print(f"cost receipt: repeat: {path} does not exist", flush=True)
+        return 0
+    saved = json.loads(path.read_text())["parts"]
+    today = diagnostic_receipt_parts(
+        u=u,
+        seed=seed,
+        native_selection=native_selection,
+        extended=extended,
+    )
+    differing = []
+    for name in sorted(set(saved) | set(today)):
+        if saved.get(name) != today.get(name):
+            differing.append(name)
+    if differing:
+        print(f"cost receipt: repeat: these parts differ from {path}: "
+              f"{', '.join(differing)}", flush=True)
+    else:
+        print("cost receipt: match", flush=True)
+    return 0
+
+
 # The files of a completed diagnosis that a project publishes (its
 # README links them): the record, the vectors, the reference stability
 # and the figure diagnose --replot draws.
@@ -629,6 +765,8 @@ PUBLISHED_FILES = (
 def install_diagnostic(
     directory,  # folder of a completed diagnosis (--output or --refine-from run)
     published,  # folder of the published records
+    receipt_parts=None,  # diagnostic_receipt_parts of today, or None (no receipt)
+    identity=None,  # diagnostic_computation_identity of today, with receipt_parts
 ):
     """Copy a completed diagnosis into the project's published folder.
 
@@ -639,10 +777,19 @@ def install_diagnostic(
     finer reference; a folder without it publishes the other files and
     removes nothing.
 
+    With receipt_parts, the receipt (receipt.json) is written after the
+    files: {"parts": receipt_parts}. The diagnosis must have been computed
+    with today's sources (its record's computation_identity equals
+    identity), so the receipt never names parts the files did not come
+    from.
+
     Arguments:
       directory = the completed diagnosis folder.
       published = the published folder, for example
                   projects/<project>/tests/data_vector/figures/accuracy_diagnostic.
+      receipt_parts = diagnostic_receipt_parts() of today, or None.
+      identity = diagnostic_computation_identity() of today (with
+                 receipt_parts).
 
     Returns:
       0. Each copied file prints "Installed" with "CHANGED" when its
@@ -651,7 +798,8 @@ def install_diagnostic(
     Raises:
       FileNotFoundError when complete.rc, diagnostic.json, vectors.npz
       or accuracy_cost.png is missing; ValueError when complete.rc does
-      not hold 0.
+      not hold 0, or when receipt_parts is given and the diagnosis has
+      another computation identity than today's.
     """
     import shutil
 
@@ -670,6 +818,13 @@ def install_diagnostic(
             raise FileNotFoundError(
                 f"{directory} lacks {name}; run diagnose --replot {directory} "
                 "for the figure, or rerun the diagnosis.")
+    if receipt_parts is not None:
+        computed = json.loads((directory / "diagnostic.json").read_text())
+        if computed.get("computation_identity") != identity:
+            raise ValueError(
+                f"{directory} was computed with other sources (its "
+                "computation_identity differs from today's); rerun the "
+                "diagnosis before installing it with a receipt.")
     published.mkdir(parents=True, exist_ok=True)
     for name in names:
         source = directory / name
@@ -679,6 +834,13 @@ def install_diagnostic(
             state = "unchanged"
         shutil.copyfile(source, target)
         print(f"Installed {target} ({state})", flush=True)
+    if receipt_parts is not None:
+        receipt = published / RECEIPT_NAME
+        temporary = published / (RECEIPT_NAME + ".tmp")
+        temporary.write_text(json.dumps({"parts": receipt_parts}, indent=2,
+                                        sort_keys=True) + "\n")
+        temporary.replace(receipt)
+        print(f"Installed {receipt}", flush=True)
     return 0
 
 
@@ -702,9 +864,27 @@ def _main(u, argv, *, extended=False, mpi_comm=None):
     parser.add_argument("--mpi", action="store_true", help="Distribute complete configurations across MPI ranks; retain ten sequential timing rows")
     parser.add_argument("--install", type=Path, help="Copy a completed diagnosis (after --replot) into the published folder; no model calls")
     parser.add_argument("--published", type=Path, help="Published folder for --install (default <project>/tests/data_vector/figures/accuracy_diagnostic)")
+    parser.add_argument("--recompute-references", action="store_true", help="With --refine-from: measure the finer grids again and rewrite their reference-store entries")
+    parser.add_argument("--check-receipt", action="store_true", help="Print whether the published receipt matches today's computation (needs --native-selection; no model calls)")
     args = parser.parse_args(argv)
     args.mpi_comm = mpi_comm
     root = mpi_comm is None or 0 == mpi_comm.Get_rank()
+    if args.recompute_references and args.refine_from is None:
+        parser.error("--recompute-references requires --refine-from")
+    published = args.published
+    if published is None:
+        published = Path(u.TESTS_DIR) / "data_vector" / "figures" / "accuracy_diagnostic"
+    if args.check_receipt:
+        if args.native_selection is None or mpi_comm is not None:
+            parser.error("--check-receipt needs --native-selection and one process")
+        check_diagnostic_receipt(
+            u=u,
+            seed=args.seed,
+            native_selection=args.native_selection,
+            published=published,
+            extended=extended,
+        )
+        return
     if args.replot:
         if root:
             plot_diagnostic(args.replot)
@@ -712,10 +892,23 @@ def _main(u, argv, *, extended=False, mpi_comm=None):
     if args.install is not None:
         if mpi_comm is not None:
             parser.error("--install copies files; run it in one process")
-        published = args.published
-        if published is None:
-            published = Path(u.TESTS_DIR) / "data_vector" / "figures" / "accuracy_diagnostic"
-        install_diagnostic(directory=args.install, published=published)
+        # with --native-selection the install also writes the receipt
+        receipt_parts = None
+        identity = None
+        if args.native_selection is not None:
+            receipt_parts = diagnostic_receipt_parts(
+                u=u,
+                seed=args.seed,
+                native_selection=args.native_selection,
+                extended=extended,
+            )
+            identity = diagnostic_computation_identity(u=u)
+        install_diagnostic(
+            directory=args.install,
+            published=published,
+            receipt_parts=receipt_parts,
+            identity=identity,
+        )
         return
     if args.published is not None:
         parser.error("--published requires --install")

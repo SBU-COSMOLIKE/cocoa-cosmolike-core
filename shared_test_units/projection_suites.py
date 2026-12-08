@@ -4140,75 +4140,43 @@ def _check_native_threads(
         raise RuntimeError(f"Expected one thread per BLAS pool, observed {blas}.")
 
 
-def _native_trial(
+def _native_trial_info(
     u,  # project test inputs and native interface
     config,  # example key and intrinsic-alignment model of this family
     expected_camb,  # all CAMB extra_args in the ordinary survey example
-    family,  # one of the project's probe and IA labels
-    setting,  # one row of NATIVE_CANDIDATES, or NATIVE_REFERENCE
-    points,  # the (seed, point) pairs of _native_points
-    stored_grids,  # {(seed, field, nonlinear): grid} shared by the trials of the family
-    expected_precision,  # None in the first trial, else its masked C^-1
-    *,
+    setting,  # one value per key in keys
     inputs=None,  # optional pair of survey model configuration and warm-up point
-    expected_threads=int(NATIVE_TIMING_THREADS),  # desired OpenMP team size
-    timing_count=None,  # number of changing points in the mean native time
-    projection_controls=None,  # record the instantiated likelihood settings across trials
-    settings_readback=None,  # optional record of instantiated numerical settings
-    keys=NATIVE_KEYS,  # controls represented by setting, including optional CMB-lensing terms
+    keys=NATIVE_KEYS,  # controls represented by setting
 ):
-    """Evaluate one likelihood at all supplied points with one quadrature setting.
+    """Return the Cobaya input of one native trial, before any model is built.
 
-    The model uses the family's frozen configuration or its supplied
-    Fisher benchmark with the requested integration controls set.
-    One fiducial evaluation fills the caches. Cobaya excludes that first
-    call from its mean over the subsequent points. The checks, in order:
-      1. the likelihood applied all requested values;
-      2. the masked inverse covariance equals the first trial's, so every
-         trial is scored with the same metric;
-      3. CAMB handed every trial bit-identical P(k, z) grids
-         (_check_power_grids), so the distance measures the native
-         quadrature alone;
-      4. the vector read back through the interface reproduces the chi2
-         the likelihood scored, so the scored vector is the one compared.
+    The input is the family's frozen configuration (or the supplied
+    inputs[0]) with the non-Limber cap and early exits of the class yaml
+    (or of the supplied block) and the requested native controls. The
+    CAMB block must equal the ordinary example's and hold the scan's
+    CAMB settings (u.NATIVE_SCAN_CAMB). _native_trial builds its model
+    from this input; _native_reference_key identifies a stored reference
+    by it.
 
     Arguments:
       u = project test inputs and compiled interface binding.
-      config = the family's example key and intrinsic-alignment choice;
-               space="cluster" selects the joint cluster vector and covariance.
+      config = the family's example key and intrinsic-alignment choice.
       expected_camb = the ordinary example's complete CAMB extra_args.
-      family  = one of the project's probe and IA labels.
       setting = one value per key in keys.
-      points  = the (seed, point) pairs of _native_points.
-      stored_grids = {(seed, field, nonlinear): grid}, shared by the trials of
-                     one family.
-      expected_precision = None in the family's first trial, else the
-                     masked inverse covariance that trial returned.
-      inputs = optional (configuration, warm-up point) for a family whose
-               Fisher calibration samples parameters fixed in the example.
-      expected_threads = OpenMP thread count to check after evaluations.
-      timing_count = time the first such number of points, or all if omitted.
-      projection_controls = optional dictionary for recording and checking
-                            the instantiated non-Limber controls across trials.
-      settings_readback = optional dictionary filled with the instantiated
-                          native controls, CAMB arguments and precision digest.
+      inputs = optional (configuration, warm-up point).
+      keys = the native controls of setting.
 
     Returns:
-      (vectors, seconds, precision):
-        vectors   = array (n_points, n_data), the theory vectors (masked rows 0);
-        seconds   = mean CosmoLike time per evaluation after the warm-up
-                    [s] (Cobaya's likelihood timer; CAMB is a separate
-                    component and is not included);
-        precision = the masked inverse covariance (n_data, n_data), masked
-                    rows and columns zero.
+      (info, like_name, nonlimber): the Cobaya input (a new dict), the
+      likelihood name and the (cap, gg tolerance, gs tolerance) of
+      NATIVE_NONLIMBER_KEYS the trial runs with.
 
     Raises:
-      AssertionError from any check above, or on a non-finite posterior.
+      ValueError when the CAMB block differs from the ordinary source or
+      from u.NATIVE_SCAN_CAMB.
     """
-    import time
-    import numpy as np
+    from copy import deepcopy
 
-    ci = _interface(u)
     example = config["example"]
     like_name = u.EXAMPLES[example]["likelihood"]
     if inputs is None:
@@ -4217,7 +4185,6 @@ def _native_trial(
             tatt=config["tatt"],
         )
     else:
-        from copy import deepcopy
         info = deepcopy(inputs[0])
     arguments = info["theory"]["camb"]["extra_args"]
     if arguments != expected_camb:
@@ -4255,6 +4222,229 @@ def _native_trial(
         strict=True,
     ):
         block[key] = value
+    return info, like_name, nonlimber
+
+
+def _native_reference_key(
+    store,  # reference_store context of the project
+    u,  # project test inputs and native interface
+    config,  # example key and intrinsic-alignment model of this family
+    expected_camb,  # all CAMB extra_args in the ordinary survey example
+    family,  # one of the project's probe and IA labels
+    setting,  # one value per key in keys
+    points,  # the (row id, point) pairs the trial evaluates
+    inputs=None,  # optional pair of survey model configuration and warm-up point
+    keys=NATIVE_KEYS,  # controls represented by setting
+):
+    """Return the reference-store key of one native trial.
+
+    The setting of the key is the resolved trial input (Cobaya's
+    update_info fills every default of the likelihood class): its
+    likelihood block and CAMB extra_args. The physics digest covers its
+    params, prior and other theory options (reference_store.physics_digest).
+    The name holds the likelihood, the family and the native setting, so
+    every caller that evaluates the same trial (the focused selection and
+    the focused pytest check) shares one entry.
+
+    Arguments:
+      store = the store context.
+      u, config, expected_camb, setting, inputs, keys = as in
+        _native_trial_info.
+      family = the probe and IA label.
+      points = the (row id, point) pairs; only the points enter the key.
+
+    Returns:
+      the key dict of reference_store.reference_key.
+    """
+    from copy import deepcopy
+    from cobaya.input import update_info
+    from . import reference_store
+
+    (
+        info,
+        like_name,
+        _,
+    ) = _native_trial_info(
+        u=u,
+        config=config,
+        expected_camb=expected_camb,
+        setting=setting,
+        inputs=inputs,
+        keys=keys,
+    )
+    resolved = update_info(deepcopy(info))
+    numerical = {
+        "likelihood": resolved["likelihood"][like_name],
+        "camb": resolved["theory"]["camb"]["extra_args"],
+    }
+    evaluated = []
+    for _, point in points:
+        evaluated.append(point)
+    return reference_store.reference_key(
+        context=store,
+        name=f"native/{like_name}/{family}/{_native_setting_text(setting=setting)}",
+        setting=numerical,
+        points=evaluated,
+        physics_sha256=reference_store.physics_digest(
+            info=resolved,
+            cocoa_root=store["cocoa_root"],
+        ),
+    )
+
+
+def _stored_native_trial(
+    store,  # reference_store context, or None to evaluate without a store
+    setting,  # one value per native key
+    expected_precision,  # None in the first trial, else its masked C^-1
+    common,  # the other keyword arguments of _native_trial
+):
+    """Return a reference trial from the store, or evaluate it and store it.
+
+    With no store this is _native_trial. With a store, the key of the
+    trial (_native_reference_key) is looked up; a stored entry is reused
+    (_native_trial with stored=entry checks its precision digest, mask and
+    row count), otherwise the trial is evaluated and its vectors are
+    written into the store. Call it in one process only: it writes.
+
+    Arguments:
+      store = the store context, or None.
+      setting = the native setting of the trial.
+      expected_precision = as in _native_trial.
+      common = dict of the other _native_trial arguments ("u", "config",
+               "expected_camb", "family", "points", "stored_grids" and,
+               when given, "inputs", "expected_threads", "keys").
+
+    Returns:
+      (vectors, seconds, precision) as _native_trial; seconds is NaN for
+      a reused entry.
+    """
+    from . import reference_store
+
+    if store is None:
+        return _native_trial(
+            setting=setting,
+            expected_precision=expected_precision,
+            **common,
+        )
+    key = _native_reference_key(
+        store=store,
+        u=common["u"],
+        config=common["config"],
+        expected_camb=common["expected_camb"],
+        family=common["family"],
+        setting=setting,
+        points=common["points"],
+        inputs=common.get("inputs"),
+        keys=common.get("keys", NATIVE_KEYS),
+    )
+    entry = reference_store.lookup(context=store, key=key)
+    print(f"  {common['family']} {setting}: reference store: {key['reason']}", flush=True)
+    vectors, seconds, precision = _native_trial(
+        setting=setting,
+        expected_precision=expected_precision,
+        stored=entry,
+        **common,
+    )
+    if entry is None:
+        reference_store.save(
+            context=store,
+            key=key,
+            vectors=vectors,
+            precision=precision,
+            mask=reference_store.mask_from_precision(precision=precision),
+        )
+    return vectors, seconds, precision
+
+
+def _native_trial(
+    u,  # project test inputs and native interface
+    config,  # example key and intrinsic-alignment model of this family
+    expected_camb,  # all CAMB extra_args in the ordinary survey example
+    family,  # one of the project's probe and IA labels
+    setting,  # one row of NATIVE_CANDIDATES, or NATIVE_REFERENCE
+    points,  # the (seed, point) pairs of _native_points
+    stored_grids,  # {(seed, field, nonlinear): grid} shared by the trials of the family
+    expected_precision,  # None in the first trial, else its masked C^-1
+    *,
+    inputs=None,  # optional pair of survey model configuration and warm-up point
+    expected_threads=int(NATIVE_TIMING_THREADS),  # desired OpenMP team size
+    timing_count=None,  # number of changing points in the mean native time
+    projection_controls=None,  # record the instantiated likelihood settings across trials
+    settings_readback=None,  # optional record of instantiated numerical settings
+    keys=NATIVE_KEYS,  # controls represented by setting, including optional CMB-lensing terms
+    stored=None,  # reference_store entry of this trial, or None to evaluate
+):
+    """Evaluate one likelihood at all supplied points with one quadrature setting.
+
+    The model uses the family's frozen configuration or its supplied
+    Fisher benchmark with the requested integration controls set.
+    One fiducial evaluation fills the caches. Cobaya excludes that first
+    call from its mean over the subsequent points. The checks, in order:
+      1. the likelihood applied all requested values;
+      2. the masked inverse covariance equals the first trial's, so every
+         trial is scored with the same metric;
+      3. CAMB handed every trial bit-identical P(k, z) grids
+         (_check_power_grids), so the distance measures the native
+         quadrature alone;
+      4. the vector read back through the interface reproduces the chi2
+         the likelihood scored, so the scored vector is the one compared.
+
+    Arguments:
+      u = project test inputs and compiled interface binding.
+      config = the family's example key and intrinsic-alignment choice;
+               space="cluster" selects the joint cluster vector and covariance.
+      expected_camb = the ordinary example's complete CAMB extra_args.
+      family  = one of the project's probe and IA labels.
+      setting = one value per key in keys.
+      points  = the (seed, point) pairs of _native_points.
+      stored_grids = {(seed, field, nonlinear): grid}, shared by the trials of
+                     one family.
+      expected_precision = None in the family's first trial, else the
+                     masked inverse covariance that trial returned.
+      inputs = optional (configuration, warm-up point) for a family whose
+               Fisher calibration samples parameters fixed in the example.
+      expected_threads = OpenMP thread count to check after evaluations.
+      timing_count = time the first such number of points, or all if omitted.
+      projection_controls = optional dictionary for recording and checking
+                            the instantiated non-Limber controls across trials.
+      settings_readback = optional dictionary filled with the instantiated
+                          native controls, CAMB arguments and precision digest.
+      stored = an entry of the project's reference store
+               (reference_store.lookup) holding this trial's vectors. The
+               model is still built and checks 1 and 2 run, and the stored
+               precision digest, mask and row count must match the model
+               (reference_store.check_entry); then the stored vectors are
+               returned without any evaluation, and seconds is NaN.
+
+    Returns:
+      (vectors, seconds, precision):
+        vectors   = array (n_points, n_data), the theory vectors (masked rows 0);
+        seconds   = mean CosmoLike time per evaluation after the warm-up
+                    [s] (Cobaya's likelihood timer; CAMB is a separate
+                    component and is not included);
+        precision = the masked inverse covariance (n_data, n_data), masked
+                    rows and columns zero.
+
+    Raises:
+      AssertionError from any check above, or on a non-finite posterior.
+    """
+    import time
+    import numpy as np
+
+    ci = _interface(u)
+    (
+        info,
+        like_name,
+        nonlimber,
+    ) = _native_trial_info(
+        u=u,
+        config=config,
+        expected_camb=expected_camb,
+        setting=setting,
+        inputs=inputs,
+        keys=keys,
+    )
+    example = config["example"]
     _check_fixed_physics(info)
     print(f"  {family}: building the model at {setting} ...", flush=True)
     start = time.time()
@@ -4291,6 +4481,20 @@ def _native_trial(
         )
         if expected_precision is not None:
             np.testing.assert_array_equal(precision, expected_precision)
+        if stored is not None:
+            # a stored reference: the model was built only to check that
+            # the entry belongs to this precision, mask and point count
+            from .reference_store import check_entry, mask_from_precision
+
+            check_entry(
+                entry=stored,
+                precision=precision,
+                mask=mask_from_precision(precision=precision),
+                count=len(points),
+            )
+            print(f"  {family} {setting}: stored vectors {stored['file']} reused",
+                  flush=True)
+            return np.array(stored["vectors"], dtype="float64"), float("nan"), precision
         if settings_readback is not None:
             import hashlib
 
@@ -4989,7 +5193,18 @@ def _native_mpi_trials(
     expected_threads=int(NATIVE_TIMING_THREADS),  # fixed team size for each trial
     keys=NATIVE_KEYS,  # integration controls in every setting
     inputs_factory=None,  # optional project factory for live survey inputs
+    stored_finer=None,  # {family: reference_store entry or None} of the last setting
 ):
+    """Run the native trials of every family and setting over MPI ranks.
+
+    Task t (families outer, settings inner) runs on rank t % size. With
+    stored_finer, the last setting of a family (the finer reference) that
+    has a stored entry is not evaluated: _native_trial checks the entry
+    against the model and returns its vectors.
+
+    Returns:
+      on rank 0, _collect_native_mpi_trials of every task; None elsewhere.
+    """
     from .freeze import _read_freeze_source
 
     rank = comm.Get_rank()
@@ -5005,6 +5220,9 @@ def _native_mpi_trials(
             if rank == task % size:
                 grids = {}
                 controls = {}
+                stored = None
+                if stored_finer is not None and len(settings) - 1 == setting_index:
+                    stored = stored_finer.get(family)
                 vectors, elapsed, precision = _native_trial(
                     u=u,
                     config=config,
@@ -5019,6 +5237,7 @@ def _native_mpi_trials(
                     expected_threads=expected_threads,
                     keys=keys,
                     inputs=None if inputs_factory is None else inputs_factory(config),
+                    stored=stored,
                 )
                 grid_digests = {}
                 for key, arrays in grids.items():
@@ -5076,6 +5295,9 @@ def _collect_native_mpi_trials(
             if family != record["family"] or setting_index != record["setting_index"]:
                 raise RuntimeError("Native MPI trial order differs from the requested scan.")
             for key in ("precision_digest", "grid_digests", "controls"):
+                # a stored trial evaluated no point, so it has no CAMB grids
+                if "grid_digests" == key and not record[key]:
+                    continue
                 if record[key] != reference[key]:
                     raise RuntimeError(f"{family}: native MPI precision, CAMB grids or controls differ.")
             means.append(record["vectors"])
@@ -5083,6 +5305,70 @@ def _collect_native_mpi_trials(
             task += 1
         results[family] = (means, times, reference["precision"], reference["controls"])
     return results
+
+
+def _native_scan_finer_store(
+    u,  # project inputs and survey interface
+    families,  # example, IA flag and label for each survey probe
+    finer_setting,  # the finer reference quadrature
+    points,  # the (seed, point) pairs of the scan
+    keys,  # native controls of every setting
+    inputs_factory,  # optional project factory for live survey inputs
+    producer,  # project script that runs the scan
+    recompute,  # True computes every finer reference again
+):
+    """Open the reference store and look up the finer reference of each family.
+
+    Run it on one process (MPI rank 0): opening the store hashes the
+    computation sources, and only this process writes entries.
+
+    Arguments:
+      u, families, keys, inputs_factory = as in native_integration_suite.
+      finer_setting = the finer reference quadrature.
+      points = the (seed, point) pairs the scan evaluates.
+      producer = path of the project script, recorded in the manifest.
+      recompute = True turns every lookup into a miss.
+
+    Returns:
+      (store, keys_by_family, entries_by_family): the store context, the
+      key of each family's finer reference and its stored entry (None
+      when it is evaluated in this run).
+    """
+    from . import reference_store
+    from .freeze import _read_freeze_source
+
+    store = reference_store.open_store(
+        tests_dir=u.TESTS_DIR,
+        producer=producer,
+        recompute=recompute,
+    )
+    keys_by_family = {}
+    entries_by_family = {}
+    for family in families:
+        config = families[family]
+        source = _read_freeze_source(
+            project_dir=os.path.dirname(u.TESTS_DIR),
+            source=u.EXAMPLES[config["example"]]["provenance"],
+        )
+        inputs = None
+        if inputs_factory is not None:
+            inputs = inputs_factory(config)
+        key = _native_reference_key(
+            store=store,
+            u=u,
+            config=config,
+            expected_camb=source["theory"]["camb"]["extra_args"],
+            family=family,
+            setting=finer_setting,
+            points=points,
+            inputs=inputs,
+            keys=keys,
+        )
+        keys_by_family[family] = key
+        entries_by_family[family] = reference_store.lookup(context=store, key=key)
+        print(f"  {family} finer {finer_setting}: reference store: {key['reason']}",
+              flush=True)
+    return store, keys_by_family, entries_by_family
 
 
 def native_integration_suite(
@@ -5097,6 +5383,7 @@ def native_integration_suite(
     keys=NATIVE_KEYS,  # global level and probe-specific integration controls
     class_yamls=NATIVE_CLASS_YAMLS,  # likelihood defaults to print after the scan
     inputs_factory=None,  # optional project factory for live survey inputs
+    reference_producer=None,  # project script that uses the reference store, or None
 ):
     """Build the project's native projection quadrature check.
 
@@ -5114,6 +5401,15 @@ def native_integration_suite(
       keys = one control name per value in every setting tuple.
       class_yamls = likelihood class defaults to report.
       inputs_factory = optional callable returning (resolved info, warm-up point).
+      reference_producer = path of the project script that runs the scan.
+                      When given (and finer_setting too), the finer
+                      reference of each family is reused from the project's
+                      reference store when its key matches and written into
+                      it otherwise; the class attribute
+                      recompute_references = True computes it again. The
+                      reference itself is always evaluated: its time is the
+                      unit of the time axis of the figure. None (the
+                      default) uses no store.
 
     Returns:
       A unittest class that writes broad-prior distances and timings and
@@ -5164,6 +5460,7 @@ def native_integration_suite(
         """
 
         native_output = None
+        recompute_references = False
 
         def test_native_integration_accuracy(self):
             """Report numerical errors without imposing tail settings on chains."""
@@ -5220,18 +5517,54 @@ def native_integration_suite(
                 settings = (*settings, finer_setting)
             points = None
             mpi_results = None
+            # the store of the finer references, opened by rank 0 only
+            store = None
+            finer_keys = {}
+            finer_entries = {}
+            use_store = reference_producer is not None and finer_setting is not None
             if comm is None:
                 if self.native_output is not None:
                     os.makedirs(directory, exist_ok=False)
                 points = select_points()
+                if use_store:
+                    (
+                        store,
+                        finer_keys,
+                        finer_entries,
+                    ) = _native_scan_finer_store(
+                        u=u,
+                        families=families,
+                        finer_setting=finer_setting,
+                        points=points,
+                        keys=keys,
+                        inputs_factory=inputs_factory,
+                        producer=reference_producer,
+                        recompute=self.recompute_references,
+                    )
             else:
                 try:
                     if 0 == comm.Get_rank():
                         if self.native_output is not None:
                             os.makedirs(directory, exist_ok=False)
                         points = select_points()
+                        if use_store:
+                            (
+                                store,
+                                finer_keys,
+                                finer_entries,
+                            ) = _native_scan_finer_store(
+                                u=u,
+                                families=families,
+                                finer_setting=finer_setting,
+                                points=points,
+                                keys=keys,
+                                inputs_factory=inputs_factory,
+                                producer=reference_producer,
+                                recompute=self.recompute_references,
+                            )
                     directory = comm.bcast(directory, root=0)
                     points = comm.bcast(points, root=0)
+                    finer_entries = comm.bcast(finer_entries, root=0)
                     mpi_results = _native_mpi_trials(
                         u=u,
                         families=families,
@@ -5240,6 +5573,7 @@ def native_integration_suite(
                         comm=comm,
                         keys=keys,
                         inputs_factory=inputs_factory,
+                        stored_finer=finer_entries if use_store else None,
                     )
                 except BaseException:
                     import traceback
@@ -5293,7 +5627,12 @@ def native_integration_suite(
                 if mpi_results is not None:
                     means, times, precision, projection_controls = mpi_results[family]
                 else:
-                    for setting in settings:
+                    for index, setting in enumerate(settings):
+                        # the finer reference (the last setting) may come
+                        # from the store
+                        stored = None
+                        if use_store and len(settings) - 1 == index:
+                            stored = finer_entries.get(family)
                         vectors, elapsed, precision = _native_trial(
                             u=u,
                             config=families[family],
@@ -5307,9 +5646,21 @@ def native_integration_suite(
                             projection_controls=projection_controls,
                             keys=keys,
                             inputs=None if inputs_factory is None else inputs_factory(families[family]),
+                            stored=stored,
                         )
                         means.append(vectors)
                         times.append(elapsed)
+                if use_store and finer_entries.get(family) is None:
+                    # a finer reference evaluated in this run enters the store
+                    from .reference_store import mask_from_precision, save
+
+                    save(
+                        context=store,
+                        key=finer_keys[family],
+                        vectors=means[-1],
+                        precision=precision,
+                        mask=mask_from_precision(precision=precision),
+                    )
 
                 reference_time = times[0]
                 reference_seconds.append(reference_time)
@@ -5442,6 +5793,11 @@ def native_integration_suite(
             for note in (finer_note, coverage_note):
                 if note:
                     header_lines.append(note.rstrip("\n"))
+            if use_store:
+                from .reference_store import usage_lines
+
+                for line in usage_lines(context=store):
+                    header_lines.append(line)
             header_lines.extend((
                 f"largest delta chi2 over {int(eligible.sum())} eligible points of each likelihood; time = "
                 "mean CosmoLike time per evaluation after one warm-up, "
@@ -5667,6 +6023,7 @@ def check_focused_native_accuracy(
     table_hash,  # pin of the saved full-coordinate table (payload or file digest)
     reference_setting=NATIVE_REFERENCE,  # quadrature used as the comparison reference
     finer_setting=None,  # independent refinement checking reference stability
+    store=None,  # reference_store context of the project, or None
 ):
     """Check the MCMC quadrature against level seven in the Fisher region.
 
@@ -5693,6 +6050,10 @@ def check_focused_native_accuracy(
         supplied, the saved record includes MCMC-to-finer and
         reference-to-finer distances on the same 25 points, and both
         must pass the same prediction-distance bound.
+      store = the project's reference store (reference_store.open_store):
+        the reference and finer trials are reused from it when their key
+        matches and written into it otherwise (_stored_native_trial).
+        None evaluates them.
 
     Returns:
       None. A failed comparison reports the original Fisher sample index.
@@ -5709,10 +6070,11 @@ def check_focused_native_accuracy(
     )
     indices = [row for row, _ in common["points"]]
     project = Path(u.TESTS_DIR).parent
-    reference, _, precision = _native_trial(
+    reference, _, precision = _stored_native_trial(
+        store=store,
         setting=reference_setting,
         expected_precision=None,
-        **common,
+        common=common,
     )
     model, _, _ = _native_trial(
         setting=ordinary,
@@ -5724,10 +6086,11 @@ def check_focused_native_accuracy(
     columns = [indices, scores]
     heading = "original_fisher_row mcmc_to_reference_delta_chi2"
     if finer_setting is not None:
-        finer, _, _ = _native_trial(
+        finer, _, _ = _stored_native_trial(
+            store=store,
             setting=finer_setting,
             expected_precision=precision,
-            **common,
+            common=common,
         )
         mcmc_finer = model - finer
         reference_finer = reference - finer
@@ -5739,6 +6102,13 @@ def check_focused_native_accuracy(
         assert np.isfinite(column).all() and np.all(0 <= column)
     output = project / "chains" / "native_integration"
     output.mkdir(parents=True, exist_ok=True)
+    # one header line per store entry the references came from
+    store_text = ""
+    if store is not None:
+        from .reference_store import usage_lines
+
+        for line in usage_lines(context=store):
+            store_text += line + "\n"
     np.savetxt(
         fname=output / f"focused_{family}.txt",
         X=np.column_stack(columns),
@@ -5747,6 +6117,7 @@ def check_focused_native_accuracy(
             f"{family}; {NATIVE_KEYS}\nMCMC baseline {ordinary}; "
             f"reference {reference_setting}; finer {finer_setting}\n"
             f"focused_nuisance_25.npz pin {table_hash}\n"
+            + store_text
             + heading
         ),
     )
@@ -5847,6 +6218,7 @@ def select_focused_native_setting(
     reference_setting,  # quadrature of the comparison reference
     finer_setting,  # independent refinement checking the reference
     output,  # new folder receiving the records
+    store=None,  # reference_store context of the project, or None
 ):
     """Select the MCMC native setting on the 25 focused points of one probe.
 
@@ -5885,6 +6257,11 @@ def select_focused_native_setting(
       reference_setting = the reference quadrature.
       finer_setting = the independent finer quadrature.
       output = folder for the records; it must not exist yet.
+      store = the project's reference store (reference_store.open_store):
+              the reference and finer trials of step 1 are reused from it
+              when their key matches and written into it otherwise
+              (_stored_native_trial); None evaluates them. The record
+              lists every entry used.
 
     Returns:
       the selected setting, a tuple in NATIVE_KEYS order.
@@ -5941,15 +6318,17 @@ def select_focused_native_setting(
         )
         if shipped is None:
             shipped = ordinary
-        reference, _, precision = _native_trial(
+        reference, _, precision = _stored_native_trial(
+            store=store,
             setting=reference_setting,
             expected_precision=None,
-            **common,
+            common=common,
         )
-        finer, _, _ = _native_trial(
+        finer, _, _ = _stored_native_trial(
+            store=store,
             setting=finer_setting,
             expected_precision=precision,
-            **common,
+            common=common,
         )
         difference = reference - finer
         # one delta chi2 per point: row-wise (d P d) of the difference rows
@@ -6039,6 +6418,11 @@ def select_focused_native_setting(
         lines.append(
             f"# reference to finer, largest delta chi2: {family} "
             f"{float(np.max(stability[family])):.6g}")
+    if store is not None:
+        from .reference_store import usage_lines
+
+        for line in usage_lines(context=store):
+            lines.append("# " + line)
     lines.append(
         "# level m_ss m_gs m_gg family max_to_reference max_to_finer "
         "worst_fisher_row passes")

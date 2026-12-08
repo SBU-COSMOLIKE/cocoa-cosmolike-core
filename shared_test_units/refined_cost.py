@@ -3,6 +3,17 @@
 Retain saved target vectors and their timings. Measure a high-controls
 local-grid reference, an independently finer validation grid, and any missing
 native-selected cases at the same target and ten timing points.
+
+The finer validation grids (local x2 and, when the first reference does
+not stabilize, local x4 of the timed reference factor) serve only as the
+finer check, which reads no timing. Their target vectors come from the
+project's reference store (shared_test_units.reference_store) when an
+entry with the same key exists: the likelihood, the full resolved setting,
+the target point and the computation identity. Otherwise they are measured
+and written into the store. The timed reference itself is always measured:
+its times are the unit of the cost columns of the figure. A stored grid
+that has to become the timed reference is measured again with timings.
+--recompute-references measures every finer grid again.
 """
 
 import argparse
@@ -13,6 +24,7 @@ import json
 from math import ceil
 import os
 from pathlib import Path
+import sys
 
 import numpy as np
 
@@ -28,6 +40,7 @@ from .accuracy_diagnostic import (
     plot_diagnostic,
 )
 from .freeze import configure_nmodels_threads
+from . import reference_store
 
 
 LOCAL = ("integration_accuracy_ss", "integration_accuracy_gs", "integration_accuracy_gg")
@@ -317,6 +330,9 @@ def refine(
             second_factor = configured_finer
     unverified = args.unverified_reference
     third_factor = 2.0 * second_factor
+    # the finer grids come from the reference store when it holds them;
+    # an accuracy-only finer reference or an unverified run uses none
+    use_store = not unverified and not external_finer
     full_native = high_local(first_factor)
     full_native["likelihood"].update(native_changes["likelihood"])
     if root:
@@ -361,6 +377,81 @@ def refine(
     _check_rank_errors(mpi_comm=mpi_comm, error=error)
 
     available = {}
+    store = None
+    error = None
+    if root and use_store:
+        try:
+            store = reference_store.open_store(
+                tests_dir=u.TESTS_DIR,
+                producer=os.path.abspath(sys.argv[0]),
+                recompute=args.recompute_references,
+            )
+        except Exception as exc:
+            error = f"Cannot open the reference store: {type(exc).__name__}: {exc}"
+    _check_root_error(mpi_comm=mpi_comm, error=error)
+
+    def lookup_finer(
+        factor,  # common local multiplier of the finer grid
+    ):
+        """Look up the target vector of a finer grid on rank 0; share the answer.
+
+        Returns:
+          (key, entry): the store key and the stored entry, or (key, None)
+          when the grid is measured in this run; (None, None) on the
+          other ranks' key and when no store is used.
+        """
+        key = None
+        entry = None
+        error = None
+        if root and store is not None:
+            try:
+                trial = deepcopy(info)
+                change = high_local(factor)
+                trial["likelihood"][like].update(change["likelihood"])
+                trial["theory"]["camb"]["extra_args"].update(change["camb"])
+                key = reference_store.reference_key(
+                    context=store,
+                    name=f"accuracy_diagnostic/{like}/reference_local{factor:g}",
+                    setting={
+                        "likelihood": trial["likelihood"][like],
+                        "camb": trial["theory"]["camb"]["extra_args"],
+                    },
+                    points=[target],
+                    physics_sha256=reference_store.physics_digest(
+                        info=info,
+                        cocoa_root=store["cocoa_root"],
+                    ),
+                )
+                entry = reference_store.lookup(context=store, key=key)
+                print(f"Finer grid local×{factor:g}: reference store: {key['reason']}",
+                      flush=True)
+                if entry is not None:
+                    reference_store.check_entry(
+                        entry=entry,
+                        precision=metric,
+                        mask=reference_store.mask_from_precision(precision=metric),
+                        count=1,
+                    )
+            except Exception as exc:
+                error = f"Reference store lookup failed: {type(exc).__name__}: {exc}"
+        _check_root_error(mpi_comm=mpi_comm, error=error)
+        if mpi_comm is not None:
+            entry = mpi_comm.bcast(entry, root=0)
+        return key, entry
+
+    def store_finer(
+        key,  # lookup_finer key of the grid
+        result,  # (vector, readback, wall, native) of the measured grid
+    ):
+        """Write a measured finer grid into the reference store (rank 0)."""
+        if root and store is not None:
+            reference_store.save(
+                context=store,
+                key=key,
+                vectors=np.asarray(result[0], dtype=float)[None, :],
+                precision=metric,
+                mask=reference_store.mask_from_precision(precision=metric),
+            )
 
     def measure_many(requested):
         """Broadcast cache status, measure missing cases, and share verified results."""
@@ -446,8 +537,12 @@ def refine(
             measure_many({key: changes})
         return available[key]
 
+    second_key = None
+    second_entry = None
+    if use_store:
+        second_key, second_entry = lookup_finer(second_factor)
     independent = {f"reference_local{first_factor:g}": high_local(first_factor)}
-    if not unverified and not external_finer:
+    if use_store and second_entry is None:
         independent[f"reference_local{second_factor:g}"] = high_local(second_factor)
     if native_existing is None:
         independent["native_scan_setting"] = native_changes
@@ -461,10 +556,14 @@ def refine(
         second_reference = None
     elif external_finer:
         second_reference = external_second
+    elif second_entry is not None:
+        # a stored finer grid: its vector, without readback or timings
+        second_reference = (second_entry["vectors"][0], None, None, None)
     else:
         second_reference = measure(
             f"reference_local{second_factor:g}", high_local(second_factor)
         )
+        store_finer(key=second_key, result=second_reference)
     def distance(
         a,  # first masked target theory vector
         b,  # second masked target theory vector in the same data convention
@@ -499,9 +598,14 @@ def refine(
                 f"Accuracy-only local×{first_factor:g}→×{second_factor:g} "
                 f"reference drift {first_drift:g} exceeds {old['limit']:g}"
             )
-        third_reference = measure(
-            f"reference_local{third_factor:g}", high_local(third_factor)
-        )
+        third_key, third_entry = lookup_finer(third_factor)
+        if third_entry is not None:
+            third_reference = (third_entry["vectors"][0], None, None, None)
+        else:
+            third_reference = measure(
+                f"reference_local{third_factor:g}", high_local(third_factor)
+            )
+            store_finer(key=third_key, result=third_reference)
         second_drift = distance(second_reference[0], third_reference[0])
         if second_drift >= old["limit"]:
             raise RuntimeError(
@@ -510,6 +614,12 @@ def refine(
                 f"{second_factor:g}→{third_factor:g} {second_drift:g}"
             )
         factor = second_factor
+        if second_reference[2] is None:
+            # a stored grid becomes the timed reference: its times are the
+            # unit of the cost columns, so it is measured with timings
+            second_reference = measure(
+                f"reference_local{second_factor:g}", high_local(second_factor)
+            )
         reference = second_reference
         finer = third_reference
         drift = second_drift
@@ -608,7 +718,7 @@ def refine(
         "node_count_per_rule": ceil(8192 * factor),
         "finer_node_count_per_rule": None if unverified else ceil(8192 * finer_factor),
         "finer_omp_threads": None if unverified else accuracy_only_threads if external_finer else 4,
-        "finer_timing_measured": not external_finer and not unverified,
+        "finer_timing_measured": not unverified and finer[2] is not None,
         "cross_thread_anchor_delta_chi2": cross_thread_drift,
         "previous_local1_to_local4_delta_chi2": distance(vectors["reference"], reference[0]),
         "converged": not unverified,
@@ -624,6 +734,8 @@ def refine(
         "high_controls_case_name": high_name,
     }
     record["reprocessing_sha256"] = fingerprint
+    # every reference-store entry of the finer grids, reused or written
+    record["reference_store"] = [] if store is None else store["used"]
     if unverified:
         passed = []
         record["discordant_reference_verdicts"] = None

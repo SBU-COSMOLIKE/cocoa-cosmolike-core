@@ -302,6 +302,7 @@ and handle their saved outputs. [Package entry point](__init__.py)
 | [fisher.py](fisher.py) | Derivatives, baseline Fisher information, noise estimates and bounded samples. |
 | [emulator.py](emulator.py) | Matched theory predictions, reference archives and FoM stage selection. |
 | [freeze.py](freeze.py) | Creating reference configurations, data, statistics and manifests. |
+| [reference_store.py](reference_store.py) | Storing refined reference data vectors and reusing them when their key (likelihood, setting, points, computation identity) matches. |
 | [figures.py](figures.py) | Plots photo-z and accuracy comparisons. Computes shear responses to matter-power scales and redraws them from saved arrays. |
 
 # Checking the shared code itself <a name="core_tests"></a>
@@ -329,6 +330,8 @@ python -m pytest shared_test_units/tests/test_*.py
 | [test_freeze.py](tests/test_freeze.py) | Preservation of declared physical settings when writing a reference configuration. |
 | [test_hybrid_sampling.py](tests/test_hybrid_sampling.py) | Hybrid-theory selection, sampler outputs and checkpoint handling. |
 | [test_matter_emulator_draws.py](tests/test_matter_emulator_draws.py) | Eligibility of sampled cosmologies and the accuracy settings used to evaluate them. |
+| [test_reference_store.py](tests/test_reference_store.py) | When a stored reference is reused or computed again: each key part, Git LFS pointers, changed numbers and atomic writes. |
+| [test_interpreter_guard.py](tests/test_interpreter_guard.py) | No test driver or script launches the Conda interpreter (`$CONDA_PREFIX/bin/python`) instead of the `.local` virtual environment's `python`. |
 | [test_threads.py](tests/test_threads.py) | Thread settings in fresh Python processes and serial access to independent utilities. |
 
 **Step :three:** To check native FFT lengths, run the standalone driver

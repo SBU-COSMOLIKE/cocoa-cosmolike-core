@@ -15,7 +15,7 @@ emulator.draw_matter_emulator_focused_points): 13 rows inside the joint
 fixed seed. This module only writes the draw in the four formats the
 readers expect:
   - focused_25_joint.txt   every benchmark coordinate, one row per point
-                           (E5, test_emul2, the native and borrowed checks);
+                           (E5, test_emul2 and the native checks);
   - focused_25.txt         the cosmological columns only (the Fisher
                            names the survey likelihood does not declare
                            in its params block, in the Fisher order);
