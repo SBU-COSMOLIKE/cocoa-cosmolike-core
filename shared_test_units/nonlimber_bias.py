@@ -13,11 +13,14 @@ refreshes the 25 + 25 points and the comparison without a copy step:
       fill the new folder NEW with the published Fisher inputs (every file
       but the points, the comparison and the radial records), then draw;
   --bias-study compare --output NEW [--mpi]
-      compare the engines at the new points;
+      compare the engines at the new points, at the study cap and at
+      every cap of BiasStudy.compare_caps (or of --compare-cap);
   --bias-study redraw-comparison --output NEW --install
-      draw the figure, then copy bias_points.npz and
-      bias_comparison.{json,npz,pdf,png} into the published folder, and
-      write its receipt (receipt.json: BiasStudy.receipt_parts);
+      draw the figures (one per cap), then copy bias_points.npz,
+      bias_comparison.{json,npz,pdf,png} and the figures of the other
+      caps (bias_comparison_cap<cap>.{pdf,png}) into the published
+      folder, and write its receipt (receipt.json:
+      BiasStudy.receipt_parts);
   --bias-study check-receipt --output PUBLISHED
       no model: print "bias receipt: match" when every part of the
       published receipt equals today's, else "bias receipt: repeat" with
@@ -58,6 +61,9 @@ STUDY_POINT_RECORDS = (
 # The records --install publishes (the radial stage is optional and keeps
 # its own published records until it is rerun).
 STUDY_INSTALLED = STUDY_POINT_RECORDS[:5]
+# The figure of each compared cap other than the study cap: written by
+# compare, published by --install (cap_figures lists them).
+CAP_FIGURE_PREFIX = "bias_comparison_cap"
 # The receipt of the published study, next to its records.
 RECEIPT_NAME = "receipt.json"
 # The configurations the study evaluates: the Fisher of the point draw,
@@ -74,6 +80,24 @@ RECEIPT_RECORDS = (
 )
 
 
+def cap_figures(folder):
+    """Return the names of the per-cap comparison figures in a folder.
+
+    Arguments:
+      folder = a study folder (a run or the published one).
+
+    Returns:
+      sorted list of the file names bias_comparison_cap<cap>.pdf and
+      .png that exist in folder.
+    """
+    names = []
+    for path in sorted(folder.iterdir()):
+        if (path.is_file() and path.name.startswith(CAP_FIGURE_PREFIX)
+                and path.suffix in (".pdf", ".png")):
+            names.append(path.name)
+    return names
+
+
 def seed_study(
     output,  # new folder of the run
     published,  # published study folder
@@ -86,8 +110,10 @@ def seed_study(
     if output.exists() and any(output.iterdir()):
         raise FileExistsError(f"{output} is not empty; choose a new folder.")
     output.mkdir(parents=True, exist_ok=True)
+    # the per-cap figures are records of the points, like STUDY_POINT_RECORDS
+    skipped = set(STUDY_POINT_RECORDS) | set(cap_figures(published))
     for path in sorted(published.iterdir()):
-        if path.is_file() and path.name not in STUDY_POINT_RECORDS:
+        if path.is_file() and path.name not in skipped:
             shutil.copyfile(path, output / path.name)
     print(f"Seeded {output} from {published}", flush=True)
 
@@ -105,7 +131,13 @@ def install_study(
     for name in STUDY_INSTALLED:
         if not (output / name).is_file():
             raise FileNotFoundError(f"{output} lacks {name}; finish compare first.")
-    for name in STUDY_INSTALLED:
+    # a figure of a cap the new comparison no longer has leaves the
+    # published folder, so every published figure belongs to the archive
+    for name in cap_figures(published):
+        if not (output / name).is_file():
+            (published / name).unlink()
+            print(f"Removed {published / name} (cap not compared)", flush=True)
+    for name in list(STUDY_INSTALLED) + cap_figures(output):
         shutil.copyfile(output / name, published / name)
         print(f"Installed {published / name}", flush=True)
 
@@ -146,13 +178,15 @@ def projection_distances(
     full,  # 50 complete survey means per engine and cap
     sizes,  # shear, galaxy–shear, clustering and optional CMB-lensing block lengths
     precision,  # shared masked inverse covariance of the full survey
-    compare_cap=None,  # optional suffix identifying the second cap
+    compare_caps=(),  # the other compared caps, each a suffix _cap<cap>
 ):
     """Score matched engine and cap pairs; verify every unaffected survey bin.
 
     Each distance uses the full survey precision. Changing the clustering engine
     leaves both shear and galaxy–shear fixed. Raising the shared non-Limber cap
-    can change galaxy–shear as well as clustering.
+    can change galaxy–shear as well as clustering. For each cap of
+    compare_caps the pairs are the three engine pairs at that cap, then
+    each engine at that cap against the same engine at the study cap.
     """
     if len(sizes) not in (3, 6) or sum(sizes) != full["fkem"].shape[1]:
         raise ValueError(f"Unexpected two-point layout: {sizes}")
@@ -162,7 +196,7 @@ def projection_distances(
     scores = []
     engine_pairs = [("fkem", "svd16"), ("fkem", "svd5"), ("svd5", "svd16")]
     pairs = [(a, b, clustering_offset) for a, b in engine_pairs]
-    if compare_cap is not None:
+    for compare_cap in compare_caps:
         suffix = f"_cap{compare_cap}"
         pairs.extend((a+suffix, b+suffix, clustering_offset) for a, b in engine_pairs)
         # The FKEM cap also controls galaxy–shear. Shear itself is invariant.
@@ -403,6 +437,11 @@ class BiasStudy:
     center_adjustments: dict | None = None
     benchmark_subdir: str = "3x2pt"
     bias_model: tuple = (0, 0, 0, 1, 0, 0)
+    # The caps compare and preflight evaluate in addition to cap when no
+    # --compare-cap is given: each is a matched FKEM/SVD cap at the same
+    # points. They enter the receipt (grid), so a changed tuple reruns the
+    # study.
+    compare_caps: tuple = ()
 
     def receipt_parts(
         self,
@@ -1099,7 +1138,7 @@ class BiasStudy:
         ci,  # loaded project native interface for this process
         output,  # directory holding this study’s models, predictions and plots
         comm,  # MPI communicator, or None for a single process
-        compare_cap=None,  # optional second matched FKEM/SVD cap at the same 50 points
+        compare_caps=(),  # other matched FKEM/SVD caps at the same 50 points
         task="compare",  # all engines, paired-zero, missing ranks or mixed caps
         gs_cap=None,  # separate galaxy–shear cap for the mixed SVD prediction
     ):
@@ -1161,7 +1200,7 @@ class BiasStudy:
         if mixed_caps:
             modes = ("svd16",)
         runs = [(self, mode, mode) for mode in modes]
-        if compare_cap is not None:
+        for compare_cap in compare_caps:
             second = replace(self, cap=compare_cap)
             runs.extend((second, mode, f"{mode}_cap{compare_cap}") for mode in modes)
         if len(runs) > 1:
@@ -1328,7 +1367,7 @@ class BiasStudy:
             plot_ranks(output)
             return
         if paired_zero:
-            caps = [self.cap] if compare_cap is None else [self.cap, compare_cap]
+            caps = [self.cap, *compare_caps]
             audit = []
             if hashlib.sha256(free_file.read_bytes()).hexdigest() != free_hash:
                 raise ValueError("The free-bias reference changed during this run.")
@@ -1364,7 +1403,7 @@ class BiasStudy:
             full=full,
             sizes=sizes,
             precision=precision,
-            compare_cap=compare_cap,
+            compare_caps=compare_caps,
         )
         np.savez_compressed(
             output / "bias_comparison.npz",
@@ -1373,7 +1412,7 @@ class BiasStudy:
             pair_names=[a+"_"+b for a, b, _ in pairs],
             point_table_sha256=point_hash,
             fisher_sha256=fisher_hash,
-            caps=[self.cap] if compare_cap is None else [self.cap, compare_cap],
+            caps=[self.cap, *compare_caps],
             **full,
         )
         (output / "bias_comparison.json").write_text(json.dumps(records, indent=2)+"\n")
@@ -1507,15 +1546,14 @@ class BiasStudy:
                 primary = int(table["caps"][0]) if "caps" in table else None
                 panels = [(primary, scores[0], "bias_comparison")]
             else:
-                primary, secondary = table["caps"]
+                # the study cap first, then one figure per other cap
+                caps = [int(cap) for cap in table["caps"]]
                 names = table["pair_names"].tolist()
-                primary_pair = names.index("fkem_svd16")
-                other_pair = names.index(f"fkem_cap{secondary}_svd16_cap{secondary}")
-                panels = [
-                    (primary, scores[primary_pair], "bias_comparison"),
-                    (secondary, scores[other_pair], f"bias_comparison_cap{secondary}"),
-                ]
-        # Use the same color limits so one cap can be compared directly with the other.
+                panels = [(caps[0], scores[names.index("fkem_svd16")], "bias_comparison")]
+                for cap in caps[1:]:
+                    pair = names.index(f"fkem_cap{cap}_svd16_cap{cap}")
+                    panels.append((cap, scores[pair], f"{CAP_FIGURE_PREFIX}{cap}"))
+        # Use the same color limits so every cap can be compared directly with the others.
         positive = np.concatenate([score[score > 0.] for _, score, _ in panels])
         lower = min(.1, 10. ** np.floor(np.log10(positive.min()))) if positive.size else .1
         for cap, score, stem in panels:
@@ -1914,7 +1952,10 @@ class BiasStudy:
         parser.add_argument(
             "--compare-cap",
             type=int,
-            help="Also compare this cap on exactly the same saved points.",
+            action="append",
+            help="Also compare this cap on exactly the same saved points "
+                 "(repeat the option for several caps; default for compare "
+                 "and preflight: the study's compare_caps).",
         )
         parser.add_argument(
             "--gs-cap",
@@ -1948,12 +1989,20 @@ class BiasStudy:
             parser.error("--gs-cap requires mixed or preflight and 0 < gs-cap < cap.")
         if args.bias_study in ("mixed", "timing") and args.gs_cap is None:
             parser.error("Supply the galaxy–shear FKEM limit using --gs-cap.")
-        if args.cap <= 0 or (args.compare_cap is not None and args.compare_cap <= 0):
+        # the caps compared with the study cap: --compare-cap, else the
+        # study's own list for compare and preflight
+        explicit = args.compare_cap is not None
+        compare_caps = list(args.compare_cap or ())
+        if not explicit and args.bias_study in ("preflight", "compare"):
+            compare_caps = list(self.compare_caps)
+        if args.cap <= 0 or any(cap <= 0 for cap in compare_caps):
             parser.error("Caps must be positive.")
-        if args.compare_cap is not None and (
-            args.cap == args.compare_cap or args.bias_study not in ("preflight", "compare")
+        if compare_caps and (
+            args.cap in compare_caps or len(set(compare_caps)) != len(compare_caps)
         ):
-            parser.error("--compare-cap requires a distinct cap and preflight or compare.")
+            parser.error("Every --compare-cap must differ from --cap and from the others.")
+        if explicit and args.bias_study not in ("preflight", "compare"):
+            parser.error("--compare-cap requires preflight or compare.")
         if args.bias_study in ("windows", "redraw-windows") and args.cap != self.cap:
             parser.error("The real-space window study uses its original multipole cap.")
         self = replace(self, cap=args.cap)
@@ -2023,15 +2072,17 @@ class BiasStudy:
         if args.bias_study in ("paired-zero", "ranks", "mixed"):
             with np.load(output / "bias_comparison.npz") as original:
                 caps = original["caps"].tolist()
-                if len(caps) not in (1, 2) or self.cap != caps[0]:
+                if 1 > len(caps) or self.cap != caps[0]:
                     raise ValueError("Use the primary cap saved in the free-bias comparison.")
                 if args.bias_study == "mixed" and len(caps) != 2:
-                    raise ValueError("The mixed run needs both matched-cap references.")
-                if args.bias_study == "paired-zero" and len(caps) == 2:
-                    args.compare_cap = caps[1]
-        caps = [self.cap]
-        if args.compare_cap is not None:
-            caps.append(args.compare_cap)
+                    raise ValueError(
+                        f"The mixed run needs a free-bias comparison of exactly two "
+                        f"matched caps (the study cap and one higher cap); "
+                        f"{output / 'bias_comparison.npz'} holds the caps {caps}. "
+                        "Run compare with one --compare-cap into a new folder first.")
+                if args.bias_study == "paired-zero":
+                    compare_caps = caps[1:]
+        caps = [self.cap, *compare_caps]
         fisher_details = None
         for cap in caps:
             study = replace(self, cap=cap)
@@ -2126,7 +2177,7 @@ class BiasStudy:
                 ci=ci,
                 output=output,
                 comm=comm,
-                compare_cap=args.compare_cap,
+                compare_caps=tuple(compare_caps),
                 task=args.bias_study,
                 gs_cap=args.gs_cap,
             )
