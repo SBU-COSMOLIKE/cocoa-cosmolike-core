@@ -207,6 +207,15 @@ description: >-
     adversary also checks every configuration the run reads. These rounds
     are the change's rule 7 review, and a code agent applies the change.
     The run never starts before the last round or while a finding is open.
+17. Bash scripts (installation scripts, test drivers, sbatch files) use
+    bash 3.2 syntax, which every system runs (no associative arrays,
+    `mapfile`, `${v,,}`, or `"${a[@]}"` of an empty array under
+    `set -u`). They call only bash, `sh`, bash builtins, `conda`, GNU sed,
+    what the cocoa conda environment holds on every platform (coreutils,
+    python, pip and the tools pip installs, `mpirun`, git, git-lfs, wget,
+    curl, make, cmake, compilers, `xz`), and `find`, `tar`, `unzip`,
+    `patch`, `awk` and `grep`, each with options all common versions
+    share. Never add a command outside these, such as `flock`.
 
 The detailed sections behind these rules: rule 1 — "Core principles" and the
 validation protocol below; rule 2 — "Fisher derivatives for publication";
