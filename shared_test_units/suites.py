@@ -480,89 +480,506 @@ def _nmodels_table_points(
     return points, held.tolist()
 
 
+def _nmodels_focused_check_row(
+    prior,  # Cobaya Prior of the current example
+    order,  # column of each prior.params name in the table order
+    names,  # table column names
+    center,  # evaluation fiducial {name: value} of the amplitude cut
+    limit,  # NMODELS_AMPLITUDE_CUT, or None
+):
+    """Return the row check of the focused N-models draw (prior, amplitude cut).
+
+    The writer and the reader pass the same check to the shared
+    draw_focused_rows, so both walk and reject the same proposals.
+
+    Arguments:
+      prior = Cobaya Prior of the current example (hard cuts included).
+      order = position in the table row of each prior.params name.
+      names = table column names, in row order.
+      center = evaluation fiducial {name: value}; the amplitude ratio
+               (A_s/A_s,fid)(b_i/b_i,fid)^2 is measured against it.
+      limit = largest allowed amplitude ratio, or None for no cut.
+
+    Returns:
+      function(row) -> "" when the row passes, "prior" outside the
+      prior, "amplitude" above the amplitude cut.
+    """
+    import numpy as np
+
+    from .common import largest_amplitude_ratio
+
+    def check_row(row):
+        # row[order] lists the values in the Cobaya prior order
+        if not np.isfinite(prior.logps(x=row[order])).all():
+            return "prior"
+        if limit is not None:
+            point = dict(zip(names, row, strict=True))
+            if largest_amplitude_ratio(point, center) > limit:
+                return "amplitude"
+        return ""
+
+    return check_row
+
+
+def write_nmodels_fisher_summary(
+    u,  # project input paths and survey checks
+    example,  # a key of u.NMODELS_FOCUSED_POINT_TABLES
+    fisher_path,  # fisher.npz of a Fisher calculation at the example's fiducial
+    output,  # JSON file receiving the summary
+):
+    """Save the small Fisher summary that defines the focused N-models region.
+
+    The focused region of an N-models example is the conditional Fisher
+    Gaussian of its sampled coordinates: a coordinate the example fixes
+    (w and w0pwa in a LCDM example) must sit at the Fisher center, and
+    conditioning a Gaussian on its center leaves the sub-matrix of the
+    other coordinates as their precision. The summary keeps only what
+    the draw needs (names, center, precision, the fixed coordinates and
+    the prior bounds), so the committed definition is a small text file
+    and the large Fisher archive stays outside the repository; its path
+    (relative to the Cocoa/ folder, so the record names no folder of the
+    machine) and digest are kept as provenance.
+
+    Arguments:
+      u = the project's cocoa_test_utils module.
+      example = a key of u.NMODELS_FOCUSED_POINT_TABLES.
+      fisher_path = path of the Fisher archive (keys names, center,
+                    lower, upper and fisher or fisher_fine).
+      output = path of the JSON summary to write.
+
+    Returns:
+      the SHA-256 digest of the written summary (str).
+
+    Raises:
+      ValueError when the Fisher names do not cover the sampled
+      parameters, a fixed coordinate is off the Fisher center, or the
+      Fisher center differs from the evaluation fiducial.
+    """
+    import json
+    from pathlib import Path
+
+    import numpy as np
+    from cobaya.parameterization import Parameterization
+    from cobaya.prior import Prior
+
+    from .common import cocoa_relative_path
+
+    fisher_path = Path(fisher_path)
+    info, center = nmodels_current_info(u=u, example=example)
+    prior = Prior(
+        parameterization=Parameterization(info_params=info["params"]),
+        info_prior=info.get("prior"),
+    )
+    sampled = list(prior.params)
+    with np.load(fisher_path, allow_pickle=False) as record:
+        fisher_names = record["names"].tolist()
+        fisher_center = record["center"].astype(np.float64)
+        fisher_lower = record["lower"].astype(np.float64)
+        fisher_upper = record["upper"].astype(np.float64)
+        if "fisher" in record.files:
+            matrix = record["fisher"].astype(np.float64)
+        else:
+            matrix = record["fisher_fine"].astype(np.float64)
+    missing = []
+    for name in sampled:
+        if name not in fisher_names:
+            missing.append(name)
+    if missing:
+        raise ValueError(
+            f"{fisher_path}: the Fisher matrix lacks sampled parameters {missing}.",
+        )
+    names = []
+    fixed = {}
+    for position, name in enumerate(fisher_names):
+        if name in sampled:
+            names.append(name)
+            continue
+        parameter = info["params"].get(name)
+        if not isinstance(parameter, dict) or "value" not in parameter:
+            raise ValueError(
+                f"{name} is in the Fisher matrix but neither sampled nor fixed.",
+            )
+        if parameter["value"] != fisher_center[position]:
+            raise ValueError(
+                f"{name} is fixed at {parameter['value']} but the Fisher center "
+                f"is {fisher_center[position]}; recompute the Fisher matrix.",
+            )
+        fixed[name] = float(parameter["value"])
+    columns = []
+    for name in names:
+        columns.append(fisher_names.index(name))
+    for name, column in zip(names, columns, strict=True):
+        if center[name] != fisher_center[column]:
+            raise ValueError(
+                f"{fisher_path}: the Fisher center of {name} differs from the "
+                "evaluation fiducial of the example; recompute the Fisher matrix.",
+            )
+    precision = matrix[np.ix_(columns, columns)]
+    lower = []
+    upper = []
+    for column in columns:
+        # JSON has no infinity: an open bound is written as null
+        lower.append(None if not np.isfinite(fisher_lower[column])
+                     else float(fisher_lower[column]))
+        upper.append(None if not np.isfinite(fisher_upper[column])
+                     else float(fisher_upper[column]))
+    summary = {
+        "example": example,
+        "names": names,
+        "center": fisher_center[columns].tolist(),
+        "matrix_kind": "precision",
+        "precision": precision.tolist(),
+        "fixed": fixed,
+        "lower": lower,
+        "upper": upper,
+        "provenance": {
+            "source": cocoa_relative_path(path=fisher_path, tests_dir=u.TESTS_DIR),
+            "source_sha256": u.sha256_of(fisher_path),
+            "method": "sub-matrix of the sampled coordinates; the fixed "
+                      "coordinates sit at the Fisher center",
+        },
+    }
+    output = Path(output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    # json writes each float with repr, the shortest text that reads back
+    # to the same float64, so the summary is exact
+    output.write_text(json.dumps(summary, indent=1) + "\n")
+    digest = u.sha256_of(output)
+    print(f"Wrote {output}: {len(names)} coordinates, SHA-256 {digest}", flush=True)
+    return digest
+
+
+def write_nmodels_focused_table(
+    u,  # project input paths and survey checks
+    example,  # a key of u.NMODELS_FOCUSED_POINT_TABLES
+    summary_path=None,  # Fisher summary JSON; None reads the pinned committed one
+    output_dir=None,  # folder receiving the table; None writes into tests/
+):
+    """Draw and save the focused N-models table: 13 inner and 12 shell rows.
+
+    The table is the input of the focused N-models check
+    (test_ax99_nmodels_focused_<example>): 25 points that vary every
+    sampled coordinate together near the fiducial. The region is the
+    committed Fisher summary of write_nmodels_fisher_summary (names,
+    center, conditional precision), pinned with its digest in
+    u.NMODELS_FOCUSED_FISHER. The proposals are those of the shared
+    draw_focused_rows with a Gaussian proposal built from the precision,
+    seed RANDOM_MODEL_SEED; a row must pass the example's prior (hard
+    cuts included) and the project's amplitude cut NMODELS_AMPLITUDE_CUT.
+
+    The broad N-models digests saved in the table are receipts. The
+    payload digest of the new table is the pin of
+    u.NMODELS_FOCUSED_POINT_TABLES: the reader and every consumer refuse
+    a table whose payload differs. A project with a pin file
+    (u.write_focused_pin) gets the new pin written there; another
+    project pins the printed digest in its cocoa_test_utils.py.
+
+    Arguments:
+      u = the project's cocoa_test_utils module.
+      example = a key of u.NMODELS_FOCUSED_POINT_TABLES.
+      summary_path = a summary JSON (for a new Fisher calculation), or
+                     None for the pinned committed summary.
+      output_dir = folder of the table and of its pin file (pins.json),
+                   for a dry run; None writes the table into tests/ and
+                   the pin into the project's pin file.
+
+    Returns:
+      the payload digest of the written table (str).
+
+    Side effects:
+      Replaces tests/<table name of u.NMODELS_FOCUSED_POINT_TABLES> (or
+      the table in output_dir), writes its pin when the project has a
+      pin file, and prints its old and new digests.
+
+    Raises:
+      ValueError when the committed summary differs from its pin, the
+      summary names differ from the sampled parameters, a fixed value or
+      the center differs from the example, or the draw cannot fill both
+      groups.
+    """
+    import json
+    from pathlib import Path
+
+    import numpy as np
+    from cobaya.parameterization import Parameterization
+    from cobaya.prior import Prior
+
+    from .common import (
+        FOCUSED_INNER,
+        FOCUSED_INNER_PROBABILITY,
+        FOCUSED_OUTER_PROBABILITY,
+        FOCUSED_SHELL,
+        RANDOM_MODEL_SEED,
+        cocoa_relative_path,
+        draw_focused_rows,
+        focused_table_digest,
+    )
+
+    filename, pinned = u.NMODELS_FOCUSED_POINT_TABLES[example]
+    tests = Path(u.TESTS_DIR)
+    if summary_path is None:
+        relative, expected = u.NMODELS_FOCUSED_FISHER[example]
+        summary_path = tests / relative
+        if u.sha256_of(summary_path) != expected:
+            raise ValueError(
+                f"{summary_path} differs from its pin in NMODELS_FOCUSED_FISHER.",
+            )
+    summary_path = Path(summary_path)
+    summary = json.loads(summary_path.read_text())
+    info, center = nmodels_current_info(u=u, example=example)
+    prior = Prior(
+        parameterization=Parameterization(info_params=info["params"]),
+        info_prior=info.get("prior"),
+    )
+    sampled = list(prior.params)
+
+    # Step 1: the summary must describe this example.
+    names = list(summary["names"])
+    if "precision" != summary["matrix_kind"] or sorted(names) != sorted(sampled):
+        raise ValueError(
+            f"{summary_path}: a precision over the sampled parameters of {example} "
+            "is required; write it with write_nmodels_fisher_summary.",
+        )
+    for name, value in summary["fixed"].items():
+        if info["params"][name]["value"] != value:
+            raise ValueError(f"{summary_path}: {name} is fixed at another value.")
+    draw_center = np.asarray(summary["center"], dtype=np.float64)
+    evaluation_center = []
+    for name in names:
+        evaluation_center.append(center[name])
+    if not np.array_equal(draw_center, evaluation_center):
+        raise ValueError(
+            f"{summary_path}: the Fisher center differs from the evaluation "
+            "fiducial of the example; recompute the Fisher summary.",
+        )
+    precision = np.asarray(summary["precision"], dtype=np.float64)
+    # The draw rejects rows outside the example prior only, so the summary's
+    # own bounds must be at least as wide as the prior's (None = open).
+    prior_bounds = prior.bounds()
+    for index in range(len(sampled)):
+        position = names.index(sampled[index])
+        low = summary["lower"][position]
+        high = summary["upper"][position]
+        if ((low is not None and low > prior_bounds[index][0])
+                or (high is not None and high < prior_bounds[index][1])):
+            raise ValueError(
+                f"{summary_path}: the Fisher bounds of {sampled[index]} are "
+                "tighter than the example prior; widen them or the prior.",
+            )
+
+    # Step 2: the shared draw, 13 rows inside the joint 68% region and
+    # 12 between 68% and 95%.
+    order = []
+    for name in sampled:
+        order.append(names.index(name))
+    limit = getattr(u, "NMODELS_AMPLITUDE_CUT", None)
+    check_row = _nmodels_focused_check_row(
+        prior=prior,
+        order=order,
+        names=names,
+        center=center,
+        limit=limit,
+    )
+    lower = np.linalg.cholesky(precision)
+    seed = RANDOM_MODEL_SEED
+    drawn = draw_focused_rows(
+        proposal={
+            "kind": "gaussian",
+            "center": draw_center,
+            "root": lower,
+            "root_of": "precision",
+        },
+        check_row=check_row,
+        seed=seed,
+    )
+    values = np.asarray(drawn["rows"])
+    offsets = values - draw_center
+    mahalanobis2 = np.einsum("ni,ij,nj->n", offsets, precision, offsets)
+
+    # Step 3: save the table. The points depend on the summary and the
+    # seed only; the summary provenance and the broad-input digests are
+    # receipts (written for the reader, never compared).
+    score_file = tests / u.EXAMPLES[example]["nmodels_broad_scores"]
+    fixed_names = list(summary["fixed"])
+    fixed_values = []
+    for name in fixed_names:
+        fixed_values.append(float(summary["fixed"][name]))
+    record = {
+        "names": np.array(names),
+        "values": values,
+        "center": draw_center,
+        "fisher_precision": precision,
+        "fixed_names": np.array(fixed_names),
+        "fixed_values": np.array(fixed_values),
+        "inner": np.array(drawn["inner"], dtype=bool),
+        "inner_probability": np.array(FOCUSED_INNER_PROBABILITY),
+        "outer_probability": np.array(FOCUSED_OUTER_PROBABILITY),
+        "inner_limit": np.array(drawn["inner_limit"]),
+        "outer_limit": np.array(drawn["joint_95_limit"]),
+        "mahalanobis2": mahalanobis2,
+        "proposal_indices": np.array(drawn["proposal_indices"], dtype=np.int64),
+        "proposals": np.array(drawn["proposals"], dtype=np.int64),
+        "rejected_json": np.array(json.dumps(drawn["rejected"], sort_keys=True)),
+        "seed": np.array(seed, dtype=np.int64),
+        # paths relative to the Cocoa/ folder: the table names no folder
+        # of the machine that wrote it
+        "summary_path": np.array(cocoa_relative_path(path=summary_path,
+                                                     tests_dir=u.TESTS_DIR)),
+        "summary_sha256": np.array(u.sha256_of(summary_path)),
+        "fisher_path": np.array(summary["provenance"]["source"]),
+        "fisher_sha256": np.array(summary["provenance"]["source_sha256"]),
+        "broad_point_sha256": np.array(u.NMODELS_POINT_TABLES[example][1]),
+        "broad_reference_sha256": np.array(u.sha256_of(nmodels_file(u, example))),
+        "broad_scores_sha256": np.array(u.sha256_of(score_file)),
+    }
+    path = tests / filename
+    if output_dir is not None:
+        Path(output_dir).mkdir(parents=True, exist_ok=True)
+        path = Path(output_dir) / filename
+    old = focused_table_digest(path) if path.is_file() else "none"
+    np.savez(path, **record)
+    # the pin is the digest of the payload (names, values, seed), not of
+    # the .npz bytes: the receipts above may change with the same points
+    digest = focused_table_digest(path)
+    print(
+        f"Wrote {path}: {FOCUSED_INNER} inner and {FOCUSED_SHELL} shell rows "
+        f"from {drawn['proposals']} proposals, rejections {drawn['rejected']}.\n"
+        f"  old payload SHA-256 {old} (pinned {pinned})\n"
+        f"  new payload SHA-256 {digest}",
+        flush=True,
+    )
+    write_pin = getattr(u, "write_focused_pin", None)
+    if write_pin is None:
+        print("Pin the new digest in NMODELS_FOCUSED_POINT_TABLES of "
+              "cocoa_test_utils.py.", flush=True)
+    elif output_dir is None:
+        write_pin(filename, digest)
+    else:
+        write_pin(filename, digest, path=str(Path(output_dir) / "pins.json"))
+    return digest
+
+
 def nmodels_focused_points(
     u,  # project input paths and survey checks
     example,  # production likelihood evaluated at the focused points
 ):
     """Read the complete Fisher-region draws for this example.
 
-    The table pins the conditional Fisher precision, the original broad
-    reference and the 50 published scores. Test the full-dimensional
-    ellipsoid and the actual resolved prior, including correlated hard cuts.
+    The table (written by write_nmodels_focused_table) pins the
+    conditional Fisher precision, the original broad reference and the
+    50 published scores. The reader checks the actual resolved prior,
+    including correlated hard cuts, and the two groups of the focused
+    sample: 13 rows inside the joint 68% Fisher region and 12 between
+    the joint 68% and 95% regions. It then replays the draw with the
+    shared draw_focused_rows: the accepted proposal numbers, the
+    rejection counts and the group flags must match the table exactly,
+    the rows to rounding.
     """
+    import json
+
     import numpy as np
     from cobaya.parameterization import Parameterization
     from cobaya.prior import Prior
     from cobaya.yaml import yaml_load_file
-    from scipy.linalg import solve_triangular
-    from scipy.stats import chi2
 
-    from .common import largest_amplitude_ratio
+    from .common import (
+        FOCUSED_INNER,
+        FOCUSED_INNER_PROBABILITY,
+        FOCUSED_OUTER_PROBABILITY,
+        FOCUSED_REPLAY_RTOL,
+        FOCUSED_SHELL,
+        check_focused_groups,
+        draw_focused_rows,
+        focused_table_digest,
+    )
 
     filename, digest = u.NMODELS_FOCUSED_POINT_TABLES[example]
     table = os.path.join(u.TESTS_DIR, filename)
-    assert u.sha256_of(table) == digest, f"Changed focused input: {table}"
+    # the pin covers the payload (names, values, seed), not the receipts
+    assert focused_table_digest(table) == digest, f"Changed focused input: {table}"
     info, center = nmodels_current_info(u=u, example=example)
     prior = Prior(
         parameterization=Parameterization(info_params=info["params"]),
         info_prior=info.get("prior"),
     )
+    count = FOCUSED_INNER + FOCUSED_SHELL
     with np.load(table, allow_pickle=False) as data:
         names = data["names"].tolist()
         values = data["values"]
         assert set(names) == set(prior.params) == set(center)
-        assert len(names) == len(center) and (25, len(names)) == values.shape
+        assert len(names) == len(center) and (count, len(names)) == values.shape
         assert np.isfinite(values).all() and np.all(np.ptp(values, axis=0) > 0)
         evaluation_center = [center[n] for n in names]
         if "evaluation_center" in data or "benchmark_sha256" in data:
             # A separate diagnostic fiducial must match the published benchmark.
             np.testing.assert_array_equal(data["evaluation_center"], evaluation_center)
+            # data["benchmark_sha256"] (raw yaml bytes) is a receipt; the
+            # parsed overrides are compared with the center below
             benchmark = os.path.join(u.TESTS_DIR, "fisher_reference", "3x2pt", "benchmark.yaml")
-            assert u.sha256_of(benchmark) == data["benchmark_sha256"].item()
             overrides = yaml_load_file(benchmark)["sampler"]["evaluate"]["override"]
             np.testing.assert_array_equal(data["center"], [overrides[n] for n in names])
         else:
             np.testing.assert_array_equal(data["center"], evaluation_center)
         for name, value in zip(data["fixed_names"], data["fixed_values"], strict=True):
             assert info["params"][name]["value"] == value
-        offsets = values - data["center"]
-        precision = data["fisher_precision"]
-        lower = np.linalg.cholesky(precision)
-        draw_center = data["center"]
-        fixed_proposals = data["proposal_indices"]
-        rng = np.random.default_rng(int(data["seed"]))
+        draw_center = data["center"].copy()
+        precision = data["fisher_precision"].copy()
+        inner = data["inner"].copy()
+        seed = int(data["seed"])
+        proposal_indices = data["proposal_indices"].tolist()
+        rejected = json.loads(data["rejected_json"].item())
+        assert FOCUSED_INNER_PROBABILITY == data["inner_probability"]
+        assert FOCUSED_OUTER_PROBABILITY == data["outer_probability"]
+        offsets = values - draw_center
         distances = np.einsum("ni,ij,nj->n", offsets, precision, offsets)
         np.testing.assert_allclose(distances, data["mahalanobis2"], rtol=1e-10)
-        assert 0.95 == data["probability"] and np.all(distances >= 0)
-        cutoff = chi2.ppf(0.95, len(names))
-        assert np.all(distances <= cutoff)
         assert np.all(np.diff(data["proposal_indices"]) > 0)
-        assert data["broad_reference_sha256"].item() == u.sha256_of(nmodels_file(u, example))
-        assert data["broad_point_sha256"].item() == u.NMODELS_POINT_TABLES[example][1]
+        # broad_reference_sha256, broad_point_sha256 and broad_scores_sha256
+        # are receipts: the focused draw depends on the Fisher matrix, the
+        # center and the seed only, so a new broad reference never
+        # invalidates the focused table
 
-    # The saved precision includes nuisance priors and any fixed-coordinate conditioning.
-    # If F = L L^T, solving L^T dx = z gives covariance F^{-1} for dx.
+    # The two groups: 13 rows inside the joint 68% Fisher region and 12
+    # between 68% and 95%, in the dimension of the table.
+    check_focused_groups(
+        radius2=distances,
+        dimension=len(names),
+        label=table,
+        inner=inner,
+    )
+
+    # Replay the draw with the writer's function, proposal and checks.
+    # The saved precision includes nuisance priors and any fixed-coordinate
+    # conditioning. If F = L L^T, solving L^T dx = z gives covariance F^{-1}.
     order = [names.index(name) for name in prior.params]
-    limit = getattr(u, "NMODELS_AMPLITUDE_CUT", None)
+    check_row = _nmodels_focused_check_row(
+        prior=prior,
+        order=order,
+        names=names,
+        center=center,
+        limit=getattr(u, "NMODELS_AMPLITUDE_CUT", None),
+    )
+    drawn = draw_focused_rows(
+        proposal={
+            "kind": "gaussian",
+            "center": draw_center,
+            "root": np.linalg.cholesky(precision),
+            "root_of": "precision",
+        },
+        check_row=check_row,
+        seed=seed,
+    )
+    assert drawn["proposal_indices"] == proposal_indices, "Changed Fisher proposal."
+    assert drawn["rejected"] == rejected, "Changed Fisher rejection counts."
+    np.testing.assert_array_equal(drawn["inner"], inner)
+    # Different BLAS implementations round the Cholesky factor and the
+    # triangular solve differently (~1e-14); the walk above is exact.
+    # Always evaluate the published cosmological coordinates.
+    np.testing.assert_allclose(drawn["rows"], values, rtol=FOCUSED_REPLAY_RTOL, atol=0)
     points = []
-    for index in range(int(fixed_proposals[-1]) + 1):
-        standard_normal = rng.standard_normal(len(names))
-        offset = solve_triangular(lower.T, standard_normal, lower=False)
-        row = draw_center + offset
-        if offset @ precision @ offset > cutoff:
-            continue
-        if not np.isfinite(prior.logps(x=row[order])).all():
-            continue
-        point = dict(zip(names, row, strict=True))
-        if limit is not None and largest_amplitude_ratio(point, center) > limit:
-            continue
-        number = len(points)
-        assert index == fixed_proposals[number], "Changed accepted Fisher proposal."
-        # Different BLAS implementations can round the triangular solve
-        # differently. Always evaluate the published cosmological coordinates.
-        np.testing.assert_allclose(row, values[number], rtol=1e-13, atol=1e-14)
-        points.append(dict(zip(names, values[number], strict=True)))
-    assert 25 == len(points)
+    for row in values:
+        # dict(zip(...)) pairs the i-th name with the i-th value
+        points.append(dict(zip(names, row, strict=True)))
     return points, [False] * len(points)
 
 
@@ -1392,10 +1809,9 @@ def accuracy_suite(
                 broad, broad_held = nmodels_draw(u, nm_example)
                 score_file = u.EXAMPLES[nm_example]["nmodels_broad_scores"]
                 score_file = os.path.join(u.TESTS_DIR, score_file)
+                # the table's broad_scores_sha256 is a receipt; the broad
+                # scores are checked against the broad points below
                 with np.load(os.path.join(u.TESTS_DIR, table[0])) as input_table:
-                    self.assertEqual(
-                        input_table["broad_scores_sha256"].item(), u.sha256_of(score_file),
-                    )
                     proposal_indices = input_table["proposal_indices"]
                 with np.load(nmodels_file(u, nm_example)) as archive:
                     self.assertEqual(archive["ordinary_configuration"].item(), ordinary_json)

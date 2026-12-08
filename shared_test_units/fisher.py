@@ -3,6 +3,96 @@
 from .common import _emulator_baryon_sample_mask
 
 
+# The external priors of a configuration that declared_amplitude_bias_cuts
+# reads: every prior whose name starts with this text is one joint cut on
+# a primordial amplitude and one linear galaxy bias.
+AMPLITUDE_CUT_PREFIX = "amplitude_cut"
+
+
+def declared_amplitude_bias_cuts(
+    priors,  # the "prior" block of a Cobaya yaml ({name: lambda text}), or None
+):
+    """Read the amplitude-bias hard cuts that a yaml declares as priors.
+
+    A 3x2pt yaml keeps the clustering amplitude of every lens bin i
+    bounded with one external prior per bin, written as
+
+        lambda A, b_i: 0.0 if (A/A0)*(b_i/b0)**2 <= L else -np.inf
+
+    with A the sampled primordial amplitude (As_1e9 in Cocoa), b_i the
+    linear bias of the bin, A0 and b0 their fiducial values and L the
+    limit. The shared Fisher code (compute_matter_emulator_fisher)
+    accepts an external prior only when it is declared in the tuple form
+    (A name, b name, A0, b0, L); this function builds that form from the
+    yaml text, so no name or number is copied into a script.
+
+    Each prior named amplitude_cut* is parsed by reading its five pieces
+    from the text and writing the expression again from them; the two
+    Python syntax trees (ast.parse) must be identical, so any other
+    expression is refused instead of being misread. Priors with other
+    names are not read.
+
+    Arguments:
+      priors = the prior block of the yaml ({name: lambda text}); None
+               or an empty block gives no cuts.
+
+    Returns:
+      {prior name: (amplitude name, bias name, A0, b0, limit)}, in the
+      order of the yaml, the numbers as floats.
+
+    Raises:
+      ValueError naming the prior when an amplitude_cut* prior has
+      another form (for example one maximum over every bin).
+    """
+    import ast
+    import re
+
+    # lambda <A>, <b>: 0.0 if (<A>/<A0>)*(<b>/<b0>)**2 <= <L> else -np.inf,
+    # with free spacing; the five groups are the two names and three numbers
+    pattern = re.compile(
+        r"^\s*lambda\s+(\w+)\s*,\s*(\w+)\s*:\s*0\.0\s+if\s+"
+        r"\(\s*\1\s*/\s*([^()\s]+)\s*\)\s*\*\s*"
+        r"\(\s*\2\s*/\s*([^()\s]+)\s*\)\s*\*\*\s*2\s*"
+        r"<=\s*([^\s]+)\s+else\s+-np\.inf\s*$",
+    )
+    cuts = {}
+    if not priors:
+        return cuts
+    for name, expression in priors.items():
+        if not name.startswith(AMPLITUDE_CUT_PREFIX):
+            continue
+        found = pattern.match(str(expression))
+        problem = found is None
+        if not problem:
+            (
+                amplitude,
+                bias,
+                amplitude_text,
+                bias_text,
+                limit_text,
+            ) = found.groups()
+            rebuilt = (f"lambda {amplitude}, {bias}: 0.0 if "
+                       f"({amplitude}/{amplitude_text})*({bias}/{bias_text})**2 "
+                       f"<= {limit_text} else -np.inf")
+            original_tree = ast.dump(ast.parse(str(expression).strip()))
+            rebuilt_tree = ast.dump(ast.parse(rebuilt))
+            problem = original_tree != rebuilt_tree
+        if problem:
+            raise ValueError(
+                f"prior {name} = {expression!r} is not one amplitude-bias cut "
+                "'lambda A, b: 0.0 if (A/A0)*(b/b0)**2 <= L else -np.inf'; "
+                "write one such prior per lens bin.",
+            )
+        cuts[name] = (
+            amplitude,
+            bias,
+            float(amplitude_text),
+            float(bias_text),
+            float(limit_text),
+        )
+    return cuts
+
+
 def compute_matter_emulator_fisher(
     model,  # initialized Cobaya model
     likelihood,  # initialized project likelihood
@@ -27,8 +117,29 @@ def compute_matter_emulator_fisher(
     noise_screen=False,  # save the shared fourth-difference/FoM noise diagnostics
     single_step=False,  # use only the fixed h stencil
     stencil_rows_provider=None,  # callable supplying predictions at the stencil points
+    fom_pairs=None,  # optional declared FoM target pairs, "x:y,..." (resolve_pairs)
 ):
     """Compute the reference model's local Fisher information and contours.
+
+    The calculation runs in named stages, each a function of this file:
+
+      1. inputs: _fisher_parameter_names (which sampled parameters are
+         differentiated), _fisher_fixed_baryon_coordinates,
+         _fisher_bounds_and_steps (prior bounds, Gaussian widths and
+         absolute stencil steps), _fisher_amplitude_cut_arrays and
+         _fisher_data_metric (the data rows and the matrix that weighs
+         them);
+      2. derivatives: _FisherPrediction evaluates the model,
+         _supplied_derivative_columns and _stencil_row_support read the
+         optional providers, _noise_screen_selection picks the columns a
+         noise screen measures, _fisher_column_jobs groups them and
+         _evaluate_fisher_column runs one stencil job;
+         _write_selected_noise_screen records the screen of the selected
+         columns;
+      3. assembly: _save_fisher_archive writes fisher.npz and
+         definition.txt, _write_fisher_noise_records the noise
+         diagnostics; sample_matter_emulator_fisher integrates the bounded
+         contours.
 
     Arguments:
       model, likelihood = initialized CAMB Cobaya model and its likelihood.
@@ -71,6 +182,11 @@ def compute_matter_emulator_fisher(
       rows = optional unmasked data subset; requires the full covariance.
       covariance = full covariance, only used when selecting data rows.
       sample_power, seeds, min_effective = bounded integration controls.
+      fom_pairs = optional FoM target pairs in the --pairs text form of
+        figures.resolve_pairs, for example "omegam:As_1e9,w:wa". None
+        (the default) keeps the targets _fom_targets detects from the
+        parameter names. A given text is saved in fisher.npz (key
+        fom_pairs), and every FoM screen that reads this file uses it.
     Returns:
       sample_matter_emulator_fisher's dictionary of weighted samples.
     Side effects:
@@ -84,14 +200,12 @@ def compute_matter_emulator_fisher(
     from pathlib import Path
     import numpy as np
     from cosmolike_notebook_utils import fisher as cf
+    from cosmolike_notebook_utils.mpi_batching import run_owned_jobs
 
-    from itertools import combinations
-    from cosmolike_notebook_utils.mpi_batching import (
-        bins_of_color,
-        pair_coloring,
-        run_owned_jobs,
-    )
-
+    # ---------------------------------------------------------------
+    # Stage 1: inputs. Every check below runs before the first model
+    # evaluation, so a refused input costs no CAMB call.
+    # ---------------------------------------------------------------
     rank = 0 if mpi_comm is None else mpi_comm.Get_rank()
     output = Path(output)
     if 0 == rank:
@@ -107,6 +221,332 @@ def compute_matter_emulator_fisher(
             "External priors require explicit matching amplitude-bias hard cuts; "
             "other external/correlated prior curvature is unsupported.",
         )
+    # sampled = every sampled name of the model; names = the
+    # differentiated subset; inactive_nla = the TATT-only names left out
+    (
+        sampled,
+        names,
+        inactive_nla,
+    ) = _fisher_parameter_names(
+        model=model,
+        likelihood=likelihood,
+        parameters=parameters,
+    )
+    if fom_pairs is not None:
+        # refuse a declared target the parameters cannot build before any
+        # model is evaluated (the same check _fom_targets repeats later)
+        _fom_targets(
+            names=names,
+            center=[float(center[name]) for name in names],
+            pairs=fom_pairs,
+        )
+    # the full sampled point as floats: Cobaya receives every sampled
+    # value, also the ones that are not differentiated
+    center = {name: float(center[name]) for name in sampled}
+    fixed_baryon_coordinates = _fisher_fixed_baryon_coordinates(
+        names=names,
+        params=params,
+        center=center,
+    )
+    if not _emulator_baryon_sample_mask(
+        names,
+        np.array([center[n] for n in names]),
+        fixed_baryon_coordinates,
+    ):
+        raise ValueError("Fisher center must satisfy omegabh2 < 0.035.")
+    (
+        lower,
+        upper,
+        widths,
+        absolute_steps,
+    ) = _fisher_bounds_and_steps(
+        names=names,
+        params=params,
+        center=center,
+        steps=steps,
+        single_step=single_step,
+    )
+    (
+        cut_parameters,
+        cut_scales,
+    ) = _fisher_amplitude_cut_arrays(
+        cuts=cuts,
+        names=names,
+        center=center,
+    )
+    (
+        precision,
+        selected,
+        metric,
+        arguments,
+    ) = _fisher_data_metric(
+        precision=precision,
+        rows=rows,
+        covariance=covariance,
+    )
+
+    # ---------------------------------------------------------------
+    # Stage 2: derivatives. predict evaluates one point and counts the
+    # model evaluations of this rank.
+    # ---------------------------------------------------------------
+    predict = _FisherPrediction(
+        model=model,
+        likelihood=likelihood,
+        select_vector=select_vector,
+        n_data=len(precision),
+        selected=selected,
+    )
+    # The existing cache reuses identical shared stencil points only within
+    # this fixed model. It never treats nearby cosmologies as the same point.
+    reference = predict(center)
+    if hasattr(likelihood, "last_datavector"):
+        center_loglike = float(
+            likelihood.compute_logp(datavector=likelihood.last_datavector),
+        )
+    else:
+        predict.evaluations += 1
+        center_loglike = float(
+            model.logposterior(params_values=center, cached=False).loglike,
+        )
+    if 0 == rank:
+        (output / "fiducial_likelihood.txt").write_text(
+            f"CAMB Fisher reference: logL={center_loglike:.17g}; -2logL={-2*center_loglike:.17g}\n"
+            "This is the declared Fisher fiducial and theory; consult numerical_settings.txt for the runner's choices.\n"
+            "It need not have zero residual against a synthetic vector made with another prescription.\n",
+        )
+
+    # Subtract one fixed vector before differencing. An inactive parameter
+    # then gives exactly zero at every stencil point, rather than a tiny
+    # artificial slope from adding rounded multiples of the same vector.
+    def centered_prediction(point):
+        """Return the prediction at point minus the prediction at the center."""
+        return predict(point) - reference
+
+    cache = cf.ExactMeanCache(centered_prediction)
+    # bounds = {name: (lower prior bound, upper prior bound)}
+    bounds = dict(zip(names, zip(lower, upper)))
+    try:
+        supplied = {} if derivative_provider is None else derivative_provider(
+            model=model,
+            likelihood=likelihood,
+            center=dict(center),
+            steps=dict(absolute_steps),
+        )
+        # columns = {name: [derivative at h] or [at h, at h/2]}, filled
+        # first by the supplied columns, then by the stencil jobs
+        columns = _supplied_derivative_columns(
+            supplied=supplied,
+            names=names,
+            single_step=single_step,
+            select_vector=select_vector,
+            n_data=len(precision),
+            selected=selected,
+        )
+        # stencil_columns = {name: the stencil values of each step}
+        stencil_columns = {}
+        remaining = [name for name in names if name not in columns]
+        row_support = {}
+        if single_step and stencil_rows_provider is not None:
+            row_support = _stencil_row_support(
+                stencil_rows_provider=stencil_rows_provider,
+                model=model,
+                likelihood=likelihood,
+                center=center,
+                remaining_steps={name: absolute_steps[name] for name in remaining},
+                n_data=len(precision),
+                selected=selected,
+            )
+
+        def evaluate_column(job):
+            """Run one stencil job (the call form run_owned_jobs expects)."""
+            return _evaluate_fisher_column(
+                job=job,
+                single_step=single_step,
+                center=center,
+                absolute_steps=absolute_steps,
+                bounds=bounds,
+                cache=cache,
+                row_support=row_support,
+            )
+
+        # The full baseline supplies both marginalization and ranking.
+        # The one-step screen measures only the selected higher-accuracy
+        # columns. The explicit full audit then measures the remaining ones.
+        baseline = None
+        baseline_noise = None
+        selected_names = []
+        if noise_reference is not None:
+            (
+                baseline,
+                baseline_noise,
+                selected_names,
+            ) = _noise_screen_selection(
+                noise_reference=noise_reference,
+                single_step=single_step,
+                noise_fraction=noise_fraction,
+                names=names,
+                remaining=remaining,
+            )
+        groups = [remaining] if baseline is None else [selected_names]
+        if baseline is not None and not single_step:
+            groups.append([name for name in remaining if name not in selected_names])
+        for group_index, group in enumerate(groups):
+            jobs = _fisher_column_jobs(
+                group=group,
+                row_support=row_support,
+                single_step=single_step,
+                baseline_noise=baseline_noise,
+                mpi_comm=mpi_comm,
+            )
+            results = {}
+            if jobs:
+                if mpi_comm is None:
+                    for job in jobs:
+                        results[job] = evaluate_column(job)
+                else:
+                    results, _ = run_owned_jobs(
+                        comm=mpi_comm,
+                        jobs=jobs,
+                        evaluate=evaluate_column,
+                    )
+            # rank zero collects the columns; any failure is sent to every
+            # rank so all of them stop together
+            derivative_error = None
+            if 0 == rank:
+                try:
+                    for job in jobs:
+                        error, job_columns = results[job]
+                        if error is not None:
+                            raise ValueError(error)
+                        for name, (
+                            coarse_column,
+                            fine_column,
+                            stencils,
+                        ) in job_columns.items():
+                            columns[name] = (
+                                [coarse_column]
+                                    if single_step else [coarse_column, fine_column]
+                            )
+                            stencil_columns[name] = stencils
+                    if baseline is not None and 0 == group_index:
+                        _write_selected_noise_screen(
+                            output=output,
+                            baseline=baseline,
+                            names=names,
+                            selected_names=selected_names,
+                            supplied_names=list(supplied),
+                            absolute_steps=absolute_steps,
+                            stencil_columns=stencil_columns,
+                            single_step=single_step,
+                        )
+                except Exception as error:
+                    derivative_error = f"{type(error).__name__}: {error}"
+            if mpi_comm is not None:
+                derivative_error = mpi_comm.bcast(derivative_error, root=0)
+            if derivative_error is not None:
+                raise ValueError(derivative_error)
+    finally:
+        # leave the live model at the fiducial point, also after a failure
+        predict(center)
+
+    counts = [predict.evaluations] if mpi_comm is None else mpi_comm.gather(
+        predict.evaluations,
+        root=0,
+    )
+    if 0 == rank:
+        (output / "evaluation_counts.txt").write_text(
+            f"Model evaluations per rank: {counts}; total={sum(counts)}.\n",
+        )
+    if single_step and noise_reference is not None:
+        return None
+
+    # ---------------------------------------------------------------
+    # Stage 3: assembly. Only the writer assembles and samples the
+    # Fisher matrix. Other ranks receive its success or failure before
+    # continuing the comparison.
+    # ---------------------------------------------------------------
+    result = None
+    assembly_error = None
+    if 0 == rank:
+        try:
+            _save_fisher_archive(
+                output=output,
+                names=names,
+                sampled=sampled,
+                inactive_nla=inactive_nla,
+                columns=columns,
+                stencil_columns=stencil_columns,
+                remaining=remaining,
+                supplied_names=list(supplied),
+                widths=widths,
+                arguments=arguments,
+                metric=metric,
+                rows_given=rows is not None,
+                selected=selected,
+                reference=reference,
+                center=center,
+                lower=lower,
+                upper=upper,
+                absolute_steps=absolute_steps,
+                cuts=cuts,
+                cut_parameters=cut_parameters,
+                cut_scales=cut_scales,
+                fom_pairs=fom_pairs,
+                fixed_baryon_coordinates=fixed_baryon_coordinates,
+                single_step=single_step,
+            )
+            if noise_screen or noise_reference is not None:
+                _write_fisher_noise_records(
+                    output=output,
+                    names=names,
+                    noise_reference=noise_reference,
+                    single_step=single_step,
+                )
+            if sample:
+                result = sample_matter_emulator_fisher(
+                    output=output,
+                    sample_power=sample_power,
+                    seeds=seeds,
+                    min_effective=min_effective,
+                )
+
+        except Exception as error:
+            assembly_error = f"{type(error).__name__}: {error}"
+    if mpi_comm is not None:
+        assembly_error = mpi_comm.bcast(assembly_error, root=0)
+    if assembly_error is not None:
+        raise ValueError(assembly_error)
+    return result
+
+
+def _fisher_parameter_names(
+    model,  # initialized Cobaya model
+    likelihood,  # its project likelihood (IA_model is read)
+    parameters,  # optional explicit differentiated names, or None
+):
+    """Choose the sampled parameters the Fisher matrix differentiates.
+
+    Without an explicit list, every sampled parameter is differentiated,
+    except the TATT-only intrinsic-alignment coordinates of an NLA run
+    (IA_model = 0): names ending in _A2_1, _A2_2 or _BTA_1. NLA never
+    uses them, so their prior integrals are constants that factor out,
+    and an unused BTA would otherwise be differentiated at its hard
+    boundary at zero.
+
+    Arguments:
+      model = initialized Cobaya model (sampled_params gives the order).
+      likelihood = its project likelihood; IA_model 0 means NLA.
+      parameters = optional explicit differentiated names; None selects
+        them as above.
+
+    Returns:
+      (sampled, names, inactive_nla): every sampled name in Cobaya's
+      order, the differentiated names, and the NLA names left out.
+
+    Raises:
+      ValueError when the differentiated names are empty, repeated or
+      not sampled.
+    """
     sampled = list(model.parameterization.sampled_params())
     names = sampled if parameters is None else list(parameters)
     inactive_nla = []
@@ -134,7 +574,31 @@ def compute_matter_emulator_fisher(
         names = [name for name in sampled if name not in inactive_nla]
     if not names or len(set(names)) != len(names) or set(names) - set(sampled):
         raise ValueError("Differentiated parameters must be unique sampled names.")
-    center = {name: float(center[name]) for name in sampled}
+    return sampled, names, inactive_nla
+
+
+def _fisher_fixed_baryon_coordinates(
+    names,  # differentiated parameter names
+    params,  # parameter specifications of the configuration
+    center,  # {sampled name: float value}
+):
+    """Collect the fixed omegab and H0 values the baryon-density cut needs.
+
+    The cut omegab*(H0/100)^2 < 0.035 needs both coordinates. When one
+    of them is not differentiated, its value comes from the center (a
+    sampled but fixed-in-Fisher value) or from the configuration (a
+    fixed parameter). The archive stores these values as fixed_omegab and
+    fixed_H0, so the bounded integration applies the same cut.
+
+    Arguments:
+      names = differentiated parameter names.
+      params = parameter specifications of the configuration.
+      center = {sampled name: float value}.
+
+    Returns:
+      {"fixed_omegab": value, "fixed_H0": value}, with only the entries
+      that are fixed numbers (a derived lambda or a text is skipped).
+    """
     fixed_baryon_coordinates = {}
     for name in ("omegab", "H0"):
         if name in names or name not in params:
@@ -143,12 +607,48 @@ def compute_matter_emulator_fisher(
         value = center.get(name, spec.get("value") if isinstance(spec, dict) else spec)
         if value is not None and not callable(value) and not isinstance(value, str):
             fixed_baryon_coordinates[f"fixed_{name}"] = float(value)
-    if not _emulator_baryon_sample_mask(
-        names,
-        np.array([center[n] for n in names]),
-        fixed_baryon_coordinates,
-    ):
-        raise ValueError("Fisher center must satisfy omegabh2 < 0.035.")
+    return fixed_baryon_coordinates
+
+
+def _fisher_bounds_and_steps(
+    names,  # differentiated parameter names
+    params,  # parameter specifications of the configuration
+    center,  # {sampled name: float value}
+    steps,  # optional {name: absolute step} overrides, or None
+    single_step,  # True for the one-step (cheap) screen
+):
+    """Read each prior's bounds and Gaussian width and choose the stencil step.
+
+    A uniform prior gives its bounds and a scale of one tenth of its
+    width; a Gaussian prior (norm, truncnorm) gives its scale, which also
+    enters the Fisher matrix as prior curvature (widths). The default
+    step is 10% of the proposal width (the prior scale without one).
+    The one-step screen uses 2.5% of a nonzero fiducial instead, and
+    keeps the five-point stencil (two steps on each side) inside the
+    prior; the two-step audit keeps the default step within 20% of the
+    distance to each bound. An explicit absolute step is used as given,
+    except that the one-step screen still keeps it inside the prior.
+
+    Arguments:
+      names = differentiated parameter names.
+      params = parameter specifications of the configuration.
+      center = {sampled name: float value}.
+      steps = optional {name: absolute step} overrides, or None.
+      single_step = True for the one-step (cheap) screen.
+
+    Returns:
+      (lower, upper, widths, absolute_steps): lists of the lower and
+      upper prior bounds in names order (infinite for a plain Gaussian),
+      {name: Gaussian prior scale} and {name: absolute stencil step}.
+
+    Raises:
+      ValueError for a step override that names no differentiated
+      parameter, a prior that is not an explicit mapping or not uniform
+      or Gaussian, a center outside its prior, or a step that is not
+      finite and positive.
+    """
+    import numpy as np
+
     (
         lower,
         upper,
@@ -208,6 +708,34 @@ def compute_matter_emulator_fisher(
         if not np.isfinite(step) or 0.0 >= step:
             raise ValueError(f"Fisher step for {name} must be finite and positive.")
         absolute_steps[name] = step
+    return lower, upper, widths, absolute_steps
+
+
+def _fisher_amplitude_cut_arrays(
+    cuts,  # {prior name: (amplitude, bias, A0, b0, limit)}
+    names,  # differentiated parameter names
+    center,  # {sampled name: float value}
+):
+    """Check the declared amplitude-bias cuts and split them into two tables.
+
+    Each cut (amplitude/A0)*(bias/b0)^2 <= limit keeps the clustering
+    amplitude of one lens bin bounded. Both coordinates must be
+    differentiated, the three scales finite and positive, and the center
+    strictly inside the cut.
+
+    Arguments:
+      cuts = {prior name: (amplitude name, bias name, A0, b0, limit)}.
+      names = differentiated parameter names.
+      center = {sampled name: float value}.
+
+    Returns:
+      (cut_parameters, cut_scales): one [amplitude, bias] pair and one
+      array [A0, b0, limit] per cut, in the order of cuts.
+
+    Raises:
+      ValueError naming the cut that fails a condition above.
+    """
+    import numpy as np
 
     cut_parameters, cut_scales = [], []
     for label, specification in cuts.items():
@@ -233,6 +761,40 @@ def compute_matter_emulator_fisher(
             raise ValueError(f"Fisher center must be strictly inside hard cut {label}.")
         cut_parameters.append([amplitude, bias])
         cut_scales.append(scales)
+    return cut_parameters, cut_scales
+
+
+def _fisher_data_metric(
+    precision,  # native precision [n_data, n_data], zero rows masked
+    rows,  # optional unmasked row subset, or None
+    covariance,  # full covariance [n_data, n_data] when rows is given
+):
+    """Choose the data rows of the Fisher matrix and the matrix that weighs them.
+
+    Without a subset, the rows are the unmasked ones (positive precision
+    diagonal) and the metric is their precision block. With a subset,
+    the metric is the covariance block of those rows: selecting rows of
+    the full precision would condition on the omitted data instead of
+    leaving them out.
+
+    Arguments:
+      precision = native precision [n_data, n_data], zero rows masked.
+      rows = optional unique unmasked integer row indices, or None.
+      covariance = full covariance [n_data, n_data], needed with rows.
+
+    Returns:
+      (precision, selected, metric, arguments): the precision as a float
+      array, the selected row indices, the metric block [n_rows, n_rows]
+      and {"precision": metric} or {"covariance": metric}, the keyword
+      cosmolike_notebook_utils.fisher.fisher_matrix takes.
+
+    Raises:
+      ValueError for a precision that is not square, symmetric or has a
+      negative diagonal, for invalid rows, or for a missing or mismatched
+      covariance.
+    """
+    import numpy as np
+    from cosmolike_notebook_utils import fisher as cf
 
     precision = np.asarray(precision, dtype=float)
     if 2 != precision.ndim or precision.shape[0] != precision.shape[1]:
@@ -262,12 +824,66 @@ def compute_matter_emulator_fisher(
         name="Fisher data metric",
         positive=True,
     )
+    return precision, selected, metric, arguments
 
-    evaluations = 0
 
-    def predict(point):
-        nonlocal evaluations
-        evaluations += 1
+class _FisherPrediction:
+    """Evaluate the model's data vector at one point and count the calls.
+
+    Calling the object with a point returns the selected data rows of the
+    prediction there. The evaluations attribute counts this rank's model
+    evaluations; the caller adds one for any extra direct model call, and
+    the total is written to evaluation_counts.txt.
+
+    Cobaya may reuse an identical theory input, but the likelihood owns
+    the native state and last_datavector, so its cache is set to zero
+    for each call and restored afterwards. The saved vector must give
+    back the likelihood of the same call: a mismatch means the getter
+    changed the state, and the point is refused.
+
+    Arguments:
+      model = initialized Cobaya model.
+      likelihood = its project likelihood.
+      select_vector = optional native mask/compression of the full vector.
+      n_data = length of the native precision (the selected vector size).
+      selected = indices of the data rows the Fisher matrix uses.
+    """
+
+    def __init__(
+        self,
+        model,  # initialized Cobaya model
+        likelihood,  # its project likelihood
+        select_vector,  # optional native mask/compression callable
+        n_data,  # length of the native precision
+        selected,  # indices of the Fisher data rows
+    ):
+        self.model = model
+        self.likelihood = likelihood
+        self.select_vector = select_vector
+        self.n_data = n_data
+        self.selected = selected
+        # model evaluations of this rank so far
+        self.evaluations = 0
+
+    def __call__(self, point):
+        """Return the selected rows of the prediction at point.
+
+        Arguments:
+          point = {sampled name: value}.
+
+        Returns:
+          the prediction at the selected rows, shape [n_rows].
+
+        Raises:
+          ValueError for a nonfinite likelihood or vector, a vector that
+          does not reproduce its likelihood, or a selected vector whose
+          size differs from the precision.
+        """
+        import numpy as np
+
+        model = self.model
+        likelihood = self.likelihood
+        self.evaluations += 1
         # Only theory may reuse identical inputs. The likelihood owns native
         # state and last_datavector, so it must execute on every cache miss.
         manage_cache = hasattr(likelihood, "set_cache_size") and hasattr(
@@ -308,518 +924,736 @@ def compute_matter_emulator_fisher(
             atol=1.e-8,
         ):
             raise ValueError("Fisher saved prediction does not reproduce its likelihood.")
-        if select_vector is not None:
-            vector = np.asarray(select_vector(vector))
-        if vector.shape != (len(precision),) or not np.all(np.isfinite(vector)):
+        if self.select_vector is not None:
+            vector = np.asarray(self.select_vector(vector))
+        if vector.shape != (self.n_data,) or not np.all(np.isfinite(vector)):
             raise ValueError("Selected Fisher prediction does not match its precision.")
-        return vector[selected]
+        return vector[self.selected]
 
-    # The existing cache reuses identical shared stencil points only within
-    # this fixed model. It never treats nearby cosmologies as the same point.
-    reference = predict(center)
-    if hasattr(likelihood, "last_datavector"):
-        center_loglike = float(
-            likelihood.compute_logp(datavector=likelihood.last_datavector),
+
+def _supplied_derivative_columns(
+    supplied,  # {name: (derivative at h, derivative at h/2)} from the provider
+    names,  # differentiated parameter names
+    single_step,  # True keeps only the h entry
+    select_vector,  # optional native mask/compression callable
+    n_data,  # length of the native precision
+    selected,  # indices of the Fisher data rows
+):
+    """Check the supplied derivative columns and keep their Fisher rows.
+
+    Arguments:
+      supplied = {name: (full derivative at h, full derivative at h/2)}
+        returned by the derivative provider.
+      names = differentiated parameter names.
+      single_step = True keeps only the h entry of each pair.
+      select_vector = optional native mask/compression applied first.
+      n_data = length of the native precision.
+      selected = indices of the Fisher data rows.
+
+    Returns:
+      {name: [derivative at h] or [at h, at h/2]}, each at the selected
+      rows.
+
+    Raises:
+      ValueError for a name that is not differentiated, a pair without
+      two entries, or a column that does not match the precision.
+    """
+    import numpy as np
+
+    if set(supplied) - set(names):
+        raise ValueError(
+            "Supplied derivative columns must name differentiated parameters.",
         )
-    else:
-        evaluations += 1
-        center_loglike = float(
-            model.logposterior(params_values=center, cached=False).loglike,
-        )
-    if 0 == rank:
-        (output / "fiducial_likelihood.txt").write_text(
-            f"CAMB Fisher reference: logL={center_loglike:.17g}; -2logL={-2*center_loglike:.17g}\n"
-            "This is the declared Fisher fiducial and theory; consult numerical_settings.txt for the runner's choices.\n"
-            "It need not have zero residual against a synthetic vector made with another prescription.\n",
-        )
-    # Subtract one fixed vector before differencing. An inactive parameter
-    # then gives exactly zero at every stencil point, rather than a tiny
-    # artificial slope from adding rounded multiples of the same vector.
-    cache = cf.ExactMeanCache(lambda point: predict(point) - reference)
-    bounds = dict(zip(names, zip(lower, upper)))
-    try:
-        supplied = {} if derivative_provider is None else derivative_provider(
-            model=model,
-            likelihood=likelihood,
-            center=dict(center),
-            steps=dict(absolute_steps),
-        )
-        if set(supplied) - set(names):
+    columns = {}
+    for name, pair in supplied.items():
+        if 2 != len(pair):
             raise ValueError(
-                "Supplied derivative columns must name differentiated parameters.",
+                f"Supplied derivative {name} needs its h and h/2 entries.",
             )
-        columns = {}
-        stencil_columns = {}
-        for name, pair in supplied.items():
-            if 2 != len(pair):
+        selected_pair = []
+        # pair[:1] = the h entry alone (a one-element slice)
+        for vector in pair[:1] if single_step else pair:
+            vector = np.asarray(vector, dtype=float)
+            if select_vector is not None:
+                vector = np.asarray(select_vector(vector))
+            if vector.shape != (n_data,) or not np.all(np.isfinite(vector)):
                 raise ValueError(
-                    f"Supplied derivative {name} needs its h and h/2 entries.",
+                    f"Supplied derivative {name} does not match the data metric.",
                 )
-            selected_pair = []
-            for vector in pair[:1] if single_step else pair:
-                vector = np.asarray(vector, dtype=float)
-                if select_vector is not None:
-                    vector = np.asarray(select_vector(vector))
-                if vector.shape != (len(precision),) or not np.all(np.isfinite(vector)):
-                    raise ValueError(
-                        f"Supplied derivative {name} does not match the data metric.",
-                    )
-                selected_pair.append(vector[selected])
-            columns[name] = selected_pair
-        remaining = [name for name in names if name not in columns]
-        row_support = {}
-        if single_step and stencil_rows_provider is not None:
-            for name, mask in stencil_rows_provider(
-                model=model,
-                likelihood=likelihood,
-                center=dict(center),
-                steps={name: absolute_steps[name] for name in remaining},
-            ).items():
-                mask = np.asarray(mask)
-                if (
-                    name not in remaining or mask.shape != (len(precision),)
-                        or "b" != mask.dtype.kind
-                ):
-                    raise ValueError(
-                        f"Stencil row mask for {name} must match the data metric.",
-                    )
-                row_support[name] = mask[selected]
-        # The archive stores ascending offsets; five_point expects descending ones.
-        five_point_rows = [int(offset) + 2 for offset in cf.FIVE_POINT_OFFSETS]
+            selected_pair.append(vector[selected])
+        columns[name] = selected_pair
+    return columns
 
-        def evaluate_column(job):
-            """Evaluate stencils for one parameter or a group with disjoint rows.
 
-            Return an error as data so every rank reaches the shared gather;
-            the caller then refuses the entire Fisher matrix on all ranks.
-            """
-            try:
-                if single_step:
-                    members = (job,) if isinstance(job, str) else job
-                    stencil = []
-                    for multiple in (
-                        -2,
-                        -1,
-                        0,
-                        1,
-                        2,
-                    ):
-                        point = dict(center)
-                        for name in members:
-                            point[name] += multiple * absolute_steps[name]
-                            lo, hi = bounds[name]
-                            if not lo < point[name] < hi:
-                                raise ValueError(f"Stencil for {name} leaves its prior.")
-                        stencil.append(cache(point))
-                    values = np.asarray(stencil)
-                    result = {}
-                    for name in members:
-                        column = values if 1 == len(members) else np.where(
-                            row_support[name],
-                            values,
-                            0.,
-                        )
-                        derivative = cf.five_point(
-                            column[five_point_rows],
-                            absolute_steps[name],
-                        )
-                        result[name] = (
-                            derivative,
-                            None,
-                            [column],
-                        )
-                    return None, result
-                name = job
-                (
-                    _,
-                    _,
-                    coarse_column,
-                    fine_column,
-                ) = cf.differentiate(
-                    predict=cache,
-                    parameters=center,
-                    steps={name: absolute_steps[name]},
-                    bounds=bounds,
-                )
-                # These points are already in ExactMeanCache. Reading them
-                # retains the fourth difference without another model call.
-                stencils = []
-                for divisor in (1., 2.):
-                    values = []
-                    for multiple in (
-                        -2.,
-                        -1.,
-                        0.,
-                        1.,
-                        2.,
-                    ):
-                        point = dict(center)
-                        if 0. != multiple:
-                            point[name] += multiple * (absolute_steps[name]/divisor)
-                        values.append(cache(point))
-                    stencils.append(np.asarray(values))
-                return None, {name: (
-                    coarse_column[:, 0],
-                    fine_column[:, 0],
-                    stencils,
-                )}
-            except Exception as error:
-                return f"{job}: {type(error).__name__}: {error}", {}
+def _stencil_row_support(
+    stencil_rows_provider,  # callable(model, likelihood, center, steps)
+    model,  # initialized Cobaya model
+    likelihood,  # its project likelihood
+    center,  # {sampled name: float value}
+    remaining_steps,  # {name: absolute step} of the finite-difference columns
+    n_data,  # length of the native precision
+    selected,  # indices of the Fisher data rows
+):
+    """Read which data rows each one-step stencil can change.
 
-        # The full baseline supplies both marginalization and ranking.
-        # The one-step screen measures only the selected higher-accuracy
-        # columns. The explicit full audit then measures the remaining ones.
-        baseline = None
-        selected_names = []
-        if noise_reference is not None:
-            baseline = np.load(Path(noise_reference)/"fisher.npz")
-            baseline_noise = matter_emulator_fisher_noise(
-                baseline,
-                single_step=single_step,
+    Two parameters whose stencils change disjoint rows can share model
+    calls (_fisher_column_jobs groups them).
+
+    Arguments:
+      stencil_rows_provider = callable(model, likelihood, center, steps)
+        returning {name: boolean mask in the native precision order}.
+      model, likelihood = the initialized model and its likelihood.
+      center = {sampled name: float value}.
+      remaining_steps = {name: absolute step} of the columns computed
+        by finite differences.
+      n_data = length of the native precision.
+      selected = indices of the Fisher data rows.
+
+    Returns:
+      {name: boolean mask at the selected rows}.
+
+    Raises:
+      ValueError for a mask of a name without a finite-difference column,
+      of another length, or not boolean.
+    """
+    import numpy as np
+
+    row_support = {}
+    for name, mask in stencil_rows_provider(
+        model=model,
+        likelihood=likelihood,
+        center=dict(center),
+        steps=remaining_steps,
+    ).items():
+        mask = np.asarray(mask)
+        if (
+            name not in remaining_steps or mask.shape != (n_data,)
+                or "b" != mask.dtype.kind
+        ):
+            raise ValueError(
+                f"Stencil row mask for {name} must match the data metric.",
             )
-            if not 0. < noise_fraction <= 1.:
-                raise ValueError("noise_fraction must lie in (0,1].")
-            # Each FoM target (_fom_targets) ranks the columns by its own
-            # noise terms and keeps the smallest set holding noise_fraction
-            # of its total; the screen measures the union of these sets.
-            available = [names.index(name) for name in remaining]
-            for target in baseline_noise["targets"].values():
-                importance = target["h"]["terms"]
-                if not single_step:
-                    importance = np.maximum(importance, target["half_h"]["terms"])
-                order = sorted(
-                    available,
-                    key=lambda index: importance[index],
-                    reverse=True,
-                )
-                total = sum(importance[index] for index in order)
-                accumulated = 0.
-                chosen = []
-                for index in order:
-                    chosen.append(names[index])
-                    accumulated += importance[index]
-                    if 0. < total and accumulated >= noise_fraction*total:
-                        break
-                    if 0. == total and len(chosen) >= min(2, len(order)):
-                        break
-                # Always inspect the target coordinates, even when a baseline
-                # fourth difference happens to cancel exactly for either one.
-                chosen += list(target["pair"])
-                for name in chosen:
-                    if name in remaining and name not in selected_names:
-                        selected_names.append(name)
-        groups = [remaining] if baseline is None else [selected_names]
-        if baseline is not None and not single_step:
-            groups.append([name for name in remaining if name not in selected_names])
-        for group_index, group in enumerate(groups):
-            jobs = group
-            candidates = [name for name in group if name in row_support]
-            if 1 < len(candidates):
-                # A spectrum changed by both parameters forbids combining
-                # their displacements in the same exact numerical stencil.
-                pairs = [
-                    (i, j)
-                    for i, j in combinations(range(len(candidates)), 2)
-                    if np.any(row_support[candidates[i]] & row_support[candidates[j]])
-                ]
-                colors = pair_coloring(nbins=len(candidates), pairs=pairs)
-                jobs = [name for name in group if name not in row_support]
-                jobs += [
-                    tuple(candidates[i] for i in bins_of_color(color=colors, c=color))
-                    for color in range(max(colors) + 1)
-                ]
-            if single_step and baseline is not None and mpi_comm is not None:
-                # Give the two target cosmology stencils to different ranks.
-                pair = baseline_noise["pair"]
-                jobs = sorted(
-                    jobs,
-                    key=lambda job: pair.index(job) if job in pair else len(pair),
-                )
-            results = {}
-            if jobs:
-                if mpi_comm is None:
-                    for job in jobs:
-                        results[job] = evaluate_column(job)
-                else:
-                    results, _ = run_owned_jobs(
-                        comm=mpi_comm,
-                        jobs=jobs,
-                        evaluate=evaluate_column,
-                    )
-            derivative_error = None
-            if 0 == rank:
-                try:
-                    for job in jobs:
-                        error, job_columns = results[job]
-                        if error is not None:
-                            raise ValueError(error)
-                        for name, (
-                            coarse_column,
-                            fine_column,
-                            stencils,
-                        ) in job_columns.items():
-                            columns[name] = (
-                                [coarse_column]
-                                    if single_step else [coarse_column, fine_column]
-                            )
-                            stencil_columns[name] = stencils
-                    if baseline is not None and 0 == group_index:
-                        partial = dict(baseline)
-                        partial.update(
-                            stencil_names=np.asarray(selected_names),
-                            stencils_h=np.asarray(
-                                [
-                                    stencil_columns[n][0]
-                                    for n in selected_names
-                                ],
-                            ),
-                            analytic_names=np.asarray(list(supplied)),
-                            steps=np.asarray([absolute_steps[n] for n in names]),
-                        )
-                        if not single_step:
-                            partial["stencils_half_h"] = np.asarray(
-                                [stencil_columns[n][1] for n in selected_names],
-                            )
-                        screen = matter_emulator_fisher_noise(
-                            partial,
-                            reference=baseline,
-                            complete=False,
-                            single_step=single_step,
-                        )
-                        # Compare the SAME columns at both accuracies. The
-                        # default setting also contains numerical noise;
-                        # its own inflation must divide the refined one.
-                        baseline_partial = dict(partial)
-                        positions = [
-                            baseline["stencil_names"].tolist().index(n)
-                            for n in selected_names
-                        ]
-                        suffixes = ("h",) if single_step else ("h", "half_h")
-                        for suffix in suffixes:
-                            key = f"stencils_{suffix}"
-                            baseline_partial[key] = baseline[key][positions]
-                        default_screen = matter_emulator_fisher_noise(
-                            baseline_partial,
-                            reference=baseline,
-                            complete=False,
-                            single_step=single_step,
-                        )
-                        ratios = []
-                        for suffix in suffixes:
-                            ratios.append(
-                                f"{suffix}: predicted refined/default FoM ratio="
-                                f"{screen[suffix]['ratio']/default_screen[suffix]['ratio']:.17g}; "
-                                f"first-order delta log FoM="
-                                f"{screen[suffix]['dlnFoM']-default_screen[suffix]['dlnFoM']:.17g}\n",
-                            )
-                            for label, target in screen["targets"].items():
-                                default_target = default_screen["targets"][label]
-                                ratios.append(
-                                    f"{suffix}: target {label} {target['pair']}: predicted "
-                                    "refined/default FoM ratio="
-                                    f"{target[suffix]['ratio']/default_target[suffix]['ratio']:.17g}\n",
-                                )
-                            score = screen[suffix]
-                            np.savetxt(
-                                output/f"selected_noise_{suffix}.txt",
-                                np.c_[np.arange(len(names)), score["sigma"], score["a"], score["terms"]],
-                                header="index sigma_evaluation false_information twice_dlnFoM; names="+",".join(
-                                    names,
-                                ),
-                            )
-                        omitted = screen["unmeasured"]
-                        (output/"selected_noise_definition.txt").write_text(
-                            "Default full Fisher weights; refined selected stencils.\n"
-                            "Measured: "+", ".join(selected_names)+"\n"
-                            + ("Omitted: " if single_step else "Not yet measured: ")
-                                +", ".join(omitted)+"\n"
-                            "Zeros for unmeasured columns omit unknown contributions.\n"
-                            + "".join(ratios)
-                            + "These ratios use the same default full Fisher and selected columns.\n"
-                            "Omitted noise is not bounded.\n",
-                        )
-                        if single_step:
-                            np.savez_compressed(
-                                output/"selected_stencils.npz",
-                                stencil_names=partial["stencil_names"],
-                                stencils_h=partial["stencils_h"],
-                            )
-                            np.savetxt(
-                                output/"estimated_fom_shift.txt",
-                                [screen["h"]["ratio"]/default_screen["h"]["ratio"] - 1.],
-                                header="estimated fractional FoM shift from selected columns",
-                            )
-                            # one line per FoM target: label, pair, shift
-                            lines = (
-                                [f"# {screen['target_note']}\n"]
-                                    if screen["target_note"] else []
-                            )
-                            lines.append("# target pair estimated_fractional_FoM_shift\n")
-                            for label, target in screen["targets"].items():
-                                default_target = default_screen["targets"][label]
-                                shift = (
-                                    target["h"]["ratio"]/default_target["h"]["ratio"] - 1.
-                                )
-                                lines.append(
-                                    f"{label} {','.join(target['pair'])} {shift:.17g}\n",
-                                )
-                            (output/"estimated_fom_shift_targets.txt").write_text(
-                                "".join(lines),
-                            )
-                except Exception as error:
-                    derivative_error = f"{type(error).__name__}: {error}"
-            if mpi_comm is not None:
-                derivative_error = mpi_comm.bcast(derivative_error, root=0)
-            if derivative_error is not None:
-                raise ValueError(derivative_error)
-    finally:
-        predict(center)
+        row_support[name] = mask[selected]
+    return row_support
 
-    counts = [evaluations] if mpi_comm is None else mpi_comm.gather(evaluations, root=0)
-    if 0 == rank:
-        (output / "evaluation_counts.txt").write_text(
-            f"Model evaluations per rank: {counts}; total={sum(counts)}.\n",
+
+def _evaluate_fisher_column(
+    job,  # one parameter name, or a tuple of names with disjoint rows
+    single_step,  # True for the one-step five-point stencil
+    center,  # {sampled name: float value}
+    absolute_steps,  # {name: absolute step}
+    bounds,  # {name: (lower, upper)} prior bounds
+    cache,  # ExactMeanCache of the centered prediction
+    row_support,  # {name: boolean mask at the Fisher rows}
+):
+    """Evaluate the stencils of one parameter, or of a group with disjoint rows.
+
+    The one-step screen evaluates the five points center + k h (k = -2,
+    ..., 2), moving every member of a group together; each member's
+    column keeps only its own rows. The two-step audit differentiates
+    one parameter at h and h/2 (cosmolike_notebook_utils.fisher.
+    differentiate) and reads both five-point stencils back from the
+    cache, which already holds them, for the fourth difference.
+
+    An error is returned as data so every rank reaches the shared
+    gather; the caller then refuses the entire Fisher matrix on all
+    ranks.
+
+    Arguments:
+      job = one parameter name, or a tuple of names with disjoint rows.
+      single_step = True for the one-step five-point stencil.
+      center = {sampled name: float value}.
+      absolute_steps = {name: absolute step}.
+      bounds = {name: (lower, upper)} prior bounds.
+      cache = ExactMeanCache of the centered prediction.
+      row_support = {name: boolean mask at the Fisher rows}.
+
+    Returns:
+      (error text or None, {name: (derivative at h, derivative at h/2
+      or None, [stencil values per step])}).
+    """
+    import numpy as np
+    from cosmolike_notebook_utils import fisher as cf
+
+    # The archive stores ascending offsets; five_point expects descending ones.
+    five_point_rows = [int(offset) + 2 for offset in cf.FIVE_POINT_OFFSETS]
+    try:
+        if single_step:
+            members = (job,) if isinstance(job, str) else job
+            stencil = []
+            for multiple in (
+                -2,
+                -1,
+                0,
+                1,
+                2,
+            ):
+                point = dict(center)
+                for name in members:
+                    point[name] += multiple * absolute_steps[name]
+                    lo, hi = bounds[name]
+                    if not lo < point[name] < hi:
+                        raise ValueError(f"Stencil for {name} leaves its prior.")
+                stencil.append(cache(point))
+            values = np.asarray(stencil)
+            result = {}
+            for name in members:
+                column = values if 1 == len(members) else np.where(
+                    row_support[name],
+                    values,
+                    0.,
+                )
+                derivative = cf.five_point(
+                    column[five_point_rows],
+                    absolute_steps[name],
+                )
+                result[name] = (
+                    derivative,
+                    None,
+                    [column],
+                )
+            return None, result
+        name = job
+        (
+            _,
+            _,
+            coarse_column,
+            fine_column,
+        ) = cf.differentiate(
+            predict=cache,
+            parameters=center,
+            steps={name: absolute_steps[name]},
+            bounds=bounds,
         )
-    if single_step and noise_reference is not None:
-        return None
+        # These points are already in ExactMeanCache. Reading them
+        # retains the fourth difference without another model call.
+        stencils = []
+        for divisor in (1., 2.):
+            values = []
+            for multiple in (
+                -2.,
+                -1.,
+                0.,
+                1.,
+                2.,
+            ):
+                point = dict(center)
+                if 0. != multiple:
+                    point[name] += multiple * (absolute_steps[name]/divisor)
+                values.append(cache(point))
+            stencils.append(np.asarray(values))
+        return None, {name: (
+            coarse_column[:, 0],
+            fine_column[:, 0],
+            stencils,
+        )}
+    except Exception as error:
+        return f"{job}: {type(error).__name__}: {error}", {}
 
-    # Only the writer assembles and samples the Fisher matrix. Other ranks
-    # receive its success or failure before continuing the comparison.
-    result = None
-    assembly_error = None
-    if 0 == rank:
-        try:
-            coarse = np.column_stack([columns[name][0] for name in names])
-            first = cf.fisher_matrix(
-                derivatives=coarse,
-                names=names,
-                priors=widths,
-                **arguments,
-            )
-            zero = np.all(0.0 == coarse, axis=0)
-            if single_step:
-                derivatives = {"derivatives": coarse, "fisher": first}
-            else:
-                fine = np.column_stack([columns[name][1] for name in names])
-                second = cf.fisher_matrix(
-                    derivatives=fine,
-                    names=names,
-                    priors=widths,
-                    **arguments,
-                )
-                zero &= np.all(0.0 == fine, axis=0)
-                derivatives = dict(
-                    derivatives_coarse=coarse,
-                    derivatives_fine=fine,
-                    fisher_coarse=first,
-                    fisher_fine=second,
-                    stencils_half_h=np.asarray([
-                        stencil_columns[n][1]
-                        for n in remaining
-                    ]),
-                )
-            np.savez_compressed(
-                file=output / "fisher.npz",
-                names=names,
-                center=[center[name] for name in names],
-                lower=lower,
-                upper=upper,
-                gaussian_width=[widths.get(name, np.nan) for name in names],
-                steps=[absolute_steps[name] for name in names],
-                rows=selected,
-                reference=reference,
-                metric=metric,
-                metric_is_covariance=rows is not None,
-                stencil_names=remaining,
-                stencils_h=np.asarray([stencil_columns[n][0] for n in remaining]),
-                analytic_names=list(supplied),
-                zero_response=zero,
-                amplitude_bias_cut_names=list(cuts),
-                amplitude_bias_cut_parameters=np.asarray(
-                    cut_parameters,
-                    dtype=str,
-                ).reshape(-1, 2),
-                amplitude_bias_cut_scales=np.asarray(cut_scales, dtype=float).reshape(
-                    -1,
-                    3,
-                ),
-                **fixed_baryon_coordinates,
-                **derivatives,
-            )
-            (output / "definition.txt").write_text(
-                "Centered local CAMB Fisher diagnostic, not a fitted posterior.\n"
-                "Differentiated parameters: " + ", ".join(names) + "\n"
-                "Fixed in this Fisher calculation: " + ", ".join(
-                    n
-                    for n in sampled
-                    if n not in names
-                ) + "\n"
-                "Exact NLA-independent prior factors omitted: "
-                    + ", ".join(inactive_nla) + "\n"
-                "Independent Gaussian prior curvature and all selected hard bounds "
-                "retained. Data/prior linear scores not fitted.\n"
-                "Explicit amplitude-bias hard cuts retained: " + ", ".join(cuts) + "\n"
-                "Supplied derivative columns: " + ", ".join(supplied) + "\n"
-                "Fixed data covariance; no covariance derivatives.\n"
-                "Exactly zero local response: "
-                    + ", ".join(np.asarray(names)[zero]) + "\n"
-                "A zero response can hide nonlinear dependence, such as an IA slope "
-                "at zero amplitude. These parameters remain in the bounded integral.\n",
-            )
-            if noise_screen or noise_reference is not None:
-                record = np.load(output/"fisher.npz")
-                baseline = None if noise_reference is None else np.load(
-                    Path(noise_reference)/"fisher.npz",
-                )
-                suffixes = ("h",) if single_step else ("h", "half_h")
-                screen = matter_emulator_fisher_noise(
-                    record,
-                    reference=baseline,
-                    single_step=single_step,
-                )
-                for suffix in suffixes:
-                    score = screen[suffix]
-                    np.savetxt(
-                        output/f"noise_{suffix}.txt",
-                        np.c_[np.arange(len(names)), score["sigma"], score["a"],
-                                     score["R2"], score["sigma2"], score["terms"]],
-                        header="index sigma_evaluation false_information R2 parameter_variance twice_dlnFoM; names="+",".join(
-                            names,
-                        ),
-                    )
-                (output/"noise_definition.txt").write_text(
-                    f"pair={screen['pair']}; full default Fisher with nuisance priors.\n"
-                    + "".join(
-                        f"{suffix}: dlnFoM={screen[suffix]['dlnFoM']:.17g}; "
-                        f"ratio={screen[suffix]['ratio']:.17g}\n"
-                        for suffix in suffixes
-                    )
-                    + "".join(
-                        f"{suffix}: target {label} {target['pair']}: "
-                        f"dlnFoM={target[suffix]['dlnFoM']:.17g}; "
-                        f"ratio={target[suffix]['ratio']:.17g}\n"
-                        for label, target in screen["targets"].items()
-                        for suffix in suffixes
-                    )
-                    + (screen["target_note"] + "\n" if screen["target_note"] else "")
-                    + "Analytic columns: "+(", ".join(screen["analytic"]) or "none")+"\n"
-                    "Smooth curvature and correlated errors can invalidate the noise interpretation.\n",
-                )
-            if sample:
-                result = sample_matter_emulator_fisher(
-                    output=output,
-                    sample_power=sample_power,
-                    seeds=seeds,
-                    min_effective=min_effective,
-                )
 
-        except Exception as error:
-            assembly_error = f"{type(error).__name__}: {error}"
-    if mpi_comm is not None:
-        assembly_error = mpi_comm.bcast(assembly_error, root=0)
-    if assembly_error is not None:
-        raise ValueError(assembly_error)
-    return result
+def _noise_screen_selection(
+    noise_reference,  # default-accuracy Fisher directory
+    single_step,  # True for the one-step screen
+    noise_fraction,  # fraction of the baseline noise to cover, in (0, 1]
+    names,  # differentiated parameter names
+    remaining,  # names computed by finite differences
+):
+    """Pick the columns a higher-accuracy noise screen measures.
+
+    Each FoM target (_fom_targets) ranks the finite-difference columns
+    by its own noise terms in the default-accuracy Fisher matrix and
+    keeps the smallest set holding noise_fraction of its total; the two
+    target coordinates are always added. The screen measures the union
+    of these sets.
+
+    Arguments:
+      noise_reference = default-accuracy Fisher directory (fisher.npz).
+      single_step = True for the one-step screen (only the h terms).
+      noise_fraction = fraction of the baseline noise to cover, in (0, 1].
+      names = differentiated parameter names.
+      remaining = names computed by finite differences.
+
+    Returns:
+      (baseline, baseline_noise, selected_names): the loaded baseline
+      archive, its matter_emulator_fisher_noise result and the selected
+      names in selection order.
+
+    Raises:
+      ValueError when noise_fraction is outside (0, 1].
+    """
+    from pathlib import Path
+    import numpy as np
+
+    baseline = np.load(Path(noise_reference)/"fisher.npz")
+    baseline_noise = matter_emulator_fisher_noise(
+        baseline,
+        single_step=single_step,
+    )
+    if not 0. < noise_fraction <= 1.:
+        raise ValueError("noise_fraction must lie in (0,1].")
+    selected_names = []
+    # Each FoM target (_fom_targets) ranks the columns by its own
+    # noise terms and keeps the smallest set holding noise_fraction
+    # of its total; the screen measures the union of these sets.
+    available = [names.index(name) for name in remaining]
+    for target in baseline_noise["targets"].values():
+        importance = target["h"]["terms"]
+        if not single_step:
+            importance = np.maximum(importance, target["half_h"]["terms"])
+        # the available column indices, largest noise term first (the
+        # key function returns the term of one index)
+        order = sorted(
+            available,
+            key=lambda index: importance[index],
+            reverse=True,
+        )
+        total = sum(importance[index] for index in order)
+        accumulated = 0.
+        chosen = []
+        for index in order:
+            chosen.append(names[index])
+            accumulated += importance[index]
+            if 0. < total and accumulated >= noise_fraction*total:
+                break
+            if 0. == total and len(chosen) >= min(2, len(order)):
+                break
+        # Always inspect the target coordinates, even when a baseline
+        # fourth difference happens to cancel exactly for either one.
+        chosen += list(target["pair"])
+        for name in chosen:
+            if name in remaining and name not in selected_names:
+                selected_names.append(name)
+    return baseline, baseline_noise, selected_names
+
+
+def _fisher_column_jobs(
+    group,  # names whose columns this round computes
+    row_support,  # {name: boolean mask at the Fisher rows}
+    single_step,  # True for the one-step screen
+    baseline_noise,  # matter_emulator_fisher_noise of the baseline, or None
+    mpi_comm,  # MPI communicator, or None
+):
+    """Turn a group of parameter names into stencil jobs.
+
+    A parameter without a row mask is one job. Parameters with row masks
+    are grouped by a graph coloring: two parameters whose masks overlap
+    must not share a stencil, so they get different colors, and each
+    color becomes one job (a tuple of names) that moves its members
+    together. With MPI and a noise screen, the two FoM target
+    coordinates go first, so different ranks take them.
+
+    Arguments:
+      group = names whose columns this round computes.
+      row_support = {name: boolean mask at the Fisher rows}.
+      single_step = True for the one-step screen.
+      baseline_noise = matter_emulator_fisher_noise of the baseline, or
+        None without a noise screen.
+      mpi_comm = MPI communicator, or None.
+
+    Returns:
+      the list of jobs: names and tuples of names.
+    """
+    from itertools import combinations
+
+    import numpy as np
+    from cosmolike_notebook_utils.mpi_batching import (
+        bins_of_color,
+        pair_coloring,
+    )
+
+    jobs = group
+    candidates = [name for name in group if name in row_support]
+    if 1 < len(candidates):
+        # A spectrum changed by both parameters forbids combining
+        # their displacements in the same exact numerical stencil.
+        pairs = [
+            (i, j)
+            for i, j in combinations(range(len(candidates)), 2)
+            if np.any(row_support[candidates[i]] & row_support[candidates[j]])
+        ]
+        colors = pair_coloring(nbins=len(candidates), pairs=pairs)
+        jobs = [name for name in group if name not in row_support]
+        jobs += [
+            tuple(candidates[i] for i in bins_of_color(color=colors, c=color))
+            for color in range(max(colors) + 1)
+        ]
+    if single_step and baseline_noise is not None and mpi_comm is not None:
+        # Give the two target cosmology stencils to different ranks.
+        # the key function puts the pair's coordinates first, in pair
+        # order; every other job keeps its place (sorted is stable)
+        pair = baseline_noise["pair"]
+        jobs = sorted(
+            jobs,
+            key=lambda job: pair.index(job) if job in pair else len(pair),
+        )
+    return jobs
+
+
+def _write_selected_noise_screen(
+    output,  # Fisher directory of this accuracy setting
+    baseline,  # the default-accuracy fisher.npz archive
+    names,  # differentiated parameter names
+    selected_names,  # columns measured at this setting
+    supplied_names,  # names whose columns the provider supplied
+    absolute_steps,  # {name: absolute step}
+    stencil_columns,  # {name: stencil values per step}
+    single_step,  # True for the one-step screen
+):
+    """Write the noise screen of the selected higher-accuracy columns.
+
+    The refined stencils of the selected columns replace the baseline's
+    in a copy of the default-accuracy archive; the same columns of the
+    baseline give the default screen. Both screens use the same default
+    full Fisher weights, so their ratio isolates the change of these
+    columns: the default setting also contains numerical noise, and its
+    own inflation divides the refined one.
+
+    Side effects:
+      writes selected_noise_<suffix>.txt and selected_noise_definition.txt
+      in output; the one-step screen also writes selected_stencils.npz,
+      estimated_fom_shift.txt and estimated_fom_shift_targets.txt.
+
+    Arguments:
+      output = Fisher directory of this accuracy setting.
+      baseline = the default-accuracy fisher.npz archive.
+      names = differentiated parameter names.
+      selected_names = columns measured at this setting.
+      supplied_names = names whose columns the provider supplied.
+      absolute_steps = {name: absolute step}.
+      stencil_columns = {name: stencil values per step}.
+      single_step = True for the one-step screen.
+
+    Returns:
+      nothing.
+    """
+    import numpy as np
+
+    partial = dict(baseline)
+    partial.update(
+        stencil_names=np.asarray(selected_names),
+        stencils_h=np.asarray(
+            [
+                stencil_columns[n][0]
+                for n in selected_names
+            ],
+        ),
+        analytic_names=np.asarray(supplied_names),
+        steps=np.asarray([absolute_steps[n] for n in names]),
+    )
+    if not single_step:
+        partial["stencils_half_h"] = np.asarray(
+            [stencil_columns[n][1] for n in selected_names],
+        )
+    screen = matter_emulator_fisher_noise(
+        partial,
+        reference=baseline,
+        complete=False,
+        single_step=single_step,
+    )
+    # Compare the SAME columns at both accuracies. The
+    # default setting also contains numerical noise;
+    # its own inflation must divide the refined one.
+    baseline_partial = dict(partial)
+    positions = [
+        baseline["stencil_names"].tolist().index(n)
+        for n in selected_names
+    ]
+    suffixes = ("h",) if single_step else ("h", "half_h")
+    for suffix in suffixes:
+        key = f"stencils_{suffix}"
+        baseline_partial[key] = baseline[key][positions]
+    default_screen = matter_emulator_fisher_noise(
+        baseline_partial,
+        reference=baseline,
+        complete=False,
+        single_step=single_step,
+    )
+    ratios = []
+    for suffix in suffixes:
+        ratios.append(
+            f"{suffix}: predicted refined/default FoM ratio="
+            f"{screen[suffix]['ratio']/default_screen[suffix]['ratio']:.17g}; "
+            f"first-order delta log FoM="
+            f"{screen[suffix]['dlnFoM']-default_screen[suffix]['dlnFoM']:.17g}\n",
+        )
+        for label, target in screen["targets"].items():
+            default_target = default_screen["targets"][label]
+            ratios.append(
+                f"{suffix}: target {label} {target['pair']}: predicted "
+                "refined/default FoM ratio="
+                f"{target[suffix]['ratio']/default_target[suffix]['ratio']:.17g}\n",
+            )
+        score = screen[suffix]
+        np.savetxt(
+            output/f"selected_noise_{suffix}.txt",
+            np.c_[np.arange(len(names)), score["sigma"], score["a"], score["terms"]],
+            header="index sigma_evaluation false_information twice_dlnFoM; names="+",".join(
+                names,
+            ),
+        )
+    omitted = screen["unmeasured"]
+    (output/"selected_noise_definition.txt").write_text(
+        "Default full Fisher weights; refined selected stencils.\n"
+        "Measured: "+", ".join(selected_names)+"\n"
+        + ("Omitted: " if single_step else "Not yet measured: ")
+            +", ".join(omitted)+"\n"
+        "Zeros for unmeasured columns omit unknown contributions.\n"
+        + "".join(ratios)
+        + "These ratios use the same default full Fisher and selected columns.\n"
+        "Omitted noise is not bounded.\n",
+    )
+    if single_step:
+        np.savez_compressed(
+            output/"selected_stencils.npz",
+            stencil_names=partial["stencil_names"],
+            stencils_h=partial["stencils_h"],
+        )
+        np.savetxt(
+            output/"estimated_fom_shift.txt",
+            [screen["h"]["ratio"]/default_screen["h"]["ratio"] - 1.],
+            header="estimated fractional FoM shift from selected columns",
+        )
+        # one line per FoM target: label, pair, shift
+        lines = (
+            [f"# {screen['target_note']}\n"]
+                if screen["target_note"] else []
+        )
+        lines.append("# target pair estimated_fractional_FoM_shift\n")
+        for label, target in screen["targets"].items():
+            default_target = default_screen["targets"][label]
+            shift = (
+                target["h"]["ratio"]/default_target["h"]["ratio"] - 1.
+            )
+            lines.append(
+                f"{label} {','.join(target['pair'])} {shift:.17g}\n",
+            )
+        (output/"estimated_fom_shift_targets.txt").write_text(
+            "".join(lines),
+        )
+
+
+def _save_fisher_archive(
+    output,  # Fisher directory of this accuracy setting
+    names,  # differentiated parameter names
+    sampled,  # every sampled parameter name
+    inactive_nla,  # NLA names left out of the differentiation
+    columns,  # {name: [derivative at h] or [at h, at h/2]}
+    stencil_columns,  # {name: stencil values per step}
+    remaining,  # names computed by finite differences
+    supplied_names,  # names whose columns the provider supplied
+    widths,  # {name: Gaussian prior scale}
+    arguments,  # {"precision" or "covariance": metric} for fisher_matrix
+    metric,  # the data metric block [n_rows, n_rows]
+    rows_given,  # True when the metric is a covariance block
+    selected,  # indices of the Fisher data rows
+    reference,  # prediction at the center, at the selected rows
+    center,  # {sampled name: float value}
+    lower,  # lower prior bounds in names order
+    upper,  # upper prior bounds in names order
+    absolute_steps,  # {name: absolute step}
+    cuts,  # {prior name: (amplitude, bias, A0, b0, limit)}
+    cut_parameters,  # [amplitude, bias] per cut
+    cut_scales,  # [A0, b0, limit] per cut
+    fom_pairs,  # declared FoM target pairs text, or None
+    fixed_baryon_coordinates,  # {"fixed_omegab": ..., "fixed_H0": ...}
+    single_step,  # True for the one-step screen
+):
+    """Assemble the Fisher matrix and write fisher.npz and definition.txt.
+
+    The Fisher matrix is F = D^T M D + P, with D the derivative columns
+    (one per differentiated name), M the data metric and P the Gaussian
+    prior curvature (cosmolike_notebook_utils.fisher.fisher_matrix). The
+    one-step screen saves one matrix; the two-step audit saves the
+    matrices at h (coarse) and h/2 (fine). A parameter whose derivative
+    is exactly zero at every row is listed in zero_response.
+
+    Side effects:
+      writes fisher.npz (every array a later stage reads) and
+      definition.txt (what the matrix includes) in output.
+
+    Arguments:
+      output = Fisher directory of this accuracy setting.
+      names, sampled, inactive_nla = differentiated, sampled and
+        omitted NLA names.
+      columns = {name: [derivative at h] or [at h, at h/2]}.
+      stencil_columns = {name: stencil values per step}.
+      remaining = names computed by finite differences.
+      supplied_names = names whose columns the provider supplied.
+      widths = {name: Gaussian prior scale}.
+      arguments = {"precision" or "covariance": metric}.
+      metric = the data metric block [n_rows, n_rows].
+      rows_given = True when the metric is a covariance block.
+      selected = indices of the Fisher data rows.
+      reference = prediction at the center, at the selected rows.
+      center = {sampled name: float value}.
+      lower, upper = prior bounds in names order.
+      absolute_steps = {name: absolute step}.
+      cuts, cut_parameters, cut_scales = the declared amplitude-bias cuts
+        and their two tables (_fisher_amplitude_cut_arrays).
+      fom_pairs = declared FoM target pairs text, or None.
+      fixed_baryon_coordinates = {"fixed_omegab": ..., "fixed_H0": ...}.
+      single_step = True for the one-step screen.
+
+    Returns:
+      nothing.
+    """
+    import numpy as np
+    from cosmolike_notebook_utils import fisher as cf
+
+    coarse = np.column_stack([columns[name][0] for name in names])
+    first = cf.fisher_matrix(
+        derivatives=coarse,
+        names=names,
+        priors=widths,
+        **arguments,
+    )
+    zero = np.all(0.0 == coarse, axis=0)
+    if single_step:
+        derivatives = {"derivatives": coarse, "fisher": first}
+    else:
+        fine = np.column_stack([columns[name][1] for name in names])
+        second = cf.fisher_matrix(
+            derivatives=fine,
+            names=names,
+            priors=widths,
+            **arguments,
+        )
+        zero &= np.all(0.0 == fine, axis=0)
+        derivatives = dict(
+            derivatives_coarse=coarse,
+            derivatives_fine=fine,
+            fisher_coarse=first,
+            fisher_fine=second,
+            stencils_half_h=np.asarray([
+                stencil_columns[n][1]
+                for n in remaining
+            ]),
+        )
+    # the declared FoM targets travel with the matrix; without a
+    # declaration the file has no fom_pairs key, as before
+    declared_targets = {}
+    if fom_pairs is not None:
+        declared_targets["fom_pairs"] = np.asarray(fom_pairs)
+    # the ** expansions add the optional keys of the three dictionaries
+    # above as further named arrays of the archive
+    np.savez_compressed(
+        file=output / "fisher.npz",
+        names=names,
+        center=[center[name] for name in names],
+        lower=lower,
+        upper=upper,
+        gaussian_width=[widths.get(name, np.nan) for name in names],
+        steps=[absolute_steps[name] for name in names],
+        rows=selected,
+        reference=reference,
+        metric=metric,
+        metric_is_covariance=rows_given,
+        stencil_names=remaining,
+        stencils_h=np.asarray([stencil_columns[n][0] for n in remaining]),
+        analytic_names=supplied_names,
+        zero_response=zero,
+        amplitude_bias_cut_names=list(cuts),
+        amplitude_bias_cut_parameters=np.asarray(
+            cut_parameters,
+            dtype=str,
+        ).reshape(-1, 2),
+        amplitude_bias_cut_scales=np.asarray(cut_scales, dtype=float).reshape(
+            -1,
+            3,
+        ),
+        **declared_targets,
+        **fixed_baryon_coordinates,
+        **derivatives,
+    )
+    (output / "definition.txt").write_text(
+        "Centered local CAMB Fisher diagnostic, not a fitted posterior.\n"
+        "Differentiated parameters: " + ", ".join(names) + "\n"
+        "Fixed in this Fisher calculation: " + ", ".join(
+            n
+            for n in sampled
+            if n not in names
+        ) + "\n"
+        "Exact NLA-independent prior factors omitted: "
+            + ", ".join(inactive_nla) + "\n"
+        "Independent Gaussian prior curvature and all selected hard bounds "
+        "retained. Data/prior linear scores not fitted.\n"
+        "Explicit amplitude-bias hard cuts retained: " + ", ".join(cuts) + "\n"
+        "Supplied derivative columns: " + ", ".join(supplied_names) + "\n"
+        "Fixed data covariance; no covariance derivatives.\n"
+        "Exactly zero local response: "
+            + ", ".join(np.asarray(names)[zero]) + "\n"
+        "A zero response can hide nonlinear dependence, such as an IA slope "
+        "at zero amplitude. These parameters remain in the bounded integral.\n",
+    )
+
+
+def _write_fisher_noise_records(
+    output,  # Fisher directory holding the fisher.npz just written
+    names,  # differentiated parameter names
+    noise_reference,  # default-accuracy Fisher directory, or None
+    single_step,  # True for the one-step screen
+):
+    """Write the fourth-difference noise diagnostics of a saved Fisher archive.
+
+    matter_emulator_fisher_noise turns the fourth difference of each
+    stencil into an estimated evaluation noise and its effect on the
+    FoM; with a noise reference, the default-accuracy archive supplies
+    the Fisher weights.
+
+    Side effects:
+      writes noise_<suffix>.txt (one row per parameter) and
+      noise_definition.txt (the FoM changes per target) in output.
+
+    Arguments:
+      output = Fisher directory holding the fisher.npz just written.
+      names = differentiated parameter names.
+      noise_reference = default-accuracy Fisher directory, or None.
+      single_step = True for the one-step screen (h only).
+
+    Returns:
+      nothing.
+    """
+    from pathlib import Path
+    import numpy as np
+
+    record = np.load(output/"fisher.npz")
+    baseline = None if noise_reference is None else np.load(
+        Path(noise_reference)/"fisher.npz",
+    )
+    suffixes = ("h",) if single_step else ("h", "half_h")
+    screen = matter_emulator_fisher_noise(
+        record,
+        reference=baseline,
+        single_step=single_step,
+    )
+    for suffix in suffixes:
+        score = screen[suffix]
+        np.savetxt(
+            output/f"noise_{suffix}.txt",
+            np.c_[np.arange(len(names)), score["sigma"], score["a"],
+                         score["R2"], score["sigma2"], score["terms"]],
+            header="index sigma_evaluation false_information R2 parameter_variance twice_dlnFoM; names="+",".join(
+                names,
+            ),
+        )
+    (output/"noise_definition.txt").write_text(
+        f"pair={screen['pair']}; full default Fisher with nuisance priors.\n"
+        + "".join(
+            f"{suffix}: dlnFoM={screen[suffix]['dlnFoM']:.17g}; "
+            f"ratio={screen[suffix]['ratio']:.17g}\n"
+            for suffix in suffixes
+        )
+        + "".join(
+            f"{suffix}: target {label} {target['pair']}: "
+            f"dlnFoM={target[suffix]['dlnFoM']:.17g}; "
+            f"ratio={target[suffix]['ratio']:.17g}\n"
+            for label, target in screen["targets"].items()
+            for suffix in suffixes
+        )
+        + (screen["target_note"] + "\n" if screen["target_note"] else "")
+        + "Analytic columns: "+(", ".join(screen["analytic"]) or "none")+"\n"
+        "Smooth curvature and correlated errors can invalidate the noise interpretation.\n",
+    )
 
 
 # Dark-energy coordinates of a CPL Fisher matrix and their values in
@@ -833,9 +1667,29 @@ _DARK_ENERGY_LCDM = {
 }
 
 
+def _record_fom_pairs(
+    record,  # a fisher.npz record (numpy.load) or a dictionary of its arrays
+):
+    """Return the FoM target pairs declared in a Fisher record, or None.
+
+    compute_matter_emulator_fisher saves a declared pair text under the
+    key fom_pairs; a record without that key uses the detected targets.
+
+    Arguments:
+      record = a fisher.npz record or a dictionary with the same keys.
+
+    Returns:
+      the pair text (str), or None.
+    """
+    if "fom_pairs" not in record:
+        return None
+    return str(record["fom_pairs"])
+
+
 def _fom_targets(
     names,  # parameter names of the Fisher matrix
     center,  # fiducial values in the same order
+    pairs=None,  # declared target pairs "x:y,..."; None detects them
 ):
     """List the FoM target pairs one Fisher matrix can report.
 
@@ -853,19 +1707,53 @@ def _fom_targets(
     (w0 = -1 and wa = 0 fixed) is needed. A Fisher matrix without the
     dark-energy pair gives the single target "As_Om".
 
+    Declared pairs (pairs, the --pairs text of figures.resolve_pairs)
+    replace this detection for a model with other names, for example
+    "omegam_growth:omegam_geometry,w_growth:w_geometry". Each declared
+    plane is one target "<x>_<y>" with every other parameter
+    marginalized. A plane with an alias (wa = w0pwa - w) uses its two
+    columns: the map between them has determinant +1 or -1, so the FoM
+    is the same.
+
     Arguments:
       names = parameter names of the Fisher matrix.
       center = fiducial values in the same order.
+      pairs = declared target pairs, or None to detect them.
     Returns:
       (targets, note): targets is a list of (label, pair, kept), with
       kept the indices of the rows and columns that stay in F; note
-      says why the LCDM target is missing, else "".
+      says why the LCDM target is missing (or lists the declared pairs),
+      else "".
     Raises:
       ValueError when neither the dark-energy pair nor (As_1e9, omegam)
-      is a Fisher parameter.
+      is a Fisher parameter, or a declared pair does not resolve.
     """
     names = list(names)
     every = list(range(len(names)))
+    if pairs is not None:
+        from .figures import resolve_pairs
+
+        targets = []
+        for plane in resolve_pairs(names=names, spec=pairs):
+            transform = plane["transform"]
+            determinant = (transform[0, 0] * transform[1, 1]
+                           - transform[0, 1] * transform[1, 0])
+            if 1.0 != abs(determinant):
+                raise ValueError(
+                    f"FoM target {plane['tokens']}: the map from its columns has "
+                    f"determinant {determinant}; declare the columns themselves.",
+                )
+            (
+                first,
+                second,
+            ) = plane["columns"]
+            targets.append((
+                "_".join(plane["tokens"]),
+                (names[first], names[second]),
+                every,
+            ))
+        note = f"Declared FoM targets {pairs}, every other parameter marginalized."
+        return targets, note
     dark_pair = None
     for candidate in (
         ("w0", "wa"),
@@ -1028,7 +1916,11 @@ def _fom_full_ratios(
         label,
         pair,
         kept,
-    ) in _fom_targets(names, bottom["center"])[0]:
+    ) in _fom_targets(
+        names=names,
+        center=bottom["center"],
+        pairs=_record_fom_pairs(bottom),
+    )[0]:
         sub = np.ix_(kept, kept)
         kept_names = [names[index] for index in kept]
         ratios[label] = (cf.figure_of_merit(
@@ -1304,7 +2196,11 @@ def matter_emulator_fisher_noise(
 
     base = record if reference is None else reference
     names = base["names"].tolist()
-    targets, target_note = _fom_targets(names, base["center"])
+    targets, target_note = _fom_targets(
+        names=names,
+        center=base["center"],
+        pairs=_record_fom_pairs(base),
+    )
     pair = targets[0][1]
     i, j = (names.index(name) for name in pair)
     if record["names"].tolist() != names:
@@ -1951,6 +2847,10 @@ def sample_matter_emulator_fisher(
     }
 
 
+# The standard cosmological coordinates of the emulator figure and of a
+# saved contours.json, in their panel order (10^9 A_s is the vertical
+# axis of every panel). _matter_emulator_plot_columns adds the columns
+# of the requested --pairs planes that this list does not name.
 _matter_emulator_plot_names = (
     "As_1e9",
     "omegam",
@@ -1961,6 +2861,49 @@ _matter_emulator_plot_names = (
     "wa",
     "w0pwa",
 )
+
+
+def _matter_emulator_plot_columns(
+    fisher_names,  # parameter names of the bounded Fisher samples
+    point_names,  # column names of the comparison point table
+    pairs=None,  # --pairs text of figures.resolve_pairs; None = DEFAULT_PAIRS
+):
+    """List the Fisher columns the emulator figure shows, in panel order.
+
+    The list starts with the standard names of _matter_emulator_plot_names
+    and continues with the two columns of every requested plane that the
+    standard list does not name (for example omegam_growth and
+    omegam_geometry of a growth-geometry split). With the default planes
+    every column is a standard name, so the list is the standard one.
+    A column must be both a Fisher name and a point-table column.
+
+    Arguments:
+      fisher_names = parameter names of the bounded Fisher samples.
+      point_names = column names of the comparison point table.
+      pairs = the --pairs text; None selects DEFAULT_PAIRS, with planes
+              the Fisher names cannot build left out.
+
+    Returns:
+      list of column names.
+
+    Raises:
+      ValueError when a given pairs text does not resolve on the Fisher
+      names (figures.resolve_pairs).
+    """
+    from .figures import resolve_pairs
+
+    fisher_names = list(fisher_names)
+    wanted = list(_matter_emulator_plot_names)
+    for plane in resolve_pairs(names=fisher_names, spec=pairs):
+        for index in plane["columns"]:
+            name = fisher_names[index]
+            if name not in wanted:
+                wanted.append(name)
+    columns = []
+    for name in wanted:
+        if name in fisher_names and name in point_names:
+            columns.append(name)
+    return columns
 
 
 def _matter_emulator_contours(
@@ -2055,6 +2998,7 @@ def plot_matter_emulator_fisher(
     amplitude_max=3.5,  # upper plotting and integration bound on 10^9 A_s
     omega_m_bounds=None,  # optional replacement for the recorded matter-density interval
     show=1,  # 1 (the default) saves the PNG and PDF and closes the figure
+    pairs=None,  # --pairs text that adds columns to the default names
 ):
     """Plot direct emulator errors with bounded local Fisher marginals.
 
@@ -2067,7 +3011,10 @@ def plot_matter_emulator_fisher(
       output = Fisher directory containing bounded_samples.npz.
       points_file = named-column comparison parameters in saved row order.
       distances_file = distances.txt with matching sequential row indices.
-      names = optional displayed cosmological names.
+      names = optional displayed cosmological names; None shows the
+        standard names and the columns of pairs
+        (_matter_emulator_plot_columns). A saved contours.json fixes
+        the names to its own.
       project_name = project label printed on the figure.
       local_points_file, local_distances_file = optional second comparison.
       amplitude_max = upper plotting and integration bound on 10^9 A_s;
@@ -2078,6 +3025,8 @@ def plot_matter_emulator_fisher(
         None saves nothing and returns the open figure, so a test can read
         the drawn contours, axis ranges and legend. The caller then closes
         it with matplotlib.pyplot.close.
+      pairs = the --pairs text of figures.resolve_pairs; None (the
+        default) selects DEFAULT_PAIRS.
     Returns:
       with show = 1, the saved PNG and PDF paths; with show = None, the
       tuple (figure, axes), axes a 2D array of matplotlib axes (rows,
@@ -2177,11 +3126,11 @@ def plot_matter_emulator_fisher(
             inside,
         ))
     if names is None:
-        names = [
-            name
-            for name in _matter_emulator_plot_names
-            if name in all_names and name in comparisons[0][0].dtype.names
-        ]
+        names = _matter_emulator_plot_columns(
+            fisher_names=all_names,
+            point_names=comparisons[0][0].dtype.names,
+            pairs=pairs,
+        )
     if 2 > len(names) or any(name not in all_names for name in names):
         raise ValueError("Select at least two cosmological names in the Fisher sample.")
     for (

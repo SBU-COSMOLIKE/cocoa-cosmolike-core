@@ -23,6 +23,8 @@ from .accuracy_diagnostic import (
     _measure,
     _measure_cases,
     _read_inputs,
+    _validate_points,
+    diagnostic_computation_identity,
     plot_diagnostic,
 )
 from .freeze import configure_nmodels_threads
@@ -111,6 +113,7 @@ def measure_accuracy_only(
         "target": target,
         "likelihood": like,
         "input_sha256": hashes,
+        "computation_identity": diagnostic_computation_identity(u=u),
         "high_controls": high,
         "actual_controls": readback,
         "omp_threads": threads,
@@ -151,13 +154,27 @@ def refine(
         seed=args.seed,
         reference_overrides=args.reference_overrides,
     )
-    info, like, target, timing, cases, label, hashes, saved_score = _read_inputs(
+    info, like, target, _, cases, label, _, saved_score = _read_inputs(
         u=u, args=input_args, extended=True,
     )
-    if (hashes != old["input_sha256"] or target != old["target"] or
-            timing != old["timing_points"] or cases != old["case_overrides"] or
+    # The refinement computes from the record itself: its target, its ten
+    # timing points, its cases and its tolerance (checked above). The
+    # input-file digests (old["input_sha256"]) are receipts: a yaml
+    # comment or a redrawn point table changes them without changing
+    # what is measured here. The computation identity gates the code.
+    identity = diagnostic_computation_identity(u=u)
+    if old.get("computation_identity") != identity:
+        raise ValueError(
+            "The saved diagnosis has another computation identity (CosmoLike, "
+            "Cobaya, CAMB, likelihood or data sources), or none; rerun the diagnosis.",
+        )
+    if (target != old["target"] or cases != old["case_overrides"] or
             label != old["point_label"] or like != old["likelihood"]):
-        raise ValueError("Saved diagnostic inputs no longer match current source")
+        raise ValueError(
+            "Saved diagnostic target, cases or likelihood differ from today's",
+        )
+    timing = old["timing_points"]
+    _validate_points(info=info, like=like, target=target, timing=timing)
     if saved_score != old["archived_ordinary_distance"]:
         raise ValueError("Archived ordinary score changed")
     native_table = args.native_selection.resolve()
@@ -262,7 +279,9 @@ def refine(
         metadata = directory.resolve() / "reference.json"
         arrays = directory.resolve() / "reference.npz"
         saved = json.loads(metadata.read_text())
-        if (saved["input_sha256"] != hashes or saved["target"] != target or
+        # saved["input_sha256"] is a receipt; the computation identity
+        # and the target, controls and factor are compared
+        if (saved.get("computation_identity") != identity or saved["target"] != target or
                 saved["likelihood"] != like or saved["point_label"] != label or
                 saved["high_controls"] != high_local(expected_factor) or
                 saved["local_factor"] != expected_factor or
@@ -325,8 +344,10 @@ def refine(
     _check_root_error(mpi_comm=mpi_comm, error=error)
     error = None
     try:
+        # a cached measurement is reused only for the same computation,
+        # original record, vectors and native selection
         fingerprint = {
-            "input_sha256": hashes,
+            "computation_identity": identity,
             "original_record_sha256": _digest(old_path),
             "original_vectors_sha256": _digest(vectors_path),
             "native_selection_sha256": _digest(native_table),

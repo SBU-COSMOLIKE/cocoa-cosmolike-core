@@ -1504,6 +1504,687 @@ def draw_nmodels_prior_rows(
     return names, values
 
 
+# -----------------------------------------------------------------------------
+# The focused sample: 25 points near the Fisher center, in two groups
+# -----------------------------------------------------------------------------
+#
+# A focused sample tests the numerical accuracy where the MCMC chains
+# spend their time. Its 25 points come from the joint Gaussian of a
+# Fisher calculation: every cosmological and nuisance coordinate varies
+# together. Two regions of that Gaussian matter:
+#   - the joint 68% region: the points whose squared Fisher distance
+#     r2 = (x - center)^T C^-1 (x - center) is at most the 68% quantile
+#     of a chi2 distribution with one degree of freedom per coordinate;
+#   - the joint 95% region: the same with the 95% quantile.
+# A plain draw inside 95% puts about 68/95 of the points, roughly 18 of
+# 25, inside 68%. The test needs more points in the outer shell, where
+# the parameters move further from the fiducial, so the sample has two
+# fixed groups (maintainer decision, for LCDM and w0wa samples alike):
+FOCUSED_INNER = 13  # rows inside the joint 68% region
+FOCUSED_SHELL = 12  # rows between the joint 68% and 95% regions
+FOCUSED_INNER_PROBABILITY = 0.68
+FOCUSED_OUTER_PROBABILITY = 0.95
+# The largest number of proposals before a draw gives up. A full sample
+# normally needs below a few hundred; reaching this limit means the
+# prior or the support cuts remove almost the whole Fisher region.
+FOCUSED_MAX_PROPOSALS = 1000000
+# Relative tolerance of every reader's region check: a reader recomputes
+# r2 from the saved rows, and the rounding of that solve differs from the
+# writer's (and between BLAS builds) by a few ulp.
+FOCUSED_RADIUS_TOLERANCE = 1.e-10
+# The writer rejects a proposal whose r2 lies within this relative margin
+# of either chi2 radius (reason "boundary"). The margin is ten times the
+# reader tolerance, so a reader that recomputes r2 can never move a row
+# across a radius and flip the 13 / 12 count.
+FOCUSED_BOUNDARY_MARGIN = 1.e-9
+# Relative tolerance of a replay's row comparison: the proposal walk
+# (indices, rejections, groups) is exact on every machine, while the rows
+# center + L g differ by ~1e-14 between BLAS builds (Cholesky, gemv); the
+# 3x2pt bank replays at 2.7e-13 on one machine, so the limit keeps a margin.
+FOCUSED_REPLAY_RTOL = 1.e-11
+
+
+def focused_limits(
+    dimension,  # number of coordinates of the Fisher Gaussian
+):
+    """Return the chi2 radii of the joint 68% and 95% Fisher regions.
+
+    Arguments:
+      dimension = number of coordinates of the Fisher Gaussian (positive int).
+
+    Returns:
+      (inner_limit, outer_limit), the chi2 quantiles of probability
+      FOCUSED_INNER_PROBABILITY and FOCUSED_OUTER_PROBABILITY with
+      dimension degrees of freedom (floats).
+    """
+    from scipy.stats import chi2
+
+    if not isinstance(dimension, int) or 1 > dimension:
+        raise ValueError(
+            f"The Fisher region needs a positive integer dimension, got {dimension!r}.",
+        )
+    inner_limit = float(chi2.ppf(FOCUSED_INNER_PROBABILITY, dimension))
+    outer_limit = float(chi2.ppf(FOCUSED_OUTER_PROBABILITY, dimension))
+    return inner_limit, outer_limit
+
+
+def draw_focused_rows(
+    proposal,  # dict describing the proposal distribution (see below)
+    check_row,  # function(row) -> "" when the row passes, else a reason name
+    seed,  # seed of the numpy generator of the proposals
+    max_proposals=FOCUSED_MAX_PROPOSALS,  # proposals before giving up
+):
+    """Draw the 25 focused rows: FOCUSED_INNER inner and FOCUSED_SHELL shell rows.
+
+    Every writer of a focused sample and every replay check calls this
+    one function, so a replay walks exactly the proposals of the writer.
+    The walk is sequential: proposal number k is the k-th draw of one
+    numpy generator seeded with seed. Each proposal has a row and its
+    squared Fisher distance r2. In this order:
+      0. r2 within FOCUSED_BOUNDARY_MARGIN (relative) of either radius:
+         rejected as "boundary", so no saved row sits on a region edge;
+      1. r2 > outer_limit (outside the joint 95% region): rejected as
+         "joint_95";
+      2. the proposal's group is full (inner group when r2 <= inner_limit,
+         shell group otherwise): rejected as "group_full";
+      3. a nonfinite row, or a row check_row refuses: rejected under
+         "prior" or under the reason name check_row returns;
+      4. a row equal to an accepted one: rejected as "duplicate";
+      5. otherwise the row joins its group.
+    The walk stops when both groups are full. Because the group test
+    comes before check_row, an expensive check (a CAMB sigma8 window)
+    runs only for proposals that can still join the sample.
+
+    The proposal is the Gaussian of the Fisher region:
+    proposal = {"kind": "gaussian", "center", "root", "root_of"}.
+    One proposal draws g, a vector of independent standard normals
+    (generator.normal), and sets r2 = g.g. With root_of = "covariance",
+    root is the lower Cholesky factor L of the covariance C = L L^T and
+    row = center + L g. With root_of = "precision", root is the lower
+    Cholesky factor L of the Fisher precision F = L L^T and
+    row = center + dx, where dx solves L^T dx = g. Both rows have
+    covariance C = F^-1, and in both cases r2 = g.g is exactly the
+    squared Fisher distance of the row.
+
+    Arguments:
+      proposal = dict above; arrays are numpy float64.
+      check_row = function(row) returning "" when the row passes, else a
+                  short reason name (for example "prior"), counted in
+                  the rejections.
+      seed = integer seed of np.random.default_rng.
+      max_proposals = largest number of proposals (default
+                      FOCUSED_MAX_PROPOSALS).
+
+    Returns:
+      dict with
+        "rows"             = accepted rows (numpy arrays), in acceptance order;
+        "inner"            = bool per accepted row, True inside 68%;
+        "radius2"          = r2 per accepted row;
+        "proposal_indices" = proposal number of each accepted row;
+        "proposals"        = proposals used, up to the last accepted one;
+        "rejected"         = {reason: count};
+        "inner_limit", "joint_95_limit" = chi2 radii of the two regions.
+
+    Raises:
+      ValueError for an unknown proposal kind, or when the groups are
+      not full after max_proposals proposals.
+    """
+    import numpy as np
+    from scipy.linalg import solve_triangular
+
+    if "gaussian" != proposal["kind"]:
+        raise ValueError(
+            f"Unknown focused proposal kind {proposal['kind']!r}; use 'gaussian'.",
+        )
+    center = np.asarray(proposal["center"], dtype=np.float64)
+    root = np.asarray(proposal["root"], dtype=np.float64)
+    root_of = proposal["root_of"]
+    if root_of not in ("covariance", "precision"):
+        raise ValueError(
+            f"root_of must be 'covariance' or 'precision', got {root_of!r}.",
+        )
+    dimension = len(center)
+    if root.shape != (dimension, dimension):
+        raise ValueError(
+            f"The Cholesky factor has shape {root.shape}; the center "
+            f"needs ({dimension}, {dimension}).",
+        )
+    inner_limit, outer_limit = focused_limits(dimension=dimension)
+
+    generator = np.random.default_rng(seed)
+    rows = []
+    inner_flags = []
+    radii = []
+    proposal_indices = []
+    inner = 0
+    shell = 0
+    # the four reasons every walk can count; a check_row reason other
+    # than these is added the first time it occurs
+    rejected = {
+        "joint_95": 0,
+        "prior": 0,
+        "duplicate": 0,
+        "group_full": 0,
+    }
+    for index in range(max_proposals):
+        if FOCUSED_INNER == inner and FOCUSED_SHELL == shell:
+            break
+        # one proposal: the row and its squared Fisher distance
+        gaussian = generator.normal(size=dimension)
+        radius2 = float(gaussian @ gaussian)
+        if "covariance" == root_of:
+            row = center + root @ gaussian
+        else:
+            # dx solves L^T dx = g (L^T is upper triangular)
+            offset = solve_triangular(root.T, gaussian, lower=False)
+            row = center + offset
+        # 0. too close to a region edge for a reader to classify safely;
+        # the reason is added on first use, so a walk that never meets
+        # an edge keeps the four standard reasons only
+        near_inner = abs(radius2 - inner_limit) <= FOCUSED_BOUNDARY_MARGIN * inner_limit
+        near_outer = abs(radius2 - outer_limit) <= FOCUSED_BOUNDARY_MARGIN * outer_limit
+        if near_inner or near_outer:
+            if "boundary" not in rejected:
+                rejected["boundary"] = 0
+            rejected["boundary"] += 1
+            continue
+        # 1. outside the joint 95% region
+        if radius2 > outer_limit:
+            rejected["joint_95"] += 1
+            continue
+        # 2. the group of this proposal is already full
+        is_inner = radius2 <= inner_limit
+        if is_inner and FOCUSED_INNER == inner:
+            rejected["group_full"] += 1
+            continue
+        if not is_inner and FOCUSED_SHELL == shell:
+            rejected["group_full"] += 1
+            continue
+        # 3. a nonfinite row is outside every prior; then the caller's
+        # checks (prior, hard cuts, support, windows)
+        reason = ""
+        if not np.isfinite(row).all():
+            reason = "prior"
+        else:
+            reason = check_row(row)
+        if "" != reason:
+            if reason not in rejected:
+                rejected[reason] = 0
+            rejected[reason] += 1
+            continue
+        # 4. the same row twice would test one point twice
+        duplicate = False
+        for previous in rows:
+            if np.array_equal(row, previous):
+                duplicate = True
+        if duplicate:
+            rejected["duplicate"] += 1
+            continue
+        # 5. accepted
+        rows.append(row)
+        inner_flags.append(is_inner)
+        radii.append(radius2)
+        proposal_indices.append(index)
+        if is_inner:
+            inner += 1
+        else:
+            shell += 1
+    if FOCUSED_INNER != inner or FOCUSED_SHELL != shell:
+        raise ValueError(
+            f"After {max_proposals} proposals the focused sample has {inner} "
+            f"inner and {shell} shell rows; it needs {FOCUSED_INNER} and "
+            f"{FOCUSED_SHELL}. Rejections: {rejected}. The prior or support "
+            "cuts remove almost the whole Fisher region.",
+        )
+    return {
+        "rows": rows,
+        "inner": inner_flags,
+        "radius2": radii,
+        "proposal_indices": proposal_indices,
+        # proposals used: up to and including the last accepted one
+        "proposals": proposal_indices[-1] + 1,
+        "rejected": rejected,
+        "inner_limit": inner_limit,
+        "joint_95_limit": outer_limit,
+    }
+
+
+def focused_radius2(
+    rows,  # (n, d) saved rows, columns in the matrix order
+    center,  # (d,) Fisher center
+    matrix,  # (d, d) covariance C or precision F = C^-1
+    matrix_kind,  # "covariance" or "precision"
+):
+    """Return the squared Fisher distance r2 of every saved row.
+
+    r2 = (x - center)^T C^-1 (x - center). With a covariance, the
+    Cholesky factor L (C = L L^T) gives z = L^-1 (x - center), a vector
+    of unit covariance, and r2 = z.z. With a precision F, r2 = dx^T F dx
+    directly.
+
+    Arguments:
+      rows = (n, d) float array, columns in the order of matrix.
+      center = (d,) Fisher center.
+      matrix = (d, d) covariance or precision.
+      matrix_kind = "covariance" or "precision".
+
+    Returns:
+      (n,) float array of r2.
+    """
+    import numpy as np
+
+    offsets = np.asarray(rows, dtype=np.float64) - np.asarray(center, dtype=np.float64)
+    if "covariance" == matrix_kind:
+        root = np.linalg.cholesky(matrix)
+        normalized = np.linalg.solve(root, offsets.T).T
+        return np.sum(normalized * normalized, axis=1)
+    if "precision" == matrix_kind:
+        # einsum "ni,ij,nj->n" is the quadratic form of each row n
+        return np.einsum("ni,ij,nj->n", offsets, matrix, offsets)
+    raise ValueError(
+        f"matrix_kind must be 'covariance' or 'precision', got {matrix_kind!r}.",
+    )
+
+
+def check_focused_groups(
+    radius2,  # (25,) squared Fisher distances of the saved rows
+    dimension,  # number of coordinates of the Fisher Gaussian
+    label,  # file or sample named in an error
+    inner=None,  # optional saved bool per row, True for the inner group
+):
+    """Require FOCUSED_INNER rows inside 68% and FOCUSED_SHELL rows in the 68-95% shell.
+
+    Every reader of a focused sample calls this check before using the
+    rows. Without saved group flags, each row is classified by its r2.
+    With saved flags (written by draw_focused_rows), the flags give the
+    counts and each r2 must agree with its flag up to
+    FOCUSED_RADIUS_TOLERANCE, so a boundary row recomputed with
+    different rounding does not fail.
+
+    Arguments:
+      radius2 = (n,) float array of r2 values of the saved rows.
+      dimension = number of coordinates of the Fisher Gaussian.
+      label = file or sample named in an error.
+      inner = optional (n,) bool array of saved group flags.
+
+    Returns:
+      (n,) bool array, True for the inner rows.
+
+    Raises:
+      ValueError when the counts are not FOCUSED_INNER and FOCUSED_SHELL,
+      a row lies outside the joint 95% region, or a saved flag
+      disagrees with its r2.
+    """
+    import numpy as np
+
+    radius2 = np.asarray(radius2, dtype=np.float64)
+    inner_limit, outer_limit = focused_limits(dimension=dimension)
+    count = FOCUSED_INNER + FOCUSED_SHELL
+    if (count,) != radius2.shape or not np.isfinite(radius2).all():
+        raise ValueError(
+            f"{label}: a focused sample has {count} finite distances, "
+            f"got shape {radius2.shape}.",
+        )
+    high = 1.0 + FOCUSED_RADIUS_TOLERANCE
+    low = 1.0 - FOCUSED_RADIUS_TOLERANCE
+    if inner is None:
+        flags = radius2 <= inner_limit
+    else:
+        flags = np.asarray(inner)
+        if flags.dtype != bool or flags.shape != radius2.shape:
+            raise ValueError(f"{label}: save one bool group flag per row.")
+    problems = []
+    for row in range(count):
+        if radius2[row] > outer_limit * high:
+            problems.append(f"row {row}: r2 = {radius2[row]:.6g} outside 95%")
+        elif flags[row] and radius2[row] > inner_limit * high:
+            problems.append(f"row {row}: inner flag but r2 = {radius2[row]:.6g}")
+        elif not flags[row] and radius2[row] <= inner_limit * low:
+            problems.append(f"row {row}: shell flag but r2 = {radius2[row]:.6g}")
+    inner_count = int(np.count_nonzero(flags))
+    if FOCUSED_INNER != inner_count:
+        problems.append(
+            f"{inner_count} inner and {count - inner_count} shell rows",
+        )
+    if problems:
+        raise ValueError(
+            f"{label}: the focused sample needs {FOCUSED_INNER} rows inside the "
+            f"joint 68% region (r2 <= {inner_limit:.6g}) and {FOCUSED_SHELL} "
+            f"between 68% and 95% (r2 <= {outer_limit:.6g}): "
+            + "; ".join(problems)
+            + ". Redraw the sample with the shared draw_focused_rows.",
+        )
+    return flags
+
+
+def load_reference_focused_summary(
+    reference,  # saved Fisher reference folder
+):
+    """Read the Fisher summary that defines a reference's focused region.
+
+    A saved Fisher reference folder (an E5 benchmark under
+    tests/fisher_reference, or a matched w0wa MCMC bank) is the
+    committed definition of its focused region: reference.json holds
+    the Fisher names, the center and the prior bounds, and
+    bounded_covariance.txt the covariance of the Fisher Gaussian
+    restricted to those bounds. Nothing else is needed to draw or to
+    check a focused sample.
+
+    Arguments:
+      reference = folder with reference.json and bounded_covariance.txt.
+
+    Returns:
+      dict with "names" (list), "center" (d,), "covariance" (d, d),
+      "lower" and "upper" (d,), float64 arrays in the name order; a
+      missing bound (None in reference.json, or no bounds at all)
+      becomes -inf or +inf.
+
+    Raises:
+      ValueError when the covariance header names differ from
+      reference.json or the shapes disagree.
+    """
+    import json
+    from pathlib import Path
+
+    import numpy as np
+
+    reference = Path(reference)
+    metadata = json.loads((reference / "reference.json").read_text())
+    names = list(metadata["names"])
+    path = reference / "bounded_covariance.txt"
+    with path.open() as stream:
+        header = stream.readline().removeprefix("#").split()
+    covariance = np.loadtxt(path, ndmin=2)
+    if header != names or covariance.shape != (len(names), len(names)):
+        raise ValueError(
+            f"{path}: the covariance must have the reference.json names in "
+            f"order and shape ({len(names)}, {len(names)}).",
+        )
+    # a matched w0wa bank records no bounds: its draw checks the MCMC
+    # prior instead, so its bounds are infinite here
+    saved_lower = metadata.get("lower", [None] * len(names))
+    saved_upper = metadata.get("upper", [None] * len(names))
+    lower = []
+    upper = []
+    for index in range(len(names)):
+        # JSON stores an infinite bound as null (None in Python)
+        low = saved_lower[index]
+        high = saved_upper[index]
+        lower.append(-np.inf if low is None else float(low))
+        upper.append(np.inf if high is None else float(high))
+    return {
+        "names": names,
+        "center": np.asarray(metadata["center"], dtype=np.float64),
+        "covariance": covariance,
+        "lower": np.asarray(lower),
+        "upper": np.asarray(upper),
+    }
+
+
+def check_reference_focused_table(
+    table,  # path of a named-column focused table ("# name ..." header)
+    reference,  # saved Fisher reference folder of that table
+):
+    """Check the 13 inner and 12 shell rows of a saved focused table.
+
+    The reference folder defines the region (load_reference_focused_summary).
+    The table may hold more columns than the Fisher (fixed coordinates
+    such as the extra TATT parameters); only the Fisher columns enter r2.
+
+    Arguments:
+      table = path of the focused table, first line "# name name ...".
+      reference = folder with reference.json and bounded_covariance.txt.
+
+    Returns:
+      (25,) bool array, True for the rows inside the joint 68% region.
+
+    Raises:
+      ValueError when a Fisher name is missing from the table, or the
+      rows are not 13 inside 68% and 12 between 68% and 95%.
+    """
+    from pathlib import Path
+
+    import numpy as np
+
+    table = Path(table)
+    summary = load_reference_focused_summary(reference)
+    names = summary["names"]
+    with table.open() as stream:
+        header = stream.readline().removeprefix("#").split()
+    rows = np.loadtxt(table, ndmin=2)
+    columns = []
+    for name in names:
+        if name not in header:
+            raise ValueError(f"{table}: the Fisher coordinate {name} is missing.")
+        columns.append(header.index(name))
+    radius2 = focused_radius2(
+        rows=rows[:, columns],
+        center=summary["center"],
+        matrix=summary["covariance"],
+        matrix_kind="covariance",
+    )
+    return check_focused_groups(
+        radius2=radius2,
+        dimension=len(names),
+        label=str(table),
+    )
+
+
+def focused_table_digest(
+    path,  # saved focused N-models table (.npz with names, values, seed)
+):
+    """Return the SHA-256 digest of the payload of a focused table: names, values, seed.
+
+    The project pins the focused N-models table by this digest
+    (NMODELS_FOCUSED_POINT_TABLES), not by the bytes of the .npz. The
+    points depend only on the Fisher matrix, the center and the seed;
+    the table also stores receipts (source digests, rejection counts)
+    that a refresh may rewrite with the same points. A digest of the
+    payload alone keeps the pin, and every record that quotes it, valid
+    through such a refresh.
+
+    The payload text is the JSON of {"names": [...], "seed": int},
+    followed by the values as little-endian float64 bytes in row order.
+
+    Arguments:
+      path = path of the .npz table.
+
+    Returns:
+      the hexadecimal SHA-256 digest (str).
+    """
+    import json
+
+    import numpy as np
+
+    with np.load(path, allow_pickle=False) as table:
+        names = table["names"].tolist()
+        values = np.ascontiguousarray(table["values"], dtype="<f8")
+        seed = int(table["seed"])
+    header = json.dumps({"names": names, "seed": seed}, sort_keys=True)
+    hasher = hashlib.sha256()
+    hasher.update(header.encode())
+    hasher.update(values.tobytes())
+    return hasher.hexdigest()
+
+
+# The date and time written for every member of a deterministic .npz.
+# A zip archive stores a modification time per member; numpy.savez
+# writes the current time, so two saves of the same arrays differ in
+# bytes. 1980-01-01 00:00:00 is the earliest time the zip format can
+# store, the usual choice for reproducible archives.
+NPZ_FIXED_DATE_TIME = (1980, 1, 1, 0, 0, 0)
+
+
+def save_npz_deterministic(
+    path,  # file to write (.npz)
+    arrays,  # {name: numpy array}, written in the given order
+):
+    """Write arrays to an .npz file whose bytes depend only on the arrays.
+
+    An .npz file is a zip archive with one .npy member per array.
+    numpy.savez stamps each member with the current time, so the same
+    arrays saved twice give two files with different SHA-256 digests,
+    and every record that quotes the digest of the file changes with
+    them. This writer builds the same archive with a fixed member time
+    (NPZ_FIXED_DATE_TIME), no compression and the members in the order
+    of arrays, so equal arrays always give equal bytes. numpy.load reads
+    the file exactly like one written by numpy.savez.
+
+    Arguments:
+      path = the .npz file to write; an existing file is replaced.
+      arrays = dict {name: numpy array}; each name becomes the member
+               "<name>.npy". Object arrays are refused (allow_pickle
+               off), as numpy.load refuses them by default.
+
+    Returns:
+      nothing.
+
+    Side effects:
+      Writes path through a temporary file and a rename, so an
+      interrupted write never leaves half an archive.
+    """
+    import io
+    import zipfile
+
+    import numpy as np
+
+    temporary = str(path) + ".tmp"
+    with zipfile.ZipFile(temporary, mode="w", compression=zipfile.ZIP_STORED) as archive:
+        for name in arrays:
+            # write_array produces the .npy bytes (a small header with
+            # dtype and shape, then the raw data) into an in-memory file
+            buffer = io.BytesIO()
+            np.lib.format.write_array(
+                buffer,
+                np.asanyarray(arrays[name]),
+                allow_pickle=False,
+            )
+            member = zipfile.ZipInfo(
+                filename=name + ".npy",
+                date_time=NPZ_FIXED_DATE_TIME,
+            )
+            # 0o600 << 16: the member's unix permission bits (rw for the
+            # owner); fixed, so the umask of the machine never enters
+            member.external_attr = 0o600 << 16
+            archive.writestr(member, buffer.getvalue())
+    os.replace(temporary, path)
+
+
+def cocoa_relative_path(
+    path,  # a file or folder named in a record
+    tests_dir,  # the project's tests/ folder (u.TESTS_DIR)
+):
+    """Return how a record names a path: relative to the Cocoa/ folder.
+
+    A record (a summary, a table, a log of changed files) is committed and
+    read on other machines, so it must not carry the folders of the
+    machine that wrote it. The Cocoa/ folder is three levels above a
+    project's tests/ folder (Cocoa/projects/<project>/tests).
+
+    Arguments:
+      path = a file or folder, absolute or relative to the current folder.
+      tests_dir = the project's tests/ folder.
+
+    Returns:
+      the path relative to Cocoa/ (text), for example
+      "projects/lsst_y1/chains/run/fisher.npz"; a path outside Cocoa/
+      gives "outside-cocoa/<file name>", which names the file but not
+      the machine's folders.
+    """
+    cocoa_root = os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.abspath(tests_dir))))
+    absolute = os.path.abspath(path)
+    relative = os.path.relpath(absolute, cocoa_root)
+    # relpath climbs with ".." when the path is not below cocoa_root
+    if relative.startswith(".."):
+        return "outside-cocoa/" + os.path.basename(absolute)
+    return relative
+
+
+# -----------------------------------------------------------------------------
+# Computation identity: what a saved record may be gated on
+# -----------------------------------------------------------------------------
+#
+# A gate may only compare what the test computes from. The sources of the
+# computation are the compiled CosmoLike code and its interface, the
+# project likelihood, Cobaya, CAMB and the survey data. Test scripts,
+# their comments, receipts and timing rows do not change a computed
+# number: a saved record keeps their digests for the reader, but a check
+# never compares them. Paths are relative to the Cocoa folder; the
+# project's own folders are added by computation_sources_digest.
+COMPUTATION_CORE_ROOTS = (
+    "external_modules/code/cosmolike_core/cosmolike",
+    "external_modules/code/cosmolike_core/cfastpt",
+    "external_modules/code/cosmolike_core/theory",
+    "cobaya/cobaya",
+    "external_modules/code/CAMB",
+)
+# Build products and caches change with every compilation, not with the
+# source; they are left out (as in the lsst_y1 w0wa accuracy provenance).
+COMPUTATION_BUILD_SUFFIXES = (".so", ".o", ".a", ".dylib", ".pyc", ".mod")
+
+
+def computation_sources_digest(
+    cocoa_root,  # the Cocoa folder
+    project,  # project folder name, for example "lsst_y1"
+):
+    """Return one SHA-256 digest of every source file of the computation.
+
+    The files are those under COMPUTATION_CORE_ROOTS plus the project's
+    likelihood/ and interface/ folders and its data folder
+    external_modules/data/<project>. A folder named .git, build,
+    Releaselib, __pycache__ or *.egg-info and the COMPUTATION_BUILD_SUFFIXES
+    files are skipped. The digest is that of the JSON text of the sorted
+    {relative path: file digest} table, so the same files give the same
+    digest on every machine, whatever the checkout folder.
+
+    Arguments:
+      cocoa_root = path of the Cocoa folder.
+      project = project folder name.
+
+    Returns:
+      the hexadecimal SHA-256 digest (str).
+
+    Raises:
+      ValueError when a root folder is missing or holds no files.
+    """
+    import json
+    from pathlib import Path
+
+    cocoa_root = Path(cocoa_root)
+    roots = list(COMPUTATION_CORE_ROOTS)
+    roots.append(f"projects/{project}/likelihood")
+    roots.append(f"projects/{project}/interface")
+    roots.append(f"external_modules/data/{project}")
+    files = {}
+    for relative_root in roots:
+        root = cocoa_root / relative_root
+        if not root.is_dir():
+            raise ValueError(f"Computation source folder missing: {root}")
+        count = 0
+        # rglob("*") lists every file and folder below root, recursively
+        for path in sorted(root.rglob("*")):
+            # test only the parts below root, so the name of the checkout
+            # folder itself never matters
+            parts = path.relative_to(root).parts
+            skip = False
+            for part in parts:
+                if part in (".git", "build", "Releaselib", "__pycache__"):
+                    skip = True
+                if part.endswith(".egg-info"):
+                    skip = True
+            if path.suffix in COMPUTATION_BUILD_SUFFIXES:
+                skip = True
+            if skip or not path.is_file():
+                continue
+            files[str(path.relative_to(cocoa_root))] = sha256_of(path)
+            count += 1
+        if 0 == count:
+            raise ValueError(f"Computation source folder has no files: {root}")
+    text = json.dumps(files, sort_keys=True)
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
 # Every project names its linear galaxy-bias parameters
 # <SURVEY>_B1_<bin> (LSST_B1_1, DESI_B1_3, ...), and its amplitude
 # As_1e9 (10^9 A_s)

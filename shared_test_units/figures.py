@@ -33,6 +33,12 @@ diagnostic coordinates, Omega_m and the clustering-amplitude proxy
 A_s b^2, plus the plane of the two, so the reader sees where in the
 sampled region the numerical error grows.
 
+The parameter planes: every plot script takes the same --pairs text,
+"x1:y1,x2:y2" (default DEFAULT_PAIRS, omegam:As_1e9,w:wa).
+resolve_pairs turns it into the two columns and the 2 x 2 linear map of
+each plane, so a model with other names (for example a growth-geometry
+split) needs only --pairs omegam_growth:omegam_geometry,w_growth:w_geometry.
+
 This module imports matplotlib, so the test shims never import it at
 module level: the figure scripts import it after their own
 OMP_NUM_THREADS line, and the N-random-models check imports it inside
@@ -90,6 +96,236 @@ SETTINGS = (
 # 1e-4-level, which sets the two ranges.
 ZMID_YLIM = 4.0
 INTERP_YLIM = 8.0
+
+# The parameter planes a figure shows when the user gives no --pairs
+# option: the matter density with the primordial amplitude 10^9 A_s, and
+# the dark-energy pair (w0, wa) of the equation of state
+# w(a) = w0 + wa (1 - a). Cobaya calls w0 "w". The text form is the one
+# of the --pairs option: planes separated by ",", the horizontal and the
+# vertical name of one plane separated by ":".
+DEFAULT_PAIRS = "omegam:As_1e9,w:wa"
+
+# Axis labels of the shared figures for the standard Cocoa names, in the
+# form of a Cobaya params block (resolve_pairs reads "latex"); the
+# strings are those of the lsst_y1 yamls. A name missing here is
+# labelled by the name itself.
+STANDARD_LABELS = {
+    "omegam": {"latex": r"\Omega_\mathrm{m}"},
+    "As_1e9": {"latex": r"10^9 A_\mathrm{s}"},
+}
+
+# Names a figure may plot although no column of the table carries them.
+# Each alias is a linear combination of two columns:
+#   {alias: ((first column, second column),
+#            (coefficient of the first, coefficient of the second))}.
+# wa: the Cocoa CPL examples sample w (= w0) and w0pwa (= w0 + wa), so
+# wa = w0pwa - w. An alias is used only when it is not a column itself.
+# The map from the two columns to a plane that contains an alias has
+# determinant +1 or -1, so a figure of merit (the inverse square root
+# of the area of a parameter ellipse) is the same in both coordinates.
+DERIVED_ALIASES = {
+    "wa": (
+        (
+            "w",
+            "w0pwa",
+        ),
+        (
+            -1.0,
+            1.0,
+        ),
+    ),
+}
+
+
+def _pair_token_terms(
+    token,  # one name of a pair, as the user wrote it
+    names,  # column names of the table or Fisher matrix
+):
+    """Return the columns and coefficients one plotted name is made of.
+
+    A name that is a column is that column with coefficient 1. A name of
+    DERIVED_ALIASES that is not a column is its two columns with the
+    alias coefficients, when both columns exist.
+
+    Arguments:
+      token = one name of a pair.
+      names = column names of the table or Fisher matrix.
+
+    Returns:
+      list of (column name, coefficient) pairs, or None when the name can
+      not be built from the columns.
+    """
+    if token in names:
+        return [(token, 1.0)]
+    if token not in DERIVED_ALIASES:
+        return None
+    (
+        columns,
+        coefficients,
+    ) = DERIVED_ALIASES[token]
+    terms = []
+    for column, coefficient in zip(columns, coefficients, strict=True):
+        if column not in names:
+            return None
+        terms.append((column, coefficient))
+    return terms
+
+
+def resolve_pairs(
+    names,  # column names of the table or Fisher matrix, in column order
+    spec,  # pair text such as "omegam:As_1e9,w:wa"; None = DEFAULT_PAIRS
+    params_info=None,  # {name: Cobaya parameter block} that supplies LaTeX labels
+):
+    """Turn a --pairs text into the columns and the linear map of each plane.
+
+    Every plot script draws parameter planes. The user names them in one
+    text, the same for every script: "x1:y1,x2:y2,...". Each name is a
+    column of the data (a sampled parameter, for example omegam) or an
+    alias of DERIVED_ALIASES (today only wa = w0pwa - w). Each plane
+    is built from exactly two columns (i, j): the plotted point is
+        (x, y) = T (value_i, value_j),
+    with T a 2 x 2 matrix. For two plain columns T is the identity; for
+    the plane (w, wa) the columns are (w, w0pwa) and T = [[1, 0], [-1, 1]].
+    A Fisher ellipse maps the same way: the plotted covariance is
+    T C T^T, with C the 2 x 2 covariance block of the two columns.
+
+    The default (spec None) is DEFAULT_PAIRS, and a default plane whose
+    names the columns cannot build is left out: a LCDM table, which has
+    no w column, then shows the (omegam, As_1e9) plane only. A text the
+    user gives must resolve completely, or the function raises.
+
+    Arguments:
+      names = column names of the table or Fisher matrix, in column order.
+      spec = pair text, planes separated by "," and the two names of one
+        plane by ":"; None selects DEFAULT_PAIRS with missing planes
+        left out.
+      params_info = optional {name: parameter block of a Cobaya yaml};
+        a block with a "latex" entry gives the axis label "$latex$".
+        Without one the label is the name itself.
+
+    Returns:
+      list with one dict per plane, in the order of the text:
+        "tokens"    = (x name, y name) as written;
+        "labels"    = (x label, y label);
+        "columns"   = (i, j), indices into names of the two columns;
+        "transform" = T, a 2 x 2 float64 array;
+        "inverse"   = T^-1, a 2 x 2 float64 array: the column values of
+                      a plotted point are T^-1 (x, y).
+
+    Raises:
+      ValueError when the text is malformed, a name of a given text is
+      neither a column nor a buildable alias, or a plane does not reduce
+      to exactly two columns (for example omegam:wa, which needs omegam,
+      w and w0pwa).
+    """
+    names = list(names)
+    strict = spec is not None
+    if spec is None:
+        spec = DEFAULT_PAIRS
+    pairs = []
+    for item in spec.split(","):
+        tokens = item.split(":")
+        if 2 != len(tokens):
+            raise ValueError(
+                f"--pairs item {item!r} of {spec!r}: write each plane as "
+                "x:y, for example omegam:As_1e9,w:wa",
+            )
+        x_token = tokens[0].strip()
+        y_token = tokens[1].strip()
+        if "" == x_token or "" == y_token:
+            raise ValueError(
+                f"--pairs item {item!r} of {spec!r} has an empty name; "
+                "write each plane as x:y",
+            )
+        x_terms = _pair_token_terms(token=x_token, names=names)
+        y_terms = _pair_token_terms(token=y_token, names=names)
+        if x_terms is None or y_terms is None:
+            if not strict:
+                continue
+            missing = x_token if x_terms is None else y_token
+            raise ValueError(
+                f"--pairs {spec!r}: {missing!r} is not a column of the data "
+                f"{names} and not an alias that its columns can build "
+                f"({sorted(DERIVED_ALIASES)}); choose names the data carry",
+            )
+        # the two columns of the plane, in the order the names use them
+        columns = []
+        for column, _ in x_terms + y_terms:
+            if column not in columns:
+                columns.append(column)
+        if 2 != len(columns):
+            raise ValueError(
+                f"--pairs plane {x_token}:{y_token} is built from the columns "
+                f"{columns}; a plane needs exactly two columns (plot an alias "
+                "with the columns it is made of, for example w:wa)",
+            )
+        transform = np.zeros((2, 2), dtype=np.float64)
+        for column, coefficient in x_terms:
+            transform[0, columns.index(column)] = coefficient
+        for column, coefficient in y_terms:
+            transform[1, columns.index(column)] = coefficient
+        determinant = (transform[0, 0] * transform[1, 1]
+                       - transform[0, 1] * transform[1, 0])
+        if 0.0 == determinant:
+            raise ValueError(
+                f"--pairs plane {x_token}:{y_token} repeats one coordinate; "
+                "choose two independent names",
+            )
+        # the inverse of a 2 x 2 matrix [[a, b], [c, d]] is
+        # [[d, -b], [-c, a]] / (a d - b c)
+        inverse = np.array(
+            [
+                [transform[1, 1], -transform[0, 1]],
+                [-transform[1, 0], transform[0, 0]],
+            ],
+            dtype=np.float64,
+        ) / determinant
+        labels = []
+        for token in (x_token, y_token):
+            block = None
+            if params_info is not None:
+                block = params_info.get(token)
+            if isinstance(block, dict) and block.get("latex"):
+                labels.append("$" + block["latex"] + "$")
+            else:
+                labels.append(token)
+        pairs.append({
+            "tokens": (x_token, y_token),
+            "labels": tuple(labels),
+            "columns": (names.index(columns[0]), names.index(columns[1])),
+            "transform": transform,
+            "inverse": inverse,
+        })
+    return pairs
+
+
+def pair_coordinates(
+    pair,  # one entry of resolve_pairs
+    values,  # 2D array (rows, columns) in the column order resolve_pairs saw
+):
+    """Return the plotted (x, y) arrays of the rows of a table.
+
+    x = T[0,0] v_i + T[0,1] v_j and y = T[1,0] v_i + T[1,1] v_j, with
+    v_i and v_j the two columns of the plane. Each product is a separate
+    multiplication, so a coefficient 1 or 0 gives the column itself (or
+    w0pwa - w for the wa alias) exactly, with no rounding.
+
+    Arguments:
+      pair = one entry of resolve_pairs.
+      values = 2D float array (rows, columns).
+
+    Returns:
+      (x, y), two 1D float64 arrays with one entry per row.
+    """
+    values = np.asarray(values, dtype=np.float64)
+    (
+        first,
+        second,
+    ) = pair["columns"]
+    transform = pair["transform"]
+    x = transform[0, 0] * values[:, first] + transform[0, 1] * values[:, second]
+    y = transform[1, 0] * values[:, first] + transform[1, 1] * values[:, second]
+    return x, y
 
 
 def _datavectors(
@@ -541,22 +777,49 @@ def random_models_amplitude(
     return largest_amplitude_ratio(point, fiducial)
 
 
-def saved_nmodels_fisher_panel(path):
-    """Read the stored Î©mâ€“10â¹Aâ‚› contours of the matching emulator reference.
+def saved_nmodels_fisher_panel(
+    path,  # contours.json of the chosen Fisher reference
+    pair=None,  # "x:y" plane; None = the first plane of DEFAULT_PAIRS
+):
+    """Read the stored Fisher contours of one plane of a reference.
+
+    A contours.json file (fisher._matter_emulator_contours) holds one
+    panel per horizontal name, keyed by that name, all drawn against one
+    vertical name: As_1e9 when the file names it, else its first name.
+    The requested plane must be one of these panels.
 
     Arguments:
       path = contours.json from the chosen hybrid-emulator benchmark.
+      pair = "x:y" text of the plane (the --pairs form); None reads the
+             first plane of DEFAULT_PAIRS, (omegam, As_1e9).
 
     Returns:
-      The saved 95% and 68% lists of (Î©m, 10â¹Aâ‚›) polylines, in that order.
+      The saved 95% and 68% lists of (x, y) polylines, in that order.
+
+    Raises:
+      ValueError when the file has no panel for the plane.
     """
     import json
 
+    if pair is None:
+        pair = DEFAULT_PAIRS.split(",")[0]
+    (
+        horizontal,
+        vertical,
+    ) = [token.strip() for token in pair.split(":")]
     with open(path, encoding="utf-8") as stream:
         contours = json.load(stream)
-    if not {"As_1e9", "omegam"}.issubset(contours["names"]):
-        raise ValueError(f"{path} does not contain the Î©mâ€“10â¹Aâ‚› Fisher plane.")
-    return contours["panels"]["omegam"]
+    names = contours["names"]
+    # the vertical name of every panel, by the rule of the writer
+    # (fisher._matter_emulator_contours)
+    saved_vertical = "As_1e9" if "As_1e9" in names else names[0]
+    if vertical != saved_vertical or horizontal not in contours["panels"]:
+        raise ValueError(
+            f"{path} has no Fisher panel for the plane {horizontal}:{vertical}; "
+            f"its panels are {sorted(contours['panels'])} against "
+            f"{saved_vertical}. Choose one of them.",
+        )
+    return contours["panels"][horizontal]
 
 
 def random_models_triangle(
@@ -574,6 +837,7 @@ def random_models_triangle(
     focused=None,  # flags for joint draws from the focused Fisher region
     color_floor=None,  # optional common lower color limit for comparable figures
     delta_limits=None,  # optional common log-axis bounds for comparable figures
+    pair=None,  # "x:y" plane; None = the first plane of DEFAULT_PAIRS
 ):
     """Draw the N-random-models delta chi2 as an Omega_m - amplitude triangle.
 
@@ -640,6 +904,11 @@ def random_models_triangle(
                       draws, their distances define the color scale shared by
                       all groups. The optional table adds a numeric group
                       column: 0 for prior, 1 for held and 2 for focused.
+      pair          = "x:y" text of the plane (the --pairs form of
+                      resolve_pairs); None = the first plane of
+                      DEFAULT_PAIRS, (omegam, As_1e9). x is the
+                      horizontal coordinate of the delta chi2 panels;
+                      the Fisher panel shows the whole plane.
 
     Returns:
       nothing; the PNG and optional table are written.
@@ -647,7 +916,7 @@ def random_models_triangle(
     Raises:
       ValueError when the points and the deltas differ in number, when
       a delta is not finite, the color ceiling is not positive and
-      finite, or the points do not sample omegam.
+      finite, or the points do not carry the names of the plane.
     """
     from matplotlib.colors import LogNorm
     from matplotlib.lines import Line2D
@@ -663,11 +932,27 @@ def random_models_triangle(
             f"non-finite delta chi2 among {deltas}: every model must "
             "evaluate before the figure is drawn",
         )
-    if "omegam" not in points[0]:
+    if pair is None:
+        pair = DEFAULT_PAIRS.split(",")[0]
+    # the plane is resolved on the names of the drawn points: x must be
+    # one of them (or an alias they build); the vertical name is needed
+    # only by the Fisher panel
+    point_names = list(points[0])
+    x_name = pair.split(":")[0].strip()
+    x_terms = _pair_token_terms(token=x_name, names=point_names)
+    if x_terms is None:
         raise ValueError(
-            f"the points do not sample omegam (names {list(points[0])}): "
-            "the figure needs the drawn matter density",
+            f"the points do not sample {x_name} (names {point_names}): "
+            "the figure needs the horizontal coordinate of the plane "
+            f"{pair}; pass a pair the points carry",
         )
+    plane = None
+    if fisher_panel is not None:
+        plane = resolve_pairs(
+            names=point_names,
+            spec=pair,
+            params_info=STANDARD_LABELS,
+        )[0]
     if not np.isfinite(color_ceiling) or 0.0 >= color_ceiling:
         raise ValueError(
             f"color_ceiling must be positive and finite, got {color_ceiling}",
@@ -678,14 +963,24 @@ def random_models_triangle(
     # genuinely negative input, so they validate nothing - the
     # deltas contract above is what rules such inputs out.
     delta_plot = np.maximum(np.abs(delta_values), NMODELS_DELTA_FLOOR)
-    omegam = np.array([point["omegam"] for point in points])
+    # horizontal coordinate of every point: the column itself, or the
+    # alias combination of its columns (resolve_pairs)
+    horizontal = []
+    for point in points:
+        value = 0.0
+        for column, coefficient in x_terms:
+            value = value + coefficient * point[column]
+        horizontal.append(value)
+    omegam = np.array(horizontal)
     amplitudes = []
     for point in points:
         amplitudes.append(random_models_amplitude(point, fiducial))
     has_amplitude = amplitudes[0] is not None
     if fisher_panel is not None and not has_amplitude:
         raise ValueError("A saved Fisher panel requires the clustering layout.")
-    omegam_label = r"$\Omega_\mathrm{m}$"
+    omegam_label = x_name
+    if x_name in STANDARD_LABELS:
+        omegam_label = "$" + STANDARD_LABELS[x_name]["latex"] + "$"
     amplitude_label = r"$A_\mathrm{s} b^2/(A_\mathrm{s} b^2)_\mathrm{fid}$"
 
     delta_low = min(float(np.min(delta_plot)), limit) / 3.0
@@ -881,10 +1176,17 @@ def random_models_triangle(
             ])
             contour_axis.set_title("Fisher contours (zoom)", fontsize=11)
             contour_axis.set_xlabel(omegam_label, fontsize=11)
-            contour_axis.set_ylabel(r"$10^9 A_\mathrm{s}$", fontsize=11)
+            contour_axis.set_ylabel(plane["labels"][1], fontsize=11)
             contour_axis.ticklabel_format(useOffset=False)
             contour_axis.margins(0.09)
-            primordial_amplitude = np.array([point["As_1e9"] for point in points])
+            # the vertical coordinate of the plane at every point
+            point_rows = []
+            for point in points:
+                point_rows.append([point[name] for name in point_names])
+            (
+                _,
+                primordial_amplitude,
+            ) = pair_coordinates(pair=plane, values=point_rows)
             scatter_kinds(
                 axis,
                 omegam,
@@ -921,7 +1223,7 @@ def random_models_triangle(
                         linestyle=linestyle,
                     )
             axis.set_xlabel(omegam_label, fontsize=13)
-            axis.set_ylabel(r"$10^9 A_\mathrm{s}$", fontsize=13)
+            axis.set_ylabel(plane["labels"][1], fontsize=13)
             axis.legend(
                 loc="lower right",
                 bbox_to_anchor=(1, 1.01),
@@ -1008,10 +1310,10 @@ def random_models_triangle(
                 amplitudes,
                 delta_values,
             ))
-            header = "omegam max_As_b2_ratio delta_chi2"
+            header = f"{x_name} max_As_b2_ratio delta_chi2"
         else:
             values = np.column_stack((omegam, delta_values))
-            header = "omegam delta_chi2"
+            header = f"{x_name} delta_chi2"
         if focused is not None:
             groups = held_mask.astype(int) + 2 * focused_mask
             values = np.column_stack((values, groups))
@@ -1038,7 +1340,7 @@ def plot_saved_nmodels(
     """
     from pathlib import Path
 
-    from .common import RANDOM_MODEL_SEED
+    from .common import RANDOM_MODEL_SEED, focused_table_digest
     from .suites import _nmodels_figure
 
     target = Path(output).absolute()
@@ -1058,7 +1360,13 @@ def plot_saved_nmodels(
     )
     for index, (filename, expected_hash) in enumerate(tables):
         source = tests / filename
-        if u.sha256_of(source) != expected_hash:
+        # the broad table is pinned by its bytes, the focused table by
+        # its payload (names, values, seed; common.focused_table_digest)
+        if 0 == index:
+            observed = u.sha256_of(source)
+        else:
+            observed = focused_table_digest(source)
+        if observed != expected_hash:
             raise ValueError(f"Changed point table: {source}")
         with np.load(source, allow_pickle=False) as saved:
             names = saved["names"].tolist()
@@ -1563,7 +1871,8 @@ def redraw_nonlinear_comparison(directory, *, survey_label=None, joint_probe="3Ã
     """Draw both HMCode2020 distances from paired cosmic-shear and 3x2pt tables.
 
     Each row of panels shows one probe. Each column places the same ten
-    distances against one of the three varied cosmological coordinates.
+    distances against one of the varied cosmological coordinates (the
+    names of NONLINEAR_COMPARISON_POINTS: omegam, ns, As_1e9).
     directory = folder containing nonlinear_example1.txt and nonlinear_example2.txt.
     Both tables must use the ten shared cosmologies in their original order.
     Returns the PNG path and writes a matching PDF in the same directory.
@@ -1571,8 +1880,12 @@ def redraw_nonlinear_comparison(directory, *, survey_label=None, joint_probe="3Ã
     from .common import NONLINEAR_COMPARISON_POINTS
     from matplotlib.ticker import MaxNLocator
 
-    parameters = ("omegam", "ns", "As_1e9")
+    # the varied coordinates are the names of the shared comparison
+    # points, in their order (omegam, ns, As_1e9)
+    parameters = tuple(NONLINEAR_COMPARISON_POINTS[0])
     header = (*parameters, "delta_chi2_hmcode2020", "delta_chi2_hmcode2020_feedback")
+    # table columns: the coordinates first, then the two distances
+    coordinates_end = len(parameters)
     coordinates = []
     for point in NONLINEAR_COMPARISON_POINTS:
         coordinates.append([point[name] for name in parameters])
@@ -1590,8 +1903,12 @@ def redraw_nonlinear_comparison(directory, *, survey_label=None, joint_probe="3Ã
             raise ValueError(f"{path}: expected the coordinates and both distance columns.")
         table = np.loadtxt(path, ndmin=2)
         if table.shape != (len(expected), len(header)) or not np.all(np.isfinite(table)):
-            raise ValueError(f"{path}: expected ten finite rows and five columns.")
-        if not np.array_equal(table[:, :3], expected) or np.any(table[:, 3:] < 0):
+            raise ValueError(
+                f"{path}: expected {len(expected)} finite rows and "
+                f"{len(header)} columns.",
+            )
+        if (not np.array_equal(table[:, :coordinates_end], expected)
+                or np.any(table[:, coordinates_end:] < 0)):
             raise ValueError(f"{path}: check the fixed coordinates and nonnegative scores.")
         tables.append(table)
 
@@ -1616,7 +1933,7 @@ def redraw_nonlinear_comparison(directory, *, survey_label=None, joint_probe="3Ã
         matplotlib.rcParams['savefig.format'] = 'pdf'
         figure, axes = plt.subplots(
             nrows=2,
-            ncols=3,
+            ncols=len(parameters),
             figsize=(13, 7),
             sharex="col",
             sharey=True,
@@ -1633,7 +1950,16 @@ def redraw_nonlinear_comparison(directory, *, survey_label=None, joint_probe="3Ã
             ("Gravity-only HMCode2020", "#0072B2", "o", 90, "#0072B2", 1.4),
             ("HMCode2020 with feedback", "#E69F00", "s", 120, "none", 2.4),
         )
-        labels = (r"$\Omega_m$", r"$n_s$", r"$10^9 A_s$")
+        # axis label of each coordinate; a name without a label here is
+        # written as it is
+        axis_labels = {
+            "omegam": r"$\Omega_m$",
+            "ns": r"$n_s$",
+            "As_1e9": r"$10^9 A_s$",
+        }
+        labels = []
+        for name in parameters:
+            labels.append(axis_labels.get(name, name))
         for row, (probe, table) in enumerate(zip(("Cosmic shear", joint_probe), tables)):
             axes[row, -1].set_ylabel(
                 ylabel=probe,
@@ -1655,7 +1981,7 @@ def redraw_nonlinear_comparison(directory, *, survey_label=None, joint_probe="3Ã
                     ) = variant
                     axis.scatter(
                         x=table[:, col],
-                        y=table[:, 3 + offset],
+                        y=table[:, coordinates_end + offset],
                         marker=marker,
                         s=size,
                         facecolors=face,
@@ -1671,7 +1997,7 @@ def redraw_nonlinear_comparison(directory, *, survey_label=None, joint_probe="3Ã
         # A shared logarithmic axis makes several decades readable when both
         # prescriptions give strictly positive distances. Zero remains visible
         # on the linear scale used otherwise.
-        distances = np.concatenate([table[:, 3:] for table in tables])
+        distances = np.concatenate([table[:, coordinates_end:] for table in tables])
         if 0 < distances.min() and 100 <= distances.max() / distances.min():
             axes[0, 0].set_yscale("log")
         else:

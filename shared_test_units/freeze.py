@@ -908,8 +908,15 @@ def freeze_main(
           compute the stored high-accuracy vectors of the
           N-random-models check for the listed NMODELS_EXAMPLES keys
           (all of them when none is listed) and re-pin the manifest;
+      --write-focused-draws example [--summary PATH]
+          draw the focused input table (13 rows inside the joint 68%
+          Fisher region, 12 between 68% and 95%) from the committed
+          Fisher summary (NMODELS_FOCUSED_FISHER) and pin its digest for
+          NMODELS_FOCUSED_POINT_TABLES (in the project's pin file when it
+          has one, else printed); no model runs;
       --replay-focused-draws example
-          reproduce the saved coordinates from the conditional precision and seed.
+          reproduce the saved coordinates from the conditional precision and seed,
+          and check the 13 inner and 12 shell rows.
       --nmodels-focused example [--mpi]
           add the separate pushed vectors for the saved Fisher-region draws.
           With MPI each rank evaluates different points and rank zero writes
@@ -1069,6 +1076,26 @@ def freeze_main(
                 f"baryon worker for {label!r}",
             )
         write_manifest(u)
+        return 0
+    if "--write-focused-draws" in sys.argv:
+        # draw the focused N-models input table from the committed Fisher
+        # summary (or --summary PATH): 13 rows inside the joint 68%
+        # region, 12 between 68% and 95%; no model runs (seconds)
+        from .suites import write_nmodels_focused_table
+
+        position = sys.argv.index("--write-focused-draws")
+        if position + 1 == len(sys.argv):
+            raise ValueError("Usage: --write-focused-draws EXAMPLE [--summary PATH]")
+        example = sys.argv[position + 1]
+        if example not in getattr(u, "NMODELS_FOCUSED_POINT_TABLES", {}):
+            raise ValueError(f"No focused N-models input declared for {example}")
+        summary_path = None
+        if "--summary" in sys.argv:
+            summary_position = sys.argv.index("--summary")
+            if summary_position + 1 == len(sys.argv):
+                raise ValueError("--summary requires the Fisher summary path")
+            summary_path = sys.argv[summary_position + 1]
+        write_nmodels_focused_table(u=u, example=example, summary_path=summary_path)
         return 0
     if "--replay-focused-draws" in sys.argv:
         from .suites import nmodels_focused_points

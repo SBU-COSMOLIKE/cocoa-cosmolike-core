@@ -985,6 +985,7 @@ def nonlimber_tolerance_suite(
     *,
     evaluate_inputs=None,  # inputs needed to initialize the Evaluate configuration
     interface=None,  # the compiled survey module when evaluate_inputs is supplied
+    stencil_pair="w:wa",  # the two non-bias stencil columns, "x:y" (resolve_pairs)
 ):
     """Build the class of the non-Limber early-exit and hand-off checks.
 
@@ -1008,10 +1009,15 @@ def nonlimber_tolerance_suite(
     model. Holding the galaxy-shear cap fixed compares engines while
     retaining both contributions.
 
-    The three columns are w0, wa and the highest lens-bin bias, using
-    h=0.025 (absolute for wa=0). Cobaya uses w=w0 and w0pwa=w0+wa.
-    Varying w0 at fixed wa changes both inputs. Frozen examples retain
-    their recorded settings. Evaluate inputs use the configuration loader.
+    The three columns are the plane stencil_pair (default w:wa, that is
+    w0 and wa) and the highest lens-bin bias, using h=0.025 (absolute
+    for wa=0). The plane is resolved by figures.resolve_pairs on the
+    sampled names of the point: Cobaya uses w=w0 and w0pwa=w0+wa, so
+    the plane (w, wa) is built from the columns (w, w0pwa) with the map
+    T = [[1, 0], [-1, 1]], and a stencil point (x, y) sets the columns
+    T^-1 (x, y) = (x, x + y). Varying w0 at fixed wa changes both
+    inputs. Frozen examples retain their recorded settings. Evaluate
+    inputs use the configuration loader.
 
     One model is built for the class; every test restores the production
     settings (the tolerances, the FKEM cap and the gg engine the
@@ -1097,6 +1103,10 @@ def nonlimber_tolerance_suite(
                        quadratic for check 1.
       interface      = the compiled survey module when evaluate_inputs
                        is supplied.
+      stencil_pair   = "x:y" text of the two non-bias columns, resolved
+                       on the sampled names of the point (for example
+                       "w_growth:w_geometry" for a growth-geometry split);
+                       default "w:wa".
 
     Returns:
       a unittest.TestCase subclass named `name`.
@@ -1139,9 +1149,19 @@ def nonlimber_tolerance_suite(
             "nonlimber_tolerance_suite: svd_rule = 'not_larger' needs "
             "svd_margin (the relative margin of sigma_SVD over sigma_FKEM)",
         )
+    # the printed names of the three stencil columns: the two names of
+    # the plane, then the bias
+    pair_tokens = []
+    for token in stencil_pair.split(":"):
+        pair_tokens.append(token.strip())
+    if 2 != len(pair_tokens):
+        raise ValueError(
+            f"nonlimber_tolerance_suite: stencil_pair = {stencil_pair!r}; "
+            "write one plane as x:y, for example w:wa",
+        )
     columns = (
-        "w0",
-        "wa",
+        pair_tokens[0],
+        pair_tokens[1],
         bias_parameter,
     )
     reference_key = f"{example}_nla"
@@ -1190,17 +1210,26 @@ def nonlimber_tolerance_suite(
             # reads it as self.masked_vector
             cls.masked_vector = staticmethod(_masked_vector_fn(u, cls.ci))
             cls.like = cls.model.likelihood[lk_name]
-            for key in (
-                "w",
-                "w0pwa",
-                bias_parameter,
-            ):
-                if key not in cls.point:
-                    raise ValueError(
-                        f"the point of {example} has no sampled "
-                        f"parameter {key!r}; the w0, wa and bias columns "
-                        "need w, w0pwa and a sampled lens bias",
-                    )
+            from .figures import resolve_pairs
+
+            if bias_parameter not in cls.point:
+                raise ValueError(
+                    f"the point of {example} has no sampled parameter "
+                    f"{bias_parameter!r}; the bias column needs a sampled "
+                    "lens bias",
+                )
+            # the plane of the first two columns: its two sampled names
+            # and the map T from them to the plotted coordinates
+            # (raises when the point cannot build the plane)
+            cls.plane = resolve_pairs(
+                names=list(cls.point),
+                spec=stencil_pair,
+            )[0]
+            point_names = list(cls.point)
+            cls.plane_names = (
+                point_names[cls.plane["columns"][0]],
+                point_names[cls.plane["columns"][1]],
+            )
             # the settings the likelihood applied at initialize, read
             # back with the defaults of its own getattr calls
             cls.production = {
@@ -1368,13 +1397,14 @@ def nonlimber_tolerance_suite(
         @classmethod
         def _vector_at(
             cls,
-            param,  # 1D array (3,): w0, wa and the bias
+            param,  # 1D array (3,): the two plane coordinates and the bias
             AccuracyBoost=1.0,  # unused: the frozen accuracy settings hold
         ):
-            """Evaluate the masked vector at (w0, wa, b) (the dv form).
+            """Evaluate the masked vector at (x, y, b) (the dv form).
 
             Arguments:
-              param         = 1D array (3,): w0, wa and the bias.
+              param         = 1D array (3,): the plane coordinates (x, y)
+                              of stencil_pair (default w0, wa) and the bias.
               AccuracyBoost = unused: the frozen accuracy settings hold.
 
             Returns:
@@ -1383,14 +1413,20 @@ def nonlimber_tolerance_suite(
             import numpy as np
 
             point = dict(cls.point)
-            point["w"] = float(param[0])
-            point["w0pwa"] = float(param[0] + param[1])
+            # the sampled columns of the plane: T^-1 (x, y); each product
+            # is one multiplication, so for (w, wa) the columns are
+            # exactly x and x + y
+            inverse = cls.plane["inverse"]
+            x = float(param[0])
+            y = float(param[1])
+            point[cls.plane_names[0]] = float(inverse[0, 0] * x + inverse[0, 1] * y)
+            point[cls.plane_names[1]] = float(inverse[1, 0] * x + inverse[1, 1] * y)
             point[bias_parameter] = float(param[2])
             if evaluate_inputs is not None:
                 names = cls.model.parameterization.sampled_params()
                 values = np.array([point[name] for name in names])
                 assert np.isfinite(cls.model.prior.logps_internal(values)), (
-                    f"the (w0, wa, bias) stencil point {param} must lie in the sampled prior")
+                    f"the {columns} stencil point {param} must lie in the sampled prior")
             evaluate_chi2(cls.model, point)
             vector = np.array(cls.masked_vector())
             cls.last_vector = vector
@@ -1440,10 +1476,15 @@ def nonlimber_tolerance_suite(
             if key in cls.measurements:
                 return cls.measurements[key]
             production = cls.production
+            # the fiducial plane coordinates T (value_i, value_j), then
+            # the bias; for (w, wa) this is (w, w0pwa - w) exactly
+            transform = cls.plane["transform"]
+            first = cls.point[cls.plane_names[0]]
+            second = cls.point[cls.plane_names[1]]
             fiducial = np.array(
                 [
-                    cls.point["w"],
-                    cls.point["w0pwa"] - cls.point["w"],
+                    transform[0, 0] * first + transform[0, 1] * second,
+                    transform[1, 0] * first + transform[1, 1] * second,
                     cls.point[bias_parameter],
                 ],
                 dtype=np.float64,
@@ -4621,7 +4662,11 @@ def _native_mcmc_floor(
 
     The MCMC controls come from the likelihood block of the configuration
     the trials evaluate: u.load_frozen_info for a frozen configuration, or
-    the first entry of inputs_factory(config) for a live one.
+    the first entry of inputs_factory(config) for a live one. A frozen
+    configuration keeps the controls of the day it was frozen, while the
+    MCMC default lives in the likelihood class yaml (a focused selection
+    may have raised it since), so for a frozen configuration each key the
+    class yaml states also enters the floor.
 
     Arguments:
       u = project test inputs; supplies EXAMPLES and load_frozen_info.
@@ -4672,6 +4717,22 @@ def _native_mcmc_floor(
             if 0 == index:
                 value = abs(value)
             values.append(value)
+        if inputs_factory is None:
+            # the class yaml default, where it states the key (a frozen
+            # configuration may predate it)
+            class_values = _class_yaml_values(
+                u=u,
+                name=like_name.split(".")[-1] + ".yaml",
+                keys=keys,
+            )
+            for index in range(len(keys)):
+                value = class_values.get(keys[index])
+                if value is None:
+                    continue
+                if 0 == index:
+                    value = abs(value)
+                if value > values[index]:
+                    values[index] = value
         if floor is None:
             floor = values
         else:
@@ -4679,6 +4740,40 @@ def _native_mcmc_floor(
                 if values[index] > floor[index]:
                     floor[index] = values[index]
     return tuple(floor)
+
+
+def _class_yaml_values(
+    u,  # project test inputs
+    name,  # survey likelihood class YAML filename
+    keys,  # control names
+):
+    """Read the controls a likelihood class yaml states, as numbers.
+
+    Arguments:
+      u = project test inputs (TESTS_DIR locates likelihood/).
+      name = file name of a class yaml in likelihood/.
+      keys = control names.
+
+    Returns:
+      {key: float} for the keys the yaml states with a finite number; an
+      empty dict when the file does not exist.
+    """
+    import math
+
+    from cobaya.yaml import yaml_load_file
+
+    path = os.path.join(os.path.dirname(u.TESTS_DIR), "likelihood", name)
+    if not os.path.isfile(path):
+        return {}
+    options = yaml_load_file(path)
+    values = {}
+    for key in keys:
+        if key not in options:
+            continue
+        value = float(options[key])
+        if math.isfinite(value):
+            values[key] = value
+    return values
 
 
 def _native_at_least_floor(
@@ -5432,19 +5527,30 @@ def _focused_native_inputs(
     family,  # probe and intrinsic-alignment label
     config,  # the family's example and IA prescription
     directory,  # folder containing the probe's Fisher benchmark and draws
-    table_hash,  # SHA-256 of the saved full-coordinate table
+    table_hash,  # pin of the saved full-coordinate table (payload or file digest)
 ):
-    """Verify the benchmark's joint Fisher draws and MCMC baseline settings."""
+    """Verify the benchmark's joint Fisher draws and MCMC baseline settings.
+
+    A project with a pin file pins the table by the digest of its payload
+    (names, values, seed; common.focused_table_digest), not by its file
+    bytes: the receipts inside the table (the benchmark digest, for
+    example) may change while the points stay the same. A project that
+    quotes the SHA-256 of the file bytes keeps working: either digest of
+    the table on disk is accepted (two different SHA-256 inputs cannot
+    give the same digest in practice).
+    """
     import json
     from pathlib import Path
     from cobaya.yaml import yaml_load_file
+    from .common import focused_table_digest
     from .freeze import _read_freeze_source
     import numpy as np
 
     u.require_cocoa_environment()
     directory = Path(directory)
     table = directory / "focused_nuisance_25.npz"
-    assert u.sha256_of(table) == table_hash, f"Changed Fisher draws in {table}"
+    pins = (focused_table_digest(table), u.sha256_of(table))
+    assert table_hash in pins, f"Changed Fisher draws in {table}"
     info = yaml_load_file(str(directory / "benchmark.yaml"))
     warmup = info.pop("sampler")["evaluate"]["override"]
     info.pop("output", None)
@@ -5462,7 +5568,8 @@ def _focused_native_inputs(
     with np.load(table, allow_pickle=False) as saved:
         names = saved["names"].tolist()
         values = saved["values"]
-        indices = saved["original_indices"]
+        # proposal numbers of the shared focused draw (distinct row ids)
+        indices = saved["proposal_indices"]
         extras = json.loads(saved[extra_key].item())
         # A Fisher row may omit sampled alignment amplitudes, or the benchmark
         # may fix them as Cobaya parameter values. Only sampled inputs go into
@@ -5478,9 +5585,24 @@ def _focused_native_inputs(
         assert (25, len(names)) == values.shape
         assert 25 == len(set(indices))
         assert np.all(np.isfinite(values))
-        assert np.all(saved["weights"] > 0)
         assert not set(names).intersection(extra)
         assert set(warmup) == set(names).union(extra)
+        # 13 rows inside the joint 68% Fisher region and 12 between 68% and
+        # 95%; the reference folder holds the Fisher names, center and
+        # bounded covariance that define the regions
+        from .common import check_focused_groups, focused_radius2
+        reference = json.loads((directory / "reference.json").read_text())
+        fisher_columns = [names.index(name) for name in reference["names"]]
+        check_focused_groups(
+            radius2=focused_radius2(
+                rows=values[:, fisher_columns],
+                center=reference["center"],
+                matrix=np.loadtxt(directory / "bounded_covariance.txt", ndmin=2),
+                matrix_kind="covariance",
+            ),
+            dimension=len(reference["names"]),
+            label=str(table),
+        )
         focused = directory / "focused_25.txt"
         assert u.sha256_of(focused) == saved["original_E5_table_sha256"].item()
         with focused.open() as stream:
@@ -5542,7 +5664,7 @@ def check_focused_native_accuracy(
     family,  # probe and intrinsic-alignment label
     config,  # the family's example and IA prescription
     directory,  # folder containing the probe's Fisher benchmark and draws
-    table_hash,  # SHA-256 of the saved full-coordinate table
+    table_hash,  # pin of the saved full-coordinate table (payload or file digest)
     reference_setting=NATIVE_REFERENCE,  # quadrature used as the comparison reference
     finer_setting=None,  # independent refinement checking reference stability
 ):
@@ -5563,7 +5685,8 @@ def check_focused_native_accuracy(
     Arguments:
       u, family, config = survey test inputs, family label and IA model.
       directory = the matching Fisher reference directory.
-      table_hash = expected SHA-256 of focused_nuisance_25.npz.
+      table_hash = the pin of focused_nuisance_25.npz: its payload digest
+                   (common.focused_table_digest) or its file SHA-256.
       reference_setting = native quadrature used for the comparison;
         projects with an independently checked finer grid can choose it.
       finer_setting = optional independent quadrature refinement. When
@@ -5623,7 +5746,7 @@ def check_focused_native_accuracy(
         header=(
             f"{family}; {NATIVE_KEYS}\nMCMC baseline {ordinary}; "
             f"reference {reference_setting}; finer {finer_setting}\n"
-            f"focused_nuisance_25.npz SHA-256 {table_hash}\n"
+            f"focused_nuisance_25.npz pin {table_hash}\n"
             + heading
         ),
     )
@@ -5646,6 +5769,330 @@ def check_focused_native_accuracy(
             f"{family}: reference-to-finer prediction distance "
             f"{np.max(stability_scores):.6g} exceeds {u.CHI2_TOLERANCE}"
         )
+
+
+# The record line that names the MCMC native setting chosen on the focused
+# points; read_focused_native_selection reads it back for the yaml writer.
+FOCUSED_NATIVE_SELECTION_PREFIX = "# selected MCMC setting: "
+
+
+def _first_passing_in_order(
+    order,  # candidate rows, cheapest first
+    passes,  # function(row) -> True when that candidate passes
+):
+    """Walk the rows in order and stop at the first one that passes.
+
+    The walk evaluates a candidate only when every cheaper one failed, so
+    an expensive candidate is never computed when a cheaper one passes.
+
+    Arguments:
+      order = list of row indices, cheapest first (_native_selection_order).
+      passes = function of one row index; returns True when the candidate
+               of that row passes. It is called once per tried row, in
+               order.
+
+    Returns:
+      (chosen, tried): chosen = the first passing row, or None when no
+      row passes; tried = the rows evaluated, in order.
+    """
+    tried = []
+    for row in order:
+        tried.append(row)
+        if passes(row):
+            return row, tried
+    return None, tried
+
+
+def read_focused_native_selection(
+    path,  # a focused_native_selection_<probe>.txt record
+):
+    """Return the MCMC native setting a focused selection record names.
+
+    Arguments:
+      path = record written by select_focused_native_setting.
+
+    Returns:
+      tuple (level as int, then the probe multipliers as floats), in the
+      order of NATIVE_KEYS; None when the file is missing or names no
+      selected setting (no candidate passed).
+    """
+    if not os.path.isfile(path):
+        return None
+    text = None
+    with open(path) as handle:
+        for line in handle:
+            if line.startswith(FOCUSED_NATIVE_SELECTION_PREFIX):
+                text = line[len(FOCUSED_NATIVE_SELECTION_PREFIX):].strip()
+    if text is None:
+        return None
+    # the record writes the setting as "(0,2,1,1)" (_native_setting_text)
+    values = text.strip("()").split(",")
+    if len(values) != len(NATIVE_KEYS):
+        raise ValueError(
+            f"{path}: the selected setting {text} has {len(values)} values; "
+            f"{len(NATIVE_KEYS)} are required ({', '.join(NATIVE_KEYS)}).")
+    setting = [int(float(values[0]))]
+    for value in values[1:]:
+        setting.append(float(value))
+    return tuple(setting)
+
+
+def select_focused_native_setting(
+    u,  # survey test inputs and compiled interface
+    label,  # probe label of the record names, for example "shear"
+    families,  # {family: config} of the probe, NLA and TATT
+    directory,  # folder containing the probe's Fisher benchmark and draws
+    table_hash,  # pin of the saved full-coordinate table (payload or file digest)
+    candidates,  # quadrature settings, one per row (NATIVE_KEYS order)
+    reference_setting,  # quadrature of the comparison reference
+    finer_setting,  # independent refinement checking the reference
+    output,  # new folder receiving the records
+):
+    """Select the MCMC native setting on the 25 focused points of one probe.
+
+    The MCMC native setting (integration_accuracy and the probe
+    multipliers of NATIVE_KEYS) is the default the likelihood class yaml
+    ships. Golden rule 1 makes it the base: the cheapest candidate that
+    is accurate enough where the chains spend their time. Here:
+
+      1. Each family (the NLA and the TATT model of the probe) evaluates
+         the 25 focused points (13 inside the joint 68% Fisher region, 12
+         between 68% and 95%) with reference_setting and finer_setting.
+         The reference must agree with the finer one, delta chi2 below
+         u.CHI2_TOLERANCE at every point, or the errors measured against
+         it mean nothing and the function stops.
+      2. The candidates are walked in the node-count order of
+         _native_selection_order (cheapest first, never a timing).
+      3. A candidate passes when, for every family, its delta chi2 is
+         below u.CHI2_TOLERANCE at every focused point against the
+         reference and against the finer reference.
+      4. The selection is the first passing candidate; the walk stops
+         there, so a more expensive candidate is never evaluated.
+
+    delta chi2 = (v - v_ref)^T P (v - v_ref), P the masked inverse
+    covariance of the likelihood and v the theory vector, as in
+    check_focused_native_accuracy. Only NATIVE_KEYS change between the
+    trials; every other control is the one the MCMC example runs with.
+
+    Arguments:
+      u = project test inputs and compiled interface.
+      label = probe label used in the record names.
+      families = {family name: config with "example" and "tatt"}; every
+                 family must use the same example (one class yaml).
+      directory = the probe's Fisher reference folder.
+      table_hash = the pin of focused_nuisance_25.npz (payload or file digest).
+      candidates = sequence of settings (level, m_ss, m_gs, m_gg).
+      reference_setting = the reference quadrature.
+      finer_setting = the independent finer quadrature.
+      output = folder for the records; it must not exist yet.
+
+    Returns:
+      the selected setting, a tuple in NATIVE_KEYS order.
+
+    Side effects:
+      Writes output/focused_native_selection_<label>.txt (the walk and
+      the selected setting) and output/focused_<family>.txt for each
+      family (per-point delta chi2 of the selected setting, in the
+      layout of check_focused_native_accuracy).
+
+    Raises:
+      ValueError when output exists, the families use different examples,
+      or a candidate row does not have the length of NATIVE_KEYS.
+      RuntimeError when the reference is unstable, or when no candidate
+      passes (after the record of the walk is written).
+    """
+    from pathlib import Path
+    import numpy as np
+
+    # validate every input before the first model is built
+    output = Path(output)
+    if output.exists():
+        raise ValueError(
+            f"{output} exists; the selection writes a new folder. Remove it or "
+            "choose another --output.")
+    examples = set()
+    for family in families:
+        examples.add(families[family]["example"])
+    if 1 != len(examples):
+        raise ValueError(
+            f"The families {list(families)} use the examples {sorted(examples)}; "
+            "one selection covers one likelihood class, so pass the families "
+            "of one example.")
+    for setting in candidates:
+        if len(setting) != len(NATIVE_KEYS):
+            raise ValueError(
+                f"Candidate {setting} has {len(setting)} values; one per key of "
+                f"{NATIVE_KEYS} is required.")
+    tolerance = float(u.CHI2_TOLERANCE)
+
+    # Step 1: the inputs, the reference and the finer reference of each
+    # family. trials[family] = (inputs, reference vectors, finer vectors,
+    # precision, focused row ids).
+    trials = {}
+    shipped = None
+    stability = {}
+    for family in families:
+        common, ordinary = _focused_native_inputs(
+            u=u,
+            family=family,
+            config=families[family],
+            directory=directory,
+            table_hash=table_hash,
+        )
+        if shipped is None:
+            shipped = ordinary
+        reference, _, precision = _native_trial(
+            setting=reference_setting,
+            expected_precision=None,
+            **common,
+        )
+        finer, _, _ = _native_trial(
+            setting=finer_setting,
+            expected_precision=precision,
+            **common,
+        )
+        difference = reference - finer
+        # one delta chi2 per point: row-wise (d P d) of the difference rows
+        scores = np.sum((difference @ precision) * difference, axis=1)
+        stability[family] = scores
+        row_ids = []
+        for row_id, _ in common["points"]:
+            row_ids.append(row_id)
+        trials[family] = (common, reference, finer, precision, row_ids)
+    unstable = []
+    for family in stability:
+        largest = float(np.max(stability[family]))
+        if not largest < tolerance:
+            unstable.append(f"{family} ({largest:.6g})")
+    if unstable:
+        raise RuntimeError(
+            f"The reference {_native_setting_text(setting=reference_setting)} "
+            f"differs from the finer reference "
+            f"{_native_setting_text(setting=finer_setting)} by delta chi2 >= "
+            f"{tolerance:g} at a focused point of {', '.join(unstable)}: the "
+            "measured errors are not valid. Raise both reference settings.")
+
+    # Steps 2-4: the walk. scored[row][family] = (to reference, to finer),
+    # arrays of 25 delta chi2.
+    order = _native_selection_order(candidates=candidates)
+    scored = {}
+
+    def candidate_passes(row):
+        """Evaluate one candidate for every family; True when it passes.
+
+        The families are evaluated in order and the walk leaves at the
+        first failing family, so a failing candidate costs one family
+        when the NLA model already fails.
+        """
+        scored[row] = {}
+        for family in trials:
+            common, reference, finer, precision, _ = trials[family]
+            vectors, _, _ = _native_trial(
+                setting=candidates[row],
+                expected_precision=precision,
+                **common,
+            )
+            to_reference = vectors - reference
+            to_finer = vectors - finer
+            reference_scores = np.sum((to_reference @ precision) * to_reference, axis=1)
+            finer_scores = np.sum((to_finer @ precision) * to_finer, axis=1)
+            for column in (reference_scores, finer_scores):
+                if not (np.isfinite(column).all() and np.all(0 <= column)):
+                    raise RuntimeError(
+                        f"{family}: candidate {candidates[row]} gives a delta "
+                        "chi2 that is not a finite non-negative number.")
+            scored[row][family] = (reference_scores, finer_scores)
+            print(
+                f"{family}: {_native_setting_text(setting=candidates[row])} largest "
+                f"focused delta chi2 {np.max(reference_scores):.6g} (reference), "
+                f"{np.max(finer_scores):.6g} (finer)",
+                flush=True,
+            )
+            if not (np.max(reference_scores) < tolerance
+                    and np.max(finer_scores) < tolerance):
+                return False
+        return True
+
+    chosen, tried = _first_passing_in_order(
+        order=order,
+        passes=candidate_passes,
+    )
+
+    # The records: the walk, then the per-point scores of the selection.
+    output.mkdir(parents=True)
+    order_text = []
+    for row in order:
+        order_text.append(_native_setting_text(setting=candidates[row]))
+    lines = [
+        f"# focused native selection: {label}; keys {', '.join(NATIVE_KEYS)}",
+        "# rule: walk the candidates in the node-count order "
+        "(_native_selection_order) and select the first with delta chi2 < "
+        f"{tolerance:g} at every focused point of every family, against the "
+        "reference and against the finer reference",
+        f"# reference {_native_setting_text(setting=reference_setting)}; finer "
+        f"{_native_setting_text(setting=finer_setting)}",
+        f"# focused_nuisance_25.npz pin {table_hash}",
+        f"# MCMC setting before the selection: {_native_setting_text(setting=shipped)}",
+        "# node-count order: " + " ".join(order_text),
+    ]
+    for family in stability:
+        lines.append(
+            f"# reference to finer, largest delta chi2: {family} "
+            f"{float(np.max(stability[family])):.6g}")
+    lines.append(
+        "# level m_ss m_gs m_gg family max_to_reference max_to_finer "
+        "worst_fisher_row passes")
+    for row in tried:
+        for family in scored[row]:
+            reference_scores, finer_scores = scored[row][family]
+            worst = int(np.argmax(reference_scores))
+            row_ids = trials[family][4]
+            family_passes = (np.max(reference_scores) < tolerance
+                             and np.max(finer_scores) < tolerance)
+            values = []
+            for value in candidates[row]:
+                values.append(f"{float(value):g}")
+            lines.append(
+                f"{' '.join(values)} {family} {np.max(reference_scores):.6g} "
+                f"{np.max(finer_scores):.6g} {row_ids[worst]} "
+                f"{'yes' if family_passes else 'no'}")
+    if chosen is None:
+        lines.append(
+            "# no candidate passes at every focused point; no MCMC setting is "
+            "selected")
+    else:
+        lines.append(
+            FOCUSED_NATIVE_SELECTION_PREFIX
+            + _native_setting_text(setting=candidates[chosen]))
+    record = output / f"focused_native_selection_{label}.txt"
+    record.write_text("\n".join(lines) + "\n")
+    print("\n".join(lines), flush=True)
+    if chosen is None:
+        raise RuntimeError(
+            f"{label}: no candidate passes at every focused point (record "
+            f"{record}); add stricter candidates.")
+
+    # per family: the per-point scores of the selected setting, in the
+    # layout of check_focused_native_accuracy (the README links them)
+    for family in trials:
+        reference_scores, finer_scores = scored[chosen][family]
+        row_ids = trials[family][4]
+        np.savetxt(
+            fname=output / f"focused_{family}.txt",
+            X=np.column_stack((row_ids, reference_scores, finer_scores,
+                               stability[family])),
+            fmt=("%d", "%.17g", "%.17g", "%.17g"),
+            header=(
+                f"{family}; {NATIVE_KEYS}\nselected MCMC setting "
+                f"{tuple(candidates[chosen])}; reference {reference_setting}; "
+                f"finer {finer_setting}\n"
+                f"focused_nuisance_25.npz pin {table_hash}\n"
+                "original_fisher_row mcmc_to_reference_delta_chi2 "
+                "mcmc_to_finer_delta_chi2 reference_to_finer_delta_chi2"
+            ),
+        )
+    selected = tuple(candidates[chosen])
+    return selected
 
 
 def _cheapest_native_setting(
@@ -5701,6 +6148,13 @@ def search_native_integration_cost(
         fixed_nla = json.loads(saved["nla_extra_json"].item())
     tables = []
     metadata = []
+    # 13 focused rows inside the joint 68% Fisher region, 12 between 68%
+    # and 95% of the reference's bounded Fisher
+    from .common import check_reference_focused_table
+    check_reference_focused_table(
+        table=directory / "focused_25_joint.txt",
+        reference=directory,
+    )
     for filename in ("focused_25_joint.txt", "prior_25_joint.txt"):
         path = directory / filename
         with path.open() as stream:

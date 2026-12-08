@@ -1,8 +1,12 @@
 """Matter emulator prior checks, reference predictions and checkpoint records."""
 
 import os
+from dataclasses import dataclass
 
 from .common import (
+    FOCUSED_INNER,
+    FOCUSED_SHELL,
+    check_reference_focused_table,
     sha256_of,
     _emulator_baryon_density_allowed,
     _emulator_baryon_sample_mask,
@@ -16,6 +20,7 @@ from .fisher import (
     compare_matter_emulator_fisher_accuracy,
     sample_matter_emulator_fisher,
     _matter_emulator_plot_names,
+    _matter_emulator_plot_columns,
     _matter_emulator_contours,
     plot_matter_emulator_fisher,
 )
@@ -144,6 +149,7 @@ def freeze_matter_emulator_reference(
     focused,  # sample points drawn near the Fisher contours
     include_contours=True,  # include the Fisher contours in the saved reference
     point_tables=None,  # saved cosmological sample tables
+    pairs=None,  # --pairs text that adds columns to the saved contour panels
 ):
     """Copy compact Gaussian Fisher evidence from a completed CAMB calibration.
 
@@ -151,6 +157,9 @@ def freeze_matter_emulator_reference(
     draw_matter_emulator_focused_points drew from this calibration's
     bounded Fisher samples. point_tables, when given, is the record of how
     both were drawn ({table name: text}); reference.json keeps it.
+    pairs (the --pairs text of figures.resolve_pairs; None = the default
+    planes) adds the columns of its planes to the standard contour
+    panels (fisher._matter_emulator_plot_columns).
     """
     import shutil
     from pathlib import Path
@@ -226,11 +235,11 @@ def freeze_matter_emulator_reference(
         if include_contours:
             with Path(broad).open() as table:
                 point_names = table.readline().lstrip("#").split()
-            plot_names = [
-                name
-                for name in _matter_emulator_plot_names
-                if name in names and name in point_names
-            ]
+            plot_names = _matter_emulator_plot_columns(
+                fisher_names=names,
+                point_names=point_names,
+                pairs=pairs,
+            )
             figures = _matter_emulator_contours(samples, plot_names)
             figures["quality_note"] = quality_note
         destination.mkdir(parents=True, exist_ok=True)
@@ -327,12 +336,95 @@ EMULATOR_BOX_CAPS = {
 }
 
 
+# Top-level keys a benchmark yaml may add for the Fisher route; Cobaya
+# has no such blocks, so _matter_emulator_configuration removes them
+# before any model reads the configuration:
+#   fisher_steps = {parameter name: absolute finite-difference step};
+#   fom_pairs    = FoM target pairs in the --pairs text form
+#                  (figures.resolve_pairs), for example "omegam:As_1e9,w:wa".
+FISHER_YAML_KEYS = (
+    "fisher_steps",
+    "fom_pairs",
+)
+
+
+def fisher_yaml_options(
+    source,  # path of a benchmark or evaluate yaml
+):
+    """Return the Fisher options a yaml declares (FISHER_YAML_KEYS).
+
+    Arguments:
+      source = path of the yaml.
+
+    Returns:
+      {key: value} of the FISHER_YAML_KEYS the yaml writes; an absent
+      key is not listed, so the caller keeps its own default.
+
+    Raises:
+      ValueError when fisher_steps is not a mapping of names to positive
+      numbers or fom_pairs is not a text.
+    """
+    from cobaya.yaml import yaml_load_file
+
+    info = yaml_load_file(str(source))
+    options = {}
+    if "fisher_steps" in info:
+        steps = info["fisher_steps"]
+        if not isinstance(steps, dict):
+            raise ValueError(
+                f"{source}: fisher_steps = {steps!r}; write a mapping "
+                "{parameter name: absolute step}.",
+            )
+        for name, step in steps.items():
+            if isinstance(step, bool) or not isinstance(step, (int, float)) or 0 >= step:
+                raise ValueError(
+                    f"{source}: fisher_steps {name} = {step!r}; a step is a "
+                    "positive number.",
+                )
+        options["fisher_steps"] = dict(steps)
+    if "fom_pairs" in info:
+        if not isinstance(info["fom_pairs"], str):
+            raise ValueError(
+                f"{source}: fom_pairs = {info['fom_pairs']!r}; write the pairs "
+                "as text, for example \"omegam:As_1e9,w:wa\".",
+            )
+        options["fom_pairs"] = info["fom_pairs"]
+    return options
+
+
 def _matter_emulator_configuration(source):
-    """Read the evaluate YAML and apply the fixed benchmark's cosmology cuts."""
+    """Read the evaluate YAML and apply the fixed benchmark's cosmology cuts.
+
+    The test box: every bound below applies only to a parameter the yaml
+    names (10^9 A_s, H0, Omega_m, ns; today's equation of state w0,
+    called w by CAMB, takes CAMB's value -1 when the yaml has none).
+    The bound w0 + wa < -0.4 needs the sum coordinate of CPL: w0pwa
+    when the yaml samples it, else w with a fixed wa. A yaml that writes
+    wa in another form (another w(z) model) has no such coordinate; it
+    is accepted without that bound unless it declares an EMUL2 support
+    cap (EMULATOR_BOX_CAPS), since the EMUL2 comparison needs an
+    explicit support adapter for a model it was not trained on.
+
+    Arguments:
+      source = path of the benchmark yaml.
+
+    Returns:
+      (info, base_point, test_bounds, fixed_baryon_coordinates, w_today):
+      the Cobaya input without sampler, output and FISHER_YAML_KEYS; the
+      evaluate override; {name: (lower, upper)} of the test box; the
+      fixed omegab and H0 values; the name of today's equation of state.
+
+    Raises:
+      ValueError for an unknown cap expression, a fiducial outside the
+      box, an empty prior, omegabh2 >= 0.035, more than one likelihood,
+      or a non-CPL wa together with an EMUL2 support cap.
+    """
     import numpy as np
     from cobaya.yaml import yaml_load_file
 
     info = yaml_load_file(str(source))
+    for key in FISHER_YAML_KEYS:
+        info.pop(key, None)
     base_point = dict(info["sampler"]["evaluate"]["override"])
     base_point.pop("mnu", None)
     info.pop("sampler")
@@ -375,27 +467,38 @@ def _matter_emulator_configuration(source):
     # Move open endpoints inward by one representable float so that a
     # bounded Fisher draw and an explicitly supplied point obey the same cut.
     w_today = "w0" if "w0" in info["params"] else "w"
-    test_bounds = {
-        w_today: (float(np.nextafter(-2.0, np.inf)), np.inf),
+    # the box, in this order; a bound enters only for a name the yaml has
+    box = {
         "As_1e9": (float(np.nextafter(1.0, np.inf)), 3.5),
         "H0": (-np.inf, float(np.nextafter(85.0, -np.inf))),
         "omegam": (
             float(np.nextafter(0.2, np.inf)),
             float(np.nextafter(0.475, -np.inf)),
         ),
+        "ns": (0.89, 1.04),
     }
-    if "ns" in info["params"]:
-        test_bounds["ns"] = (0.89, 1.04)
+    test_bounds = {
+        w_today: (float(np.nextafter(-2.0, np.inf)), np.inf),
+    }
+    for name, bounds in box.items():
+        if name in info["params"]:
+            test_bounds[name] = bounds
     camb_extra = (info.get("theory", {}).get("camb") or {}).get("extra_args", {})
     wa = info["params"].get("wa", camb_extra.get("wa", 0.))
     wa = wa.get("value") if isinstance(wa, dict) else wa
     sum_coordinate, offset = w_today, 0.
+    # CPL with w0pwa sampled: wa is Cobaya's lambda w0pwa - w
+    cpl = (
+        isinstance(wa, str)
+        and "".join(wa.split()) in {
+            f"lambdaw0pwa,{w_today}:w0pwa-{w_today}",
+            f"lambda{w_today},w0pwa:w0pwa-{w_today}",
+        }
+        and "w0pwa" in info["params"]
+    )
     if isinstance(wa, (int, float)) and np.isfinite(wa):
         offset = wa
-    elif isinstance(wa, str) and "".join(wa.split()) in {
-        f"lambdaw0pwa,{w_today}:w0pwa-{w_today}",
-        f"lambda{w_today},w0pwa:w0pwa-{w_today}",
-    } and "w0pwa" in info["params"]:
+    elif cpl:
         pair = info["params"]["w0pwa"]
         value = pair.get("value") if isinstance(pair, dict) else pair
         if (
@@ -403,14 +506,24 @@ def _matter_emulator_configuration(source):
                 or "".join(value.split()) != f"lambda{w_today}:{w_today}"
         ):
             sum_coordinate = "w0pwa"
-    else:
+    elif box_caps:
         raise ValueError(
             "The emulator test supports fixed wa or CPL wa derived from "
             "w0pwa; an oscillatory or other w(z) parameterization needs an "
             "explicit EMUL2 support adapter."
         )
-    lo = test_bounds.get(sum_coordinate, (-np.inf, np.inf))[0]
-    test_bounds[sum_coordinate] = (lo, float(np.nextafter(-0.4 - offset, -np.inf)))
+    else:
+        # another w(z) model without EMUL2 support caps (the pure-CAMB
+        # route): it has no w0 + wa coordinate to bound
+        sum_coordinate = None
+        print(
+            f"{source}: wa = {wa!r} is not CPL and the yaml declares no EMUL2 "
+            "support cap; the test box has no w0 + wa < -0.4 bound.",
+            flush=True,
+        )
+    if sum_coordinate is not None:
+        lo = test_bounds.get(sum_coordinate, (-np.inf, np.inf))[0]
+        test_bounds[sum_coordinate] = (lo, float(np.nextafter(-0.4 - offset, -np.inf)))
     # Fold the support caps into the box. The w0pwa cap bounds w0 + wa,
     # the sum coordinate above (w0pwa itself, or w with a fixed wa offset).
     for parameter, (side, value) in box_caps.items():
@@ -1078,6 +1191,104 @@ def _matter_emulator_candidate(
     return settings
 
 
+@dataclass(frozen=True)
+class MatterEmulatorCheckSettings:
+    """Hold the options of one call of run_matter_emulator_prior_check.
+
+    run_matter_emulator_prior_check builds this object once, from its own
+    arguments, and hands it to every stage function, so a stage reads
+    settings.<option> instead of receiving dozens of arguments. The
+    object is frozen (a dataclass with frozen=True refuses assignment),
+    so no stage can change an option behind the others' back; values
+    the stages compute go to _PriorCheckRun instead. Each field below is
+    the argument of the same name; the docstring of
+    run_matter_emulator_prior_check explains each in full.
+    """
+
+    project: object  # project directory below Cocoa/projects
+    configuration: object  # benchmark yaml, relative to the project
+    get_precision: object  # native masked precision reader
+    n_models: int  # number of broad draws
+    seed: int  # draw k uses numpy.random.default_rng(seed + k)
+    limit: float  # strict upper bound on delta_chi2
+    points_file: object  # optional named-column broad table
+    fisher: bool  # True runs the CAMB-only Fisher calibration
+    output_dir: object  # optional result folder below chains/
+    fisher_sample_power: int  # log2 proposals per bounded-Fisher repetition
+    fisher_center: object  # optional Fisher fiducial point
+    fisher_parameters: object  # optional differentiated names
+    fisher_steps: object  # optional {name: absolute step}
+    fisher_probe: object  # None (complete vector) or "xi"
+    get_covariance: object  # native full covariance reader ("xi" only)
+    advisory: bool  # True reports errors without failing on them
+    candidate_extra_args: object  # extra emulator theory options
+    use_emulator_switch: bool  # True: full EMUL2 route; False: diagnostic
+    select_vector: object  # optional native mask/compression callable
+    focused_models: int  # rows of the focused table, 0 skips it
+    local_points_file: object  # optional fixed focused table
+    derivative_provider: object  # optional supplied derivative columns
+    amplitude_bias_cuts: object  # declared amplitude-bias hard cuts
+    mpi_comm: object  # optional MPI communicator
+    fisher_accuracy_likelihood: object  # likelihood refinements (Higher)
+    fisher_accuracy_camb: object  # CAMB refinements (Higher)
+    fisher_confirmation_settings: object  # (likelihood, CAMB) for Highest
+    fisher_top_settings: object  # (likelihood, CAMB) for Highest+1
+    fisher_accuracy_ladder: object  # list of (likelihood, CAMB) rungs
+    fisher_fom_tolerance: float  # relative FoM tolerance
+    fisher_reference: object  # saved Fisher reference folder
+    validate_fisher_steps: bool  # True runs the explicit full audit
+    save_fisher_contours: bool  # True saves a Fisher reference
+    stencil_rows_provider: object  # optional stencil row masks
+    get_model: object  # Cobaya model builder, None for Cobaya's
+    matter_theory: object  # candidate theory class, None imports emulmps
+    run_jobs: object  # MPI job owner, None for run_owned_jobs
+    emulator_code_dir: object  # emulator code checkout, None for the default
+    emulator_data_dir: object  # emulator data checkout, None for the default
+    sigma8_window: object  # optional (lower, upper) bounds on CAMB sigma8
+    project_name: object  # optional figure title
+    fisher_fom_pairs: object  # optional FoM target pairs "x:y,..."
+    plot_pairs: object  # optional --pairs planes of the figure
+
+
+@dataclass
+class _PriorCheckRun:
+    """Hold what the stages of one prior check compute and share.
+
+    The configuration stage (_prior_check_configuration) fills the
+    first block from the benchmark yaml; the point-table stage fills
+    points, points_file, points_path, n_models and output.
+    run_matter_emulator_prior_check assigns every later field itself,
+    so the reader sees in one place where each value comes from.
+    """
+
+    rank: int  # MPI rank of this process (0 without MPI)
+    size: int  # number of MPI ranks (1 without MPI)
+    get_model: object  # the Cobaya model builder in use
+    run_jobs: object  # the MPI job owner in use
+    project: object  # resolved project directory
+    root: object  # Cocoa root (two levels above the project)
+    source: object  # path of the benchmark yaml
+    code_dir: object  # emulator code checkout
+    data_dir: object  # emulator data checkout
+    info: dict  # Cobaya input with the matched CAMB prescription
+    base_point: dict  # the evaluate override: the fiducial sampled point
+    test_bounds: dict  # {name: (lower, upper)} of the emulator test box
+    fixed_baryon_coordinates: dict  # fixed omegab and H0 values
+    likelihood_name: str  # key of the survey likelihood in info
+    camb_args: dict  # the matched CAMB extra_args
+    fisher_settings: dict  # copy of info that the Fisher stages start from
+    emul2_path: object  # the project's matched EMUL2 example yaml, or None
+    emul2_example: dict  # that example's Cobaya input
+    emul2_matched: bool  # True when its H(z) network fits this dark energy
+    draw_cuts: list  # names of the EMUL2 support cuts
+    draw_prior: object  # Cobaya Prior of the broad draws, or None
+    points: list = None  # broad points, {name: value} each
+    points_file: object = None  # broad table path, None for random draws
+    points_path: object = None  # resolved supplied table, or None
+    n_models: int = None  # number of broad points
+    output: object = None  # result folder below the project's chains/
+
+
 def run_matter_emulator_prior_check(
     project,  # project directory below Cocoa/projects
     configuration,  # existing evaluate YAML, including its nuisance point
@@ -1120,6 +1331,8 @@ def run_matter_emulator_prior_check(
     emulator_data_dir=None,  # directory containing the emulator data
     sigma8_window=None,  # optional (lower, upper) bounds on CAMB sigma8
     project_name=None,  # optional display label on the prediction-distance figure
+    fisher_fom_pairs=None,  # declared FoM target pairs "x:y,..."; None detects them
+    plot_pairs=None,  # --pairs planes added to the figure and saved contours
 ):
     """Compare a candidate matter emulator with CAMB on random cosmologies.
 
@@ -1148,6 +1361,26 @@ def run_matter_emulator_prior_check(
     The score is delta_model.T @ precision @ delta_model. A value below
     limit passes the pointwise agreement check. Effective sample size for
     importance weighting requires a separate calculation.
+
+    The work runs in named stages, each a function of this file that
+    reads the options from one MatterEmulatorCheckSettings object:
+
+      1. configuration (_prior_check_configuration): the benchmark yaml,
+         the physics checks, the matched EMUL2 example and the prior of
+         the broad draws;
+      2. point table (_prior_check_point_table, _prior_check_output):
+         the broad points, drawn or read, and the result folder;
+      3. Fisher calibration (_run_fisher_calibration, fisher=True only;
+         the call ends there): the accuracy stages of the FoM screen and
+         the optional saved reference;
+      4. comparison: the saved Fisher reference for the figure
+         (_load_fisher_reference), the sigma8-window draws
+         (_broad_window_points), the provenance record
+         (_write_comparison_metadata) and both routes at every point
+         (_compare_routes);
+      5. records and plots (_write_comparison_records, the focused
+         comparison through a second call of this function, and
+         _finish_comparison).
 
     Arguments:
       project = project directory below Cocoa/projects.
@@ -1289,6 +1522,14 @@ def run_matter_emulator_prior_check(
         it are listed as outside the sigma8 window and not scored. A point
         whose CAMB evaluation fails is kept and recorded as FAILED, never
         redrawn. None (the default) applies no window.
+      fisher_fom_pairs = optional FoM target pairs in the --pairs text form
+        of figures.resolve_pairs, passed to every Fisher stage
+        (compute_matter_emulator_fisher fom_pairs). None (the default)
+        keeps the detected targets of _fom_targets.
+      plot_pairs = optional --pairs text; its planes add columns to the
+        prediction-distance figure and to the saved contours
+        (fisher._matter_emulator_plot_columns). None (the default) uses
+        figures.DEFAULT_PAIRS.
 
     Returns:
       number of failed or nonfinite comparisons. Generated vectors, points,
@@ -1297,31 +1538,271 @@ def run_matter_emulator_prior_check(
       The project driver selects the native interface before calling this
       routine; production configuration files remain unchanged.
     """
-    import contextlib
-    import copy
-    import io
-    import subprocess
-    import sys
-    from datetime import datetime, timezone
-    from pathlib import Path
-    from time import perf_counter
+    # Every option of this call in one frozen object; the stage
+    # functions below read it instead of taking these arguments again.
+    settings = MatterEmulatorCheckSettings(
+        project=project,
+        configuration=configuration,
+        get_precision=get_precision,
+        n_models=n_models,
+        seed=seed,
+        limit=limit,
+        points_file=points_file,
+        fisher=fisher,
+        output_dir=output_dir,
+        fisher_sample_power=fisher_sample_power,
+        fisher_center=fisher_center,
+        fisher_parameters=fisher_parameters,
+        fisher_steps=fisher_steps,
+        fisher_probe=fisher_probe,
+        get_covariance=get_covariance,
+        advisory=advisory,
+        candidate_extra_args=candidate_extra_args,
+        use_emulator_switch=use_emulator_switch,
+        select_vector=select_vector,
+        focused_models=focused_models,
+        local_points_file=local_points_file,
+        derivative_provider=derivative_provider,
+        amplitude_bias_cuts=amplitude_bias_cuts,
+        mpi_comm=mpi_comm,
+        fisher_accuracy_likelihood=fisher_accuracy_likelihood,
+        fisher_accuracy_camb=fisher_accuracy_camb,
+        fisher_confirmation_settings=fisher_confirmation_settings,
+        fisher_top_settings=fisher_top_settings,
+        fisher_accuracy_ladder=fisher_accuracy_ladder,
+        fisher_fom_tolerance=fisher_fom_tolerance,
+        fisher_reference=fisher_reference,
+        validate_fisher_steps=validate_fisher_steps,
+        save_fisher_contours=save_fisher_contours,
+        stencil_rows_provider=stencil_rows_provider,
+        get_model=get_model,
+        matter_theory=matter_theory,
+        run_jobs=run_jobs,
+        emulator_code_dir=emulator_code_dir,
+        emulator_data_dir=emulator_data_dir,
+        sigma8_window=sigma8_window,
+        project_name=project_name,
+        fisher_fom_pairs=fisher_fom_pairs,
+        plot_pairs=plot_pairs,
+    )
 
-    import numpy as np
-    from cobaya.yaml import yaml_dump
+    # Stage 1: configuration. Refuses a benchmark at other physics
+    # before any model is built.
+    run = _prior_check_configuration(settings=settings)
+
+    # Stage 2: the broad point table and the result folder.
+    (
+        run.points,
+        run.points_file,
+        run.points_path,
+        run.n_models,
+    ) = _prior_check_point_table(
+        settings=settings,
+        run=run,
+    )
+    run.output = _prior_check_output(
+        settings=settings,
+        run=run,
+    )
+
+    # Stage 3: the CAMB-only Fisher calibration replaces the comparison.
+    if settings.fisher:
+        return _run_fisher_calibration(
+            settings=settings,
+            run=run,
+        )
+
+    # Stage 4: the comparison. The saved Fisher reference only draws
+    # the contour of the figure (rank zero reads it).
+    (
+        reference,
+        reference_note,
+    ) = _load_fisher_reference(
+        settings=settings,
+        run=run,
+    )
+    matter_theory = settings.matter_theory
+    if matter_theory is None:
+        matter_theory = _import_matter_theory(code_dir=run.code_dir)
+    if settings.use_emulator_switch and not run.emul2_matched:
+        raise ValueError(
+            f"No EMUL2 example of {run.project.name} with the likelihood "
+            f"{run.likelihood_name} has an H(z) network for this benchmark's dark "
+            "energy (first candidate: "
+            f"{None if run.emul2_path is None else run.emul2_path.name}). The full "
+            "EMUL2 route cannot be compared; the matter-power-only diagnostic "
+            "still runs.",
+        )
+    # Random draws inside the sigma8 window replace the first draws;
+    # a supplied table keeps every row.
+    window_note = ""
+    if settings.sigma8_window is not None and run.points_file is None:
+        (
+            run.points,
+            window_note,
+        ) = _broad_window_points(
+            settings=settings,
+            run=run,
+        )
+    # inside[k] = point k lies in the EMUL2 support; support_reasons[k]
+    # names the cuts it fails
+    (
+        inside,
+        support_cuts,
+        support_reasons,
+    ) = _matter_emulator_support(
+        run.emul2_example,
+        run.points,
+        run.info,
+        return_reasons=True,
+    )
+    candidate_settings = _matter_emulator_candidate(
+        info=run.info,
+        likelihood_name=run.likelihood_name,
+        root=run.root,
+        data_dir=run.data_dir,
+        matter_theory=matter_theory,
+        candidate_extra_args=settings.candidate_extra_args,
+        use_emulator_switch=settings.use_emulator_switch,
+        emul2_theory=run.emul2_example.get("theory"),
+    )
+    _write_comparison_metadata(
+        settings=settings,
+        run=run,
+        inside=inside,
+        support_cuts=support_cuts,
+        window_note=window_note,
+    )
+    (
+        vectors,
+        loglikes,
+        reference_precision,
+        camb_sigma8,
+        outside_window,
+    ) = _compare_routes(
+        settings=settings,
+        run=run,
+        inside=inside,
+        support_reasons=support_reasons,
+        candidate_settings=candidate_settings,
+    )
+
+    # Stage 5: records and plots. Rank zero scores the points and
+    # writes distances.txt, likelihood_relevance.txt and summary.txt.
+    scores = None
+    if 0 == run.rank:
+        scores = _write_comparison_records(
+            settings=settings,
+            run=run,
+            vectors=vectors,
+            loglikes=loglikes,
+            reference_precision=reference_precision,
+            inside=inside,
+            support_reasons=support_reasons,
+            camb_sigma8=camb_sigma8,
+            outside_window=outside_window,
+            window_note=window_note,
+        )
+    # The focused table runs as a second comparison of this same
+    # function, with its results in the local/ subfolder.
+    (
+        local_input,
+        setup_error,
+    ) = _focused_table_input(
+        settings=settings,
+        run=run,
+    )
+    focused_failed = 0
+    if setup_error is None and local_input is not None:
+        focused_failed = run_matter_emulator_prior_check(
+            project=run.project,
+            configuration=settings.configuration,
+            get_precision=settings.get_precision,
+            points_file=local_input,
+            output_dir=run.output / "local",
+            limit=settings.limit,
+            advisory=settings.advisory,
+            candidate_extra_args=settings.candidate_extra_args,
+            use_emulator_switch=settings.use_emulator_switch,
+            select_vector=settings.select_vector,
+            focused_models=0,
+            mpi_comm=settings.mpi_comm,
+            get_model=run.get_model,
+            matter_theory=matter_theory,
+            run_jobs=run.run_jobs,
+            emulator_code_dir=run.code_dir,
+            emulator_data_dir=run.data_dir,
+            sigma8_window=settings.sigma8_window,
+        )
+    result = None
+    if 0 == run.rank:
+        result = _finish_comparison(
+            settings=settings,
+            run=run,
+            scores=scores,
+            camb_sigma8=camb_sigma8,
+            reference=reference,
+            reference_note=reference_note,
+            local_input=local_input,
+            setup_error=setup_error,
+            focused_failed=focused_failed,
+        )
+    if settings.mpi_comm is None:
+        return result
+    return settings.mpi_comm.bcast(result, root=0)
+
+
+# ---------------------------------------------------------------------
+# Stage 1: configuration
+# ---------------------------------------------------------------------
+
+
+def _prior_check_configuration(
+    settings,  # MatterEmulatorCheckSettings of this call
+):
+    """Read the benchmark and resolve everything the later stages share.
+
+    The order matters: options that contradict each other are refused
+    first, then the benchmark physics (golden rule 13: a benchmark, or a
+    saved reference the comparison would read, at other physics is
+    refused before any model is built; every rank reads the same files,
+    so every rank raises together), then the CAMB prescription is
+    matched. The Fisher stages start from a copy taken after that
+    match, so they share the comparison's physics.
+
+    Arguments:
+      settings = MatterEmulatorCheckSettings of this call.
+
+    Returns:
+      a _PriorCheckRun with its configuration fields filled.
+
+    Raises:
+      ValueError for a negative or non-integer focused_models, a ladder
+      run that would save a reference, a benchmark or reference at other
+      physics, or a focused table without a saved reference beside it.
+    """
+    import copy
+    from pathlib import Path
 
     # None selects the real collaborator; an explicit argument replaces it
-    # for this call only (see get_model and run_jobs in the docstring).
+    # for this call only (see get_model and run_jobs in the docstring of
+    # run_matter_emulator_prior_check).
+    get_model = settings.get_model
     if get_model is None:
         from cobaya.model import get_model
+    run_jobs = settings.run_jobs
     if run_jobs is None:
         from cosmolike_notebook_utils.mpi_batching import run_owned_jobs as run_jobs
 
+    mpi_comm = settings.mpi_comm
     rank = 0 if mpi_comm is None else mpi_comm.Get_rank()
     size = 1 if mpi_comm is None else mpi_comm.Get_size()
 
+    focused_models = settings.focused_models
     if not isinstance(focused_models, int) or 0 > focused_models:
         raise ValueError("focused_models must be a nonnegative integer.")
-    if fisher and save_fisher_contours and fisher_accuracy_ladder is not None:
+    if (settings.fisher and settings.save_fisher_contours
+            and settings.fisher_accuracy_ladder is not None):
         # freeze_matter_emulator_reference reads fisher/refined_accuracy,
         # which a ladder (rung_k folders) never writes
         raise ValueError(
@@ -1332,14 +1813,16 @@ def run_matter_emulator_prior_check(
             "run without --ladder.",
         )
 
-    project = Path(project).resolve()
+    project = Path(settings.project).resolve()
     root = project.parents[1]
-    source = project / configuration
+    source = project / settings.configuration
+    emulator_code_dir = settings.emulator_code_dir
     if emulator_code_dir is None:
         emulator_code_dir = os.environ.get(
             "EMULATOR_CODE_DIR",
             root / "external_modules/code/emulators/emultrf",
         )
+    emulator_data_dir = settings.emulator_data_dir
     if emulator_data_dir is None:
         emulator_data_dir = os.environ.get(
             "EMULATOR_DATA_DIR",
@@ -1347,12 +1830,14 @@ def run_matter_emulator_prior_check(
         )
     code_dir = Path(emulator_code_dir)
     data_dir = Path(emulator_data_dir)
+    # the fifth value, the name of today's equation of state, is not
+    # used here
     (
         info,
         base_point,
         test_bounds,
         fixed_baryon_coordinates,
-        w_today,
+        _,
     ) = (
         _matter_emulator_configuration(source))
     likelihood_name = next(iter(info["likelihood"]))
@@ -1364,10 +1849,12 @@ def run_matter_emulator_prior_check(
         source=source,
         project=project,
     )
-    if (not fisher and fisher_reference is not None
+    fisher_reference = settings.fisher_reference
+    if (not settings.fisher and fisher_reference is not None
             and (Path(fisher_reference) / "reference.json").is_file()):
         check_reference_physics(directory=fisher_reference, project=project)
-    if not fisher and local_points_file is not None:
+    local_points_file = settings.local_points_file
+    if not settings.fisher and local_points_file is not None:
         # a focused table is drawn from a saved Fisher reference, also
         # with --no-fisher: its folder must record that reference's physics
         focused_folder = Path(local_points_file).resolve().parent
@@ -1382,7 +1869,7 @@ def run_matter_emulator_prior_check(
     camb_args = _match_matter_emulator_prescription(
         info,
         likelihood_name,
-        use_emulator_switch,
+        settings.use_emulator_switch,
     )
     # The Fisher stages keep the benchmark's ordinary accuracy and share
     # the comparison's physics: the copy is taken after the prescription
@@ -1401,654 +1888,1407 @@ def run_matter_emulator_prior_check(
         info,
         likelihood_name,
     )
+    # the second value of _matter_emulator_support is the set of cut
+    # names; no point is tested here
     draw_cuts = sorted(_matter_emulator_support(
         emul2_example,
         [],
         info,
     )[1])
 
-    # Resolve the likelihood's nuisance priors before drawing. The parameter
-    # order and distributions are Cobaya's, including Gaussian photo-z priors;
-    # copying only the cosmological box would leave nuisance parameters fixed.
+    # Random draws need the resolved prior: with a supplied table there
+    # is nothing to draw, unless a saved reference draws its own table.
     draw_prior = None
-    if points_file is None or (fisher and save_fisher_contours):
-        from cobaya.input import update_info
-        from cobaya.parameterization import Parameterization
-        from cobaya.prior import Prior
-
-        draw_info = info
-        for name in base_point:
-            entry = info["params"].get(name)
-            if not isinstance(entry, dict) or "prior" not in entry:
-                draw_info = update_info(info)
-                break
-        draw_prior = Prior(
-            parameterization=Parameterization(info_params=draw_info["params"]),
-            info_prior=draw_info.get("prior"),
+    saved_reference = settings.fisher and settings.save_fisher_contours
+    if settings.points_file is None or saved_reference:
+        draw_prior = _broad_draw_prior(
+            info=info,
+            base_point=base_point,
         )
+
+    return _PriorCheckRun(
+        rank=rank,
+        size=size,
+        get_model=get_model,
+        run_jobs=run_jobs,
+        project=project,
+        root=root,
+        source=source,
+        code_dir=code_dir,
+        data_dir=data_dir,
+        info=info,
+        base_point=base_point,
+        test_bounds=test_bounds,
+        fixed_baryon_coordinates=fixed_baryon_coordinates,
+        likelihood_name=likelihood_name,
+        camb_args=camb_args,
+        fisher_settings=fisher_settings,
+        emul2_path=emul2_path,
+        emul2_example=emul2_example,
+        emul2_matched=emul2_matched,
+        draw_cuts=draw_cuts,
+        draw_prior=draw_prior,
+    )
+
+
+def _broad_draw_prior(
+    info,  # Cobaya input of the benchmark
+    base_point,  # the evaluate override: the fiducial sampled point
+):
+    """Build the Cobaya prior the broad draws sample from.
+
+    Resolve the likelihood's nuisance priors before drawing. The parameter
+    order and distributions are Cobaya's, including Gaussian photo-z priors;
+    copying only the cosmological box would leave nuisance parameters fixed.
+    When a sampled parameter of the fiducial point has no prior in the
+    yaml (it comes from the likelihood's defaults), update_info adds the
+    defaults first.
+
+    Arguments:
+      info = Cobaya input of the benchmark.
+      base_point = the evaluate override: the fiducial sampled point.
+
+    Returns:
+      a cobaya.prior.Prior over the sampled parameters.
+    """
+    from cobaya.input import update_info
+    from cobaya.parameterization import Parameterization
+    from cobaya.prior import Prior
+
+    draw_info = info
+    for name in base_point:
+        entry = info["params"].get(name)
+        if not isinstance(entry, dict) or "prior" not in entry:
+            draw_info = update_info(info)
+            break
+    return Prior(
+        parameterization=Parameterization(info_params=draw_info["params"]),
+        info_prior=draw_info.get("prior"),
+    )
+
+
+def _draw_broad_point(
+    settings,  # MatterEmulatorCheckSettings of this call
+    run,  # _PriorCheckRun with the configuration fields filled
+    index,  # index of the draw
+):
+    """Draw random point index inside the support.
+
+    Points 0 to n_models - 1 use the generator seed + index. The extra
+    draws of the sigma8 window and the focused redraws use list seeds
+    ([seed, 1, index], [seed, 2]), whose streams differ from those of
+    the integer seeds seed + k (random and focused Fisher draws).
+
+    Arguments:
+      settings = MatterEmulatorCheckSettings of this call (seed and
+        n_models are read).
+      run = _PriorCheckRun with the configuration fields filled.
+      index = index of the draw.
+
+    Returns:
+      {name: value}: the fiducial point with every sampled value drawn.
+
+    Raises:
+      ValueError when an external prior is not a hard cut, or when
+      10000 tries find no point inside omegabh2 < 0.035 and the EMUL2
+      support.
+    """
+    import numpy as np
+
+    seed = settings.seed
+    n_models = settings.n_models
+    draw_prior = run.draw_prior
+    random = np.random.default_rng(
+        seed + index if index < n_models else [
+            seed,
+            1,
+            index,
+        ],
+    )
+    for _ in range(10_000):
+        point = dict(run.base_point)
+        row = draw_prior.sample(ignore_external=True, random_state=random)[0]
+        log_priors = draw_prior.logps(x=row)
+        if not np.isfinite(log_priors).all():
+            continue
+        if np.any(0.0 != np.asarray(log_priors[1:])):
+            raise ValueError("Broad draws require external priors to be hard cuts.")
+        for name, value in zip(draw_prior.params, row, strict=True):
+            point[name] = float(value)
+        # the | operator merges two dictionaries; the point's values win
+        trial = run.fixed_baryon_coordinates | point
+        if (_emulator_baryon_density_allowed(trial["omegab"], trial["H0"])
+                and _matter_emulator_support(
+                    run.emul2_example,
+                    [trial],
+                    run.info,
+                )[0][0]):
+            return point
+    raise ValueError(
+        "Could not draw an emulator-test point with omegabh2 < 0.035 "
+        f"inside the support cuts {run.draw_cuts} of "
+        f"{None if run.emul2_path is None else run.emul2_path.name}.",
+    )
+
+
+def _sigma8_window_model(
+    settings,  # MatterEmulatorCheckSettings of this call
+    run,  # _PriorCheckRun with the configuration fields filled
+):
+    """Build the CAMB reference model that measures sigma8 for the window.
+
+    Arguments:
+      settings = MatterEmulatorCheckSettings of this call.
+      run = _PriorCheckRun with the configuration fields filled.
+
+    Returns:
+      a Cobaya model of the CAMB route; the caller closes it.
+
+    Raises:
+      ValueError when the benchmark does not derive sigma8.
+    """
+    import copy
+
+    model_settings = copy.deepcopy(run.info)
+    if settings.use_emulator_switch:
+        model_settings["likelihood"][run.likelihood_name]["use_emulator"] = 0
+    model = run.get_model(info_or_yaml_or_file=model_settings)
+    if "sigma8" not in model.parameterization.derived_params():
+        model.close()
+        raise ValueError(
+            "The sigma8 window needs sigma8 as a derived "
+            "parameter of the benchmark.",
+        )
+    return model
+
+
+def _window_draws(
+    settings,  # MatterEmulatorCheckSettings of this call
+    run,  # _PriorCheckRun with the configuration and point fields filled
+    model,  # CAMB model that measures sigma8
+):
+    """Keep drawing until n_models broad points lie inside the sigma8 window.
+
+    Each candidate costs one CAMB evaluation. The first n_models
+    candidates are the points already drawn; the replacements come from
+    _draw_broad_point with their own seeds.
+
+    Arguments:
+      settings = MatterEmulatorCheckSettings of this call.
+      run = _PriorCheckRun with the configuration and point fields filled.
+      model = CAMB model that measures sigma8 (_sigma8_window_model).
+
+    Returns:
+      (points, discarded): the kept points and the number of candidates
+      outside the window.
+    """
 
     def draw(index):
-        """Draw random point index inside the support.
-
-        Points 0 to n_models - 1 use the generator seed + index. The extra
-        draws of the sigma8 window and the focused redraws use list seeds
-        ([seed, 1, index], [seed, 2]), whose streams differ from those of
-        the integer seeds seed + k (random and focused Fisher draws).
-        """
-        random = np.random.default_rng(
-            seed + index if index < n_models else [
-                seed,
-                1,
-                index,
-            ],
-        )
-        for _ in range(10_000):
-            point = dict(base_point)
-            row = draw_prior.sample(ignore_external=True, random_state=random)[0]
-            log_priors = draw_prior.logps(x=row)
-            if not np.isfinite(log_priors).all():
-                continue
-            if np.any(0.0 != np.asarray(log_priors[1:])):
-                raise ValueError("Broad draws require external priors to be hard cuts.")
-            for name, value in zip(draw_prior.params, row, strict=True):
-                point[name] = float(value)
-            trial = fixed_baryon_coordinates | point
-            if (_emulator_baryon_density_allowed(trial["omegab"], trial["H0"])
-                    and _matter_emulator_support(
-                        emul2_example,
-                        [trial],
-                        info,
-                    )[0][0]):
-                return point
-        raise ValueError(
-            "Could not draw an emulator-test point with omegabh2 < 0.035 "
-            f"inside the support cuts {draw_cuts} of "
-            f"{None if emul2_path is None else emul2_path.name}.",
+        """Return replacement draw index (_draw_broad_point)."""
+        return _draw_broad_point(
+            settings=settings,
+            run=run,
+            index=index,
         )
 
-    if fisher and save_fisher_contours and points_file is not None:
+    def inside_window(point):
+        """Return True when CAMB sigma8 at point is inside the window."""
+        return _inside_sigma8_window(
+            model,
+            point,
+            settings.sigma8_window,
+        )
+
+    return _matter_emulator_window_draws(
+        run.points,
+        draw,
+        inside_window,
+        run.n_models,
+    )
+
+
+# ---------------------------------------------------------------------
+# Stage 2: point table and result folder
+# ---------------------------------------------------------------------
+
+
+def _prior_check_point_table(
+    settings,  # MatterEmulatorCheckSettings of this call
+    run,  # _PriorCheckRun with the configuration fields filled
+):
+    """Draw the broad points, or read them from the supplied table.
+
+    A saved Fisher reference always draws its own table: a supplied
+    table may come from older settings. A supplied table is checked
+    row by row: its columns must be sampled parameters, every value
+    finite, inside the test box and with omegabh2 < 0.035. Its row count
+    replaces n_models.
+
+    Arguments:
+      settings = MatterEmulatorCheckSettings of this call.
+      run = _PriorCheckRun with the configuration fields filled.
+
+    Returns:
+      (points, points_file, points_path, n_models): the points
+      ({name: value} each), the table path or None for random draws,
+      the resolved table path or None, and the number of points.
+
+    Raises:
+      ValueError for a table without named columns or rows, with
+      unknown columns, or with a row that fails a check above.
+    """
+    from pathlib import Path
+
+    import numpy as np
+
+    points_file = settings.points_file
+    n_models = settings.n_models
+    if settings.fisher and settings.save_fisher_contours and points_file is not None:
         # a saved reference draws its broad table inside today's box and
         # support cuts; a supplied table may come from older settings
         print(
             f"Broad table {points_file} not used: the saved reference draws "
-            f"{n_models} points with seed {seed}.",
+            f"{n_models} points with seed {settings.seed}.",
             flush=True,
         )
         points_file = None
-    points = [draw(index) for index in range(n_models if points_file is None else 0)]
-
-    def window_model():
-        """Build the CAMB reference model that measures sigma8 for the window."""
-        settings = copy.deepcopy(info)
-        if use_emulator_switch:
-            settings["likelihood"][likelihood_name]["use_emulator"] = 0
-        model = get_model(info_or_yaml_or_file=settings)
-        if "sigma8" not in model.parameterization.derived_params():
-            model.close()
-            raise ValueError(
-                "The sigma8 window needs sigma8 as a derived "
-                "parameter of the benchmark.",
+    points = []
+    if points_file is None:
+        for index in range(n_models):
+            points.append(
+                _draw_broad_point(
+                    settings=settings,
+                    run=run,
+                    index=index,
+                ),
             )
-        return model
-
+    points_path = None
     if points_file is not None:
         points_path = Path(points_file).resolve()
         supplied = np.atleast_1d(np.genfromtxt(points_path, names=True))
         if not supplied.dtype.names or not len(supplied):
             raise ValueError("The parameter table needs named columns and rows.")
-        unknown = set(supplied.dtype.names) - set(base_point)
+        unknown = set(supplied.dtype.names) - set(run.base_point)
         if unknown:
             raise ValueError(f"Unknown or fixed parameter columns: {sorted(unknown)}")
         for row in supplied:
-            point = dict(base_point)
+            point = dict(run.base_point)
             for name in supplied.dtype.names:
                 point[name] = float(row[name])
             if not all(np.isfinite(value) for value in point.values()):
                 raise ValueError("Supplied parameter points must be finite.")
-            for name, (lo, hi) in test_bounds.items():
+            for name, (lo, hi) in run.test_bounds.items():
                 if name in point and not lo <= point[name] <= hi:
                     raise ValueError(
                         f"{name} in supplied table is outside the emulator-test bounds.",
                     )
-            trial = fixed_baryon_coordinates | point
+            trial = run.fixed_baryon_coordinates | point
             if not _emulator_baryon_density_allowed(trial["omegab"], trial["H0"]):
                 raise ValueError(
                     "Supplied parameter points must satisfy omegabh2 < 0.035.",
                 )
             points.append(point)
         n_models = len(points)
+    return points, points_file, points_path, n_models
+
+
+def _prior_check_output(
+    settings,  # MatterEmulatorCheckSettings of this call
+    run,  # _PriorCheckRun with the point fields filled
+):
+    """Choose the result folder below the project's chains/.
+
+    Without output_dir, the folder is chains/matter_emulator_prior/<yaml
+    name> (random draws) or chains/matter_emulator_points/<yaml
+    name>/<table name> (a supplied table), with a _matter_power_only
+    suffix for the diagnostic, a fisher_calibration subfolder for the
+    Fisher calibration and a UTC time stamp, sent from rank zero to
+    every rank.
+
+    Arguments:
+      settings = MatterEmulatorCheckSettings of this call.
+      run = _PriorCheckRun with the point fields filled.
+
+    Returns:
+      the result folder (a pathlib.Path).
+
+    Raises:
+      ValueError when output_dir is not below the project's chains/.
+    """
+    from datetime import datetime, timezone
+    from pathlib import Path
+
+    project = run.project
+    if run.points_path is not None:
         output = (
-            project / "chains/matter_emulator_points" / source.stem / points_path.stem
+            project / "chains/matter_emulator_points" / run.source.stem
+            / run.points_path.stem
         )
     else:
-        output = project / "chains/matter_emulator_prior" / source.stem
-    if not use_emulator_switch and not fisher:
+        output = project / "chains/matter_emulator_prior" / run.source.stem
+    if not settings.use_emulator_switch and not settings.fisher:
         output = output.with_name(output.name + "_matter_power_only")
-    if fisher:
+    if settings.fisher:
         output = output / "fisher_calibration"
-    if output_dir is None:
+    if settings.output_dir is None:
         output = output / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-        if mpi_comm is not None:
-            output = mpi_comm.bcast(output if 0 == rank else None, root=0)
-    if output_dir is not None:
-        output = Path(output_dir).resolve()
+        if settings.mpi_comm is not None:
+            output = settings.mpi_comm.bcast(output if 0 == run.rank else None, root=0)
+    if settings.output_dir is not None:
+        output = Path(settings.output_dir).resolve()
         if not output.is_relative_to(project / "chains"):
             raise ValueError("Comparison output must stay below project chains/.")
-    reference = None
-    if fisher:
-        from cobaya.input import update_info
+    return output
 
-        native_defaults = update_info(fisher_settings)["likelihood"][likelihood_name]
-        single_step = not validate_fisher_steps
-        if fisher_accuracy_ladder is not None and (
-                not single_step or fisher_confirmation_settings is not None):
-            raise ValueError(
-                "fisher_accuracy_ladder needs the cheap test and no "
-                "fisher_confirmation_settings.",
-            )
-        if fisher_top_settings is not None and (
-                not single_step or fisher_accuracy_ladder is not None):
-            raise ValueError(
-                "fisher_top_settings belongs to the cheap test without a ladder.",
-            )
-        if fisher_accuracy_ladder is not None and 2 > len(fisher_accuracy_ladder):
-            raise ValueError("fisher_accuracy_ladder needs at least two rungs.")
-        if fisher_accuracy_ladder is not None and (
-                fisher_accuracy_likelihood is not None
-                    or fisher_accuracy_camb is not None):
-            raise ValueError(
-                "fisher_accuracy_ladder replaces fisher_accuracy_likelihood "
-                "and fisher_accuracy_camb; pass the ladder alone.",
-            )
+
+# ---------------------------------------------------------------------
+# Stage 3: Fisher calibration (fisher=True)
+# ---------------------------------------------------------------------
+
+
+def _run_fisher_calibration(
+    settings,  # MatterEmulatorCheckSettings of this call
+    run,  # _PriorCheckRun with the point fields and output filled
+):
+    """Run the CAMB-only Fisher FoM screen and, optionally, save a reference.
+
+    The screen computes the Fisher matrix at several numerical settings
+    (_fom_screen_stages: Default, Higher, Highest, Highest+1, or the
+    rungs of a ladder) and compares the FoM of each target between the
+    last two (_fom_accuracy_table) or, for the explicit full audit,
+    with both derivative steps (compare_matter_emulator_fisher_accuracy).
+    It never evaluates the candidate emulator.
+
+    Any failure after the option checks is reported, not raised: the
+    routine prints it and returns 1, on every rank.
+
+    Arguments:
+      settings = MatterEmulatorCheckSettings of this call.
+      run = _PriorCheckRun with the point fields and output filled.
+
+    Returns:
+      the number of failed FoM targets (0 when all pass), 1 when the
+      calibration failed, the same value on every rank.
+
+    Raises:
+      ValueError for contradictory screen options (_check_fisher_screen_options).
+
+    Side effects:
+      writes source.yaml, points.txt, fisher/ (one subfolder per stage),
+      wall_time.txt and, with save_fisher_contours, reference/ in the
+      result folder (rank zero).
+    """
+    from time import perf_counter
+
+    from cobaya.input import update_info
+
+    mpi_comm = settings.mpi_comm
+    # the likelihood options with Cobaya's defaults filled in: the
+    # ordinary accuracy controls every stage starts from
+    native_defaults = update_info(run.fisher_settings)["likelihood"][run.likelihood_name]
+    single_step = not settings.validate_fisher_steps
+    _check_fisher_screen_options(
+        settings=settings,
+        single_step=single_step,
+    )
+    start = perf_counter()
+    try:
+        (
+            run.points,
+            run.points_file,
+            window_discarded,
+        ) = _write_fisher_setup(
+            settings=settings,
+            run=run,
+        )
+        stages, stage_labels = _fom_screen_stages(
+            single_step=single_step,
+            confirmation=settings.fisher_confirmation_settings is not None,
+            ladder=settings.fisher_accuracy_ladder,
+        )
+        # {stage: the Cobaya input of that stage}, in run order
+        stage_inputs = _fisher_stage_settings(
+            settings=settings,
+            run=run,
+            native_defaults=native_defaults,
+            stages=stages,
+        )
         reference_precision = None
-        model = None
-        window_discarded = None
-        start = perf_counter()
-        try:
-            setup_error = None
-            if 0 == rank:
-                try:
-                    output.mkdir(parents=True, exist_ok=True)
-                    (output / "source.yaml").write_text(source.read_text())
-                    if save_fisher_contours and sigma8_window is not None:
-                        # the saved broad table holds only points E5 scores:
-                        # draw again until n_models have CAMB sigma8 inside
-                        # the window, as the comparison's random draws do
-                        model = window_model()
-                        try:
-                            points, window_discarded = _matter_emulator_window_draws(
-                                points,
-                                draw,
-                                lambda point: _inside_sigma8_window(
-                                    model,
-                                    point,
-                                    sigma8_window,
-                                ),
-                                n_models,
-                            )
-                        finally:
-                            model.close()
-                            model = None
-                    if points_file is None:
-                        columns = sorted(points[0])
-                        points_file = output / "points.txt"
-                        np.savetxt(
-                            points_file,
-                            [
-                                [point[name] for name in columns]
-                                for point in points
-                            ],
-                            header=" ".join(columns),
-                        )
-                except Exception as error:
-                    setup_error = f"{type(error).__name__}: {error}"
-            if mpi_comm is not None:
-                setup_error = mpi_comm.bcast(setup_error, root=0)
-            if setup_error is not None:
-                raise ValueError(setup_error)
-            normal = copy.deepcopy(fisher_settings)
-            if use_emulator_switch:
-                normal["likelihood"][likelihood_name]["use_emulator"] = 0
-            # Fisher derivatives never use the non-Limber early exit. A
-            # real-space C_l (w(theta), gamma_t, cluster w_cc and w_cg)
-            # switches to Limber at a multipole that is an integer and moves
-            # with the parameters, so stencil points on either side of a
-            # switch put a step into the derivative, which the Fisher matrix
-            # reads as information. Two settings enforce it in every stage
-            # and every mode: the likelihood options (zero_early_exit, before
-            # each model is built and after any accuracy override) and the
-            # compiled interface itself during the stencils
-            # (derivative_mode), which also covers likelihoods that never set
-            # the tolerances and so run at the core defaults 0.002 (gg) and
-            # 0.01 (gs).
-            def zero_early_exit(settings):
-                options = settings["likelihood"][likelihood_name]
-                for key in ("nonlimber_tolerance_gg", "nonlimber_tolerance_gs"):
-                    if key in native_defaults:
-                        options[key] = 0.0
-
-            def derivative_mode(likelihood):
-                from cosmolike_notebook_utils import fisher as cf
-
-                # the compiled interface the likelihood itself calls: its
-                # module imports it as ci; the project-name lookup is the
-                # fallback
-                native = getattr(
-                    sys.modules.get(type(likelihood).__module__),
-                    "ci",
-                    None,
-                )
-                if native is None:
-                    native = sys.modules.get(f"cosmolike_{project.name}_interface")
-                if native is None:
-                    raise ValueError(
-                        "Fisher stencils: the likelihood's compiled interface "
-                        "was not found, so its non-Limber early exit cannot "
-                        "be switched off",
-                    )
-                if not hasattr(native, "init_nonlimber_tolerance"):
-                    # an interface without the setter binds no projection
-                    # with an early exit (des_3pcf: Limber shear only)
-                    return contextlib.nullcontext()
-                mode = contextlib.ExitStack()
-                built = None
-                if hasattr(native, "get_nonlimber_tolerance"):
-                    built = tuple(float(x) for x in native.get_nonlimber_tolerance())
-                # the likelihoods' own fallbacks are the core defaults;
-                # nonlimber_derivative_mode restores them on exit, also
-                # after an exception
-                mode.enter_context(
-                    cf.nonlimber_derivative_mode(
-                        interface=native,
-                        production_gg=getattr(
-                            likelihood,
-                            "nonlimber_tolerance_gg",
-                            0.002,
-                        ),
-                        production_gs=getattr(
-                            likelihood,
-                            "nonlimber_tolerance_gs",
-                            0.01,
-                        ),
-                    ),
-                )
-                try:
-                    if built is not None:
-                        in_use = tuple(float(x) for x in native.get_nonlimber_tolerance())
-                        if in_use != (0.0, 0.0):
-                            raise ValueError(
-                                "Fisher stencils need the non-Limber early "
-                                "exit off; the interface reports tolerances "
-                                f"{in_use}",
-                            )
-                        print(
-                            f"Rank {rank} {stage}: non-Limber early-exit tolerances "
-                            f"(gg, gs) after the model build {built}, before the "
-                            f"stencils {in_use}.",
-                            flush=True,
-                        )
-
-                        # runs on exit before the production values return,
-                        # so it reads the tolerances the last stencil used
-                        def check_after_stencils():
-                            after = tuple(
-                                float(x)
-                                for x in native.get_nonlimber_tolerance()
-                            )
-                            print(
-                                f"Rank {rank} {stage}: non-Limber early-exit tolerances "
-                                f"(gg, gs) after the stencils {after}.",
-                                flush=True,
-                            )
-                            if after != (0.0, 0.0):
-                                raise ValueError(
-                                    "A Fisher stencil changed the non-Limber "
-                                    f"early-exit tolerances to {after}",
-                                )
-
-                        mode.callback(check_after_stencils)
-                except BaseException:
-                    mode.close()
-                    raise
-                return mode
-
-            refined = None
-            stages, stage_labels = _fom_screen_stages(
+        stage_rows = []
+        effective = None
+        for stage, current in stage_inputs.items():
+            (
+                reference_precision,
+                stage_row,
+                effective,
+            ) = _run_fisher_stage(
+                settings=settings,
+                run=run,
+                stage=stage,
+                current=current,
+                stages=stages,
+                stage_labels=stage_labels,
                 single_step=single_step,
-                confirmation=fisher_confirmation_settings is not None,
-                ladder=fisher_accuracy_ladder,
+                reference_precision=reference_precision,
             )
-            stage_rows = []
-            highest = None
-            stage_inputs = {}
-            compared = {}
-            for stage in stages:
-                # a copy: zero_early_exit below must not reach normal or
-                # refined, which later accuracy stages copy again
-                current = copy.deepcopy(normal if refined is None else refined)
-                if "confirmation_accuracy" == stage:
-                    current = copy.deepcopy(refined)
-                    if fisher_confirmation_settings is None:
-                        options = refined["likelihood"][likelihood_name]
-                        boost = float(options["accuracyboost"])
-                        native_controls = {
-                            "accuracyboost": max(boost, min(3., 1.5*boost)),
-                            "integration_accuracy": abs(
-                                int(options["integration_accuracy"]),
-                            ) + 1,
-                        }
-                        if "threepcf_accuracy" in options:
-                            controls = dict(options["threepcf_accuracy"] or {})
-                            for key in ("accuracy_boost", "integration_accuracy_boost"):
-                                controls[key] = 1.5*float(controls.get(key, 1.))
-                            native_controls["threepcf_accuracy"] = controls
-                        args = refined["theory"]["camb"]["extra_args"]
-                        camb_controls = {
-                            "AccuracyBoost": 1.5*float(args["AccuracyBoost"]),
-                            "k_per_logint": int(np.ceil(1.5*args["k_per_logint"])),
-                        }
-                    else:
-                        native_controls, camb_controls = fisher_confirmation_settings
-                    current["likelihood"][likelihood_name].update(native_controls)
-                    current["theory"]["camb"]["extra_args"].update(camb_controls)
-                    highest = current
-                if "top_accuracy" == stage:
-                    # Highest+1 advances the integration level once more
-                    # while leaving the non-Limber radial grid unchanged.
-                    current = copy.deepcopy(highest)
-                    if fisher_top_settings is None:
-                        native_controls, camb_controls = _top_accuracy_controls(
-                            highest["likelihood"][likelihood_name],
-                            highest["theory"]["camb"]["extra_args"],
-                        )
-                    else:
-                        native_controls, camb_controls = fisher_top_settings
-                    current["likelihood"][likelihood_name].update(native_controls)
-                    current["theory"]["camb"]["extra_args"].update(camb_controls)
-                if stage.startswith("rung_"):
-                    native_controls, camb_controls = fisher_accuracy_ladder[int(stage[5
-                        :]) - 1]
-                    current = copy.deepcopy(normal)
-                    current["likelihood"][likelihood_name].update(native_controls)
-                    current["theory"]["camb"]["extra_args"].update(camb_controls)
-                if "default_accuracy" == stage:
-                    # Advance the numerical controls from their ordinary values.
-                    refined = copy.deepcopy(normal)
-                    options = refined["likelihood"][likelihood_name]
-                    boost = float(native_defaults["accuracyboost"])
-                    options["accuracyboost"] = max(boost, min(3., 2.*boost))
-                    options["integration_accuracy"] = abs(
-                        int(native_defaults["integration_accuracy"]),
-                    )+1
-                    if "threepcf_accuracy" in native_defaults:
-                        controls = dict(native_defaults["threepcf_accuracy"] or {})
-                        controls["accuracy_boost"] = 2.*float(
-                            controls.get("accuracy_boost", 1.),
-                        )
-                        controls["integration_accuracy_boost"] = 2.*float(
-                            controls.get("integration_accuracy_boost", 1.),
-                        )
-                        options["threepcf_accuracy"] = controls
-                    options.update(fisher_accuracy_likelihood or {})
-                    fine_camb = refined["theory"]["camb"]["extra_args"]
-                    fine_camb["AccuracyBoost"] = max(
-                        2.,
-                        float(fine_camb.get("AccuracyBoost", 1.)),
-                    )
-                    fine_camb["k_per_logint"] = max(
-                        50,
-                        int(fine_camb.get("k_per_logint", 0)),
-                    )
-                    fine_camb.update(fisher_accuracy_camb or {})
-                zero_early_exit(current)
-                # Compare the inherited options as well as the explicit
-                # overrides. The native integrators use the magnitude
-                # of the signed level.
-                settings = dict(native_defaults)
-                settings.update(current["likelihood"][likelihood_name])
-                level = settings["integration_accuracy"]
-                settings["integration_accuracy"] = abs(level)
-                camb = {"AccuracyBoost": 1., "k_per_logint": 0}
-                camb.update(current["theory"]["camb"]["extra_args"])
-                for previous, controls in compared.items():
-                    if (settings, camb) == controls:
-                        raise ValueError(
-                            f"Fisher settings {previous} and {stage} have "
-                            "identical likelihood and CAMB controls."
-                        )
-                compared[stage] = (settings, camb)
-                stage_inputs[stage] = current
+            if stage_row is not None:
+                stage_rows.append(stage_row)
+        # the explicit full audit compares its last two settings; the
+        # cheap test decides later, from fom_accuracy.tsv
+        _fisher_full_audit_gate(
+            settings=settings,
+            run=run,
+            stages=stages,
+            single_step=single_step,
+        )
+        failed = None
+        if 0 == run.rank:
+            failed = _finish_fisher_calibration(
+                settings=settings,
+                run=run,
+                stage_rows=stage_rows,
+                stage_labels=stage_labels,
+                effective=effective,
+                single_step=single_step,
+                window_discarded=window_discarded,
+                start=start,
+            )
+    except Exception as error:
+        print(f"Fisher calibration failed: {error}", flush=True)
+        failed = 1
+    if mpi_comm is None:
+        return failed
+    return mpi_comm.bcast(failed, root=0)
 
-            for stage, current in stage_inputs.items():
-                stage_start = perf_counter()
-                error = None
+
+def _check_fisher_screen_options(
+    settings,  # MatterEmulatorCheckSettings of this call
+    single_step,  # True for the cheap test
+):
+    """Refuse Fisher screen options that contradict each other.
+
+    A ladder belongs to the cheap test, replaces the refined and
+    confirmation settings, and needs two rungs; the fourth setting
+    (fisher_top_settings) belongs to the cheap test without a ladder.
+
+    Arguments:
+      settings = MatterEmulatorCheckSettings of this call.
+      single_step = True for the cheap test.
+
+    Returns:
+      nothing.
+
+    Raises:
+      ValueError naming the conflicting options.
+    """
+    ladder = settings.fisher_accuracy_ladder
+    if ladder is not None and (
+            not single_step or settings.fisher_confirmation_settings is not None):
+        raise ValueError(
+            "fisher_accuracy_ladder needs the cheap test and no "
+            "fisher_confirmation_settings.",
+        )
+    if settings.fisher_top_settings is not None and (
+            not single_step or ladder is not None):
+        raise ValueError(
+            "fisher_top_settings belongs to the cheap test without a ladder.",
+        )
+    if ladder is not None and 2 > len(ladder):
+        raise ValueError("fisher_accuracy_ladder needs at least two rungs.")
+    if ladder is not None and (
+            settings.fisher_accuracy_likelihood is not None
+                or settings.fisher_accuracy_camb is not None):
+        raise ValueError(
+            "fisher_accuracy_ladder replaces fisher_accuracy_likelihood "
+            "and fisher_accuracy_camb; pass the ladder alone.",
+        )
+
+
+def _write_fisher_setup(
+    settings,  # MatterEmulatorCheckSettings of this call
+    run,  # _PriorCheckRun with the point fields and output filled
+):
+    """Write the calibration's yaml copy and broad table (rank zero).
+
+    A saved reference with a sigma8 window keeps drawing until n_models
+    points have CAMB sigma8 inside the window, as the comparison's
+    random draws do, so the saved broad table holds only points the
+    comparison scores. Drawn points are saved as points.txt.
+
+    Arguments:
+      settings = MatterEmulatorCheckSettings of this call.
+      run = _PriorCheckRun with the point fields and output filled.
+
+    Returns:
+      (points, points_file, window_discarded): on rank zero the kept
+      points, the saved table and the number of draws outside the
+      window (None without one); other ranks get run.points and
+      run.points_file back unchanged.
+
+    Raises:
+      ValueError on every rank when rank zero failed.
+    """
+    import numpy as np
+
+    output = run.output
+    points = run.points
+    points_file = run.points_file
+    window_discarded = None
+    setup_error = None
+    if 0 == run.rank:
+        try:
+            output.mkdir(parents=True, exist_ok=True)
+            (output / "source.yaml").write_text(run.source.read_text())
+            if settings.save_fisher_contours and settings.sigma8_window is not None:
+                # the saved broad table holds only points E5 scores:
+                # draw again until n_models have CAMB sigma8 inside
+                # the window, as the comparison's random draws do
+                model = _sigma8_window_model(
+                    settings=settings,
+                    run=run,
+                )
                 try:
-                    model = get_model(info_or_yaml_or_file=current)
-                    likelihood = model.likelihood[likelihood_name]
-                    native_precision = np.asarray(get_precision())
-                    if reference_precision is None:
-                        reference_precision = native_precision.copy()
-                    else:
-                        np.testing.assert_array_equal(
-                            native_precision,
-                            reference_precision,
-                        )
-                except Exception as caught:
-                    error = f"{type(caught).__name__}: {caught}"
-                errors = [error] if mpi_comm is None else mpi_comm.allgather(error)
-                if any(item is not None for item in errors):
-                    raise ValueError(f"Fisher model setup failed: {errors}")
-                fisher_rows, fisher_covariance = None, None
-                if fisher_probe is not None:
-                    if "xi" != fisher_probe or get_covariance is None:
-                        raise ValueError(
-                            "Shear Fisher requires probe xi and a covariance reader.",
-                        )
-                    nsource = likelihood.source_ntomo
-                    nshear = nsource*(nsource+1)*likelihood.ntheta
-                    fisher_rows = np.flatnonzero(
-                        (0. < np.diag(reference_precision))
-                        & (np.arange(len(reference_precision))<nshear),
-                    )
-                    fisher_covariance = np.asarray(get_covariance())
-                destination = output/"fisher"
-                baseline_stage = "default_accuracy" == stage
-                if (
-                    (single_step and not baseline_stage)
-                        or (not single_step and stage != stages[-1])
-                ):
-                    destination = destination/stage
-                with derivative_mode(likelihood):
-                    compute_matter_emulator_fisher(
+                    points, window_discarded = _window_draws(
+                        settings=settings,
+                        run=run,
                         model=model,
-                        likelihood=likelihood,
-                        center=base_point if fisher_center is None else fisher_center,
-                        precision=reference_precision,
-                        params=model.info()["params"],
-                        output=destination,
-                        sample_power=fisher_sample_power,
-                        parameters=fisher_parameters,
-                        steps=fisher_steps,
-                        rows=fisher_rows,
-                        covariance=fisher_covariance,
-                        select_vector=select_vector,
-                        derivative_provider=derivative_provider,
-                        stencil_rows_provider=stencil_rows_provider,
-                        amplitude_bias_cuts=amplitude_bias_cuts,
-                        mpi_comm=mpi_comm,
-                        sample=not single_step and stage == stages[-1],
-                        noise_screen=True,
-                        single_step=single_step,
-                        noise_reference=None if baseline_stage else (
-                            output/"fisher" if single_step else output
-                                /"fisher"/"default_accuracy"),
                     )
-                if 0 == rank:
-                    seconds = perf_counter() - stage_start
-                    counts = (destination / "evaluation_counts.txt").read_text().rstrip()
-                    (destination / "wall_time.txt").write_text(
-                        f"{stage}: {seconds:.6f} seconds\n",
-                    )
-                    print(
-                        f"{stage} ({stage_labels.get(stage, stage)}): {seconds:.3f} s. {counts}",
-                        flush=True,
-                    )
-                    settings_file = destination / "numerical_settings.txt"
-                    effective = model.info()
-                    native_options = effective["likelihood"][likelihood_name]
-                    camb_options = effective["theory"]["camb"]["extra_args"]
-                    settings_file.write_text(
-                        f"stage={stage}\n"
-                        f"likelihood={native_options}\n"
-                        f"CAMB={camb_options}\n"
-                        f"physics={_configuration_physics(effective)}\n"
-                        f"FoM relative tolerance={fisher_fom_tolerance}\n"
-                        "Fisher uses the example's physical theory with mnu=0.06 eV.\n"
-                        "Non-Limber early exit off: tolerances 0 during the stencils.\n"
-                        + (destination/"fiducial_likelihood.txt").read_text(),
-                    )
-                    if single_step:
-                        # the baseline has no shift file: every target is 1
-                        shifts = None if baseline_stage else _read_fom_target_shifts(
-                            destination,
-                        )
-                        stage_rows.append(
-                            (
-                                stage,
-                                (
-                                    native_options["accuracyboost"],
-                                    native_options["integration_accuracy"],
-                                    native_options.get("nonlimber_accuracyboost", ""),
-                                    camb_options.get("AccuracyBoost", 1.),
-                                    camb_options.get("k_per_logint", 0),
-                                ),
-                                shifts,
-                                settings_file.relative_to(output / "fisher"),
-                            ),
-                        )
-                model.close()
-                model = None
-            gate_error = None
-            if 0 == rank and not single_step:
-                try:
-                    compare_matter_emulator_fisher_accuracy(
-                        base=output/"fisher"/stages[-2],
-                        refined=output/"fisher",
-                        tolerance=fisher_fom_tolerance,
-                        require_convergence=False,
-                    )
-                except Exception as caught:
-                    gate_error = f"{type(caught).__name__}: {caught}"
-            if mpi_comm is not None:
-                gate_error = mpi_comm.bcast(gate_error, root=0)
-            if gate_error is not None:
-                raise ValueError(gate_error)
-            if 0 == rank:
-                destination = output / "fisher"
-                if single_step:
-                    table, failed = _fom_accuracy_table(
-                        stage_rows,
-                        stage_labels,
-                        fisher_fom_tolerance,
-                        physics=_configuration_physics(effective),
-                    )
-                    (destination / "fom_accuracy.tsv").write_text(table)
-                else:
-                    gate = (destination / "fom_convergence_status.txt").read_text()
-                    failed = int("passed=True" not in gate.splitlines()[0])
-                if save_fisher_contours:
-                    if single_step:
-                        sample_matter_emulator_fisher(
-                            destination,
-                            sample_power=fisher_sample_power,
-                        )
-                    # Both tables are drawn by this run (a supplied table
-                    # may come from older physics or a wider box): the broad
-                    # one above, the focused one from this Fisher matrix.
-                    if local_points_file is not None:
-                        print(
-                            f"Focused table {local_points_file} not used: the saved "
-                            "reference draws its focused table from this Fisher "
-                            "matrix.",
-                            flush=True,
-                        )
-                    focus_window_model = (
-                        window_model() if sigma8_window is not None else None
-                    )
-                    try:
-                        local_points_file = draw_matter_emulator_focused_points(
-                            destination,
-                            n_models=25,
-                            seed=seed + 10000,
-                            base_point=base_point,
-                            support_example=emul2_example,
-                            support_info=info,
-                            window_check=(
-                                lambda point: _inside_sigma8_window(
-                                    focus_window_model,
-                                    point,
-                                    sigma8_window,
-                                )
-                                if focus_window_model is not None else None
-                            ),
-                            window_label=(
-                                f"CAMB sigma8 in {list(sigma8_window)}"
-                                if sigma8_window is not None else None
-                            ),
-                        )
-                    finally:
-                        if focus_window_model is not None:
-                            focus_window_model.close()
-                    box = {}
-                    for name, (lo, hi) in test_bounds.items():
-                        box[name] = [
-                            float(lo) if np.isfinite(lo) else None,
-                            float(hi) if np.isfinite(hi) else None,
-                        ]
-                    window = "no sigma8 window"
-                    if sigma8_window is not None:
-                        window = (f"CAMB sigma8 inside {list(sigma8_window)} "
-                                  f"({window_discarded} draws outside it discarded)")
-                    broad_name, focused_name = _reference_table_names(
-                        broad_count=n_models,
-                        focused_count=25,
-                    )
-                    point_tables = {
-                        broad_name: (
-                            f"drawn by this reference: {n_models} prior draws, generator "
-                            f"seed {seed} + index (replacements [{seed}, 1, index]), "
-                            f"inside the test box {box} (support caps included), "
-                            f"omegabh2 < 0.035, EMUL2 support {draw_cuts} and {window}"
-                        ),
-                        focused_name: (
-                            "drawn by this reference: 25 joint bounded Fisher rows, "
-                            f"seed {seed + 10000}; filtered through the matched "
-                            f"EMUL2 support cuts {draw_cuts} before selection; "
-                            f"CAMB sigma8 window {sigma8_window} screened during "
-                            "selection, with calculation failures retained."
-                        ),
-                    }
-                    freeze_matter_emulator_reference(
-                        output,
-                        output / "reference",
-                        points_file,
-                        local_points_file,
-                        point_tables=point_tables,
-                    )
-                total = perf_counter() - start
-                (output / "wall_time.txt").write_text(f"total: {total:.6f} seconds\n")
-                print(f"Total standalone Fisher calibration: {total:.3f} s", flush=True)
-            else:
-                failed = None
+                finally:
+                    model.close()
+            if points_file is None:
+                columns = sorted(points[0])
+                points_file = output / "points.txt"
+                np.savetxt(
+                    points_file,
+                    [
+                        [point[name] for name in columns]
+                        for point in points
+                    ],
+                    header=" ".join(columns),
+                )
         except Exception as error:
-            if model is not None:
-                model.close()
-            print(f"Fisher calibration failed: {error}", flush=True)
-            failed = 1
-        return failed if mpi_comm is None else mpi_comm.bcast(failed, root=0)
+            setup_error = f"{type(error).__name__}: {error}"
+    if settings.mpi_comm is not None:
+        setup_error = settings.mpi_comm.bcast(setup_error, root=0)
+    if setup_error is not None:
+        raise ValueError(setup_error)
+    return points, points_file, window_discarded
 
+
+def _zero_nonlimber_early_exit(
+    stage_settings,  # Cobaya input of one Fisher stage (changed in place)
+    likelihood_name,  # key of the survey likelihood
+    native_defaults,  # the likelihood options with Cobaya's defaults
+):
+    """Set the likelihood's non-Limber early-exit tolerances to zero.
+
+    Fisher derivatives never use the non-Limber early exit. A real-space
+    C_l (w(theta), gamma_t, cluster w_cc and w_cg) switches to Limber at
+    a multipole that is an integer and moves with the parameters, so
+    stencil points on either side of a switch put a step into the
+    derivative, which the Fisher matrix reads as information. Two
+    settings enforce it in every stage and every mode: these likelihood
+    options (before each model is built and after any accuracy override)
+    and the compiled interface itself during the stencils
+    (_fisher_derivative_mode), which also covers likelihoods that never
+    set the tolerances and so run at the core defaults 0.002 (gg) and
+    0.01 (gs).
+
+    Arguments:
+      stage_settings = Cobaya input of one Fisher stage.
+      likelihood_name = key of the survey likelihood.
+      native_defaults = the likelihood options with Cobaya's defaults;
+        only tolerances the likelihood declares are set.
+
+    Returns:
+      nothing; stage_settings is changed in place.
+    """
+    options = stage_settings["likelihood"][likelihood_name]
+    for key in ("nonlimber_tolerance_gg", "nonlimber_tolerance_gs"):
+        if key in native_defaults:
+            options[key] = 0.0
+
+
+def _fisher_derivative_mode(
+    likelihood,  # the stage's project likelihood
+    project,  # resolved project directory (its name finds the interface)
+    rank,  # MPI rank, for the printed check
+    stage,  # stage name, for the printed check
+):
+    """Return a context that keeps the non-Limber early exit off in the interface.
+
+    Inside the returned context (a with-block), the compiled interface
+    the likelihood calls runs with both early-exit tolerances at zero;
+    on exit, including after an exception,
+    cosmolike_notebook_utils.fisher.nonlimber_derivative_mode restores
+    the production values (the likelihood's own, else the core defaults
+    0.002 for gg and 0.01 for gs). When the interface can report its
+    tolerances, they are printed after the model build and before the
+    stencils, and checked again after the stencils.
+
+    Arguments:
+      likelihood = the stage's project likelihood.
+      project = resolved project directory; cosmolike_<name>_interface
+        is the fallback module name of the interface.
+      rank = MPI rank, for the printed check.
+      stage = stage name, for the printed check.
+
+    Returns:
+      a context manager (contextlib.nullcontext for an interface without
+      the tolerance setter: such an interface binds no projection with
+      an early exit).
+
+    Raises:
+      ValueError when the interface is not found, or when the
+      tolerances are not zero before or after the stencils.
+    """
+    import contextlib
+    import sys
+
+    from cosmolike_notebook_utils import fisher as cf
+
+    # the compiled interface the likelihood itself calls: its
+    # module imports it as ci; the project-name lookup is the
+    # fallback
+    native = getattr(
+        sys.modules.get(type(likelihood).__module__),
+        "ci",
+        None,
+    )
+    if native is None:
+        native = sys.modules.get(f"cosmolike_{project.name}_interface")
+    if native is None:
+        raise ValueError(
+            "Fisher stencils: the likelihood's compiled interface "
+            "was not found, so its non-Limber early exit cannot "
+            "be switched off",
+        )
+    if not hasattr(native, "init_nonlimber_tolerance"):
+        # an interface without the setter binds no projection
+        # with an early exit (des_3pcf: Limber shear only)
+        return contextlib.nullcontext()
+    # ExitStack collects the cleanup steps; closing it runs them in
+    # reverse order (the check below first, then the restore)
+    mode = contextlib.ExitStack()
+    built = None
+    if hasattr(native, "get_nonlimber_tolerance"):
+        built = tuple(float(x) for x in native.get_nonlimber_tolerance())
+    # the likelihoods' own fallbacks are the core defaults;
+    # nonlimber_derivative_mode restores them on exit, also
+    # after an exception
+    mode.enter_context(
+        cf.nonlimber_derivative_mode(
+            interface=native,
+            production_gg=getattr(
+                likelihood,
+                "nonlimber_tolerance_gg",
+                0.002,
+            ),
+            production_gs=getattr(
+                likelihood,
+                "nonlimber_tolerance_gs",
+                0.01,
+            ),
+        ),
+    )
+    try:
+        if built is not None:
+            in_use = tuple(float(x) for x in native.get_nonlimber_tolerance())
+            if in_use != (0.0, 0.0):
+                raise ValueError(
+                    "Fisher stencils need the non-Limber early "
+                    "exit off; the interface reports tolerances "
+                    f"{in_use}",
+                )
+            print(
+                f"Rank {rank} {stage}: non-Limber early-exit tolerances "
+                f"(gg, gs) after the model build {built}, before the "
+                f"stencils {in_use}.",
+                flush=True,
+            )
+
+            # runs on exit before the production values return,
+            # so it reads the tolerances the last stencil used
+            def check_after_stencils():
+                after = tuple(
+                    float(x)
+                    for x in native.get_nonlimber_tolerance()
+                )
+                print(
+                    f"Rank {rank} {stage}: non-Limber early-exit tolerances "
+                    f"(gg, gs) after the stencils {after}.",
+                    flush=True,
+                )
+                if after != (0.0, 0.0):
+                    raise ValueError(
+                        "A Fisher stencil changed the non-Limber "
+                        f"early-exit tolerances to {after}",
+                    )
+
+            mode.callback(check_after_stencils)
+    except BaseException:
+        mode.close()
+        raise
+    return mode
+
+
+def _fisher_stage_settings(
+    settings,  # MatterEmulatorCheckSettings of this call
+    run,  # _PriorCheckRun with the configuration fields filled
+    native_defaults,  # the likelihood options with Cobaya's defaults
+    stages,  # stage names in run order (_fom_screen_stages)
+):
+    """Build the Cobaya input of every Fisher stage.
+
+    Every stage starts from the benchmark's ordinary settings with the
+    CAMB route selected (normal):
+      - default_accuracy keeps the ordinary controls; it also builds the
+        refined controls the next stages start from: CosmoLike
+        accuracyboost doubled up to a cap of 3, integration_accuracy one
+        level higher, 3PCF sampling/integration doubled, CAMB
+        AccuracyBoost at least 2 and k_per_logint at least 50, then the
+        optional fisher_accuracy_likelihood/camb overrides;
+      - refined_accuracy uses the refined controls;
+      - confirmation_accuracy raises them by 1.5 (accuracyboost capped
+        at 3), or applies fisher_confirmation_settings;
+      - top_accuracy raises the confirmation controls again
+        (_top_accuracy_controls), or applies fisher_top_settings;
+      - rung_k applies ladder entry k to the ordinary settings.
+    Every stage then gets the early exit off (_zero_nonlimber_early_exit).
+    Two stages with identical resolved controls are refused: they would
+    measure nothing.
+
+    Arguments:
+      settings = MatterEmulatorCheckSettings of this call.
+      run = _PriorCheckRun with the configuration fields filled.
+      native_defaults = the likelihood options with Cobaya's defaults.
+      stages = stage names in run order (_fom_screen_stages).
+
+    Returns:
+      {stage: Cobaya input of that stage}, in run order.
+
+    Raises:
+      ValueError when two stages have identical likelihood and CAMB
+      controls.
+    """
+    import copy
+
+    import numpy as np
+
+    likelihood_name = run.likelihood_name
+    normal = copy.deepcopy(run.fisher_settings)
+    if settings.use_emulator_switch:
+        normal["likelihood"][likelihood_name]["use_emulator"] = 0
+    refined = None
+    highest = None
+    stage_inputs = {}
+    compared = {}
+    for stage in stages:
+        # a copy: _zero_nonlimber_early_exit below must not reach normal
+        # or refined, which later accuracy stages copy again
+        current = copy.deepcopy(normal if refined is None else refined)
+        if "confirmation_accuracy" == stage:
+            current = copy.deepcopy(refined)
+            if settings.fisher_confirmation_settings is None:
+                options = refined["likelihood"][likelihood_name]
+                boost = float(options["accuracyboost"])
+                native_controls = {
+                    "accuracyboost": max(boost, min(3., 1.5*boost)),
+                    "integration_accuracy": abs(
+                        int(options["integration_accuracy"]),
+                    ) + 1,
+                }
+                if "threepcf_accuracy" in options:
+                    controls = dict(options["threepcf_accuracy"] or {})
+                    for key in ("accuracy_boost", "integration_accuracy_boost"):
+                        controls[key] = 1.5*float(controls.get(key, 1.))
+                    native_controls["threepcf_accuracy"] = controls
+                args = refined["theory"]["camb"]["extra_args"]
+                camb_controls = {
+                    "AccuracyBoost": 1.5*float(args["AccuracyBoost"]),
+                    "k_per_logint": int(np.ceil(1.5*args["k_per_logint"])),
+                }
+            else:
+                native_controls, camb_controls = settings.fisher_confirmation_settings
+            current["likelihood"][likelihood_name].update(native_controls)
+            current["theory"]["camb"]["extra_args"].update(camb_controls)
+            highest = current
+        if "top_accuracy" == stage:
+            # Highest+1 advances the integration level once more
+            # while leaving the non-Limber radial grid unchanged.
+            current = copy.deepcopy(highest)
+            if settings.fisher_top_settings is None:
+                native_controls, camb_controls = _top_accuracy_controls(
+                    highest["likelihood"][likelihood_name],
+                    highest["theory"]["camb"]["extra_args"],
+                )
+            else:
+                native_controls, camb_controls = settings.fisher_top_settings
+            current["likelihood"][likelihood_name].update(native_controls)
+            current["theory"]["camb"]["extra_args"].update(camb_controls)
+        if stage.startswith("rung_"):
+            # rung_k uses entry k - 1 of the ladder list
+            rung = int(stage[5:]) - 1
+            native_controls, camb_controls = settings.fisher_accuracy_ladder[rung]
+            current = copy.deepcopy(normal)
+            current["likelihood"][likelihood_name].update(native_controls)
+            current["theory"]["camb"]["extra_args"].update(camb_controls)
+        if "default_accuracy" == stage:
+            # Advance the numerical controls from their ordinary values.
+            refined = copy.deepcopy(normal)
+            options = refined["likelihood"][likelihood_name]
+            boost = float(native_defaults["accuracyboost"])
+            options["accuracyboost"] = max(boost, min(3., 2.*boost))
+            options["integration_accuracy"] = abs(
+                int(native_defaults["integration_accuracy"]),
+            )+1
+            if "threepcf_accuracy" in native_defaults:
+                controls = dict(native_defaults["threepcf_accuracy"] or {})
+                controls["accuracy_boost"] = 2.*float(
+                    controls.get("accuracy_boost", 1.),
+                )
+                controls["integration_accuracy_boost"] = 2.*float(
+                    controls.get("integration_accuracy_boost", 1.),
+                )
+                options["threepcf_accuracy"] = controls
+            options.update(settings.fisher_accuracy_likelihood or {})
+            fine_camb = refined["theory"]["camb"]["extra_args"]
+            fine_camb["AccuracyBoost"] = max(
+                2.,
+                float(fine_camb.get("AccuracyBoost", 1.)),
+            )
+            fine_camb["k_per_logint"] = max(
+                50,
+                int(fine_camb.get("k_per_logint", 0)),
+            )
+            fine_camb.update(settings.fisher_accuracy_camb or {})
+        _zero_nonlimber_early_exit(
+            stage_settings=current,
+            likelihood_name=likelihood_name,
+            native_defaults=native_defaults,
+        )
+        # Compare the inherited options as well as the explicit
+        # overrides. The native integrators use the magnitude
+        # of the signed level.
+        resolved = dict(native_defaults)
+        resolved.update(current["likelihood"][likelihood_name])
+        level = resolved["integration_accuracy"]
+        resolved["integration_accuracy"] = abs(level)
+        camb = {"AccuracyBoost": 1., "k_per_logint": 0}
+        camb.update(current["theory"]["camb"]["extra_args"])
+        for previous, controls in compared.items():
+            if (resolved, camb) == controls:
+                raise ValueError(
+                    f"Fisher settings {previous} and {stage} have "
+                    "identical likelihood and CAMB controls."
+                )
+        compared[stage] = (resolved, camb)
+        stage_inputs[stage] = current
+    return stage_inputs
+
+
+def _run_fisher_stage(
+    settings,  # MatterEmulatorCheckSettings of this call
+    run,  # _PriorCheckRun with output filled
+    stage,  # stage name
+    current,  # Cobaya input of this stage
+    stages,  # every stage name in run order
+    stage_labels,  # {stage: printed name}
+    single_step,  # True for the cheap test
+    reference_precision,  # precision of the first stage, or None
+):
+    """Build one stage's model, compute its Fisher matrix and record its settings.
+
+    Every stage must read the same native precision; the first stage's
+    is the reference. The cheap test writes the Default stage into
+    fisher/ and every later stage into fisher/<stage>; the explicit full
+    audit writes the last stage into fisher/. Each later stage of the
+    cheap test screens only the columns the Default matrix ranks as
+    noisy (noise_reference). The model is closed before returning, and
+    also when a step fails.
+
+    Arguments:
+      settings = MatterEmulatorCheckSettings of this call.
+      run = _PriorCheckRun with output filled.
+      stage = stage name.
+      current = Cobaya input of this stage (_fisher_stage_settings).
+      stages = every stage name in run order.
+      stage_labels = {stage: printed name}.
+      single_step = True for the cheap test.
+      reference_precision = precision of the first stage, or None for it.
+
+    Returns:
+      (reference_precision, stage_row, effective): the reference
+      precision; on rank zero of the cheap test the row of
+      _fom_accuracy_table (else None); on rank zero the model's
+      effective Cobaya input (else None).
+
+    Raises:
+      ValueError when a model setup fails on any rank, the precision
+      differs between stages, or fisher_probe is not "xi" with a
+      covariance reader.
+    """
+    from time import perf_counter
+
+    import numpy as np
+
+    mpi_comm = settings.mpi_comm
+    output = run.output
+    stage_start = perf_counter()
+    model = None
+    stage_row = None
+    effective = None
+    try:
+        error = None
+        try:
+            model = run.get_model(info_or_yaml_or_file=current)
+            likelihood = model.likelihood[run.likelihood_name]
+            native_precision = np.asarray(settings.get_precision())
+            if reference_precision is None:
+                reference_precision = native_precision.copy()
+            else:
+                np.testing.assert_array_equal(
+                    native_precision,
+                    reference_precision,
+                )
+        except Exception as caught:
+            error = f"{type(caught).__name__}: {caught}"
+        errors = [error] if mpi_comm is None else mpi_comm.allgather(error)
+        if any(item is not None for item in errors):
+            raise ValueError(f"Fisher model setup failed: {errors}")
+        fisher_rows, fisher_covariance = None, None
+        if settings.fisher_probe is not None:
+            if "xi" != settings.fisher_probe or settings.get_covariance is None:
+                raise ValueError(
+                    "Shear Fisher requires probe xi and a covariance reader.",
+                )
+            # the cosmic-shear rows come first: xi_+ and xi_- for each
+            # of the nsource*(nsource+1)/2 source-bin pairs and each
+            # angular bin, of which only the unmasked rows are kept
+            nsource = likelihood.source_ntomo
+            nshear = nsource*(nsource+1)*likelihood.ntheta
+            fisher_rows = np.flatnonzero(
+                (0. < np.diag(reference_precision))
+                & (np.arange(len(reference_precision))<nshear),
+            )
+            fisher_covariance = np.asarray(settings.get_covariance())
+        destination = output/"fisher"
+        baseline_stage = "default_accuracy" == stage
+        if (
+            (single_step and not baseline_stage)
+                or (not single_step and stage != stages[-1])
+        ):
+            destination = destination/stage
+        center = settings.fisher_center
+        if center is None:
+            center = run.base_point
+        noise_reference = None
+        if not baseline_stage:
+            if single_step:
+                noise_reference = output/"fisher"
+            else:
+                noise_reference = output/"fisher"/"default_accuracy"
+        with _fisher_derivative_mode(
+            likelihood=likelihood,
+            project=run.project,
+            rank=run.rank,
+            stage=stage,
+        ):
+            compute_matter_emulator_fisher(
+                model=model,
+                likelihood=likelihood,
+                center=center,
+                precision=reference_precision,
+                params=model.info()["params"],
+                output=destination,
+                sample_power=settings.fisher_sample_power,
+                parameters=settings.fisher_parameters,
+                steps=settings.fisher_steps,
+                rows=fisher_rows,
+                covariance=fisher_covariance,
+                select_vector=settings.select_vector,
+                derivative_provider=settings.derivative_provider,
+                stencil_rows_provider=settings.stencil_rows_provider,
+                amplitude_bias_cuts=settings.amplitude_bias_cuts,
+                fom_pairs=settings.fisher_fom_pairs,
+                mpi_comm=mpi_comm,
+                sample=not single_step and stage == stages[-1],
+                noise_screen=True,
+                single_step=single_step,
+                noise_reference=noise_reference,
+            )
+        if 0 == run.rank:
+            (
+                effective,
+                stage_row,
+            ) = _write_fisher_stage_records(
+                settings=settings,
+                run=run,
+                stage=stage,
+                stage_labels=stage_labels,
+                destination=destination,
+                model=model,
+                seconds=perf_counter() - stage_start,
+                single_step=single_step,
+                baseline_stage=baseline_stage,
+            )
+        model.close()
+        model = None
+    except Exception:
+        # a failed stage still releases its model (one live model per
+        # process: the native library has one global state)
+        if model is not None:
+            model.close()
+        raise
+    return reference_precision, stage_row, effective
+
+
+def _write_fisher_stage_records(
+    settings,  # MatterEmulatorCheckSettings of this call
+    run,  # _PriorCheckRun with output filled
+    stage,  # stage name
+    stage_labels,  # {stage: printed name}
+    destination,  # folder of this stage's Fisher archive
+    model,  # the stage's live Cobaya model
+    seconds,  # wall time of the stage so far [s]
+    single_step,  # True for the cheap test
+    baseline_stage,  # True for default_accuracy
+):
+    """Write one stage's wall time and numerical settings (rank zero).
+
+    Side effects:
+      writes wall_time.txt and numerical_settings.txt (the effective
+      likelihood and CAMB controls, the physics, the tolerance and the
+      fiducial likelihood) in destination, and prints the stage time
+      and evaluation counts.
+
+    Arguments:
+      settings = MatterEmulatorCheckSettings of this call.
+      run = _PriorCheckRun with output filled.
+      stage = stage name.
+      stage_labels = {stage: printed name}.
+      destination = folder of this stage's Fisher archive.
+      model = the stage's live Cobaya model.
+      seconds = wall time of the stage so far [s].
+      single_step = True for the cheap test.
+      baseline_stage = True for default_accuracy (it has no shift file).
+
+    Returns:
+      (effective, stage_row): the model's effective Cobaya input, and
+      for the cheap test the row (stage, controls, shifts, settings
+      file) of _fom_accuracy_table, else None.
+    """
+    counts = (destination / "evaluation_counts.txt").read_text().rstrip()
+    (destination / "wall_time.txt").write_text(
+        f"{stage}: {seconds:.6f} seconds\n",
+    )
+    print(
+        f"{stage} ({stage_labels.get(stage, stage)}): {seconds:.3f} s. {counts}",
+        flush=True,
+    )
+    settings_file = destination / "numerical_settings.txt"
+    effective = model.info()
+    native_options = effective["likelihood"][run.likelihood_name]
+    camb_options = effective["theory"]["camb"]["extra_args"]
+    settings_file.write_text(
+        f"stage={stage}\n"
+        f"likelihood={native_options}\n"
+        f"CAMB={camb_options}\n"
+        f"physics={_configuration_physics(effective)}\n"
+        f"FoM relative tolerance={settings.fisher_fom_tolerance}\n"
+        "Fisher uses the example's physical theory with mnu=0.06 eV.\n"
+        "Non-Limber early exit off: tolerances 0 during the stencils.\n"
+        + (destination/"fiducial_likelihood.txt").read_text(),
+    )
+    stage_row = None
+    if single_step:
+        # the baseline has no shift file: every target is 1
+        shifts = None if baseline_stage else _read_fom_target_shifts(
+            destination,
+        )
+        stage_row = (
+            stage,
+            (
+                native_options["accuracyboost"],
+                native_options["integration_accuracy"],
+                native_options.get("nonlimber_accuracyboost", ""),
+                camb_options.get("AccuracyBoost", 1.),
+                camb_options.get("k_per_logint", 0),
+            ),
+            shifts,
+            settings_file.relative_to(run.output / "fisher"),
+        )
+    return effective, stage_row
+
+
+def _fisher_full_audit_gate(
+    settings,  # MatterEmulatorCheckSettings of this call
+    run,  # _PriorCheckRun with output filled
+    stages,  # stage names in run order
+    single_step,  # True for the cheap test, which has no gate here
+):
+    """Compare the last two settings of the explicit full audit (rank zero).
+
+    compare_matter_emulator_fisher_accuracy writes
+    fisher/fom_convergence_status.txt; a failure to compare (not a
+    failed tolerance) is sent to every rank and raised. The cheap test
+    compares nothing here, but every rank still takes part in the
+    broadcast, so the MPI calls are the same in both modes.
+
+    Arguments:
+      settings = MatterEmulatorCheckSettings of this call.
+      run = _PriorCheckRun with output filled.
+      stages = stage names in run order.
+      single_step = True for the cheap test, which has no gate here.
+
+    Returns:
+      nothing.
+
+    Raises:
+      ValueError on every rank when the comparison failed.
+    """
+    gate_error = None
+    if 0 == run.rank and not single_step:
+        try:
+            compare_matter_emulator_fisher_accuracy(
+                base=run.output/"fisher"/stages[-2],
+                refined=run.output/"fisher",
+                tolerance=settings.fisher_fom_tolerance,
+                require_convergence=False,
+            )
+        except Exception as caught:
+            gate_error = f"{type(caught).__name__}: {caught}"
+    if settings.mpi_comm is not None:
+        gate_error = settings.mpi_comm.bcast(gate_error, root=0)
+    if gate_error is not None:
+        raise ValueError(gate_error)
+
+
+def _finish_fisher_calibration(
+    settings,  # MatterEmulatorCheckSettings of this call
+    run,  # _PriorCheckRun with output and points_file filled
+    stage_rows,  # rows of _fom_accuracy_table (cheap test)
+    stage_labels,  # {stage: printed name}
+    effective,  # effective Cobaya input of the last stage
+    single_step,  # True for the cheap test
+    window_discarded,  # broad draws outside the sigma8 window, or None
+    start,  # perf_counter value at the start of the calibration
+):
+    """Write the FoM verdict and, optionally, the saved reference (rank zero).
+
+    The cheap test writes fisher/fom_accuracy.tsv (_fom_accuracy_table);
+    the explicit full audit reads the verdict the gate wrote.
+
+    Side effects:
+      writes fisher/fom_accuracy.tsv (cheap test), reference/ (with
+      save_fisher_contours) and wall_time.txt; prints the total time.
+
+    Arguments:
+      settings = MatterEmulatorCheckSettings of this call.
+      run = _PriorCheckRun with output and points_file filled.
+      stage_rows = rows of _fom_accuracy_table (cheap test).
+      stage_labels = {stage: printed name}.
+      effective = effective Cobaya input of the last stage.
+      single_step = True for the cheap test.
+      window_discarded = broad draws outside the sigma8 window, or None.
+      start = perf_counter value at the start of the calibration.
+
+    Returns:
+      the number of failed FoM targets (cheap test), or 1 when the full
+      audit did not pass, else 0.
+    """
+    from time import perf_counter
+
+    output = run.output
+    destination = output / "fisher"
+    if single_step:
+        table, failed = _fom_accuracy_table(
+            stage_rows,
+            stage_labels,
+            settings.fisher_fom_tolerance,
+            physics=_configuration_physics(effective),
+        )
+        (destination / "fom_accuracy.tsv").write_text(table)
+    else:
+        gate = (destination / "fom_convergence_status.txt").read_text()
+        failed = int("passed=True" not in gate.splitlines()[0])
+    if settings.save_fisher_contours:
+        _save_fisher_reference(
+            settings=settings,
+            run=run,
+            destination=destination,
+            single_step=single_step,
+            window_discarded=window_discarded,
+        )
+    total = perf_counter() - start
+    (output / "wall_time.txt").write_text(f"total: {total:.6f} seconds\n")
+    print(f"Total standalone Fisher calibration: {total:.3f} s", flush=True)
+    return failed
+
+
+def _save_fisher_reference(
+    settings,  # MatterEmulatorCheckSettings of this call
+    run,  # _PriorCheckRun with output and points_file filled
+    destination,  # the calibration's fisher/ folder
+    single_step,  # True for the cheap test
+    window_discarded,  # broad draws outside the sigma8 window, or None
+):
+    """Draw the focused table and save the calibration as a Fisher reference.
+
+    Both tables are drawn by this run (a supplied table may come from
+    older physics or a wider box): the broad one by the setup, the
+    focused one here from this Fisher matrix, 13 rows inside the joint
+    68% Fisher region and 12 between 68% and 95%
+    (draw_matter_emulator_focused_points), screened by the CAMB sigma8
+    window when one is set. freeze_matter_emulator_reference then writes
+    reference/ with both tables and their descriptions.
+
+    Side effects:
+      integrates the bounded contours (cheap test), writes the focused
+      table into destination and reference/ into the result folder.
+
+    Arguments:
+      settings = MatterEmulatorCheckSettings of this call.
+      run = _PriorCheckRun with output and points_file filled.
+      destination = the calibration's fisher/ folder.
+      single_step = True for the cheap test.
+      window_discarded = broad draws outside the sigma8 window, or None.
+
+    Returns:
+      nothing.
+    """
+    import numpy as np
+
+    seed = settings.seed
+    n_models = run.n_models
+    sigma8_window = settings.sigma8_window
+    if single_step:
+        sample_matter_emulator_fisher(
+            destination,
+            sample_power=settings.fisher_sample_power,
+        )
+    # Both tables are drawn by this run (a supplied table
+    # may come from older physics or a wider box): the broad
+    # one above, the focused one from this Fisher matrix.
+    if settings.local_points_file is not None:
+        print(
+            f"Focused table {settings.local_points_file} not used: the saved "
+            "reference draws its focused table from this Fisher "
+            "matrix.",
+            flush=True,
+        )
+    focus_window_model = None
+    if sigma8_window is not None:
+        focus_window_model = _sigma8_window_model(
+            settings=settings,
+            run=run,
+        )
+    # Without a sigma8 window there is no window check:
+    # pass None, not a function that returns None (a
+    # check returning None would reject every proposal).
+    focus_window_check = None
+    focus_window_label = None
+    if focus_window_model is not None:
+        def focus_window_check(point):
+            # True when CAMB sigma8 at point is inside the window
+            return _inside_sigma8_window(
+                focus_window_model,
+                point,
+                sigma8_window,
+            )
+        focus_window_label = f"CAMB sigma8 in {list(sigma8_window)}"
+    try:
+        # 13 rows inside the joint 68% Fisher region and
+        # 12 between 68% and 95% (shared draw_focused_rows)
+        # the region: Fisher center and bounded covariance
+        local_points_file = draw_matter_emulator_focused_points(
+            summary=bounded_fisher_summary(destination),
+            destination=destination,
+            seed=seed + 10000,
+            base_point=run.base_point,
+            prior_info=run.info,
+            support_example=run.emul2_example,
+            support_info=run.info,
+            window_check=focus_window_check,
+            window_label=focus_window_label,
+        )
+    finally:
+        if focus_window_model is not None:
+            focus_window_model.close()
+    # the test box as JSON-ready lists, an infinite bound as None
+    box = {}
+    for name, (lo, hi) in run.test_bounds.items():
+        box[name] = [
+            float(lo) if np.isfinite(lo) else None,
+            float(hi) if np.isfinite(hi) else None,
+        ]
+    window = "no sigma8 window"
+    if sigma8_window is not None:
+        window = (f"CAMB sigma8 inside {list(sigma8_window)} "
+                  f"({window_discarded} draws outside it discarded)")
+    broad_name, focused_name = _reference_table_names(
+        broad_count=n_models,
+        focused_count=25,
+    )
+    point_tables = {
+        broad_name: (
+            f"drawn by this reference: {n_models} prior draws, generator "
+            f"seed {seed} + index (replacements [{seed}, 1, index]), "
+            f"inside the test box {box} (support caps included), "
+            f"omegabh2 < 0.035, EMUL2 support {run.draw_cuts} and {window}"
+        ),
+        focused_name: (
+            "drawn by this reference: 25 joint Gaussian Fisher rows "
+            "(center, bounded covariance), 13 inside the joint 68% "
+            f"region and 12 between 68% and 95%, seed {seed + 10000}; "
+            "proposals filtered through the matched "
+            f"EMUL2 support cuts {run.draw_cuts} before selection; "
+            f"CAMB sigma8 window {sigma8_window} screened during "
+            "selection, with calculation failures retained."
+        ),
+    }
+    freeze_matter_emulator_reference(
+        run.output,
+        run.output / "reference",
+        run.points_file,
+        local_points_file,
+        point_tables=point_tables,
+        pairs=settings.plot_pairs,
+    )
+
+
+# ---------------------------------------------------------------------
+# Stage 4: comparison
+# ---------------------------------------------------------------------
+
+
+def _load_fisher_reference(
+    settings,  # MatterEmulatorCheckSettings of this call
+    run,  # _PriorCheckRun of this call
+):
+    """Read the saved Fisher reference that draws the figure's contour (rank zero).
+
+    The reference is read when a focused comparison follows or a
+    reference folder is given. A missing or unreadable reference only
+    removes the contour: the vector comparison does not need it, and
+    the note says so.
+
+    Arguments:
+      settings = MatterEmulatorCheckSettings of this call.
+      run = _PriorCheckRun of this call.
+
+    Returns:
+      (reference, reference_note): the loaded reference dictionary or
+      None, and its quality note or the reason it is unavailable ("" on
+      other ranks and when no reference is needed).
+    """
+    from pathlib import Path
+    from time import perf_counter
+
+    fisher_reference = settings.fisher_reference
+    reference = None
     reference_note = ""
-    if 0 == rank and (0 < focused_models or fisher_reference is not None):
+    if 0 == run.rank and (0 < settings.focused_models or fisher_reference is not None):
         reference_start = perf_counter()
         try:
             if (
@@ -2072,123 +3312,211 @@ def run_matter_emulator_prior_check(
             f"Fisher reference lookup: {perf_counter() - reference_start:.3f} s.",
             flush=True,
         )
+    return reference, reference_note
 
-    if matter_theory is None:
-        # The requested folder goes first on the import path, even when it
-        # is already further down the list, so it wins over any other
-        # emulmps checkout on the path.
-        while str(code_dir) in sys.path:
-            sys.path.remove(str(code_dir))
-        sys.path.insert(0, str(code_dir))
-        from emulmps.emulmps import emulmps as matter_theory
-        # Python imports a module once per process. If an earlier call
-        # imported emulmps from another folder, the import above returns
-        # that copy, and the hashes below would describe code that never
-        # ran; refuse instead.
-        imported_file = Path(sys.modules["emulmps.emulmps"].__file__).resolve()
-        if imported_file.parent != (Path(code_dir) / "emulmps").resolve():
-            raise ValueError(
-                f"emulmps is already imported from {imported_file.parent}, not "
-                f"from the requested {code_dir}; check each emulator folder in "
-                "a fresh Python process.",
-            )
 
-    if use_emulator_switch and not emul2_matched:
+def _import_matter_theory(
+    code_dir,  # emulator code checkout holding the emulmps package
+):
+    """Import the emulmps theory class from the requested emulator checkout.
+
+    The requested folder goes first on the import path, even when it is
+    already further down the list, so it wins over any other emulmps
+    checkout on the path. Python imports a module once per process: if
+    an earlier call imported emulmps from another folder, the import
+    returns that copy, and the provenance hashes would describe code
+    that never ran, so that case is refused.
+
+    Arguments:
+      code_dir = emulator code checkout holding the emulmps package.
+
+    Returns:
+      the emulmps Cobaya theory class.
+
+    Raises:
+      ValueError when emulmps is already imported from another folder.
+    """
+    import sys
+    from pathlib import Path
+
+    # The requested folder goes first on the import path, even when it
+    # is already further down the list, so it wins over any other
+    # emulmps checkout on the path.
+    while str(code_dir) in sys.path:
+        sys.path.remove(str(code_dir))
+    sys.path.insert(0, str(code_dir))
+    from emulmps.emulmps import emulmps as matter_theory
+    # Python imports a module once per process. If an earlier call
+    # imported emulmps from another folder, the import above returns
+    # that copy, and the hashes below would describe code that never
+    # ran; refuse instead.
+    imported_file = Path(sys.modules["emulmps.emulmps"].__file__).resolve()
+    if imported_file.parent != (Path(code_dir) / "emulmps").resolve():
         raise ValueError(
-            f"No EMUL2 example of {project.name} with the likelihood {likelihood_name} "
-            "has an H(z) network for this benchmark's dark energy (first candidate: "
-            f"{None if emul2_path is None else emul2_path.name}). The full EMUL2 route "
-            "cannot be compared; the matter-power-only diagnostic still runs.",
+            f"emulmps is already imported from {imported_file.parent}, not "
+            f"from the requested {code_dir}; check each emulator folder in "
+            "a fresh Python process.",
         )
+    return matter_theory
 
-    # Random draws inside the sigma8 window: keep drawing until n_models
-    # points have CAMB sigma8 inside it. Each candidate costs one CAMB
-    # reference evaluation; the CAMB route repeats it for the kept points.
-    # A restart reuses the kept points of the output folder; the
-    # provenance check below confirms they belong to the same settings.
+
+def _broad_window_points(
+    settings,  # MatterEmulatorCheckSettings of this call
+    run,  # _PriorCheckRun with the point fields and output filled
+):
+    """Keep the random draws whose CAMB sigma8 lies inside the window.
+
+    Keep drawing until n_models points have CAMB sigma8 inside the
+    window. Each candidate costs one CAMB reference evaluation; the CAMB
+    route repeats it for the kept points. A restart reuses the kept
+    points of the output folder; the provenance check of
+    _write_comparison_metadata confirms they belong to the same
+    settings. Rank zero draws and sends the result to every rank.
+
+    Arguments:
+      settings = MatterEmulatorCheckSettings of this call.
+      run = _PriorCheckRun with the point fields and output filled.
+
+    Returns:
+      (points, window_note): the kept points and the line recording how
+      many draws were discarded.
+
+    Raises:
+      ValueError on every rank when rank zero failed.
+    """
+    import numpy as np
+
+    output = run.output
+    points = run.points
     window_note = ""
     window_error = None
-    if sigma8_window is not None and points_file is None:
-        if 0 == rank:
-            try:
-                saved_points = output / "points.txt"
-                saved_provenance = output / "provenance.txt"
-                if saved_points.exists() and saved_provenance.exists():
-                    columns = saved_points.read_text().splitlines()[0].lstrip("#").split()
-                    points = [
-                        dict(zip(columns, (float(value) for value in row)))
-                        for row in np.loadtxt(saved_points, ndmin=2)
-                    ]
-                    window_note = "".join(
-                        line + "\n"
-                        for line in
-                                          saved_provenance.read_text().splitlines()
-                        if "random draws discarded" in line
+    if 0 == run.rank:
+        try:
+            saved_points = output / "points.txt"
+            saved_provenance = output / "provenance.txt"
+            if saved_points.exists() and saved_provenance.exists():
+                # the header line "# name name ..." gives the columns
+                columns = saved_points.read_text().splitlines()[0].lstrip("#").split()
+                points = []
+                for row in np.loadtxt(saved_points, ndmin=2):
+                    point = {}
+                    for name, value in zip(columns, row):
+                        point[name] = float(value)
+                    points.append(point)
+                window_note = ""
+                for line in saved_provenance.read_text().splitlines():
+                    if "random draws discarded" in line:
+                        window_note += line + "\n"
+            else:
+                model = _sigma8_window_model(
+                    settings=settings,
+                    run=run,
+                )
+                try:
+                    points, discarded = _window_draws(
+                        settings=settings,
+                        run=run,
+                        model=model,
                     )
-                else:
-                    model = window_model()
-                    try:
-                        points, discarded = _matter_emulator_window_draws(
-                            points,
-                            draw,
-                            lambda point: _inside_sigma8_window(
-                                model,
-                                point,
-                                sigma8_window,
-                            ),
-                            n_models,
-                        )
-                    finally:
-                        model.close()
-                    window_note = (f"{discarded} random draws discarded: CAMB sigma8 outside "
-                                   f"the window {sigma8_window}\n")
-                print(
-                    window_note,
-                    end="",
-                    flush=True,
-                )
-            except Exception as error:
-                window_error = (
-                    f"{type(error).__name__}: {error} (sigma8 window {sigma8_window})"
-                )
-        if mpi_comm is not None:
+                finally:
+                    model.close()
+                window_note = (f"{discarded} random draws discarded: CAMB sigma8 outside "
+                               f"the window {settings.sigma8_window}\n")
+            print(
+                window_note,
+                end="",
+                flush=True,
+            )
+        except Exception as error:
+            window_error = (
+                f"{type(error).__name__}: {error} "
+                f"(sigma8 window {settings.sigma8_window})"
+            )
+    if settings.mpi_comm is not None:
+        (
+            points,
+            window_note,
+            window_error,
+        ) = settings.mpi_comm.bcast(
             (
                 points,
                 window_note,
                 window_error,
-            ) = mpi_comm.bcast(
-                (
-                    points,
-                    window_note,
-                    window_error,
-                ),
-                root=0,
-            )
-        if window_error is not None:
-            raise ValueError(window_error)
+            ),
+            root=0,
+        )
+    if window_error is not None:
+        raise ValueError(window_error)
+    return points, window_note
 
-    inside, support_cuts, support_reasons = _matter_emulator_support(
-        emul2_example,
-        points,
-        info,
-        return_reasons=True,
-    )
-    candidate_settings = _matter_emulator_candidate(
-        info=info,
-        likelihood_name=likelihood_name,
-        root=root,
-        data_dir=data_dir,
-        matter_theory=matter_theory,
-        candidate_extra_args=candidate_extra_args,
-        use_emulator_switch=use_emulator_switch,
-        emul2_theory=emul2_example.get("theory"),
-    )
+
+def _cocoa_relative_label(
+    path,  # a file or folder, or None
+    root,  # Cocoa root
+):
+    """Return the location of path relative to the Cocoa root, for the records.
+
+    Arguments:
+      path = a file or folder, or None.
+      root = Cocoa root.
+
+    Returns:
+      the relative path text ("None" for None).
+    """
+    from pathlib import Path
+
+    if path is None:
+        return "None"
+    return os.path.relpath(Path(path).resolve(), root.resolve())
+
+
+def _write_comparison_metadata(
+    settings,  # MatterEmulatorCheckSettings of this call
+    run,  # _PriorCheckRun with the point fields and output filled
+    inside,  # boolean array, True for points inside the EMUL2 support
+    support_cuts,  # names of the EMUL2 support cuts
+    window_note,  # line recording the sigma8-window draws, or ""
+):
+    """Write source.yaml, points.txt and provenance.txt, refusing a mismatched resume.
+
+    A folder with earlier results resumes only when the parsed yaml,
+    the points and the compared part of the provenance are the same: a
+    resume must never mix vectors of two computations. The saved yaml
+    text is a record only, so an edited comment does not stop a resume.
+
+    Side effects (rank zero): creates the result folder and writes
+    points.txt, source.yaml and provenance.txt.
+
+    Arguments:
+      settings = MatterEmulatorCheckSettings of this call.
+      run = _PriorCheckRun with the point fields and output filled.
+      inside = boolean array, True for points inside the EMUL2 support.
+      support_cuts = names of the EMUL2 support cuts.
+      window_note = line recording the sigma8-window draws, or "".
+
+    Returns:
+      nothing.
+
+    Raises:
+      ValueError on every rank when the saved yaml, points or provenance
+      differ, or when vectors exist without a provenance record.
+    """
+    import numpy as np
+
+    output = run.output
+    points = run.points
     metadata_error = None
-    if 0 == rank:
+    if 0 == run.rank:
         try:
             output.mkdir(parents=True, exist_ok=True)
             if (output / "source.yaml").exists():
-                if (output / "source.yaml").read_text() != source.read_text():
+                # Compare the parsed configurations: the saved text is a
+                # record only, so an edited yaml comment does not stop a
+                # resume, while any changed setting or prior does.
+                from cobaya.yaml import yaml_load_file
+
+                saved_source = yaml_load_file(str(output / "source.yaml"))
+                if saved_source != yaml_load_file(str(run.source)):
                     raise ValueError(
                         "Saved YAML differs; choose a new --output directory.",
                     )
@@ -2210,148 +3538,290 @@ def run_matter_emulator_prior_check(
                 X=table,
                 header=" ".join(columns),
             )
-            (output / "source.yaml").write_text(source.read_text())
-            def source_label(path):
-                """Record a location relative to Cocoa while retaining its checksum."""
-                if path is None:
-                    return "None"
-                return os.path.relpath(Path(path).resolve(), root.resolve())
-
-            with io.StringIO() as record:
-                record.write(f"models={n_models}\nseed={seed}\nlimit={limit}\n")
-                record.write(
-                    f"effective emulator test bounds={test_bounds}; omegabh2 < 0.035\n",
-                )
-                record.write(
-                    f"EMUL2 example={source_label(emul2_path)}; support cuts={support_cuts}; "
-                    f"outside support (model_index)={np.flatnonzero(~inside).tolist()}\n",
-                )
-                record.write(
-                    f"sigma8 window (CAMB sigma8)={sigma8_window}\n" + window_note,
-                )
-                if points_file is not None:
-                    record.write(f"explicit parameter table={source_label(points_path)}; seed unused\n")
-                record.write(
-                    f"mnu=0.06 eV; plain mead2020; CAMB extra_args={camb_args}\n",
-                )
-                if use_emulator_switch:
-                    record.write(
-                        "CAMB reference; EMUL2 candidate uses emulated distances and spectra\n",
-                    )
-                else:
-                    record.write(
-                        "Diagnostic matter-power-only comparison with CAMB background "
-                        "and sigma8 on both routes; not a pass/fail\n",
-                    )
-                record.write(
-                    f"candidate_extra_args={candidate_extra_args}; native_selection={select_vector is not None}\n",
-                )
-                record.write(
-                    f"use_emulator_switch={use_emulator_switch}; "
-                    f"OMP_NUM_THREADS={os.environ.get('OMP_NUM_THREADS')}\n",
-                )
-                for directory in (
-                    project,
-                    Path(__file__).resolve().parents[1],
-                    code_dir,
-                    data_dir,
-                ):
-                    result = subprocess.run(
-                        [
-                            "git",
-                            "-C",
-                            str(directory),
-                            "rev-parse",
-                            "HEAD",
-                        ],
-                        text=True,
-                        capture_output=True,
-                        check=False,
-                    )
-                    revision = (
-                        result.stdout.strip() if 0 == result.returncode else "unversioned"
-                    )
-                    record.write(f"{source_label(directory)}: {revision}\n")
-                # A Git revision survives local edits. Hash the survey inputs,
-                # including the measured vector (its score is checkpointed),
-                # and the actual compiled module and networks selected here.
-                files = set()
-                options = info["likelihood"][likelihood_name]
-                dataset_path = options.get("path")
-                folder = project / "data" if dataset_path is None else root / dataset_path
-                dataset = folder / options["data_file"]
-                files.add(dataset)
-                for line in dataset.read_text().splitlines():
-                    entry = line.split("#", 1)[0]
-                    if "=" in entry:
-                        value = entry.split("=", 1)[1].strip()
-                        if value and (folder / value).is_file():
-                            files.add(folder / value)
-                for value in options.values():
-                    if isinstance(value, str) and value and (root / value).is_file():
-                        files.add(root / value)
-                # Cobaya expands likelihood defaults from the project's package.
-                for pattern in ("*.yaml", "*.py"):
-                    files.update((project / "likelihood").glob(pattern))
-                native = sys.modules[f"cosmolike_{project.name}_interface"]
-                files.add(Path(native.__file__))
-                camb_package = root / info["theory"]["camb"]["path"] / "camb"
-                files.add(camb_package / "camblib.so")
-                files.update(camb_package.glob("*.py"))
-                for theory in info["theory"]:
-                    package = Path(__file__).resolve().parents[1] / "theory" / theory
-                    if package.is_dir():
-                        files.update(package.glob("*.py"))
-                        files.update(package.glob("*.yaml"))
-                linear = root / "external_modules/data/emultrf/emulmps/npce_emul"
-                nonlinear = data_dir / "emulmps/w0wa_mead2020"
-                networks = {
-                    "model_file": linear / "emulator_npce.keras",
-                    "metadata_file": linear / "metadata.joblib",
-                    "nl_model_file": nonlinear / "emulator_mead2020.keras",
-                    "nl_metadata_file": nonlinear / "metadata.joblib",
-                }
-                for key, path in networks.items():
-                    files.add(Path((candidate_extra_args or {}).get(key, path)))
-                files.update((code_dir / "emulmps").rglob("*.py"))
-                # Resuming requires the same model, derivative and comparison code.
-                for filename in (
-                    "__init__.py",
-                    "harness.py",
-                    "common.py",
-                    "fisher.py",
-                    "emulator.py",
-                ):
-                    files.add(Path(__file__).with_name(filename))
-                if emul2_path is not None:
-                    files.add(emul2_path)
-                for path in sorted(files):
-                    record.write(f"{source_label(path)} {sha256_of(path)}\n")
-                provenance = record.getvalue()
+            (output / "source.yaml").write_text(run.source.read_text())
+            (
+                provenance,
+                receipt_text,
+            ) = _comparison_provenance(
+                settings=settings,
+                run=run,
+                inside=inside,
+                support_cuts=support_cuts,
+                window_note=window_note,
+            )
+            # provenance.txt = the compared computation, then the marker
+            # line, then the receipt; only the text before the marker is
+            # compared. A file from before this split has no marker: its
+            # whole text is compared, so such a run cannot resume.
+            marker = "# record only, not compared on resume:\n"
             previous_provenance = output / "provenance.txt"
             if not previous_provenance.exists() and any(output.glob("*_vectors.npy")):
                 raise ValueError(
                     "Missing checkpoint provenance; use a fresh output directory.",
                 )
-            if (
-                previous_provenance.exists()
-                    and previous_provenance.read_text() != provenance
-            ):
-                raise ValueError(
-                    "Saved model provenance differs; choose a new output directory.",
-                )
-            previous_provenance.write_text(provenance)
+            if previous_provenance.exists():
+                # partition splits at the first marker: (before, marker, after)
+                saved = previous_provenance.read_text().partition(marker)[0]
+                if saved != provenance:
+                    raise ValueError(
+                        "Saved model provenance differs; choose a new output directory.",
+                    )
+            previous_provenance.write_text(provenance + marker + receipt_text)
 
         except Exception as error:
             metadata_error = f"{type(error).__name__}: {error}"
-    if mpi_comm is not None:
-        metadata_error = mpi_comm.bcast(metadata_error, root=0)
+    if settings.mpi_comm is not None:
+        metadata_error = settings.mpi_comm.bcast(metadata_error, root=0)
     if metadata_error is not None:
         raise ValueError(metadata_error)
 
+
+def _comparison_provenance(
+    settings,  # MatterEmulatorCheckSettings of this call
+    run,  # _PriorCheckRun with the point fields and output filled
+    inside,  # boolean array, True for points inside the EMUL2 support
+    support_cuts,  # names of the EMUL2 support cuts
+    window_note,  # line recording the sigma8-window draws, or ""
+):
+    """Write the provenance text of a comparison: settings, then file checksums.
+
+    The compared part lists the settings and the SHA-256 checksum of
+    every file the computation reads: the survey inputs (including the
+    measured vector, whose score is checkpointed), the likelihood
+    package, the compiled module, CAMB, the theory packages, the
+    networks and the emulmps code. A Git revision survives local edits,
+    so it goes to the record-only receipt, together with the test code
+    (shared_test_units) and the EMUL2 yaml text: the test scripts do not
+    change the computed vectors, and the support cuts the yaml defines
+    are already compared in the settings.
+
+    Arguments:
+      settings = MatterEmulatorCheckSettings of this call.
+      run = _PriorCheckRun with the point fields and output filled.
+      inside = boolean array, True for points inside the EMUL2 support.
+      support_cuts = names of the EMUL2 support cuts.
+      window_note = line recording the sigma8-window draws, or "".
+
+    Returns:
+      (provenance, receipt_text): the compared text and the record-only
+      text.
+    """
+    import io
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    import numpy as np
+
+    project = run.project
+    root = run.root
+    code_dir = run.code_dir
+    data_dir = run.data_dir
+    info = run.info
+    likelihood_name = run.likelihood_name
+    emul2_path = run.emul2_path
+    candidate_extra_args = settings.candidate_extra_args
+    use_emulator_switch = settings.use_emulator_switch
+
+    def source_label(path):
+        """Record a location relative to Cocoa while retaining its checksum."""
+        return _cocoa_relative_label(
+            path=path,
+            root=root,
+        )
+
+    with io.StringIO() as record:
+        record.write(
+            f"models={run.n_models}\nseed={settings.seed}\nlimit={settings.limit}\n",
+        )
+        record.write(
+            f"effective emulator test bounds={run.test_bounds}; omegabh2 < 0.035\n",
+        )
+        record.write(
+            f"EMUL2 example={source_label(emul2_path)}; support cuts={support_cuts}; "
+            f"outside support (model_index)={np.flatnonzero(~inside).tolist()}\n",
+        )
+        record.write(
+            f"sigma8 window (CAMB sigma8)={settings.sigma8_window}\n" + window_note,
+        )
+        if run.points_file is not None:
+            record.write(
+                f"explicit parameter table={source_label(run.points_path)}; "
+                "seed unused\n",
+            )
+        record.write(
+            f"mnu=0.06 eV; plain mead2020; CAMB extra_args={run.camb_args}\n",
+        )
+        if use_emulator_switch:
+            record.write(
+                "CAMB reference; EMUL2 candidate uses emulated distances and spectra\n",
+            )
+        else:
+            record.write(
+                "Diagnostic matter-power-only comparison with CAMB background "
+                "and sigma8 on both routes; not a pass/fail\n",
+            )
+        record.write(
+            f"candidate_extra_args={candidate_extra_args}; "
+            f"native_selection={settings.select_vector is not None}\n",
+        )
+        record.write(
+            f"use_emulator_switch={use_emulator_switch}; "
+            f"OMP_NUM_THREADS={os.environ.get('OMP_NUM_THREADS')}\n",
+        )
+        # receipt = the record-only part of provenance.txt: written
+        # for the reader, never compared on resume. A Git revision
+        # changes with any commit (a comment, a README), and the
+        # test scripts below do not change the computed vectors.
+        receipt = io.StringIO()
+        for directory in (
+            project,
+            Path(__file__).resolve().parents[1],
+            code_dir,
+            data_dir,
+        ):
+            result = subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(directory),
+                    "rev-parse",
+                    "HEAD",
+                ],
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            revision = (
+                result.stdout.strip() if 0 == result.returncode else "unversioned"
+            )
+            receipt.write(f"{source_label(directory)}: {revision}\n")
+        # A Git revision survives local edits. Hash the survey inputs,
+        # including the measured vector (its score is checkpointed),
+        # and the actual compiled module and networks selected here.
+        files = set()
+        options = info["likelihood"][likelihood_name]
+        dataset_path = options.get("path")
+        folder = project / "data" if dataset_path is None else root / dataset_path
+        dataset = folder / options["data_file"]
+        files.add(dataset)
+        # the .dataset file lists the data files, one "key = file" line
+        # each; a "#" starts a comment
+        for line in dataset.read_text().splitlines():
+            entry = line.split("#", 1)[0]
+            if "=" in entry:
+                value = entry.split("=", 1)[1].strip()
+                if value and (folder / value).is_file():
+                    files.add(folder / value)
+        for value in options.values():
+            if isinstance(value, str) and value and (root / value).is_file():
+                files.add(root / value)
+        # Cobaya expands likelihood defaults from the project's package.
+        for pattern in ("*.yaml", "*.py"):
+            files.update((project / "likelihood").glob(pattern))
+        native = sys.modules[f"cosmolike_{project.name}_interface"]
+        files.add(Path(native.__file__))
+        camb_package = root / info["theory"]["camb"]["path"] / "camb"
+        files.add(camb_package / "camblib.so")
+        files.update(camb_package.glob("*.py"))
+        for theory in info["theory"]:
+            package = Path(__file__).resolve().parents[1] / "theory" / theory
+            if package.is_dir():
+                files.update(package.glob("*.py"))
+                files.update(package.glob("*.yaml"))
+        linear = root / "external_modules/data/emultrf/emulmps/npce_emul"
+        nonlinear = data_dir / "emulmps/w0wa_mead2020"
+        networks = {
+            "model_file": linear / "emulator_npce.keras",
+            "metadata_file": linear / "metadata.joblib",
+            "nl_model_file": nonlinear / "emulator_mead2020.keras",
+            "nl_metadata_file": nonlinear / "metadata.joblib",
+        }
+        for key, path in networks.items():
+            files.add(Path((candidate_extra_args or {}).get(key, path)))
+        files.update((code_dir / "emulmps").rglob("*.py"))
+        # Resuming compares the computation only: the files above
+        # (survey data, likelihood, compiled module, CAMB, theory
+        # packages, networks, emulmps code) and the settings
+        # written before them. The test code (shared_test_units)
+        # and the EMUL2 yaml text go to the record-only receipt:
+        # the support cuts the yaml defines are already compared
+        # in the settings above.
+        for path in sorted(files):
+            record.write(f"{source_label(path)} {sha256_of(path)}\n")
+        record_only = []
+        for filename in (
+            "__init__.py",
+            "harness.py",
+            "common.py",
+            "fisher.py",
+            "emulator.py",
+        ):
+            record_only.append(Path(__file__).with_name(filename))
+        if emul2_path is not None:
+            record_only.append(emul2_path)
+        for path in record_only:
+            receipt.write(f"{source_label(path)} {sha256_of(path)}\n")
+        provenance = record.getvalue()
+        receipt_text = receipt.getvalue()
+        receipt.close()
+    return provenance, receipt_text
+
+
+def _compare_routes(
+    settings,  # MatterEmulatorCheckSettings of this call
+    run,  # _PriorCheckRun with the point fields and output filled
+    inside,  # boolean array, True for points inside the EMUL2 support
+    support_reasons,  # per point, the support cuts it fails
+    candidate_settings,  # Cobaya input of the candidate route
+):
+    """Evaluate the CAMB route, then the candidate route, at every point.
+
+    Finish one model before initializing the next: the C library has one
+    global state, and two live likelihood instances would make their
+    setters and caches interfere with each other. Each route resumes
+    from its checkpoint (_resume_route), evaluates the missing points in
+    rounds of one point per rank, and saves the checkpoint after each
+    round (_save_route_round). The candidate scores only points whose
+    CAMB sigma8 lies inside the window; a failed CAMB row (NaN) stays
+    scored, so it still counts as an incomplete reference.
+
+    Arguments:
+      settings = MatterEmulatorCheckSettings of this call.
+      run = _PriorCheckRun with the point fields and output filled.
+      inside = boolean array [n_models], True inside the EMUL2 support.
+      support_reasons = per point, the support cuts it fails.
+      candidate_settings = Cobaya input of the candidate route.
+
+    Returns:
+      (vectors, loglikes, reference_precision, camb_sigma8,
+      outside_window): {route: predictions [n_models, n_data]},
+      {route: log-likelihoods [n_models]}, the native precision
+      [n_data, n_data], CAMB sigma8 [n_models] (NaN when not read) and
+      the boolean array [n_models] of points outside the window. NaN
+      rows mark points not evaluated or failed.
+
+    Side effects (rank zero): appends to status.txt, writes
+    effective_reference.yaml, precision.npy and the checkpoints
+    <route>_vectors.npy, <route>_loglikes.npy, <route>_done.npy and
+    camb_sigma8.npy.
+    """
+    import copy
+    import io
+    from time import perf_counter
+
+    import numpy as np
+    from cobaya.yaml import yaml_dump
+
+    mpi_comm = settings.mpi_comm
+    rank = run.rank
+    output = run.output
+    n_models = run.n_models
     vectors = {}
     loglikes = {}
     reference_precision = None
+    camb_sigma8 = None
+    outside_window = None
     status = (output / "status.txt").open("a") if 0 == rank else io.StringIO()
     try:
         # Finish one model before initializing the next: the C library has
@@ -2360,255 +3830,57 @@ def run_matter_emulator_prior_check(
         for route in ("camb", "candidate"):
             route_start = perf_counter()
             if "camb" == route:
-                settings = copy.deepcopy(info)
-                if use_emulator_switch:
-                    settings["likelihood"][likelihood_name]["use_emulator"] = 0
+                route_settings = copy.deepcopy(run.info)
+                if settings.use_emulator_switch:
+                    route_settings["likelihood"][run.likelihood_name]["use_emulator"] = 0
             else:
-                settings = candidate_settings
-            model = None
-            model_error = None
-            try:
-                model = get_model(info_or_yaml_or_file=settings)
-                if "candidate" == route and use_emulator_switch:
-                    matter = model.theory["emulmps"]
-                    if matter._use_camb or any(
-                        type(theory).__module__.startswith("cobaya.theories.camb")
-                        for theory in model.theory.values()
-                    ):
-                        raise ValueError(
-                            "The EMUL2 comparison candidate resolved a CAMB backend",
-                        )
-                    providers = model.provider.requirement_providers
-                    expected = {
-                        "comoving_radial_distance": "emulbaosn",
-                        "Pk_interpolator": "emulmps",
-                        "rdrag": "emulrdrag",
-                    }
-                    for quantity, theory in expected.items():
-                        if providers.get(quantity) is not model.theory[theory]:
-                            raise ValueError(
-                                f"The EMUL2 candidate requires {theory} for {quantity}",
-                            )
-                    if "camb" in model.theory:
-                        raise ValueError("The EMUL2 candidate must not contain CAMB")
-                    if providers.get("sigma8_z", matter) is not matter:
-                        raise ValueError(
-                            "The EMUL2 candidate requires emulmps for sigma8_z",
-                        )
-                    if (
-                        "sigma8" in settings["params"]
-                            and "sigma8" not in matter.output_params
-                    ):
-                        raise ValueError(
-                            "The EMUL2 candidate must report sigma8 from emulmps",
-                        )
-                    if "H0" not in model.parameterization.input_params():
-                        raise ValueError(
-                            "Supply H0 directly in the fixed vector comparison",
-                        )
-                    if 0 == rank:
-                        print(
-                            "EMUL2 candidate providers verified: emulbaosn distance, "
-                            "emulmps P(k) and sigma8, emulrdrag, direct H0",
-                            flush=True,
-                        )
-                if ("camb" == route and sigma8_window is not None
-                        and "sigma8" not in model.parameterization.derived_params()):
-                    raise ValueError(
-                        "The sigma8 window needs sigma8 as a derived "
-                        "parameter of the benchmark.",
-                    )
-            except Exception as error:
-                model_error = f"{type(error).__name__}: {error}"
-            errors = [model_error] if mpi_comm is None else mpi_comm.allgather(
-                model_error,
+                route_settings = candidate_settings
+            model = _route_model(
+                settings=settings,
+                run=run,
+                route=route,
+                route_settings=route_settings,
             )
-            if any(error is not None for error in errors):
-                if model is not None:
-                    model.close()
-                raise RuntimeError(f"MPI model initialization failed: {errors}")
-            likelihood = model.likelihood[likelihood_name]
+            likelihood = model.likelihood[run.likelihood_name]
             if 0 == rank and "camb" == route:
-                (output / "effective_reference.yaml").write_text(yaml_dump(settings))
-                print(f"Effective matched CAMB settings: {camb_args}", flush=True)
-            precision = np.asarray(get_precision())
-            precision_error = None
-            try:
-                if reference_precision is None:
-                    reference_precision = precision.copy()
-                    if 0 == rank:
-                        if (output / "precision.npy").exists():
-                            np.testing.assert_array_equal(
-                                np.load(output / "precision.npy"),
-                                precision,
-                            )
-                        else:
-                            np.save(file=output / "precision.npy", arr=precision)
-                else:
-                    np.testing.assert_array_equal(precision, reference_precision)
-            except Exception as error:
-                precision_error = f"{type(error).__name__}: {error}"
-            errors = [precision_error] if mpi_comm is None else mpi_comm.allgather(
-                precision_error,
+                effective_reference = yaml_dump(route_settings)
+                (output / "effective_reference.yaml").write_text(effective_reference)
+                print(f"Effective matched CAMB settings: {run.camb_args}", flush=True)
+            (
+                precision,
+                reference_precision,
+            ) = _route_precision(
+                settings=settings,
+                run=run,
+                reference_precision=reference_precision,
             )
-            if any(error is not None for error in errors):
-                raise RuntimeError(f"Saved/native precision differs: {errors}")
-            rows = np.full((n_models, len(precision)), np.nan)
-            loglike_rows = np.full(n_models, np.nan)
-            # sigma8 of each CAMB reference evaluation (NaN when not evaluated)
-            sigma8_rows = np.full(n_models, np.nan)
-            done = np.zeros(n_models, dtype=bool)
-            resume_error = None
-            if 0 == rank:
-                try:
-                    vector_path = output / f"{route}_vectors.npy"
-                    loglike_path = output / f"{route}_loglikes.npy"
-                    done_path = output / f"{route}_done.npy"
-                    sigma8_path = output / f"{route}_sigma8.npy"
-                    if "camb" == route and sigma8_path.exists():
-                        sigma8_rows = np.load(sigma8_path)
-                        if sigma8_rows.shape != (n_models,):
-                            raise ValueError(
-                                "Saved CAMB sigma8 values have another shape.",
-                            )
-                    if vector_path.exists() and loglike_path.exists():
-                        saved_rows = np.load(vector_path)
-                        saved_loglikes = np.load(loglike_path)
-                        if (
-                            saved_rows.shape != rows.shape
-                                or saved_loglikes.shape != loglike_rows.shape
-                        ):
-                            raise ValueError(
-                                "Saved comparison checkpoint has another shape.",
-                            )
-                        rows, loglike_rows = saved_rows, saved_loglikes
-                        done = (np.all(np.isfinite(rows), axis=1)
-                                & np.isfinite(loglike_rows))
-                        if done_path.exists():
-                            saved_done = np.load(done_path)
-                            if saved_done.shape != done.shape:
-                                raise ValueError(
-                                    "Saved completion flags have another shape.",
-                                )
-                            done = saved_done.astype(bool)
-                except Exception as error:
-                    resume_error = f"{type(error).__name__}: {error}"
-            if mpi_comm is not None:
-                resume_error = mpi_comm.bcast(resume_error, root=0)
-                (
-                    rows,
-                    loglike_rows,
-                    sigma8_rows,
-                    done,
-                ) = mpi_comm.bcast(
-                    (
-                        rows,
-                        loglike_rows,
-                        sigma8_rows,
-                        done,
-                    ),
-                    root=0,
-                )
-            if resume_error is not None:
-                raise ValueError(resume_error)
+            (
+                rows,
+                loglike_rows,
+                sigma8_rows,
+                done,
+            ) = _resume_route(
+                settings=settings,
+                run=run,
+                route=route,
+                n_data=len(precision),
+            )
             reused = int(np.count_nonzero(done))
 
             def evaluate_point(job):
-                index = job[0]
-                point = points[index]
-                vector = None
-                loglike = np.nan
-                sigma8 = np.nan
-                if not inside[index]:
-                    return (
-                        index,
-                        None,
-                        loglike,
-                        f"{route} cosmology {index + 1}/{n_models}: outside emulator "
-                        f"support ({', '.join(support_reasons[index])}), not scored",
-                        sigma8,
-                    )
-                if "candidate" == route and outside_window[index]:
-                    return (
-                        index,
-                        None,
-                        loglike,
-                        f"{route} cosmology {index + 1}/{n_models}: outside the sigma8 "
-                        f"window (CAMB sigma8 {camb_sigma8[index]:.6g}), not scored",
-                        sigma8,
-                    )
-                try:
-                    posterior = model.logposterior(params_values=point, cached=False)
-                    if not np.isfinite(posterior.loglike):
-                        raise ValueError(
-                            "Nonfinite likelihood; no current prediction accepted.",
-                        )
-                    if hasattr(likelihood, "last_datavector"):
-                        # The uncached posterior call just evaluated this
-                        # vector, including any Python stochastic templates.
-                        # Retain it without repeating expensive native setters.
-                        vector = np.array(likelihood.last_datavector, copy=True)
-                    else:
-                        # to_input(dict) changes Cobaya's internal sampled
-                        # ordering. Its canonical check prevents assigning
-                        # values to the wrong names on the next evaluation.
-                        inputs = model.parameterization.to_input(
-                            sampled_params_values=model.parameterization.check_sampled(
-                                point,
-                            ),
-                        )
-                        vector = np.asarray(likelihood.get_datavector(**inputs))
-                    if 1 != vector.ndim or not np.all(np.isfinite(vector)):
-                        raise ValueError("Prediction shape or finite-value check failed.")
-                    # Re-score the saved vector through the same likelihood.
-                    # A disagreement means the repeated getter changed state;
-                    # such a row is invalid, not an emulator accuracy result.
-                    repeated_loglike = likelihood.compute_logp(datavector=vector)
-                    if not np.isclose(
-                        a=repeated_loglike,
-                        b=posterior.loglike,
-                        rtol=1.e-12,
-                        atol=1.e-8,
-                    ):
-                        raise ValueError(
-                            "Saved prediction does not reproduce its likelihood.",
-                        )
-                    if select_vector is not None:
-                        vector = np.asarray(select_vector(vector))
-                    if vector.shape != (len(precision),) or not np.all(
-                        np.isfinite(vector),
-                    ):
-                        raise ValueError(
-                            "Selected prediction does not match its precision.",
-                        )
-                    loglike = posterior.loglike
-                    if "camb" == route and sigma8_window is not None:
-                        # sigma8 for the window; a failed read leaves NaN
-                        # (scored) and never discards the vector
-                        try:
-                            derived = dict(
-                                zip(
-                                    model.parameterization.derived_params(),
-                                    posterior.derived,
-                                ),
-                            )
-                            sigma8 = float(derived["sigma8"])
-                        except Exception:
-                            sigma8 = np.nan
-                    message = f"{route} cosmology {index + 1}/{n_models}: evaluated"
-                except Exception as error:
-                    vector = None
-                    loglike = np.nan
-                    sigma8 = np.nan
-                    # Keep the failed row as NaN. Never reuse a previous
-                    # vector, redraw a point, or count a rejection as a pass.
-                    message = f"{route} cosmology {index + 1}/{n_models}: FAILED {type(error).__name__}: {error}"
-                return (
-                    index,
-                    vector,
-                    loglike,
-                    message,
-                    sigma8,
+                """Evaluate one point (the call form run_jobs expects)."""
+                return _evaluate_route_point(
+                    settings=settings,
+                    run=run,
+                    route=route,
+                    model=model,
+                    likelihood=likelihood,
+                    n_data=len(precision),
+                    inside=inside,
+                    support_reasons=support_reasons,
+                    outside_window=outside_window,
+                    camb_sigma8=camb_sigma8,
+                    job=job,
                 )
 
             # Use the same shared MPI job owner as the established DESI
@@ -2618,50 +3890,30 @@ def run_matter_emulator_prior_check(
             for first in range(
                 0,
                 len(pending),
-                size,
+                run.size,
             ):
-                jobs = [(int(index),) for index in pending[first:first + size]]
+                # one job per rank: the tuple (point index,)
+                jobs = [(int(index),) for index in pending[first:first + run.size]]
                 if mpi_comm is None:
                     gathered = [evaluate_point(job) for job in jobs]
                 else:
-                    results, _ = run_jobs(
+                    results, _ = run.run_jobs(
                         mpi_comm,
                         jobs,
                         evaluate_point,
                     )
                     gathered = list(results.values()) if 0 == rank else None
-                checkpoint_error = None
-                if 0 == rank:
-                    try:
-                        for item in gathered:
-                            if item is None:
-                                continue
-                            (
-                                index,
-                                vector,
-                                loglike,
-                                message,
-                                sigma8,
-                            ) = item
-                            if vector is not None:
-                                rows[index] = vector
-                                loglike_rows[index] = loglike
-                                sigma8_rows[index] = sigma8
-                            done[index] = True
-                            print(message, flush=True)
-                            status.write(message + "\n")
-                        status.flush()
-                        np.save(output / f"{route}_vectors.npy", rows)
-                        np.save(output / f"{route}_loglikes.npy", loglike_rows)
-                        np.save(output / f"{route}_done.npy", done)
-                        if "camb" == route:
-                            np.save(output / "camb_sigma8.npy", sigma8_rows)
-                    except Exception as error:
-                        checkpoint_error = f"{type(error).__name__}: {error}"
-                if mpi_comm is not None:
-                    checkpoint_error = mpi_comm.bcast(checkpoint_error, root=0)
-                if checkpoint_error is not None:
-                    raise RuntimeError(checkpoint_error)
+                _save_route_round(
+                    settings=settings,
+                    run=run,
+                    route=route,
+                    gathered=gathered,
+                    rows=rows,
+                    loglike_rows=loglike_rows,
+                    sigma8_rows=sigma8_rows,
+                    done=done,
+                    status=status,
+                )
             if mpi_comm is not None:
                 (
                     rows,
@@ -2682,8 +3934,8 @@ def run_matter_emulator_prior_check(
                 # still counts as an incomplete reference.
                 camb_sigma8 = sigma8_rows
                 outside_window = np.zeros(n_models, dtype=bool)
-                if sigma8_window is not None:
-                    lower, upper = (float(value) for value in sigma8_window)
+                if settings.sigma8_window is not None:
+                    lower, upper = (float(value) for value in settings.sigma8_window)
                     outside_window = (np.isfinite(camb_sigma8)
                                       & ((camb_sigma8 < lower) | (camb_sigma8 > upper)))
             if model is not None:
@@ -2697,355 +3949,1093 @@ def run_matter_emulator_prior_check(
                 )
     finally:
         status.close()
+    return vectors, loglikes, reference_precision, camb_sigma8, outside_window
 
-    if 0 == rank:
-        residuals = vectors["candidate"] - vectors["camb"]
-        distances = np.einsum(
-            "ij,jk,ik->i",
-            residuals,
-            reference_precision,
-            residuals,
+
+def _route_model(
+    settings,  # MatterEmulatorCheckSettings of this call
+    run,  # _PriorCheckRun of this call
+    route,  # "camb" or "candidate"
+    route_settings,  # Cobaya input of this route
+):
+    """Build the model of one route on every rank and check its providers.
+
+    The full EMUL2 candidate must take every quantity from the
+    emulators (_verify_emul2_candidate); the CAMB route must derive
+    sigma8 when a window is set. A failure on any rank stops every
+    rank.
+
+    Arguments:
+      settings = MatterEmulatorCheckSettings of this call.
+      run = _PriorCheckRun of this call.
+      route = "camb" or "candidate".
+      route_settings = Cobaya input of this route.
+
+    Returns:
+      the live Cobaya model; the caller closes it.
+
+    Raises:
+      RuntimeError on every rank when any rank failed.
+    """
+    model = None
+    model_error = None
+    try:
+        model = run.get_model(info_or_yaml_or_file=route_settings)
+        if "candidate" == route and settings.use_emulator_switch:
+            _verify_emul2_candidate(
+                model=model,
+                route_settings=route_settings,
+                rank=run.rank,
+            )
+        if ("camb" == route and settings.sigma8_window is not None
+                and "sigma8" not in model.parameterization.derived_params()):
+            raise ValueError(
+                "The sigma8 window needs sigma8 as a derived "
+                "parameter of the benchmark.",
+            )
+    except Exception as error:
+        model_error = f"{type(error).__name__}: {error}"
+    errors = [model_error]
+    if settings.mpi_comm is not None:
+        errors = settings.mpi_comm.allgather(model_error)
+    if any(error is not None for error in errors):
+        if model is not None:
+            model.close()
+        raise RuntimeError(f"MPI model initialization failed: {errors}")
+    return model
+
+
+def _verify_emul2_candidate(
+    model,  # the candidate's live Cobaya model
+    route_settings,  # its Cobaya input
+    rank,  # MPI rank (rank zero prints the confirmation)
+):
+    """Check that the full EMUL2 candidate never falls back to CAMB.
+
+    The candidate must take distances from emulbaosn, P(k) and sigma8
+    from emulmps, r_drag from emulrdrag, and H0 as a direct input; no
+    CAMB theory may be present.
+
+    Arguments:
+      model = the candidate's live Cobaya model.
+      route_settings = its Cobaya input.
+      rank = MPI rank (rank zero prints the confirmation).
+
+    Returns:
+      nothing.
+
+    Raises:
+      ValueError naming the first quantity with another provider.
+    """
+    matter = model.theory["emulmps"]
+    if matter._use_camb or any(
+        type(theory).__module__.startswith("cobaya.theories.camb")
+        for theory in model.theory.values()
+    ):
+        raise ValueError(
+            "The EMUL2 comparison candidate resolved a CAMB backend",
         )
-        finite = np.isfinite(distances)
-        log_weights = loglikes["camb"] - loglikes["candidate"]
-        # Scored points: inside the emulator support and the sigma8 window.
-        scored = inside & ~outside_window
-        passed = finite & scored & (0.0 <= distances) & (distances < limit)
-        counts = _matter_emulator_score_counts(distances, scored, limit)
-        result_table = np.column_stack(
+    providers = model.provider.requirement_providers
+    expected = {
+        "comoving_radial_distance": "emulbaosn",
+        "Pk_interpolator": "emulmps",
+        "rdrag": "emulrdrag",
+    }
+    for quantity, theory in expected.items():
+        if providers.get(quantity) is not model.theory[theory]:
+            raise ValueError(
+                f"The EMUL2 candidate requires {theory} for {quantity}",
+            )
+    if "camb" in model.theory:
+        raise ValueError("The EMUL2 candidate must not contain CAMB")
+    if providers.get("sigma8_z", matter) is not matter:
+        raise ValueError(
+            "The EMUL2 candidate requires emulmps for sigma8_z",
+        )
+    if (
+        "sigma8" in route_settings["params"]
+            and "sigma8" not in matter.output_params
+    ):
+        raise ValueError(
+            "The EMUL2 candidate must report sigma8 from emulmps",
+        )
+    if "H0" not in model.parameterization.input_params():
+        raise ValueError(
+            "Supply H0 directly in the fixed vector comparison",
+        )
+    if 0 == rank:
+        print(
+            "EMUL2 candidate providers verified: emulbaosn distance, "
+            "emulmps P(k) and sigma8, emulrdrag, direct H0",
+            flush=True,
+        )
+
+
+def _route_precision(
+    settings,  # MatterEmulatorCheckSettings of this call
+    run,  # _PriorCheckRun with output filled
+    reference_precision,  # precision of the first route, or None
+):
+    """Read the native precision and check it against the saved one.
+
+    The first route saves precision.npy, or compares with it on a
+    resume; the second route must read the same matrix.
+
+    Arguments:
+      settings = MatterEmulatorCheckSettings of this call.
+      run = _PriorCheckRun with output filled.
+      reference_precision = precision of the first route, or None.
+
+    Returns:
+      (precision, reference_precision): this route's precision and the
+      reference precision [n_data, n_data].
+
+    Raises:
+      RuntimeError on every rank when any rank read another precision.
+    """
+    import numpy as np
+
+    output = run.output
+    precision = np.asarray(settings.get_precision())
+    precision_error = None
+    try:
+        if reference_precision is None:
+            reference_precision = precision.copy()
+            if 0 == run.rank:
+                if (output / "precision.npy").exists():
+                    np.testing.assert_array_equal(
+                        np.load(output / "precision.npy"),
+                        precision,
+                    )
+                else:
+                    np.save(file=output / "precision.npy", arr=precision)
+        else:
+            np.testing.assert_array_equal(precision, reference_precision)
+    except Exception as error:
+        precision_error = f"{type(error).__name__}: {error}"
+    errors = [precision_error]
+    if settings.mpi_comm is not None:
+        errors = settings.mpi_comm.allgather(precision_error)
+    if any(error is not None for error in errors):
+        raise RuntimeError(f"Saved/native precision differs: {errors}")
+    return precision, reference_precision
+
+
+def _resume_route(
+    settings,  # MatterEmulatorCheckSettings of this call
+    run,  # _PriorCheckRun with output and n_models filled
+    route,  # "camb" or "candidate"
+    n_data,  # length of a prediction (the precision size)
+):
+    """Load one route's checkpoint, or start an empty one.
+
+    A row is done when its completion flag is set; without a flag file,
+    a row with a finite vector and likelihood counts as done. Rank zero
+    reads the files and sends the arrays to every rank.
+
+    Arguments:
+      settings = MatterEmulatorCheckSettings of this call.
+      run = _PriorCheckRun with output and n_models filled.
+      route = "camb" or "candidate".
+      n_data = length of a prediction (the precision size).
+
+    Returns:
+      (rows, loglike_rows, sigma8_rows, done): predictions [n_models,
+      n_data], log-likelihoods [n_models], CAMB sigma8 [n_models] (NaN
+      when not evaluated) and completion flags [n_models].
+
+    Raises:
+      ValueError on every rank when a saved array has another shape.
+    """
+    import numpy as np
+
+    output = run.output
+    n_models = run.n_models
+    rows = np.full((n_models, n_data), np.nan)
+    loglike_rows = np.full(n_models, np.nan)
+    # sigma8 of each CAMB reference evaluation (NaN when not evaluated)
+    sigma8_rows = np.full(n_models, np.nan)
+    done = np.zeros(n_models, dtype=bool)
+    resume_error = None
+    if 0 == run.rank:
+        try:
+            vector_path = output / f"{route}_vectors.npy"
+            loglike_path = output / f"{route}_loglikes.npy"
+            done_path = output / f"{route}_done.npy"
+            sigma8_path = output / f"{route}_sigma8.npy"
+            if "camb" == route and sigma8_path.exists():
+                sigma8_rows = np.load(sigma8_path)
+                if sigma8_rows.shape != (n_models,):
+                    raise ValueError(
+                        "Saved CAMB sigma8 values have another shape.",
+                    )
+            if vector_path.exists() and loglike_path.exists():
+                saved_rows = np.load(vector_path)
+                saved_loglikes = np.load(loglike_path)
+                if (
+                    saved_rows.shape != rows.shape
+                        or saved_loglikes.shape != loglike_rows.shape
+                ):
+                    raise ValueError(
+                        "Saved comparison checkpoint has another shape.",
+                    )
+                rows, loglike_rows = saved_rows, saved_loglikes
+                done = (np.all(np.isfinite(rows), axis=1)
+                        & np.isfinite(loglike_rows))
+                if done_path.exists():
+                    saved_done = np.load(done_path)
+                    if saved_done.shape != done.shape:
+                        raise ValueError(
+                            "Saved completion flags have another shape.",
+                        )
+                    done = saved_done.astype(bool)
+        except Exception as error:
+            resume_error = f"{type(error).__name__}: {error}"
+    if settings.mpi_comm is not None:
+        resume_error = settings.mpi_comm.bcast(resume_error, root=0)
+        (
+            rows,
+            loglike_rows,
+            sigma8_rows,
+            done,
+        ) = settings.mpi_comm.bcast(
+            (
+                rows,
+                loglike_rows,
+                sigma8_rows,
+                done,
+            ),
+            root=0,
+        )
+    if resume_error is not None:
+        raise ValueError(resume_error)
+    return rows, loglike_rows, sigma8_rows, done
+
+
+def _evaluate_route_point(
+    settings,  # MatterEmulatorCheckSettings of this call
+    run,  # _PriorCheckRun with the point fields filled
+    route,  # "camb" or "candidate"
+    model,  # the route's live Cobaya model
+    likelihood,  # its project likelihood
+    n_data,  # length of a prediction (the precision size)
+    inside,  # boolean array, True inside the EMUL2 support
+    support_reasons,  # per point, the support cuts it fails
+    outside_window,  # boolean array outside the sigma8 window (candidate)
+    camb_sigma8,  # CAMB sigma8 per point (candidate)
+    job,  # the tuple (point index,)
+):
+    """Evaluate one route at one point and return its row of the checkpoint.
+
+    A point outside the EMUL2 support, or (candidate route) outside the
+    sigma8 window, is not evaluated. A failure is kept as a NaN row:
+    never reuse a previous vector, redraw a point, or count a rejection
+    as a pass. The saved vector is scored again through the same
+    likelihood; a disagreement means the repeated getter changed state,
+    and such a row is invalid, not an emulator accuracy result.
+
+    Arguments:
+      settings = MatterEmulatorCheckSettings of this call.
+      run = _PriorCheckRun with the point fields filled.
+      route = "camb" or "candidate".
+      model = the route's live Cobaya model.
+      likelihood = its project likelihood.
+      n_data = length of a prediction (the precision size).
+      inside = boolean array [n_models], True inside the EMUL2 support.
+      support_reasons = per point, the support cuts it fails.
+      outside_window = boolean array [n_models] outside the sigma8
+        window; read by the candidate route only (None for CAMB).
+      camb_sigma8 = CAMB sigma8 per point; read by the candidate route
+        only (None for CAMB).
+      job = the tuple (point index,).
+
+    Returns:
+      (index, vector or None, log-likelihood, status message, sigma8):
+      sigma8 is read on the CAMB route with a window, else NaN.
+    """
+    import numpy as np
+
+    n_models = run.n_models
+    index = job[0]
+    point = run.points[index]
+    vector = None
+    loglike = np.nan
+    sigma8 = np.nan
+    if not inside[index]:
+        return (
+            index,
+            None,
+            loglike,
+            f"{route} cosmology {index + 1}/{n_models}: outside emulator "
+            f"support ({', '.join(support_reasons[index])}), not scored",
+            sigma8,
+        )
+    if "candidate" == route and outside_window[index]:
+        return (
+            index,
+            None,
+            loglike,
+            f"{route} cosmology {index + 1}/{n_models}: outside the sigma8 "
+            f"window (CAMB sigma8 {camb_sigma8[index]:.6g}), not scored",
+            sigma8,
+        )
+    try:
+        posterior = model.logposterior(params_values=point, cached=False)
+        if not np.isfinite(posterior.loglike):
+            raise ValueError(
+                "Nonfinite likelihood; no current prediction accepted.",
+            )
+        if hasattr(likelihood, "last_datavector"):
+            # The uncached posterior call just evaluated this
+            # vector, including any Python stochastic templates.
+            # Retain it without repeating expensive native setters.
+            vector = np.array(likelihood.last_datavector, copy=True)
+        else:
+            # to_input(dict) changes Cobaya's internal sampled
+            # ordering. Its canonical check prevents assigning
+            # values to the wrong names on the next evaluation.
+            inputs = model.parameterization.to_input(
+                sampled_params_values=model.parameterization.check_sampled(
+                    point,
+                ),
+            )
+            vector = np.asarray(likelihood.get_datavector(**inputs))
+        if 1 != vector.ndim or not np.all(np.isfinite(vector)):
+            raise ValueError("Prediction shape or finite-value check failed.")
+        # Re-score the saved vector through the same likelihood.
+        # A disagreement means the repeated getter changed state;
+        # such a row is invalid, not an emulator accuracy result.
+        repeated_loglike = likelihood.compute_logp(datavector=vector)
+        if not np.isclose(
+            a=repeated_loglike,
+            b=posterior.loglike,
+            rtol=1.e-12,
+            atol=1.e-8,
+        ):
+            raise ValueError(
+                "Saved prediction does not reproduce its likelihood.",
+            )
+        if settings.select_vector is not None:
+            vector = np.asarray(settings.select_vector(vector))
+        if vector.shape != (n_data,) or not np.all(
+            np.isfinite(vector),
+        ):
+            raise ValueError(
+                "Selected prediction does not match its precision.",
+            )
+        loglike = posterior.loglike
+        if "camb" == route and settings.sigma8_window is not None:
+            # sigma8 for the window; a failed read leaves NaN
+            # (scored) and never discards the vector
+            try:
+                derived = dict(
+                    zip(
+                        model.parameterization.derived_params(),
+                        posterior.derived,
+                    ),
+                )
+                sigma8 = float(derived["sigma8"])
+            except Exception:
+                sigma8 = np.nan
+        message = f"{route} cosmology {index + 1}/{n_models}: evaluated"
+    except Exception as error:
+        vector = None
+        loglike = np.nan
+        sigma8 = np.nan
+        # Keep the failed row as NaN. Never reuse a previous
+        # vector, redraw a point, or count a rejection as a pass.
+        message = f"{route} cosmology {index + 1}/{n_models}: FAILED {type(error).__name__}: {error}"
+    return (
+        index,
+        vector,
+        loglike,
+        message,
+        sigma8,
+    )
+
+
+def _save_route_round(
+    settings,  # MatterEmulatorCheckSettings of this call
+    run,  # _PriorCheckRun with output filled
+    route,  # "camb" or "candidate"
+    gathered,  # results of _evaluate_route_point (rank zero), else None
+    rows,  # predictions [n_models, n_data], updated in place
+    loglike_rows,  # log-likelihoods [n_models], updated in place
+    sigma8_rows,  # CAMB sigma8 [n_models], updated in place
+    done,  # completion flags [n_models], updated in place
+    status,  # open status.txt (rank zero) or a text buffer
+):
+    """Store one round's results and save the route's checkpoint (rank zero).
+
+    Side effects (rank zero): fills the rows of the arrays in place,
+    prints and appends each status message, and saves
+    <route>_vectors.npy, <route>_loglikes.npy, <route>_done.npy and,
+    for the CAMB route, camb_sigma8.npy.
+
+    Arguments:
+      settings = MatterEmulatorCheckSettings of this call.
+      run = _PriorCheckRun with output filled.
+      route = "camb" or "candidate".
+      gathered = results of _evaluate_route_point on rank zero (None
+        entries come from idle ranks), None on other ranks.
+      rows, loglike_rows, sigma8_rows, done = the checkpoint arrays,
+        updated in place.
+      status = open status.txt (rank zero) or a text buffer.
+
+    Returns:
+      nothing.
+
+    Raises:
+      RuntimeError on every rank when rank zero failed to save.
+    """
+    import numpy as np
+
+    output = run.output
+    checkpoint_error = None
+    if 0 == run.rank:
+        try:
+            for item in gathered:
+                if item is None:
+                    continue
+                (
+                    index,
+                    vector,
+                    loglike,
+                    message,
+                    sigma8,
+                ) = item
+                if vector is not None:
+                    rows[index] = vector
+                    loglike_rows[index] = loglike
+                    sigma8_rows[index] = sigma8
+                done[index] = True
+                print(message, flush=True)
+                status.write(message + "\n")
+            status.flush()
+            np.save(output / f"{route}_vectors.npy", rows)
+            np.save(output / f"{route}_loglikes.npy", loglike_rows)
+            np.save(output / f"{route}_done.npy", done)
+            if "camb" == route:
+                np.save(output / "camb_sigma8.npy", sigma8_rows)
+        except Exception as error:
+            checkpoint_error = f"{type(error).__name__}: {error}"
+    if settings.mpi_comm is not None:
+        checkpoint_error = settings.mpi_comm.bcast(checkpoint_error, root=0)
+    if checkpoint_error is not None:
+        raise RuntimeError(checkpoint_error)
+
+
+# ---------------------------------------------------------------------
+# Stage 5: records and plots
+# ---------------------------------------------------------------------
+
+
+def _write_comparison_records(
+    settings,  # MatterEmulatorCheckSettings of this call
+    run,  # _PriorCheckRun with the point fields and output filled
+    vectors,  # {route: predictions [n_models, n_data]}
+    loglikes,  # {route: log-likelihoods [n_models]}
+    reference_precision,  # native precision [n_data, n_data]
+    inside,  # boolean array, True inside the EMUL2 support
+    support_reasons,  # per point, the support cuts it fails
+    camb_sigma8,  # CAMB sigma8 [n_models]
+    outside_window,  # boolean array outside the sigma8 window
+    window_note,  # line recording the sigma8-window draws, or ""
+):
+    """Score every point and write the comparison records (rank zero).
+
+    The score of point k is the prediction distance
+    delta_chi2_k = r_k^T C^-1 r_k, with r_k = m_candidate - m_CAMB and
+    C^-1 the native precision. A point passes when it is scored (inside
+    the support and the window), finite, nonnegative and below limit.
+    likelihood_relevance.txt compares each point's CAMB likelihood with
+    the best saved point: prior draws include points that fit the data
+    very poorly, which matters before an error is read as relevant to
+    inference. That is neither a profile likelihood nor a marginalized
+    exclusion test.
+
+    Side effects:
+      writes distances.txt, likelihood_relevance.txt and summary.txt.
+
+    Arguments:
+      settings = MatterEmulatorCheckSettings of this call.
+      run = _PriorCheckRun with the point fields and output filled.
+      vectors = {route: predictions [n_models, n_data]}.
+      loglikes = {route: log-likelihoods [n_models]}.
+      reference_precision = native precision [n_data, n_data].
+      inside = boolean array [n_models], True inside the EMUL2 support.
+      support_reasons = per point, the support cuts it fails.
+      camb_sigma8 = CAMB sigma8 [n_models].
+      outside_window = boolean array [n_models] outside the window.
+      window_note = line recording the sigma8-window draws, or "".
+
+    Returns:
+      (summary, distances, finite, passed, scored, finite_reference):
+      the summary text so far, delta_chi2 [n_models], its finite mask,
+      the pass mask, the scored mask and the finite-CAMB-likelihood mask.
+    """
+    import numpy as np
+
+    output = run.output
+    n_models = run.n_models
+    limit = settings.limit
+    use_emulator_switch = settings.use_emulator_switch
+    sigma8_window = settings.sigma8_window
+    residuals = vectors["candidate"] - vectors["camb"]
+    # distances[i] = residuals[i] @ precision @ residuals[i], one
+    # quadratic form per point (einsum sums over j and k)
+    distances = np.einsum(
+        "ij,jk,ik->i",
+        residuals,
+        reference_precision,
+        residuals,
+    )
+    finite = np.isfinite(distances)
+    log_weights = loglikes["camb"] - loglikes["candidate"]
+    # Scored points: inside the emulator support and the sigma8 window.
+    scored = inside & ~outside_window
+    passed = finite & scored & (0.0 <= distances) & (distances < limit)
+    counts = _matter_emulator_score_counts(distances, scored, limit)
+    result_table = np.column_stack(
+        (
+            np.arange(n_models),
+            distances,
+            passed.astype(int),
+            log_weights,
+            inside.astype(int),
+            camb_sigma8,
+            (~outside_window).astype(int),
+        ),
+    )
+    # The diagnostic never passes or fails; its column says so.
+    verdict = (
+        "passes_strict_limit" if use_emulator_switch else "below_limit_diagnostic"
+    )
+    np.savetxt(
+        fname=output / "distances.txt",
+        X=result_table,
+        header=f"model_index delta_chi2 {verdict} log_L_CAMB_minus_log_L_emulator "
+               "inside_emulator_support CAMB_sigma8 inside_sigma8_window",
+    )
+    # Prior draws include points that fit the data very poorly. Compare their
+    # CAMB likelihoods with the best saved point before interpreting an error
+    # as relevant to inference. Each row supplies its nuisance coordinates.
+    # This is neither a profile likelihood nor a marginalized exclusion test.
+    fit_penalty = np.full(n_models, np.nan)
+    finite_reference = np.isfinite(loglikes["camb"])
+    if finite_reference.any():
+        best_loglike = np.max(loglikes["camb"][finite_reference])
+        fit_penalty[finite_reference] = -2.0 * (
+            loglikes["camb"][finite_reference] - best_loglike
+        )
+    np.savetxt(
+        fname=output / "likelihood_relevance.txt",
+        X=np.column_stack(
             (
                 np.arange(n_models),
+                loglikes["camb"],
+                fit_penalty,
                 distances,
-                passed.astype(int),
-                log_weights,
-                inside.astype(int),
-                camb_sigma8,
-                (~outside_window).astype(int),
             ),
+        ),
+        header="index logL_CAMB prescribed_nuisance_fit_penalty emulator_vector_error",
+    )
+    n_scored = counts["scored"]
+    if use_emulator_switch:
+        summary = f"{counts['passed']}/{n_scored} pass delta_chi2 < {limit}"
+    else:
+        summary = (
+            f"{counts['passed']}/{n_scored} below delta_chi2 < {limit} (diagnostic)"
         )
-        # The diagnostic never passes or fails; its column says so.
-        verdict = (
-            "passes_strict_limit" if use_emulator_switch else "below_limit_diagnostic"
+    summary += f"; {counts['nonfinite']} nonfinite\n"
+    if not inside.all():
+        failed_cuts = {}
+        for index in np.flatnonzero(~inside):
+            failed_cuts[int(index)] = support_reasons[index]
+        summary += (f"{int((~inside).sum())} outside emulator support, not scored: "
+                    f"model_index {np.flatnonzero(~inside).tolist()}, "
+                    f"failed cuts {failed_cuts} of {run.emul2_path.name}\n")
+    summary += window_note
+    if (
+        sigma8_window is not None
+            and (run.points_file is not None or outside_window.any())
+    ):
+        lower, upper = (float(value) for value in sigma8_window)
+        summary += (f"{int(outside_window.sum())} outside the sigma8 window "
+                    f"[{lower}, {upper}] (CAMB sigma8), not scored: "
+                    f"model_index {np.flatnonzero(outside_window).tolist()}\n")
+    if not use_emulator_switch:
+        summary = ("Diagnostic: matter-power-only error (CAMB background and sigma8); "
+                   "not a pass/fail. Compare with the full EMUL2 route.\n" + summary)
+    if counts["median"] is not None:
+        summary += (
+            f"median={counts['median']:.9g}; "
+            f"maximum={counts['maximum']:.9g}\n"
         )
-        np.savetxt(
-            fname=output / "distances.txt",
-            X=result_table,
-            header=f"model_index delta_chi2 {verdict} log_L_CAMB_minus_log_L_emulator "
-                   "inside_emulator_support CAMB_sigma8 inside_sigma8_window",
-        )
-        # Prior draws include points that fit the data very poorly. Compare their
-        # CAMB likelihoods with the best saved point before interpreting an error
-        # as relevant to inference. Each row supplies its nuisance coordinates.
-        # This is neither a profile likelihood nor a marginalized exclusion test.
-        fit_penalty = np.full(n_models, np.nan)
-        finite_reference = np.isfinite(loglikes["camb"])
-        if finite_reference.any():
-            best_loglike = np.max(loglikes["camb"][finite_reference])
-            fit_penalty[finite_reference] = -2.0 * (
-                loglikes["camb"][finite_reference] - best_loglike
-            )
-        np.savetxt(
-            fname=output / "likelihood_relevance.txt",
-            X=np.column_stack(
-                (
-                    np.arange(n_models),
-                    loglikes["camb"],
-                    fit_penalty,
-                    distances,
-                ),
-            ),
-            header="index logL_CAMB prescribed_nuisance_fit_penalty emulator_vector_error",
-        )
-        n_scored = counts["scored"]
-        if use_emulator_switch:
-            summary = f"{counts['passed']}/{n_scored} pass delta_chi2 < {limit}"
-        else:
-            summary = (
-                f"{counts['passed']}/{n_scored} below delta_chi2 < {limit} (diagnostic)"
-            )
-        summary += f"; {counts['nonfinite']} nonfinite\n"
-        if not inside.all():
-            failed_cuts = {
-                int(index): support_reasons[index]
-                for index in np.flatnonzero(~inside)
-            }
-            summary += (f"{int((~inside).sum())} outside emulator support, not scored: "
-                        f"model_index {np.flatnonzero(~inside).tolist()}, "
-                        f"failed cuts {failed_cuts} of {emul2_path.name}\n")
-        summary += window_note
-        if (
-            sigma8_window is not None
-                and (points_file is not None or outside_window.any())
-        ):
-            summary += (f"{int(outside_window.sum())} outside the sigma8 window "
-                        f"[{lower}, {upper}] (CAMB sigma8), not scored: "
-                        f"model_index {np.flatnonzero(outside_window).tolist()}\n")
-        if not use_emulator_switch:
-            summary = ("Diagnostic: matter-power-only error (CAMB background and sigma8); "
-                       "not a pass/fail. Compare with the full EMUL2 route.\n" + summary)
-        if counts["median"] is not None:
-            summary += (
-                f"median={counts['median']:.9g}; "
-                f"maximum={counts['maximum']:.9g}\n"
-            )
-        for threshold in (
-            0.2,
-            0.5,
-            1.0,
-            4.0,
-        ):
-            count = counts["below"][threshold]
-            summary += f"delta_chi2 < {threshold}: {count}/{n_scored}\n"
-        summary += f"delta_chi2 >= 4: {counts['at_least_four']}/{n_scored}\n"
-        (output / "summary.txt").write_text(summary)
-    focused_failed = 0
+    for threshold in (
+        0.2,
+        0.5,
+        1.0,
+        4.0,
+    ):
+        count = counts["below"][threshold]
+        summary += f"delta_chi2 < {threshold}: {count}/{n_scored}\n"
+    summary += f"delta_chi2 >= 4: {counts['at_least_four']}/{n_scored}\n"
+    (output / "summary.txt").write_text(summary)
+    return summary, distances, finite, passed, scored, finite_reference
+
+
+def _focused_table_input(
+    settings,  # MatterEmulatorCheckSettings of this call
+    run,  # _PriorCheckRun of this call
+):
+    """Check the focused table before its comparison runs (rank zero).
+
+    The focused sample must hold focused_models rows, 13 inside the joint
+    68% Fisher region and 12 between 68% and 95%. A saved reference
+    folder defines the region (reference.json, bounded covariance); a
+    table drawn in this run carries the record of
+    draw_matter_emulator_focused_points (focused_selection.json).
+
+    Arguments:
+      settings = MatterEmulatorCheckSettings of this call.
+      run = _PriorCheckRun of this call.
+
+    Returns:
+      (local_input, setup_error), the same on every rank: the focused
+      table to compare, or None (no table, or a failed check), and the
+      reason the check failed, or None.
+    """
+    from pathlib import Path
+
+    import numpy as np
+
     local_input = None
     setup_error = None
-    if 0 == rank and 0 < focused_models and local_points_file is not None:
+    if (0 == run.rank and 0 < settings.focused_models
+            and settings.local_points_file is not None):
         try:
-            local_input = local_points_file
+            local_input = settings.local_points_file
             supplied = np.atleast_1d(np.genfromtxt(local_input, names=True))
-            if len(supplied) != focused_models:
+            if len(supplied) != settings.focused_models:
                 raise ValueError("Focused table row count differs from focused_models.")
+            # The focused sample must hold 13 rows inside the joint 68%
+            # Fisher region and 12 between 68% and 95%. A saved reference
+            # folder defines the region (reference.json, bounded
+            # covariance); a table drawn in this run carries the record
+            # of draw_matter_emulator_focused_points.
+            folder = Path(local_input).parent
+            if (folder / "reference.json").is_file():
+                check_reference_focused_table(table=local_input, reference=folder)
+            else:
+                import json
+
+                selection_path = folder / "focused_selection.json"
+                if not selection_path.is_file():
+                    raise ValueError(
+                        f"{local_input}: no reference.json or focused_selection.json "
+                        "next to the focused table defines its Fisher region.",
+                    )
+                selection = json.loads(selection_path.read_text())
+                if ((FOCUSED_INNER, FOCUSED_SHELL)
+                        != (selection["inner_count"], selection["shell_count"])
+                        or FOCUSED_INNER != sum(selection["inner"])):
+                    raise ValueError(
+                        f"{selection_path}: the focused sample needs "
+                        f"{FOCUSED_INNER} inner and {FOCUSED_SHELL} shell rows.",
+                    )
         except Exception as error:
             local_input = None
             setup_error = f"{type(error).__name__}: {error}"
-    if mpi_comm is not None:
-        local_input, setup_error = mpi_comm.bcast((local_input, setup_error), root=0)
-    if setup_error is None and local_input is not None:
-        focused_failed = run_matter_emulator_prior_check(
-            project=project,
-            configuration=configuration,
-            get_precision=get_precision,
-            points_file=local_input,
-            output_dir=output / "local",
-            limit=limit,
-            advisory=advisory,
-            candidate_extra_args=candidate_extra_args,
-            use_emulator_switch=use_emulator_switch,
-            select_vector=select_vector,
-            focused_models=0,
-            mpi_comm=mpi_comm,
-            get_model=get_model,
-            matter_theory=matter_theory,
-            run_jobs=run_jobs,
-            emulator_code_dir=code_dir,
-            emulator_data_dir=data_dir,
-            sigma8_window=sigma8_window,
+    if settings.mpi_comm is not None:
+        local_input, setup_error = settings.mpi_comm.bcast(
+            (local_input, setup_error),
+            root=0,
         )
-    result = None
-    if 0 == rank:
-        if setup_error is not None:
-            summary += f"Focused setup FAILED {setup_error}\n"
-        elif local_input is not None:
-            summary += f"Focused comparison: {focused_models} points; see local/summary.txt.\n"
-        elif focused_models:
-            summary += "Focused table unavailable; only the supplied broad points were compared.\n"
-        summary += reference_note + "\n"
-        contour_file = output / "fisher" / "contours.json"
-        if reference is not None and reference.get("contours") is not None:
-            try:
-                plot_start = perf_counter()
-                contour_file.parent.mkdir(exist_ok=True)
-                _write_matter_emulator_json(contour_file, reference["contours"])
-                plot_matter_emulator_fisher(
-                    output=contour_file.parent,
-                    points_file=output / "points.txt",
-                    distances_file=output / "distances.txt",
-                    project_name=project.name if project_name is None else project_name,
-                    local_points_file=output / "local/points.txt"
-                        if local_input is not None else None,
-                    local_distances_file=output
-                        / "local/distances.txt" if local_input is not None else None,
-                )
-                print(
-                    f"Saved Fisher contour replot: {perf_counter() - plot_start:.3f} s.",
-                    flush=True,
-                )
-            except Exception as error:
-                summary += f"Fisher plot unavailable: {type(error).__name__}: {error}\n"
-        complete = _matter_emulator_reference_complete(
-            scored,
-            finite_reference,
-            camb_sigma8,
-            sigma8_window,
-        )
-        if not complete.all():
-            summary += (f"Incomplete reference: {int(complete.sum())}/{n_models} "
-                        f"requested rows eligible; missing indices "
-                        f"{np.flatnonzero(~complete).tolist()}.\n")
-        any_candidate = np.any(complete & finite & (0.0 <= distances))
-        if not any_candidate:
-            summary += "No eligible finite nonnegative prediction distances.\n"
-        calculation_failed = bool(
-            setup_error or focused_failed or not complete.all() or not any_candidate
-        )
-        (output / "summary.txt").write_text(summary)
-        print(summary, flush=True)
-        # The matter-power-only diagnostic reports errors but never fails on them.
-        if advisory or not use_emulator_switch:
-            result = int(calculation_failed)
-        else:
-            result = (
-                int((~(passed & complete)).sum())
-                    + int(setup_error is not None) + focused_failed
-            )
-    return result if mpi_comm is None else mpi_comm.bcast(result, root=0)
+    return local_input, setup_error
 
 
-def draw_matter_emulator_focused_points(
-    output,  # Fisher directory containing bounded_samples.npz
-    n_models=25,  # number of additional parameter points
-    seed=10137,  # random seed for weighted sampling without replacement
-    base_point=None,  # benchmark values for coordinates omitted from the Fisher
-    support_example=None,  # matched EMUL2 YAML with exact emulator_* priors
-    support_info=None,  # benchmark configuration for fixed support coordinates
-    destination=None,  # output folder; defaults to the Fisher directory
-    window_check=None,  # callable testing exact CAMB sigma8 at one joint point
-    window_label=None,  # human-readable CAMB window for the provenance text
+def _finish_comparison(
+    settings,  # MatterEmulatorCheckSettings of this call
+    run,  # _PriorCheckRun of this call
+    scores,  # the tuple _write_comparison_records returns
+    camb_sigma8,  # CAMB sigma8 [n_models]
+    reference,  # saved Fisher reference, or None
+    reference_note,  # its quality note or unavailability reason
+    local_input,  # focused table that was compared, or None
+    setup_error,  # reason the focused check failed, or None
+    focused_failed,  # failures of the focused comparison
 ):
-    """Save parameter draws from a validated bounded CAMB Fisher calculation.
+    """Draw the figure, close the summary and return the verdict (rank zero).
 
-    Sample the full weighted Fisher distribution and retain cosmological and
-    nuisance coordinates together. Their correlations determine which joint
-    physical points are tested by both theories. A given archive, matched
-    support example and seed fix the draw. Sampling uses no emulator errors
-    or observed-data fit scores.
-    These are local Fisher draws, not samples from an inferred posterior.
+    The figure (plot_matter_emulator_fisher) needs the saved reference's
+    contours; a failed figure is reported in the summary, never raised.
+    The comparison is incomplete when a requested row has no eligible
+    CAMB reference (_matter_emulator_reference_complete) or no
+    candidate distance is finite and nonnegative.
+
+    Side effects:
+      writes fisher/contours.json and the figure (with a reference),
+      rewrites summary.txt and prints it.
 
     Arguments:
-      output = Fisher directory containing bounded_samples.npz.
-      n_models = number of additional parameter points.
-      seed = random seed for weighted sampling without replacement.
-      base_point = benchmark coordinates for parameters absent from the Fisher.
-      support_example = matched EMUL2 example whose emulator_* priors define support.
-      support_info = benchmark configuration for fixed cut coordinates.
-      destination = optional output directory for the new table and definition.
-      window_check = optional exact CAMB sigma8 eligibility test for each draw.
-      window_label = description of the exact CAMB window when it is checked.
+      settings = MatterEmulatorCheckSettings of this call.
+      run = _PriorCheckRun of this call.
+      scores = (summary, distances, finite, passed, scored,
+        finite_reference) of _write_comparison_records.
+      camb_sigma8 = CAMB sigma8 [n_models].
+      reference = saved Fisher reference, or None.
+      reference_note = its quality note or unavailability reason.
+      local_input = focused table that was compared, or None.
+      setup_error = reason the focused check failed, or None.
+      focused_failed = failures of the focused comparison.
+
     Returns:
-      path of focused_points.txt; the file contains named parameter columns.
+      with advisory or the diagnostic, 1 for an incomplete calculation
+      else 0; otherwise the number of rows that did not pass, plus one
+      for a failed focused check, plus the focused failures.
+    """
+    from time import perf_counter
+
+    import numpy as np
+
+    (
+        summary,
+        distances,
+        finite,
+        passed,
+        scored,
+        finite_reference,
+    ) = scores
+    output = run.output
+    n_models = run.n_models
+    if setup_error is not None:
+        summary += f"Focused setup FAILED {setup_error}\n"
+    elif local_input is not None:
+        summary += (
+            f"Focused comparison: {settings.focused_models} points; "
+            "see local/summary.txt.\n"
+        )
+    elif settings.focused_models:
+        summary += "Focused table unavailable; only the supplied broad points were compared.\n"
+    summary += reference_note + "\n"
+    contour_file = output / "fisher" / "contours.json"
+    if reference is not None and reference.get("contours") is not None:
+        try:
+            plot_start = perf_counter()
+            contour_file.parent.mkdir(exist_ok=True)
+            _write_matter_emulator_json(contour_file, reference["contours"])
+            project_name = settings.project_name
+            if project_name is None:
+                project_name = run.project.name
+            local_points = None
+            local_distances = None
+            if local_input is not None:
+                local_points = output / "local/points.txt"
+                local_distances = output / "local/distances.txt"
+            plot_matter_emulator_fisher(
+                output=contour_file.parent,
+                points_file=output / "points.txt",
+                distances_file=output / "distances.txt",
+                project_name=project_name,
+                local_points_file=local_points,
+                local_distances_file=local_distances,
+                pairs=settings.plot_pairs,
+            )
+            print(
+                f"Saved Fisher contour replot: {perf_counter() - plot_start:.3f} s.",
+                flush=True,
+            )
+        except Exception as error:
+            summary += f"Fisher plot unavailable: {type(error).__name__}: {error}\n"
+    complete = _matter_emulator_reference_complete(
+        scored,
+        finite_reference,
+        camb_sigma8,
+        settings.sigma8_window,
+    )
+    if not complete.all():
+        summary += (f"Incomplete reference: {int(complete.sum())}/{n_models} "
+                    f"requested rows eligible; missing indices "
+                    f"{np.flatnonzero(~complete).tolist()}.\n")
+    any_candidate = np.any(complete & finite & (0.0 <= distances))
+    if not any_candidate:
+        summary += "No eligible finite nonnegative prediction distances.\n"
+    calculation_failed = bool(
+        setup_error or focused_failed or not complete.all() or not any_candidate
+    )
+    (output / "summary.txt").write_text(summary)
+    print(summary, flush=True)
+    # The matter-power-only diagnostic reports errors but never fails on them.
+    if settings.advisory or not settings.use_emulator_switch:
+        return int(calculation_failed)
+    return (
+        int((~(passed & complete)).sum())
+            + int(setup_error is not None) + focused_failed
+    )
+
+
+def bounded_fisher_summary(
+    fisher_dir,  # folder with fisher.npz and bounded_samples.npz of one calibration
+):
+    """Return the Fisher summary of a fresh calibration (center, covariance, bounds).
+
+    The summary defines the focused region, exactly as a saved reference
+    folder does (common.load_reference_focused_summary): the Fisher
+    center and the covariance of the Fisher Gaussian restricted to the
+    prior bounds. The covariance is the weighted covariance of the
+    bounded samples, with the formula freeze_matter_emulator_reference
+    writes to bounded_covariance.txt (rows of positive weight only).
+
+    Arguments:
+      fisher_dir = folder with fisher.npz and bounded_samples.npz.
+
+    Returns:
+      dict with "names", "center", "covariance", "lower", "upper"
+      (float64 arrays in the Fisher name order).
+
+    Raises:
+      ValueError when the bounded sampling did not converge, the two
+      files name different coordinates, too few samples have a positive
+      weight for a covariance, or a positively weighted sample is
+      nonfinite.
     """
     from pathlib import Path
     import numpy as np
 
-    output = Path(output)
-    destination = output if destination is None else Path(destination)
+    fisher_dir = Path(fisher_dir)
+    with np.load(fisher_dir / "fisher.npz") as record:
+        names = record["names"].tolist()
+        center = record["center"].astype(np.float64)
+        lower = record["lower"].astype(np.float64)
+        upper = record["upper"].astype(np.float64)
+    with np.load(fisher_dir / "bounded_samples.npz") as samples:
+        if not bool(samples["sampling_valid"]):
+            raise ValueError("The saved bounded Fisher contour is unresolved.")
+        if samples["names"].tolist() != names:
+            raise ValueError(
+                f"{fisher_dir}: fisher.npz and bounded_samples.npz names differ.",
+            )
+        weights = samples["weights"]
+        # a NaN weight compares False, so it is left out with the zero
+        # and negative weights
+        positive = 0 < weights
+        count = int(np.count_nonzero(positive))
+        # a covariance of d coordinates needs more than d weighted rows;
+        # with fewer it is singular and no Gaussian proposal exists
+        if count <= len(names):
+            raise ValueError(
+                f"Too few positively weighted bounded Fisher samples in {fisher_dir}: "
+                f"{count} for a covariance of {len(names)} coordinates; rerun the "
+                "bounded sampling with a larger sample power.",
+            )
+        values = samples["values"][positive]
+        if not np.all(np.isfinite(values)):
+            raise ValueError(
+                f"{fisher_dir}: a positively weighted bounded Fisher sample is "
+                "nonfinite, so the covariance is undefined; rerun the bounded "
+                "sampling.",
+            )
+        normalized = weights[positive] / weights[positive].sum()
+    centered = values - normalized @ values
+    covariance = centered.T @ (normalized[:, None] * centered)
+    return {
+        "names": names,
+        "center": center,
+        "covariance": covariance,
+        "lower": lower,
+        "upper": upper,
+    }
+
+
+# The analysis box of the focused draws, as the text of the draw record:
+# {parameter name: its cut}. A cut applies only to a name the drawn point
+# carries (a Fisher coordinate or a benchmark value); the checks
+# themselves are written out in check_row below.
+FOCUSED_ANALYSIS_BOX = {
+    "omegam": "0.2 < Omega_m < 0.475",
+    "ns": "0.89 <= ns <= 1.04",
+    "As_1e9": "1e9 As <= 3.5",
+}
+
+
+def draw_matter_emulator_focused_points(
+    summary,  # Fisher summary: names, center, covariance, lower, upper
+    destination,  # folder receiving the table and its records
+    seed=10137,  # seed of the Gaussian proposals of the focused draw
+    base_point=None,  # benchmark values for coordinates omitted from the Fisher
+    prior_info=None,  # benchmark Cobaya configuration whose hard priors apply
+    support_example=None,  # matched EMUL2 YAML with exact emulator_* priors
+    support_info=None,  # benchmark configuration for fixed support coordinates
+    window_check=None,  # callable testing exact CAMB sigma8 at one joint point
+    window_label=None,  # human-readable CAMB window for the provenance text
+):
+    """Save the focused draws of a Fisher summary: 13 inner and 12 shell rows.
+
+    The focused region is defined by the Fisher center and covariance
+    only (summary; for a saved reference, reference.json and
+    bounded_covariance.txt). The draw is the shared draw_focused_rows
+    (common.py) with the Gaussian proposal of the matched w0wa bank:
+    row = center + L g, with L the Cholesky factor of the covariance and
+    g standard normals, so r2 = g.g sorts each proposal into the inner
+    group (inside the joint 68% region) or the shell group (between 68%
+    and 95%). Seeded proposals make the table a function of the summary,
+    the cuts and the seed.
+
+    A proposal must pass, in this order (the reason names are counted in
+    focused_selection.json):
+      "bounds"             the Fisher prior bounds (summary lower/upper);
+      "analysis_box"       0.2 < Omega_m < 0.475, 0.89 <= ns <= 1.04,
+                           1e9 As <= 3.5 (FOCUSED_ANALYSIS_BOX), each
+                           for a name the point carries; a warning is
+                           printed when it carries none of them;
+      "baryon_density"     Omega_b h^2 < 0.035 (fixed omegab or H0 taken
+                           from base_point);
+      "prior"              the hard priors of prior_info (Cobaya),
+                           external cuts included;
+      "emul2_support"      the matched EMUL2 support caps;
+      "camb_sigma8_window" CAMB sigma8 inside the window (the expensive
+                           check, run only for a proposal whose group
+                           still has room).
+    Selection never uses emulator errors or observed-data fit scores.
+    These are local Fisher draws, not samples from an inferred posterior.
+
+    Arguments:
+      summary = dict with "names", "center", "covariance", "lower",
+                "upper" (load_reference_focused_summary or
+                bounded_fisher_summary).
+      destination = folder receiving the table and its records.
+      seed = seed of the Gaussian proposals.
+      base_point = benchmark coordinates for parameters absent from the Fisher.
+      prior_info = benchmark Cobaya configuration whose hard priors apply.
+      support_example = matched EMUL2 example whose emulator_* priors define support.
+      support_info = benchmark configuration for fixed cut coordinates.
+      window_check = optional exact CAMB sigma8 test of one joint point
+                     (True inside the window).
+      window_label = description of the exact CAMB window when it is checked.
+
+    Returns:
+      path of focused_points.txt; the file contains named parameter columns
+      (all base_point names when base_point is given, else the Fisher names).
+
+    Side effects:
+      Writes focused_points.txt, focused_definition.txt and
+      focused_selection.json (seed, limits, group flags, r2, proposal
+      numbers, rejections) in destination.
+
+    Raises:
+      ValueError for inconsistent arguments, or a walk that cannot fill
+      both groups (draw_focused_rows).
+    """
+    from pathlib import Path
+    import json
+    import numpy as np
+    from .common import draw_focused_rows
+
+    destination = Path(destination)
     if (support_example is None) != (support_info is None):
         raise ValueError("EMUL2 support example and benchmark info must be supplied together.")
     if support_example is not None and base_point is None:
         raise ValueError("EMUL2 support filtering needs the full benchmark point.")
-    if not isinstance(n_models, int) or 1 > n_models:
-        raise ValueError(
-            "The focused sample must contain a positive integer number of points.",
-        )
-    with np.load(file=output / "bounded_samples.npz") as record:
-        if not bool(record["sampling_valid"]):
-            raise ValueError("Focused draws require converged bounded Fisher sampling.")
-        names = record["names"].tolist()
-        values = record["values"].copy()
-        weights = record["weights"].copy()
-        lower = record["lower"]
-        upper = record["upper"]
-        valid = np.all(np.isfinite(values), axis=1)
-        valid &= np.all((values >= lower) & (values <= upper), axis=1)
-        valid &= np.isfinite(weights) & (0.0 < weights)
-        rejected_bounds_or_weights = int(len(values) - np.count_nonzero(valid))
-        baryon_allowed = _emulator_baryon_sample_mask(
-            names,
-            values,
-            record,
-        )
-        rejected_baryon = int(np.count_nonzero(
-            valid & np.logical_not(baryon_allowed)
-        ))
-        valid &= baryon_allowed
-        before_analysis = int(np.count_nonzero(valid))
-        if "omegam" in names:
-            omega_m = values[:, names.index("omegam")]
-            valid &= (0.2 < omega_m) & (0.475 > omega_m)
-        if "ns" in names:
-            tilt = values[:, names.index("ns")]
-            valid &= (0.89 <= tilt) & (1.04 >= tilt)
-        if "As_1e9" in names:
-            valid &= 3.5 >= values[:, names.index("As_1e9")]
-    rejected_analysis_box = before_analysis - int(np.count_nonzero(valid))
-    cuts = {}
-    before_support = int(np.count_nonzero(valid))
-    if support_example is not None:
-        candidate_indices = np.flatnonzero(valid)
-        support_valid = np.zeros(len(values), dtype=bool)
-        for start in range(0, len(candidate_indices), 4096):
-            indices = candidate_indices[start:start + 4096]
-            points = [
-                base_point | dict(zip(names, values[index], strict=True))
-                for index in indices
-            ]
-            inside, cuts = _matter_emulator_support(
-                support_example,
-                points,
-                support_info,
-            )
-            support_valid[indices] = inside
-        valid &= support_valid
-    rejected_emul2_support = before_support - int(np.count_nonzero(valid))
-    if np.count_nonzero(valid) < n_models:
-        raise ValueError(
-            "Too few bounded Fisher samples for the requested focused points.",
-        )
-    archive_indices = np.flatnonzero(valid)
-    values = values[valid]
-    weights = weights[valid]
-    weights /= np.sum(weights)
-    random = np.random.default_rng(seed=seed)
-    selected = random.choice(
-        a=len(values),
-        size=n_models,
-        replace=False,
-        p=weights,
-    )
-    window_discarded = 0
-    if window_check is not None:
-        if not window_label:
-            raise ValueError("A focused CAMB window check needs a provenance label.")
-        used = np.zeros(len(values), dtype=bool)
-        used[selected] = True
-
-        def as_point(index):
-            row = dict(zip(names, values[index], strict=True))
-            return base_point | row if base_point is not None else row
-
-        for position, index in enumerate(selected):
-            if window_check(as_point(index)):
-                continue
-            window_discarded += 1
-            for _ in range(20 * n_models):
-                available = weights.copy()
-                available[used] = 0.0
-                total = float(np.sum(available))
-                if total <= 0.0:
-                    raise ValueError("No remaining bounded Fisher draws for CAMB window.")
-                replacement = int(random.choice(
-                    a=len(values),
-                    size=None,
-                    p=available / total,
-                ))
-                used[replacement] = True
-                if window_check(as_point(replacement)):
-                    selected[position] = replacement
-                    break
-                window_discarded += 1
-            else:
-                raise ValueError("Too few focused Fisher draws inside CAMB window.")
-    rows = values[selected]
-    columns = names
+    if window_check is not None and not window_label:
+        raise ValueError("A focused CAMB window check needs a provenance label.")
+    names = list(summary["names"])
+    center = np.asarray(summary["center"], dtype=np.float64)
+    lower = np.asarray(summary["lower"], dtype=np.float64)
+    upper = np.asarray(summary["upper"], dtype=np.float64)
+    root = np.linalg.cholesky(np.asarray(summary["covariance"], dtype=np.float64))
+    if base_point is not None and not set(names).issubset(base_point):
+        raise ValueError("Fisher columns are missing from the benchmark point.")
+    # the analysis-box cuts that apply: those of the names a drawn point
+    # carries (the Fisher names and, when given, the benchmark names)
+    point_names = list(names)
     if base_point is not None:
-        if not set(names).issubset(base_point):
-            raise ValueError("Fisher columns are missing from the benchmark point.")
+        point_names = list(base_point)
+    box_cuts = []
+    for name, cut in FOCUSED_ANALYSIS_BOX.items():
+        if name in point_names:
+            box_cuts.append(cut)
+    box_text = "no analysis box"
+    if box_cuts:
+        box_text = ", ".join(box_cuts)
+    else:
+        print(
+            f"Warning: the focused points carry none of {list(FOCUSED_ANALYSIS_BOX)}; "
+            "no analysis-box cut applies to the draw.",
+            flush=True,
+        )
+    prior = None
+    if prior_info is not None:
+        from cobaya.parameterization import Parameterization
+        from cobaya.prior import Prior
+
+        prior = Prior(
+            parameterization=Parameterization(info_params=prior_info["params"]),
+            info_prior=prior_info.get("prior"),
+        )
+
+    def as_point(row):
+        # the full benchmark point with the Fisher coordinates of row
+        point = dict(zip(names, row, strict=True))
+        if base_point is not None:
+            point = base_point | point
+        return point
+
+    window_rejections = [0]
+    window_budget = 20 * (FOCUSED_INNER + FOCUSED_SHELL)
+
+    def check_row(row):
+        # "" when the row passes every cut, else the name of the first cut
+        # it fails (the order of the docstring)
+        if np.any(row < lower) or np.any(row > upper):
+            return "bounds"
+        point = as_point(row)
+        if "omegam" in point and not 0.2 < point["omegam"] < 0.475:
+            return "analysis_box"
+        if "ns" in point and not 0.89 <= point["ns"] <= 1.04:
+            return "analysis_box"
+        if "As_1e9" in point and not point["As_1e9"] <= 3.5:
+            return "analysis_box"
+        if "omegab" in point and "H0" in point:
+            if not _emulator_baryon_density_allowed(point["omegab"], point["H0"]):
+                return "baryon_density"
+        if prior is not None:
+            # the sampled values in the Cobaya prior order
+            sampled = []
+            for name in prior.params:
+                sampled.append(point[name])
+            if not np.isfinite(prior.logps(x=np.asarray(sampled))).all():
+                return "prior"
+        if support_example is not None:
+            inside, _ = _matter_emulator_support(support_example, [point], support_info)
+            if not inside[0]:
+                return "emul2_support"
+        if window_check is not None and not window_check(point):
+            window_rejections[0] += 1
+            if window_rejections[0] > window_budget:
+                raise ValueError("Too few focused Fisher draws inside CAMB window.")
+            return "camb_sigma8_window"
+        return ""
+
+    drawn = draw_focused_rows(
+        proposal={
+            "kind": "gaussian",
+            "center": center,
+            "root": root,
+            "root_of": "covariance",
+        },
+        check_row=check_row,
+        seed=seed,
+    )
+
+    # Write the table, its definition and the selection record.
+    columns = names
+    rows = drawn["rows"]
+    if base_point is not None:
         columns = sorted(base_point)
         result = []
         for row in rows:
-            point = base_point | dict(zip(names, row, strict=True))
+            point = as_point(row)
             result.append([point[name] for name in columns])
         rows = result
     destination.mkdir(parents=True, exist_ok=True)
@@ -3055,40 +5045,34 @@ def draw_matter_emulator_focused_points(
         X=rows,
         header=" ".join(columns),
     )
-    support_note = (
-        f"Matched EMUL2 support cuts before weighted selection: {sorted(cuts)}.\n"
-        if support_example is not None else "No EMUL2 support filter requested.\n"
-    )
-    window_note = (
-        f"{window_label}; discarded {window_discarded} weighted candidates.\n"
-        if window_check is not None else "No CAMB sigma8 window requested.\n"
-    )
+    cuts = []
+    if support_example is not None:
+        cuts = sorted(_matter_emulator_support(support_example, [], support_info)[1])
     (destination / "focused_definition.txt").write_text(
-        f"Weighted bounded Fisher draws; count={n_models}; seed={seed}.\n"
-        "Joint cosmology and nuisance draws from the bounded Fisher Gaussian.\n"
-        "0.2 < Omega_m < 0.475; 0.89 <= ns <= 1.04; 1e9 As <= 3.5; "
-        "omegabh2 < 0.035; no selection on emulator error.\n"
-        f"{support_note}"
-        f"{window_note}"
-        f"Bounded sample SHA-256: {sha256_of(output / 'bounded_samples.npz')}.\n"
+        f"Gaussian Fisher draws; {FOCUSED_INNER} inside the joint 68% region "
+        f"(r2 <= {drawn['inner_limit']:.8g}) and {FOCUSED_SHELL} between 68% "
+        f"and 95% (r2 <= {drawn['joint_95_limit']:.8g}); seed={seed}.\n"
+        "row = center + L g with C = L L^T the bounded Fisher covariance; "
+        f"chi2 dimension {len(names)}.\n"
+        f"Cuts in order: Fisher bounds; {box_text}; omegabh2 < 0.035; "
+        "benchmark hard priors; "
+        f"EMUL2 support {cuts}; {window_label or 'no CAMB sigma8 window'}.\n"
+        "No selection on emulator error. "
         "Both theories evaluate every saved coordinate at the same value.\n",
     )
-    import json
-
     selection = {
-        "bounded_sample_sha256": sha256_of(output / "bounded_samples.npz"),
         "seed": seed,
-        "requested_rows": n_models,
-        "bounded_input_rows": int(len(valid)),
-        "rejected_fisher_bounds_or_weights": rejected_bounds_or_weights,
-        "rejected_baryon_density": rejected_baryon,
-        "rejected_analysis_box": rejected_analysis_box,
-        "rejected_emul2_support": rejected_emul2_support,
+        "inner_count": FOCUSED_INNER,
+        "shell_count": FOCUSED_SHELL,
+        "inner_limit": drawn["inner_limit"],
+        "joint_95_limit": drawn["joint_95_limit"],
         "support_cuts": cuts,
-        "eligible_before_sigma8": int(len(values)),
-        "rejected_camb_sigma8_window": window_discarded,
         "sigma8_window": window_label,
-        "selected_archive_indices": archive_indices[selected].tolist(),
+        "proposals": drawn["proposals"],
+        "proposal_indices": drawn["proposal_indices"],
+        "rejected": drawn["rejected"],
+        "inner": drawn["inner"],
+        "radius2": drawn["radius2"],
     }
     (destination / "focused_selection.json").write_text(
         json.dumps(selection, indent=2, sort_keys=True) + "\n"

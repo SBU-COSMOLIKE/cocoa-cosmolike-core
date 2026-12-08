@@ -71,27 +71,36 @@ def test_unknown_dark_energy_model_has_no_implicit_emul2_match(tmp_path):
         _matter_emulator_emul2_example(tmp_path, info, "toy.survey")
 
 
+def _toy_summary(
+    names,  # Fisher coordinate names
+    center,  # Fisher center, one value per name
+    sigma,  # standard deviation of each coordinate (diagonal covariance)
+    lower,  # lower prior bound of each coordinate
+    upper,  # upper prior bound of each coordinate
+):
+    """Return a toy Fisher summary: center, diagonal covariance and bounds.
+
+    The focused draw reads only this summary (the committed
+    reference.json and bounded_covariance.txt of a real reference).
+    """
+    return {
+        "names": list(names),
+        "center": np.asarray(center, dtype=np.float64),
+        "covariance": np.diag(np.asarray(sigma, dtype=np.float64)**2),
+        "lower": np.asarray(lower, dtype=np.float64),
+        "upper": np.asarray(upper, dtype=np.float64),
+    }
+
+
 def test_focused_draw_filters_matched_support_before_selection(tmp_path):
-    """A broad Fisher box retains joint nuisance rows only inside EMUL2 caps."""
-    fisher = tmp_path / "fisher"
-    fisher.mkdir()
-    names = np.array(["omegam", "ns", "As_1e9", "w", "w0pwa", "nuisance"])
-    values = np.array([
-        [0.30, 0.96, 2.1, -1.0, -1.0, 10.0],
-        [0.31, 0.96, 2.1, -1.6, -1.0, 11.0],
-        [0.32, 0.96, 2.1, -1.1, -0.8, 12.0],
-        [0.33, 0.96, 2.1, -1.0, -0.5, 13.0],
-        [0.34, 0.96, 2.1, -1.3, -1.2, 14.0],
-        [0.35, 0.96, 2.1, -1.2, -1.1, 15.0],
-    ])
-    np.savez(
-        fisher / "bounded_samples.npz",
+    """The focused draw keeps 13 inner and 12 shell rows inside the EMUL2 caps."""
+    names = ["omegam", "ns", "As_1e9", "w", "w0pwa", "nuisance"]
+    summary = _toy_summary(
         names=names,
-        values=values,
-        weights=np.array([1.0, 1.0, 1000.0, 1.0, 1.0, 1.0]),
-        lower=np.array([0.2, 0.89, 1.0, -2.0, -2.0, -np.inf]),
-        upper=np.array([0.475, 1.04, 3.5, -0.01, -0.4, np.inf]),
-        sampling_valid=True,
+        center=[0.30, 0.96, 2.1, -1.2, -0.9, 10.0],
+        sigma=[0.01, 0.01, 0.1, 0.1, 0.1, 1.0],
+        lower=[0.2, 0.89, 1.0, -2.0, -2.0, -np.inf],
+        upper=[0.475, 1.04, 3.5, -0.01, -0.4, np.inf],
     )
     example = {"prior": {
         "emulator_w_cap": "lambda w: 0.0 if w >= -1.35 else -np.inf",
@@ -99,42 +108,49 @@ def test_focused_draw_filters_matched_support_before_selection(tmp_path):
             "lambda w0pwa: 0.0 if w0pwa <= -0.7 else -np.inf"
         ),
     }}
-    base = {name: float(value) for name, value in zip(names, values[0])}
-    base["fixed"] = 7.0
+    base = {
+        "omegam": 0.30,
+        "ns": 0.96,
+        "As_1e9": 2.1,
+        "w": -1.2,
+        "w0pwa": -0.9,
+        "nuisance": 10.0,
+        "fixed": 7.0,
+    }
     info = {"params": {name: {"value": value} for name, value in base.items()}}
-    first = draw_matter_emulator_focused_points(
-        fisher,
-        n_models=3,
-        seed=10137,
-        base_point=base,
-        support_example=example,
-        support_info=info,
-        destination=tmp_path / "first",
-        window_check=lambda point: point["nuisance"] != 12.0,
-        window_label="toy sigma8 in [0.6, 1.0]",
-    )
-    second = draw_matter_emulator_focused_points(
-        fisher,
-        n_models=3,
-        seed=10137,
-        base_point=base,
-        support_example=example,
-        support_info=info,
-        destination=tmp_path / "second",
-        window_check=lambda point: point["nuisance"] != 12.0,
-        window_label="toy sigma8 in [0.6, 1.0]",
-    )
-    assert first.read_bytes() == second.read_bytes()
-    rows = np.genfromtxt(first, names=True)
-    assert rows.shape == (3,)
+
+    def toy_window(point):
+        # the toy sigma8 window rejects a large nuisance value
+        return point["nuisance"] < 11.0
+
+    paths = []
+    for folder in ("first", "second"):
+        paths.append(draw_matter_emulator_focused_points(
+            summary=summary,
+            destination=tmp_path / folder,
+            seed=10137,
+            base_point=base,
+            support_example=example,
+            support_info=info,
+            window_check=toy_window,
+            window_label="toy sigma8 in [0.6, 1.0]",
+        ))
+    assert paths[0].read_bytes() == paths[1].read_bytes()
+    rows = np.genfromtxt(paths[0], names=True)
+    assert rows.shape == (25,)
     assert all(rows["w"] >= -1.35)
     assert all(rows["w0pwa"] <= -0.7)
-    assert {10.0, 14.0, 15.0} == set(rows["nuisance"])
+    assert all(rows["nuisance"] < 11.0)
     assert set(rows["fixed"]) == {7.0}
     selection = json.loads((tmp_path / "first/focused_selection.json").read_text())
-    assert selection["rejected_emul2_support"] == 2
-    assert selection["rejected_camb_sigma8_window"] == 1
-    assert selection["eligible_before_sigma8"] == 4
+    assert 13 == sum(selection["inner"]) and 25 == len(selection["inner"])
+    assert selection["rejected"]["emul2_support"] > 0
+    assert selection["rejected"]["camb_sigma8_window"] > 0
+    for flag, radius2 in zip(selection["inner"], selection["radius2"]):
+        if flag:
+            assert radius2 <= selection["inner_limit"]
+        else:
+            assert selection["inner_limit"] < radius2 <= selection["joint_95_limit"]
 
 
 class ToyModel:
@@ -401,37 +417,38 @@ def test_analysis_prior_and_focused_draw_boundaries(tmp_path):
     assert bounds["omegam"][1] == inside
     assert bounds["ns"] == (0.89, 1.04)
 
-    # The two ns endpoints are admissible. Adjacent floats outside either
-    # endpoint and the exact upper Omega_m bound are inadmissible.
-    values = np.array([
-        [inside, 0.89, -0.02],
-        [0.3, 1.04, 0.03],
-        [0.475, 0.97, 0.01],
-        [0.3, np.nextafter(0.89, -np.inf), 0.01],
-        [0.3, np.nextafter(1.04, np.inf), 0.01],
-    ])
-    np.savez(
-        file=tmp_path / "bounded_samples.npz",
-        names=["omegam", "ns", "DZ_source"],
+    # A Fisher region centered next to the Omega_m and ns edges of the
+    # analysis box: proposals beyond 0.475 or 1.04 are rejected even
+    # though the wider prior bounds (0.5, 1.07) allow them.
+    names = ["omegam", "ns", "DZ_source"]
+    summary = _toy_summary(
+        names=names,
+        center=[0.47, 1.035, 0.0],
+        sigma=[0.01, 0.01, 0.01],
         lower=[0.1, 0.87, -0.1],
         upper=[0.5, 1.07, 0.1],
-        weights=np.ones(len(values)),
-        values=values,
-        sampling_valid=True,
     )
-    path = draw_matter_emulator_focused_points(output=tmp_path, n_models=2, seed=137)
+    path = draw_matter_emulator_focused_points(
+        summary=summary,
+        destination=tmp_path,
+        seed=137,
+    )
     first = path.read_bytes()
     points = np.loadtxt(path)
     # Dropping the nuisance column would break the joint draw and its
     # correlation with cosmology, even if both cosmological rows survived.
     assert "DZ_source" in path.read_text().splitlines()[0]
-    assert sorted(points.tolist()) == sorted(values[:2].tolist())
-    draw_matter_emulator_focused_points(output=tmp_path, n_models=2, seed=137)
+    assert (25, 3) == points.shape
+    assert np.all(points[:, 0] < 0.475) and np.all(points[:, 1] <= 1.04)
+    selection = json.loads((tmp_path / "focused_selection.json").read_text())
+    assert selection["rejected"]["analysis_box"] > 0
+    assert 13 == sum(selection["inner"])
+    draw_matter_emulator_focused_points(summary=summary, destination=tmp_path, seed=137)
     assert first == path.read_bytes()
     base = {"ns": 0.96, "omegam": 0.3, "DZ_source": 0.0, "TATT_only": 0.05}
     path = draw_matter_emulator_focused_points(
-        output=tmp_path,
-        n_models=2,
+        summary=summary,
+        destination=tmp_path,
         seed=137,
         base_point=base,
     )

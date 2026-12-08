@@ -227,12 +227,39 @@ def _read_inputs(u, args, extended=False):
         overrides=overrides,
         extended=extended,
     )
+    # hashes = {file: SHA-256} of the input files (yaml text, point
+    # tables, scores): a receipt saved as input_sha256, never compared.
+    # A refinement compares the record's own target, timing points,
+    # cases and tolerance, plus the computation identity.
     project = Path(u.TESTS_DIR).parent.resolve()
     hashes = {
         os.path.relpath(p.resolve(), project): sha256(p.read_bytes()).hexdigest()
         for p in sources
     }
     return info, like, target, timing, cases, label, hashes, expected_score
+
+
+def diagnostic_computation_identity(
+    u,  # project interface; its tests folder locates Cocoa and the project
+):
+    """Return the computation identity of this project.
+
+    It is common.computation_sources_digest of the project's sources.
+
+    Arguments:
+      u = the project's cocoa_test_utils module.
+
+    Returns:
+      the SHA-256 digest of the CosmoLike, Cobaya, CAMB, likelihood,
+      interface and data sources (str).
+    """
+    from .common import computation_sources_digest
+
+    tests = Path(u.TESTS_DIR).resolve()
+    return computation_sources_digest(
+        cocoa_root=tests.parents[2],
+        project=tests.parent.name,
+    )
 
 
 def _measure(
@@ -588,6 +615,73 @@ def plot_diagnostic(directory):
         plt.close(fig)
 
 
+# The files of a completed diagnosis that a project publishes (its
+# README links them): the record, the vectors, the reference stability
+# and the figure diagnose --replot draws.
+PUBLISHED_FILES = (
+    "diagnostic.json",
+    "vectors.npz",
+    "reference_stability.npz",
+    "accuracy_cost.png",
+)
+
+
+def install_diagnostic(
+    directory,  # folder of a completed diagnosis (--output or --refine-from run)
+    published,  # folder of the published records
+):
+    """Copy a completed diagnosis into the project's published folder.
+
+    A diagnosis is complete when its folder holds complete.rc with the
+    status 0 (the measured and refined runs write it last) and every file
+    of PUBLISHED_FILES; accuracy_cost.png comes from diagnose --replot.
+    reference_stability.npz exists only after a refinement against a
+    finer reference; a folder without it publishes the other files and
+    removes nothing.
+
+    Arguments:
+      directory = the completed diagnosis folder.
+      published = the published folder, for example
+                  projects/<project>/tests/data_vector/figures/accuracy_diagnostic.
+
+    Returns:
+      0. Each copied file prints "Installed" with "CHANGED" when its
+      bytes differ from the published file, "unchanged" otherwise.
+
+    Raises:
+      FileNotFoundError when complete.rc, diagnostic.json, vectors.npz
+      or accuracy_cost.png is missing; ValueError when complete.rc does
+      not hold 0.
+    """
+    import shutil
+
+    directory = Path(directory)
+    published = Path(published)
+    marker = directory / "complete.rc"
+    if not marker.is_file():
+        raise FileNotFoundError(f"{directory} has no complete.rc; the diagnosis did not finish.")
+    if "0" != marker.read_text().strip():
+        raise ValueError(f"{marker} holds {marker.read_text().strip()!r}, not 0.")
+    names = []
+    for name in PUBLISHED_FILES:
+        if (directory / name).is_file():
+            names.append(name)
+        elif "reference_stability.npz" != name:
+            raise FileNotFoundError(
+                f"{directory} lacks {name}; run diagnose --replot {directory} "
+                "for the figure, or rerun the diagnosis.")
+    published.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        source = directory / name
+        target = published / name
+        state = "CHANGED"
+        if target.is_file() and target.read_bytes() == source.read_bytes():
+            state = "unchanged"
+        shutil.copyfile(source, target)
+        print(f"Installed {target} ({state})", flush=True)
+    return 0
+
+
 def _main(u, argv, *, extended=False, mpi_comm=None):
     """Run the point diagnosis, print its preflight, or redraw a measured result."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -606,6 +700,8 @@ def _main(u, argv, *, extended=False, mpi_comm=None):
     parser.add_argument("--accuracy-only-finer", type=Path, help="Reduced-thread independent finer reference vector")
     parser.add_argument("--unverified-reference", action="store_true", help="Rescore against timed local ×4 when a finer grid is unavailable; make no pass claim")
     parser.add_argument("--mpi", action="store_true", help="Distribute complete configurations across MPI ranks; retain ten sequential timing rows")
+    parser.add_argument("--install", type=Path, help="Copy a completed diagnosis (after --replot) into the published folder; no model calls")
+    parser.add_argument("--published", type=Path, help="Published folder for --install (default <project>/tests/data_vector/figures/accuracy_diagnostic)")
     args = parser.parse_args(argv)
     args.mpi_comm = mpi_comm
     root = mpi_comm is None or 0 == mpi_comm.Get_rank()
@@ -613,6 +709,16 @@ def _main(u, argv, *, extended=False, mpi_comm=None):
         if root:
             plot_diagnostic(args.replot)
         return
+    if args.install is not None:
+        if mpi_comm is not None:
+            parser.error("--install copies files; run it in one process")
+        published = args.published
+        if published is None:
+            published = Path(u.TESTS_DIR) / "data_vector" / "figures" / "accuracy_diagnostic"
+        install_diagnostic(directory=args.install, published=published)
+        return
+    if args.published is not None:
+        parser.error("--published requires --install")
     if args.reference_only_local is not None:
         if (args.refine_from is not None or args.native_selection is not None or
                 args.output is None or args.unverified_reference):
@@ -655,6 +761,7 @@ def _main(u, argv, *, extended=False, mpi_comm=None):
         "target": target,
         "timing_points": timing,
         "input_sha256": hashes,
+        "computation_identity": diagnostic_computation_identity(u=u),
         "likelihood": like,
         "ordinary_configuration": info,
         "case_overrides": cases,

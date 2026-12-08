@@ -6,6 +6,17 @@ local derivatives, form the full Fisher matrix and prepare 25 broad and 25
 focused draws with bounded marginal contours. Compare saves every predicted
 mean and its common survey precision before checking the distances. Agreement
 between the two engines is a relative numerical test.
+
+A project that publishes the study (BiasStudy.main with published=FOLDER)
+refreshes the 25 + 25 points and the comparison without a copy step:
+  --bias-study points --output NEW --seed-published
+      fill the new folder NEW with the published Fisher inputs (every file
+      but the points, the comparison and the radial records), then draw;
+  --bias-study compare --output NEW [--mpi]
+      compare the engines at the new points;
+  --bias-study redraw-comparison --output NEW --install
+      draw the figure, then copy bias_points.npz and
+      bias_comparison.{json,npz,pdf,png} into the published folder.
 """
 import argparse
 import ast
@@ -14,18 +25,70 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 
 import numpy as np
 from cobaya.parameterization import Parameterization
 from cobaya.prior import Prior
 from cobaya.yaml import yaml_dump
-from scipy.linalg import solve_triangular
-from scipy.stats import chi2
 
+from shared_test_units.common import check_focused_groups, draw_focused_rows
 from shared_test_units.fisher import compute_matter_emulator_fisher
 from shared_test_units.freeze import configure_nmodels_threads
 from shared_test_units.projection_suites import _check_native_threads
 from shared_test_units.suites import nmodels_current_info
+
+
+# Records of one set of points: written by points, compare and radial;
+# everything else of a published study folder is an input of the points.
+STUDY_POINT_RECORDS = (
+    "bias_points.npz",
+    "bias_comparison.json",
+    "bias_comparison.npz",
+    "bias_comparison.pdf",
+    "bias_comparison.png",
+    "radial_comparison.json",
+    "radial_comparison.npz",
+)
+# The records --install publishes (the radial stage is optional and keeps
+# its own published records until it is rerun).
+STUDY_INSTALLED = STUDY_POINT_RECORDS[:5]
+
+
+def seed_study(
+    output,  # new folder of the run
+    published,  # published study folder
+):
+    """Fill a new run folder with the published inputs of the points stage.
+
+    Raises:
+      FileExistsError when output exists and is not empty.
+    """
+    if output.exists() and any(output.iterdir()):
+        raise FileExistsError(f"{output} is not empty; choose a new folder.")
+    output.mkdir(parents=True, exist_ok=True)
+    for path in sorted(published.iterdir()):
+        if path.is_file() and path.name not in STUDY_POINT_RECORDS:
+            shutil.copyfile(path, output / path.name)
+    print(f"Seeded {output} from {published}", flush=True)
+
+
+def install_study(
+    output,  # completed run folder
+    published,  # published study folder
+):
+    """Copy the new points and comparison records into the published folder.
+
+    Raises:
+      FileNotFoundError when a record is missing (the compare stage did
+      not finish).
+    """
+    for name in STUDY_INSTALLED:
+        if not (output / name).is_file():
+            raise FileNotFoundError(f"{output} lacks {name}; finish compare first.")
+    for name in STUDY_INSTALLED:
+        shutil.copyfile(output / name, published / name)
+        print(f"Installed {published / name}", flush=True)
 
 
 def describe(
@@ -498,11 +561,20 @@ class BiasStudy:
             or self.ia_model != likelihood["IA_model"]
         ):
             raise ValueError("The source IA or bias model has changed.")
-        if self.sampled_cpl:
-            if not all(name in center and "prior" in info["params"][name] for name in ("w", "w0pwa")):
-                raise ValueError("The source must sample both CPL coordinates.")
-        elif not all(info["params"][name].get("value") == -1. for name in ("w", "w0pwa")):
-            raise ValueError("The source must fix both dark-energy coordinates at -1.")
+        # The study varies exactly what the source yaml samples: the names
+        # with a prior must be the names of its evaluate override, so a
+        # dark-energy model (CPL or another w(z)) enters through the yaml
+        # alone. sampled_cpl describes the source and is not compared by
+        # name; the dimension check below counts the sampled names.
+        # Cobaya's own sampled names of the resolved input (the names a
+        # model built from info would vary)
+        sampled = set(Parameterization(info["params"]).sampled_params())
+        if sampled != set(center):
+            raise ValueError(
+                "The evaluate override of the source must list exactly its "
+                f"sampled parameters: missing {sorted(sampled - set(center))}, "
+                f"not sampled {sorted(set(center) - sampled)}.",
+            )
         svd_ranks = {f"svd{r}": r for r in (1, 2, 3, 5, 8, 12, 16)}
         if mode not in ("fisher", "fkem") and mode not in svd_ranks:
             raise ValueError(f"Unknown projection configuration {mode}.")
@@ -824,9 +896,11 @@ class BiasStudy:
         u,  # project test configuration and model constructor
         output,  # directory holding this study’s models, predictions and plots
     ):
-        """Keep exactly 25 joint prior draws and 25 bounded full-dimensional Fisher draws.
+        """Keep exactly 25 joint prior draws and 25 full-dimensional Fisher draws.
 
         The focused proposal uses the Cholesky factor of the full Fisher precision.
+        Of the 25 focused draws, 13 lie inside the joint 68% Fisher region and
+        12 between the joint 68% and 95% regions (shared draw_focused_rows).
         Both groups obey the Cobaya priors, including the amplitude–bias cuts.
         """
         (
@@ -846,57 +920,69 @@ class BiasStudy:
             mu = saved["center"]
             np.testing.assert_array_equal(mu, [center[n] for n in names])
         factor = np.linalg.cholesky(fisher)
-        selected = []
-        trials = []
-        threshold = chi2.ppf(.95, len(names))
-        for group, seed in (("prior", 25025), ("focused", 25026)):
-            rng = np.random.default_rng(seed)
-            rows = []
-            ids = []
-            for i in range(1000000):
-                if "prior" == group:
-                    proposal = prior.sample(ignore_external=True, random_state=rng)[0]
-                    values = dict(zip(
-                        prior.params,
-                        proposal,
-                        strict=True,
-                    ))
-                    row = [values[n] for n in names]
-                else:
-                    normal = rng.normal(size=len(names))
-                    if normal @ normal > threshold:
-                        continue
-                    row = mu + solve_triangular(
-                        factor.T,
-                        normal,
-                        lower=False,
-                    )
-                    values = dict(zip(
-                        names,
-                        row,
-                        strict=True,
-                    ))
-                parameters = np.array([values[n] for n in prior.params])
-                if not np.isfinite(prior.logps(x=parameters)).all():
-                    continue
-                if not all(-3. < values[n] < 3. for n in self.bias_names):
-                    continue
-                ids.append(i)
-                rows.append(row)
-                if 25 == len(rows):
-                    break
-            if 25 != len(rows) or not np.all(0 < np.ptp(rows, axis=0)):
-                raise ValueError(f"Insufficient joint {group} draws: {len(rows)}")
-            selected.extend(rows)
-            trials.extend(ids)
+        bias_names = self.bias_names
+
+        def check_row(row):
+            # the Cobaya prior (amplitude-bias cuts included), then the
+            # quadratic-bias range of the study
+            values = dict(zip(names, row, strict=True))
+            parameters = np.array([values[n] for n in prior.params])
+            if not np.isfinite(prior.logps(x=parameters)).all():
+                return "prior"
+            for name in bias_names:
+                if not -3. < values[name] < 3.:
+                    return "bias_range"
+            return ""
+
+        # Broad group: 25 prior draws, one seeded walk.
+        rng = np.random.default_rng(25025)
+        rows = []
+        ids = []
+        for i in range(1000000):
+            proposal = prior.sample(ignore_external=True, random_state=rng)[0]
+            values = dict(zip(
+                prior.params,
+                proposal,
+                strict=True,
+            ))
+            row = np.array([values[n] for n in names])
+            if "" != check_row(row):
+                continue
+            ids.append(i)
+            rows.append(row)
+            if 25 == len(rows):
+                break
+        if 25 != len(rows) or not np.all(0 < np.ptp(rows, axis=0)):
+            raise ValueError(f"Insufficient joint prior draws: {len(rows)}")
+        # Focused group: the shared draw_focused_rows, 13 rows inside the
+        # joint 68% Fisher region and 12 between 68% and 95%. The proposal
+        # solves L^T dx = g with F = L L^T, so dx has covariance F^-1.
+        drawn = draw_focused_rows(
+            proposal={
+                "kind": "gaussian",
+                "center": mu,
+                "root": factor,
+                "root_of": "precision",
+            },
+            check_row=check_row,
+            seed=25026,
+        )
+        if not np.all(0 < np.ptp(drawn["rows"], axis=0)):
+            raise ValueError("A focused coordinate does not vary across the 25 draws.")
+        selected = rows + drawn["rows"]
+        trials = ids + drawn["proposal_indices"]
         deviations = np.array(selected) - mu
         distances = np.einsum(
             "ij,ij->i",
             deviations @ fisher,
             deviations,
         )
-        if np.any(distances[25:] > threshold):
-            raise ValueError("A focused draw falls outside the joint 95% region.")
+        focused_inner = check_focused_groups(
+            radius2=distances[25:],
+            dimension=len(names),
+            label="bias_points focused draws",
+            inner=np.array(drawn["inner"], dtype=bool),
+        )
         np.savez_compressed(
             output / "bias_points.npz",
             names=names,
@@ -905,7 +991,10 @@ class BiasStudy:
             proposal_indices=trials,
             group_seeds=[25025, 25026],
             mahalanobis2=distances,
-            cutoff=threshold,
+            cutoff=drawn["joint_95_limit"],
+            inner_limit=drawn["inner_limit"],
+            focused_inner=focused_inner,
+            focused_rejected_json=json.dumps(drawn["rejected"], sort_keys=True),
             fisher_sha256=hashlib.sha256((output / "fisher.npz").read_bytes()).hexdigest(),
         )
 
@@ -955,6 +1044,14 @@ class BiasStudy:
             if values.shape != (50, self.dimension):
                 raise ValueError("The bank must contain all 50 full-dimensional points.")
             np.testing.assert_array_equal(groups, ["prior"]*25 + ["focused"]*25)
+            # 13 focused rows inside the joint 68% Fisher region and 12
+            # between 68% and 95%
+            check_focused_groups(
+                radius2=table["mahalanobis2"][25:],
+                dimension=len(table["names"]),
+                label=str(output / "bias_points.npz"),
+                inner=table["focused_inner"],
+            )
             fisher_hash = hashlib.sha256((output / "fisher.npz").read_bytes()).hexdigest()
             if table["fisher_sha256"].item() != fisher_hash:
                 raise ValueError("The saved points and Fisher calculation do not match.")
@@ -1692,6 +1789,7 @@ class BiasStudy:
         argv,  # arguments following the data-vector test module name
         windows_stage=None,  # optional real-space window evaluation
         plot_windows=None,  # matching saved-window redraw
+        published=None,  # folder of the published study, for --seed-published and --install
     ):
         """Inspect, calibrate, draw or compare the free-quadratic-bias projection study."""
         parser = argparse.ArgumentParser(description=__doc__)
@@ -1744,7 +1842,25 @@ class BiasStudy:
             help="Galaxy–shear FKEM limit for mixed or timing; --cap is the SVD gg limit.",
         )
         parser.add_argument("--mpi", action="store_true")
+        parser.add_argument(
+            "--seed-published",
+            action="store_true",
+            help="points: first fill the new --output folder with the published "
+                 "Fisher inputs (not the points, comparison or radial records)",
+        )
+        parser.add_argument(
+            "--install",
+            action="store_true",
+            help="redraw-comparison: then copy the points and the comparison "
+                 "records into the published folder",
+        )
         args = parser.parse_args(argv)
+        if (args.seed_published or args.install) and published is None:
+            parser.error("This project publishes no bias study folder.")
+        if args.seed_published and "points" != args.bias_study:
+            parser.error("--seed-published belongs to --bias-study points.")
+        if args.install and "redraw-comparison" != args.bias_study:
+            parser.error("--install belongs to --bias-study redraw-comparison.")
         if args.gs_cap is not None and (
             args.bias_study not in ("mixed", "timing", "preflight")
             or not 0 < args.gs_cap < args.cap
@@ -1777,6 +1893,8 @@ class BiasStudy:
                 self.plot_paired_zero(output)
             else:
                 self.plot_comparison(output)
+                if args.install:
+                    install_study(output=output, published=Path(published))
             return
         if comm is not None and args.bias_study in (
             "timing",
@@ -1788,6 +1906,8 @@ class BiasStudy:
         if "windows" == args.bias_study and 129 > args.samples:
             raise ValueError("The cutoff scan requires at least 129 logarithmic samples.")
         rank = 0 if comm is None else comm.rank
+        if 0 == rank and args.seed_published:
+            seed_study(output=output, published=Path(published))
         if 0 == rank:
             output.mkdir(parents=True, exist_ok=True)
         if comm is not None:
