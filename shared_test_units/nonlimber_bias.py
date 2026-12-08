@@ -61,6 +61,29 @@ STUDY_POINT_RECORDS = (
 # The records --install publishes (the radial stage is optional and keeps
 # its own published records until it is rerun).
 STUDY_INSTALLED = STUDY_POINT_RECORDS[:5]
+# The inputs of the points, published with them so the published folder
+# always holds the inputs its points were drawn from: the Fisher of the
+# point draw and its configuration (fisher), the step checks (steps), the
+# configurations of the compared engines (written by every stage), the
+# contours (contours) and the optional clustering windows (windows). A
+# run seeded from the published folder (--seed-published) holds the
+# published copies, so its install writes the same bytes back; a run that
+# computed them installs its own. Each is installed when the run holds it.
+STUDY_INPUTS = (
+    "fisher.npz",
+    "fisher_config.yaml",
+    "fkem_config.yaml",
+    "svd5_config.yaml",
+    "svd16_config.yaml",
+    "quadratic_stencils.json",
+    "quadratic_stencils.npz",
+    "bias_contours.json",
+    "sampling_checks.txt",
+    "sampling_convergence.txt",
+    "sampling_definition.txt",
+    "clustering_windows.npz",
+    "clustering_windows.png",
+)
 # The figure of each compared cap other than the study cap: written by
 # compare, published by --install (cap_figures lists them).
 CAP_FIGURE_PREFIX = "bias_comparison_cap"
@@ -122,7 +145,10 @@ def install_study(
     output,  # completed run folder
     published,  # published study folder
 ):
-    """Copy the new points and comparison records into the published folder.
+    """Copy the new points, their inputs and the comparison into the published folder.
+
+    The inputs (STUDY_INPUTS) the run holds are copied too, so the
+    published points never sit next to the inputs of another draw.
 
     Raises:
       FileNotFoundError when a record is missing (the compare stage did
@@ -137,7 +163,8 @@ def install_study(
         if not (output / name).is_file():
             (published / name).unlink()
             print(f"Removed {published / name} (cap not compared)", flush=True)
-    for name in list(STUDY_INSTALLED) + cap_figures(output):
+    inputs = [name for name in STUDY_INPUTS if (output / name).is_file()]
+    for name in inputs + list(STUDY_INSTALLED) + cap_figures(output):
         shutil.copyfile(output / name, published / name)
         print(f"Installed {published / name}", flush=True)
 
