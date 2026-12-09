@@ -68,3 +68,39 @@ def test_native_mpi_array_digest():
     changed = array.copy()
     changed[0, 0] = np.nextafter(changed[0, 0], 1.0)
     assert digest != projection_suites._native_array_digest(changed)
+
+
+def test_native_postprocessing_choice_largest():
+    """No candidate passes: the smallest largest Δχ², not the smallest median."""
+    candidates = [(0, 1.0, 1.0, 1.0), (0, 2.0, 1.0, 1.0), (0, 4.0, 1.0, 1.0)]
+    small = np.full((3, 3), 0.01)
+    # row 0 has the smallest median but the largest value 5; rows 1 and 2
+    # share the largest value 0.3 and row 2 has the smaller median
+    shear = np.array([[5.0, 0.01, 0.01], [0.3, 0.3, 0.3], [0.3, 0.25, 0.25]])
+    choice = projection_suites._native_postprocessing_choice(
+        distances=[shear, small],
+        finer_passes=np.ones(3, dtype=bool),
+        reference_stable=True,
+        floor=(0, 1.0, 1.0, 1.0),
+        tolerance=0.2,
+        candidates=candidates,
+        families=["shear", "joint"],
+        seeds=[1, 2, 3],
+    )
+    order, passes, eligible, chosen, warning_lines = choice
+    assert [0, 1, 2] == order and not passes.any() and eligible.all()
+    assert 2 == chosen
+    assert "smallest largest delta chi2" in warning_lines[0]
+    # a full tie: the earlier row of the cost order
+    shear[1] = shear[2]
+    choice = projection_suites._native_postprocessing_choice(
+        distances=[shear, small],
+        finer_passes=np.ones(3, dtype=bool),
+        reference_stable=True,
+        floor=(0, 1.0, 1.0, 1.0),
+        tolerance=0.2,
+        candidates=candidates,
+        families=["shear", "joint"],
+        seeds=[1, 2, 3],
+    )
+    assert 1 == choice[3]

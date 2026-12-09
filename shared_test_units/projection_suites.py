@@ -5030,11 +5030,13 @@ def _native_postprocessing_choice(
       2. An eligible candidate passes when Δχ² < tolerance at every eligible
          point of every family.
       3. The choice is the first passing candidate in the cost order.
-      4. When no candidate passes, each eligible candidate gets a score: the
-         median Δχ² over the points of each family, then the largest of
-         those medians. The smallest score wins; on equal scores the earlier
-         row of the cost order wins. The warning lines then list, per family,
-         every point with Δχ² >= tolerance at the chosen row.
+      4. When no candidate passes, postprocessing must bring down the
+         largest error: each eligible candidate gets the score (largest Δχ²
+         over every eligible point of every family, largest per-family
+         median Δχ²). The smallest largest value wins; the median breaks a
+         tie, then the earlier row of the cost order. The warning lines then
+         list, per family, every point with Δχ² >= tolerance at the chosen
+         row.
 
     Arguments:
       distances = list with one numpy array per family, shape
@@ -5131,28 +5133,36 @@ def _native_postprocessing_choice(
         if passes[row]:
             return order, passes, eligible, row, []
 
-    # step 4: no row passes; score each eligible row by its largest
-    # per-family median and keep the smallest, the earlier row on ties
+    # step 4: no row passes; postprocessing must bring down the largest
+    # error. Score each eligible row by the pair (largest Δχ² over every
+    # eligible point of every family, largest per-family median) and keep
+    # the smallest pair: the median only breaks a tie of the largest values
     chosen = None
     best_score = None
     for row in order:
         if not eligible[row]:
             continue
-        score = None
+        largest = None
+        median = None
         for family_distances in distances:
+            family_largest = float(np.max(family_distances[row]))
             family_median = float(np.median(family_distances[row]))
-            if score is None or family_median > score:
-                score = family_median
-        # a strict comparison keeps the earlier row of the order on ties
-        if best_score is None or score < best_score:
-            best_score = score
+            if largest is None or family_largest > largest:
+                largest = family_largest
+            if median is None or family_median > median:
+                median = family_median
+        # tuples compare entry by entry; a strict comparison keeps the
+        # earlier row of the order on a full tie
+        if best_score is None or (largest, median) < best_score:
+            best_score = (largest, median)
             chosen = row
 
     warning_lines = [
         f"WARNING: no candidate has delta chi2 < {tolerance:g} at every "
         "eligible point of every likelihood; chosen "
         f"{_native_setting_text(setting=candidates[chosen])}, the smallest "
-        f"largest-per-likelihood median delta chi2 ({best_score:.4g})",
+        f"largest delta chi2 over every likelihood ({best_score[0]:.4g}; "
+        f"largest-per-likelihood median {best_score[1]:.4g})",
     ]
     # zip(..., strict=True) pairs the lists entry by entry and raises if their lengths differ
     for family, family_distances in zip(family_names, distances, strict=True):
@@ -5453,8 +5463,9 @@ def native_integration_suite(
         likelihood. The postprocessing setting is the first passing
         candidate in a fixed cost order, fewest galaxy-rule Gauss-Legendre
         nodes first, then fewest shear-rule nodes (_native_selection_order).
-        When no candidate passes, the smallest largest-per-likelihood median
-        Δχ² is chosen and the table records a warning. Timings are recorded
+        When no candidate passes, the smallest largest Δχ² over every
+        likelihood is chosen (ties: the smaller largest-per-likelihood
+        median, then the earlier candidate) and the table records a warning. Timings are recorded
         for information only. Ordinary defaults are validated separately on
         focused cosmology and nuisance points.
         """
@@ -5717,7 +5728,8 @@ def native_integration_suite(
             # Selection: the first eligible candidate of the node-count
             # order with Δχ² < tolerance at every eligible point of every
             # family, or, when none passes, the eligible candidate with the
-            # smallest largest-per-family median, with a warning. Eligible =
+            # smallest largest Δχ² (ties: the smaller largest-per-family
+            # median, then the earlier candidate), with a warning. Eligible =
             # passes against the finer reference and reaches mcmc_floor. It
             # stops when the reference is unstable or no candidate is
             # eligible.
@@ -5807,8 +5819,10 @@ def native_integration_suite(
                 "passed, no control below the MCMC floor) of the "
                 f"selection order with delta chi2 < {u.CHI2_TOLERANCE:g} at every "
                 "eligible point of every likelihood; if none passes, the eligible "
-                "candidate with the smallest largest-per-likelihood median delta "
-                "chi2, with a warning; times are for information only",
+                "candidate with the smallest largest delta chi2 over every "
+                "likelihood (ties: the smaller largest-per-likelihood median, then "
+                "the earlier candidate), with a warning; times are for information "
+                "only",
                 order_line,
                 "MCMC floor, the largest MCMC control of the tested likelihoods "
                 f"(level as absolute value): {_native_setting_text(setting=mcmc_floor)}; "
