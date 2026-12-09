@@ -277,11 +277,16 @@ transforms. The leg selector applies to projection; the unprojected IA
 method continues to return its nineteen explicitly ordered entries.
 
 The tensor basis coefficient of the density-shaped vertex is
-$`C_{1\delta}-2C_2/3`$, where $`C_2`$ is the tidal-torque amplitude
+$`2C_{1\delta}-4C_2/3`$, where $`C_2`$ is the tidal-torque amplitude
 normalization and $`C_{1\delta}=b_{\rm TA}C_1`$, with $`b_{\rm TA}`$ the
 tidal-alignment bias. A torque-only calculation must therefore keep both
-the quadratic coefficient $`C_2`$ and the density-shaped coefficient
-$`-2C_2/3`$. A density-weighting calculation keeps only $`C_{1\delta}`$.
+the quadratic coefficient $`2C_2`$ and the density-shaped coefficient
+$`-4C_2/3`$. A density-weighting calculation keeps only
+$`2C_{1\delta}`$. These are the weights of the TATT expansion of
+[Blazek et al. 2019](https://arxiv.org/abs/1708.09247) that the
+two-point code uses, so the amplitudes mean the same in both
+calculations.
+
 Every residual keeps its factors of $`C_1`$ on the other intrinsic legs.
 This gives a physical operator split without subtracting nearly equal
 total predictions.
@@ -305,15 +310,15 @@ excluding both linear alignment and velocity shear. This follows the
 distinction drawn in Figures 5 and 6 of
 [Gomes et al.](https://arxiv.org/abs/2601.09133).
 
-The velocity-shear diagnostic implements the vertex that the upstream
-code evaluates. In the equilateral limit it gives
-$`B_{\delta\delta E}^{VS}=-3C_t P^2/14`$ and no single-B velocity-shear
-term. The velocity-shear vertex equations of Gomes et al.
-([arXiv:2601.09133](https://arxiv.org/abs/2601.09133)), Eqs. 62 and 67
-as printed, differ from this result. The manuscript/code convention
-difference is unresolved, so the velocity-shear curves must not be
-called an independently validated reproduction. The TATT equilateral
-identity $`B_{\delta\delta E}^{res}/P^2=-C_2/6-C_{1\delta}/2`$ is tested
+The velocity-shear diagnostic uses the vertex weight
+$`c_{2,1}=-4C_t/5`$ of Gomes et al.
+([arXiv:2601.09133](https://arxiv.org/abs/2601.09133)). In the
+equilateral limit it gives $`B_{\delta\delta E}^{VS}=-3C_t P^2/7`$, the
+value of that paper's Eq. 62,
+and no single-B velocity-shear term. Other printed forms of the paper's
+velocity-shear equations were not compared with the code. The TATT
+equilateral identity
+$`B_{\delta\delta E}^{res}/P^2=-C_2/3-C_{1\delta}`$ is tested
 separately and agrees with the operator calculation.
 
 ## Angular multipoles and the four shear components <a name="transform"></a>
