@@ -1937,9 +1937,9 @@ static physics_ia_coefficients ia_coefficients(
     ? c1*parameters->ct : parameters->ct;
   coefficients.c1 = c1;
   coefficients.linear = 2.0*c1;
-  coefficients.velocity = -2.0*ct/5.0;
-  coefficients.quadratic = c2;
-  coefficients.density = parameters->bta*c1 - 2.0*c2/3.0;
+  coefficients.velocity = -4.0*ct/5.0;
+  coefficients.quadratic = 2.0*c2;
+  coefficients.density = 2.0*parameters->bta*c1 - 4.0*c2/3.0;
 
   // Diagnostics select one physical operator. The density-shaped
   // vertex contains the trace part of the tidal torque, so selecting
