@@ -51,10 +51,12 @@ static int omp_get_thread_num(void) { return 0; }
 // Takahashi et al. (arXiv:1911.07886).
 // The TATT and velocity-shear equations follow
 // Gomes et al. (arXiv:2601.09133). This port evaluates fastnc's
-// active tensor equations only. The package also ships direct-equation
-// IA helpers that it never calls; their amplitude normalization
-// differs from the active tensor path, and this file does not
-// implement them.
+// active tensor equations only, with one difference: ia_coefficients
+// gives the second-order vertices the weights of that paper's
+// equations, twice those of the tensor path at that commit. The
+// package also ships direct-equation IA helpers that it never calls;
+// their amplitude normalization differs from the active tensor path,
+// and this file does not implement them.
 //
 // Units: the wave number k is in h/Mpc, the comoving distance chi in
 // Mpc/h, the power spectrum P in (Mpc/h)^3 and the bispectrum B in
@@ -162,9 +164,9 @@ typedef struct {
 typedef struct {
   double c1;        // linear tidal-alignment coefficient C_1(z)
   double linear;    // 2 C_1, the weight of a linear shape on one leg
-  double velocity;  // -2 C_t/5, the velocity-shear vertex weight
-  double quadratic; // C_2(z), the tidal-torque vertex weight
-  double density;   // b_TA C_1 - 2 C_2/3, the density-weighting weight
+  double velocity;  // -4 C_t/5, the velocity-shear vertex weight
+  double quadratic; // 2 C_2(z), the tidal-torque vertex weight
+  double density;   // 2 b_TA C_1 - 4 C_2/3, the density-weighting weight
 } physics_ia_coefficients;
 
 // The immutable model. Creation fills every member; afterwards all
@@ -1902,9 +1904,8 @@ static void check_ia(const physics_ia_3pcf* parameters)
 
 // ---------------------------------------------------------------------------
 // ia_coefficients: the TATT amplitude coefficients at one redshift,
-// in the conventions of Gomes et al. (arXiv:2601.09133) that fastnc
-// implements. With the pivot ratio r = (1 + z)/(1 + zpivot) and the
-// growth factor D(z),
+// in the conventions of Gomes et al. (arXiv:2601.09133). With the
+// pivot ratio r = (1 + z)/(1 + zpivot) and the growth factor D(z),
 //
 //   C_1(z) = -A_1 r^eta1 (C_1 rho_crit) Omega_m / D(z),
 //   C_2(z) =  A_2 r^eta2 5 (C_1 rho_crit) Omega_m / D(z)^2,
@@ -1915,11 +1916,27 @@ static void check_ia(const physics_ia_3pcf* parameters)
 // redshift power eta1; A_2 is the tidal-torque amplitude (a2) with
 // eta2; bta is the density-weighting amplitude b_TA; ct scales the
 // velocity-shear term; c1rho is the C_1 rho_crit normalization,
-// 0.01389 by default. The combined vertex weights follow: linear is
-// 2 C_1 for a linear shape on one leg, velocity is -2 C_t/5,
-// quadratic is C_2, and density is b_TA C_1 - 2 C_2/3, whose second
-// piece is the density-shaped trace part of the tidal-torque
-// operator.
+// 0.01389 by default. The combined vertex weights follow that
+// paper: its Eq. 49 gives c_1 = 2 C_1, c_{2,1} + c_{2,2} = 2 C_2 and
+// c_{2,3} = 2 C_1delta - 4 C_2/3 with C_1delta = b_TA C_1, and the
+// velocity shear enters through c_{2,1} = -4 C_t/5. So linear is
+// 2 C_1 for a linear shape on one leg, velocity is -4 C_t/5,
+// quadratic is 2 C_2, and density is 2 b_TA C_1 - 4 C_2/3, whose
+// second piece is the density-shaped trace part of the tidal-torque
+// operator. These are the coefficients of the intrinsic shape
+//
+//   gamma^I_ij = C_1 s_ij + C_1delta (delta s_ij)
+//              + C_2 (s_ik s_kj - delta_ij s^2/3) + C_t t_ij
+//
+// that the two-point TATT spectra use (Blazek et al.,
+// arXiv:1708.09247), so one set of amplitudes means the same in the
+// two-point and the three-point calculations. fastnc's tensor path,
+// at the commit named at the top of this file, builds each
+// second-order weight at half of these values: a comparison with its
+// output at equal a2, bta and ct finds the second-order terms here
+// twice as large, and equal ones when this code receives half of
+// those three amplitudes.
+
 static physics_ia_coefficients ia_coefficients(
   const physics_model_3pcf* model, // supplies Omega_m
   const physics_ia_3pcf* parameters, // public TATT parameters
@@ -1950,7 +1967,8 @@ static physics_ia_coefficients ia_coefficients(
   if (parameters->operator_component != 0) {
     coefficients.velocity = parameters->operator_component == 4
       ? -4.0*ct/5.0 : 0.0;
-    coefficients.quadratic = parameters->operator_component == 3 ? 2.0*c2 : 0.0;
+    coefficients.quadratic = parameters->operator_component == 3 
+      ? 2.0*c2 : 0.0;
     coefficients.density = parameters->operator_component == 2
       ? 2.0*parameters->bta*c1 : 0.0;
     if (parameters->operator_component == 3) {
