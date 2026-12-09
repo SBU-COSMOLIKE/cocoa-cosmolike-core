@@ -1287,6 +1287,8 @@ def _nmodels_figure(
     if case is None:
         case = example
     color_ceiling = figures.NMODELS_COLOR_CEILING
+    color_floor = None
+    extend = "max"
     data_path = None
     current = getattr(
         u,
@@ -1311,7 +1313,9 @@ def _nmodels_figure(
             path=os.path.join(u.TESTS_DIR, reference),
         )
     if current or fisher_panel is not None:
-        color_ceiling = 1.0
+        # the shared delta chi2 color scale, arrows at both ends
+        color_floor, color_ceiling = figures.DELTA_CHI2_COLOR_RANGE
+        extend = "both"
         data_path = os.path.splitext(path)[0] + ".txt"
     with matplotlib.rc_context():
         if current:
@@ -1344,6 +1348,8 @@ def _nmodels_figure(
             label=label,
             colorbarlabel=r"$\Delta\chi^2$",
             color_ceiling=color_ceiling,
+            color_floor=color_floor,
+            colorbar_extend=extend,
             data_path=data_path,
             fisher_panel=fisher_panel,
             focused=focused,

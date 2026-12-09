@@ -744,6 +744,13 @@ NMODELS_DELTA_FLOOR = 1.0e-6
 # stretching the scale over decades nothing distinguishes
 NMODELS_COLOR_CEILING = 100.0
 
+# The delta chi2 color scale of the accuracy figures that color points by
+# their delta chi2 against a reference: the N-models figure of the
+# current-prior check (suites._nmodels_figure) and the w0wa record and
+# LCDM-vs-w0wa figures of the projects. Values outside are drawn in the
+# end colors, marked by the arrows at both ends of the color bar.
+DELTA_CHI2_COLOR_RANGE = (1.e-3, 10.)
+
 
 def random_models_amplitude(
     point,  # the drawn {parameter name: value} point
@@ -838,6 +845,7 @@ def random_models_triangle(
     color_floor=None,  # optional common lower color limit for comparable figures
     delta_limits=None,  # optional common log-axis bounds for comparable figures
     pair=None,  # "x:y" plane; None = the first plane of DEFAULT_PAIRS
+    colorbar_extend="max",  # the color bar arrows: "max" or "both"
 ):
     """Draw the N-random-models delta chi2 as an Omega_m - amplitude triangle.
 
@@ -909,6 +917,9 @@ def random_models_triangle(
                       DEFAULT_PAIRS, (omegam, As_1e9). x is the
                       horizontal coordinate of the delta chi2 panels;
                       the Fisher panel shows the whole plane.
+      colorbar_extend = the arrows of the color bar: "max" (values
+                      above the ceiling saturate) or "both" (also
+                      below color_floor).
 
     Returns:
       nothing; the PNG and optional table are written.
@@ -1114,7 +1125,7 @@ def random_models_triangle(
             mappable,
             ax=ax,
             pad=0.02,
-            extend="max",
+            extend=colorbar_extend,
         )
         legend_axes = ax
         legend_place = "upper left"
@@ -1246,7 +1257,7 @@ def random_models_triangle(
         colorbar = fig.colorbar(
             mappable,
             cax=colorbar_axes,
-            extend="max",
+            extend=colorbar_extend,
         )
         # the legend sits in the same empty corner, under the color bar
         legend_axes = axes[0][1]
