@@ -99,8 +99,9 @@ typedef struct {
 } physics_input_3pcf;
 
 // TATT (tidal alignment and tidal torquing) parameters in the
-// convention of Gomes et al. (arXiv:2601.09133) as fastnc implements
-// it, plus the baryon controls of the matter bispectrum. DMO means
+// convention of Gomes et al. (arXiv:2601.09133), with the vertex
+// weights that ia_coefficients in physics_3pcf.c documents, plus the
+// baryon controls of the matter bispectrum. DMO means
 // dark-matter-only.
 typedef struct {
   double a1;     // tidal-alignment amplitude A_1
