@@ -829,6 +829,44 @@ def saved_nmodels_fisher_panel(
     return contours["panels"][horizontal]
 
 
+def summary_ellipses(
+    path,  # N-models Fisher summary json (names, center, precision)
+    pair,  # (x name, y name) of the plane
+):
+    """Return the 95% and 68% Gaussian ellipses of one plane of a Fisher summary.
+
+    The covariance is the inverse of the summary's conditional precision;
+    its 2 x 2 block of the plane, M = L L^T (Cholesky), draws each level
+    as center + r L (cos t, sin t), r^2 the chi2 quantile of the level
+    with two degrees of freedom.
+
+    Returns:
+      [[95% polyline], [68% polyline]] in the form of
+      saved_nmodels_fisher_panel, or None when the summary lacks a name
+      of the plane.
+    """
+    import json
+
+    from scipy.stats import chi2
+
+    with open(path, encoding="utf-8") as stream:
+        summary = json.load(stream)
+    names = summary["names"]
+    if any(name not in names for name in pair):
+        return None
+    indices = [names.index(name) for name in pair]
+    covariance = np.linalg.inv(np.array(summary["precision"]))[np.ix_(indices, indices)]
+    center = np.array(summary["center"])[indices]
+    root = np.linalg.cholesky(covariance)
+    angle = np.linspace(0.0, 2.0*np.pi, 257)
+    circle = np.vstack([np.cos(angle), np.sin(angle)])
+    levels = []
+    for probability in (0.95, 0.68):
+        radius = np.sqrt(chi2.ppf(probability, 2))
+        levels.append([(center + radius*(root @ circle).T).tolist()])
+    return levels
+
+
 def random_models_triangle(
     points,  # the drawn points
     deltas,  # the per-model delta chi2 floats, in the same order
@@ -846,6 +884,9 @@ def random_models_triangle(
     delta_limits=None,  # optional common log-axis bounds for comparable figures
     pair=None,  # "x:y" plane; None = the first plane of DEFAULT_PAIRS
     colorbar_extend="max",  # the color bar arrows: "max" or "both"
+    ia_pair=None,  # (x name, y name) of the intrinsic-alignment panel, or None
+    ia_labels=None,  # {name: axis label} of the two IA names
+    ia_panel=None,  # 95% and 68% polylines of the IA plane, or None
 ):
     """Draw the N-random-models delta chi2 as an Omega_m - amplitude triangle.
 
@@ -920,6 +961,15 @@ def random_models_triangle(
       colorbar_extend = the arrows of the color bar: "max" (values
                       above the ceiling saturate) or "both" (also
                       below color_floor).
+      ia_pair       = (x name, y name) of an intrinsic-alignment plane
+                      (for example the NLA amplitude and redshift slope);
+                      with a Fisher panel and points that carry both
+                      names, a third column shows the points in it,
+                      colored like the other panels. Otherwise no panel.
+      ia_labels     = {name: axis label} of the two names; a missing
+                      label shows the name.
+      ia_panel      = its 95% and 68% polylines (summary_ellipses), or
+                      None for no contours.
 
     Returns:
       nothing; the PNG and optional table are written.
@@ -1135,10 +1185,17 @@ def random_models_triangle(
         spacing = {"wspace": 0.06, "hspace": 0.32}
         if fisher_panel is not None:
             spacing = {"wspace": 0.28, "hspace": 0.34}
+        # the intrinsic-alignment column: with a Fisher panel and points
+        # that carry both names
+        show_ia = (fisher_panel is not None and ia_pair is not None
+                   and all(name in point_names for name in ia_pair))
+        figsize = (11.8, 9) if fisher_panel is not None else (9.5, 9)
+        if show_ia:
+            figsize = (16.5, 9)
         fig, axes = plt.subplots(
             nrows=2,
-            ncols=2,
-            figsize=(11.8, 9) if fisher_panel is not None else (9.5, 9),
+            ncols=3 if show_ia else 2,
+            figsize=figsize,
             gridspec_kw=spacing,
         )
         # top left: delta chi2 against Omega_m, sharing the x range of
@@ -1179,10 +1236,15 @@ def random_models_triangle(
             axis = axes[0][1]
             # A full-prior axis can compress the 95% contour into a few pixels.
             # Give its saved polylines their own limits outside the data panels.
+            # The right strip (zoom and color bar) sits right of the last
+            # column: of the second, or of the IA column.
+            strip = [0.80, 0.84, 0.16, 0.020, 0.71]
+            if show_ia:
+                strip = [0.855, 0.885, 0.115, 0.015, 0.79]
             contour_axis = fig.add_axes([
-                0.80,
+                strip[0],
                 0.61,
-                0.16,
+                strip[2],
                 0.22,
             ])
             contour_axis.set_title("Fisher contours (zoom)", fontsize=11)
@@ -1242,15 +1304,37 @@ def random_models_triangle(
                 frameon=False,
                 fontsize=10,
             )
+            if show_ia:
+                # top right: the IA plane, the points colored as above,
+                # with the Fisher contours of the summary when given
+                ia_axis = axes[0][2]
+                ia_values = []
+                for name in ia_pair:
+                    ia_values.append(np.array([point[name] for point in points]))
+                scatter_kinds(ia_axis, ia_values[0], ia_values[1])
+                if ia_panel is not None:
+                    for segments, linestyle, width in zip(
+                        ia_panel, ("--", "-"), (1.4, 1.8), strict=True,
+                    ):
+                        for segment in segments:
+                            coordinates = np.asarray(segment, dtype=float)
+                            ia_axis.plot(coordinates[:, 0], coordinates[:, 1],
+                                         color="0.25", linewidth=width,
+                                         linestyle=linestyle)
+                labels = dict(ia_labels or {})
+                ia_axis.set_xlabel(labels.get(ia_pair[0], ia_pair[0]), fontsize=13)
+                ia_axis.set_ylabel(labels.get(ia_pair[1], ia_pair[1]), fontsize=13)
+                ia_axis.grid(alpha=0.3)
+                axes[1][2].axis("off")
             fig.subplots_adjust(
-                left=0.08,
-                right=0.71,
+                left=0.08 if not show_ia else 0.06,
+                right=strip[4],
                 top=0.87,
             )
             colorbar_axes = fig.add_axes([
-                0.84,
+                strip[1],
                 0.14,
-                0.020,
+                strip[3],
                 0.31,
             ])
             title_height = 0.96

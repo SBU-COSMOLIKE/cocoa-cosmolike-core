@@ -1312,6 +1312,30 @@ def _nmodels_figure(
         fisher_panel = figures.saved_nmodels_fisher_panel(
             path=os.path.join(u.TESTS_DIR, reference),
         )
+    # the intrinsic-alignment panel: the project's NMODELS_IA_PAIR, labeled
+    # with the latex of its params yamls, with the ellipses of the
+    # focused N-models Fisher summary when it is committed
+    ia_pair = getattr(u, "NMODELS_IA_PAIR", None)
+    ia_labels = {}
+    ia_panel = None
+    if ia_pair is not None and fisher_panel is not None:
+        from cobaya.yaml import yaml_load_file
+
+        project_dir = os.path.dirname(u.TESTS_DIR)
+        likelihood_dir = os.path.join(project_dir, "likelihood")
+        for name in sorted(os.listdir(likelihood_dir)):
+            if name.startswith("params_") and name.endswith(".yaml"):
+                blocks = yaml_load_file(os.path.join(likelihood_dir, name)) or {}
+                for parameter in ia_pair:
+                    block = blocks.get(parameter)
+                    if isinstance(block, dict) and "latex" in block:
+                        ia_labels[parameter] = "$" + block["latex"] + "$"
+        summary = getattr(u, "NMODELS_FOCUSED_FISHER", {}).get(example)
+        if summary is not None and os.path.isfile(os.path.join(u.TESTS_DIR, summary[0])):
+            ia_panel = figures.summary_ellipses(
+                path=os.path.join(u.TESTS_DIR, summary[0]),
+                pair=tuple(ia_pair),
+            )
     if current or fisher_panel is not None:
         # the shared delta chi2 color scale, arrows at both ends
         color_floor, color_ceiling = figures.DELTA_CHI2_COLOR_RANGE
@@ -1350,6 +1374,9 @@ def _nmodels_figure(
             color_ceiling=color_ceiling,
             color_floor=color_floor,
             colorbar_extend=extend,
+            ia_pair=ia_pair,
+            ia_labels=ia_labels,
+            ia_panel=ia_panel,
             data_path=data_path,
             fisher_panel=fisher_panel,
             focused=focused,
