@@ -1944,17 +1944,17 @@ static physics_ia_coefficients ia_coefficients(
   // Diagnostics select one physical operator. The density-shaped
   // vertex contains the trace part of the tidal torque, so selecting
   // C_2 alone would assign that part to the wrong operator; the
-  // tidal-torque diagnostic (3) therefore keeps -2 C_2/3 in the
+  // tidal-torque diagnostic (3) therefore keeps -4 C_2/3 in the
   // density weight. Every residual keeps the same linear shapes on
   // its remaining intrinsic legs.
   if (parameters->operator_component != 0) {
     coefficients.velocity = parameters->operator_component == 4
-      ? -2.0*ct/5.0 : 0.0;
-    coefficients.quadratic = parameters->operator_component == 3 ? c2 : 0.0;
+      ? -4.0*ct/5.0 : 0.0;
+    coefficients.quadratic = parameters->operator_component == 3 ? 2.0*c2 : 0.0;
     coefficients.density = parameters->operator_component == 2
-      ? parameters->bta*c1 : 0.0;
+      ? 2.0*parameters->bta*c1 : 0.0;
     if (parameters->operator_component == 3) {
-      coefficients.density = -2.0*c2/3.0;
+      coefficients.density = -4.0*c2/3.0;
     }
   }
 
