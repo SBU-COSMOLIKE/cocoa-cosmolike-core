@@ -78,7 +78,7 @@ amplitude by `(c1_rho/0.01389)*(1.62/(1+z_pivot))**eta`, preserving the
 physical C1 and C2. The ordinary core stores -C1 and C2/5 and applies the
 remaining sign/factors in its correlators; do not compare those intermediate
 names directly with the three-point coefficients. The tensor-basis density
-coefficient is 2*C1delta-4*C2/3, while the physical bta remains C1delta/C1.
+coefficient is 2 C1delta-4*C2/3, while the physical bta remains C1delta/C1.
 
 Matching supplied growth nodes does not match intermediate interpolation:
 the ordinary core linearly reads G=(1+z)D, whereas three-point preparation
