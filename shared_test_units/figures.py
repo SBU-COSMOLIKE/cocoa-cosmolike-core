@@ -873,7 +873,7 @@ def random_models_triangle(
     points,  # the drawn points
     deltas,  # the per-model delta chi2 floats, in the same order
     fiducial,  # the frozen {parameter name: value} point
-    path,  # the PNG path to write
+    path,  # the PNG path to write, or None for the data file only
     limit,  # the delta chi2 of the dashed line
     colorbarlabel,  # the text of the color bar
     held=None,  # flags for points with selected parameters fixed at the fiducial
@@ -934,7 +934,8 @@ def random_models_triangle(
                       acceptable input (the display would hide its
                       sign).
       fiducial      = the frozen {parameter name: value} point.
-      path          = the PNG path to write.
+      path          = the PNG path to write, or None to write only
+                      data_path.
       limit         = the delta chi2 of the dashed line (the pass
                       limit, or the 0.2 band of an advisory check).
       colorbarlabel = the text of the color bar.
@@ -1397,13 +1398,14 @@ def random_models_triangle(
                 fontsize=9,
             )
     dpi = 180 if fisher_panel is not None else 110
-    fig.savefig(
-        path,
-        dpi=dpi,
-        bbox_inches="tight",
-    )
+    if path is not None:
+        fig.savefig(
+            path,
+            dpi=dpi,
+            bbox_inches="tight",
+        )
+        print(f"wrote {path}")
     plt.close(fig)
-    print(f"wrote {path}")
     if data_path is not None:
         if has_amplitude:
             values = np.column_stack((

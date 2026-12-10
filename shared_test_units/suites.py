@@ -1280,7 +1280,8 @@ def _nmodels_figure(
       fiducial   = saved parameter center, or None to read the configuration.
 
     Returns:
-      the PNG path.
+      the PNG path, or the score record's path when the project draws
+      no broad-only figure (NMODELS_BROAD_FIGURE = False).
     """
     import matplotlib
 
@@ -1288,6 +1289,10 @@ def _nmodels_figure(
 
     prefix = "accuracy_nmodels" if focused is None else "accuracy_nmodels75"
     path = os.path.join(figure_dir, f"{prefix}_{example}_seed{seed}.png")
+    # A project whose 75-point figure (broad and focused draws) contains
+    # the broad-only figure sets NMODELS_BROAD_FIGURE = False: the broad
+    # check then writes its score record but no PNG.
+    draw = focused is not None or getattr(u, "NMODELS_BROAD_FIGURE", True)
     if case is None:
         case = example
     color_ceiling = figures.NMODELS_COLOR_CEILING
@@ -1345,6 +1350,11 @@ def _nmodels_figure(
         color_floor, color_ceiling = figures.DELTA_CHI2_COLOR_RANGE
         extend = "both"
         data_path = os.path.splitext(path)[0] + ".txt"
+    if not draw and data_path is None:
+        raise ValueError(
+            "NMODELS_BROAD_FIGURE = False writes only the score record, and this "
+            "example has none (no committed nmodels_fisher contour and no "
+            "NMODELS_CURRENT_PRIOR)")
     # the score record lists every CosmoLike and CAMB setting of the
     # ordinary and of the pushed prediction, class defaults included
     data_header = None
@@ -1379,7 +1389,7 @@ def _nmodels_figure(
             points=points,
             deltas=deltas,
             fiducial=fiducial,
-            path=path,
+            path=path if draw else None,
             limit=limit,
             held=held,
             label=label,
@@ -1395,6 +1405,8 @@ def _nmodels_figure(
             focused=focused,
             data_header=data_header,
         )
+    if not draw:
+        return data_path
     return path
 
 
