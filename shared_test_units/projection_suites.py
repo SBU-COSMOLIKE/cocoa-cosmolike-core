@@ -6432,6 +6432,20 @@ def select_focused_native_setting(
         lines.append(
             f"# reference to finer, largest delta chi2: {family} "
             f"{float(np.max(stability[family])):.6g}")
+    # every CosmoLike and CAMB setting each family is built with, class
+    # defaults included (update_info resolves the benchmark input); the
+    # candidates then change only the NATIVE_KEYS (records only)
+    from copy import deepcopy
+
+    from cobaya.input import update_info
+    from .baseline_yamls import settings_lines
+
+    for family in trials:
+        family_info = deepcopy(trials[family][0]["inputs"][0])
+        family_like = u.EXAMPLES[families[family]["example"]]["likelihood"]
+        resolved = update_info(family_info)
+        for line in settings_lines(info=resolved, likelihood_name=family_like):
+            lines.append(f"# {family} {line}")
     if store is not None:
         from .reference_store import usage_lines
 

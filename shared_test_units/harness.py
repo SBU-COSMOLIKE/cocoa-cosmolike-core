@@ -1112,9 +1112,19 @@ class CocoaTestHarness:
         # directory pytest is launched from.
         self.worker_file = os.path.abspath(worker_file)
         self.tests_dir = os.path.dirname(self.worker_file)
-        self.frozen_dir = os.path.join(self.tests_dir, "frozen")
-        self.manifest_file = os.path.join(self.tests_dir,
-                                          "manifest_sha256.json")
+        # the frozen state of a test run is its copy in RUN/tests/ (it
+        # writes the N-models vectors there, never into tests/); otherwise
+        # the committed one (baseline_yamls.test_output)
+        from .baseline_yamls import test_output
+
+        self.frozen_dir = test_output(
+            tests_dir=self.tests_dir,
+            relative="frozen",
+        )
+        self.manifest_file = test_output(
+            tests_dir=self.tests_dir,
+            relative="manifest_sha256.json",
+        )
         self.reference_file = os.path.join(self.frozen_dir,
                                            "reference_chi2.json")
         self.interface_module = interface_module
@@ -1168,8 +1178,12 @@ class CocoaTestHarness:
                 if ".DS_Store" == name or name.endswith(".pyc"):
                     continue
                 full = os.path.join(base, name)
-                rel = os.path.relpath(full, self.tests_dir).replace(
-                    os.sep, "/")
+                # relative to the folder holding frozen/, so a run's
+                # copy gives the same "frozen/..." names
+                rel = os.path.relpath(
+                    full,
+                    os.path.dirname(self.frozen_dir),
+                ).replace(os.sep, "/")
                 files[rel] = sha256_of(full)
         # sorted(files.items()) orders the (path, digest) pairs by
         # path; dict() rebuilds the table in that order, so the

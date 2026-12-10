@@ -583,8 +583,10 @@ def _matter_emulator_emul2_example(
 ):
     """Find the project's EMUL2 example that the comparison reproduces.
 
-    The candidates are the EXAMPLE_EMUL2_*.yaml files of the project folder,
-    then of mcmc/, in numerical order, whose only likelihood is the
+    The candidates are the EXAMPLE_EMUL2_*.yaml baseline copies the tests
+    read (baseline_yamls.yaml_folder: tests/baseline_yamls/, or the working
+    copies of a test run), at the top of that folder, then in its mcmc/,
+    in numerical order, whose only likelihood is the
     benchmark's. The first one whose H(z) network fits the benchmark's dark
     energy is chosen: a network that reads w and wa when the benchmark
     varies dark energy, one that does not when it keeps w = -1.
@@ -628,8 +630,15 @@ def _matter_emulator_emul2_example(
         found = re.search(r"(\d+)$", path.stem)
         return int(found.group(1)) if found else 0
 
-    candidates = (sorted(project.glob("EXAMPLE_EMUL2_*.yaml"), key=number)
-                  + sorted(project.glob("mcmc/EXAMPLE_EMUL2_*.yaml"), key=number))
+    from pathlib import Path
+
+    from .baseline_yamls import yaml_folder
+
+    # the baseline copies, never the user's examples: an edit of an
+    # example must not change which networks and support cuts E5 uses
+    folder = Path(yaml_folder(tests_dir=project / "tests"))
+    candidates = (sorted(folder.glob("EXAMPLE_EMUL2_*.yaml"), key=number)
+                  + sorted(folder.glob("mcmc/EXAMPLE_EMUL2_*.yaml"), key=number))
     first = (
         None,
         {},
@@ -3624,9 +3633,16 @@ def _comparison_provenance(
     use_emulator_switch = settings.use_emulator_switch
 
     def source_label(path):
-        """Record a location relative to Cocoa while retaining its checksum."""
+        """Record a location relative to Cocoa while retaining its checksum.
+
+        A file of a test run's folder (the working copies) is named by
+        its committed path (baseline_yamls.stable_path), so the compared
+        provenance does not change from one run folder to the next.
+        """
+        from .baseline_yamls import stable_path
+
         return _cocoa_relative_label(
-            path=path,
+            path=stable_path(path),
             root=root,
         )
 

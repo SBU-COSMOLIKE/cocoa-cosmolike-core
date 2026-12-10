@@ -50,6 +50,8 @@ import shutil
 import tempfile
 from hashlib import sha256
 
+from .baseline_yamls import tests_path
+
 # "Agg" is matplotlib's file-only backend: figures are written to PNG
 # files without opening a window, so the scripts also run on a machine
 # without a display. It must be chosen before pyplot is imported.
@@ -887,6 +889,7 @@ def random_models_triangle(
     ia_pair=None,  # (x name, y name) of the intrinsic-alignment panel, or None
     ia_labels=None,  # {name: axis label} of the two IA names
     ia_panel=None,  # 95% and 68% polylines of the IA plane, or None
+    data_header=None,  # extra header lines of data_path (the settings), or None
 ):
     """Draw the N-random-models delta chi2 as an Omega_m - amplitude triangle.
 
@@ -944,6 +947,9 @@ def random_models_triangle(
                       scale. Larger distances keep the top color.
       data_path     = optional text path for the plotted coordinates and
                       original distances, in model order.
+      data_header   = None, or text lines written as "#" comments at the
+                      top of data_path, before the column names (the
+                      settings of the calculation); np.loadtxt skips them.
       fisher_panel  = optional saved 95% and 68% polylines in
                       (Omega_m, 10^9 A_s) coordinates. In a clustering
                       figure they share the upper-right panel with the draws. A
@@ -1413,6 +1419,10 @@ def random_models_triangle(
             groups = held_mask.astype(int) + 2 * focused_mask
             values = np.column_stack((values, groups))
             header += " group"
+        if data_header is not None:
+            # savetxt writes every line of header after "# ", so the
+            # settings stay comments for np.loadtxt
+            header = "\n".join(data_header) + "\n" + header
         np.savetxt(
             fname=data_path,
             X=values,
@@ -1442,7 +1452,7 @@ def plot_saved_nmodels(
     if ".png" != target.suffix.lower():
         raise ValueError("Choose a PNG output path.")
     tests = Path(u.TESTS_DIR)
-    broad_scores = tests / u.EXAMPLES[example]["nmodels_broad_scores"]
+    broad_scores = Path(tests_path(u, u.EXAMPLES[example]["nmodels_broad_scores"]))
     stem = f"accuracy_nmodels75_{example}_seed{RANDOM_MODEL_SEED}"
     scores_path = broad_scores.with_name(stem + ".txt")
     scores = np.loadtxt(scores_path, ndmin=2)

@@ -18,6 +18,7 @@ from time import perf_counter
 
 import numpy as np
 
+from .baseline_yamls import tests_path
 from .common import HIGH_ACCURACY_CAMB_EXTRA_ARGS
 from .freeze import configure_nmodels_threads
 from .projection_suites import _check_native_threads, _interface, _masked_vector_fn
@@ -199,7 +200,7 @@ def _read_inputs(u, args, extended=False):
         tests = Path(u.TESTS_DIR)
         source = tests.parent / case["provenance"]
         seed = 191 if args.seed is None else args.seed
-        broad_path = tests / u.NMODELS_POINT_TABLES[example][0]
+        broad_path = Path(tests_path(u, u.NMODELS_POINT_TABLES[example][0]))
         with np.load(broad_path, allow_pickle=False) as saved:
             seeds = list(saved["seeds"])
         if seed not in seeds:
@@ -209,9 +210,10 @@ def _read_inputs(u, args, extended=False):
         target = broad[index]
         focused, _ = nmodels_focused_points(u=u, example=example)
         timing = focused[:10]
-        scores = tests / case["nmodels_broad_scores"]
+        scores = Path(tests_path(u, case["nmodels_broad_scores"]))
         expected_score = float(np.loadtxt(scores)[index, 2])
-        sources = [source, broad_path, tests / u.NMODELS_FOCUSED_POINT_TABLES[example][0], scores]
+        focused_path = Path(tests_path(u, u.NMODELS_FOCUSED_POINT_TABLES[example][0]))
+        sources = [source, broad_path, focused_path, scores]
         label = f"{dict(u.NMODELS_EXAMPLES)[example]}, seed {seed}"
     info["likelihood"][like]["print_datavector"] = False
     allowed = getattr(u, "ACCURACY_DIAGNOSTIC_ALLOWED_LIKELIHOODS", None)
@@ -239,11 +241,15 @@ def _read_inputs(u, args, extended=False):
     # tables, scores): a receipt saved as input_sha256, never compared.
     # A refinement compares the record's own target, timing points,
     # cases and tolerance, plus the computation identity.
+    # the keys name the committed files (stable_path), so a file of a test
+    # run's folder is labelled as tests/... and never by its job folder
+    from .baseline_yamls import stable_path
+
     project = Path(u.TESTS_DIR).parent.resolve()
-    hashes = {
-        os.path.relpath(p.resolve(), project): sha256(p.read_bytes()).hexdigest()
-        for p in sources
-    }
+    hashes = {}
+    for path in sources:
+        label = os.path.relpath(stable_path(path.resolve()), project)
+        hashes[label] = sha256(path.read_bytes()).hexdigest()
     return info, like, target, timing, cases, label, hashes, expected_score
 
 
@@ -873,7 +879,14 @@ def _main(u, argv, *, extended=False, mpi_comm=None):
         parser.error("--recompute-references requires --refine-from")
     published = args.published
     if published is None:
-        published = Path(u.TESTS_DIR) / "data_vector" / "figures" / "accuracy_diagnostic"
+        # the run's copy in a test run (baseline_yamls.test_output: a run
+        # never installs into tests/), else the committed folder
+        from .baseline_yamls import test_output
+
+        published = Path(test_output(
+            tests_dir=u.TESTS_DIR,
+            relative="data_vector/figures/accuracy_diagnostic",
+        ))
     if args.check_receipt:
         if args.native_selection is None or mpi_comm is not None:
             parser.error("--check-receipt needs --native-selection and one process")

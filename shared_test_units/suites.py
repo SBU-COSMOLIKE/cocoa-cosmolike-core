@@ -26,6 +26,8 @@ import os
 import re
 import unittest
 
+from .baseline_yamls import stable_path, tests_output, tests_path
+
 from .projection_suites import (
     _interface,
     _make_evaluate_model,
@@ -719,7 +721,7 @@ def write_nmodels_focused_table(
     tests = Path(u.TESTS_DIR)
     if summary_path is None:
         relative, expected = u.NMODELS_FOCUSED_FISHER[example]
-        summary_path = tests / relative
+        summary_path = Path(tests_path(u, relative))
         if u.sha256_of(summary_path) != expected:
             raise ValueError(
                 f"{summary_path} differs from its pin in NMODELS_FOCUSED_FISHER.",
@@ -799,7 +801,7 @@ def write_nmodels_focused_table(
     # Step 3: save the table. The points depend on the summary and the
     # seed only; the summary provenance and the broad-input digests are
     # receipts (written for the reader, never compared).
-    score_file = tests / u.EXAMPLES[example]["nmodels_broad_scores"]
+    score_file = Path(tests_path(u, u.EXAMPLES[example]["nmodels_broad_scores"]))
     fixed_names = list(summary["fixed"])
     fixed_values = []
     for name in fixed_names:
@@ -822,9 +824,11 @@ def write_nmodels_focused_table(
         "rejected_json": np.array(json.dumps(drawn["rejected"], sort_keys=True)),
         "seed": np.array(seed, dtype=np.int64),
         # paths relative to the Cocoa/ folder: the table names no folder
-        # of the machine that wrote it
-        "summary_path": np.array(cocoa_relative_path(path=summary_path,
-                                                     tests_dir=u.TESTS_DIR)),
+        # of the machine that wrote it; stable_path gives a run's copy
+        # its committed name (both sides with symbolic links resolved)
+        "summary_path": np.array(cocoa_relative_path(
+            path=stable_path(summary_path),
+            tests_dir=os.path.realpath(u.TESTS_DIR))),
         "summary_sha256": np.array(u.sha256_of(summary_path)),
         "fisher_path": np.array(summary["provenance"]["source"]),
         "fisher_sha256": np.array(summary["provenance"]["source_sha256"]),
@@ -832,7 +836,7 @@ def write_nmodels_focused_table(
         "broad_reference_sha256": np.array(u.sha256_of(nmodels_file(u, example))),
         "broad_scores_sha256": np.array(u.sha256_of(score_file)),
     }
-    path = tests / filename
+    path = Path(tests_output(u, filename))
     if output_dir is not None:
         Path(output_dir).mkdir(parents=True, exist_ok=True)
         path = Path(output_dir) / filename
@@ -894,7 +898,7 @@ def nmodels_focused_points(
     )
 
     filename, digest = u.NMODELS_FOCUSED_POINT_TABLES[example]
-    table = os.path.join(u.TESTS_DIR, filename)
+    table = tests_path(u, filename)
     # the pin covers the payload (names, values, seed), not the receipts
     assert focused_table_digest(table) == digest, f"Changed focused input: {table}"
     info, center = nmodels_current_info(u=u, example=example)
@@ -1019,7 +1023,7 @@ def nmodels_draw(
         filename, expected_hash = table
         info, fiducial = nmodels_current_info(u=u, example=example)
         return _nmodels_table_points(
-            path=os.path.join(u.TESTS_DIR, filename),
+            path=tests_path(u, filename),
             expected_hash=expected_hash,
             info=info,
             fiducial=fiducial,
@@ -1310,7 +1314,7 @@ def _nmodels_figure(
     reference = u.EXAMPLES[example].get(contour)
     if reference is not None:
         fisher_panel = figures.saved_nmodels_fisher_panel(
-            path=os.path.join(u.TESTS_DIR, reference),
+            path=tests_path(u, reference),
         )
     # the intrinsic-alignment panel: the project's NMODELS_IA_PAIR, labeled
     # with the latex of its params yamls, with the ellipses of the
@@ -1331,9 +1335,9 @@ def _nmodels_figure(
                     if isinstance(block, dict) and "latex" in block:
                         ia_labels[parameter] = "$" + block["latex"] + "$"
         summary = getattr(u, "NMODELS_FOCUSED_FISHER", {}).get(example)
-        if summary is not None and os.path.isfile(os.path.join(u.TESTS_DIR, summary[0])):
+        if summary is not None and os.path.isfile(tests_path(u, summary[0])):
             ia_panel = figures.summary_ellipses(
-                path=os.path.join(u.TESTS_DIR, summary[0]),
+                path=tests_path(u, summary[0]),
                 pair=tuple(ia_pair),
             )
     if current or fisher_panel is not None:
@@ -1341,6 +1345,15 @@ def _nmodels_figure(
         color_floor, color_ceiling = figures.DELTA_CHI2_COLOR_RANGE
         extend = "both"
         data_path = os.path.splitext(path)[0] + ".txt"
+    # the score record lists every CosmoLike and CAMB setting of the
+    # ordinary and of the pushed prediction, class defaults included
+    data_header = None
+    if data_path is not None:
+        data_header = _nmodels_settings_lines(
+            u=u,
+            example=example,
+            current=current,
+        )
     with matplotlib.rc_context():
         if current:
             # Match the other current survey figures without changing the legacy style.
@@ -1380,8 +1393,52 @@ def _nmodels_figure(
             data_path=data_path,
             fisher_panel=fisher_panel,
             focused=focused,
+            data_header=data_header,
         )
     return path
+
+
+def _nmodels_settings_lines(
+    u,  # the project's cocoa_test_utils module
+    example,  # configuration key in the project examples
+    current,  # True: NMODELS_CURRENT_PRIOR (the evaluation yaml); False: frozen
+):
+    """Return the settings lines of the N-models score record.
+
+    The ordinary prediction is the example as its samplers run it; the
+    pushed prediction adds the high-accuracy settings. Both come from
+    the same functions the check evaluates (nmodels_current_info, or the
+    frozen configuration), resolved, so a class default appears with its
+    value. Records only: no number of the check depends on these lines.
+
+    Arguments:
+      u = the project's cocoa_test_utils module.
+      example = the key of u.EXAMPLES.
+      current = whether the check reads the current evaluation yaml.
+
+    Returns:
+      list of text lines, "ordinary setting ..." then "pushed setting ...".
+    """
+    from .baseline_yamls import settings_lines
+
+    likelihood_name = u.EXAMPLES[example]["likelihood"]
+    lines = []
+    for label, high_accuracy in (("ordinary", False), ("pushed", True)):
+        if current:
+            info, _ = nmodels_current_info(
+                u=u,
+                example=example,
+                high_accuracy=high_accuracy,
+            )
+        else:
+            info = u.load_frozen_info(
+                example,
+                tatt=False,
+                high_accuracy=high_accuracy,
+            )
+        for line in settings_lines(info=info, likelihood_name=likelihood_name):
+            lines.append(label + " " + line)
+    return lines
 
 
 def accuracy_suite(
@@ -1841,10 +1898,10 @@ def accuracy_suite(
                 # this exact archived reference. Reuse their unrounded distances.
                 broad, broad_held = nmodels_draw(u, nm_example)
                 score_file = u.EXAMPLES[nm_example]["nmodels_broad_scores"]
-                score_file = os.path.join(u.TESTS_DIR, score_file)
+                score_file = tests_path(u, score_file)
                 # the table's broad_scores_sha256 is a receipt; the broad
                 # scores are checked against the broad points below
-                with np.load(os.path.join(u.TESTS_DIR, table[0])) as input_table:
+                with np.load(tests_path(u, table[0])) as input_table:
                     proposal_indices = input_table["proposal_indices"]
                 with np.load(nmodels_file(u, nm_example)) as archive:
                     self.assertEqual(archive["ordinary_configuration"].item(), ordinary_json)

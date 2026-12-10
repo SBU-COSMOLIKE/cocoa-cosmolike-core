@@ -30,6 +30,8 @@ import shutil
 import sys
 import time
 
+from .baseline_yamls import tests_path
+
 # The ISO form the frozen-module headers and _meta blocks carry.
 STAMP_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
@@ -804,7 +806,7 @@ def generate_nmodels_vectors(
     if table is not None:
         stored["point_table_sha256"] = np.array(table[1])
         if focused:
-            with np.load(os.path.join(u.TESTS_DIR, table[0])) as inputs:
+            with np.load(tests_path(u, table[0])) as inputs:
                 stored["draw_seed"] = inputs["seed"]
     if current:
         ordinary, _ = suites.nmodels_current_info(u=u, example=example)
@@ -837,7 +839,12 @@ def generate_nmodels_vectors(
         stored["draw"] = np.array(json.dumps(draw, sort_keys=True))
         stored["config_hash"] = np.array(u.nmodels_config_hash(example))
     path = suites.nmodels_file(u, example, focused=focused)
-    temporary = os.path.join(u.TESTS_DIR, "." + os.path.basename(path) + ".tmp")
+    # the temporary file sits next to the frozen state the archive goes
+    # into (the run's copy in a test run), so a run writes nothing in tests/
+    temporary = os.path.join(
+        os.path.dirname(u.FROZEN_DIR),
+        "." + os.path.basename(path) + ".tmp",
+    )
     # an open file object keeps numpy from appending ".npz" to the name
     with open(temporary, "wb") as f:
         np.savez_compressed(file=f, **stored)
@@ -1263,11 +1270,13 @@ def freeze_main(
     )
     # .values() iterates the entry dictionaries; the keys are not
     # needed for the snapshot copies (examples sharing a provenance
-    # yaml copy it more than once, to the same destination)
+    # yaml copy it more than once, to the same destination). A
+    # provenance may lie in a subfolder (tests/baseline_yamls/...); its
+    # snapshot keeps only the file name, directly in frozen/
     for cfg in u.EXAMPLES.values():
         shutil.copy2(
             os.path.join(project_dir, cfg["provenance"]),
-            os.path.join(u.FROZEN_DIR, cfg["provenance"]),
+            os.path.join(u.FROZEN_DIR, os.path.basename(cfg["provenance"])),
         )
 
     # one worker subprocess per model-building step; iterating a

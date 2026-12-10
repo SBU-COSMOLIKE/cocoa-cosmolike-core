@@ -47,6 +47,12 @@ reference again. The caller then checks the precision digest and the mask
 against its own model (check_entry): a reused vector is scored only with
 the precision it was computed with.
 
+A test run (COCOA_TEST_RUN, see baseline_yamls.py) writes only into its
+own folder: its new entries go into RUN/tests/data_vector/references/, a
+store with its own manifest, and lookup() searches that store first and
+the committed store second. publish_store() copies the entries of a run
+store into the committed store (the developer's publish command).
+
 Writing. save() writes the .npz and the manifest through a temporary file
 and a rename, so an interrupted run never leaves half a file. Only MPI
 rank 0 calls save(); the other ranks only read. Two runs of one project
@@ -145,7 +151,11 @@ def portable(
             result.append(portable(value=item, cocoa_root=cocoa_root))
         return result
     if isinstance(value, str):
-        text = value
+        # a path inside a test run's folder first becomes its committed
+        # name (baseline_yamls.stable_text), so the key does not change
+        # from one run folder to the next
+        from .baseline_yamls import stable_text
+        text = stable_text(text=value)
         for root in roots:
             text = text.replace(root, COCOA_PLACEHOLDER)
         return text
@@ -304,11 +314,15 @@ def make_context(
     sources_sha256,  # common.computation_sources_digest of this checkout
     producer,  # the script that uses the store, relative to Cocoa
     recompute=False,  # True computes every reference again (--recompute-references)
+    committed=None,  # a second store lookup() reads after path, or None
 ):
     """Return the state of one script's use of a store.
 
     Arguments:
       path = the store folder (it may not exist yet; save() creates it).
+      committed = the committed store of a test run, which lookup()
+                  searches when path has no entry with the key; save()
+                  never writes it. None outside a test run.
       cocoa_root = path of the Cocoa folder.
       sources_sha256 = digest of every source file of the computation.
       producer = the script name written into the manifest, relative to
@@ -317,12 +331,15 @@ def make_context(
                   is computed again and its entry rewritten.
 
     Returns:
-      dict {"path", "cocoa_root", "sources_sha256", "producer",
-      "recompute", "used"}; "used" is the list of entries the script
-      reused or wrote, filled by lookup() and save().
+      dict {"path", "committed", "cocoa_root", "sources_sha256",
+      "producer", "recompute", "used"}; "used" is the list of entries
+      the script reused or wrote, filled by lookup() and save().
     """
+    if committed is not None:
+        committed = Path(committed)
     return {
         "path": Path(path),
+        "committed": committed,
         "cocoa_root": Path(cocoa_root),
         "sources_sha256": sources_sha256,
         "producer": producer,
@@ -360,12 +377,23 @@ def open_store(
     )
     relative = os.path.relpath(os.path.realpath(str(producer)),
                                os.path.realpath(str(cocoa_root)))
+    # in a test run the run's own store takes the new entries and the
+    # committed store is searched second; otherwise the committed store
+    from .baseline_yamls import run_tests_dir
+
+    path = tests / STORE_SUBFOLDER
+    committed = None
+    run = run_tests_dir()
+    if run is not None:
+        committed = path
+        path = Path(run) / STORE_SUBFOLDER
     return make_context(
-        path=tests / STORE_SUBFOLDER,
+        path=path,
         cocoa_root=cocoa_root,
         sources_sha256=sources,
         producer=relative,
         recompute=recompute,
+        committed=committed,
     )
 
 
@@ -474,6 +502,7 @@ def _usage(
     key,  # reference_key() result
     file_name,  # file name of the entry inside the store
     status,  # "reused" or "recomputed"
+    folder=None,  # the store holding the entry; None = context["path"]
 ):
     """Append one line of use to context["used"] (the record of the step).
 
@@ -482,11 +511,19 @@ def _usage(
       key = the key of the entry.
       file_name = the entry's file name.
       status = "reused" or "recomputed".
+      folder = the store holding the entry (the committed store for an
+               entry a test run reused from it); None = context["path"].
 
     Returns:
       nothing.
     """
-    folder = os.path.relpath(os.path.realpath(str(context["path"])),
+    if folder is None:
+        folder = context["path"]
+    # a test run's store is named by the committed store's path
+    # (baseline_yamls.stable_path), so the records of two runs agree
+    from .baseline_yamls import stable_path
+
+    folder = os.path.relpath(stable_path(os.path.realpath(str(folder))),
                              os.path.realpath(str(context["cocoa_root"])))
     context["used"].append({
         "file": os.path.join(folder, file_name),
@@ -527,8 +564,14 @@ def lookup(
     if context["recompute"]:
         key["reason"] = "--recompute-references"
         return None
-    manifest = read_manifest(path=context["path"])
+    # the run's store first, then (in a test run) the committed store
+    store = Path(context["path"])
+    manifest = read_manifest(path=store)
     entry = manifest["entries"].get(key["key_sha256"])
+    if entry is None and context.get("committed") is not None:
+        store = context["committed"]
+        manifest = read_manifest(path=store)
+        entry = manifest["entries"].get(key["key_sha256"])
     if entry is None:
         key["reason"] = "no stored entry with this key"
         return None
@@ -536,7 +579,7 @@ def lookup(
         if entry.get(part) != key[part]:
             key["reason"] = f"the manifest entry has another {part}"
             return None
-    path = Path(context["path"]) / entry["file"]
+    path = store / entry["file"]
     if not path.is_file():
         key["reason"] = f"{entry['file']} is missing"
         return None
@@ -571,6 +614,7 @@ def lookup(
         key=key,
         file_name=entry["file"],
         status="reused",
+        folder=store,
     )
     return {
         "vectors": vectors,
@@ -729,6 +773,49 @@ def usage_lines(
             f"{used['points_sha256'][:16]}, identity {used['identity_sha256'][:16]}; "
             f"{used['reason']})")
     return lines
+
+
+def publish_store(
+    run_store,  # the store of a test run (RUN/tests/data_vector/references)
+    committed,  # the committed store (tests/data_vector/references)
+):
+    """Copy every entry of a run's store into the committed store.
+
+    Each entry's .npz is copied, then the committed manifest is read
+    again and the run's entries are added to it (an entry with the same
+    key is replaced), and the manifest is written through a temporary
+    file and a rename. Entries of the committed store that the run did
+    not write stay.
+
+    Arguments:
+      run_store = the run's store folder.
+      committed = the committed store folder.
+
+    Returns:
+      the list of the files written (str), the manifest last; empty when
+      the run's store has no entry.
+    """
+    import shutil
+
+    run_manifest = read_manifest(path=run_store)
+    if not run_manifest["entries"]:
+        return []
+    committed = Path(committed)
+    committed.mkdir(parents=True, exist_ok=True)
+    written = []
+    for key_sha256 in sorted(run_manifest["entries"]):
+        name = run_manifest["entries"][key_sha256]["file"]
+        shutil.copyfile(Path(run_store) / name, committed / name)
+        written.append(str(committed / name))
+    manifest = read_manifest(path=committed)
+    for key_sha256 in sorted(run_manifest["entries"]):
+        manifest["entries"][key_sha256] = run_manifest["entries"][key_sha256]
+    manifest_path = committed / MANIFEST_NAME
+    temporary = committed / (MANIFEST_NAME + ".tmp")
+    temporary.write_text(json.dumps(manifest, indent=2, sort_keys=True, default=str) + "\n")
+    os.replace(temporary, manifest_path)
+    written.append(str(manifest_path))
+    return written
 
 
 def verify_store(

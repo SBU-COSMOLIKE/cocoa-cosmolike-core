@@ -1,0 +1,911 @@
+"""Write once, check and compare the baseline yamls of a project's tests.
+
+What a baseline yaml is. The example yamls at a project's root and in its
+sampler folders (EXAMPLE_EVALUATE1.yaml, mcmc/EXAMPLE_MCMC3.yaml, ...)
+belong to the user, who may edit them. The tests must not change when a
+user edits an example, so every test that needs an example reads its
+baseline copy instead: tests/baseline_yamls/<the same relative path>.
+A baseline yaml states every setting the tests compute with:
+
+  - the likelihood block of each project likelihood lists every option
+    of its class yaml (likelihood/<class>.yaml), the class defaults
+    included, so a later change of a class default does not change what
+    the tests compute;
+  - every other block (params, prior, theory with the CAMB extra_args,
+    sampler, output and the top-level options) is the example's block.
+    The examples already state every CAMB extra_arg their run depends on
+    (golden rule 11; the freeze checks _CAMB_FREEZE_PINS), so the CAMB
+    block is copied as it is.
+
+Who changes a baseline yaml. write_baseline_yamls() creates the first
+copies from the examples, once: it refuses to run when any copy exists.
+After that only developers change a baseline yaml, by a deliberate,
+reviewed edit. No test run and no user script writes one
+(apply_selected_settings.py refuses the folder).
+
+Why the stored references keep their keys when the copies are created.
+Cobaya's update_info fills every class default into a likelihood block.
+An option written out at its default value therefore resolves to the
+same block as an option left out, and the resolved copy equals the
+resolved example. The reference store (reference_store.py) and the
+receipts digest only resolved blocks, so their keys do not change.
+write_baseline_yamls() checks this for every copy before it writes any
+file (identity_problems).
+
+Working copies of a test run. A run of the end-to-end script copies
+tests/baseline_yamls/ into its run folder (chains/mpi_accuracy/<run>/
+yamls/) and names that folder in the environment variable
+COCOA_TEST_YAMLS. Every reader of an example then takes its file from
+yaml_folder(): the working copies when the variable is set, the
+committed baseline yamls otherwise. The selection steps of the run write
+their choices into the working copies, so a later step computes with
+the settings an earlier step chose, and nothing in the repository is
+written.
+
+Published files of a test run. The same run names its folder in the
+environment variable COCOA_TEST_RUN and, before its first stage, copies
+every published file a step writes into RUN/tests/ (the layout of
+tests/). test_input() returns RUN/tests/<path> when that file or folder
+exists and the committed tests/<path> otherwise, so a step reads what an
+earlier step of the run wrote. A writer resolves its target with
+test_output(): RUN/tests/<path> whenever the variable is set, whether
+or not the file exists yet, so a run never writes into tests/, also in a
+project that has no published file yet. Without the variable (a fresh
+clone, a single test) every path is the committed one. Publishing a run
+into tests/ is a separate developer command (fisher_region.py publish
+--kind run). stable_path() maps a path inside a run folder back to its
+committed name, for the labels of records and receipts.
+
+The check and the report. check_baseline_yamls() fails on a missing
+copy, a class option a copy leaves out, or a CAMB block without the
+pinned keys. report_differences() lists, for every copy, the CosmoLike
+and CAMB settings in which the user's example differs from it; it only
+prints, since a user may run an example at other settings than the
+tests start from.
+"""
+
+import copy
+import os
+
+
+# The folder of the copies inside a project's tests/ folder.
+BASELINE_SUBFOLDER = "baseline_yamls"
+# The environment variable naming the working copies of a test run; unset,
+# the tests read the committed baseline yamls.
+WORKING_YAMLS_VARIABLE = "COCOA_TEST_YAMLS"
+# The environment variable naming the folder of a test run; its tests/
+# subfolder holds the run's copies of the published files.
+RUN_FOLDER_VARIABLE = "COCOA_TEST_RUN"
+# The two comment lines at the top of every copy; {source} is the
+# example's path relative to the project.
+HEADER = (
+    "# Baseline copy of {source} for the tests: every CosmoLike and CAMB "
+    "setting stated.\n"
+    "# Changed only by reviewed developer edits; no test run or user script "
+    "writes it.\n"
+)
+# The width yaml_dump may use for one line. Long prior lambdas stay on
+# one line, so a reviewer reads each value on one line of the diff.
+DUMP_WIDTH = 100000
+# CAMB extra_args every copy with a CAMB block must state: the physics
+# standard of the tests (HMCode2020 and N_eff = 3.046) and the numerical
+# controls the accuracy selections scan.
+REQUIRED_CAMB_KEYS = (
+    "halofit_version",
+    "nnu",
+    "standard_neutrino_neff",
+    "AccuracyBoost",
+    "k_per_logint",
+    "kmax",
+)
+
+
+def baseline_path(
+    u,  # the project's cocoa_test_utils module
+    relative,  # the example's path relative to the project
+):
+    """Return the path of the committed baseline copy of one example.
+
+    The committed copy, whatever COCOA_TEST_YAMLS says: the producer, the
+    check and the report work on the files in git. Readers of the tests
+    use yaml_path().
+
+    Arguments:
+      u = the project's cocoa_test_utils module.
+      relative = the example's path relative to the project, for example
+                 "mcmc/EXAMPLE_MCMC3.yaml".
+
+    Returns:
+      tests/baseline_yamls/<relative> as an absolute path (str).
+    """
+    return os.path.join(u.TESTS_DIR, BASELINE_SUBFOLDER, relative)
+
+
+def yaml_folder(
+    tests_dir,  # the project's tests/ folder
+):
+    """Return the folder the tests read their example yamls from.
+
+    The folder named by COCOA_TEST_YAMLS (the working copies of a test
+    run) when the variable is set, else tests/baseline_yamls/. A
+    variable that names no folder is an error, never a silent switch to
+    the committed copies.
+
+    Arguments:
+      tests_dir = the project's tests/ folder (str or Path).
+
+    Returns:
+      the absolute folder path (str).
+
+    Raises:
+      ValueError when COCOA_TEST_YAMLS is set to a path that is not a
+      folder.
+    """
+    working = os.environ.get(WORKING_YAMLS_VARIABLE, "")
+    if "" == working:
+        return os.path.join(os.path.abspath(str(tests_dir)), BASELINE_SUBFOLDER)
+    if not os.path.isdir(working):
+        raise ValueError(f"{WORKING_YAMLS_VARIABLE}={working!r} is not a folder; "
+                         "unset it to read tests/baseline_yamls/")
+    return os.path.abspath(working)
+
+
+def yaml_path(
+    tests_dir,  # the project's tests/ folder
+    relative,  # the example's path relative to the project
+):
+    """Return the file a test reads for one example (see yaml_folder).
+
+    Arguments:
+      tests_dir = the project's tests/ folder.
+      relative = the example's path relative to the project, for example
+                 "mcmc/EXAMPLE_MCMC3.yaml".
+
+    Returns:
+      the absolute path (str).
+    """
+    return os.path.join(yaml_folder(tests_dir=tests_dir), relative)
+
+
+def run_tests_dir():
+    """Return RUN/tests of the test run named by COCOA_TEST_RUN, or None.
+
+    Returns:
+      the absolute path (str), or None when the variable is unset.
+
+    Raises:
+      ValueError when the variable names a path that is not a folder.
+    """
+    run = os.environ.get(RUN_FOLDER_VARIABLE, "")
+    if "" == run:
+        return None
+    if not os.path.isdir(run):
+        raise ValueError(f"{RUN_FOLDER_VARIABLE}={run!r} is not a folder; unset it "
+                         "to read the committed tests/ files")
+    return os.path.join(os.path.abspath(run), "tests")
+
+
+def test_input(
+    tests_dir,  # the project's tests/ folder
+    relative,  # a path relative to tests/, for example "fisher_reference/pins.json"
+):
+    """Return the run's copy of a published file or folder, else the committed one.
+
+    RUN/tests/<relative> when COCOA_TEST_RUN is set and that path exists
+    (the run copied it, or a step of the run wrote it); tests/<relative>
+    otherwise.
+
+    Arguments:
+      tests_dir = the project's tests/ folder.
+      relative = the path relative to tests/.
+
+    Returns:
+      the absolute path (str).
+    """
+    run = run_tests_dir()
+    if run is not None:
+        candidate = os.path.join(run, relative)
+        if os.path.exists(candidate):
+            return candidate
+    return os.path.join(os.path.abspath(str(tests_dir)), relative)
+
+
+def test_output(
+    tests_dir,  # the project's tests/ folder
+    relative,  # a path relative to tests/
+):
+    """Return where a writer puts a published file or folder.
+
+    RUN/tests/<relative> whenever COCOA_TEST_RUN is set (its parent
+    folder is created), so a test run never writes into tests/;
+    tests/<relative> otherwise.
+
+    Arguments:
+      tests_dir = the project's tests/ folder.
+      relative = the path relative to tests/.
+
+    Returns:
+      the absolute path (str).
+    """
+    run = run_tests_dir()
+    if run is None:
+        return os.path.join(os.path.abspath(str(tests_dir)), relative)
+    target = os.path.join(run, relative)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    return target
+
+
+def stable_path(
+    path,  # a file path, possibly inside a run folder
+):
+    """Return the committed name of a file of a test run, for labels.
+
+    RUN/yamls/<relative> becomes <tests>/baseline_yamls/<relative> and
+    RUN/tests/<relative> becomes <tests>/<relative>, with <tests> the
+    project's tests/ folder (RUN is chains/mpi_accuracy/<run>/ of the
+    project); any other path is returned as it is. Records and receipts
+    write labels from this, so they do not name a job folder and do not
+    change from one run to the next. The bytes are always read from the
+    real path.
+
+    Arguments:
+      path = the path (str or Path).
+
+    Returns:
+      the absolute path (str).
+    """
+    path = os.path.realpath(str(path))
+    run = os.environ.get(RUN_FOLDER_VARIABLE, "")
+    if "" == run:
+        return path
+    # both sides with symbolic links resolved, so a checkout reached
+    # through a link still matches its run folder
+    run = os.path.realpath(run)
+    # RUN = <project>/chains/mpi_accuracy/<run>
+    tests = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(run))), "tests")
+    pairs = [
+        (os.path.join(run, "yamls"), os.path.join(tests, BASELINE_SUBFOLDER)),
+        (os.path.join(run, "tests"), tests),
+    ]
+    for folder, committed in pairs:
+        if path.startswith(folder + os.sep):
+            return os.path.join(committed, os.path.relpath(path, folder))
+    return path
+
+
+def stable_text(
+    text,  # a text that may contain paths inside a run folder
+):
+    """Return a text with every run-folder path replaced by its committed name.
+
+    The same mapping as stable_path, applied to every place in a longer
+    text where a path of the run starts: RUN/yamls becomes
+    <tests>/baseline_yamls and RUN/tests becomes <tests>. The reference
+    store writes the keys of its entries from this, so a data folder
+    that a test run reads from its copy of frozen/ gives the same key
+    as the committed folder, and a run reuses the committed entries.
+    Outside a test run the text is returned as it is.
+
+    Arguments:
+      text = the text (str).
+
+    Returns:
+      the converted text (str).
+    """
+    run = os.environ.get(RUN_FOLDER_VARIABLE, "")
+    if "" == run:
+        return text
+    # the run folder as given and with symbolic links resolved, since a
+    # path in the text can carry either form
+    for base in (os.path.abspath(run), os.path.realpath(run)):
+        # RUN = <project>/chains/mpi_accuracy/<run>
+        tests = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(base))), "tests")
+        pairs = [
+            (os.path.join(base, "yamls"), os.path.join(tests, BASELINE_SUBFOLDER)),
+            (os.path.join(base, "tests"), tests),
+        ]
+        for folder, committed in pairs:
+            # a path inside the folder, then the folder itself at the end
+            # of the text
+            text = text.replace(folder + os.sep, committed + os.sep)
+            if text.endswith(folder):
+                text = text[:len(text) - len(folder)] + committed
+    return text
+
+
+def tests_output(
+    u,  # the project's cocoa_test_utils module
+    relative,  # a path relative to tests/
+):
+    """Return test_output(u.TESTS_DIR, relative): where a writer puts a file.
+
+    Arguments:
+      u = the project's cocoa_test_utils module.
+      relative = the path relative to tests/.
+
+    Returns:
+      the absolute path (str).
+    """
+    return test_output(
+        tests_dir=u.TESTS_DIR,
+        relative=relative,
+    )
+
+
+def tests_path(
+    u,  # the project's cocoa_test_utils module
+    relative,  # a path relative to tests/
+):
+    """Return test_input(u.TESTS_DIR, relative): the run's copy, else the committed file.
+
+    Arguments:
+      u = the project's cocoa_test_utils module.
+      relative = the path relative to tests/.
+
+    Returns:
+      the absolute path (str).
+    """
+    return test_input(
+        tests_dir=u.TESTS_DIR,
+        relative=relative,
+    )
+
+
+def _class_options(
+    project_dir,  # the project folder
+    likelihood_name,  # Cobaya likelihood name, for example "lsst_y1.combo_3x2pt"
+):
+    """Return the options a likelihood class yaml declares, or None.
+
+    The class yaml is likelihood/<text after the last dot>.yaml of the
+    project. Its "params" entry (Cobaya's !defaults include of the
+    parameter files) is a parameter block, not an option, and is left
+    out.
+
+    Arguments:
+      project_dir = the project folder.
+      likelihood_name = the Cobaya likelihood name.
+
+    Returns:
+      {option: value} in the order of the class yaml, or None when the
+      project has no class yaml of that name (a likelihood of another
+      package, copied as it is).
+    """
+    from cobaya.yaml import yaml_load_file
+
+    module = likelihood_name.split(".")[-1]
+    path = os.path.join(project_dir, "likelihood", module + ".yaml")
+    if not os.path.isfile(path):
+        return None
+    declared = yaml_load_file(path)
+    options = {}
+    for key in declared:
+        if "params" == key:
+            continue
+        options[key] = copy.deepcopy(declared[key])
+    return options
+
+
+def build_baseline(
+    project_dir,  # the project folder
+    relative,  # the example's path relative to the project
+):
+    """Return an example and its baseline copy, both as dictionaries.
+
+    The copy keeps every top-level key of the example in its order. In
+    the likelihood block, each project likelihood gets the options of
+    its class yaml, in the class order, updated with the example's
+    options (Python's dict.update keeps the position of a key that is
+    already present and appends a new one at the end). Every other block
+    is a deep copy of the example's block.
+
+    Arguments:
+      project_dir = the project folder.
+      relative = the example's path relative to the project.
+
+    Returns:
+      (example, baseline): the example as Cobaya's yaml reader returns
+      it, and the copy.
+
+    Raises:
+      ValueError when the example does not exist or has no likelihood
+      block.
+    """
+    from cobaya.yaml import yaml_load_file
+
+    path = os.path.join(project_dir, relative)
+    if not os.path.isfile(path):
+        raise ValueError(f"{path} does not exist; the baseline yamls are "
+                         "written from the project's examples")
+    example = yaml_load_file(path)
+    if not isinstance(example.get("likelihood"), dict):
+        raise ValueError(f"{path} has no likelihood block")
+    baseline = {}
+    for key in example:
+        if "likelihood" != key:
+            baseline[key] = copy.deepcopy(example[key])
+            continue
+        block = {}
+        for name in example["likelihood"]:
+            options = example["likelihood"][name] or {}
+            pinned = _class_options(
+                project_dir=project_dir,
+                likelihood_name=name,
+            )
+            if pinned is None:
+                block[name] = copy.deepcopy(options)
+                continue
+            pinned.update(copy.deepcopy(options))
+            block[name] = pinned
+        baseline[key] = block
+    return example, baseline
+
+
+def _ordered_equal(
+    first,  # a value read from yaml
+    second,  # another value read from yaml
+):
+    """Return True when two yaml values are equal, dictionary order included.
+
+    Python's == ignores the order of dictionary keys. The copies must
+    keep the example's order too, because matched_benchmark() of
+    fisher_region.py writes the benchmark yaml in that order and its
+    bytes are pinned. type() is compared as well, so 1 (an int) and 1.0
+    (a float) differ: their JSON text, and so the digest of a resolved
+    setting, differs.
+
+    Arguments:
+      first, second = the two values.
+
+    Returns:
+      True or False.
+    """
+    if type(first) is not type(second):
+        return False
+    if isinstance(first, dict):
+        if list(first) != list(second):
+            return False
+        for key in first:
+            if not _ordered_equal(first[key], second[key]):
+                return False
+        return True
+    if isinstance(first, list):
+        if len(first) != len(second):
+            return False
+        for index in range(len(first)):
+            if not _ordered_equal(first[index], second[index]):
+                return False
+        return True
+    return first == second
+
+
+def _resolved(
+    info,  # a configuration read from yaml
+):
+    """Return a configuration with every Cobaya default filled in.
+
+    The sampler and output blocks are removed first, as every test does
+    before it builds a model. cobaya.input.update_info imports each
+    likelihood class and merges its class yaml, so this needs the Cocoa
+    environment (start_cocoa.sh).
+
+    Arguments:
+      info = the configuration.
+
+    Returns:
+      the resolved configuration (a new dictionary).
+    """
+    from cobaya.input import update_info
+
+    work = copy.deepcopy(info)
+    work.pop("sampler", None)
+    work.pop("output", None)
+    return update_info(work)
+
+
+def identity_problems(
+    project_dir,  # the project folder
+    relative,  # the example's path relative to the project
+    example,  # the example, from build_baseline
+    loaded,  # the copy as read back from its yaml text
+):
+    """List every way a copy could change a test result of its example.
+
+    Three comparisons, each needed by a different reader of the copies:
+      1. every block except likelihood equals the example's block, order
+         and number types included (the readers of the raw yaml: the
+         matched benchmark, the prior and physics hash of
+         mcmc_w0wa_fisher.mcmc_support_hash, the evaluate point);
+      2. each likelihood block, laid over its class yaml, equals the
+         example's block laid over the class yaml (the same hash, and
+         the matched benchmark's likelihood block);
+      3. the resolved copy equals the resolved example (update_info;
+         the keys of the reference store and every receipt).
+
+    Arguments:
+      project_dir = the project folder.
+      relative = the example's path relative to the project.
+      example = the example dictionary.
+      loaded = the copy read back from the text that would be written.
+
+    Returns:
+      a list of text lines, empty when the copy is identical in effect.
+    """
+    from cobaya.yaml import yaml_load_file
+
+    problems = []
+    for key in example:
+        if "likelihood" == key:
+            continue
+        if key not in loaded or not _ordered_equal(example[key], loaded[key]):
+            problems.append(f"{relative}: block {key} differs from the example")
+    if list(example) != list(loaded):
+        problems.append(f"{relative}: the top-level keys are not in the example's order")
+    for name in example["likelihood"]:
+        module = name.split(".")[-1]
+        path = os.path.join(project_dir, "likelihood", module + ".yaml")
+        base = {}
+        if os.path.isfile(path):
+            base = yaml_load_file(path)
+        expected = copy.deepcopy(base)
+        expected.update(example["likelihood"][name] or {})
+        found = copy.deepcopy(base)
+        found.update(loaded["likelihood"].get(name) or {})
+        if not _ordered_equal(expected, found):
+            problems.append(f"{relative}: likelihood {name} over its class yaml "
+                            "differs from the example over its class yaml")
+    # canonical_digest writes the dictionary as JSON with sorted keys, the
+    # text the reference store digests; unlike ==, it tells 1 from 1.0
+    from .reference_store import canonical_digest
+
+    resolved_example = canonical_digest(value=_resolved(info=example))
+    resolved_copy = canonical_digest(value=_resolved(info=loaded))
+    if resolved_example != resolved_copy:
+        problems.append(f"{relative}: the resolved copy differs from the "
+                        "resolved example (update_info)")
+    return problems
+
+
+def write_baseline_yamls(
+    u,  # the project's cocoa_test_utils module
+):
+    """Create the first baseline copy of every example of BASELINE_YAMLS.
+
+    A one-time step: it refuses to run when any copy exists, because
+    after their creation the baseline yamls change only by reviewed
+    developer edits.
+
+    Steps:
+      1. for every example: build the copy (build_baseline), write its
+         text (HEADER + yaml_dump) to a temporary file next to the copy,
+         read it back with Cobaya's yaml reader and check it with
+         identity_problems;
+      2. only when every copy passes step 1, move each temporary file
+         onto its copy (os.replace renames in one step: a reader sees no
+         file or the whole file, never half of one).
+
+    Arguments:
+      u = the project's cocoa_test_utils module; BASELINE_YAMLS lists
+          the examples (paths relative to the project).
+
+    Returns:
+      0 when every copy was written; 1 when a copy exists or a copy
+      would compute differently from its example (nothing is written).
+    """
+    from cobaya.yaml import yaml_dump, yaml_load_file
+
+    project_dir = os.path.dirname(u.TESTS_DIR)
+    existing = []
+    for relative in u.BASELINE_YAMLS:
+        target = baseline_path(
+            u=u,
+            relative=relative,
+        )
+        if os.path.exists(target):
+            existing.append(target)
+    if existing:
+        for target in existing:
+            print(f"REFUSED {target} exists: the baseline yamls change only by "
+                  "reviewed developer edits", flush=True)
+        return 1
+    planned = []
+    problems = []
+    for relative in u.BASELINE_YAMLS:
+        example, baseline = build_baseline(
+            project_dir=project_dir,
+            relative=relative,
+        )
+        text = HEADER.format(source=relative) + yaml_dump(baseline, width=DUMP_WIDTH)
+        target = baseline_path(
+            u=u,
+            relative=relative,
+        )
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        temporary = target + ".tmp"
+        with open(temporary, "w") as handle:
+            handle.write(text)
+        planned.append((temporary, target))
+        loaded = yaml_load_file(temporary)
+        found = identity_problems(
+            project_dir=project_dir,
+            relative=relative,
+            example=example,
+            loaded=loaded,
+        )
+        problems.extend(found)
+    if problems:
+        for temporary, _ in planned:
+            os.remove(temporary)
+        for line in problems:
+            print("NOT IDENTICAL " + line, flush=True)
+        return 1
+    for temporary, target in planned:
+        os.replace(temporary, target)
+        print(f"written {target}", flush=True)
+    return 0
+
+
+def check_baseline_yamls(
+    u,  # the project's cocoa_test_utils module
+):
+    """List the problems of the copies that make a test unreliable.
+
+    A copy must exist, must state every option of its likelihood's class
+    yaml (otherwise a class default would still set a test result), and
+    a copy with a CAMB block must state the extra_args of
+    REQUIRED_CAMB_KEYS with HMCode2020 (halofit_version mead2020) and
+    N_eff = 3.046. No model is built.
+
+    Arguments:
+      u = the project's cocoa_test_utils module.
+
+    Returns:
+      a list of text lines, empty when every copy passes.
+    """
+    from cobaya.yaml import yaml_load_file
+
+    project_dir = os.path.dirname(u.TESTS_DIR)
+    problems = []
+    for relative in u.BASELINE_YAMLS:
+        path = baseline_path(
+            u=u,
+            relative=relative,
+        )
+        if not os.path.isfile(path):
+            problems.append(f"{path} is missing; the baseline yamls are "
+                            "committed (generate_frozen_reference.py "
+                            "--write-baseline-yamls created the first ones)")
+            continue
+        loaded = yaml_load_file(path)
+        for name in loaded.get("likelihood") or {}:
+            declared = _class_options(
+                project_dir=project_dir,
+                likelihood_name=name,
+            )
+            if declared is None:
+                continue
+            block = loaded["likelihood"][name] or {}
+            for key in declared:
+                if key not in block:
+                    problems.append(f"{relative}: likelihood {name} leaves {key} "
+                                    "to the class yaml")
+        theory = loaded.get("theory") or {}
+        if "camb" in theory:
+            arguments = (theory["camb"] or {}).get("extra_args") or {}
+            for key in REQUIRED_CAMB_KEYS:
+                if key not in arguments:
+                    problems.append(f"{relative}: CAMB extra_args lack {key}")
+            if "mead2020" != arguments.get("halofit_version"):
+                problems.append(f"{relative}: halofit_version is not mead2020")
+            for key in ("nnu", "standard_neutrino_neff"):
+                if 3.046 != arguments.get(key):
+                    problems.append(f"{relative}: {key} is not 3.046")
+    return problems
+
+
+def _setting_differences(
+    example,  # resolved example
+    baseline,  # resolved copy
+):
+    """Return the CosmoLike and CAMB settings in which two configurations differ.
+
+    Arguments:
+      example = the resolved example (update_info).
+      baseline = the resolved copy.
+
+    Returns:
+      list of (block text, key, example value, copy value); a key one
+      side lacks shows "(not set)" on that side.
+    """
+    missing = "(not set)"
+    pairs = []
+    likelihoods = list(example.get("likelihood") or {})
+    for name in baseline.get("likelihood") or {}:
+        if name not in likelihoods:
+            likelihoods.append(name)
+    for name in likelihoods:
+        pairs.append((
+            f"likelihood {name}",
+            (example.get("likelihood") or {}).get(name) or {},
+            (baseline.get("likelihood") or {}).get(name) or {},
+        ))
+    theories = list(example.get("theory") or {})
+    for name in baseline.get("theory") or {}:
+        if name not in theories:
+            theories.append(name)
+    for name in theories:
+        first = dict((example.get("theory") or {}).get(name) or {})
+        second = dict((baseline.get("theory") or {}).get(name) or {})
+        pairs.append((f"theory {name} extra_args",
+                      first.pop("extra_args", None) or {},
+                      second.pop("extra_args", None) or {}))
+        pairs.append((f"theory {name}", first, second))
+    differences = []
+    for label, first, second in pairs:
+        keys = list(first)
+        for key in second:
+            if key not in keys:
+                keys.append(key)
+        for key in keys:
+            one = first.get(key, missing)
+            two = second.get(key, missing)
+            if one != two:
+                differences.append((label, key, one, two))
+    return differences
+
+
+def report_differences(
+    u,  # the project's cocoa_test_utils module
+    output=None,  # tab-separated file of the differences, or None
+):
+    """Print the settings in which each example differs from its copy.
+
+    Report only: the user may run an example at other settings than the
+    tests start from, and this lists where. Both sides are resolved with
+    update_info, so a class default counts as a setting. The params and
+    prior blocks are compared too and reported as one line each, since
+    they are the model, not a numerical setting.
+
+    Arguments:
+      u = the project's cocoa_test_utils module.
+      output = path of a tab-separated table (example, block, key,
+               example value, baseline value), or None.
+
+    Returns:
+      the number of differing settings (information; never an error).
+    """
+    from cobaya.yaml import yaml_load_file
+
+    project_dir = os.path.dirname(u.TESTS_DIR)
+    rows = []
+    for relative in u.BASELINE_YAMLS:
+        path = baseline_path(
+            u=u,
+            relative=relative,
+        )
+        source = os.path.join(project_dir, relative)
+        if not (os.path.isfile(path) and os.path.isfile(source)):
+            print(f"baseline report: {relative} skipped (a file is missing)",
+                  flush=True)
+            continue
+        example = _resolved(info=yaml_load_file(source))
+        baseline = _resolved(info=yaml_load_file(path))
+        differences = _setting_differences(
+            example=example,
+            baseline=baseline,
+        )
+        for block in ("params", "prior"):
+            if example.get(block) != baseline.get(block):
+                differences.append((block, "(block)", "differs", "differs"))
+        if not differences:
+            print(f"baseline report: {relative} runs the baseline settings",
+                  flush=True)
+        for label, key, one, two in differences:
+            print(f"baseline report: {relative}: {label}: {key}: "
+                  f"example {one!r}, baseline {two!r}", flush=True)
+            rows.append(f"{relative}\t{label}\t{key}\t{one!r}\t{two!r}")
+    if output is not None:
+        with open(output, "w") as handle:
+            handle.write("example\tblock\tkey\texample value\tbaseline value\n")
+            for row in rows:
+                handle.write(row + "\n")
+    print(f"baseline report: {len(rows)} setting(s) differ", flush=True)
+    return len(rows)
+
+
+def settings_lines(
+    info,  # a resolved configuration (update_info)
+    likelihood_name,  # the likelihood whose options are listed
+):
+    """Return one text line per CosmoLike and CAMB setting of a configuration.
+
+    The records of the tests list every setting they used, the defaults
+    included. The likelihood block and the CAMB block are expected
+    resolved (update_info), so a class default appears with its value.
+
+    Arguments:
+      info = the resolved configuration.
+      likelihood_name = the likelihood whose options are listed.
+
+    Returns:
+      list of "setting <block> <key> = <value>" lines, likelihood
+      options first, then the CAMB theory options, then its extra_args.
+    """
+    from .reference_store import portable
+
+    # A resolved value can hold an absolute path (the likelihood's data
+    # folder). portable() writes it with $ROOTDIR and the committed name
+    # of a run-folder path, so a record (and a receipt that hashes it)
+    # names no machine folder and no job folder.
+    root = os.environ.get("ROOTDIR", "")
+
+    def shown(value):
+        if "" == root:
+            return value
+        return portable(value=value, cocoa_root=root)
+
+    lines = []
+    options = info["likelihood"][likelihood_name] or {}
+    for key in options:
+        lines.append(f"setting likelihood {likelihood_name} {key} = {shown(options[key])!r}")
+    camb = dict((info.get("theory") or {}).get("camb") or {})
+    arguments = camb.pop("extra_args", None) or {}
+    for key in camb:
+        lines.append(f"setting theory camb {key} = {shown(camb[key])!r}")
+    for key in arguments:
+        lines.append(f"setting theory camb extra_args {key} = {shown(arguments[key])!r}")
+    return lines
+
+
+def baseline_main(
+    u,  # the project's cocoa_test_utils module
+    argv,  # the command-line words after the script name
+):
+    """Run --write-baseline-yamls, --check-baseline-yamls or --report-baseline-yamls.
+
+    --write-baseline-yamls
+        write_baseline_yamls (one time: refuses when a copy exists).
+    --check-baseline-yamls [--report-output FILE]
+        check_baseline_yamls (exit 1 on a problem), then
+        report_differences (printed only; it never changes the exit code).
+    --report-baseline-yamls [--report-output FILE]
+        report_differences only; exit 0.
+
+    Arguments:
+      u = the project's cocoa_test_utils module.
+      argv = the command-line words (sys.argv[1:]).
+
+    Returns:
+      the exit code.
+    """
+    import argparse
+
+    parser = argparse.ArgumentParser(
+        description="Create once, check or compare the baseline yamls of the "
+                    "tests (tests/baseline_yamls/).")
+    modes = parser.add_mutually_exclusive_group(required=True)
+    modes.add_argument("--write-baseline-yamls", action="store_true")
+    modes.add_argument("--check-baseline-yamls", action="store_true")
+    modes.add_argument("--report-baseline-yamls", action="store_true")
+    parser.add_argument("--report-output", default=None,
+                        help="tab-separated table of the differences")
+    args = parser.parse_args(argv)
+    if args.write_baseline_yamls:
+        if args.report_output is not None:
+            parser.error("--report-output belongs to the check and the report")
+        return write_baseline_yamls(u=u)
+    status = 0
+    if args.check_baseline_yamls:
+        problems = check_baseline_yamls(u=u)
+        for line in problems:
+            print("PROBLEM " + line, flush=True)
+        if problems:
+            status = 1
+        else:
+            print(f"baseline yamls: {len(u.BASELINE_YAMLS)} checked, no problem",
+                  flush=True)
+    report_differences(
+        u=u,
+        output=args.report_output,
+    )
+    return status
