@@ -146,7 +146,7 @@ def yaml_folder(
         return os.path.join(os.path.abspath(str(tests_dir)), BASELINE_SUBFOLDER)
     if not os.path.isdir(working):
         raise ValueError(f"{WORKING_YAMLS_VARIABLE}={working!r} is not a folder; "
-                         "unset it to read tests/baseline_yamls/")
+                         "unset it (or drop pytest --yamls) to read tests/baseline_yamls/")
     return os.path.abspath(working)
 
 

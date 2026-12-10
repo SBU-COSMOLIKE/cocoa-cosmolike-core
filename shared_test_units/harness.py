@@ -4174,7 +4174,7 @@ def conftest_addoption(
     parser,  # pytest's option parser (supplied by pytest to the conftest hook)
     mask_choices=("frozen",),  # the mask names this project offers
 ):
-    """Register --high and --mask: the comparison sweeps' switches.
+    """Register --high and --mask (the comparison sweeps' switches) and --yamls.
 
     A project's conftest.py forwards pytest's option parser here.
     --high=0 (the default) runs the CFASTPT-vs-FASTPT sweeps at the
@@ -4184,7 +4184,13 @@ def conftest_addoption(
     mask of the CFASTPT-vs-FASTPT and Halofit-vs-EE2 sweeps:
     "frozen" (the default) keeps each example's own dataset, and
     every other offered name selects the matching frozen dataset
-    variant.
+    variant. --yamls FOLDER makes the checks that load an example
+    yaml while they run read it from FOLDER, which has the layout of
+    the project (the project folder itself tests the user's examples);
+    without it they read the baseline copies, tests/baseline_yamls/.
+    The frozen-snapshot checks resolve their yamls when the project's
+    test utilities are imported, before this option is read, so they
+    keep the baseline copies.
 
     Arguments:
       parser       = pytest's option parser (supplied by pytest to
@@ -4226,6 +4232,18 @@ def conftest_addoption(
         )
     except ValueError:
         pass
+    try:
+        parser.addoption(
+            "--yamls",
+            action="store",
+            default=None,
+            help="folder of the example yamls the checks load while "
+                 "they run, with the layout of the project (the project "
+                 "folder tests the user's examples); default "
+                 "tests/baseline_yamls/",
+        )
+    except ValueError:
+        pass
 
 
 def conftest_configure(config):
@@ -4243,8 +4261,16 @@ def conftest_configure(config):
       config = pytest's configuration object (supplied by pytest to
                the conftest hook).
 
+    --yamls sets COCOA_TEST_YAMLS (baseline_yamls.yaml_folder), the
+    folder every reader of an example yaml takes its file from.
+
     Returns:
       nothing; the environment of this process gains the variables.
     """
+    from .baseline_yamls import WORKING_YAMLS_VARIABLE
+
     os.environ["COCOA_FASTPT_HIGH"] = str(config.getoption("--high"))
     os.environ["COCOA_FASTPT_MASK"] = str(config.getoption("--mask"))
+    folder = config.getoption("--yamls")
+    if folder is not None:
+        os.environ[WORKING_YAMLS_VARIABLE] = os.path.abspath(folder)
