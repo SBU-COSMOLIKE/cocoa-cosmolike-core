@@ -4777,7 +4777,7 @@ def _write_family_table(
         f"{reference_seconds:.6f} s per evaluation",
         f"time = mean CosmoLike time per evaluation after one warm-up, "
         f"{NATIVE_TIMING_THREADS} OpenMP threads, 1 BLAS thread",
-        f"points = N-random-models seeds {' '.join(seeds)}",
+        f"points = point ids {' '.join(seeds)} (the project's native points)",
     ]
     if coverage_note:
         header_lines.append(coverage_note.rstrip("\n"))
