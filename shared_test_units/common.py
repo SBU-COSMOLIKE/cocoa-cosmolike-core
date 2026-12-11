@@ -2132,7 +2132,8 @@ def computation_sources_digest(
 
     The files are those under COMPUTATION_CORE_ROOTS plus the project's
     likelihood/ and interface/ folders and its data folder
-    external_modules/data/<project>. A folder named .git, build,
+    external_modules/data/<project>. The cosmolike/3pcf folder counts only
+    for a 3PCF project (folder name containing "3pcf"). A folder named .git, build,
     Releaselib, __pycache__ or *.egg-info and the COMPUTATION_BUILD_SUFFIXES
     files are skipped. The digest is that of the JSON text of the sorted
     {relative path: file digest} table, so the same files give the same
@@ -2174,6 +2175,13 @@ def computation_sources_digest(
                 if part.endswith(".egg-info"):
                     skip = True
             if path.suffix in COMPUTATION_BUILD_SUFFIXES:
+                skip = True
+            # The three-point (3PCF) module computes no two-point data
+            # vector, so its sources enter only the digest of a 3PCF
+            # project (one whose folder name contains "3pcf"); a change of
+            # that module then leaves the stored two-point references valid.
+            if (relative_root == COMPUTATION_CORE_ROOTS[0] and parts
+                    and "3pcf" == parts[0] and "3pcf" not in project):
                 skip = True
             if skip or not path.is_file():
                 continue
