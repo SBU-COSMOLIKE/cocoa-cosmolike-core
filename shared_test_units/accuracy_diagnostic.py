@@ -1,5 +1,20 @@
 """Measure numerical settings at a fixed survey point against a common reference.
 
+The configurations (_settings), in a fixed order:
+  ordinary          = the MCMC settings, for context;
+  native L...       = the MCMC settings with the postprocessing integration
+                      setting of the native selection table (the baseline);
+  native L... + X   = the baseline with one non-integration control X
+                      raised to its reference value (accuracyboost also
+                      at 1.5 and 2);
+  native L... + raised other controls
+                    = the baseline with every such control raised;
+  reference         = every control at u.HIGH_ACCURACY_LIKELIHOOD and the
+                      high CAMB values (integration level 10 in lsst_y1).
+The measured run (--output) and --dry-run need --native-selection.
+--refine-from then rescores the run against the finer local-factor
+reference (refined_cost.refine).
+
 The published diagnosis carries a receipt (receipt.json in the published
 folder, written by --install with --native-selection): the digests of
 everything the diagnosis is computed from (diagnostic_receipt_parts).
@@ -79,14 +94,95 @@ def _validate_points(
             raise ValueError(f"Target and timing rows must have distinct {label} coordinates.")
 
 
+def _native_setting(
+    u,  # project interface: local keys and native likelihood families
+    path,  # native_integration_selection.txt of the native scan
+    custom,  # True when the diagnosis reads a supplied (--config) point
+):
+    """Read the postprocessing integration setting of a native selection table.
+
+    The setting is the selected row. A table without a selected row gives
+    the row with the smallest largest Δχ² over the families.
+
+    Returns:
+      (name, changes, kind): the case name "native L<level>(<factors>)",
+      the likelihood overrides {"likelihood": {integration_accuracy and
+      the local factors}} and the kind of the choice.
+    """
+    local_keys = _local_keys(u=u)
+    native_table = Path(path).resolve()
+    native = np.loadtxt(native_table)
+    setting_columns = 1 + len(local_keys)
+    families = tuple(getattr(u, "ACCURACY_DIAGNOSTIC_NATIVE_FAMILIES", ()))
+    n_families = len(families) if families else 6
+    # One distance and one time per family, then total time and two flags.
+    expected_columns = setting_columns + 2 * n_families + 3
+    if (native.ndim != 2 or native.shape[0] < 1 or
+            native.shape[1] != expected_columns or
+            not np.isfinite(native).all()):
+        raise ValueError(
+            f"Expected a native candidate table for {n_families} families "
+            f"with {setting_columns} setting columns ({expected_columns} columns total)"
+        )
+    if families:
+        headings = [line.removeprefix("# ").split() for line in native_table.read_text().splitlines()
+                    if line.startswith("# integration_accuracy ")]
+        expected_heading = ["integration_accuracy", *local_keys]
+        expected_heading += [f"max_delta_chi2_{family}" for family in families]
+        expected_heading += [f"time_s_{family}" for family in families]
+        expected_heading += ["time_s_total", "passes", "selected"]
+        if len(headings) != 1 or headings[0] != expected_heading:
+            raise ValueError("Native selection table has different controls or likelihood families")
+    # The selected row may fail the pass flag: when no candidate passes,
+    # the scan still selects the smallest largest Δχ² (ties: the smaller
+    # largest-per-family median) and records a warning. Tables written
+    # before that rule select no failing row, so both kinds read here.
+    if not np.all(np.isin(native[:, -2:], [0, 1])):
+        raise ValueError("Native selected and passing flags must be 0 or 1")
+    chosen = np.flatnonzero(native[:, -1] == 1)
+    if len(chosen) > 1:
+        raise ValueError("Multiple native settings selected")
+    if len(chosen) == 1:
+        row = native[chosen[0]]
+        kind = "accepted_native_tail_choice"
+        if 0 == row[-2]:
+            kind = "native_choice_without_passing_candidate"
+    else:
+        # An unresolved survey still gets its best measured high-grid case.
+        row = native[np.argmin(native[:, setting_columns:setting_columns + n_families].max(axis=1))]
+        kind = "best_accuracy_without_native_acceptance"
+    if custom:
+        kind = f"project_scan_{kind}_retested_at_custom_point"
+    level = int(row[0])
+    factors = []
+    for value in row[1:setting_columns]:
+        factors.append(float(value))
+    changes = {"likelihood": {"integration_accuracy": level}}
+    for key, factor in zip(local_keys, factors, strict=True):
+        changes["likelihood"][key] = factor
+    factor_label = ",".join(f"{factor:g}" for factor in factors)
+    return f"native L{level}({factor_label})", changes, kind
+
+
 def _settings(
     u,  # project's pushed native accuracy controls
     info,  # resolved ordinary model (never mutated)
     like,  # component name of the survey
     overrides,  # optional numerical reference overrides by component
-    extended=False,  # include higher global levels and combined native settings
+    native=None,  # (name, changes) of _native_setting, or None
 ):
-    """Return baseline and candidate settings with their common refined reference."""
+    """Return the configurations of the diagnosis in their fixed order.
+
+    The order: the MCMC settings ("ordinary"), the baseline (the MCMC
+    settings with the native postprocessing integration setting), the
+    baseline with one non-integration control raised to its reference
+    value, each in turn (likelihood controls, then CAMB), the baseline
+    with all of them raised, and the reference. Integration controls are
+    never varied: the native scan selects them.
+
+    With native None only the reference is returned (the accuracy-only
+    reference reads nothing else).
+    """
     local_keys = _local_keys(u=u)
     normal = {
         "likelihood": info["likelihood"][like],
@@ -119,52 +215,49 @@ def _settings(
             if not np.isfinite(value) or value < normal[group][key]:
                 raise ValueError(f"{group}.{key} must keep or raise the ordinary setting.")
             high[group][key] = value
-    candidates = {"ordinary": {}}
+    if native is None:
+        return {"reference": high}
+
+    # The baseline and the candidates built on it. A control enters when
+    # its reference value is above the MCMC value; accuracyboost also
+    # takes the intermediate steps 1.5 and 2 (each costs little).
+    base_name, base_changes = native
+    integration = ("integration_accuracy", *local_keys)
+    candidates = {"ordinary": {}, base_name: deepcopy(base_changes)}
+    raised = deepcopy(base_changes)
     for group, options in high.items():
-        keys = list(options)
-        if group == "likelihood":
-            keys = list(local_keys) + [key for key in keys if key not in local_keys]
-        for key in keys:
+        for key, stop in options.items():
+            if key in integration:
+                continue
             base = normal[group][key]
-            stop = options.get(key, base)
-            if key in local_keys:
-                values = [2 * base, 4 * base]
-                if extended and key == "integration_accuracy_ss":
-                    values.extend([8 * base, 16 * base])
-                if stop > base:
-                    values.append(stop)
-            elif key == "accuracyboost":
-                values = [min(value, stop) for value in (1.5, 2)] + [stop]
-            elif key == "integration_accuracy":
-                levels = (1, 2, 3, 4, 5, 6) if extended else (1, 2, 3)
-                values = [min(value, stop) for value in levels] + [stop]
-            else:
-                values = [stop]
+            values = [stop]
+            if key == "accuracyboost":
+                values = [min(1.5, stop), min(2, stop), stop]
             for value in values:
-                if value > base:
-                    candidates[f"{group}.{key}={value:g}"] = {group: {key: value}}
-    if extended:
-        for ss in (4, 8, 16):
-            changes = {}
-            factors = [ss] + [2] * (len(local_keys) - 1)
-            for key, factor in zip(local_keys, factors, strict=True):
-                changes[key] = factor * normal["likelihood"][key]
-            factor_label = ",".join(str(factor) for factor in factors)
-            candidates[f"local factors ×({factor_label})"] = {"likelihood": changes}
-        level = max(normal["likelihood"]["integration_accuracy"], 6)
-        boost = max(normal["likelihood"]["accuracyboost"], 3)
-        candidates[f"native boost {boost:g}, level {level}"] = {
-            "likelihood": {
-                "accuracyboost": boost,
-                "integration_accuracy": level,
-            },
-        }
+                if value <= base:
+                    continue
+                changes = deepcopy(base_changes)
+                changes.setdefault(group, {})[key] = value
+                candidates[f"{base_name} + {group}.{key}={value:g}"] = changes
+            if stop > base:
+                raised.setdefault(group, {})[key] = stop
+    candidates[f"{base_name} + raised other controls"] = raised
     candidates["reference"] = high
     return candidates
 
 
-def _read_inputs(u, args, extended=False):
-    """Load the teaching example or a supplied model with its complete input points."""
+def _read_inputs(u, args):
+    """Load the teaching example or a supplied model with its complete input points.
+
+    args.native_selection (a native selection table, or None) gives the
+    baseline of the configurations; without it only the reference is
+    built (_settings).
+
+    Returns:
+      (info, like, target, timing, cases, label, hashes, expected_score,
+      native_choice): native_choice is {"kind", "setting", "case_name",
+      "high_controls_case_name"}, or None without a table.
+    """
     from cobaya.input import update_info
     from cobaya.yaml import yaml_load_file
 
@@ -237,12 +330,31 @@ def _read_inputs(u, args, extended=False):
         overrides = yaml_load_file(str(args.reference_overrides))
         sources.append(args.reference_overrides)
         expected_score = None
+    native = None
+    native_choice = None
+    if args.native_selection is not None:
+        name, changes, kind = _native_setting(
+            u=u,
+            path=args.native_selection,
+            custom=args.config is not None,
+        )
+        native = (name, changes)
+        setting = [changes["likelihood"]["integration_accuracy"]]
+        for key in _local_keys(u=u):
+            setting.append(changes["likelihood"][key])
+        native_choice = {
+            "kind": kind,
+            "setting": setting,
+            "case_name": name,
+            "high_controls_case_name": f"{name} + raised other controls",
+        }
+        sources.append(Path(args.native_selection))
     cases = _settings(
         u=u,
         info=info,
         like=like,
         overrides=overrides,
-        extended=extended,
+        native=native,
     )
     # hashes = {file: SHA-256} of the input files (yaml text, point
     # tables, scores): a receipt saved as input_sha256, never compared.
@@ -255,9 +367,9 @@ def _read_inputs(u, args, extended=False):
     project = Path(u.TESTS_DIR).parent.resolve()
     hashes = {}
     for path in sources:
-        label = os.path.relpath(stable_path(path.resolve()), project)
-        hashes[label] = sha256(path.read_bytes()).hexdigest()
-    return info, like, target, timing, cases, label, hashes, expected_score
+        name = os.path.relpath(stable_path(path.resolve()), project)
+        hashes[name] = sha256(path.read_bytes()).hexdigest()
+    return info, like, target, timing, cases, label, hashes, expected_score, native_choice
 
 
 def diagnostic_computation_identity(
@@ -584,7 +696,7 @@ def plot_diagnostic(directory):
         for row, (name, measurement) in enumerate(results.items()):
             labels.append(name.replace("likelihood.", "").replace("camb.", "CAMB "))
             if "ordinary" == name:
-                labels[-1] = "MCMC baseline"
+                labels[-1] = "MCMC settings"
             distance = measurement["delta_chi2"]
             finer_distance = measurement.get("delta_chi2_finer")
             passed = not unverified and distance < record["limit"] and (
@@ -643,8 +755,7 @@ RECEIPT_NAME = "receipt.json"
 def diagnostic_receipt_parts(
     u,  # project interface; its tests folder locates Cocoa and the project
     seed,  # saved broad-point seed of the target (None: the default, 191)
-    native_selection,  # the native selection table the refinement reads
-    extended=True,  # the extended grid of the project's diagnose command
+    native_selection,  # the native selection table: the baseline of the cases
 ):
     """Return the digest of every part the published diagnosis is computed from.
 
@@ -659,8 +770,9 @@ def diagnostic_receipt_parts(
       points             = the target and the timing points (names and
                            values; reference_store.points_digest);
       native_selection   = the bytes of the native selection table;
-      grid               = the case grid (_settings), the seed, the local
-                           factors of the refinement and the limit.
+      grid               = the configurations (_settings, built on the
+                           native selection), the seed, the local factors
+                           of the refinement and the limit.
     Test scripts, thread counts and timings are not parts: they change no
     computed number.
 
@@ -668,7 +780,6 @@ def diagnostic_receipt_parts(
       u = the project's cocoa_test_utils module.
       seed = the target seed, or None for the default.
       native_selection = path of native_integration_selection.txt.
-      extended = True for the extended grid (lsst_y1's diagnose).
 
     Returns:
       dict {part name: SHA-256 digest}.
@@ -681,6 +792,7 @@ def diagnostic_receipt_parts(
         timing_points=None,
         seed=seed,
         reference_overrides=None,
+        native_selection=Path(native_selection),
     )
     (
         info,
@@ -691,7 +803,8 @@ def diagnostic_receipt_parts(
         _,
         _,
         _,
-    ) = _read_inputs(u=u, args=inputs, extended=extended)
+        _,
+    ) = _read_inputs(u=u, args=inputs)
     tests = Path(u.TESTS_DIR).resolve()
     cocoa_root = tests.parents[2]
     numerical = {
@@ -701,7 +814,6 @@ def diagnostic_receipt_parts(
     grid = {
         "cases": cases,
         "seed": 191 if seed is None else seed,
-        "extended": extended,
         "anchor_local_factor": getattr(u, "ACCURACY_DIAGNOSTIC_ANCHOR_LOCAL_FACTOR", None),
         "finer_local_factor": getattr(u, "ACCURACY_DIAGNOSTIC_FINER_LOCAL_FACTOR", None),
         "limit": float(u.CHI2_TOLERANCE),
@@ -724,9 +836,8 @@ def diagnostic_receipt_parts(
 def check_diagnostic_receipt(
     u,  # project interface
     seed,  # saved broad-point seed of the target (None: 191)
-    native_selection,  # the native selection table the refinement reads
+    native_selection,  # the native selection table: the baseline of the cases
     published,  # folder of the published diagnosis
-    extended=True,  # the extended grid of the project's diagnose command
 ):
     """Print whether the published diagnosis was computed from today's parts.
 
@@ -735,7 +846,6 @@ def check_diagnostic_receipt(
       seed = the target seed, or None.
       native_selection = path of native_integration_selection.txt.
       published = the published folder holding receipt.json.
-      extended = as in diagnostic_receipt_parts.
 
     Returns:
       0. The printed line is "cost receipt: match" when every part of the
@@ -750,7 +860,6 @@ def check_diagnostic_receipt(
         u=u,
         seed=seed,
         native_selection=native_selection,
-        extended=extended,
     )
     differing = []
     for name in sorted(set(saved) | set(today)):
@@ -857,7 +966,7 @@ def install_diagnostic(
     return 0
 
 
-def _main(u, argv, *, extended=False, mpi_comm=None):
+def _main(u, argv, *, mpi_comm=None):
     """Run the point diagnosis, print its preflight, or redraw a measured result."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, help="Saved survey stress-point seed (default 191)")
@@ -869,7 +978,7 @@ def _main(u, argv, *, extended=False, mpi_comm=None):
     parser.add_argument("--dry-run", action="store_true", help="Check inputs before model builds")
     parser.add_argument("--replot", type=Path, help="Redraw a previous result without model calls")
     parser.add_argument("--refine-from", type=Path, help="Saved timed diagnosis to rescore against finer local grids")
-    parser.add_argument("--native-selection", type=Path, help="Measured native candidate selection table for refinement")
+    parser.add_argument("--native-selection", type=Path, help="Native selection table: its postprocessing integration setting is the baseline of the configurations")
     parser.add_argument("--reference-only-local", type=float, help="Measure one high-controls local-factor reference vector without timings")
     parser.add_argument("--accuracy-only-anchor", type=Path, help="Reduced-thread local reference at the timed reference factor")
     parser.add_argument("--accuracy-only-finer", type=Path, help="Reduced-thread independent finer reference vector")
@@ -902,7 +1011,6 @@ def _main(u, argv, *, extended=False, mpi_comm=None):
             seed=args.seed,
             native_selection=args.native_selection,
             published=published,
-            extended=extended,
         )
         return
     if args.replot:
@@ -920,7 +1028,6 @@ def _main(u, argv, *, extended=False, mpi_comm=None):
                 u=u,
                 seed=args.seed,
                 native_selection=args.native_selection,
-                extended=extended,
             )
             identity = diagnostic_computation_identity(u=u)
         install_diagnostic(
@@ -952,8 +1059,8 @@ def _main(u, argv, *, extended=False, mpi_comm=None):
 
         refine(u=u, args=args)
         return
-    if args.native_selection is not None:
-        parser.error("--native-selection requires --refine-from")
+    if args.native_selection is None:
+        parser.error("--native-selection is required: its setting is the baseline of the configurations")
     if args.accuracy_only_anchor is not None or args.accuracy_only_finer is not None:
         parser.error("Accuracy-only reference files require --refine-from")
     if args.unverified_reference:
@@ -963,11 +1070,11 @@ def _main(u, argv, *, extended=False, mpi_comm=None):
     inputs = None
     error = None
     try:
-        inputs = _read_inputs(u=u, args=args, extended=extended)
+        inputs = _read_inputs(u=u, args=args)
     except Exception as exc:
         error = f"Cannot prepare diagnostic inputs: {type(exc).__name__}: {exc}"
     _check_rank_errors(mpi_comm=mpi_comm, error=error)
-    info, like, target, timing, cases, label, hashes, saved_score = inputs
+    info, like, target, timing, cases, label, hashes, saved_score, native_choice = inputs
     threads = int(u._cct.REQUIRED_OMP_THREADS)
     record = {
         "point_label": label,
@@ -979,6 +1086,7 @@ def _main(u, argv, *, extended=False, mpi_comm=None):
         "ordinary_configuration": info,
         "case_overrides": cases,
         "archived_ordinary_distance": saved_score,
+        "native_scan_choice": native_choice,
         "limit": float(u.CHI2_TOLERANCE),
         "omp_threads": threads,
         "blas_threads": 1,
@@ -987,7 +1095,7 @@ def _main(u, argv, *, extended=False, mpi_comm=None):
         "timing_sequence": f"one target warmup followed by {TIMING_COUNT} changing row(s) per configuration",
     }
     if root:
-        print(f"{label}; {len(cases)} builds, one target and 10 changing rows per build.")
+        print(f"{label}; {len(cases)} builds, one target and {TIMING_COUNT} changing row(s) per build.")
         print(f"Execution: {record['mpi_ranks']} ranks; {threads} OpenMP threads per rank; one BLAS thread per rank.")
         print(f"Target: {json.dumps(target)}")
         print(f"Input files and SHA-256: {json.dumps(hashes, indent=2)}")
@@ -1006,11 +1114,14 @@ def _main(u, argv, *, extended=False, mpi_comm=None):
             "IA_model",
         )
         ordinary = info["likelihood"][like]
-        print("MCMC baseline CosmoLike controls:", {k: ordinary[k] for k in numerical_keys if k in ordinary})
-        print(f"MCMC baseline CAMB arguments: {json.dumps(info['theory']['camb']['extra_args'])}")
+        print("MCMC settings, CosmoLike controls:", {k: ordinary[k] for k in numerical_keys if k in ordinary})
+        print(f"MCMC settings, CAMB arguments: {json.dumps(info['theory']['camb']['extra_args'])}")
+        print(f"Native selection ({native_choice['kind']}): baseline {native_choice['case_name']}")
         for name, changes in cases.items():
-            label = "MCMC baseline" if "ordinary" == name else name
-            print(f"  {label}: {changes}")
+            shown = name
+            if "ordinary" == name:
+                shown = "MCMC settings"
+            print(f"  {shown}: {changes}")
     if args.dry_run:
         return
 
@@ -1100,7 +1211,7 @@ def _main(u, argv, *, extended=False, mpi_comm=None):
         print("No tested candidate meets the target.")
 
 
-def main(u, argv, *, extended=False):
+def main(u, argv):
     """Select serial or MPI execution and terminate peer ranks on an uncaught failure."""
     mpi_comm = None
     if "--mpi" in argv:
@@ -1115,7 +1226,7 @@ def main(u, argv, *, extended=False):
             for key in ("OMPI_COMM_WORLD_SIZE", "PMI_SIZE", "PMIX_SIZE", "MV2_COMM_WORLD_SIZE"):
                 if 1 < int(os.environ.get(key, "1")):
                     raise RuntimeError("Multiple processes require diagnose --mpi to avoid concurrent output")
-        _main(u=u, argv=argv, extended=extended, mpi_comm=mpi_comm)
+        _main(u=u, argv=argv, mpi_comm=mpi_comm)
     except Exception as exc:
         if mpi_comm is not None:
             print(f"Rank {mpi_comm.Get_rank()}: diagnostic failed: {type(exc).__name__}: {exc}", flush=True)

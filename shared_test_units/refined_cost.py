@@ -1,8 +1,9 @@
 """Rescore a timed broad-tail diagnosis against finer native quadrature.
 
 Retain saved target vectors and their timings. Measure a high-controls
-local-grid reference, an independently finer validation grid, and any missing
-native-selected cases at the same target and timing points.
+local-grid reference and an independently finer validation grid at the same
+target and timing points. The configurations themselves, the native
+baseline included, come from the saved diagnosis.
 
 The finer validation grids (local x2 and, when the first reference does
 not stabilize, local x4 of the timed reference factor) serve only as the
@@ -87,8 +88,8 @@ def measure_accuracy_only(
     factor = args.reference_only_local
     if not np.isfinite(factor) or factor < 4:
         raise ValueError("Accuracy-only local factor must be finite and at least 4")
-    info, like, target, _, cases, label, hashes, _ = _read_inputs(
-        u=u, args=args, extended=True,
+    info, like, target, _, cases, label, hashes, _, _ = _read_inputs(
+        u=u, args=args,
     )
     local_keys = _local_keys(u=u)
     high = deepcopy(cases["reference"])
@@ -168,9 +169,10 @@ def refine(
         timing_points=args.timing_points,
         seed=args.seed,
         reference_overrides=args.reference_overrides,
+        native_selection=args.native_selection,
     )
-    info, like, target, _, cases, label, _, saved_score = _read_inputs(
-        u=u, args=input_args, extended=True,
+    info, like, target, _, cases, label, _, saved_score, native_choice = _read_inputs(
+        u=u, args=input_args,
     )
     # The refinement computes from the record itself: its target, its
     # timing points, its cases and its tolerance (checked above). The
@@ -184,74 +186,18 @@ def refine(
             "Cobaya, CAMB, likelihood or data sources), or none; rerun the diagnosis.",
         )
     if (target != old["target"] or cases != old["case_overrides"] or
-            label != old["point_label"] or like != old["likelihood"]):
+            label != old["point_label"] or like != old["likelihood"] or
+            native_choice != old.get("native_scan_choice")):
         raise ValueError(
-            "Saved diagnostic target, cases or likelihood differ from today's",
+            "Saved diagnostic target, cases, native selection or likelihood "
+            "differ from today's",
         )
     timing = old["timing_points"]
     _validate_points(info=info, like=like, target=target, timing=timing)
     if saved_score != old["archived_ordinary_distance"]:
         raise ValueError("Archived ordinary score changed")
     native_table = args.native_selection.resolve()
-    native = np.loadtxt(native_table)
-    setting_columns = 1 + len(local_keys)
-    families = tuple(getattr(u, "ACCURACY_DIAGNOSTIC_NATIVE_FAMILIES", ()))
-    n_families = len(families) if families else 6
-    # One distance and one time per family, then total time and two flags.
-    expected_columns = setting_columns + 2 * n_families + 3
-    if (native.ndim != 2 or native.shape[0] < 1 or
-            native.shape[1] != expected_columns or
-            not np.isfinite(native).all()):
-        raise ValueError(
-            f"Expected a native candidate table for {n_families} families "
-            f"with {setting_columns} setting columns ({expected_columns} columns total)"
-        )
-    if families:
-        headings = [line.removeprefix("# ").split() for line in native_table.read_text().splitlines()
-                    if line.startswith("# integration_accuracy ")]
-        expected_heading = ["integration_accuracy", *local_keys]
-        expected_heading += [f"max_delta_chi2_{family}" for family in families]
-        expected_heading += [f"time_s_{family}" for family in families]
-        expected_heading += ["time_s_total", "passes", "selected"]
-        if len(headings) != 1 or headings[0] != expected_heading:
-            raise ValueError("Native selection table has different controls or likelihood families")
-    # The selected row may fail the pass flag: when no candidate passes,
-    # the scan still selects the smallest largest Δχ² (ties: the smaller
-    # largest-per-family median) and records a warning. Tables written
-    # before that rule select no failing row, so both kinds read here.
-    if not np.all(np.isin(native[:, -2:], [0, 1])):
-        raise ValueError("Native selected and passing flags must be 0 or 1")
-    chosen = np.flatnonzero(native[:, -1] == 1)
-    if len(chosen) > 1:
-        raise ValueError("Multiple native settings selected")
-    if len(chosen) == 1:
-        row = native[chosen[0]]
-        choice_kind = "accepted_native_tail_choice"
-        if 0 == row[-2]:
-            choice_kind = "native_choice_without_passing_candidate"
-    else:
-        # An unresolved survey still gets its best measured high-grid case.
-        row = native[np.argmin(native[:, setting_columns:setting_columns + n_families].max(axis=1))]
-        choice_kind = "best_accuracy_without_native_acceptance"
-    if args.config is not None:
-        choice_kind = f"project_scan_{choice_kind}_retested_at_custom_point"
-    level = int(row[0])
-    factors = tuple(float(value) for value in row[1:setting_columns])
-    native_changes = {"likelihood": {"integration_accuracy": level}}
-    native_changes["likelihood"].update(dict(zip(local_keys, factors, strict=True)))
     normal_likelihood = info["likelihood"][like]
-    def effective_native(changes):
-        settings = changes.get("likelihood", {})
-        if changes.get("camb") or set(settings) - {"integration_accuracy", *local_keys}:
-            return None
-        return tuple(settings.get(key, normal_likelihood[key])
-                     for key in ("integration_accuracy", *local_keys))
-    # Reuse a saved target vector when its effective controls are identical.
-    native_existing = next(
-        (name for name, changes in cases.items()
-         if name != "reference" and
-         effective_native(changes) == effective_native(native_changes)), None,
-    )
     high = deepcopy(cases["reference"])
     if abs(int(high["likelihood"]["integration_accuracy"])) < 7:
         raise ValueError("Refined cost reference requires |native integration level| ≥ 7")
@@ -335,17 +281,15 @@ def refine(
     # the finer grids come from the reference store when it holds them;
     # an accuracy-only finer reference or an unverified run uses none
     use_store = not unverified and not external_finer
-    full_native = high_local(first_factor)
-    full_native["likelihood"].update(native_changes["likelihood"])
+    baseline_name = native_choice["case_name"]
     if root:
         print(json.dumps({
-            "point": label, "native_setting": [level, *factors],
-            "native_choice_kind": choice_kind, "existing_case": native_existing,
+            "point": label,
+            "native_scan_choice": native_choice,
             "reference_start": high_local(first_factor),
             "reference_stability_check": None if unverified else high_local(second_factor),
             "accuracy_only_finer": external_finer,
             "unverified_reference": unverified,
-            "full_native_case": full_native,
         }, indent=2), flush=True)
     if args.dry_run:
         return
@@ -583,9 +527,6 @@ def refine(
     independent = {f"reference_local{first_factor:g}": high_local(first_factor)}
     if use_store and second_entry is None:
         independent[f"reference_local{second_factor:g}"] = high_local(second_factor)
-    if native_existing is None:
-        independent["native_scan_setting"] = native_changes
-    independent["native_scan_with_high_controls"] = full_native
     measure_many(independent)
 
     first_reference = measure(
@@ -677,19 +618,12 @@ def refine(
             flush=True,
         )
 
-    if native_existing is None:
-        native_raw = measure("native_scan_setting", native_changes)
-    else:
-        native_raw = None
-    full_native_result = measure("native_scan_with_high_controls", full_native)
     if not root:
         return
 
-    previous = "high controls, local ×1"
-    factor_label = ",".join(f"{factor:g}" for factor in factors)
-    setting_label = f"L{level}({factor_label})"
-    raw_name = f"native {setting_label}"
-    high_name = f"native {setting_label} + raised other controls"
+    # Every saved configuration is rescored against the refined reference;
+    # the saved local ×1 reference survives only as its distance
+    # (reference_refinement.previous_local1_to_local4_delta_chi2).
     new_cases = {}
     new_vectors = {}
     old_results = old["results"]
@@ -705,22 +639,6 @@ def refine(
             old_measurement["actual_controls"],
             old_measurement["wall_seconds"], old_measurement["likelihood_seconds"],
         )
-    new_cases[previous] = cases["reference"]
-    new_vectors[previous] = vectors["reference"]
-    prior = old_results["reference"]
-    new_results[previous] = _result(
-        vectors["reference"], metric, reference[0],
-        prior["actual_controls"], prior["wall_seconds"], prior["likelihood_seconds"],
-    )
-    if native_raw is not None:
-        new_cases[raw_name] = native_changes
-        new_vectors[raw_name] = native_raw[0]
-        new_results[raw_name] = _result(native_raw[0], metric, reference[0], *native_raw[1:])
-    new_cases[high_name] = full_native
-    new_vectors[high_name] = full_native_result[0]
-    new_results[high_name] = _result(
-        full_native_result[0], metric, reference[0], *full_native_result[1:],
-    )
     new_cases["reference"] = high_local(factor)
     new_vectors["reference"] = reference[0]
     new_results["reference"] = _result(
@@ -767,11 +685,6 @@ def refine(
             "anchor": anchor_hashes,
             "finer": finer_hashes,
         }
-    record["native_scan_choice"] = {
-        "kind": choice_kind, "setting": [level, *factors],
-        "case_name": native_existing or raw_name,
-        "high_controls_case_name": high_name,
-    }
     record["reprocessing_sha256"] = fingerprint
     # every reference-store entry of the finer grids, reused or written
     record["reference_store"] = [] if store is None else store["used"]
@@ -816,14 +729,14 @@ def refine(
     if unverified:
         print(
             f"Finished provisional local×{factor:g} reference; "
-            f"native case={native_existing or raw_name}, "
-            f"distance={new_results[native_existing or raw_name]['delta_chi2']:.6g}; "
+            f"baseline {baseline_name}, "
+            f"distance={new_results[baseline_name]['delta_chi2']:.6g}; "
             "no independent finer-grid pass verdict",
             flush=True,
         )
     else:
         print(f"Finished reference local×{factor:g}, drift={drift:.6g}, "
-              f"native case={native_existing or raw_name}, "
-              f"distances=({new_results[native_existing or raw_name]['delta_chi2']:.6g}, "
-              f"{new_results[native_existing or raw_name]['delta_chi2_finer']:.6g}), "
+              f"baseline {baseline_name}, "
+              f"distances=({new_results[baseline_name]['delta_chi2']:.6g}, "
+              f"{new_results[baseline_name]['delta_chi2_finer']:.6g}), "
               f"discordant={record['discordant_reference_verdicts']}", flush=True)
