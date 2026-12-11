@@ -402,6 +402,7 @@ effect. Preserve a known-good revision before replacing the snapshot.
 | `--tatt-masks` | Mask descriptors in projects that provide TATT mask variants. |
 | `--baryons` | Method-specific baryon vectors in projects that support them. |
 | `--nmodels` | Stored high-accuracy vectors for the chosen random-model examples. |
+| `--refreeze EXAMPLE` | One example's expanded configuration and its reference statistics; the data vectors and the other examples stay. It warns about generated vectors and N-models archives built from that example. |
 | `--overwrite` | The full snapshot, source data, expanded configurations and reference statistics. |
 
 Incremental modes verify the current manifest first, update the requested
