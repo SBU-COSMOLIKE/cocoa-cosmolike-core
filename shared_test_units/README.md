@@ -75,7 +75,8 @@ their own parameters and corresponding data.
 | `tests/cocoa_test_utils.py` | The survey's inputs and the shared harness bound to them. |
 | `tests/data_vector/test_examples.py` | Each named class selects a survey probe and exposes checks for its supported alignment models. |
 | `tests/data_vector/test_cache_consistency.py` | The perturbations and settings sequences offered by this project. |
-| `tests/data_vector/test_matter_power.py` | Power-spectrum comparisons, including the two FAST-PT implementations. |
+| `tests/data_vector/test_fastpt.py` | The two FAST-PT implementations, CFASTPT and the Python FAST-PT. |
+| `tests/data_vector/test_matter_power.py` | Matter-power comparisons: nonlinear power, EuclidEmulator2 and baryonic feedback. |
 | `tests/data_vector/test_emul2.py` | The hybrid emulator checks and the saved points they read. |
 
 The shared factories build test classes from the project description. Assigning

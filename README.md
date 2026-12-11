@@ -599,7 +599,8 @@ following filenames are from LSST Y1.
 |---|---|
 | `test_examples.py` | [Frozen scores and repeatability](#dv_frozen) for cosmic shear, 3×2pt and 2×2pt. |
 | `test_accuracy.py` | [Fiducial numerical refinement](#dv_accuracy), [50-point prediction distances](#dv_nmodels) and native integration settings. |
-| `test_matter_power.py` | [CFASTPT and FAST-PT](#dv_fastpt), [nonlinear power](#dv_halofit_ee2), [EE2 implementation](#dv_ee2) and [baryonic feedback](#dv_baryons). |
+| `test_fastpt.py` | [CFASTPT and FAST-PT](#dv_fastpt). |
+| `test_matter_power.py` | [Nonlinear power](#dv_halofit_ee2), [EE2 implementation](#dv_ee2) and [baryonic feedback](#dv_baryons). |
 | `test_nonlimber.py` | [Non-Limber projections](#dv_nonlimber), the [low-rank clustering calculation](#dv_thin_bins) and scale cuts. |
 | `test_projection_quadrature.py` | The native radial integration settings for each probe. |
 | `test_photoz_conventions.py` | [Photometric-redshift conventions](#dv_photoz). |
@@ -607,11 +608,12 @@ following filenames are from LSST Y1.
 | `test_cache_consistency.py` | [Cache updates](#dv_cache_ladder) and [sequences of settings](#dv_sequences) checked against a fresh process. |
 | `test_emul2.py` | Frozen hybrid-emulator scores, repeatability, actual theory suppliers and the comparison with CAMB. |
 
-The three Roman projects, DES Y3 and DES Y1×Planck also group frozen
-examples and power-spectrum checks in `test_examples.py` and
+Roman real space uses the same files. DES Y3, Roman Fourier, Roman KL
+and DES Y1×Planck keep the FAST-PT checks inside
 `test_matter_power.py`. DES Y6 uses `test_fastpt.py`, `test_nonlinear.py`
-and `test_baryon_feedback.py`. DES Cluster's `test_examples.py` includes
-cluster probes and counts. The joint LSST Y1×DESI project uses
+and `test_baryon_feedback.py`. DES Cluster uses `test_fastpt.py` and has
+no `test_matter_power.py`; its `test_examples.py` includes cluster
+probes and counts. The joint LSST Y1×DESI project uses
 `test_example1.py` for its frozen full-vector example. Each project's
 data-vector guide gives its collected class names and applicable masks.
 
