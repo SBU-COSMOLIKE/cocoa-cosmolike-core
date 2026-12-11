@@ -23,6 +23,9 @@ description: >-
    or a Fisher approximation. Keep every point, focused or broad, inside the
    emulator-friendly region (cocoa-maintenance skill, section "The
    emulator-friendly region for tests"). Preserve known failures separately.
+   Prefer these samples (and the N-models and E5 points that section
+   lists) to a sample of a check's own: points far from the fiducial
+   usually belong to the N-models check.
    The focused sample sets the minimum acceptable MCMC accuracy. At each
    focused point require $\Delta\chi^2=\delta d^\mathsf{T}C^{-1}\delta d
    <0.2$ against a stable refined prediction with the same parameters, mask
@@ -225,13 +228,44 @@ description: >-
     On an import error, fix the interpreter, never PYTHONPATH or the
     Cobaya install.
 
-The detailed sections behind these rules: rule 1 — "Core principles" and the
-validation protocol below; rule 2 — "Fisher derivatives for publication";
+The detailed sections behind these rules: rule 1 — "Core principles", "Designing a
+data-vector check" and the validation protocol below; rule 2 — "Fisher derivatives for publication";
 rules 3 and 4 — the cocoa-maintenance emulator section (pointer below);
 rule 5 — the physics-consistency item of the patch review checklist and
 cocoa-maintenance's physics-consistency review step; rule 7 — "Which model
 reviews and writes documentation"; rule 8 — `references/python.md`; rule 10 —
 the skill-writing contract under "Public documentation".
+
+## Designing a data-vector check
+
+Guidance for keeping the checks of a project's tests/data_vector suite
+coherent (rule 1 sets their samples). A check may depart from it when it
+needs to; the guide then says why.
+
+- One question, one cosmology. Prefer one question per check, with every
+  part of it in the cosmology its own or its group's heading names; two
+  halves in different cosmologies read better as two checks. A later
+  check usually starts from the settings an earlier check chose instead
+  of selecting them again (the advisory one-knob and all-knobs scans
+  stay).
+- Matched comparisons. The two sides of a comparison should differ only
+  in what is tested, every other setting at its MCMC value. The record
+  states the settings of both sides; a departure from the MCMC values is
+  stated in the record and in the guide.
+- A producer and a running step for every record. Each committed record
+  should be rewritten by a committed script that a running step of the
+  guide calls; a record without them gets them, or goes to the
+  maintainer.
+- Coverage in the summary table. Map each recommended setting to the
+  check that chooses it; the guide's summary table states each setting's
+  coverage (the check, "partly" with a link, or a gap). Quote the setting
+  the record selects, not one chosen by hand.
+- Accuracy criteria and regression guards (core principle 1): call a band
+  around a stored value (for example ±10%) a regression guard, so that it
+  does not read as the accuracy criterion.
+- Cost diagnostics (cost reports only, never rule 1's committed candidate
+  times): one point fixed in the script by a stated rule is usually
+  enough, timed with one call per configuration after an untimed warm-up.
 
 ## Shared contracts (in the Cocoa maintenance skill)
 
