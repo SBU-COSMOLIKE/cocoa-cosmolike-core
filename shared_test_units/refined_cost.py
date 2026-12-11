@@ -2,7 +2,7 @@
 
 Retain saved target vectors and their timings. Measure a high-controls
 local-grid reference, an independently finer validation grid, and any missing
-native-selected cases at the same target and ten timing points.
+native-selected cases at the same target and timing points.
 
 The finer validation grids (local x2 and, when the first reference does
 not stabilize, local x4 of the timed reference factor) serve only as the
@@ -29,6 +29,7 @@ import sys
 import numpy as np
 
 from .accuracy_diagnostic import (
+    TIMING_COUNT,
     _check_rank_errors,
     _check_root_error,
     _local_keys,
@@ -55,18 +56,19 @@ def _result(
     metric,  # masked survey precision matrix
     reference,  # target vector from the chosen high-controls reference
     readback,  # actual numerical controls adopted by the model
-    elapsed,  # ten enclosing CAMB plus CosmoLike wall times
-    survey,  # ten CosmoLike component times from the same evaluations
+    elapsed,  # enclosing CAMB plus CosmoLike wall times, one per timing point
+    survey,  # CosmoLike component times from the same evaluations
 ):
-    """Score one target and retain its ten exclusive timing pairs."""
+    """Score one target and retain its exclusive timing pairs."""
     residual = vector - reference
     distance = float(residual @ metric @ residual)
     if not np.isfinite(distance) or distance < 0:
         raise ValueError(f"Invalid prediction distance {distance}")
     wall = np.asarray(elapsed, dtype=float)
     native = np.asarray(survey, dtype=float)
-    if wall.shape != (10,) or native.shape != (10,) or not np.all(wall > native):
-        raise ValueError("The ten enclosing wall times must exceed native component times")
+    count = (TIMING_COUNT,)
+    if wall.shape != count or native.shape != count or not np.all(wall > native):
+        raise ValueError("The enclosing wall times must exceed native component times")
     return {
         "delta_chi2": distance,
         "actual_controls": readback,
@@ -170,7 +172,7 @@ def refine(
     info, like, target, _, cases, label, _, saved_score = _read_inputs(
         u=u, args=input_args, extended=True,
     )
-    # The refinement computes from the record itself: its target, its ten
+    # The refinement computes from the record itself: its target, its
     # timing points, its cases and its tolerance (checked above). The
     # input-file digests (old["input_sha256"]) are receipts: a yaml
     # comment or a redrawn point table changes them without changing

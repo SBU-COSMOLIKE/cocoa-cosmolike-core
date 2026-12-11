@@ -25,6 +25,13 @@ from .projection_suites import _check_native_threads, _interface, _masked_vector
 from .suites import nmodels_current_info, nmodels_draw, nmodels_focused_points
 
 
+# Each configuration is evaluated untimed at the target (its vector, and
+# the warm-up of every cache), then timed at TIMING_COUNT other points. One
+# timed point is enough: an evaluation costs seconds to minutes, so the
+# ratios between configurations are clear from a single call, and every
+# extra point adds one evaluation per configuration.
+TIMING_COUNT = 1
+
 LOCAL = ("integration_accuracy_ss", "integration_accuracy_gs", "integration_accuracy_gg")
 CMB_LOCAL = ("integration_accuracy_gk", "integration_accuracy_ks", "integration_accuracy_kk")
 CLUSTER_LOCAL = (
@@ -49,7 +56,7 @@ def _validate_points(
     info,  # resolved model and current scientific priors
     like,  # the single Gaussian survey likelihood
     target,  # full sampled coordinates at the suspected failure
-    timing,  # ten full, changing points for timing
+    timing,  # TIMING_COUNT full points, other than the target, for timing
 ):
     """Check explicit coordinates, coupled priors and distinct nuisance/cosmology inputs."""
     from cobaya.parameterization import Parameterization
@@ -57,8 +64,8 @@ def _validate_points(
 
     prior = Prior(Parameterization(info["params"]), info_prior=info.get("prior"))
     names = set(prior.params)
-    if len(timing) != 10:
-        raise ValueError("Supply exactly ten timing rows.")
+    if len(timing) != TIMING_COUNT:
+        raise ValueError(f"Supply exactly {TIMING_COUNT} timing row(s).")
     rows = [target, *timing]
     for index, point in enumerate(rows):
         if set(point) != names:
@@ -68,7 +75,7 @@ def _validate_points(
             raise ValueError(f"Row {index} is outside the supplied model's prior.")
     nuisance = names.intersection(info["likelihood"][like]["params"])
     for label, group in (("nuisance", nuisance), ("cosmology", names - nuisance)):
-        if not group or len({tuple(point[k] for k in sorted(group)) for point in rows}) != 11:
+        if not group or len({tuple(point[k] for k in sorted(group)) for point in rows}) != 1 + TIMING_COUNT:
             raise ValueError(f"Target and timing rows must have distinct {label} coordinates.")
 
 
@@ -209,7 +216,7 @@ def _read_inputs(u, args, extended=False):
         broad, _ = nmodels_draw(u=u, example=example)
         target = broad[index]
         focused, _ = nmodels_focused_points(u=u, example=example)
-        timing = focused[:10]
+        timing = focused[:TIMING_COUNT]
         scores = Path(tests_path(u, case["nmodels_broad_scores"]))
         expected_score = float(np.loadtxt(scores)[index, 2])
         focused_path = Path(tests_path(u, u.NMODELS_FOCUSED_POINT_TABLES[example][0]))
@@ -281,12 +288,12 @@ def _measure(
     info,  # resolved settings for this single configuration
     like_name,  # Gaussian survey likelihood
     target,  # fixed point, also used for the untimed warm-up
-    timing,  # ten changing points for cost, or empty for accuracy-only reference
+    timing,  # TIMING_COUNT changing points for cost, or empty for accuracy-only reference
     precision,  # masked survey precision from the reference, or None
     threads,  # required OpenMP count, with one BLAS thread
     timed_vectors=None,  # optional list receiving each survey mean after both timers stop
 ):
-    """Capture the target mean and optionally time ten changing points."""
+    """Capture the target mean and optionally time the changing points."""
     ci = _interface(u)
     cluster_space = bool(getattr(u, "ACCURACY_DIAGNOSTIC_CLUSTER", False))
     allowed = getattr(u, "ACCURACY_DIAGNOSTIC_ALLOWED_LIKELIHOODS", None)
@@ -649,7 +656,7 @@ def diagnostic_receipt_parts(
       numerical_settings = the resolved likelihood block and CAMB
                            extra_args of the example (after Cobaya's
                            update_info), the MCMC baseline of the grid;
-      points             = the target and the ten timing points (names and
+      points             = the target and the timing points (names and
                            values; reference_store.points_digest);
       native_selection   = the bytes of the native selection table;
       grid               = the case grid (_settings), the seed, the local
@@ -856,7 +863,7 @@ def _main(u, argv, *, extended=False, mpi_comm=None):
     parser.add_argument("--seed", type=int, help="Saved survey stress-point seed (default 191)")
     parser.add_argument("--config", type=Path, help="Custom single-survey CAMB input YAML")
     parser.add_argument("--point", type=Path, help="YAML mapping of all sampled parameters")
-    parser.add_argument("--timing-points", type=Path, help="Ten rows; header gives sampled names")
+    parser.add_argument("--timing-points", type=Path, help=f"{TIMING_COUNT} row(s); header gives sampled names")
     parser.add_argument("--reference-overrides", type=Path, help="Numerical likelihood/camb YAML")
     parser.add_argument("--output", type=Path, help="New directory for the measured results")
     parser.add_argument("--dry-run", action="store_true", help="Check inputs before model builds")
@@ -867,7 +874,7 @@ def _main(u, argv, *, extended=False, mpi_comm=None):
     parser.add_argument("--accuracy-only-anchor", type=Path, help="Reduced-thread local reference at the timed reference factor")
     parser.add_argument("--accuracy-only-finer", type=Path, help="Reduced-thread independent finer reference vector")
     parser.add_argument("--unverified-reference", action="store_true", help="Rescore against timed local ×4 when a finer grid is unavailable; make no pass claim")
-    parser.add_argument("--mpi", action="store_true", help="Distribute complete configurations across MPI ranks; retain ten sequential timing rows")
+    parser.add_argument("--mpi", action="store_true", help="Distribute complete configurations across MPI ranks; retain the sequential timing rows")
     parser.add_argument("--install", type=Path, help="Copy a completed diagnosis (after --replot) into the published folder; no model calls")
     parser.add_argument("--published", type=Path, help="Published folder for --install (default <project>/tests/data_vector/figures/accuracy_diagnostic)")
     parser.add_argument("--recompute-references", action="store_true", help="With --refine-from: measure the finer grids again and rewrite their reference-store entries")
@@ -977,7 +984,7 @@ def _main(u, argv, *, extended=False, mpi_comm=None):
         "blas_threads": 1,
         "results": {},
         "mpi_ranks": 1 if mpi_comm is None else mpi_comm.Get_size(),
-        "timing_sequence": "one target warmup followed by ten changing rows per configuration",
+        "timing_sequence": f"one target warmup followed by {TIMING_COUNT} changing row(s) per configuration",
     }
     if root:
         print(f"{label}; {len(cases)} builds, one target and 10 changing rows per build.")
