@@ -530,3 +530,64 @@ def test_independent_stress_point_table(tmp_path, change, message):
         args["expected_hash"] = sha256_of(path)
     with pytest.raises(ValueError, match=message):
         _nmodels_table_points(**args)
+
+
+@pytest.mark.parametrize("change", ["none", "window", "gap", "previous"])
+def test_stress_point_table_sigma8_record(tmp_path, change):
+    """Accept a sigma8 record whose seeds continue the run; refuse a broken one."""
+    import json
+
+    from shared_test_units.common import sha256_of
+    from shared_test_units.suites import _nmodels_table_points
+
+    slots = np.arange(50)
+    values = np.tile([0.3, 0.96, 2.], (50, 1))
+    info = {"params": {
+        "omegam": {"prior": {"min": 0.1, "max": 0.5}},
+        "ns": {"prior": {"min": 0.87, "max": 1.07}},
+        "bias": {"prior": {"min": 0., "max": 3.}},
+    }}
+    seeds = 137 + slots
+    seeds[0] = 187  # a domain replacement
+    previous = seeds.copy()
+    seeds[[0, 4]] = [188, 190]  # sigma8 replacements; seed 189 was skipped
+    reasons = np.full(50, "", dtype="<U6")
+    reasons[[0, 4]] = "sigma8"
+    record = {
+        "names": ["omegam", "ns", "bias"],
+        "values": values,
+        "held": slots % 2 == 1,
+        "source_rows": slots,
+        "original_seeds": 137 + slots,
+        "seeds": seeds,
+        "replacement": seeds != 137 + slots,
+        "source_sha256": "a" * 64,
+        "source_revision": "b" * 40,
+        "previous_seeds": previous,
+        "replacement_reason": reasons,
+        "sigma8": np.full(50, 0.8),
+        "rejected_seeds_json": json.dumps([{"slot": 4, "seed": 189, "sigma8": 1.2}]),
+        "sigma8_window": np.array([0.6, 1.0]),
+    }
+    if change == "window":
+        record["sigma8"][3] = 1.05
+    elif change == "gap":
+        record["rejected_seeds_json"] = "[]"
+    elif change == "previous":
+        record["previous_seeds"][2] = 140
+    path = tmp_path / "points.npz"
+    np.savez(file=path, **record)
+    args = {
+        "path": path,
+        "expected_hash": sha256_of(path),
+        "info": info,
+        "fiducial": {"omegam": 0.3, "ns": 0.96, "bias": 2.},
+        "hold": ("bias",),
+        "amplitude_cut": None,
+    }
+    if change == "none":
+        points, held = _nmodels_table_points(**args)
+        assert len(points) == 50 and sum(held) == 25
+        return
+    with pytest.raises(ValueError, match="source record|sigma8 record"):
+        _nmodels_table_points(**args)

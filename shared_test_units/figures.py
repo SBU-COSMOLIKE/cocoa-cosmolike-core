@@ -1098,20 +1098,20 @@ def random_models_triangle(
             ~(held_mask | focused_mask),
             "o",
             "white",
-            "Broad-prior draws" if focused is not None
+            "broad draws" if focused is not None
             else "Cosmology and nuisance parameters varied",
         ),
         (
             held_mask,
             "D",
             "black",
-            "Selected parameters fixed at the fiducial",
+            "held draws",
         ),
         (
             focused_mask,
             "^",
             "black",
-            "Fisher-focused joint draws",
+            "focused draws",
         ),
     ):
         indices = np.nonzero(mask)[0]
@@ -1309,7 +1309,7 @@ def random_models_triangle(
                 bbox_to_anchor=(1, 1.01),
                 ncol=2,
                 frameon=False,
-                fontsize=10,
+                fontsize=13,
             )
             if show_ia:
                 # top right: the IA plane, the points colored as above,
@@ -1390,12 +1390,14 @@ def random_models_triangle(
                 fontsize=10,
             )
         else:
+            # one row across the top, so the labels can be larger
             fig.legend(
                 handles=handles,
                 loc="lower left",
-                bbox_to_anchor=(0.12, 0.87),
+                bbox_to_anchor=(0.12, 0.9),
+                ncol=len(handles),
                 frameon=False,
-                fontsize=9,
+                fontsize=13,
             )
     dpi = 180 if fisher_panel is not None else 110
     if path is not None:

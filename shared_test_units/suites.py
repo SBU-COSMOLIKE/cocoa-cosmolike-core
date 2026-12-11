@@ -403,6 +403,51 @@ def nmodels_current_info(
     return update_info(info), fiducial
 
 
+def _check_nmodels_sigma8_record(
+    table,  # the open N-models table (numpy NpzFile)
+    seeds,  # its seeds, one per slot
+    previous,  # its seeds before the sigma8 step
+    first,  # the first seed the sigma8 step may use
+    path,  # the table path, for the error message
+):
+    """Check the sigma8 record of an N-models table (no model runs).
+
+    The sigma8 step (write_nmodels_sigma8_rows) kept every slot inside
+    the window and gave each other slot, in slot order, the next fresh
+    seed whose point lies inside it. So:
+      - a slot not marked "sigma8" keeps its previous seed and is marked
+        "domain" when that seed is a domain replacement, else "";
+      - the seeds of the "sigma8" slots increase in slot order, and with
+        the skipped seeds they form the contiguous run first, first + 1,
+        ...;
+      - every finite recorded sigma8 lies inside sigma8_window (a NaN is
+        a failed evaluation, kept and never redrawn).
+
+    Raises:
+      ValueError naming the table when one of these fails.
+    """
+    import json
+
+    import numpy as np
+
+    reasons = table["replacement_reason"]
+    sigma8 = np.asarray(table["sigma8"], dtype=float)
+    window = np.asarray(table["sigma8_window"], dtype=float)
+    rejected = json.loads(str(table["rejected_seeds_json"]))
+    marked = reasons == "sigma8"
+    expected = np.where(previous != table["original_seeds"], "domain", "")
+    run = sorted(seeds[marked].tolist() + [entry["seed"] for entry in rejected])
+    finite = np.isfinite(sigma8)
+    if (reasons.shape != seeds.shape or sigma8.shape != seeds.shape
+            or window.shape != (2,)
+            or not np.array_equal(seeds[~marked], previous[~marked])
+            or not np.array_equal(reasons[~marked], expected[~marked])
+            or not np.all(np.diff(seeds[marked]) > 0)
+            or run != list(range(first, first + len(run)))
+            or not np.all((window[0] <= sigma8[finite]) & (sigma8[finite] <= window[1]))):
+        raise ValueError(f"Invalid random-model sigma8 record in {path}")
+
+
 def _nmodels_table_points(
     path,  # independently saved sample coordinates and per-row source seeds
     expected_hash,  # SHA-256 of the project input table
@@ -416,6 +461,13 @@ def _nmodels_table_points(
     Retained rows keep their original row seed. Replacements use sequential
     fresh seeds beyond the original 50. The project pins the table digest,
     including the revision and hash of the source used to select the rows.
+
+    A table with a sigma8 record (write_nmodels_sigma8_rows) carries the
+    seeds before that step in previous_seeds; those pass the check above.
+    The slots it replaced ("sigma8" in replacement_reason) and the seeds
+    it skipped form the next contiguous run of seeds, in slot order, and
+    every recorded sigma8 lies inside sigma8_window. A table without the
+    record keeps the check above alone.
     """
     import hashlib
     import io
@@ -454,14 +506,27 @@ def _nmodels_table_points(
         seeds = table["seeds"].copy()
         if seeds.shape != slots.shape or not np.array_equal(table["source_rows"], slots):
             raise ValueError(f"Random-model source rows disagree with {path}")
-        replaced = seeds != original_seeds
+        # the seeds before the sigma8 step, when the table records one
+        sigma8_record = "replacement_reason" in table.files
+        previous = seeds
+        if sigma8_record:
+            previous = table["previous_seeds"].copy()
+        replaced = previous != original_seeds
         fresh = RANDOM_MODEL_SEED + NMODELS_COUNT + np.arange(replaced.sum())
-        if (not np.array_equal(seeds[replaced], fresh)
+        if (not np.array_equal(previous[replaced], fresh)
                 or not np.array_equal(table["original_seeds"], original_seeds)
-                or not np.array_equal(table["replacement"], replaced)
+                or not np.array_equal(table["replacement"], seeds != original_seeds)
                 or not re.fullmatch("[0-9a-f]{40}", str(table["source_revision"]))
                 or not re.fullmatch("[0-9a-f]{64}", str(table["source_sha256"]))):
             raise ValueError(f"Invalid random-model source record in {path}")
+        if sigma8_record:
+            _check_nmodels_sigma8_record(
+                table=table,
+                seeds=seeds,
+                previous=previous,
+                first=RANDOM_MODEL_SEED + NMODELS_COUNT + int(replaced.sum()),
+                path=path,
+            )
 
     points = []
     for index, row in enumerate(values):
@@ -480,6 +545,190 @@ def _nmodels_table_points(
             raise ValueError(f"Row {index + 1} changed a held parameter in {path}")
         points.append(point)
     return points, held.tolist()
+
+
+def write_nmodels_sigma8_rows(
+    u,  # the project's cocoa_test_utils module
+    example,  # a key of u.NMODELS_POINT_TABLES
+):
+    """Replace the N-models rows outside the sigma8 window; no data vector runs.
+
+    The pinned table (NMODELS_POINT_TABLES) keeps every slot whose CAMB
+    sigma8 lies inside u.SIGMA8_WINDOW, bit for bit. Each other slot, in
+    slot order, takes the next fresh seed (after every seed the table
+    already used) whose point lies inside the window; a seed whose point
+    lies outside is skipped and recorded.
+
+    The per-seed draw is the domain replacement of the table: numpy's
+    default_rng(seed), draw_uniform_point over the frozen boxes with
+    u.NMODELS_REPLACEMENT_BOX, redraws from the same generator until the
+    amplitude cut and the external priors pass, and on odd slots the
+    NMODELS_HOLD parameters at the frozen point. sigma8 is evaluated on
+    that final point. Before any new seed is drawn, the domain rows of
+    the table are drawn again from their seeds and must agree bit for
+    bit, so the draw is the one that wrote them.
+
+    sigma8 comes from the CAMB block of the example's yaml
+    (common.sigma8_window_model, u.SIGMA8_NUISANCE_PREFIX). The new table
+    adds previous_seeds, replacement_reason ("", "domain" or "sigma8"),
+    sigma8 (one per slot), rejected_seeds_json, sigma8_window and
+    sigma8_yaml; the reader (_nmodels_table_points) checks them. The new
+    digest goes into the project's pin file (u.write_focused_pin).
+
+    Arguments:
+      u = the project's cocoa_test_utils module.
+      example = a key of u.NMODELS_POINT_TABLES.
+
+    Returns:
+      the SHA-256 digest of the new table (str).
+
+    Raises:
+      ValueError when the table already holds a sigma8 record, or a
+      domain row does not come back bit for bit;
+      RuntimeError when no draw passes the cuts in NMODELS_MAX_DRAWS draws.
+    """
+    import hashlib
+    import json
+
+    import numpy as np
+    from cobaya.parameterization import Parameterization
+    from cobaya.prior import Prior
+
+    from .common import (
+        NMODELS_MAX_DRAWS,
+        camb_sigma8,
+        held_parameter,
+        inside_sigma8_window,
+        largest_amplitude_ratio,
+        save_npz_deterministic,
+        sigma8_window_model,
+    )
+
+    # Step 1: the pinned table, checked by its reader.
+    filename, expected_hash = u.NMODELS_POINT_TABLES[example]
+    path = tests_path(u, filename)
+    info, fiducial = nmodels_current_info(u=u, example=example)
+    hold = getattr(u, "NMODELS_HOLD", None)
+    cut = getattr(u, "NMODELS_AMPLITUDE_CUT", None)
+    _nmodels_table_points(
+        path=path,
+        expected_hash=expected_hash,
+        info=info,
+        fiducial=fiducial,
+        hold=hold,
+        amplitude_cut=cut,
+    )
+    with np.load(path, allow_pickle=False) as saved:
+        table = {name: saved[name] for name in saved.files}
+    if "replacement_reason" in table:
+        raise ValueError(f"{path} already holds a sigma8 record.")
+    names = table["names"].tolist()
+    seeds = table["seeds"].copy()
+    original = table["original_seeds"]
+
+    # Step 2: the per-seed draw of the domain replacements.
+    frozen_info = u.load_frozen_info(example, tatt=False)
+    frozen_point = u.load_frozen_point(example)
+    box = {}
+    for name, (low, high) in u.NMODELS_REPLACEMENT_BOX.items():
+        bounds = frozen_info["params"][name]["prior"]
+        # None keeps the bound of the frozen box
+        box[name] = (bounds["min"] if low is None else low,
+                     bounds["max"] if high is None else high)
+    prior = Prior(
+        parameterization=Parameterization(info_params=frozen_info["params"]),
+        info_prior=frozen_info.get("prior"),
+    )
+
+    def rejected(point):
+        if cut is not None and largest_amplitude_ratio(point, frozen_point) > cut:
+            return True
+        row = np.array([point[name] for name in prior.params], dtype=float)
+        return not np.isfinite(prior.logps(x=row)).all()
+
+    def draw(seed, slot):
+        rng = np.random.default_rng(seed)
+        point = u.draw_uniform_point(frozen_info, example, rng, box_overrides=box)
+        draws = 1
+        while rejected(point):
+            if draws >= NMODELS_MAX_DRAWS:
+                raise RuntimeError(f"seed {seed}: no draw passes the cuts")
+            point = u.draw_uniform_point(frozen_info, example, rng, box_overrides=box)
+            draws += 1
+        if hold is not None and 1 == slot % 2:
+            for name in point:
+                if held_parameter(name, hold):
+                    point[name] = frozen_point[name]
+        return np.array([point[name] for name in names])
+
+    for slot in np.flatnonzero(seeds != original):
+        if not np.array_equal(draw(int(seeds[slot]), slot), table["values"][slot]):
+            raise ValueError(f"Slot {slot} (seed {seeds[slot]}) is not reproduced by "
+                             "the domain-replacement draw.")
+    print(f"N-models {example}: the {int((seeds != original).sum())} domain rows "
+          "come back bit for bit from their seeds", flush=True)
+
+    # Step 3: sigma8 at every slot, then the replacements in slot order.
+    window = tuple(float(value) for value in u.SIGMA8_WINDOW)
+    yaml_path = os.path.join(os.path.dirname(u.TESTS_DIR), u.EXAMPLES[example]["provenance"])
+    model = sigma8_window_model(yaml_path, u.SIGMA8_NUISANCE_PREFIX)
+    values = table["values"].copy()
+    sigma8 = np.empty(len(seeds))
+    for slot in range(len(seeds)):
+        sigma8[slot] = camb_sigma8(model, dict(zip(names, values[slot])))
+    reasons = np.where(seeds != original, "domain", "")
+    previous = seeds.copy()
+    skipped = []
+    next_seed = int(max(seeds.max(), original.max())) + 1
+    for slot in range(len(seeds)):
+        if inside_sigma8_window(sigma8[slot], window):
+            continue
+        old_sigma8 = sigma8[slot]
+        while True:
+            row = draw(next_seed, slot)
+            value = camb_sigma8(model, dict(zip(names, row)))
+            if inside_sigma8_window(value, window):
+                break
+            skipped.append({"slot": int(slot), "seed": next_seed, "sigma8": value})
+            next_seed += 1
+        print(f"  slot {slot}: seed {seeds[slot]} (sigma8 {old_sigma8:.4f}) -> "
+              f"{next_seed} (sigma8 {value:.4f})", flush=True)
+        values[slot] = row
+        seeds[slot] = next_seed
+        sigma8[slot] = value
+        reasons[slot] = "sigma8"
+        next_seed += 1
+    model.close()
+
+    # Step 4: the new table and its pin.
+    count = int((reasons == "sigma8").sum())
+    table.update({
+        "values": values,
+        "seeds": seeds,
+        "replacement": seeds != original,
+        "previous_seeds": previous,
+        "replacement_reason": reasons,
+        "sigma8": sigma8,
+        "rejected_seeds_json": np.array(json.dumps(skipped)),
+        "sigma8_window": np.array(window),
+        "sigma8_yaml": np.array(u.EXAMPLES[example]["provenance"]),
+        "proposal": np.array(
+            str(table["proposal"]) + f" Then {count} slots outside CAMB sigma8 in "
+            f"[{window[0]}, {window[1]}] took, in slot order, the next fresh seed "
+            f"from {int(max(previous.max(), original.max())) + 1} whose point (same "
+            "draw, held slots reset) lies inside; skipped seeds are recorded."),
+    })
+    save_npz_deterministic(path=path, arrays=table)
+    digest = hashlib.sha256(open(path, "rb").read()).hexdigest()
+    print(f"N-models {example}: {count} slots replaced, {len(skipped)} seeds skipped; "
+          f"wrote {path} (SHA-256 {digest})", flush=True)
+    write_pin = getattr(u, "write_focused_pin", None)
+    if write_pin is None:
+        print("Pin the new digest in NMODELS_POINT_TABLES of cocoa_test_utils.py.",
+              flush=True)
+    else:
+        write_pin(filename, digest)
+    return digest
 
 
 def _nmodels_focused_check_row(

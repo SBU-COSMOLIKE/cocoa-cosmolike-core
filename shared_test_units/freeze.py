@@ -758,6 +758,7 @@ def generate_nmodels_vectors(
     example,  # a key of u.NMODELS_EXAMPLES
     focused=False,  # generate the Fisher-region reference only
     mpi_comm=None,  # communicator distributing distinct focused points
+    changed_rows=False,  # compute only the rows that differ from the stored archive
 ):
     """Compute and store the high-accuracy vectors of the N-models points.
 
@@ -791,6 +792,12 @@ def generate_nmodels_vectors(
       example = a key of u.NMODELS_EXAMPLES.
       focused = use the extra fixed-cosmology Fisher-region draw table.
       mpi_comm = optional communicator distributing those draws across ranks.
+      changed_rows = broad current-prior archives only: keep the stored
+                     vector of every row whose names, values and hold flag
+                     equal the stored ones, and compute only the other rows
+                     (after a few rows of the input table were replaced).
+                     The stored ordinary and pushed configurations must equal
+                     today's, and the new rows must give the stored precision.
 
     Returns:
       None. Focused draws write frozen/nmodels_focused_<example>.npz,
@@ -827,13 +834,45 @@ def generate_nmodels_vectors(
     if focused:
         with np.load(suites.nmodels_file(u, example), allow_pickle=False) as broad:
             expected = broad["precision"]
-    vectors, precision = suites.nmodels_vectors(
-        u=u,
-        example=example,
-        points=points[rank::size],
-        high_accuracy=True,
-        expected_precision=expected,
-    )
+    if changed_rows:
+        if focused or not current or mpi_comm is not None:
+            raise ValueError("changed_rows applies to a broad current-prior archive "
+                             "in one process.")
+        with np.load(suites.nmodels_file(u, example), allow_pickle=False) as stored:
+            archive = {name: stored[name] for name in stored.files}
+        ordinary, _ = suites.nmodels_current_info(u=u, example=example)
+        pushed, _ = suites.nmodels_current_info(u=u, example=example, high_accuracy=True)
+        if (archive["names"].tolist() != names
+                or str(archive["ordinary_configuration"]) != json.dumps(ordinary, sort_keys=True)
+                or str(archive["pushed_configuration"]) != json.dumps(pushed, sort_keys=True)):
+            raise ValueError("The stored N-models archive belongs to other names or "
+                             "settings; compute every row (without changed_rows).")
+        rows = []
+        for index in range(len(points)):
+            if (not np.array_equal(archive["values"][index], values[index])
+                    or bool(archive["held"][index]) != bool(held[index])):
+                rows.append(index)
+        print(f"N-models {example}: {len(rows)} changed rows {rows}; "
+              f"{len(points) - len(rows)} stored vectors kept", flush=True)
+        vectors = np.array(archive["vectors"], dtype=float)
+        precision = archive["precision"]
+        if rows:
+            fresh, precision = suites.nmodels_vectors(
+                u=u,
+                example=example,
+                points=[points[index] for index in rows],
+                high_accuracy=True,
+                expected_precision=archive["precision"],
+            )
+            vectors[rows] = fresh
+    else:
+        vectors, precision = suites.nmodels_vectors(
+            u=u,
+            example=example,
+            points=points[rank::size],
+            high_accuracy=True,
+            expected_precision=expected,
+        )
     if mpi_comm is not None:
         parts = mpi_comm.gather(vectors, root=0)
         if 0 != rank:
@@ -966,10 +1005,12 @@ def freeze_main(
           stay as they are, and a warning names the generated vectors
           built from the example and, without NMODELS_CURRENT_PRIOR,
           its stored N-models vectors;
-      --nmodels [example ...]
+      --nmodels [example ...] [--changed-rows]
           compute the stored high-accuracy vectors of the
           N-random-models check for the listed NMODELS_EXAMPLES keys
           (all of them when none is listed) and re-pin the manifest;
+          --changed-rows computes only the rows whose point differs from
+          the stored archive and keeps the other stored vectors;
       --write-focused-draws example [--summary PATH]
           draw the focused input table (13 rows inside the joint 68%
           Fisher region, 12 between 68% and 95%) from the committed
@@ -979,6 +1020,11 @@ def freeze_main(
       --replay-focused-draws example
           reproduce the saved coordinates from the conditional precision and seed,
           and check the 13 inner and 12 shell rows.
+      --replace-nmodels-rows example
+          replace the rows of the broad N-models input table
+          (NMODELS_POINT_TABLES) whose CAMB sigma8 lies outside
+          SIGMA8_WINDOW with the next fresh seeds inside it, and pin the
+          new table (suites.write_nmodels_sigma8_rows); only CAMB runs;
       --nmodels-focused example [--mpi]
           add the separate pushed vectors for the saved Fisher-region draws.
           With MPI each rank evaluates different points and rank zero writes
@@ -1101,7 +1147,7 @@ def freeze_main(
             False,
         ):
             configure_nmodels_threads(u=u)
-        generate_nmodels_vectors(u, example)
+        generate_nmodels_vectors(u, example, changed_rows="--changed-rows" in sys.argv)
         return 0
     for (
         incremental_flag,
@@ -1163,6 +1209,19 @@ def freeze_main(
                 raise ValueError("--summary requires the Fisher summary path")
             summary_path = sys.argv[summary_position + 1]
         write_nmodels_focused_table(u=u, example=example, summary_path=summary_path)
+        return 0
+    if "--replace-nmodels-rows" in sys.argv:
+        # the broad N-models table: the rows outside the sigma8 window take
+        # the next fresh seeds inside it (CAMB sigma8 only, about a minute)
+        from .suites import write_nmodels_sigma8_rows
+
+        position = sys.argv.index("--replace-nmodels-rows")
+        if position + 1 == len(sys.argv):
+            raise ValueError("--replace-nmodels-rows requires an example name")
+        example = sys.argv[position + 1]
+        if example not in getattr(u, "NMODELS_POINT_TABLES", {}):
+            raise ValueError(f"No broad N-models input table declared for {example}")
+        write_nmodels_sigma8_rows(u=u, example=example)
         return 0
     if "--replay-focused-draws" in sys.argv:
         from .suites import nmodels_focused_points
@@ -1260,10 +1319,13 @@ def freeze_main(
         if not requested:
             requested = known
         u.verify_frozen()
+        extra = []
+        if "--changed-rows" in sys.argv:
+            extra = ["--changed-rows"]
         for example in requested:
             _run_worker(
                 script_file,
-                ["--nmodels-one", example],
+                ["--nmodels-one", example] + extra,
                 f"N-models worker for {example}",
             )
         write_manifest(u)

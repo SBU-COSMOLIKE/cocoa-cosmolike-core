@@ -859,6 +859,98 @@ def lookup(
     }
 
 
+def read_point_table(
+    path,  # .npz with names and values, or text table with a "# name ..." header
+):
+    """Return the points of a saved point table as a list of {name: float}.
+
+    Arguments:
+      path = an .npz file with the arrays "names" and "values" (one row per
+             point), or a text table whose first line is "# name name ..."
+             and whose rows are the points.
+
+    Returns:
+      list of dicts, one per row, in the row order.
+    """
+    path = Path(path)
+    if path.suffix == ".npz":
+        with np.load(path, allow_pickle=False) as table:
+            names = [str(name) for name in table["names"]]
+            values = np.array(table["values"], dtype="float64")
+    else:
+        names = path.read_text().splitlines()[0].lstrip("#").split()
+        values = np.loadtxt(path, ndmin=2, dtype="float64")
+    points = []
+    for row in values:
+        points.append({name: float(value) for name, value in zip(names, row)})
+    return points
+
+
+def reuse_rows(
+    context,  # the store context
+    old_key,  # reference_key() of the same reference at the old points
+    old_points,  # the points of the old entry, in its row order
+    new_points,  # the points of this run
+    precision=None,  # the caller's masked inverse covariance, for a row check
+    evaluate_row=None,  # callable(old row index) -> vector, or None: no row check
+    write=True,  # False on MPI ranks other than 0
+):
+    """Return the stored vectors of the rows an older sample shares with this one.
+
+    After a few rows of a sample are replaced, the entry of the old sample
+    still holds the reference vectors of every kept row. This function
+    finds that entry and returns its vector of every new point equal to an
+    old point (same names, same values). The caller computes the other
+    rows and saves the merged entry under its own key; the old entry stays
+    in the store.
+
+    An entry computed with other sources is reused only after its row
+    check (check_stored_row with precision and evaluate_row, which computes
+    the reference at one old point); without evaluate_row such an entry is
+    a miss.
+
+    Arguments:
+      context = the store context.
+      old_key = the key the reference had at the old points (same name,
+                setting and physics; old_points as the points).
+      old_points = the old points, in the order of the stored rows.
+      new_points = the points of this run.
+      precision, evaluate_row, write = as in check_stored_row; evaluate_row
+                 takes the row index of the old entry.
+
+    Returns:
+      None when no usable entry has old_key (or its row check failed); else
+      dict {"rows": {new row
+      index: float64 vector}, "mask", "precision_sha256", "file"}. The
+      entry is listed in context["used"] as reused.
+
+    Raises:
+      ValueError when the old entry does not hold one row per old point.
+    """
+    entry = lookup(context=context, key=old_key, check=evaluate_row is not None)
+    if entry is None:
+        return None
+    if not check_stored_row(context=context, key=old_key, entry=entry,
+                            precision=precision, evaluate_row=evaluate_row,
+                            write=write):
+        return None
+    if entry["vectors"].shape[0] != len(old_points):
+        raise ValueError(f"{entry['file']} holds {entry['vectors'].shape[0]} rows; "
+                         f"{len(old_points)} old points were given.")
+    rows = {}
+    for index, point in enumerate(new_points):
+        for old_index, old in enumerate(old_points):
+            if dict(point) == dict(old):
+                rows[index] = entry["vectors"][old_index]
+                break
+    return {
+        "rows": rows,
+        "mask": entry["mask"],
+        "precision_sha256": entry["precision_sha256"],
+        "file": entry["file"],
+    }
+
+
 def check_row_index(
     vectors,  # float64 array (n_points, n_data), the stored rows
     precision,  # masked inverse covariance, shape (n_data, n_data)

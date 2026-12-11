@@ -618,3 +618,27 @@ def test_damaged_checks_file_rechecks(tmp_path):
     assert entry["check_pending"]
     checks_path.write_text("[1, 2]")
     assert {} == store.read_checks(path=tmp_path / "Cocoa" / "store")
+
+
+def test_reuse_rows_of_replaced_sample(tmp_path):
+    """The kept rows of an old sample come back; a pending entry needs its row check."""
+    context = _context(tmp_path)
+    setting, points, vectors, precision, mask = _toy(tmp_path)
+    store.save(context=context, key=_key(context, setting, points), vectors=vectors,
+               precision=precision, mask=mask)
+    # row 1 replaced: rows 0 and 2 are reused, in the new order
+    new_points = [points[2], {"omegam": 0.33, "As_1e9": 1.9}, points[0]]
+    later = _context(tmp_path)
+    reused = store.reuse_rows(context=later, old_key=_key(later, setting, points),
+                              old_points=points, new_points=new_points)
+    assert sorted(reused["rows"]) == [0, 2]
+    np.testing.assert_array_equal(reused["rows"][0], vectors[2])
+    np.testing.assert_array_equal(reused["rows"][2], vectors[0])
+    # computed with other sources: a miss without a row check, reused after one
+    other = _context(tmp_path, sources=OTHER_SOURCES)
+    assert store.reuse_rows(context=other, old_key=_key(other, setting, points),
+                            old_points=points, new_points=new_points) is None
+    checked = store.reuse_rows(context=other, old_key=_key(other, setting, points),
+                               old_points=points, new_points=new_points,
+                               precision=precision, evaluate_row=lambda row: vectors[row])
+    assert sorted(checked["rows"]) == [0, 2]

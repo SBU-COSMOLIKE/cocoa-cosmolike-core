@@ -2263,6 +2263,114 @@ def held_parameter(
     return False
 
 
+
+# -----------------------------------------------------------------------------
+# The sigma8 window of the test samples
+# -----------------------------------------------------------------------------
+#
+# A broad test sample keeps only points whose CAMB sigma8 lies inside a
+# window (the project's SIGMA8_WINDOW, for example 0.6 <= sigma8 <= 1).
+# The box priors alone allow points far outside every survey constraint
+# (sigma8 up to 1.6), where the accuracy of a setting says little about
+# the chains. Each writer of a sample applies the window inside its own
+# draw, so a script reproduces every row; the readers never run CAMB.
+
+
+def sigma8_window_model(
+    yaml_path,  # evaluate or benchmark yaml of the sample
+    nuisance_prefix,  # name prefix of the survey nuisance parameters
+):
+    """Return a Cobaya model that computes CAMB's sigma8 and nothing else.
+
+    The model keeps the theory block and the cosmological parameters of
+    the yaml, so sigma8 is the example's own derived parameter. The
+    survey likelihood is replaced by Cobaya's "one" (a constant
+    likelihood): no data vector is computed. The survey nuisance
+    parameters (their names start with nuisance_prefix) and the external
+    prior block are left out, because only the survey likelihood reads
+    them.
+
+    Arguments:
+      yaml_path = the yaml whose CAMB block the sample is evaluated with.
+      nuisance_prefix = the name prefix of the survey parameters, for
+                        example "LSST_".
+
+    Returns:
+      the Cobaya model; the caller closes it (model.close()).
+
+    Raises:
+      ValueError when the yaml does not derive sigma8.
+    """
+    from copy import deepcopy
+
+    from cobaya.model import get_model
+    from cobaya.yaml import yaml_load_file
+
+    info = yaml_load_file(str(yaml_path))
+    params = {}
+    for name, spec in info["params"].items():
+        if not name.startswith(nuisance_prefix):
+            params[name] = spec
+    model = get_model({
+        "likelihood": {"one": None},
+        "theory": deepcopy(info["theory"]),
+        "params": params,
+        "debug": False,
+    })
+    if "sigma8" not in model.parameterization.derived_params():
+        model.close()
+        raise ValueError(f"{yaml_path} does not derive sigma8.")
+    return model
+
+
+def camb_sigma8(
+    model,  # sigma8_window_model() result
+    point,  # {parameter name: value}; extra names are ignored
+):
+    """Return CAMB sigma8 at one point, or NaN when the evaluation fails.
+
+    Arguments:
+      model = the sigma8 model.
+      point = the point; it must hold every sampled parameter of the
+              model (the cosmological parameters).
+
+    Returns:
+      sigma8 (float); NaN for an exception, a nonfinite likelihood or a
+      nonfinite sigma8 (a point outside the yaml's priors included).
+    """
+    import numpy as np
+
+    values = {}
+    for name in model.parameterization.sampled_params():
+        values[name] = float(point[name])
+    try:
+        posterior = model.logposterior(params_values=values, cached=False)
+        derived = dict(zip(model.parameterization.derived_params(), posterior.derived))
+        value = float(derived.get("sigma8", np.nan))
+    except Exception:
+        return float("nan")
+    if not (np.isfinite(posterior.loglike) and np.isfinite(value)):
+        return float("nan")
+    return value
+
+
+def inside_sigma8_window(
+    value,  # camb_sigma8() result
+    window,  # (lower, upper)
+):
+    """Return True when a sigma8 value lies inside the window.
+
+    A NaN (a failed evaluation) also returns True: the point is kept, so
+    the scoring run records it as failed; failures are never redrawn
+    (the rule of emulator._inside_sigma8_window).
+    """
+    import math
+
+    if not math.isfinite(value):
+        return True
+    return window[0] <= value <= window[1]
+
+
 def report_random_model(
     index,  # the model counter, 0-based (printed 1-based)
     n_models,  # how many models the run evaluates in total

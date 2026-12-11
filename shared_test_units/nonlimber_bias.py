@@ -1099,6 +1099,58 @@ class BiasStudy:
                 break
         if 25 != len(rows) or not np.all(0 < np.ptp(rows, axis=0)):
             raise ValueError(f"Insufficient joint prior draws: {len(rows)}")
+        # The sigma8 window (projects with BIAS_STUDY_SIGMA8_EXAMPLE): the
+        # 25 slots are filled as above; then, in slot order, each slot with
+        # CAMB sigma8 outside u.SIGMA8_WINDOW takes the next proposal of the
+        # same walk that passes check_row and the window.
+        sigma8_example = getattr(u, "BIAS_STUDY_SIGMA8_EXAMPLE", None)
+        sigma8_record = {}
+        model = None
+        if sigma8_example is not None:
+            from shared_test_units.common import (
+                camb_sigma8,
+                inside_sigma8_window,
+                sigma8_window_model,
+            )
+
+            window = tuple(float(value) for value in u.SIGMA8_WINDOW)
+            relative = u.EXAMPLES[sigma8_example]["provenance"]
+            model = sigma8_window_model(
+                Path(u.TESTS_DIR).parent / relative,
+                u.SIGMA8_NUISANCE_PREFIX,
+            )
+            sigma8 = []
+            for row in rows:
+                sigma8.append(camb_sigma8(model, dict(zip(names, row))))
+            replaced = []
+            skipped = []
+            for slot in range(25):
+                if inside_sigma8_window(sigma8[slot], window):
+                    continue
+                while True:
+                    i += 1
+                    proposal = prior.sample(ignore_external=True, random_state=rng)[0]
+                    values = dict(zip(prior.params, proposal, strict=True))
+                    row = np.array([values[n] for n in names])
+                    if "" != check_row(row):
+                        continue
+                    value = camb_sigma8(model, dict(zip(names, row)))
+                    if inside_sigma8_window(value, window):
+                        break
+                    skipped.append({"index": i, "sigma8": value})
+                replaced.append({"slot": slot, "old_index": ids[slot], "new_index": i,
+                                 "old_sigma8": sigma8[slot], "new_sigma8": value})
+                print(f"  broad slot {slot}: proposal {ids[slot]} (sigma8 "
+                      f"{sigma8[slot]:.4f}) -> {i} (sigma8 {value:.4f})", flush=True)
+                ids[slot] = i
+                rows[slot] = row
+                sigma8[slot] = value
+            sigma8_record = {
+                "sigma8_window": np.array(window),
+                "sigma8_yaml": relative,
+                "broad_replacement_json": json.dumps(replaced),
+                "broad_rejected_json": json.dumps(skipped),
+            }
         # Focused group: the shared draw_focused_rows, 13 rows inside the
         # joint 68% Fisher region and 12 between 68% and 95%. The proposal
         # solves L^T dx = g with F = L L^T, so dx has covariance F^-1.
@@ -1114,6 +1166,19 @@ class BiasStudy:
         )
         if not np.all(0 < np.ptp(drawn["rows"], axis=0)):
             raise ValueError("A focused coordinate does not vary across the 25 draws.")
+        if model is not None:
+            # the focused rows are not redrawn: each must lie inside the
+            # window, so a future draw outside it fails here
+            for row in drawn["rows"]:
+                sigma8.append(camb_sigma8(model, dict(zip(names, row))))
+            model.close()
+            outside = []
+            for slot in range(25, 50):
+                if not inside_sigma8_window(sigma8[slot], window):
+                    outside.append(slot)
+            if outside:
+                raise ValueError(f"Focused rows {outside} lie outside sigma8 {window}.")
+            sigma8_record["sigma8"] = np.array(sigma8)
         selected = rows + drawn["rows"]
         trials = ids + drawn["proposal_indices"]
         deviations = np.array(selected) - mu
@@ -1141,6 +1206,7 @@ class BiasStudy:
             focused_inner=focused_inner,
             focused_rejected_json=json.dumps(drawn["rejected"], sort_keys=True),
             fisher_sha256=hashlib.sha256((output / "fisher.npz").read_bytes()).hexdigest(),
+            **sigma8_record,
         )
 
     def contour_stage(self, output):
