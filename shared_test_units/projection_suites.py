@@ -4292,6 +4292,80 @@ def _native_reference_key(
     )
 
 
+def _checked_native_entry(
+    store,  # reference_store context of the project
+    key,  # _native_reference_key of the trial
+    entry,  # reference_store.lookup(check=True) result, or None
+    setting,  # the native setting of the trial
+    common,  # the other keyword arguments of _native_trial
+):
+    """Return a stored native entry after its row check, or None to compute it.
+
+    An entry computed with other computation sources (check_pending) is
+    reused only when one of its rows, computed again with the same
+    setting, agrees with the stored row (reference_store.check_stored_row).
+    The first model is built only to read the precision (the stored
+    vectors come back without an evaluation); the row is then evaluated
+    as a trial of that single point, so it runs the checks of every trial.
+
+    Arguments:
+      store = the store context.
+      key = the key of the trial; key["reason"] tells the outcome.
+      entry = the stored entry, or None.
+      setting = the native setting of the trial.
+      common = dict of the other _native_trial arguments ("u", "config",
+               "expected_camb", "family", "points", "stored_grids" and,
+               when given, "inputs", "expected_threads", "keys").
+
+    Returns:
+      the entry (no check pending), or None when the reference must be
+      computed again (no entry, or the row check failed).
+    """
+    from . import reference_store
+
+    if entry is None or not entry["check_pending"]:
+        return entry
+    (
+        _,
+        _,
+        precision,
+    ) = _native_trial(
+        setting=setting,
+        expected_precision=None,
+        stored=entry,
+        **common,
+    )
+
+    def evaluate_row(
+        row,  # index of the point in common["points"]
+    ):
+        """Return the trial vector of one point (n_data,)."""
+        single = dict(common)
+        single["points"] = [common["points"][row]]
+        (
+            vectors,
+            _,
+            _,
+        ) = _native_trial(
+            setting=setting,
+            expected_precision=precision,
+            **single,
+        )
+        return vectors[0]
+
+    passed = reference_store.check_stored_row(
+        context=store,
+        key=key,
+        entry=entry,
+        precision=precision,
+        evaluate_row=evaluate_row,
+    )
+    print(f"  {common['family']} {setting}: reference store: {key['reason']}", flush=True)
+    if not passed:
+        return None
+    return entry
+
+
 def _stored_native_trial(
     store,  # reference_store context, or None to evaluate without a store
     setting,  # one value per native key
@@ -4302,9 +4376,11 @@ def _stored_native_trial(
 
     With no store this is _native_trial. With a store, the key of the
     trial (_native_reference_key) is looked up; a stored entry is reused
-    (_native_trial with stored=entry checks its precision digest, mask and
-    row count), otherwise the trial is evaluated and its vectors are
-    written into the store. Call it in one process only: it writes.
+    after its row check when it was computed with other sources
+    (_checked_native_entry), and _native_trial with stored=entry checks
+    its precision digest, mask and row count. Otherwise the trial is
+    evaluated and its vectors are written into the store. Call it in one
+    process only: it writes.
 
     Arguments:
       store = the store context, or None.
@@ -4337,8 +4413,19 @@ def _stored_native_trial(
         inputs=common.get("inputs"),
         keys=common.get("keys", NATIVE_KEYS),
     )
-    entry = reference_store.lookup(context=store, key=key)
+    entry = reference_store.lookup(
+        context=store,
+        key=key,
+        check=True,
+    )
     print(f"  {common['family']} {setting}: reference store: {key['reason']}", flush=True)
+    entry = _checked_native_entry(
+        store=store,
+        key=key,
+        entry=entry,
+        setting=setting,
+        common=common,
+    )
     vectors, seconds, precision = _native_trial(
         setting=setting,
         expected_precision=expected_precision,
@@ -4413,8 +4500,10 @@ def _native_trial(
                (reference_store.lookup) holding this trial's vectors. The
                model is still built and checks 1 and 2 run, and the stored
                precision digest, mask and row count must match the model
-               (reference_store.check_entry); then the stored vectors are
-               returned without any evaluation, and seconds is NaN.
+               (reference_store.check_entry; skipped while the entry's row
+               check is pending, the caller then checks it); then the
+               stored vectors are returned without any evaluation, and
+               seconds is NaN.
 
     Returns:
       (vectors, seconds, precision):
@@ -4483,15 +4572,18 @@ def _native_trial(
             np.testing.assert_array_equal(precision, expected_precision)
         if stored is not None:
             # a stored reference: the model was built only to check that
-            # the entry belongs to this precision, mask and point count
+            # the entry belongs to this precision, mask and point count; an
+            # entry whose row check is pending is checked by the caller
+            # (_checked_native_entry), which reads the precision here
             from .reference_store import check_entry, mask_from_precision
 
-            check_entry(
-                entry=stored,
-                precision=precision,
-                mask=mask_from_precision(precision=precision),
-                count=len(points),
-            )
+            if not stored["check_pending"]:
+                check_entry(
+                    entry=stored,
+                    precision=precision,
+                    mask=mask_from_precision(precision=precision),
+                    count=len(points),
+                )
             print(f"  {family} {setting}: stored vectors {stored['file']} reused",
                   flush=True)
             return np.array(stored["vectors"], dtype="float64"), float("nan"), precision
@@ -5330,7 +5422,9 @@ def _native_scan_finer_store(
     """Open the reference store and look up the finer reference of each family.
 
     Run it on one process (MPI rank 0): opening the store hashes the
-    computation sources, and only this process writes entries.
+    computation sources, and only this process writes entries. A stored
+    entry computed with other sources gets its row check here
+    (_checked_native_entry), so the trials see only checked entries.
 
     Arguments:
       u, families, keys, inputs_factory = as in native_integration_suite.
@@ -5375,9 +5469,29 @@ def _native_scan_finer_store(
             keys=keys,
         )
         keys_by_family[family] = key
-        entries_by_family[family] = reference_store.lookup(context=store, key=key)
+        entry = reference_store.lookup(
+            context=store,
+            key=key,
+            check=True,
+        )
         print(f"  {family} finer {finer_setting}: reference store: {key['reason']}",
               flush=True)
+        entries_by_family[family] = _checked_native_entry(
+            store=store,
+            key=key,
+            entry=entry,
+            setting=finer_setting,
+            common={
+                "u": u,
+                "config": config,
+                "expected_camb": source["theory"]["camb"]["extra_args"],
+                "family": family,
+                "points": points,
+                "stored_grids": {},
+                "inputs": inputs,
+                "keys": keys,
+            },
+        )
     return store, keys_by_family, entries_by_family
 
 

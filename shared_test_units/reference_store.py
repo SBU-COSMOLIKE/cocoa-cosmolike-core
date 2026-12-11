@@ -23,35 +23,57 @@ and the server keeps the binary file):
     the digests of its key, the digest of its numbers and the script that
     wrote it.
 
-The key of an entry has four parts. An entry is reused only when all
-four parts are equal:
+The key of an entry has four parts. An entry is a candidate for reuse
+only when all four parts are equal:
   1. the name: the likelihood or example and the step that writes it;
   2. the setting: the canonical digest of the full resolved numerical
      setting of the reference (the likelihood block after Cobaya filled
      every default, and the CAMB extra_args);
   3. the points: the digest of the parameter names and values of the
      evaluated points, in their order;
-  4. the identity: the digest of every source file of the computation
-     (the CosmoLike code, the project likelihood and interface, Cobaya,
-     CAMB and the survey data; common.computation_sources_digest) and the
-     digest of the model physics the setting does not hold (the params,
-     prior and theory blocks). Test scripts, thread counts and timing
-     records are not part of it: they do not change a computed number.
+  4. the physics: the digest of the model physics the setting does not
+     hold (the params, prior and theory blocks).
+Test scripts, thread counts and timing records are not part of it: they
+do not change a computed number.
 
-Reuse. lookup() returns an entry when the key matches exactly, the file
-is the real file and not an LFS pointer (a clone without "git lfs pull"
-holds only the pointer text, which starts with "version
-https://git-lfs"), and the digest of the stored numbers equals the one of
-the manifest. Anything else is a miss, and the caller computes the
-reference again. The caller then checks the precision digest and the mask
-against its own model (check_entry): a reused vector is scored only with
-the precision it was computed with.
+The computation sources are not part of the key. Their digest
+(common.computation_sources_digest: every file of CosmoLike, the project
+likelihood and interface, Cobaya, CAMB and the survey data) changes with
+any commit there, also with a README or a 3PCF-only change. A key that
+held it would discard every reference of every project at each such
+commit (hours of computation per project). The manifest still records
+the digest of the sources an entry was computed with (its "identity").
+
+The row check. An entry computed with other sources than today's is
+checked before it is reused: the caller computes one row again (the
+check row, check_row_index: the stored row with the largest signal
+v^T C^-1 v) and the store compares it with the stored row,
+
+    delta chi2 = (v_new - v_stored)^T C^-1 (v_new - v_stored).
+
+Below CHECK_LIMIT the entry is reused and the pass is recorded in
+checks.json next to the manifest, under today's sources digest, so the
+next run reuses the entry at no cost. At or above it the entry is a miss:
+the caller computes the whole reference and saves it. A caller that
+cannot compute a row (lookup with check=False) treats such an entry as a
+miss.
+
+Reuse. lookup() returns an entry when the key matches, the file is the
+real file and not an LFS pointer (a clone without "git lfs pull" holds
+only the pointer text, which starts with "version https://git-lfs"), and
+the digest of the stored numbers equals the one of the manifest. Anything
+else is a miss, and the caller computes the reference again. The caller
+then checks the precision digest and the mask against its own model
+(check_entry): a reused vector is scored only with the precision it was
+computed with. An entry written before the sources left the key is found
+by its four key parts in the same way.
 
 A test run (COCOA_TEST_RUN, see baseline_yamls.py) writes only into its
-own folder: its new entries go into RUN/tests/data_vector/references/, a
-store with its own manifest, and lookup() searches that store first and
-the committed store second. publish_store() copies the entries of a run
-store into the committed store (the developer's publish command).
+own folder: its new entries and its check records go into
+RUN/tests/data_vector/references/, a store with its own manifest and
+checks.json, and lookup() searches that store first and the committed
+store second. publish_store() copies the entries and the check records of
+a run store into the committed store (the developer's publish command).
 
 Writing. save() writes the .npz and the manifest through a temporary file
 and a rename, so an interrupted run never leaves half a file. Only MPI
@@ -84,6 +106,16 @@ from .common import computation_sources_digest, save_npz_deterministic
 STORE_SUBFOLDER = os.path.join("data_vector", "references")
 # The plain-text table of every entry, inside the store folder.
 MANIFEST_NAME = "manifest.json"
+# The plain-text table of the passed row checks, next to the manifest:
+# {manifest key: {"computation_sources_sha256", "row", "delta_chi2",
+# "producer"}}, one record per entry (the last pass).
+CHECKS_NAME = "checks.json"
+# A recomputed check row must agree with the stored row to delta chi2
+# below this value: far above the noise between two processes (about
+# 1e-11 for TATT) and far below the 0.2 accuracy limit of the tests. It
+# is the limit of the reference-store agreement check of the projects
+# (AGREEMENT_LIMIT of tests/data_vector/test_accuracy.py).
+CHECK_LIMIT = 1.e-4
 # A Git LFS pointer file starts with these bytes. A clone without
 # "git lfs pull" holds this short text in place of the binary file.
 LFS_POINTER_PREFIX = b"version https://git-lfs"
@@ -406,6 +438,12 @@ def reference_key(
 ):
     """Return the key of one reference: its four parts and their digest.
 
+    The key digest covers the name, the setting, the points and the
+    physics. The computation sources digest of the context is kept in
+    "identity" for the manifest (the provenance of the entry), outside
+    the key digest: an entry computed with other sources is found by the
+    same key and then checked on one row (check_stored_row).
+
     Arguments:
       context = the store context.
       name = text naming the likelihood or example and the step, for
@@ -439,7 +477,7 @@ def reference_key(
         "name": key["name"],
         "setting_sha256": key["setting_sha256"],
         "points_sha256": key["points_sha256"],
-        "identity_sha256": key["identity_sha256"],
+        "physics_sha256": physics_sha256,
     })
     return key
 
@@ -471,6 +509,103 @@ def read_manifest(
     if not isinstance(manifest, dict) or not isinstance(manifest.get("entries"), dict):
         raise ValueError(f"{manifest_path} has no 'entries' table.")
     return manifest
+
+
+def read_checks(
+    path,  # folder of the store
+):
+    """Return the passed row checks of a store; an empty table when absent.
+
+    Arguments:
+      path = the store folder.
+
+    Returns:
+      dict {manifest key: {"computation_sources_sha256", "row",
+      "delta_chi2", "producer"}}.
+
+    Raises:
+      ValueError when the file exists but holds no table.
+    """
+    checks_path = Path(path) / CHECKS_NAME
+    if not checks_path.is_file():
+        return {}
+    checks = json.loads(checks_path.read_text())
+    if not isinstance(checks, dict):
+        raise ValueError(f"{checks_path} holds no table of row checks.")
+    return checks
+
+
+def _write_json(
+    path,  # file to write
+    value,  # dict to write as JSON text
+):
+    """Write a dict as sorted JSON text through a temporary file and a rename.
+
+    An interrupted run leaves the previous complete file.
+
+    Arguments:
+      path = the file.
+      value = the dictionary.
+
+    Returns:
+      nothing.
+    """
+    temporary = Path(str(path) + ".tmp")
+    temporary.write_text(json.dumps(value, indent=2, sort_keys=True, default=str) + "\n")
+    os.replace(temporary, path)
+
+
+def _find_entry(
+    store,  # folder of one store
+    key,  # reference_key() result
+    sources_sha256,  # computation sources digest of this checkout
+    checks,  # read_checks() of every searched store, merged
+):
+    """Return (manifest key, entry) of the stored entry with this key, or (None, None).
+
+    An entry matches when its name, setting digest, points digest and
+    physics digest equal the key's. An old store can hold several
+    matching entries computed with different sources (entries written
+    while the sources digest was part of the key). The choice, in order:
+      1. an entry computed with today's sources;
+      2. an entry with a passed row check under today's sources;
+      3. the entry filed under today's key digest (the newest write);
+      4. the first of the others in the order of their manifest keys.
+
+    Arguments:
+      store = the store folder.
+      key = the key of the reference.
+      sources_sha256 = today's computation sources digest.
+      checks = the passed row checks, by manifest key.
+
+    Returns:
+      (manifest key, manifest entry), or (None, None).
+    """
+    manifest = read_manifest(path=store)
+    best = None
+    for manifest_key in sorted(manifest["entries"]):
+        entry = manifest["entries"][manifest_key]
+        identity = entry.get("identity", {})
+        if (entry.get("name") != key["name"]
+                or entry.get("setting_sha256") != key["setting_sha256"]
+                or entry.get("points_sha256") != key["points_sha256"]
+                or identity.get("physics_sha256") != key["identity"]["physics_sha256"]):
+            continue
+        passed = checks.get(manifest_key, {}).get("computation_sources_sha256")
+        if identity.get("computation_sources_sha256") == sources_sha256:
+            rank = 1
+        elif passed == sources_sha256:
+            rank = 2
+        elif manifest_key == key["key_sha256"]:
+            rank = 3
+        else:
+            rank = 4
+        # the lowest rank wins; on a tie the first manifest key stays
+        if best is None or rank < best[0]:
+            best = (rank, manifest_key, entry)
+    if best is None:
+        return None, None
+    return best[1], best[2]
 
 
 def _entry_file_name(
@@ -540,45 +675,73 @@ def _usage(
 def lookup(
     context,  # the store context
     key,  # reference_key() result
+    check=False,  # True when the caller runs check_stored_row on a pending entry
 ):
     """Return a stored entry with this key, or None when it must be computed.
 
     The checks, in order (the first that fails sets key["reason"] and
     returns None):
       1. --recompute-references was not given (context["recompute"]);
-      2. the manifest holds the key digest, with the same four key parts;
+      2. a manifest holds an entry with the four key parts (_find_entry;
+         the run's store first, then in a test run the committed store);
       3. the entry's file exists and is not a Git LFS pointer;
-      4. the file holds the same key digest, and the digest of its numbers
-         (payload_digest) equals the manifest's.
+      4. the file holds the entry's manifest key, and the digest of its
+         numbers (payload_digest) equals the manifest's;
+      5. the entry was computed with today's sources, or a row check
+         passed under today's sources; otherwise, with check=True, the
+         entry comes back with "check_pending" True, and with check=False
+         it is a miss.
 
     Arguments:
       context = the store context.
       key = the key of the reference.
+      check = True when the caller can compute one row of the reference
+              and calls check_stored_row on a pending entry before using
+              it; False (a caller with no row evaluator) turns a pending
+              entry into a miss.
 
     Returns:
       dict {"vectors" (float64 (n_points, n_data)), "mask" (int8
-      (n_data,)), "precision_sha256", "file"} for a reused entry, or None.
-      A reused entry is listed in context["used"]; check_entry() must
-      then compare its precision digest and mask with the caller's model.
+      (n_data,)), "precision_sha256", "file", "store" (the folder holding
+      it), "manifest_key", "check_pending" (bool)} for a stored entry, or
+      None. An entry with no pending check is listed in context["used"];
+      check_entry() must then compare its precision digest and mask with
+      the caller's model.
     """
     if context["recompute"]:
         key["reason"] = "--recompute-references"
         return None
+    # the passed checks of both stores; the run's records come last, so
+    # they replace a committed record of the same entry
+    checks = {}
+    if context.get("committed") is not None:
+        checks.update(read_checks(path=context["committed"]))
+    checks.update(read_checks(path=context["path"]))
     # the run's store first, then (in a test run) the committed store
     store = Path(context["path"])
-    manifest = read_manifest(path=store)
-    entry = manifest["entries"].get(key["key_sha256"])
+    (
+        manifest_key,
+        entry,
+    ) = _find_entry(
+        store=store,
+        key=key,
+        sources_sha256=context["sources_sha256"],
+        checks=checks,
+    )
     if entry is None and context.get("committed") is not None:
-        store = context["committed"]
-        manifest = read_manifest(path=store)
-        entry = manifest["entries"].get(key["key_sha256"])
+        store = Path(context["committed"])
+        (
+            manifest_key,
+            entry,
+        ) = _find_entry(
+            store=store,
+            key=key,
+            sources_sha256=context["sources_sha256"],
+            checks=checks,
+        )
     if entry is None:
         key["reason"] = "no stored entry with this key"
         return None
-    for part in ("name", "setting_sha256", "points_sha256", "identity_sha256"):
-        if entry.get(part) != key[part]:
-            key["reason"] = f"the manifest entry has another {part}"
-            return None
     path = store / entry["file"]
     if not path.is_file():
         key["reason"] = f"{entry['file']} is missing"
@@ -597,7 +760,7 @@ def lookup(
     except READ_ERRORS as error:
         key["reason"] = f"{entry['file']} cannot be read ({type(error).__name__})"
         return None
-    if stored_key != key["key_sha256"]:
+    if stored_key != manifest_key:
         key["reason"] = f"{entry['file']} holds another key"
         return None
     numbers = payload_digest(
@@ -608,20 +771,161 @@ def lookup(
     if numbers != entry["payload_sha256"]:
         key["reason"] = f"{entry['file']}: its numbers differ from the manifest digest"
         return None
-    key["reason"] = "the key, the file and the manifest digest match"
-    _usage(
-        context=context,
-        key=key,
-        file_name=entry["file"],
-        status="reused",
-        folder=store,
-    )
+    # a pending entry was computed with other sources and has no passed
+    # row check under today's sources
+    computed_with = entry.get("identity", {}).get("computation_sources_sha256")
+    passed_with = checks.get(manifest_key, {}).get("computation_sources_sha256")
+    pending = context["sources_sha256"] not in (computed_with, passed_with)
+    if pending and not check:
+        key["reason"] = (f"{entry['file']} was computed with other sources and "
+                         "this step runs no row check")
+        return None
+    if pending:
+        key["reason"] = (f"{entry['file']} was computed with other sources; "
+                         "one row is checked before reuse")
+    elif computed_with == context["sources_sha256"]:
+        key["reason"] = "the key, the file and the manifest digest match"
+    else:
+        key["reason"] = ("the key, the file and the manifest digest match; row "
+                         f"{checks[manifest_key]['row']} passed its check with "
+                         "today's sources")
+    if not pending:
+        _usage(
+            context=context,
+            key=key,
+            file_name=entry["file"],
+            status="reused",
+            folder=store,
+        )
     return {
         "vectors": vectors,
         "mask": mask,
         "precision_sha256": precision_sha256,
         "file": entry["file"],
+        "store": store,
+        "manifest_key": manifest_key,
+        "check_pending": pending,
     }
+
+
+def check_row_index(
+    vectors,  # float64 array (n_points, n_data), the stored rows
+    precision,  # masked inverse covariance, shape (n_data, n_data)
+):
+    """Return the index of the check row: the stored row with the largest signal.
+
+    The signal of row i is s_i = v_i^T C^-1 v_i, the chi2 of the vector
+    against zero. A change of the computation that rescales the vector
+    shifts the chi2 most where the signal is largest, so this row shows
+    it most clearly. The choice depends only on the stored numbers and
+    the precision, so every run picks the same row. On a tie the lowest
+    index wins (numpy.argmax returns the first maximum).
+
+    Arguments:
+      vectors = the stored rows.
+      precision = the precision the rows are scored with.
+
+    Returns:
+      the row index (int).
+    """
+    rows = np.asarray(vectors, dtype="float64")
+    matrix = np.asarray(precision, dtype="float64")
+    # (rows @ matrix) * rows summed over the data axis is v_i^T C^-1 v_i
+    # for every row i at once
+    signal = np.sum((rows @ matrix) * rows, axis=1)
+    return int(np.argmax(signal))
+
+
+def check_stored_row(
+    context,  # the store context
+    key,  # reference_key() result
+    entry,  # lookup(check=True) result
+    precision,  # the caller's masked inverse covariance
+    evaluate_row,  # callable(row index) -> float64 array (n_data,)
+    write=True,  # False on MPI ranks other than 0: no record is written
+):
+    """Return True when a stored entry may be reused, after its row check if pending.
+
+    An entry with no pending check returns True at once. Otherwise the
+    check row (check_row_index) is computed again with the entry's own
+    setting through evaluate_row, and
+
+        delta chi2 = (v_new - v_stored)^T C^-1 (v_new - v_stored)
+
+    is compared with CHECK_LIMIT. A pass is written into checks.json of
+    the context's store (the run's copy in a test run, never the
+    committed store then), under today's sources digest, so the next
+    lookup reuses the entry without a check. A failure returns False: the
+    caller computes the whole reference and saves it (the miss path).
+
+    Arguments:
+      context = the store context.
+      key = the key of the reference; key["reason"] tells the outcome.
+      entry = the stored entry.
+      precision = the precision of the caller's model.
+      evaluate_row = function that computes the reference vector of one
+                     point (the row index of the entry's points) with the
+                     entry's setting, and returns it (n_data values, the
+                     layout of the stored rows).
+      write = True writes the pass record; False only decides (every MPI
+              rank decides alike, rank 0 writes).
+
+    Returns:
+      True when the entry is reused, False when it must be computed again
+      (the row differs, or the precision is not the one the entry was
+      scored with). Call it before check_entry, which refuses another
+      precision with an error.
+
+    Raises:
+      ValueError when the computed row has another shape or a nonfinite
+      entry.
+    """
+    if not entry["check_pending"]:
+        return True
+    matrix = np.asarray(precision, dtype="float64")
+    # the survey data are among the computation sources: a new covariance
+    # or mask gives another precision, and the entry is computed again
+    if precision_digest(precision=matrix) != entry["precision_sha256"]:
+        key["reason"] = (f"{entry['file']} was scored with another precision "
+                         "(the survey data changed); computed again")
+        return False
+    row = check_row_index(vectors=entry["vectors"], precision=matrix)
+    fresh = np.asarray(evaluate_row(row), dtype="float64")
+    stored = entry["vectors"][row]
+    if fresh.shape != stored.shape or not np.isfinite(fresh).all():
+        raise ValueError(
+            f"Row check of {entry['file']}: the computed row {row} has shape "
+            f"{fresh.shape} (stored {stored.shape}) or a nonfinite entry; the "
+            "row evaluator must return the reference vector of that point.")
+    difference = fresh - stored
+    delta_chi2 = float(difference @ matrix @ difference)
+    # "not <" also sends a NaN to the miss path
+    if not delta_chi2 < CHECK_LIMIT:
+        key["reason"] = (f"row {row} of {entry['file']} differs by delta chi2 "
+                         f"{delta_chi2:.3g} (limit {CHECK_LIMIT:g}); computed again")
+        return False
+    key["reason"] = (f"row {row} of {entry['file']} computed again with today's "
+                     f"sources: delta chi2 {delta_chi2:.3g} < {CHECK_LIMIT:g}")
+    if write:
+        folder = Path(context["path"])
+        folder.mkdir(parents=True, exist_ok=True)
+        checks = read_checks(path=folder)
+        checks[entry["manifest_key"]] = {
+            "computation_sources_sha256": context["sources_sha256"],
+            "row": row,
+            "delta_chi2": delta_chi2,
+            "producer": context["producer"],
+        }
+        _write_json(path=folder / CHECKS_NAME, value=checks)
+    entry["check_pending"] = False
+    _usage(
+        context=context,
+        key=key,
+        file_name=entry["file"],
+        status="reused",
+        folder=entry["store"],
+    )
+    return True
 
 
 def check_entry(
@@ -632,9 +936,11 @@ def check_entry(
 ):
     """Check that a reused entry belongs to the caller's data and points.
 
-    The key already holds the data files (through the computation
-    identity); this check compares what the model of this run actually
-    uses: the precision matrix, the mask and the number of points.
+    The survey data files are among the computation sources: an entry
+    computed with other sources passes check_stored_row first, which
+    turns another precision into a miss. This check compares what the
+    model of this run actually uses: the precision matrix, the mask and
+    the number of points.
 
     Arguments:
       entry = the reused entry.
@@ -740,10 +1046,7 @@ def save(
         "shape": list(rows.shape),
         "producer": context["producer"],
     }
-    manifest_path = store / MANIFEST_NAME
-    temporary = store / (MANIFEST_NAME + ".tmp")
-    temporary.write_text(json.dumps(manifest, indent=2, sort_keys=True, default=str) + "\n")
-    os.replace(temporary, manifest_path)
+    _write_json(path=store / MANIFEST_NAME, value=manifest)
     _usage(
         context=context,
         key=key,
@@ -779,42 +1082,49 @@ def publish_store(
     run_store,  # the store of a test run (RUN/tests/data_vector/references)
     committed,  # the committed store (tests/data_vector/references)
 ):
-    """Copy every entry of a run's store into the committed store.
+    """Copy every entry and row check of a run's store into the committed store.
 
     Each entry's .npz is copied, then the committed manifest is read
     again and the run's entries are added to it (an entry with the same
     key is replaced), and the manifest is written through a temporary
-    file and a rename. Entries of the committed store that the run did
-    not write stay.
+    file and a rename. The run's passed row checks (checks.json) are
+    added to the committed checks.json the same way. Entries and checks
+    of the committed store that the run did not write stay.
 
     Arguments:
       run_store = the run's store folder.
       committed = the committed store folder.
 
     Returns:
-      the list of the files written (str), the manifest last; empty when
-      the run's store has no entry.
+      the list of the files written (str): the entries, then the
+      manifest, then checks.json; empty when the run's store has no
+      entry and no row check.
     """
     import shutil
 
     run_manifest = read_manifest(path=run_store)
-    if not run_manifest["entries"]:
+    run_checks = read_checks(path=run_store)
+    if not run_manifest["entries"] and not run_checks:
         return []
     committed = Path(committed)
     committed.mkdir(parents=True, exist_ok=True)
     written = []
-    for key_sha256 in sorted(run_manifest["entries"]):
-        name = run_manifest["entries"][key_sha256]["file"]
-        shutil.copyfile(Path(run_store) / name, committed / name)
-        written.append(str(committed / name))
-    manifest = read_manifest(path=committed)
-    for key_sha256 in sorted(run_manifest["entries"]):
-        manifest["entries"][key_sha256] = run_manifest["entries"][key_sha256]
-    manifest_path = committed / MANIFEST_NAME
-    temporary = committed / (MANIFEST_NAME + ".tmp")
-    temporary.write_text(json.dumps(manifest, indent=2, sort_keys=True, default=str) + "\n")
-    os.replace(temporary, manifest_path)
-    written.append(str(manifest_path))
+    if run_manifest["entries"]:
+        for key_sha256 in sorted(run_manifest["entries"]):
+            name = run_manifest["entries"][key_sha256]["file"]
+            shutil.copyfile(Path(run_store) / name, committed / name)
+            written.append(str(committed / name))
+        manifest = read_manifest(path=committed)
+        for key_sha256 in sorted(run_manifest["entries"]):
+            manifest["entries"][key_sha256] = run_manifest["entries"][key_sha256]
+        _write_json(path=committed / MANIFEST_NAME, value=manifest)
+        written.append(str(committed / MANIFEST_NAME))
+    if run_checks:
+        checks = read_checks(path=committed)
+        for key_sha256 in sorted(run_checks):
+            checks[key_sha256] = run_checks[key_sha256]
+        _write_json(path=committed / CHECKS_NAME, value=checks)
+        written.append(str(committed / CHECKS_NAME))
     return written
 
 

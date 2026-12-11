@@ -5,7 +5,7 @@ interface), so they run in a second:
   - test_hit_after_save: an entry written by save() is reused with the
     same key, and the step's list of used entries says so;
   - test_miss_on_each_key_part: another name, setting, point list or
-    computation identity is a miss, never a reuse;
+    physics is a miss, never a reuse;
   - test_recompute_option_misses: --recompute-references turns a stored
     entry into a miss;
   - test_lfs_pointer_misses: a file that is only a Git LFS pointer (a
@@ -18,7 +18,26 @@ interface), so they run in a second:
   - test_check_entry_refuses_other_data: a reused entry is refused when
     the precision, the mask or the number of points of the run differ;
   - test_paths_do_not_enter_the_key: the Cocoa folder inside a setting is
-    written as $ROOTDIR, so two checkouts get the same key.
+    written as $ROOTDIR, so two checkouts get the same key;
+  - test_same_sources_reuse_without_evaluation: an entry computed with
+    today's sources is reused and its row evaluator is never called;
+  - test_other_sources_check_one_row: other sources give the same key
+    and exactly one row evaluation (the row with the largest signal);
+    the pass is recorded, and the next lookup reuses the entry with no
+    evaluation;
+  - test_failing_row_recomputes: a row that differs by CHECK_LIMIT or
+    more is a miss; the entry saved again is preferred afterwards;
+  - test_pending_entry_without_check_misses: a caller with no row
+    evaluator (check=False) never reuses an entry of other sources;
+  - test_other_precision_misses: a pending entry scored with another
+    precision (changed survey data) is a miss, not an error;
+  - test_old_manifest_entry: an entry written while the sources digest
+    was part of the key digest is found by its four key parts;
+  - test_run_folder_writes_only_its_copy: in a test run the check record
+    goes into the run's store, never the committed one, and
+    publish_store copies it;
+  - test_check_row_index_ties: the check row is the largest signal, the
+    lowest index on a tie.
 
 Run this file with pytest from the activated Cocoa environment.
 """
@@ -141,7 +160,6 @@ def test_miss_on_each_key_part(tmp_path):
         _key(context, setting, other_points),
         _key(context, setting, points[::-1]),
         _key(context, setting, points, physics="3" * 64),
-        _key(_context(tmp_path, sources=OTHER_SOURCES), setting, points),
     ]
     for changed in keys:
         assert changed["key_sha256"] != key["key_sha256"]
@@ -271,3 +289,256 @@ def test_paths_do_not_enter_the_key(tmp_path):
     second = _key(there, moved, points)
     assert first["setting"]["likelihood"]["path"].startswith(store.COCOA_PLACEHOLDER)
     assert first["key_sha256"] == second["key_sha256"]
+
+
+class _RowEvaluator:
+    """A stand-in row evaluator that records every row it is asked for.
+
+    Calling it returns the stored row plus a constant offset; offset 0
+    reproduces the stored row exactly.
+    """
+
+    def __init__(
+        self,
+        vectors,  # float64 array (n_points, n_data), the stored rows
+        offset=0.0,  # value added to every retained entry of the row
+    ):
+        self.vectors = vectors
+        self.offset = offset
+        self.rows = []
+
+    def __call__(
+        self,
+        row,  # row index asked for
+    ):
+        self.rows.append(row)
+        fresh = self.vectors[row].copy()
+        # masked entries stay zero, as in a CosmoLike masked vector
+        fresh[fresh != 0.0] += self.offset
+        return fresh
+
+
+def _old_key(
+    key,  # reference_key() result
+):
+    """Return a copy of a key filed under the digest that held the sources."""
+    old = dict(key)
+    old["key_sha256"] = store.canonical_digest(value={
+        "name": key["name"],
+        "setting_sha256": key["setting_sha256"],
+        "points_sha256": key["points_sha256"],
+        "identity_sha256": key["identity_sha256"],
+    })
+    return old
+
+
+def test_same_sources_reuse_without_evaluation(tmp_path):
+    """An entry of today's sources is reused; no row is computed."""
+    context = _context(tmp_path)
+    setting, points, vectors, precision, mask = _toy(tmp_path)
+    key = _key(context, setting, points)
+    store.save(context=context, key=key, vectors=vectors, precision=precision, mask=mask)
+    later = _context(tmp_path)
+    again = _key(later, setting, points)
+    entry = store.lookup(context=later, key=again, check=True)
+    assert entry is not None and not entry["check_pending"]
+    evaluator = _RowEvaluator(vectors=vectors)
+    assert store.check_stored_row(context=later, key=again, entry=entry,
+                                  precision=precision, evaluate_row=evaluator)
+    assert [] == evaluator.rows
+    assert not (tmp_path / "Cocoa" / "store" / store.CHECKS_NAME).exists()
+
+
+def test_other_sources_check_one_row(tmp_path):
+    """Other sources: the same key, one row computed, the pass recorded."""
+    context = _context(tmp_path)
+    setting, points, vectors, precision, mask = _toy(tmp_path)
+    key = _key(context, setting, points)
+    store.save(context=context, key=key, vectors=vectors, precision=precision, mask=mask)
+
+    changed = _context(tmp_path, sources=OTHER_SOURCES)
+    again = _key(changed, setting, points)
+    assert again["key_sha256"] == key["key_sha256"]
+    assert again["identity_sha256"] != key["identity_sha256"]
+    entry = store.lookup(context=changed, key=again, check=True)
+    assert entry["check_pending"]
+    assert "one row is checked" in again["reason"]
+    # nothing is listed as reused before the check passes
+    assert [] == changed["used"]
+    evaluator = _RowEvaluator(vectors=vectors, offset=1.e-9)
+    assert store.check_stored_row(context=changed, key=again, entry=entry,
+                                  precision=precision, evaluate_row=evaluator)
+    # row 2 has the largest signal v^T C^-1 v of the toy rows
+    assert [2] == evaluator.rows
+    assert "reused" == changed["used"][-1]["status"]
+    checks = store.read_checks(path=tmp_path / "Cocoa" / "store")
+    record = checks[key["key_sha256"]]
+    assert OTHER_SOURCES == record["computation_sources_sha256"]
+    assert 2 == record["row"] and record["delta_chi2"] < store.CHECK_LIMIT
+
+    # the next lookup with the same sources needs no evaluation
+    next_run = _context(tmp_path, sources=OTHER_SOURCES)
+    third = _key(next_run, setting, points)
+    entry = store.lookup(context=next_run, key=third, check=True)
+    assert not entry["check_pending"]
+    assert "passed its check" in third["reason"]
+    evaluator = _RowEvaluator(vectors=vectors)
+    assert store.check_stored_row(context=next_run, key=third, entry=entry,
+                                  precision=precision, evaluate_row=evaluator)
+    assert [] == evaluator.rows
+
+
+def test_failing_row_recomputes(tmp_path):
+    """A row that differs is a miss; the entry saved again wins afterwards."""
+    context = _context(tmp_path)
+    setting, points, vectors, precision, mask = _toy(tmp_path)
+    key = _key(context, setting, points)
+    store.save(context=context, key=_old_key(key), vectors=vectors,
+               precision=precision, mask=mask)
+
+    changed = _context(tmp_path, sources=OTHER_SOURCES)
+    again = _key(changed, setting, points)
+    entry = store.lookup(context=changed, key=again, check=True)
+    evaluator = _RowEvaluator(vectors=vectors, offset=0.01)
+    assert not store.check_stored_row(context=changed, key=again, entry=entry,
+                                      precision=precision, evaluate_row=evaluator)
+    assert 1 == len(evaluator.rows)
+    assert "computed again" in again["reason"]
+    assert not (tmp_path / "Cocoa" / "store" / store.CHECKS_NAME).exists()
+    # the caller's miss path: the whole reference computed and saved
+    store.save(context=changed, key=again, vectors=2 * vectors,
+               precision=precision, mask=mask)
+    assert "recomputed" == changed["used"][-1]["status"]
+    # both entries match the key parts; the one of today's sources wins
+    entry = store.lookup(context=_context(tmp_path, sources=OTHER_SOURCES),
+                         key=_key(changed, setting, points), check=True)
+    assert not entry["check_pending"]
+    np.testing.assert_array_equal(entry["vectors"], 2 * vectors)
+    # with a third sources digest neither entry is current; the entry
+    # filed under the new key digest (the newest write) is checked
+    third = _context(tmp_path, sources="4" * 64)
+    entry = store.lookup(context=third, key=_key(third, setting, points), check=True)
+    assert entry["check_pending"]
+    assert key["key_sha256"] == entry["manifest_key"]
+
+
+def test_pending_entry_without_check_misses(tmp_path):
+    """A step with no row evaluator computes an entry of other sources again."""
+    context = _context(tmp_path)
+    setting, points, vectors, precision, mask = _toy(tmp_path)
+    key = _key(context, setting, points)
+    store.save(context=context, key=key, vectors=vectors, precision=precision, mask=mask)
+    changed = _context(tmp_path, sources=OTHER_SOURCES)
+    again = _key(changed, setting, points)
+    assert store.lookup(context=changed, key=again) is None
+    assert "runs no row check" in again["reason"]
+
+
+def test_other_precision_misses(tmp_path):
+    """A pending entry scored with another precision is computed again."""
+    context = _context(tmp_path)
+    setting, points, vectors, precision, mask = _toy(tmp_path)
+    key = _key(context, setting, points)
+    store.save(context=context, key=key, vectors=vectors, precision=precision, mask=mask)
+    changed = _context(tmp_path, sources=OTHER_SOURCES)
+    again = _key(changed, setting, points)
+    entry = store.lookup(context=changed, key=again, check=True)
+    other_precision = precision.copy()
+    other_precision[0, 0] = 1.5
+    evaluator = _RowEvaluator(vectors=vectors)
+    assert not store.check_stored_row(context=changed, key=again, entry=entry,
+                                      precision=other_precision, evaluate_row=evaluator)
+    assert [] == evaluator.rows
+    assert "another precision" in again["reason"]
+
+
+def test_old_manifest_entry(tmp_path):
+    """An entry filed under the digest that held the sources is still found."""
+    context = _context(tmp_path)
+    setting, points, vectors, precision, mask = _toy(tmp_path)
+    key = _key(context, setting, points)
+    old = _old_key(key)
+    assert old["key_sha256"] != key["key_sha256"]
+    store.save(context=context, key=old, vectors=vectors, precision=precision, mask=mask)
+    # the same sources: reused at once
+    entry = store.lookup(context=_context(tmp_path), key=_key(context, setting, points))
+    assert entry is not None and not entry["check_pending"]
+    assert old["key_sha256"] == entry["manifest_key"]
+    # other sources: the row check decides
+    changed = _context(tmp_path, sources=OTHER_SOURCES)
+    again = _key(changed, setting, points)
+    entry = store.lookup(context=changed, key=again, check=True)
+    assert entry["check_pending"]
+    assert store.check_stored_row(context=changed, key=again, entry=entry,
+                                  precision=precision,
+                                  evaluate_row=_RowEvaluator(vectors=vectors))
+    checked, problems = store.verify_store(path=tmp_path / "Cocoa" / "store")
+    assert 1 == checked and [] == problems
+
+
+def test_run_folder_writes_only_its_copy(tmp_path):
+    """In a test run the check record goes into the run's store only."""
+    context = _context(tmp_path)
+    setting, points, vectors, precision, mask = _toy(tmp_path)
+    key = _key(context, setting, points)
+    store.save(context=context, key=key, vectors=vectors, precision=precision, mask=mask)
+    committed = tmp_path / "Cocoa" / "store"
+    before = {}
+    for path in sorted(committed.iterdir()):
+        before[path.name] = path.read_bytes()
+
+    run_store = tmp_path / "run" / "store"
+    run = store.make_context(
+        path=run_store,
+        cocoa_root=tmp_path / "Cocoa",
+        sources_sha256=OTHER_SOURCES,
+        producer="projects/toy/tests/data_vector/toy.py",
+        committed=committed,
+    )
+    again = _key(run, setting, points)
+    entry = store.lookup(context=run, key=again, check=True)
+    assert entry["check_pending"] and committed == entry["store"]
+    assert store.check_stored_row(context=run, key=again, entry=entry,
+                                  precision=precision,
+                                  evaluate_row=_RowEvaluator(vectors=vectors))
+    after = {}
+    for path in sorted(committed.iterdir()):
+        after[path.name] = path.read_bytes()
+    assert before == after
+    assert key["key_sha256"] in store.read_checks(path=run_store)
+    # the run's next lookup reads its own record
+    second = _key(run, setting, points)
+    assert not store.lookup(context=run, key=second, check=True)["check_pending"]
+    # write=False (an MPI rank other than 0) decides without a record
+    quiet_store = tmp_path / "quiet" / "store"
+    quiet = store.make_context(
+        path=quiet_store,
+        cocoa_root=tmp_path / "Cocoa",
+        sources_sha256=OTHER_SOURCES,
+        producer="projects/toy/tests/data_vector/toy.py",
+        committed=committed,
+    )
+    third = _key(quiet, setting, points)
+    entry = store.lookup(context=quiet, key=third, check=True)
+    assert store.check_stored_row(context=quiet, key=third, entry=entry,
+                                  precision=precision,
+                                  evaluate_row=_RowEvaluator(vectors=vectors),
+                                  write=False)
+    assert not quiet_store.exists()
+    # publishing copies the record into the committed store
+    written = store.publish_store(run_store=run_store, committed=committed)
+    assert [str(committed / store.CHECKS_NAME)] == written
+    assert key["key_sha256"] in store.read_checks(path=committed)
+
+
+def test_check_row_index_ties():
+    """The check row has the largest signal; a tie takes the lowest index."""
+    precision = np.diag([1.0, 2.0, 0.0])
+    vectors = np.array([
+        [1.0, 0.0, 5.0],
+        [0.0, 1.0, 0.0],
+        [1.0, 0.5, 9.0],
+        [0.0, 1.0, 0.0],
+    ])
+    # signals: 1, 2, 1.5, 2 (the masked third entry does not count)
+    assert 1 == store.check_row_index(vectors=vectors, precision=precision)

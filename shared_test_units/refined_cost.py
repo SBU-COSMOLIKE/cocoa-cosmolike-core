@@ -389,6 +389,10 @@ def refine(
         except Exception as exc:
             error = f"Cannot open the reference store: {type(exc).__name__}: {exc}"
     _check_root_error(mpi_comm=mpi_comm, error=error)
+    # stored grids computed with other sources, by key digest (rank 0). A
+    # finer grid has one row, so its row check is the measurement itself:
+    # the grid is measured, and store_finer compares it with the stored row
+    pending_checks = {}
 
     def lookup_finer(
         factor,  # common local multiplier of the finer grid
@@ -397,8 +401,9 @@ def refine(
 
         Returns:
           (key, entry): the store key and the stored entry, or (key, None)
-          when the grid is measured in this run; (None, None) on the
-          other ranks' key and when no store is used.
+          when the grid is measured in this run (also when its row check
+          is pending); (None, None) on the other ranks' key and when no
+          store is used.
         """
         key = None
         entry = None
@@ -422,9 +427,16 @@ def refine(
                         cocoa_root=store["cocoa_root"],
                     ),
                 )
-                entry = reference_store.lookup(context=store, key=key)
+                entry = reference_store.lookup(
+                    context=store,
+                    key=key,
+                    check=True,
+                )
                 print(f"Finer grid local×{factor:g}: reference store: {key['reason']}",
                       flush=True)
+                if entry is not None and entry["check_pending"]:
+                    pending_checks[key["key_sha256"]] = entry
+                    entry = None
                 if entry is not None:
                     reference_store.check_entry(
                         entry=entry,
@@ -443,8 +455,33 @@ def refine(
         key,  # lookup_finer key of the grid
         result,  # (vector, readback, wall, native) of the measured grid
     ):
-        """Write a measured finer grid into the reference store (rank 0)."""
+        """Write a measured finer grid into the reference store (rank 0).
+
+        A grid whose stored entry waited for its row check is compared
+        with that entry first; when they agree the check is recorded and
+        the stored entry stays.
+        """
         if root and store is not None:
+            entry = pending_checks.pop(key["key_sha256"], None)
+            if entry is not None:
+
+                def measured_row(
+                    row,  # the only row of a finer grid, 0
+                ):
+                    """Return the measured target vector (n_data,)."""
+                    return np.asarray(result[0], dtype=float)
+
+                passed = reference_store.check_stored_row(
+                    context=store,
+                    key=key,
+                    entry=entry,
+                    precision=metric,
+                    evaluate_row=measured_row,
+                )
+                print(f"Finer grid {key['name']}: reference store: {key['reason']}",
+                      flush=True)
+                if passed:
+                    return
             reference_store.save(
                 context=store,
                 key=key,
