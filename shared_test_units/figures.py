@@ -1522,7 +1522,9 @@ def plot_native_integration(
 ):
     """Draw the candidate comparison from a saved selection table.
 
-    Two stacked panels share the candidate axis: the largest Δχ² over the
+    Two stacked panels share the candidate axis, which lists the
+    candidates in the selection's order, from the fewest Gauss-Legendre
+    nodes to the most: the largest Δχ² over the
     eligible stress points against the reference, and the percent change in CosmoLike
     evaluation time relative to each family's measured reference. Each
     likelihood keeps one color and marker per probe, filled for NLA and
@@ -1566,6 +1568,14 @@ def plot_native_integration(
             "integration check")
     if not np.all(np.isfinite(table)):
         raise ValueError(f"{path} has a non-finite entry: rerun the check")
+    # Draw the candidates in the order the selection goes through them,
+    # from the fewest Gauss-Legendre nodes to the most (the selection's
+    # own sort), not in the row order of the saved table, so the x axis
+    # reads from the cheapest setting to the most expensive one.
+    from .projection_suites import _native_selection_order
+    order = _native_selection_order(
+        candidates=[tuple(row[:n_settings]) for row in table])
+    table = table[order]
 
     timing_header = "# reference time per evaluation [s]:"
     time_label = "time change [%]"
