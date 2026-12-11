@@ -78,7 +78,7 @@ amplitude by `(c1_rho/0.01389)*(1.62/(1+z_pivot))**eta`, preserving the
 physical C1 and C2. The ordinary core stores -C1 and C2/5 and applies the
 remaining sign/factors in its correlators; do not compare those intermediate
 names directly with the three-point coefficients. The tensor-basis density
-coefficient is C1delta-2*C2/3, while the physical bta remains C1delta/C1.
+coefficient is 2 C1delta-4*C2/3, while the physical bta remains C1delta/C1.
 
 Matching supplied growth nodes does not match intermediate interpolation:
 the ordinary core linearly reads G=(1+z)D, whereas three-point preparation
@@ -503,7 +503,7 @@ authorization to transplant its code into the MIT-licensed core.
 `physics_ia_3pcf` has immutable `operator_component` (0=total, 1=NLA,
 2=density weighting, 3=torque, 4=VS) and `intrinsic_legs` (-1=all;
 bit mask on ordered legs). Defaults preserve the ordinary prediction.
-These fields are checked by batch compatibility. Never omit the -2 C2/3
+These fields are checked by batch compatibility. Never omit the -4 C2/3
 piece when isolating torque, or the linear C1 factors on remaining I legs.
 `field_kernel_physics` splits G/I on the original baseline kernel grid;
 residual weights retain their different source-grid definition. Component
