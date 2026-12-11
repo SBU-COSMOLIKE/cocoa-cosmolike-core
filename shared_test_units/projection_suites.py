@@ -5722,6 +5722,10 @@ def native_integration_suite(
             largest = np.zeros((n_candidates, n_families))
             seconds = np.zeros((n_candidates, n_families))
             reference_seconds = []
+            # (family, largest eligible delta chi2 of the reference against
+            # the finer reference): the record states the reference's own
+            # convergence
+            reference_drift = []
             # inputs of the postprocessing choice: the Δχ² of every
             # candidate at the eligible points of each family, the seeds of
             # those points, and the two checks against the finer reference
@@ -5806,6 +5810,7 @@ def native_integration_suite(
                         reference_stable = False
                     print(f"  {family} reference refinement: largest eligible Δχ² {drift[eligible].max():.6g}",
                           flush=True)
+                    reference_drift.append((family, float(drift[eligible].max())))
                     np.savez_compressed(
                         os.path.join(directory, f"native_reference_check_{family}.npz"),
                         seeds=seeds,
@@ -5919,6 +5924,9 @@ def native_integration_suite(
             for note in (finer_note, coverage_note):
                 if note:
                     header_lines.append(note.rstrip("\n"))
+            for family, value in reference_drift:
+                header_lines.append(
+                    f"reference to finer, largest delta chi2: {family} {value:.6g}")
             if use_store:
                 from .reference_store import usage_lines
 
