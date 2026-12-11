@@ -37,7 +37,13 @@ interface), so they run in a second:
     goes into the run's store, never the committed one, and
     publish_store copies it;
   - test_check_row_index_ties: the check row is the largest signal, the
-    lowest index on a tie.
+    lowest index on a tie;
+  - test_pass_belongs_to_its_numbers: a pass under sources S1, then a
+    failed check and a new save under S2, then S1 again: the new numbers
+    are checked again (the old pass does not cover them); a record with
+    no payload digest is no pass;
+  - test_damaged_checks_file_rechecks: an unreadable checks.json makes
+    the entry pending again, never a traceback.
 
 Run this file with pytest from the activated Cocoa environment.
 """
@@ -374,6 +380,7 @@ def test_other_sources_check_one_row(tmp_path):
     checks = store.read_checks(path=tmp_path / "Cocoa" / "store")
     record = checks[key["key_sha256"]]
     assert OTHER_SOURCES == record["computation_sources_sha256"]
+    assert entry["payload_sha256"] == record["payload_sha256"]
     assert 2 == record["row"] and record["delta_chi2"] < store.CHECK_LIMIT
 
     # the next lookup with the same sources needs no evaluation
@@ -542,3 +549,72 @@ def test_check_row_index_ties():
     ])
     # signals: 1, 2, 1.5, 2 (the masked third entry does not count)
     assert 1 == store.check_row_index(vectors=vectors, precision=precision)
+
+
+def test_pass_belongs_to_its_numbers(tmp_path):
+    """A pass covers the numbers it checked, not a later save under the key."""
+    setting, points, vectors, precision, mask = _toy(tmp_path)
+    first_sources = "5" * 64
+    second_sources = "6" * 64
+    context = _context(tmp_path)
+    store.save(context=context, key=_key(context, setting, points), vectors=vectors,
+               precision=precision, mask=mask)
+    # sources S1: the row agrees, the pass is recorded
+    first = _context(tmp_path, sources=first_sources)
+    key = _key(first, setting, points)
+    entry = store.lookup(context=first, key=key, check=True)
+    assert store.check_stored_row(context=first, key=key, entry=entry,
+                                  precision=precision,
+                                  evaluate_row=_RowEvaluator(vectors=vectors))
+    # sources S2: the row differs; the miss path saves other numbers
+    # under the same key
+    second = _context(tmp_path, sources=second_sources)
+    key = _key(second, setting, points)
+    entry = store.lookup(context=second, key=key, check=True)
+    assert not store.check_stored_row(context=second, key=key, entry=entry,
+                                      precision=precision,
+                                      evaluate_row=_RowEvaluator(vectors=vectors,
+                                                                 offset=0.01))
+    store.save(context=second, key=key, vectors=2 * vectors, precision=precision,
+               mask=mask)
+    # sources S1 again: the S1 pass checked the old numbers only
+    again = _context(tmp_path, sources=first_sources)
+    key = _key(again, setting, points)
+    entry = store.lookup(context=again, key=key, check=True)
+    np.testing.assert_array_equal(entry["vectors"], 2 * vectors)
+    assert entry["check_pending"]
+    assert store.lookup(context=again, key=_key(again, setting, points)) is None
+    evaluator = _RowEvaluator(vectors=2 * vectors)
+    assert store.check_stored_row(context=again, key=key, entry=entry,
+                                  precision=precision, evaluate_row=evaluator)
+    assert 1 == len(evaluator.rows)
+    # a record without the payload digest is no pass
+    folder = tmp_path / "Cocoa" / "store"
+    checks = store.read_checks(path=folder)
+    del checks[key["key_sha256"]]["payload_sha256"]
+    (folder / store.CHECKS_NAME).write_text(json.dumps(checks))
+    later = _context(tmp_path, sources=first_sources)
+    assert store.lookup(context=later, key=_key(later, setting, points),
+                        check=True)["check_pending"]
+
+
+def test_damaged_checks_file_rechecks(tmp_path):
+    """An unreadable checks.json repeats the row check instead of stopping."""
+    context = _context(tmp_path)
+    setting, points, vectors, precision, mask = _toy(tmp_path)
+    store.save(context=context, key=_key(context, setting, points), vectors=vectors,
+               precision=precision, mask=mask)
+    changed = _context(tmp_path, sources=OTHER_SOURCES)
+    key = _key(changed, setting, points)
+    entry = store.lookup(context=changed, key=key, check=True)
+    assert store.check_stored_row(context=changed, key=key, entry=entry,
+                                  precision=precision,
+                                  evaluate_row=_RowEvaluator(vectors=vectors))
+    checks_path = tmp_path / "Cocoa" / "store" / store.CHECKS_NAME
+    whole = checks_path.read_text()
+    checks_path.write_text(whole[: len(whole) // 2])
+    later = _context(tmp_path, sources=OTHER_SOURCES)
+    entry = store.lookup(context=later, key=_key(later, setting, points), check=True)
+    assert entry["check_pending"]
+    checks_path.write_text("[1, 2]")
+    assert {} == store.read_checks(path=tmp_path / "Cocoa" / "store")

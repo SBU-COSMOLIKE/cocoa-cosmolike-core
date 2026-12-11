@@ -4584,8 +4584,8 @@ def _native_trial(
                     mask=mask_from_precision(precision=precision),
                     count=len(points),
                 )
-            print(f"  {family} {setting}: stored vectors {stored['file']} reused",
-                  flush=True)
+                print(f"  {family} {setting}: stored vectors {stored['file']} reused",
+                      flush=True)
             return np.array(stored["vectors"], dtype="float64"), float("nan"), precision
         if settings_readback is not None:
             import hashlib

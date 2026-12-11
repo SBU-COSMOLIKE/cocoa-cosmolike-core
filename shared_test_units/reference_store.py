@@ -52,11 +52,16 @@ v^T C^-1 v) and the store compares it with the stored row,
     delta chi2 = (v_new - v_stored)^T C^-1 (v_new - v_stored).
 
 Below CHECK_LIMIT the entry is reused and the pass is recorded in
-checks.json next to the manifest, under today's sources digest, so the
-next run reuses the entry at no cost. At or above it the entry is a miss:
+checks.json next to the manifest, under today's sources digest and the
+digest of the numbers it checked (payload_sha256), so the next run reuses
+the same numbers at no cost; an entry saved again under the same key has
+other numbers and is checked again. At or above it the entry is a miss:
 the caller computes the whole reference and saves it. A caller that
 cannot compute a row (lookup with check=False) treats such an entry as a
-miss.
+miss. The check covers every data point at one parameter point: a change
+that stays below CHECK_LIMIT at the check row but is larger at another
+stored point is accepted. That is the price of checking one row instead
+of computing all of them again.
 
 Reuse. lookup() returns an entry when the key matches, the file is the
 real file and not an LFS pointer (a clone without "git lfs pull" holds
@@ -107,8 +112,8 @@ STORE_SUBFOLDER = os.path.join("data_vector", "references")
 # The plain-text table of every entry, inside the store folder.
 MANIFEST_NAME = "manifest.json"
 # The plain-text table of the passed row checks, next to the manifest:
-# {manifest key: {"computation_sources_sha256", "row", "delta_chi2",
-# "producer"}}, one record per entry (the last pass).
+# {manifest key: {"computation_sources_sha256", "payload_sha256", "row",
+# "delta_chi2", "producer"}}, one record per entry (the last pass).
 CHECKS_NAME = "checks.json"
 # A recomputed check row must agree with the stored row to delta chi2
 # below this value: far above the noise between two processes (about
@@ -516,23 +521,58 @@ def read_checks(
 ):
     """Return the passed row checks of a store; an empty table when absent.
 
+    The table only saves row checks: a damaged file (cut, not JSON, not a
+    table) is read as an empty table, with a printed line, so every entry
+    is checked again rather than the step stopping.
+
     Arguments:
       path = the store folder.
 
     Returns:
-      dict {manifest key: {"computation_sources_sha256", "row",
-      "delta_chi2", "producer"}}.
-
-    Raises:
-      ValueError when the file exists but holds no table.
+      dict {manifest key: {"computation_sources_sha256", "payload_sha256",
+      "row", "delta_chi2", "producer"}}.
     """
     checks_path = Path(path) / CHECKS_NAME
     if not checks_path.is_file():
         return {}
-    checks = json.loads(checks_path.read_text())
+    try:
+        checks = json.loads(checks_path.read_text())
+    except (OSError, ValueError) as error:
+        print(f"reference store: {checks_path} cannot be read "
+              f"({type(error).__name__}); its row checks are repeated", flush=True)
+        return {}
     if not isinstance(checks, dict):
-        raise ValueError(f"{checks_path} holds no table of row checks.")
+        print(f"reference store: {checks_path} holds no table; its row checks "
+              "are repeated", flush=True)
+        return {}
     return checks
+
+
+def _check_passed(
+    record,  # one checks.json record, or None
+    sources_sha256,  # today's computation sources digest
+    payload_sha256,  # payload_digest of the entry's numbers
+):
+    """Return True when a check record is a pass for these numbers under these sources.
+
+    A record counts only for the numbers it checked: an entry saved again
+    under the same key (a failed check, --recompute-references, a
+    published run) has another payload digest and is checked again. A
+    record without "payload_sha256" never counts.
+
+    Arguments:
+      record = the record, or None when the entry has none.
+      sources_sha256 = today's sources digest.
+      payload_sha256 = the digest of the entry's numbers (manifest).
+
+    Returns:
+      bool.
+    """
+    if record is None:
+        return False
+    if record.get("computation_sources_sha256") != sources_sha256:
+        return False
+    return record.get("payload_sha256") == payload_sha256
 
 
 def _write_json(
@@ -568,7 +608,8 @@ def _find_entry(
     matching entries computed with different sources (entries written
     while the sources digest was part of the key). The choice, in order:
       1. an entry computed with today's sources;
-      2. an entry with a passed row check under today's sources;
+      2. an entry with a passed row check of its numbers under today's
+         sources;
       3. the entry filed under today's key digest (the newest write);
       4. the first of the others in the order of their manifest keys.
 
@@ -591,10 +632,14 @@ def _find_entry(
                 or entry.get("points_sha256") != key["points_sha256"]
                 or identity.get("physics_sha256") != key["identity"]["physics_sha256"]):
             continue
-        passed = checks.get(manifest_key, {}).get("computation_sources_sha256")
+        passed = _check_passed(
+            record=checks.get(manifest_key),
+            sources_sha256=sources_sha256,
+            payload_sha256=entry.get("payload_sha256"),
+        )
         if identity.get("computation_sources_sha256") == sources_sha256:
             rank = 1
-        elif passed == sources_sha256:
+        elif passed:
             rank = 2
         elif manifest_key == key["key_sha256"]:
             rank = 3
@@ -687,10 +732,10 @@ def lookup(
       3. the entry's file exists and is not a Git LFS pointer;
       4. the file holds the entry's manifest key, and the digest of its
          numbers (payload_digest) equals the manifest's;
-      5. the entry was computed with today's sources, or a row check
-         passed under today's sources; otherwise, with check=True, the
-         entry comes back with "check_pending" True, and with check=False
-         it is a miss.
+      5. the entry was computed with today's sources, or a row check of
+         these numbers passed under today's sources (_check_passed);
+         otherwise, with check=True, the entry comes back with
+         "check_pending" True, and with check=False it is a miss.
 
     Arguments:
       context = the store context.
@@ -703,7 +748,8 @@ def lookup(
     Returns:
       dict {"vectors" (float64 (n_points, n_data)), "mask" (int8
       (n_data,)), "precision_sha256", "file", "store" (the folder holding
-      it), "manifest_key", "check_pending" (bool)} for a stored entry, or
+      it), "manifest_key", "payload_sha256", "check_pending" (bool)} for a
+      stored entry, or
       None. An entry with no pending check is listed in context["used"];
       check_entry() must then compare its precision digest and mask with
       the caller's model.
@@ -772,10 +818,14 @@ def lookup(
         key["reason"] = f"{entry['file']}: its numbers differ from the manifest digest"
         return None
     # a pending entry was computed with other sources and has no passed
-    # row check under today's sources
+    # row check of these numbers under today's sources
     computed_with = entry.get("identity", {}).get("computation_sources_sha256")
-    passed_with = checks.get(manifest_key, {}).get("computation_sources_sha256")
-    pending = context["sources_sha256"] not in (computed_with, passed_with)
+    passed = _check_passed(
+        record=checks.get(manifest_key),
+        sources_sha256=context["sources_sha256"],
+        payload_sha256=numbers,
+    )
+    pending = computed_with != context["sources_sha256"] and not passed
     if pending and not check:
         key["reason"] = (f"{entry['file']} was computed with other sources and "
                          "this step runs no row check")
@@ -804,6 +854,7 @@ def lookup(
         "file": entry["file"],
         "store": store,
         "manifest_key": manifest_key,
+        "payload_sha256": numbers,
         "check_pending": pending,
     }
 
@@ -854,8 +905,9 @@ def check_stored_row(
 
     is compared with CHECK_LIMIT. A pass is written into checks.json of
     the context's store (the run's copy in a test run, never the
-    committed store then), under today's sources digest, so the next
-    lookup reuses the entry without a check. A failure returns False: the
+    committed store then), under today's sources digest and the entry's
+    payload digest, so the next lookup reuses the same numbers without a
+    check. A failure returns False: the
     caller computes the whole reference and saves it (the miss path).
 
     Arguments:
@@ -912,6 +964,7 @@ def check_stored_row(
         checks = read_checks(path=folder)
         checks[entry["manifest_key"]] = {
             "computation_sources_sha256": context["sources_sha256"],
+            "payload_sha256": entry["payload_sha256"],
             "row": row,
             "delta_chi2": delta_chi2,
             "producer": context["producer"],
