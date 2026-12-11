@@ -6020,6 +6020,7 @@ def _focused_native_inputs(
     config,  # the family's example and IA prescription
     directory,  # folder containing the probe's Fisher benchmark and draws
     table_hash,  # pin of the saved full-coordinate table (payload or file digest)
+    table=None,  # LCDM native focused table (write_native_focused_table), or None
 ):
     """Verify the benchmark's joint Fisher draws and MCMC baseline settings.
 
@@ -6030,14 +6031,28 @@ def _focused_native_inputs(
     quotes the SHA-256 of the file bytes keeps working: either digest of
     the table on disk is accepted (two different SHA-256 inputs cannot
     give the same digest in practice).
+
+    With table = None the points are directory/focused_nuisance_25.npz,
+    drawn from the w0wa Fisher benchmark of the E5 check, and the trials
+    build that benchmark model. With a table (a project's opt-in) the
+    points and the model are the LCDM ones of _focused_native_table_inputs:
+    the frozen example, as in the broad half of the native check;
+    directory is not read.
     """
     import json
     from pathlib import Path
     from cobaya.yaml import yaml_load_file
     from .common import focused_table_digest
-    from .freeze import _read_freeze_source
     import numpy as np
 
+    if table is not None:
+        return _focused_native_table_inputs(
+            u=u,
+            family=family,
+            config=config,
+            table=table,
+            table_hash=table_hash,
+        )
     u.require_cocoa_environment()
     directory = Path(directory)
     table = directory / "focused_nuisance_25.npz"
@@ -6107,6 +6122,62 @@ def _focused_native_inputs(
             point.update(extra)
             points.append((int(row_id), point))
     warmup.update(extra)
+    source, ordinary = _native_mcmc_controls(
+        u=u,
+        family=family,
+        case=case,
+        block=block,
+        label="benchmark",
+    )
+    common = {
+        "u": u,
+        "config": config,
+        "expected_camb": source["theory"]["camb"]["extra_args"],
+        "family": family,
+        "points": points,
+        "stored_grids": {},
+        "inputs": (info, warmup),
+        "expected_threads": int(u.REQUIRED_OMP_THREADS),
+    }
+    return common, ordinary
+
+
+def _native_mcmc_controls(
+    u,  # survey test inputs
+    family,  # probe and intrinsic-alignment label
+    case,  # the u.EXAMPLES entry of the family's example
+    block,  # likelihood block of the model the trials build
+    label,  # name of that model in an error ("benchmark" or "frozen")
+):
+    """Check every non-native control of a trial model against the MCMC example.
+
+    The MCMC example is the family's Evaluate yaml (case["provenance"])
+    over the class yaml defaults. Only the native keys (NATIVE_KEYS) may
+    differ between the trials, so every other numerical control of the
+    model (accuracy boosts, kmax, non-Limber controls, lmax, the
+    clustering projection method) must equal the example's.
+
+    Arguments:
+      u = project test inputs.
+      family = probe and intrinsic-alignment label, named in an error.
+      case = the u.EXAMPLES entry of the family's example.
+      block = the likelihood block of the trial model (benchmark or
+              frozen configuration).
+      label = the name of that model in an error.
+
+    Returns:
+      (source, ordinary): the example's Evaluate input
+      (freeze._read_freeze_source) and the MCMC native setting, a tuple
+      in NATIVE_KEYS order.
+
+    Raises:
+      AssertionError naming the first control that differs.
+    """
+    from pathlib import Path
+    from cobaya.yaml import yaml_load_file
+    from .freeze import _read_freeze_source
+
+    like = case["likelihood"]
     class_file = like.split(".")[-1] + ".yaml"
     project = Path(u.TESTS_DIR).parent
     defaults = yaml_load_file(str(project / "likelihood" / class_file))
@@ -6115,7 +6186,7 @@ def _focused_native_inputs(
         source=case["provenance"],
     )
     live = defaults | (source["likelihood"][like] or {})
-    benchmark = defaults | block
+    model = defaults | block
     controls = (
         "accuracyboost",
         "internal_accuracyboost",
@@ -6131,13 +6202,161 @@ def _focused_native_inputs(
         "pk_z_refinement",
         *NATIVE_SVD_KEYS,
     ):
-        if key in live or key in benchmark:
+        if key in live or key in model:
             controls += (key,)
     for key in controls:
-        assert live[key] == benchmark[key], (
-            f"{family}: benchmark {key}={benchmark[key]}, MCMC baseline {live[key]}"
+        assert live[key] == model[key], (
+            f"{family}: {label} {key}={model[key]}, MCMC baseline {live[key]}"
         )
     ordinary = tuple(live[key] for key in NATIVE_KEYS)
+    return source, ordinary
+
+
+def _focused_native_table_inputs(
+    u,  # survey test inputs and compiled interface
+    family,  # probe and intrinsic-alignment label
+    config,  # the family's example and IA prescription
+    table,  # LCDM native focused table (write_native_focused_table)
+    table_hash,  # pin of the table (payload or file digest)
+):
+    """Read the LCDM focused points of the native check and its frozen model.
+
+    The native integration check is a check in LCDM: its broad half
+    evaluates the frozen examples, and so does this focused half. The
+    table holds 25 points of the frozen example's sampled coordinates
+    (cosmology and nuisance), drawn from the example's conditional LCDM
+    Fisher Gaussian (w0 = -1, wa = 0 fixed). The checks, before any model:
+      1. the table's payload digest (or file digest) is the pin;
+      2. its example is the family's, its names are the sampled
+         parameters of the frozen configuration and its center is the
+         frozen point;
+      3. 13 rows lie inside the joint 68% region of the saved precision
+         and 12 between 68% and 95% (common.check_focused_groups);
+      4. every row passes the frozen prior (hard cuts included);
+      5. the TATT coefficients outside the table (nla_extra_json or
+         tatt_extra_json) are fixed by the frozen configuration of this
+         IA model at the saved values;
+      6. every non-native control of the trial model (the frozen
+         configuration with the class yaml's non-Limber cap and early
+         exits, _native_trial_info) equals the MCMC example's
+         (_native_mcmc_controls).
+    The trials then build the frozen configuration (_native_trial with
+    no inputs), whose warm-up is the frozen point.
+
+    Arguments:
+      u, family, config, table_hash = as in _focused_native_inputs.
+      table = path of the table.
+
+    Returns:
+      (common, ordinary) as _focused_native_inputs; common has no
+      "inputs" entry (the frozen configuration is the model).
+
+    Raises:
+      AssertionError or ValueError naming the failed check.
+    """
+    import json
+    from pathlib import Path
+
+    import numpy as np
+    from cobaya.parameterization import Parameterization
+    from cobaya.prior import Prior
+
+    from .common import check_focused_groups, focused_radius2, focused_table_digest
+    from .freeze import _read_freeze_source
+
+    u.require_cocoa_environment()
+    table = Path(table)
+    # Step 1: the pin
+    pins = (focused_table_digest(table), u.sha256_of(table))
+    assert table_hash in pins, f"Changed focused draws in {table}"
+    example = config["example"]
+    case = u.EXAMPLES[example]
+    like = case["likelihood"]
+    info = u.load_frozen_info(example=example, tatt=config["tatt"])
+    prior = Prior(
+        parameterization=Parameterization(info_params=info["params"]),
+        info_prior=info.get("prior"),
+    )
+    fiducial = u.load_frozen_point(example)
+    extra_key = "nla_extra_json"
+    if config["tatt"]:
+        extra_key = "tatt_extra_json"
+    with np.load(table, allow_pickle=False) as saved:
+        saved_example = saved["example"].item()
+        names = saved["names"].tolist()
+        values = saved["values"]
+        indices = saved["proposal_indices"]
+        center = saved["center"]
+        precision = saved["fisher_precision"]
+        inner = saved["inner"]
+        extras = json.loads(saved[extra_key].item())
+
+    # Step 2: the table belongs to this frozen example
+    assert example == saved_example, f"{table} holds points of {saved_example}"
+    assert sorted(names) == sorted(prior.params), (
+        f"{table}: the names differ from the sampled parameters of the frozen "
+        f"{example}: {sorted(set(names) ^ set(prior.params))}")
+    assert (25, len(names)) == values.shape and np.isfinite(values).all()
+    assert 25 == len(set(indices.tolist()))
+    frozen_center = []
+    for name in names:
+        frozen_center.append(fiducial[name])
+    np.testing.assert_array_equal(center, frozen_center)
+
+    # Step 3: 13 rows inside the joint 68% region, 12 between 68% and 95%
+    check_focused_groups(
+        radius2=focused_radius2(
+            rows=values,
+            center=center,
+            matrix=precision,
+            matrix_kind="precision",
+        ),
+        dimension=len(names),
+        label=str(table),
+        inner=inner,
+    )
+
+    # Step 4: the frozen prior; row[order] lists the values in the Cobaya
+    # prior order
+    order = []
+    for name in prior.params:
+        order.append(names.index(name))
+    for row_id, row in zip(indices, values, strict=True):
+        assert np.isfinite(prior.logps(x=row[order])).all(), (
+            f"{table}: Fisher row {row_id} is outside the frozen prior of {example}")
+
+    # Step 5: the coefficients outside the table
+    for name, value in extras.items():
+        parameter = info["params"].get(name)
+        assert isinstance(parameter, dict) and "prior" not in parameter, name
+        assert value == parameter["value"], (
+            f"{table}: {name} = {value}, the frozen {example} fixes "
+            f"{parameter['value']}")
+
+    # Step 6: the other controls of the trial model are the MCMC
+    # example's. The trial input is the frozen configuration with the
+    # class yaml's non-Limber cap and early exits (_native_trial_info),
+    # here at the MCMC native setting.
+    source = _read_freeze_source(
+        project_dir=str(Path(u.TESTS_DIR).parent),
+        source=case["provenance"],
+    )
+    trial, _, _ = _native_trial_info(
+        u=u,
+        config=config,
+        expected_camb=source["theory"]["camb"]["extra_args"],
+        setting=_shipped_setting(u, like.split(".")[-1] + ".yaml"),
+    )
+    source, ordinary = _native_mcmc_controls(
+        u=u,
+        family=family,
+        case=case,
+        block=trial["likelihood"][like],
+        label="frozen trial",
+    )
+    points = []
+    for row_id, row in zip(indices, values, strict=True):
+        points.append((int(row_id), dict(zip(names, row, strict=True))))
     common = {
         "u": u,
         "config": config,
@@ -6145,10 +6364,34 @@ def _focused_native_inputs(
         "family": family,
         "points": points,
         "stored_grids": {},
-        "inputs": (info, warmup),
         "expected_threads": int(u.REQUIRED_OMP_THREADS),
     }
     return common, ordinary
+
+
+def _focused_table_label(
+    u,  # survey test inputs
+    table,  # LCDM native focused table, or None for focused_nuisance_25.npz
+):
+    """Return how a record names the focused table it read.
+
+    Arguments:
+      u = project test inputs.
+      table = the table path, or None.
+
+    Returns:
+      "focused_nuisance_25.npz" for None; else the table path relative
+      to the Cocoa/ folder (a run's copy under its committed name).
+    """
+    if table is None:
+        return "focused_nuisance_25.npz"
+    from .baseline_yamls import stable_path
+    from .common import cocoa_relative_path
+
+    return cocoa_relative_path(
+        path=stable_path(table),
+        tests_dir=os.path.realpath(u.TESTS_DIR),
+    )
 
 
 def check_focused_native_accuracy(
@@ -6160,6 +6403,7 @@ def check_focused_native_accuracy(
     reference_setting=NATIVE_REFERENCE,  # quadrature used as the comparison reference
     finer_setting=None,  # independent refinement checking reference stability
     store=None,  # reference_store context of the project, or None
+    table=None,  # LCDM native focused table, or None for focused_nuisance_25.npz
 ):
     """Check the MCMC quadrature against level seven in the Fisher region.
 
@@ -6190,6 +6434,9 @@ def check_focused_native_accuracy(
         the reference and finer trials are reused from it when their key
         matches and written into it otherwise (_stored_native_trial).
         None evaluates them.
+      table = None reads directory/focused_nuisance_25.npz and builds the
+        Fisher benchmark; a path reads that LCDM table and builds the
+        frozen example (_focused_native_table_inputs; directory unused).
 
     Returns:
       None. A failed comparison reports the original Fisher sample index.
@@ -6203,6 +6450,7 @@ def check_focused_native_accuracy(
         config=config,
         directory=directory,
         table_hash=table_hash,
+        table=table,
     )
     indices = [row for row, _ in common["points"]]
     project = Path(u.TESTS_DIR).parent
@@ -6252,7 +6500,7 @@ def check_focused_native_accuracy(
         header=(
             f"{family}; {NATIVE_KEYS}\nMCMC baseline {ordinary}; "
             f"reference {reference_setting}; finer {finer_setting}\n"
-            f"focused_nuisance_25.npz pin {table_hash}\n"
+            f"{_focused_table_label(u, table)} pin {table_hash}\n"
             + store_text
             + heading
         ),
@@ -6355,6 +6603,7 @@ def select_focused_native_setting(
     finer_setting,  # independent refinement checking the reference
     output,  # new folder receiving the records
     store=None,  # reference_store context of the project, or None
+    table=None,  # LCDM native focused table, or None for focused_nuisance_25.npz
 ):
     """Select the MCMC native setting on the 25 focused points of one probe.
 
@@ -6398,6 +6647,10 @@ def select_focused_native_setting(
               when their key matches and written into it otherwise
               (_stored_native_trial); None evaluates them. The record
               lists every entry used.
+      table = None reads directory/focused_nuisance_25.npz and builds the
+              Fisher benchmark; a path reads that LCDM table and builds
+              the frozen example (_focused_native_table_inputs; directory
+              unused). The records name the table and its pin.
 
     Returns:
       the selected setting, a tuple in NATIVE_KEYS order.
@@ -6451,6 +6704,7 @@ def select_focused_native_setting(
             config=families[family],
             directory=directory,
             table_hash=table_hash,
+            table=table,
         )
         if shipped is None:
             shipped = ordinary
@@ -6546,7 +6800,7 @@ def select_focused_native_setting(
         "reference and against the finer reference",
         f"# reference {_native_setting_text(setting=reference_setting)}; finer "
         f"{_native_setting_text(setting=finer_setting)}",
-        f"# focused_nuisance_25.npz pin {table_hash}",
+        f"# {_focused_table_label(u, table)} pin {table_hash}",
         f"# MCMC setting before the selection: {_native_setting_text(setting=shipped)}",
         "# node-count order: " + " ".join(order_text),
     ]
@@ -6555,15 +6809,26 @@ def select_focused_native_setting(
             f"# reference to finer, largest delta chi2: {family} "
             f"{float(np.max(stability[family])):.6g}")
     # every CosmoLike and CAMB setting each family is built with, class
-    # defaults included (update_info resolves the benchmark input); the
-    # candidates then change only the NATIVE_KEYS (records only)
+    # defaults included (update_info resolves the benchmark or frozen
+    # input); the candidates then change only the NATIVE_KEYS (records only)
     from copy import deepcopy
 
     from cobaya.input import update_info
     from .baseline_yamls import settings_lines
 
     for family in trials:
-        family_info = deepcopy(trials[family][0]["inputs"][0])
+        inputs = trials[family][0].get("inputs")
+        if inputs is None:
+            # the frozen trial input (class yaml cap and early exits) at
+            # the MCMC setting before the selection
+            family_info, _, _ = _native_trial_info(
+                u=u,
+                config=families[family],
+                expected_camb=trials[family][0]["expected_camb"],
+                setting=shipped,
+            )
+        else:
+            family_info = deepcopy(inputs[0])
         family_like = u.EXAMPLES[families[family]["example"]]["likelihood"]
         resolved = update_info(family_info)
         for line in settings_lines(info=resolved, likelihood_name=family_like):
@@ -6620,7 +6885,7 @@ def select_focused_native_setting(
                 f"{family}; {NATIVE_KEYS}\nselected MCMC setting "
                 f"{tuple(candidates[chosen])}; reference {reference_setting}; "
                 f"finer {finer_setting}\n"
-                f"focused_nuisance_25.npz pin {table_hash}\n"
+                f"{_focused_table_label(u, table)} pin {table_hash}\n"
                 "original_fisher_row mcmc_to_reference_delta_chi2 "
                 "mcmc_to_finer_delta_chi2 reference_to_finer_delta_chi2"
             ),

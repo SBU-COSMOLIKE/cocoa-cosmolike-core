@@ -516,7 +516,9 @@ def _nmodels_focused_check_row(
             return "prior"
         if limit is not None:
             point = dict(zip(names, row, strict=True))
-            if largest_amplitude_ratio(point, center) > limit:
+            # None: the point samples no linear bias (cosmic shear)
+            ratio = largest_amplitude_ratio(point, center)
+            if ratio is not None and ratio > limit:
                 return "amplitude"
         return ""
 
@@ -525,13 +527,14 @@ def _nmodels_focused_check_row(
 
 def write_nmodels_fisher_summary(
     u,  # project input paths and survey checks
-    example,  # a key of u.NMODELS_FOCUSED_POINT_TABLES
+    example,  # a key of u.EXAMPLES (N-models or native focused draw)
     fisher_path,  # fisher.npz of a Fisher calculation at the example's fiducial
     output,  # JSON file receiving the summary
 ):
-    """Save the small Fisher summary that defines the focused N-models region.
+    """Save the small Fisher summary that defines a focused LCDM region.
 
-    The focused region of an N-models example is the conditional Fisher
+    The focused region of an N-models example (and of the native
+    integration check, write_native_focused_table) is the conditional Fisher
     Gaussian of its sampled coordinates: a coordinate the example fixes
     (w and w0pwa in a LCDM example) must sit at the Fisher center, and
     conditioning a Gaussian on its center leaves the sub-matrix of the
@@ -544,7 +547,9 @@ def write_nmodels_fisher_summary(
 
     Arguments:
       u = the project's cocoa_test_utils module.
-      example = a key of u.NMODELS_FOCUSED_POINT_TABLES.
+      example = a key of u.EXAMPLES: an N-models example, or the
+                frozen example of the native integration check
+                (write_native_focused_table).
       fisher_path = path of the Fisher archive (keys names, center,
                     lower, upper and fisher or fisher_fine).
       output = path of the JSON summary to write.
@@ -651,82 +656,46 @@ def write_nmodels_fisher_summary(
     return digest
 
 
-def write_nmodels_focused_table(
+def _focused_fisher_draw(
     u,  # project input paths and survey checks
-    example,  # a key of u.NMODELS_FOCUSED_POINT_TABLES
-    summary_path=None,  # Fisher summary JSON; None reads the pinned committed one
-    output_dir=None,  # folder receiving the table; None writes into tests/
+    example,  # a key of u.EXAMPLES whose Evaluate yaml the summary describes
+    summary_path,  # Fisher summary JSON (write_nmodels_fisher_summary)
+    seed,  # seed of the Gaussian proposals
 ):
-    """Draw and save the focused N-models table: 13 inner and 12 shell rows.
+    """Draw 13 inner and 12 shell rows of an example from its Fisher summary.
 
-    The table is the input of the focused N-models check
-    (test_ax99_nmodels_focused_<example>): 25 points that vary every
-    sampled coordinate together near the fiducial. The region is the
-    committed Fisher summary of write_nmodels_fisher_summary (names,
-    center, conditional precision), pinned with its digest in
-    u.NMODELS_FOCUSED_FISHER. The proposals are those of the shared
-    draw_focused_rows with a Gaussian proposal built from the precision,
-    seed RANDOM_MODEL_SEED; a row must pass the example's prior (hard
-    cuts included) and the project's amplitude cut NMODELS_AMPLITUDE_CUT.
-
-    The broad N-models digests saved in the table are receipts. The
-    payload digest of the new table is the pin of
-    u.NMODELS_FOCUSED_POINT_TABLES: the reader and every consumer refuse
-    a table whose payload differs. A project with a pin file
-    (u.write_focused_pin) gets the new pin written there; another
-    project pins the printed digest in its cocoa_test_utils.py.
+    No model is built. The summary (names, center, conditional precision)
+    must describe the example: its names are the sampled parameters of
+    the example's Evaluate yaml, its fixed coordinates and its center are
+    the example's values, and its bounds are at least as wide as the
+    example's prior. The proposals are those of the shared
+    draw_focused_rows with the Gaussian of the precision; a row must pass
+    the example's prior (hard cuts included) and the project's amplitude
+    cut NMODELS_AMPLITUDE_CUT (_nmodels_focused_check_row).
 
     Arguments:
       u = the project's cocoa_test_utils module.
-      example = a key of u.NMODELS_FOCUSED_POINT_TABLES.
-      summary_path = a summary JSON (for a new Fisher calculation), or
-                     None for the pinned committed summary.
-      output_dir = folder of the table and of its pin file (pins.json),
-                   for a dry run; None writes the table into tests/ and
-                   the pin into the project's pin file.
+      example = a key of u.EXAMPLES.
+      summary_path = the summary JSON (pathlib.Path).
+      seed = integer seed of the proposals.
 
     Returns:
-      the payload digest of the written table (str).
-
-    Side effects:
-      Replaces tests/<table name of u.NMODELS_FOCUSED_POINT_TABLES> (or
-      the table in output_dir), writes its pin when the project has a
-      pin file, and prints its old and new digests.
+      dict with "summary" (the JSON), "names", "values" (25 rows),
+      "center", "precision", "mahalanobis2" (r2 of each row) and
+      "drawn" (the result of draw_focused_rows).
 
     Raises:
-      ValueError when the committed summary differs from its pin, the
-      summary names differ from the sampled parameters, a fixed value or
-      the center differs from the example, or the draw cannot fill both
-      groups.
+      ValueError when the summary does not describe the example or the
+      draw cannot fill both groups.
     """
     import json
-    from pathlib import Path
 
     import numpy as np
     from cobaya.parameterization import Parameterization
     from cobaya.prior import Prior
 
-    from .common import (
-        FOCUSED_INNER,
-        FOCUSED_INNER_PROBABILITY,
-        FOCUSED_OUTER_PROBABILITY,
-        FOCUSED_SHELL,
-        RANDOM_MODEL_SEED,
-        cocoa_relative_path,
-        draw_focused_rows,
-        focused_table_digest,
-    )
+    from .common import draw_focused_rows
 
-    filename, pinned = u.NMODELS_FOCUSED_POINT_TABLES[example]
-    tests = Path(u.TESTS_DIR)
-    if summary_path is None:
-        relative, expected = u.NMODELS_FOCUSED_FISHER[example]
-        summary_path = Path(tests_path(u, relative))
-        if u.sha256_of(summary_path) != expected:
-            raise ValueError(
-                f"{summary_path} differs from its pin in NMODELS_FOCUSED_FISHER.",
-            )
-    summary_path = Path(summary_path)
     summary = json.loads(summary_path.read_text())
     info, center = nmodels_current_info(u=u, example=example)
     prior = Prior(
@@ -783,7 +752,6 @@ def write_nmodels_focused_table(
         limit=limit,
     )
     lower = np.linalg.cholesky(precision)
-    seed = RANDOM_MODEL_SEED
     drawn = draw_focused_rows(
         proposal={
             "kind": "gaussian",
@@ -797,6 +765,107 @@ def write_nmodels_focused_table(
     values = np.asarray(drawn["rows"])
     offsets = values - draw_center
     mahalanobis2 = np.einsum("ni,ij,nj->n", offsets, precision, offsets)
+
+    return {
+        "summary": summary,
+        "names": names,
+        "values": values,
+        "center": draw_center,
+        "precision": precision,
+        "mahalanobis2": mahalanobis2,
+        "drawn": drawn,
+    }
+
+
+def write_nmodels_focused_table(
+    u,  # project input paths and survey checks
+    example,  # a key of u.NMODELS_FOCUSED_POINT_TABLES
+    summary_path=None,  # Fisher summary JSON; None reads the pinned committed one
+    output_dir=None,  # folder receiving the table; None writes into tests/
+):
+    """Draw and save the focused N-models table: 13 inner and 12 shell rows.
+
+    The table is the input of the focused N-models check
+    (test_ax99_nmodels_focused_<example>): 25 points that vary every
+    sampled coordinate together near the fiducial. The region is the
+    committed Fisher summary of write_nmodels_fisher_summary (names,
+    center, conditional precision), pinned with its digest in
+    u.NMODELS_FOCUSED_FISHER. The proposals are those of the shared
+    draw_focused_rows with a Gaussian proposal built from the precision,
+    seed RANDOM_MODEL_SEED; a row must pass the example's prior (hard
+    cuts included) and the project's amplitude cut NMODELS_AMPLITUDE_CUT.
+
+    The broad N-models digests saved in the table are receipts. The
+    payload digest of the new table is the pin of
+    u.NMODELS_FOCUSED_POINT_TABLES: the reader and every consumer refuse
+    a table whose payload differs. A project with a pin file
+    (u.write_focused_pin) gets the new pin written there; another
+    project pins the printed digest in its cocoa_test_utils.py.
+
+    Arguments:
+      u = the project's cocoa_test_utils module.
+      example = a key of u.NMODELS_FOCUSED_POINT_TABLES.
+      summary_path = a summary JSON (for a new Fisher calculation), or
+                     None for the pinned committed summary.
+      output_dir = folder of the table and of its pin file (pins.json),
+                   for a dry run; None writes the table into tests/ and
+                   the pin into the project's pin file.
+
+    Returns:
+      the payload digest of the written table (str).
+
+    Side effects:
+      Replaces tests/<table name of u.NMODELS_FOCUSED_POINT_TABLES> (or
+      the table in output_dir), writes its pin when the project has a
+      pin file, and prints its old and new digests.
+
+    Raises:
+      ValueError when the committed summary differs from its pin, the
+      summary names differ from the sampled parameters, a fixed value or
+      the center differs from the example, or the draw cannot fill both
+      groups.
+    """
+    import json
+    from pathlib import Path
+
+    import numpy as np
+
+    from .common import (
+        FOCUSED_INNER,
+        FOCUSED_INNER_PROBABILITY,
+        FOCUSED_OUTER_PROBABILITY,
+        FOCUSED_SHELL,
+        RANDOM_MODEL_SEED,
+        cocoa_relative_path,
+        focused_table_digest,
+    )
+
+    filename, pinned = u.NMODELS_FOCUSED_POINT_TABLES[example]
+    tests = Path(u.TESTS_DIR)
+    if summary_path is None:
+        relative, expected = u.NMODELS_FOCUSED_FISHER[example]
+        summary_path = Path(tests_path(u, relative))
+        if u.sha256_of(summary_path) != expected:
+            raise ValueError(
+                f"{summary_path} differs from its pin in NMODELS_FOCUSED_FISHER.",
+            )
+    summary_path = Path(summary_path)
+    # Steps 1-2: the shared draw (_focused_fisher_draw), 13 rows inside
+    # the joint 68% region and 12 between 68% and 95%.
+    seed = RANDOM_MODEL_SEED
+    region = _focused_fisher_draw(
+        u=u,
+        example=example,
+        summary_path=summary_path,
+        seed=seed,
+    )
+    summary = region["summary"]
+    names = region["names"]
+    values = region["values"]
+    draw_center = region["center"]
+    precision = region["precision"]
+    mahalanobis2 = region["mahalanobis2"]
+    drawn = region["drawn"]
 
     # Step 3: save the table. The points depend on the summary and the
     # seed only; the summary provenance and the broad-input digests are
@@ -860,6 +929,137 @@ def write_nmodels_focused_table(
         write_pin(filename, digest)
     else:
         write_pin(filename, digest, path=str(Path(output_dir) / "pins.json"))
+    return digest
+
+
+# The seed of the focused draw of the native integration check: the base
+# seed 137 of the random models plus 20000, so its proposals are
+# independent of the N-models draw (137) and of the E5 draw (10137).
+NATIVE_FOCUSED_SEED = 20137
+
+
+def write_native_focused_table(
+    u,  # project input paths and survey checks
+    example,  # frozen LCDM example whose model the native check builds
+    summary_path,  # its LCDM conditional Fisher summary JSON
+    output,  # the .npz table to write
+    seed=NATIVE_FOCUSED_SEED,  # seed of the Gaussian proposals
+):
+    """Draw and save the 25 focused points of the native integration check.
+
+    The native check (projection_suites._focused_native_inputs with a
+    table) evaluates the frozen LCDM example at these points. The region
+    is the example's conditional Fisher Gaussian (w0 = -1 and wa = 0
+    fixed; write_nmodels_fisher_summary): 13 rows inside its joint 68%
+    region and 12 between 68% and 95%, every sampled coordinate of the
+    example drawn together (_focused_fisher_draw: prior, hard cuts and
+    amplitude cut of the example).
+
+    The TATT coefficients the example fixes (u.TATT_POINT names outside
+    the table) are saved as the NLA and TATT values of the frozen model
+    (nla_extra_json, tatt_extra_json), as in the E5 focused tables; the
+    reader requires the frozen model to fix them at these values.
+
+    Arguments:
+      u = the project's cocoa_test_utils module.
+      example = a key of u.EXAMPLES with a frozen configuration.
+      summary_path = the summary JSON.
+      output = the table to write (.npz, written with fixed zip metadata,
+               save_npz_deterministic).
+      seed = integer seed of the proposals, saved in the table.
+
+    Returns:
+      the payload digest of the table (common.focused_table_digest), the
+      pin of the table.
+
+    Raises:
+      ValueError when the summary does not describe the example, a TATT
+      coefficient outside the table is not fixed by the frozen model, or
+      the draw cannot fill both groups.
+    """
+    import json
+    from pathlib import Path
+
+    import numpy as np
+
+    from .common import (
+        FOCUSED_INNER,
+        FOCUSED_SHELL,
+        cocoa_relative_path,
+        focused_table_digest,
+        save_npz_deterministic,
+    )
+
+    summary_path = Path(summary_path)
+    output = Path(output)
+
+    # Step 1: the shared draw from the summary.
+    region = _focused_fisher_draw(
+        u=u,
+        example=example,
+        summary_path=summary_path,
+        seed=seed,
+    )
+    names = region["names"]
+    summary = region["summary"]
+
+    # Step 2: the TATT coefficients outside the table, as the frozen
+    # model fixes them under NLA (tatt False) and TATT (tatt True).
+    extras = {}
+    for tatt in (False, True):
+        info = u.load_frozen_info(example=example, tatt=tatt)
+        values = {}
+        for name in u.TATT_POINT:
+            if name in names:
+                continue
+            parameter = info["params"].get(name)
+            if (not isinstance(parameter, dict) or "prior" in parameter
+                    or "value" not in parameter):
+                raise ValueError(
+                    f"{example}: {name} is neither in {summary_path} nor fixed "
+                    "by the frozen configuration.")
+            values[name] = float(parameter["value"])
+        extras[tatt] = values
+
+    # Step 3: the table. Its pin is the digest of the payload (names,
+    # values, seed); the other arrays are the region and receipts.
+    record = {
+        "names": np.array(names),
+        "values": region["values"],
+        "seed": np.array(seed, dtype=np.int64),
+        "example": np.array(example),
+        "center": region["center"],
+        "fisher_precision": region["precision"],
+        "fixed_names": np.array(list(summary["fixed"])),
+        "fixed_values": np.array([float(value) for value in summary["fixed"].values()]),
+        "inner": np.array(region["drawn"]["inner"], dtype=bool),
+        "mahalanobis2": region["mahalanobis2"],
+        "proposal_indices": np.array(region["drawn"]["proposal_indices"], dtype=np.int64),
+        "proposals": np.array(region["drawn"]["proposals"], dtype=np.int64),
+        "rejected_json": np.array(json.dumps(region["drawn"]["rejected"], sort_keys=True)),
+        "nla_extra_json": np.array(json.dumps(extras[False], sort_keys=True)),
+        "tatt_extra_json": np.array(json.dumps(extras[True], sort_keys=True)),
+        # paths relative to the Cocoa/ folder (stable_path gives a run's
+        # copy its committed name)
+        "summary_path": np.array(cocoa_relative_path(
+            path=stable_path(summary_path),
+            tests_dir=os.path.realpath(u.TESTS_DIR))),
+        "summary_sha256": np.array(u.sha256_of(summary_path)),
+        "fisher_path": np.array(summary["provenance"]["source"]),
+        "fisher_sha256": np.array(summary["provenance"]["source_sha256"]),
+    }
+    old = focused_table_digest(output) if output.is_file() else "none"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    save_npz_deterministic(path=output, arrays=record)
+    digest = focused_table_digest(output)
+    print(
+        f"Wrote {output}: {FOCUSED_INNER} inner and {FOCUSED_SHELL} shell rows "
+        f"of {example} from {region['drawn']['proposals']} proposals (seed {seed}), "
+        f"rejections {region['drawn']['rejected']}.\n"
+        f"  old payload SHA-256 {old}\n"
+        f"  new payload SHA-256 {digest}",
+        flush=True,
+    )
     return digest
 
 
