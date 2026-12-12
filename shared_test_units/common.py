@@ -19,6 +19,13 @@ import os
 # Project entry points read the same override before setting OMP_NUM_THREADS.
 REQUIRED_OMP_THREADS = os.environ.get("COCOA_TEST_OMP_THREADS", "4")
 
+# Accuracy checks accept any thread count. A timing run (a run that
+# measures or reports times) uses five OpenMP threads, or every core of a
+# machine with fewer than five, so the times of different runs compare.
+# The run records its count with the times; a reused timing record must
+# hold the same count. os.cpu_count() counts logical cores.
+TIMING_OMP_THREADS = str(min(5, os.cpu_count() or 5))
+
 # Reference tests: |chi2(now) - chi2(frozen reference)| must stay
 # below this. The bound is a chosen regression tolerance: wide enough
 # to tolerate compiler and library-version noise, tight enough that a
@@ -621,6 +628,30 @@ def assert_omp_threads():
             f"OMP_NUM_THREADS={observed!r}; the race-condition tests require "
             f"OMP_NUM_THREADS={REQUIRED_OMP_THREADS} and it must be set "
             "before cobaya/cosmolike are imported.",
+        )
+
+
+def require_timing_threads(
+    threads,  # OpenMP threads of this run, int or decimal text
+):
+    """Require the timing thread count before a run measures times.
+
+    Arguments:
+      threads = the OpenMP thread count of the run.
+
+    Returns:
+      nothing when threads equals TIMING_OMP_THREADS.
+
+    Raises:
+      RuntimeError that names the rule and the fix otherwise.
+    """
+    if str(threads) != TIMING_OMP_THREADS:
+        raise RuntimeError(
+            f"This run measures times with {threads} OpenMP threads. Timing "
+            "runs use five threads, or every core of a machine with fewer "
+            f"than five: {TIMING_OMP_THREADS} here. Set OMP_NUM_THREADS="
+            f"{TIMING_OMP_THREADS} and COCOA_TEST_OMP_THREADS="
+            f"{TIMING_OMP_THREADS} before starting Python.",
         )
 
 

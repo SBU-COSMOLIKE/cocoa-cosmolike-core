@@ -4,6 +4,8 @@ import os
 import re
 import unittest
 
+from .common import TIMING_OMP_THREADS
+
 
 
 def _interface(u):
@@ -3981,12 +3983,13 @@ NATIVE_EXTENDED_FINER = (7, 4.0, 4.0, 4.0)
 NATIVE_SHEAR_NODES = (96, 128, 256, 512, 1024, 2048, 4096, 8192)
 NATIVE_GGL_NODES = (64, 128, 256, 512, 1024, 2048, 4096, 8192)
 NATIVE_CLUSTERING_NODES = (128, 256, 512, 1024, 1024, 2048, 4096, 8192)
-# The time column is the mean CosmoLike time per evaluation with the thread
-# layout of the published timings: 8 OpenMP threads, 1 BLAS thread. The
-# check runs only with this layout, so recorded times of different runs
-# are comparable. The times are reported for information only; they never
-# select a setting.
-NATIVE_TIMING_THREADS = "8"
+# The time column is the mean CosmoLike time per evaluation, with 1 BLAS
+# thread. The broad check accepts any OpenMP thread count and writes the
+# count next to the times. Times compare across runs only at the timing
+# count of common.TIMING_OMP_THREADS (five, or the cores of a smaller
+# machine), so a table at another count says so in its header. The times
+# are reported for information only; they never select a setting.
+NATIVE_TIMING_THREADS = TIMING_OMP_THREADS
 NATIVE_NONLIMBER_KEYS = (
     "lmax_nonlimber",
     "nonlimber_tolerance_gg",
@@ -4722,6 +4725,17 @@ def _shipped_setting(
     return tuple(values)
 
 
+def _native_time_note(
+    u,  # project test inputs
+):
+    """Return the thread layout of the native times, for a table header."""
+    note = f"{u.REQUIRED_OMP_THREADS} OpenMP threads, 1 BLAS thread"
+    if NATIVE_TIMING_THREADS != u.REQUIRED_OMP_THREADS:
+        note += (f" (not the timing count {NATIVE_TIMING_THREADS}: compare these "
+                 "times only within this run)")
+    return note
+
+
 def _write_family_table(
     u,  # project test inputs
     config,  # example key and intrinsic-alignment model of this family
@@ -4776,7 +4790,7 @@ def _write_family_table(
         f"reference {reference_setting} = {keys}, "
         f"{reference_seconds:.6f} s per evaluation",
         f"time = mean CosmoLike time per evaluation after one warm-up, "
-        f"{NATIVE_TIMING_THREADS} OpenMP threads, 1 BLAS thread",
+        f"{_native_time_note(u)}",
         f"points = point ids {' '.join(seeds)} (the project's native points)",
     ]
     if coverage_note:
@@ -5594,11 +5608,6 @@ def native_integration_suite(
                 launched_ranks = max(launched_ranks, int(os.environ.get(key, "1")))
             if 1 < launched_ranks and "1" != os.environ.get("COCOA_NATIVE_MPI"):
                 raise RuntimeError("Native MPI launch requires --native-mpi or COCOA_NATIVE_MPI=1.")
-            if NATIVE_TIMING_THREADS != os.environ.get("COCOA_TEST_OMP_THREADS"):
-                self.skipTest(
-                    "the native integration check times the candidates with "
-                    f"{NATIVE_TIMING_THREADS} OpenMP threads: set "
-                    f"COCOA_TEST_OMP_THREADS={NATIVE_TIMING_THREADS}")
             import numpy as np
             from .figures import plot_native_integration
             from .freeze import _read_freeze_source
@@ -5696,6 +5705,7 @@ def native_integration_suite(
                         settings=settings,
                         points=points,
                         comm=comm,
+                        expected_threads=int(u.REQUIRED_OMP_THREADS),
                         keys=keys,
                         inputs_factory=inputs_factory,
                         stored_finer=finer_entries if use_store else None,
@@ -5773,6 +5783,7 @@ def native_integration_suite(
                             stored_grids=stored_grids,
                             expected_precision=precision,
                             projection_controls=projection_controls,
+                            expected_threads=int(u.REQUIRED_OMP_THREADS),
                             keys=keys,
                             inputs=None if inputs_factory is None else inputs_factory(families[family]),
                             stored=stored,
@@ -5935,7 +5946,7 @@ def native_integration_suite(
             header_lines.extend((
                 f"largest delta chi2 over {int(eligible.sum())} eligible points of each likelihood; time = "
                 "mean CosmoLike time per evaluation after one warm-up, "
-                f"{NATIVE_TIMING_THREADS} OpenMP threads, 1 BLAS thread",
+                f"{_native_time_note(u)}",
                 "reference time per evaluation [s]: " + " ".join(reference_text),
                 "postprocessing choice: the first eligible candidate (finer check "
                 "passed, no control below the MCMC floor) of the "

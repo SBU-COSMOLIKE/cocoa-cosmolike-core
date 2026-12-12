@@ -40,7 +40,8 @@ from cobaya.parameterization import Parameterization
 from cobaya.prior import Prior
 from cobaya.yaml import yaml_dump
 
-from shared_test_units.common import check_focused_groups, draw_focused_rows
+from shared_test_units.common import (
+    check_focused_groups, draw_focused_rows, require_timing_threads)
 from shared_test_units.fisher import compute_matter_emulator_fisher
 from shared_test_units.freeze import configure_nmodels_threads
 from shared_test_units.projection_suites import _check_native_threads
@@ -350,7 +351,11 @@ def native_projection_controls(ci):
 
 
 def plot_windows(output):
-    """Show the middle-bin UV fraction and the SVD difference from FKEM."""
+    """Show the middle-bin UV fraction of FKEM (top) and rank-16 SVD (bottom).
+
+    The displayed lens bin is display_lens_bin_index of the saved arrays;
+    arrays saved without it show the middle lens bin.
+    """
     import matplotlib
     import matplotlib.pyplot as plt
 
@@ -374,14 +379,17 @@ def plot_windows(output):
                 ax = axes[row, col]
                 fractions = []
                 for mode in ("fkem", "svd16"):
-                    lens_bin = int(tables["display_lens_bin_index"])
+                    # the middle lens bin when the arrays do not name one
+                    lens_bin = tables[mode+"_"+observable+"_ir"].shape[1] // 2
+                    if "display_lens_bin_index" in tables.files:
+                        lens_bin = int(tables["display_lens_bin_index"])
                     ir = abs(tables[mode+"_"+observable+"_ir"][:, lens_bin, :])
                     uv = abs(tables[mode+"_"+observable+"_uv"][:, lens_bin, :])
                     fractions.append(np.divide(
                         uv, ir+uv, out=np.full_like(uv, np.nan), where=0 < ir+uv,
                     ))
-                values = (fractions[0] if row == 0 else
-                          100. * (fractions[1] - fractions[0]))
+                # row 0: FKEM; row 1: rank-16 SVD
+                values = fractions[row]
                 indices = [
                     0,
                     1,
@@ -428,14 +436,11 @@ def plot_windows(output):
                         frameon=False,
                         fontsize=18,
                     )
-                    ax.set_ylim(-.03, 1.03)
-                else:
-                    ax.axhline(0, color="0.35", linewidth=1)
-                    ax.set_ylim(*((-.32, .32) if col == 0 else (-.12, .12)))
+                ax.set_ylim(-.03, 1.03)
                 if 0 == col:
                     ax.set_ylabel(
                         "FKEM UV fraction" if row == 0 else
-                        "SVD − FKEM\n[percentage points]", fontsize=22,
+                        "SVD UV fraction", fontsize=22,
                     )
                 if 1 == row:
                     ax.set_xlabel(r"$k_{\rm cut}(z=0)\ [h\,{\rm Mpc}^{-1}]$", fontsize=24)
@@ -1915,8 +1920,9 @@ class BiasStudy:
         from shared_test_units.accuracy_diagnostic import _measure
         from threadpoolctl import threadpool_info
 
-        if int(os.environ["COCOA_TEST_OMP_THREADS"]) != 4:
-            raise ValueError("Use four OpenMP threads and one BLAS thread for timing.")
+        # a timing run: the timing thread count (common.TIMING_OMP_THREADS)
+        threads = int(os.environ["COCOA_TEST_OMP_THREADS"])
+        require_timing_threads(threads=threads)
         points_file = output / "bias_points.npz"
         point_hash = hashlib.sha256(points_file.read_bytes()).hexdigest()
         with np.load(output / "bias_ranks.npz") as saved:
@@ -1950,7 +1956,7 @@ class BiasStudy:
                 target=rows[0],
                 timing=rows[1:],
                 precision=metric,
-                threads=4,
+                threads=threads,
             )
             blas = sorted({pool["num_threads"] for pool in threadpool_info()
                            if pool["user_api"] == "blas"})
@@ -1981,7 +1987,7 @@ class BiasStudy:
             reference_rank=16,
             gg_cap=self.cap,
             gs_cap=gs_cap,
-            openmp=4,
+            openmp=threads,
             blas=1,
             point_table_sha256=point_hash,
             warmup_index=int(indices[0]),

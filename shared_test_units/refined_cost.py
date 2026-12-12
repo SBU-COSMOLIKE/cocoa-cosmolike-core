@@ -41,6 +41,7 @@ from .accuracy_diagnostic import (
     diagnostic_computation_identity,
     plot_diagnostic,
 )
+from .common import require_timing_threads
 from .freeze import configure_nmodels_threads
 from . import reference_store
 
@@ -84,7 +85,7 @@ def measure_accuracy_only(
     u,  # project interface that owns the point bank and model builder
     args,  # parsed seed, local factor, optional custom inputs and output path
 ):
-    """Save one reduced-thread high-controls target vector, without timings."""
+    """Save one high-controls target vector, at any thread count, without timings."""
     factor = args.reference_only_local
     if not np.isfinite(factor) or factor < 4:
         raise ValueError("Accuracy-only local factor must be finite and at least 4")
@@ -107,8 +108,6 @@ def measure_accuracy_only(
         return
     configure_nmodels_threads(u=u)
     threads = int(u._cct.REQUIRED_OMP_THREADS)
-    if threads not in (1, 2):
-        raise ValueError("Accuracy-only reference requires one or two OpenMP threads")
     if threads == 1 and os.environ.get("COCOA_ACCURACY_ONLY_SINGLE_THREAD") != "1":
         raise ValueError("Single-thread reference mode was not enabled before project import")
     trial = deepcopy(info)
@@ -246,7 +245,7 @@ def refine(
                 saved["likelihood"] != like or saved["point_label"] != label or
                 saved["high_controls"] != high_local(expected_factor) or
                 saved["local_factor"] != expected_factor or
-                saved["omp_threads"] not in (1, 2) or saved["blas_threads"] != 1 or
+                saved["blas_threads"] != 1 or
                 saved["timings_measured"]):
             raise ValueError(f"Accuracy-only reference differs from the saved diagnosis: {directory}")
         with np.load(arrays, allow_pickle=False) as z:
@@ -269,9 +268,8 @@ def refine(
         external_second, finer_hashes, finer_metadata = read_accuracy_only(
             args.accuracy_only_finer, second_factor,
         )
-        if anchor_metadata["omp_threads"] != finer_metadata["omp_threads"]:
-            raise ValueError("Accuracy-only anchor and finer grid must use the same OpenMP count")
-        accuracy_only_threads = anchor_metadata["omp_threads"]
+        # accuracy only: the two grids may use different thread counts
+        accuracy_only_threads = finer_metadata["omp_threads"]
     else:
         second_factor = 2.0 * first_factor
         if configured_finer is not None:
@@ -315,9 +313,15 @@ def refine(
             "native_selection_sha256": _digest(native_table),
         }
         configure_nmodels_threads(u=u)
+        # the refinement times the reference, so it runs at the timing
+        # count, the count of the timed diagnosis it extends
         threads = int(u._cct.REQUIRED_OMP_THREADS)
-        if threads != 4 or old["omp_threads"] != 4 or old["blas_threads"] != 1:
-            raise ValueError("Require four OpenMP and one BLAS thread")
+        require_timing_threads(threads=threads)
+        if old["omp_threads"] != threads or old["blas_threads"] != 1:
+            raise ValueError(
+                f"The diagnosis was timed with {old['omp_threads']} OpenMP and "
+                f"{old['blas_threads']} BLAS threads, this run uses {threads} and 1: "
+                "timings of different thread counts do not mix; repeat the diagnosis")
     except Exception as exc:
         error = f"Cannot configure refinement threads: {type(exc).__name__}: {exc}"
     _check_rank_errors(mpi_comm=mpi_comm, error=error)
@@ -611,7 +615,7 @@ def refine(
     if root and unverified:
         print(f"Reference local×{factor:g}; independent finer-grid convergence unverified", flush=True)
     elif root:
-        method = f"accuracy-only at {accuracy_only_threads} OMP" if external_finer else "timed at 4 OMP"
+        method = f"accuracy-only at {accuracy_only_threads} OMP" if external_finer else f"timed at {threads} OMP"
         print(
             f"Reference local×{factor:g} stability Δχ²={drift:.6g}; "
             f"finer local×{finer_factor:g} {method}",
@@ -674,7 +678,7 @@ def refine(
         "finer_readback": None if unverified else finer[1],
         "node_count_per_rule": ceil(8192 * factor),
         "finer_node_count_per_rule": None if unverified else ceil(8192 * finer_factor),
-        "finer_omp_threads": None if unverified else accuracy_only_threads if external_finer else 4,
+        "finer_omp_threads": None if unverified else accuracy_only_threads if external_finer else threads,
         "finer_timing_measured": not unverified and finer[2] is not None,
         "cross_thread_anchor_delta_chi2": cross_thread_drift,
         "previous_local1_to_local4_delta_chi2": distance(vectors["reference"], reference[0]),

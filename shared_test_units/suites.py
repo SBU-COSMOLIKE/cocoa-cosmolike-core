@@ -26,7 +26,7 @@ import os
 import re
 import unittest
 
-from .baseline_yamls import stable_path, tests_output, tests_path
+from .baseline_yamls import run_tests_dir, stable_path, tests_output, tests_path
 
 from .projection_suites import (
     _interface,
@@ -2881,7 +2881,12 @@ def nonlinear_suite(
                 )
                 columns.append(scores)
             # Separate masks and probes retain independent, reusable records.
+            # In a run of run_end_to_end.sh (COCOA_TEST_RUN set) the tables
+            # go into the run folder, else into the project's chains/.
             chains = Path(u.TESTS_DIR).parent / "chains"
+            run = run_tests_dir()
+            if run is not None:
+                chains = Path(run).parent
             directory = chains / "nonlinear_comparison" / mask
             directory.mkdir(parents=True, exist_ok=True)
             path = directory / f"nonlinear_{example}.txt"

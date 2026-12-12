@@ -2013,6 +2013,10 @@ def _fom_accuracy_table(
     fractional change from the previous setting. The last row of a block
     carries the target's verdict: passed when every ratio of the block
     is finite and positive and the last change is below the tolerance.
+    A comment line above the column names records the selected Fisher
+    setting: the first setting above the ordinary one whose more accurate
+    settings change every target by less than the tolerance ("none" when
+    no setting before the last one qualifies).
 
     Arguments:
       stage_rows = list of (stage, controls, shifts, settings file);
@@ -2055,6 +2059,8 @@ def _fom_accuracy_table(
         )
         if mcmc["note"]:
             lines.append("# " + mcmc["note"])
+    # the selected-setting line goes here, above the column names
+    header_at = len(lines)
     lines.append(
         "\t".join(
             (
@@ -2075,6 +2081,8 @@ def _fom_accuracy_table(
         ),
     )
     failed = 0
+    # changes[i] = the fractional changes of every target at setting i
+    changes = [[] for _ in stage_rows]
     for label, (pair, _) in first["targets"].items():
         previous, valid = 1., True
         if mcmc is not None:
@@ -2126,6 +2134,7 @@ def _fom_accuracy_table(
                 )
             valid &= bool(np.isfinite(ratio) and 0. < ratio)
             change = ratio / previous - 1. if 0. < previous else np.nan
+            changes[index].append(change)
             verdict = "-"
             if index == len(stage_rows) - 1:
                 passed = valid and bool(np.isfinite(change)) and abs(change) < tolerance
@@ -2160,6 +2169,25 @@ def _fom_accuracy_table(
                 ),
             )
             previous = ratio
+    # The Fisher setting: the first setting above the ordinary (MCMC) one
+    # whose more accurate settings change every estimated FoM by less than
+    # the tolerance. The last setting has no setting above it to confirm
+    # it, so it is never selected.
+    selected = "none"
+    for index in range(1, len(stage_rows) - 1):
+        later = [change for row in changes[index + 1:] for change in row]
+        if all(np.isfinite(change) and abs(change) < tolerance for change in later):
+            stage = stage_rows[index][0]
+            selected = f"{stage_labels.get(stage, stage)} ({stage})"
+            break
+    ordinary = stage_labels.get(stage_rows[0][0], stage_rows[0][0])
+    text = (
+        f"selected Fisher setting: {selected}; the first setting above "
+        f"{ordinary} whose more accurate settings change every estimated FoM "
+        f"by less than {tolerance}"
+    )
+    lines.insert(header_at, "# " + text)
+    print(text, flush=True)
     if first["note"]:
         print(first["note"], flush=True)
     if mcmc is not None and mcmc["note"]:

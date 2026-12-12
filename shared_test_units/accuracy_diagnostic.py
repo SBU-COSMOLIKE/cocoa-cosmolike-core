@@ -34,7 +34,7 @@ from time import perf_counter
 import numpy as np
 
 from .baseline_yamls import tests_path
-from .common import HIGH_ACCURACY_CAMB_EXTRA_ARGS
+from .common import HIGH_ACCURACY_CAMB_EXTRA_ARGS, TIMING_OMP_THREADS, require_timing_threads
 from .freeze import configure_nmodels_threads
 from .projection_suites import _check_native_threads, _interface, _masked_vector_fn
 from .suites import nmodels_current_info, nmodels_draw, nmodels_focused_points
@@ -774,7 +774,8 @@ def diagnostic_receipt_parts(
                            native selection), the seed, the local factors
                            of the refinement and the limit.
     Test scripts, thread counts and timings are not parts: they change no
-    computed number.
+    computed number. check_diagnostic_receipt compares the thread count of
+    the published times separately.
 
     Arguments:
       u = the project's cocoa_test_utils module.
@@ -849,7 +850,8 @@ def check_diagnostic_receipt(
 
     Returns:
       0. The printed line is "cost receipt: match" when every part of the
-      receipt equals today's, else "cost receipt: repeat: <reason>".
+      receipt equals today's and the published times were measured at the
+      timing thread count, else "cost receipt: repeat: <reason>".
     """
     path = Path(published) / RECEIPT_NAME
     if not path.is_file():
@@ -865,7 +867,12 @@ def check_diagnostic_receipt(
     for name in sorted(set(saved) | set(today)):
         if saved.get(name) != today.get(name):
             differing.append(name)
-    if differing:
+    # the published times are reused only at the timing thread count
+    timed = json.loads((Path(published) / "diagnostic.json").read_text())["omp_threads"]
+    if str(timed) != TIMING_OMP_THREADS:
+        print(f"cost receipt: repeat: the published times use {timed} OpenMP threads, "
+              f"the timing count is {TIMING_OMP_THREADS}", flush=True)
+    elif differing:
         print(f"cost receipt: repeat: these parts differ from {path}: "
               f"{', '.join(differing)}", flush=True)
     else:
@@ -1124,6 +1131,8 @@ def _main(u, argv, *, mpi_comm=None):
             print(f"  {shown}: {changes}")
     if args.dry_run:
         return
+    # the diagnosis measures times: it runs at the timing thread count
+    require_timing_threads(threads=threads)
 
     output = args.output.resolve()
     error = None
