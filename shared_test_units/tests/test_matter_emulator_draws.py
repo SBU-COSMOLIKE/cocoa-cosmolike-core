@@ -14,7 +14,13 @@ interface), so they run in seconds:
   - test_nmodels_current_info_keeps_example_settings: the ordinary side
     of the current-prior N-models check is the example as its samplers
     run it (its CAMB settings and its IA model); only the pushed side
-    adds the high-accuracy settings, never lowering a CAMB control.
+    adds the high-accuracy settings, never lowering a CAMB control;
+  - test_gaussian_prior_draws: the parameters with Gaussian priors are
+    drawn from those priors (truncnorm bounds and hard cuts kept), the
+    same seed gives the same values and the other values stay;
+  - test_stress_point_table_gaussian_record: the reader of the broad
+    N-models table redraws a table's Gaussian-prior columns from the row
+    seeds and refuses a changed one.
 
 Run this file with pytest from the activated Cocoa environment.
 """
@@ -590,4 +596,88 @@ def test_stress_point_table_sigma8_record(tmp_path, change):
         assert len(points) == 50 and sum(held) == 25
         return
     with pytest.raises(ValueError, match="source record|sigma8 record"):
+        _nmodels_table_points(**args)
+
+
+def test_gaussian_prior_draws():
+    """Draw only the Gaussian-prior parameters, reproducibly, inside every bound."""
+    from shared_test_units.common import draw_gaussian_prior_values
+
+    info = {"params": {
+        "omegam": {"prior": {"min": 0.1, "max": 0.5}},
+        "shift": {"prior": {"dist": "norm", "loc": 0.01, "scale": 0.002}},
+        "calibration": {"prior": {"dist": "truncnorm", "loc": 0., "scale": 0.005,
+                                  "min": -0.004, "max": 0.004}},
+        "cut": {"prior": {"dist": "norm", "loc": 0., "scale": 1.}},
+    }, "prior": {"cut_positive": "lambda cut: 0. if cut > 0. else -np.inf"}}
+    point = {"omegam": 0.3, "shift": 0.01, "calibration": 0., "cut": 0.5}
+    rows = []
+    for seed in range(400):
+        drawn = draw_gaussian_prior_values(info=info, point=point, seed=seed)
+        assert 0.3 == drawn["omegam"]
+        assert drawn == draw_gaussian_prior_values(info=info, point=point, seed=seed)
+        rows.append([drawn["shift"], drawn["calibration"], drawn["cut"]])
+    rows = np.array(rows)
+    assert 0.01 == point["shift"]  # the input point is not changed
+    assert abs(rows[:, 0].mean() - 0.01) < 0.0005
+    assert 0.0017 < rows[:, 0].std() < 0.0023
+    assert np.all(np.abs(rows[:, 1]) <= 0.004)
+    assert np.all(rows[:, 2] > 0.)
+    assert len(np.unique(rows[:, 0])) == len(rows)
+
+
+@pytest.mark.parametrize("change", ["none", "value", "seed"])
+def test_stress_point_table_gaussian_record(tmp_path, change):
+    """Accept Gaussian-prior columns drawn from the row seeds; refuse others."""
+    from shared_test_units.common import draw_gaussian_prior_values, sha256_of
+    from shared_test_units.suites import _nmodels_table_points
+
+    slots = np.arange(50)
+    info = {"params": {
+        "omegam": {"prior": {"min": 0.1, "max": 0.5}},
+        "ns": {"prior": {"min": 0.87, "max": 1.07}},
+        "shift": {"prior": {"dist": "norm", "loc": 0.01, "scale": 0.002}},
+    }}
+    names = ["omegam", "ns", "shift"]
+    seeds = 137 + slots
+    values = np.tile([0.3, 0.96, 0.01], (50, 1))
+    for slot in slots:
+        point = dict(zip(names, values[slot]))
+        drawn = draw_gaussian_prior_values(info=info, point=point, seed=int(seeds[slot]))
+        values[slot] = [drawn[name] for name in names]
+    if change == "value":
+        values[3, 2] += 1e-6
+    record = {
+        "names": names,
+        "values": values,
+        "held": slots % 2 == 1,
+        "source_rows": slots,
+        "original_seeds": 137 + slots,
+        "seeds": seeds,
+        "replacement": seeds != 137 + slots,
+        "source_sha256": "a" * 64,
+        "source_revision": "b" * 40,
+        "gaussian_names": np.array(["shift"]),
+    }
+    if change == "seed":
+        record["seeds"] = seeds.copy()
+        record["seeds"][0] = 187
+        record["original_seeds"] = 137 + slots
+        record["replacement"] = record["seeds"] != 137 + slots
+    path = tmp_path / "points.npz"
+    np.savez(file=path, **record)
+    args = {
+        "path": path,
+        "expected_hash": sha256_of(path),
+        "info": info,
+        "fiducial": {"omegam": 0.3, "ns": 0.96, "shift": 0.01},
+        "hold": ("omegam",),
+        "amplitude_cut": None,
+    }
+    if change == "none":
+        points, held = _nmodels_table_points(**args)
+        assert len(points) == 50 and sum(held) == 25
+        assert len(np.unique(values[:, 2])) == 50
+        return
+    with pytest.raises(ValueError, match="Gaussian-prior values"):
         _nmodels_table_points(**args)

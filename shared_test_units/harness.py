@@ -1604,6 +1604,13 @@ class CocoaTestHarness:
         # sides can be compared and subtracted; set(point) takes the
         # dictionary's KEYS
         sampled = set(model.parameterization.sampled_params())
+        if tatt:
+            # a TATT trial that samples the TATT coefficients
+            # (projection_suites._open_tatt_coefficients) starts at
+            # their TATT_POINT values
+            for name, value in self.tatt_point.items():
+                if name in sampled and name not in point:
+                    point[name] = value
         if sampled != set(point):
             # sampled - set(point) = names only the model has; the
             # reversed difference = names only the point has;

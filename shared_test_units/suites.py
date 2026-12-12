@@ -403,6 +403,34 @@ def nmodels_current_info(
     return update_info(info), fiducial
 
 
+def tatt_current_info(
+    u,  # the project's cocoa_test_utils module (TATT_POINT, TATT_PRIORS)
+    example,  # an EXAMPLES key whose provenance names the evaluation YAML
+):
+    """Return the example's evaluation with TATT and its three TATT coefficients free.
+
+    The TATT variant of an example: IA_model 1, and the coefficients
+    of u.TATT_PRIORS (the TATT-only amplitudes and the source-density
+    weighting, which an NLA example fixes) sampled with those priors
+    and centered at u.TATT_POINT. The TATT Fisher summary and the TATT
+    focused draws read this configuration.
+
+    Arguments:
+      u = the project's cocoa_test_utils module.
+      example = an EXAMPLES key whose provenance names the evaluation YAML.
+
+    Returns:
+      (info, fiducial) as nmodels_current_info.
+    """
+    info, fiducial = nmodels_current_info(u=u, example=example)
+    info["likelihood"][u.EXAMPLES[example]["likelihood"]]["IA_model"] = 1
+    for name, prior in u.TATT_PRIORS.items():
+        latex = info["params"][name].get("latex", name)
+        info["params"][name] = {"prior": dict(prior), "latex": latex}
+        fiducial[name] = u.TATT_POINT[name]
+    return info, fiducial
+
+
 def _check_nmodels_sigma8_record(
     table,  # the open N-models table (numpy NpzFile)
     seeds,  # its seeds, one per slot
@@ -468,6 +496,11 @@ def _nmodels_table_points(
     it skipped form the next contiguous run of seeds, in slot order, and
     every recorded sigma8 lies inside sigma8_window. A table without the
     record keeps the check above alone.
+
+    A table with a Gaussian-prior record (write_nmodels_gaussian_rows)
+    names its Gaussian-prior columns in gaussian_names; every row must
+    come back bit for bit from draw_gaussian_prior_values with its row
+    seed and the current priors.
     """
     import hashlib
     import io
@@ -479,6 +512,7 @@ def _nmodels_table_points(
     from .common import (
         NMODELS_COUNT,
         RANDOM_MODEL_SEED,
+        draw_gaussian_prior_values,
         held_parameter,
         largest_amplitude_ratio,
     )
@@ -527,6 +561,7 @@ def _nmodels_table_points(
                 first=RANDOM_MODEL_SEED + NMODELS_COUNT + int(replaced.sum()),
                 path=path,
             )
+        gaussian_record = "gaussian_names" in table.files
 
     points = []
     for index, row in enumerate(values):
@@ -543,6 +578,12 @@ def _nmodels_table_points(
                 point[name] != fiducial[name] for name in names
                 if held_parameter(name, hold)):
             raise ValueError(f"Row {index + 1} changed a held parameter in {path}")
+        # the Gaussian-prior values come back from the row seed; the
+        # other values are copied by the redraw
+        if gaussian_record and point != draw_gaussian_prior_values(
+                info=info, point=point, seed=int(seeds[index]), prior=prior):
+            raise ValueError(f"Row {index + 1}: the Gaussian-prior values do not "
+                             f"come back from seed {seeds[index]} in {path}")
         points.append(point)
     return points, held.tolist()
 
@@ -731,6 +772,107 @@ def write_nmodels_sigma8_rows(
     return digest
 
 
+def write_nmodels_gaussian_rows(
+    u,  # the project's cocoa_test_utils module
+    example,  # a key of u.NMODELS_POINT_TABLES
+    output=None,  # None: the table in tests/ and its pin; a path: that file only
+):
+    """Draw the Gaussian-prior columns of the broad N-models table; no model runs.
+
+    The pinned table (NMODELS_POINT_TABLES) kept the parameters with
+    Gaussian priors (the shear calibrations and the photo-z shifts) at
+    the fiducial point. This step draws them from the priors of the
+    example yaml (nmodels_current_info), row by row, with the row seed
+    (common.draw_gaussian_prior_values). Every other column, the seeds
+    and the records stay as they are: the sigma8 window, the amplitude
+    cut and the held parameters do not depend on these parameters.
+
+    The new table adds gaussian_names (the drawn columns) and
+    gaussian_yaml; its reader (_nmodels_table_points) draws every row
+    again and compares.
+
+    Arguments:
+      u = the project's cocoa_test_utils module.
+      example = a key of u.NMODELS_POINT_TABLES.
+      output = None writes the table in tests/ (the run's copy in a test
+               run) and its pin; a path writes that file only and prints
+               its digest (dry runs).
+
+    Returns:
+      the SHA-256 digest of the new table (str).
+
+    Raises:
+      ValueError when the table already holds a Gaussian-prior record,
+      or when the example samples no parameter with a Gaussian prior.
+    """
+    import hashlib
+
+    import numpy as np
+    from cobaya.parameterization import Parameterization
+    from cobaya.prior import Prior
+
+    from .common import draw_gaussian_prior_values, save_npz_deterministic
+
+    # Step 1: the pinned table, checked by its reader.
+    filename, expected_hash = u.NMODELS_POINT_TABLES[example]
+    path = tests_path(u, filename)
+    info, fiducial = nmodels_current_info(u=u, example=example)
+    points, _ = _nmodels_table_points(
+        path=path,
+        expected_hash=expected_hash,
+        info=info,
+        fiducial=fiducial,
+        hold=getattr(u, "NMODELS_HOLD", None),
+        amplitude_cut=getattr(u, "NMODELS_AMPLITUDE_CUT", None),
+    )
+    with np.load(path, allow_pickle=False) as saved:
+        table = {name: saved[name] for name in saved.files}
+    if "gaussian_names" in table:
+        raise ValueError(f"{path} already holds a Gaussian-prior record.")
+    names = table["names"].tolist()
+    seeds = table["seeds"]
+
+    # Step 2: the Gaussian-prior columns of every row, from its row seed.
+    prior = Prior(
+        parameterization=Parameterization(info_params=info["params"]),
+        info_prior=info.get("prior"),
+    )
+    values = table["values"].copy()
+    for slot, point in enumerate(points):
+        drawn = draw_gaussian_prior_values(info=info, point=point,
+                                           seed=int(seeds[slot]), prior=prior)
+        values[slot] = [drawn[name] for name in names]
+    changed = np.any(values != table["values"], axis=0)
+    gaussian_names = [name for name, moved in zip(names, changed) if moved]
+    if not gaussian_names:
+        raise ValueError(f"{example} samples no parameter with a Gaussian prior.")
+
+    # Step 3: the new table and its pin.
+    table.update({
+        "values": values,
+        "gaussian_names": np.array(gaussian_names),
+        "gaussian_yaml": np.array(u.EXAMPLES[example]["provenance"]),
+        "proposal": np.array(
+            str(table["proposal"]) + " Then every parameter with a Gaussian prior "
+            "was drawn from that prior of the example yaml, row by row, with "
+            "numpy default_rng([row seed, 3]); the other columns stay as they are."),
+    })
+    destination = tests_output(u, filename) if output is None else str(output)
+    os.makedirs(os.path.dirname(os.path.abspath(destination)), exist_ok=True)
+    save_npz_deterministic(path=destination, arrays=table)
+    digest = hashlib.sha256(open(destination, "rb").read()).hexdigest()
+    print(f"N-models {example}: drew {len(gaussian_names)} Gaussian-prior columns "
+          f"in {len(points)} rows; wrote {destination} (SHA-256 {digest})", flush=True)
+    if output is None:
+        write_pin = getattr(u, "write_focused_pin", None)
+        if write_pin is None:
+            print("Pin the new digest in NMODELS_POINT_TABLES of cocoa_test_utils.py.",
+                  flush=True)
+        else:
+            write_pin(filename, digest)
+    return digest
+
+
 def _nmodels_focused_check_row(
     prior,  # Cobaya Prior of the current example
     order,  # column of each prior.params name in the table order
@@ -779,6 +921,7 @@ def write_nmodels_fisher_summary(
     example,  # a key of u.EXAMPLES (N-models or native focused draw)
     fisher_path,  # fisher.npz of a Fisher calculation at the example's fiducial
     output,  # JSON file receiving the summary
+    tatt=False,  # True: the TATT variant of the example (tatt_current_info)
 ):
     """Save the small Fisher summary that defines a focused LCDM region.
 
@@ -802,6 +945,8 @@ def write_nmodels_fisher_summary(
       fisher_path = path of the Fisher archive (keys names, center,
                     lower, upper and fisher or fisher_fine).
       output = path of the JSON summary to write.
+      tatt = True for a TATT Fisher: the sampled parameters are those of
+             the TATT variant of the example (tatt_current_info).
 
     Returns:
       the SHA-256 digest of the written summary (str).
@@ -821,7 +966,10 @@ def write_nmodels_fisher_summary(
     from .common import cocoa_relative_path
 
     fisher_path = Path(fisher_path)
-    info, center = nmodels_current_info(u=u, example=example)
+    if tatt:
+        info, center = tatt_current_info(u=u, example=example)
+    else:
+        info, center = nmodels_current_info(u=u, example=example)
     prior = Prior(
         parameterization=Parameterization(info_params=info["params"]),
         info_prior=info.get("prior"),
@@ -881,6 +1029,7 @@ def write_nmodels_fisher_summary(
                      else float(fisher_upper[column]))
     summary = {
         "example": example,
+        "ia_model": "tatt" if tatt else "nla",
         "names": names,
         "center": fisher_center[columns].tolist(),
         "matrix_kind": "precision",
@@ -910,6 +1059,7 @@ def _focused_fisher_draw(
     example,  # a key of u.EXAMPLES whose Evaluate yaml the summary describes
     summary_path,  # Fisher summary JSON (write_nmodels_fisher_summary)
     seed,  # seed of the Gaussian proposals
+    tatt=False,  # True: the TATT variant of the example (tatt_current_info)
 ):
     """Draw 13 inner and 12 shell rows of an example from its Fisher summary.
 
@@ -927,6 +1077,7 @@ def _focused_fisher_draw(
       example = a key of u.EXAMPLES.
       summary_path = the summary JSON (pathlib.Path).
       seed = integer seed of the proposals.
+      tatt = True for a TATT summary (tatt_current_info).
 
     Returns:
       dict with "summary" (the JSON), "names", "values" (25 rows),
@@ -946,7 +1097,12 @@ def _focused_fisher_draw(
     from .common import draw_focused_rows
 
     summary = json.loads(summary_path.read_text())
-    info, center = nmodels_current_info(u=u, example=example)
+    if tatt:
+        info, center = tatt_current_info(u=u, example=example)
+    else:
+        info, center = nmodels_current_info(u=u, example=example)
+    if summary.get("ia_model", "nla") != ("tatt" if tatt else "nla"):
+        raise ValueError(f"{summary_path} is not the {'TATT' if tatt else 'NLA'} summary.")
     prior = Prior(
         parameterization=Parameterization(info_params=info["params"]),
         info_prior=info.get("prior"),
@@ -1209,6 +1365,15 @@ def write_native_focused_table(
     (nla_extra_json, tatt_extra_json), as in the E5 focused tables; the
     reader requires the frozen model to fix them at these values.
 
+    A project with TATT focused points (u.NATIVE_FOCUSED_TATT) gets a
+    second set of 25 rows for its TATT variants, drawn with the same
+    seed from the example's TATT Fisher summary (TATT coefficients
+    free, tatt_current_info): tatt_names, tatt_values, tatt_center,
+    tatt_fisher_precision, tatt_inner, tatt_mahalanobis2 and the
+    summary's path and digest. Then no TATT coefficient is fixed
+    (tatt_extra_json is empty). The reader draws these rows again from
+    the pinned summary.
+
     Arguments:
       u = the project's cocoa_test_utils module.
       example = a key of u.EXAMPLES with a frozen configuration.
@@ -1254,8 +1419,13 @@ def write_native_focused_table(
 
     # Step 2: the TATT coefficients outside the table, as the frozen
     # model fixes them under NLA (tatt False) and TATT (tatt True).
+    tatt_focused = getattr(u, "NATIVE_FOCUSED_TATT", {}).get(example)
     extras = {}
     for tatt in (False, True):
+        if tatt and tatt_focused is not None:
+            # the TATT rows below carry every TATT coefficient
+            extras[tatt] = {}
+            continue
         info = u.load_frozen_info(example=example, tatt=tatt)
         values = {}
         for name in u.TATT_POINT:
@@ -1297,6 +1467,34 @@ def write_native_focused_table(
         "fisher_path": np.array(summary["provenance"]["source"]),
         "fisher_sha256": np.array(summary["provenance"]["source_sha256"]),
     }
+    if tatt_focused is not None:
+        # Step 3b: the TATT rows, from the pinned TATT Fisher summary
+        tatt_summary = Path(u.test_input(tatt_focused))
+        if not tatt_summary.is_file() or u.sha256_of(tatt_summary) != u.focused_pin(tatt_focused):
+            raise ValueError(
+                f"{tatt_summary} is missing or differs from its pin; compute the TATT "
+                "Fisher first (fisher_region.py compute --kind nmodels --model tatt).")
+        tatt_region = _focused_fisher_draw(
+            u=u,
+            example=example,
+            summary_path=tatt_summary,
+            seed=seed,
+            tatt=True,
+        )
+        record.update({
+            "tatt_names": np.array(tatt_region["names"]),
+            "tatt_values": tatt_region["values"],
+            "tatt_center": tatt_region["center"],
+            "tatt_fisher_precision": tatt_region["precision"],
+            "tatt_inner": np.array(tatt_region["drawn"]["inner"], dtype=bool),
+            "tatt_mahalanobis2": tatt_region["mahalanobis2"],
+            "tatt_proposal_indices": np.array(tatt_region["drawn"]["proposal_indices"],
+                                              dtype=np.int64),
+            "tatt_summary_path": np.array(cocoa_relative_path(
+                path=stable_path(tatt_summary),
+                tests_dir=os.path.realpath(u.TESTS_DIR))),
+            "tatt_summary_sha256": np.array(u.sha256_of(tatt_summary)),
+        })
     old = focused_table_digest(output) if output.is_file() else "none"
     output.parent.mkdir(parents=True, exist_ok=True)
     save_npz_deterministic(path=output, arrays=record)

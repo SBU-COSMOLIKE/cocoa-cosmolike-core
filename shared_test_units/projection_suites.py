@@ -4147,6 +4147,30 @@ def _check_native_threads(
         raise RuntimeError(f"Expected one thread per BLAS pool, observed {blas}.")
 
 
+def _open_tatt_coefficients(
+    u,  # project test inputs (TATT_PRIORS, when the project declares it)
+    info,  # Cobaya input of a frozen TATT configuration, changed in place
+):
+    """Sample the TATT coefficients that a frozen TATT configuration fixes.
+
+    A project that declares TATT_PRIORS ({name: prior block}) evaluates
+    its TATT variants at TATT points: every TATT coefficient of the
+    point is used, never the fixed value of the frozen configuration.
+    Each name of TATT_PRIORS becomes a sampled parameter with that prior.
+    A project without TATT_PRIORS keeps its configuration as it is.
+
+    Returns:
+      True when the coefficients were opened, else False.
+    """
+    priors = getattr(u, "TATT_PRIORS", None)
+    if not priors:
+        return False
+    for name, prior in priors.items():
+        latex = info["params"][name].get("latex", name)
+        info["params"][name] = {"prior": dict(prior), "latex": latex}
+    return True
+
+
 def _native_trial_info(
     u,  # project test inputs and native interface
     config,  # example key and intrinsic-alignment model of this family
@@ -4191,6 +4215,9 @@ def _native_trial_info(
             example=example,
             tatt=config["tatt"],
         )
+        if config["tatt"]:
+            # the TATT coefficients come from each point (TATT_PRIORS)
+            _open_tatt_coefficients(u=u, info=info)
     else:
         info = deepcopy(inputs[0])
     arguments = info["theory"]["camb"]["extra_args"]
@@ -6254,7 +6281,10 @@ def _focused_native_table_inputs(
       4. every row passes the frozen prior (hard cuts included);
       5. the TATT coefficients outside the table (nla_extra_json or
          tatt_extra_json) are fixed by the frozen configuration of this
-         IA model at the saved values;
+         IA model at the saved values. A project with TATT_PRIORS reads
+         the TATT rows of the table for a TATT family (tatt_names,
+         tatt_values: drawn from the TATT Fisher, every TATT coefficient
+         free), and refuses a table without them;
       6. every non-native control of the trial model (the frozen
          configuration with the class yaml's non-Limber cap and early
          exits, _native_trial_info) equals the MCMC example's
@@ -6292,6 +6322,7 @@ def _focused_native_table_inputs(
     case = u.EXAMPLES[example]
     like = case["likelihood"]
     info = u.load_frozen_info(example=example, tatt=config["tatt"])
+    tatt_rows = config["tatt"] and _open_tatt_coefficients(u=u, info=info)
     prior = Prior(
         parameterization=Parameterization(info_params=info["params"]),
         info_prior=info.get("prior"),
@@ -6300,14 +6331,23 @@ def _focused_native_table_inputs(
     extra_key = "nla_extra_json"
     if config["tatt"]:
         extra_key = "tatt_extra_json"
+    # the TATT rows: TATT_POINT is the center of the TATT Fisher
+    prefix = ""
+    if tatt_rows:
+        prefix = "tatt_"
+        fiducial.update(u.TATT_POINT)
     with np.load(table, allow_pickle=False) as saved:
+        if tatt_rows and "tatt_names" not in saved.files:
+            raise ValueError(
+                f"{table} has no TATT rows; the TATT variants need focused points "
+                "from the TATT Fisher (fisher_region.py draw --tables native).")
         saved_example = saved["example"].item()
-        names = saved["names"].tolist()
-        values = saved["values"]
-        indices = saved["proposal_indices"]
-        center = saved["center"]
-        precision = saved["fisher_precision"]
-        inner = saved["inner"]
+        names = saved[prefix + "names"].tolist()
+        values = saved[prefix + "values"]
+        indices = saved[prefix + "proposal_indices"]
+        center = saved[prefix + "center"]
+        precision = saved[prefix + "fisher_precision"]
+        inner = saved[prefix + "inner"]
         extras = json.loads(saved[extra_key].item())
 
     # Step 2: the table belongs to this frozen example
@@ -7102,7 +7142,8 @@ def search_native_integration_cost(
             print("# broad TATT uses every saved coordinate", file=stream)
         else:
             print("# TATT coefficients outside the table: the frozen "
-                  "configuration of each IA model", file=stream)
+                  "configuration of each IA model, or the TATT rows of the "
+                  "table (TATT_PRIORS)", file=stream)
         print(
             "# family L ss gs gg native_mean_first10_s max_focused max_broad",
             file=stream,

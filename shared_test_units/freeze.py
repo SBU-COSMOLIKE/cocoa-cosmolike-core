@@ -1025,6 +1025,12 @@ def freeze_main(
           (NMODELS_POINT_TABLES) whose CAMB sigma8 lies outside
           SIGMA8_WINDOW with the next fresh seeds inside it, and pin the
           new table (suites.write_nmodels_sigma8_rows); only CAMB runs;
+      --draw-nmodels-gaussians example [--output PATH]
+          draw the Gaussian-prior columns of the broad N-models input
+          table (NMODELS_POINT_TABLES) from the priors of the example
+          yaml, with each row's seed, and pin the new table
+          (suites.write_nmodels_gaussian_rows); --output PATH writes
+          PATH only, without a pin; no model runs;
       --nmodels-focused example [--mpi]
           add the separate pushed vectors for the saved Fisher-region draws.
           With MPI each rank evaluates different points and rank zero writes
@@ -1222,6 +1228,25 @@ def freeze_main(
         if example not in getattr(u, "NMODELS_POINT_TABLES", {}):
             raise ValueError(f"No broad N-models input table declared for {example}")
         write_nmodels_sigma8_rows(u=u, example=example)
+        return 0
+    if "--draw-nmodels-gaussians" in sys.argv:
+        # the broad N-models table: the Gaussian-prior columns drawn from
+        # their priors with each row's seed (no model runs)
+        from .suites import write_nmodels_gaussian_rows
+
+        position = sys.argv.index("--draw-nmodels-gaussians")
+        if position + 1 == len(sys.argv):
+            raise ValueError("--draw-nmodels-gaussians requires an example name")
+        example = sys.argv[position + 1]
+        if example not in getattr(u, "NMODELS_POINT_TABLES", {}):
+            raise ValueError(f"No broad N-models input table declared for {example}")
+        output = None
+        if "--output" in sys.argv:
+            output_position = sys.argv.index("--output")
+            if output_position + 1 == len(sys.argv):
+                raise ValueError("--output requires a file path")
+            output = sys.argv[output_position + 1]
+        write_nmodels_gaussian_rows(u=u, example=example, output=output)
         return 0
     if "--replay-focused-draws" in sys.argv:
         from .suites import nmodels_focused_points

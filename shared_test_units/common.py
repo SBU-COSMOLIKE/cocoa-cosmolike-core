@@ -1578,6 +1578,80 @@ def draw_nmodels_prior_rows(
     return names, values
 
 
+# The stream of the Gaussian-prior draws of a point drawn from seed s:
+# numpy.random.default_rng([s, GAUSSIAN_PRIOR_STREAM]). A list seed gives
+# a stream different from the integer seed s (the draw of the other
+# parameters) and from the list seeds [s, 1, k] and [s, 2] of the
+# emulator draws, so the new draws leave every other column as it was.
+GAUSSIAN_PRIOR_STREAM = 3
+
+
+def draw_gaussian_prior_values(
+    info,  # resolved Cobaya configuration with its params and prior blocks
+    point,  # {sampled name: value} with every sampled parameter
+    seed,  # integer seed of the point (its row seed)
+    prior=None,  # the cobaya Prior of info; None builds it
+):
+    """Return a copy of point with the Gaussian-prior parameters drawn from their priors.
+
+    A parameter has a Gaussian prior when its prior block names dist norm
+    or truncnorm (the shear calibrations and the photo-z shifts). Each
+    one is drawn from the scipy distribution Cobaya builds from that
+    block, so a truncnorm keeps its min and max. The other values of
+    point are kept. A draw outside the joint hard cuts of the prior
+    block is redrawn from the same generator.
+
+    Arguments:
+      info = resolved Cobaya configuration with its params and prior blocks.
+      point = {sampled name: value} with every sampled parameter.
+      seed = integer seed of the point; the draws use the generator
+             numpy.random.default_rng([seed, GAUSSIAN_PRIOR_STREAM]).
+      prior = the cobaya Prior of info, built once by a caller that draws
+              many points (Cobaya prints notes at every build); None
+              builds it here.
+
+    Returns:
+      a new {name: value} dictionary.
+
+    Raises:
+      ValueError when no draw passes the hard cuts in NMODELS_MAX_DRAWS draws.
+    """
+    import numpy as np
+    from cobaya.parameterization import Parameterization
+    from cobaya.prior import Prior
+    from cobaya.tools import get_scipy_1d_pdf
+
+    # Step 1: the Gaussian-prior names, in sorted order (the order the
+    # generator is consumed in), and their scipy distributions.
+    distributions = {}
+    for name in sorted(point):
+        specification = info["params"].get(name)
+        if not isinstance(specification, dict):
+            continue
+        prior_block = specification.get("prior")
+        if isinstance(prior_block, dict) and prior_block.get("dist") in ("norm", "truncnorm"):
+            # a copy: get_scipy_1d_pdf removes keys from its argument
+            distributions[name] = get_scipy_1d_pdf(dict(prior_block))
+
+    # Step 2: draw them; redraw while a hard cut rejects the point.
+    if prior is None:
+        prior = Prior(
+            parameterization=Parameterization(info_params=info["params"]),
+            info_prior=info.get("prior"),
+        )
+    rng = np.random.default_rng([int(seed), GAUSSIAN_PRIOR_STREAM])
+    drawn = dict(point)
+    for _ in range(NMODELS_MAX_DRAWS):
+        for name, distribution in distributions.items():
+            drawn[name] = float(distribution.rvs(random_state=rng))
+        row = np.array([drawn[name] for name in prior.params], dtype=float)
+        if np.isfinite(prior.logps(x=row)).all():
+            return drawn
+    raise ValueError(
+        f"No Gaussian-prior draw of seed {seed} passes the hard cuts of the prior.",
+    )
+
+
 # -----------------------------------------------------------------------------
 # The focused sample: 25 points near the Fisher center, in two groups
 # -----------------------------------------------------------------------------
@@ -2059,6 +2133,9 @@ def focused_table_digest(
 
     The payload text is the JSON of {"names": [...], "seed": int},
     followed by the values as little-endian float64 bytes in row order.
+    A table with TATT rows (tatt_names, tatt_values) adds the JSON of
+    {"tatt_names": [...]} and those values the same way; a table without
+    them keeps its digest.
 
     Arguments:
       path = path of the .npz table.
@@ -2074,10 +2151,17 @@ def focused_table_digest(
         names = table["names"].tolist()
         values = np.ascontiguousarray(table["values"], dtype="<f8")
         seed = int(table["seed"])
+        tatt = None
+        if "tatt_values" in table.files:
+            tatt = (table["tatt_names"].tolist(),
+                    np.ascontiguousarray(table["tatt_values"], dtype="<f8"))
     header = json.dumps({"names": names, "seed": seed}, sort_keys=True)
     hasher = hashlib.sha256()
     hasher.update(header.encode())
     hasher.update(values.tobytes())
+    if tatt is not None:
+        hasher.update(json.dumps({"tatt_names": tatt[0]}).encode())
+        hasher.update(tatt[1].tobytes())
     return hasher.hexdigest()
 
 
