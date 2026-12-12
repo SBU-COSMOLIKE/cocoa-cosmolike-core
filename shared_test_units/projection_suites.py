@@ -411,6 +411,44 @@ def photoz_conventions_suite(
                 "did not rebuild cleanly on the way back",
             )
 
+            # The record of the printed values, written after every
+            # assertion passed: photoz_conventions_<example>.json, in
+            # chains/test_records/ or, with --install-records, in
+            # tests/data_vector/figures/ (baseline_yamls.record_path)
+            import json
+
+            from .baseline_yamls import record_path
+
+            distances = {}
+            for (
+                tag,
+                _,
+                _,
+            ) in alternatives:
+                delta = results[tag][1] - dv_default
+                distances[tag] = float(delta @ icov @ delta)
+            # the project folder name, so the command carries no folder
+            # of the machine
+            project = os.path.basename(os.path.dirname(os.path.abspath(u.TESTS_DIR)))
+            record = {
+                "command": (f"python -m pytest -s -v projects/{project}/tests/data_vector/"
+                            f"test_photoz_conventions.py::{name}::test_photoz_conventions"),
+                "example": f"frozen {example}, NLA",
+                "openmp_threads": int(os.environ.get("OMP_NUM_THREADS", "0")),
+                "blas_threads": int(os.environ.get("OPENBLAS_NUM_THREADS", "0")),
+                "frozen_reference_chi2": float(self.reference[reference_key]),
+                "printed_default_chi2": round(float(chi2_default), 6),
+                "delta_chi2": distances,
+                "result": "passed",
+            }
+            path = record_path(
+                tests_dir=u.TESTS_DIR,
+                name=f"photoz_conventions_{example}.json",
+            )
+            with open(path, "w") as stream:
+                stream.write(json.dumps(record, indent=2) + "\n")
+            print(f"  wrote {path}", flush=True)
+
     TestPhotozConventions.__name__ = name
     TestPhotozConventions.__qualname__ = name
     return TestPhotozConventions

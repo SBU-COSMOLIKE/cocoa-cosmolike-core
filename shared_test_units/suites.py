@@ -2817,6 +2817,7 @@ def fastpt_sweep_suite(
         number,  # identifier used in the test report
         example,  # configuration key in the project examples
         label,  # description of the numerical sweep
+        index,  # position of this sweep in cases (its entry in the record)
     ):
         def test(self):
             # the conftest copies the --high command line option into
@@ -2857,13 +2858,91 @@ def fastpt_sweep_suite(
                     f"the comparison points ({setting}); limit "
                     f"{u.FASTPT_COMPARISON_TOLERANCE}",
             )
+            import numpy as np
+
+            # the record of the printed distances (write_sweep_record)
+            write_sweep_record(
+                example=example,
+                index=index,
+                entry={
+                    "test_number": number,
+                    "description": (f"{label}, TATT, camb/cosmolike {setting}, "
+                                    f"mask {mask}): CFASTPT vs FASTPT at 30 "
+                                    "hard-coded points"),
+                    "number_of_points": len(dchi2_low),
+                    "max_delta_chi2_default_grid": float(np.max(dchi2_low)),
+                    "median_delta_chi2_default_grid": float(np.median(dchi2_low)),
+                    "max_delta_chi2_refined_grid": float(np.max(dchi2_high)),
+                    "point_delta_chi2_default_grid": [float(v) for v in dchi2_low],
+                    "point_delta_chi2_refined_grid": [float(v) for v in dchi2_high],
+                },
+                high=high,
+                mask=mask,
+            )
         test.__name__ = method_name
         test.__doc__ = (f"{example}: cfastpt and FASTPT agree at the "
                         "30 IA points.\n        ")
         return test
 
-    for row in cases:
-        method = make_sweep(*row)
+    def write_sweep_record(
+        example,  # the key of u.EXAMPLES of the sweep (its CAMB block)
+        index,  # the position of the sweep in cases
+        entry,  # the sweep's distances and summary
+        high,  # True at the raised CAMB and CosmoLike settings
+        mask,  # the scale-cut mask of the sweep
+    ):
+        """Write one sweep into fastpt_grid_comparison.json.
+
+        The record holds one list of len(cases) entries per setting:
+        default_camb_and_cosmolike (--high=0) and raised_camb_and_cosmolike
+        (--high=1). Each sweep replaces its own entry and keeps the others,
+        so the two pytest invocations of the full comparison fill one
+        record. It goes to chains/test_records/ or, with --install-records,
+        to tests/data_vector/figures/ (baseline_yamls.record_path); a
+        record of another mask is started again. Only the frozen mask is
+        published.
+        """
+        import json
+
+        from .baseline_yamls import record_path
+
+        path = record_path(
+            tests_dir=u.TESTS_DIR,
+            name="fastpt_grid_comparison.json",
+        )
+        if "frozen" != mask:
+            path = path.replace(".json", f"_{mask}.json")
+        record = {}
+        if os.path.isfile(path):
+            with open(path) as stream:
+                record = json.load(stream)
+        if record.get("mask") != mask:
+            record = {}
+        camb = u.load_frozen_info(example, tatt=False)["theory"]["camb"]["extra_args"]
+        # the header: the project folder name, the sweep size and physics,
+        # and the thread counts of this invocation
+        project_dir = os.path.dirname(os.path.abspath(u.TESTS_DIR))
+        record["project"] = os.path.basename(project_dir)
+        record["number_of_points_per_probe"] = entry["number_of_points"]
+        record["mask"] = mask
+        record["nonlinear_model"] = camb.get("halofit_version")
+        record["nnu"] = camb.get("nnu")
+        record["standard_neutrino_neff"] = camb.get("standard_neutrino_neff")
+        record["omp_threads"] = int(os.environ.get("OMP_NUM_THREADS", "0"))
+        record["blas_threads"] = int(os.environ.get("OPENBLAS_NUM_THREADS", "0"))
+        section = "default_camb_and_cosmolike"
+        if high:
+            section = "raised_camb_and_cosmolike"
+        for key in ("default_camb_and_cosmolike", "raised_camb_and_cosmolike"):
+            if len(record.get(key, [])) != len(cases):
+                record[key] = [None] * len(cases)
+        record[section][index] = entry
+        with open(path, "w") as stream:
+            stream.write(json.dumps(record, indent=2) + "\n")
+        print(f"  wrote {path} ({section}, entry {index})", flush=True)
+
+    for index, row in enumerate(cases):
+        method = make_sweep(*row, index)
         setattr(
             TestFastptSweep,
             method.__name__,
@@ -3099,6 +3178,21 @@ def nonlinear_suite(
                 ),
             )
             print(f"Nonlinear comparison table: {path}", flush=True)
+            # With --install-records the table of the frozen mask is also
+            # published (tests/data_vector/figures/, or the run's copy),
+            # where the README links it and --redraw draws its figure
+            import shutil
+
+            from .baseline_yamls import INSTALL_RECORDS_VARIABLE, record_path
+
+            if ("frozen" == mask
+                    and "1" == os.environ.get(INSTALL_RECORDS_VARIABLE, "0")):
+                published = record_path(
+                    tests_dir=u.TESTS_DIR,
+                    name=path.name,
+                )
+                shutil.copyfile(path, published)
+                print(f"Installed {published}", flush=True)
         test.__name__ = method_name
         test.__doc__ = f"{advisory}: compare both HMCode2020 predictions with EE2."
         return test

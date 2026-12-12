@@ -76,6 +76,9 @@ WORKING_YAMLS_VARIABLE = "COCOA_TEST_YAMLS"
 # The environment variable naming the folder of a test run; its tests/
 # subfolder holds the run's copies of the published files.
 RUN_FOLDER_VARIABLE = "COCOA_TEST_RUN"
+# The environment variable of pytest's --install-records (conftest.py):
+# "1" makes the checks that save a record write the published copy.
+INSTALL_RECORDS_VARIABLE = "COCOA_TEST_INSTALL_RECORDS"
 # The two comment lines at the top of every copy; {source} is the
 # example's path relative to the project.
 HEADER = (
@@ -233,6 +236,41 @@ def test_output(
     target = os.path.join(run, relative)
     os.makedirs(os.path.dirname(target), exist_ok=True)
     return target
+
+
+def record_path(
+    tests_dir,  # the project's tests/ folder
+    name,  # the file name of the record, for example "fastpt_grid_comparison.json"
+):
+    """Return where a check writes the record of its printed values.
+
+    A few checks save the values they print in a record that the
+    data-vector guide links (tests/data_vector/figures/<name>). They
+    write the published copy only when the user asks for it with
+    pytest's --install-records (COCOA_TEST_INSTALL_RECORDS = "1"):
+    test_output(tests_dir, "data_vector/figures/<name>"), which is the
+    run's copy in a run of run_end_to_end.sh. Otherwise the record goes
+    to test_records/ of the project's chains/ folder (git does not track
+    it), or of the run folder in a run of run_end_to_end.sh.
+
+    Arguments:
+      tests_dir = the project's tests/ folder.
+      name = the file name of the record.
+
+    Returns:
+      the absolute path (str); its parent folder exists.
+    """
+    if "1" == os.environ.get(INSTALL_RECORDS_VARIABLE, "0"):
+        return test_output(tests_dir, os.path.join("data_vector", "figures", name))
+    # chains/ sits next to tests/ in the project; a run keeps its own
+    # records in its run folder (RUN/tests/ is inside it)
+    folder = os.path.join(os.path.dirname(os.path.abspath(str(tests_dir))), "chains")
+    run = run_tests_dir()
+    if run is not None:
+        folder = os.path.dirname(run)
+    folder = os.path.join(folder, "test_records")
+    os.makedirs(folder, exist_ok=True)
+    return os.path.join(folder, name)
 
 
 def stable_path(

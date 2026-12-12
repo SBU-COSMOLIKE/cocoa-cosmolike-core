@@ -4181,7 +4181,7 @@ def conftest_addoption(
     parser,  # pytest's option parser (supplied by pytest to the conftest hook)
     mask_choices=("frozen",),  # the mask names this project offers
 ):
-    """Register --high and --mask (the comparison sweeps' switches) and --yamls.
+    """Register --high, --mask, --install-records and --yamls.
 
     A project's conftest.py forwards pytest's option parser here.
     --high=0 (the default) runs the CFASTPT-vs-FASTPT sweeps at the
@@ -4195,9 +4195,12 @@ def conftest_addoption(
     yaml while they run read it from FOLDER, which has the layout of
     the project (the project folder itself tests the user's examples);
     without it they read the baseline copies, tests/baseline_yamls/.
-    The frozen-snapshot checks resolve their yamls when the project's
-    test utilities are imported, before this option is read, so they
-    keep the baseline copies.
+    --install-records makes the checks that save their printed values
+    (the photo-z conventions, the CFASTPT-vs-FASTPT sweeps, the
+    HMCode2020-vs-EE2 tables) write the published records
+    (baseline_yamls.record_path). The frozen-snapshot checks resolve
+    their yamls when the project's test utilities are imported, before
+    this option is read, so they keep the baseline copies.
 
     Arguments:
       parser       = pytest's option parser (supplied by pytest to
@@ -4241,6 +4244,17 @@ def conftest_addoption(
         pass
     try:
         parser.addoption(
+            "--install-records",
+            action="store_true",
+            default=False,
+            help="write the records of the checks that save their printed "
+                 "values into tests/data_vector/figures/ (in a run of "
+                 "run_end_to_end.sh, its copy); default chains/test_records/",
+        )
+    except ValueError:
+        pass
+    try:
+        parser.addoption(
             "--yamls",
             action="store",
             default=None,
@@ -4274,10 +4288,16 @@ def conftest_configure(config):
     Returns:
       nothing; the environment of this process gains the variables.
     """
-    from .baseline_yamls import WORKING_YAMLS_VARIABLE
+    from .baseline_yamls import INSTALL_RECORDS_VARIABLE, WORKING_YAMLS_VARIABLE
 
     os.environ["COCOA_FASTPT_HIGH"] = str(config.getoption("--high"))
     os.environ["COCOA_FASTPT_MASK"] = str(config.getoption("--mask"))
+    # "1" with --install-records: the checks that save a record write the
+    # published copy (baseline_yamls.record_path)
+    install = "0"
+    if config.getoption("--install-records"):
+        install = "1"
+    os.environ[INSTALL_RECORDS_VARIABLE] = install
     folder = config.getoption("--yamls")
     if folder is not None:
         os.environ[WORKING_YAMLS_VARIABLE] = os.path.abspath(folder)

@@ -362,6 +362,13 @@ def main(u, argv):
         action="store_true",
         help="Verify inputs without building EE2.",
     )
+    parser.add_argument(
+        "--install",
+        action="store_true",
+        help="With --ee2-benchmark, copy the published files into "
+             "tests/data_vector/figures/ee2_modifications/ (in a run of "
+             "run_end_to_end.sh, its copy).",
+    )
     args = parser.parse_args(argv)
     if args.redraw_ee2 is not None:
         print(redraw(args.redraw_ee2))
@@ -382,5 +389,48 @@ def main(u, argv):
         "boost_openmp_threads": [1, 4, 8],
         "blas_threads": 1,
     }, indent=2), flush=True)
+    if args.install and args.ee2_benchmark is None:
+        parser.error("--install needs --ee2-benchmark")
     if not args.dry_run:
         compare(u, args.ee2_benchmark.resolve())
+        if args.install:
+            install(u, args.ee2_benchmark.resolve())
+
+
+def install(u, directory):
+    """Copy the published files of a finished benchmark into the tests.
+
+    The data-vector guide links the timing table, the timing record, the
+    shear vectors and the figure of tests/data_vector/figures/
+    ee2_modifications/. baseline_yamls.test_output names that folder, or
+    its copy in a run of run_end_to_end.sh, so a run never writes tests/.
+
+    Arguments:
+      u = the project's test utilities (TESTS_DIR).
+      directory = the folder --ee2-benchmark wrote.
+
+    Returns:
+      nothing; prints each installed file.
+
+    Raises:
+      FileNotFoundError when the folder lacks one of the files.
+    """
+    import shutil
+
+    from .baseline_yamls import test_output
+
+    names = (
+        "ee2_speed.tsv",
+        "ee2_timing.json",
+        "ee2_predictions.npz",
+        "ee2_modifications.png",
+    )
+    # every file must exist before the first copy
+    for name in names:
+        if not (directory / name).is_file():
+            raise FileNotFoundError(f"{directory / name} is missing; rerun --ee2-benchmark")
+    for name in names:
+        target = test_output(u.TESTS_DIR, os.path.join("data_vector", "figures",
+                                                        "ee2_modifications", name))
+        shutil.copyfile(directory / name, target)
+        print(f"Installed {target}", flush=True)
