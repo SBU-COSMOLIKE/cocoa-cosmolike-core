@@ -1336,7 +1336,8 @@ class BiasStudy:
                 rows = []
                 for i in indices:
                     group = "broad" if 25 > i else "focused"
-                    print(f"[rank {rank}] {label} point {i} ({group})", flush=True)
+                    if 0 == rank:
+                        print(f"{label} point {i} ({group})", flush=True)
                     point = dict(zip(
                         names,
                         values[i],

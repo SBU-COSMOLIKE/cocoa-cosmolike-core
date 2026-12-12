@@ -41,6 +41,7 @@ from .common import (
     check_reference_focused_table,
     focused_table_digest,
     load_reference_focused_summary,
+    make_model,
     save_npz_deterministic,
     sha256_of,
 )
@@ -67,7 +68,7 @@ def redraw_e5_focused_tables(
     tatt_point,  # {name: value} of the extra TATT coordinates
     destination=None,  # folder receiving the tables; None writes into reference
     seed=E5_FOCUSED_SEED,  # seed of the Gaussian proposals
-    get_model=None,  # Cobaya model constructor; None uses cobaya.model.get_model
+    get_model=None,  # Cobaya model constructor; None uses make_model
 ):
     """Redraw the four focused tables of one E5 reference folder.
 
@@ -117,7 +118,7 @@ def redraw_e5_focused_tables(
     from tempfile import TemporaryDirectory
 
     if get_model is None:
-        from cobaya.model import get_model
+        get_model = make_model
 
     project = Path(project)
     reference = Path(reference)
@@ -162,7 +163,7 @@ def redraw_e5_focused_tables(
     if sigma8_window is not None:
         settings = copy.deepcopy(info)
         settings["likelihood"][likelihood_name]["use_emulator"] = 0
-        model = get_model(info_or_yaml_or_file=settings)
+        model = get_model(settings)
         if "sigma8" not in model.parameterization.derived_params():
             model.close()
             raise ValueError("The sigma8 window needs sigma8 as a derived parameter.")

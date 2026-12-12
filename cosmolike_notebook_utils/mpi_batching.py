@@ -168,9 +168,10 @@ def run_owned_jobs(
     Job k runs on the rank task_owners gives it: k mod N (N = the number of
     ranks), the last job on the last rank. Every rank computes the same
     owner list from the same job list, so no message is needed to agree on
-    who runs what. Each rank evaluates its jobs in list order and prints the
-    time of each; comm.gather then sends every rank's {job: result} dict to
-    rank 0, which merges them. With one rank (plain python, or mpirun -n 1)
+    who runs what. Each rank evaluates its jobs in list order; only rank 0
+    prints the time of each of its own jobs (the progress lines), so the
+    output does not grow with the rank count. comm.gather then sends every
+    rank's {job: result} dict to rank 0, which merges them. With one rank (plain python, or mpirun -n 1)
     this is the serial run in list order.
 
     Arguments:
@@ -197,11 +198,12 @@ def run_owned_jobs(
         if owners[k] == rank:
             job_start = time.time()
             mine[jobs[k]] = evaluate(jobs[k])
-            print(
-                f"[rank {rank}] {k + 1}/{len(jobs)} {jobs[k]}: "
-                f"{time.time() - job_start:.1f} s",
-                flush=True,
-            )
+            if 0 == rank:
+                print(
+                    f"{k + 1}/{len(jobs)} {jobs[k]}: "
+                    f"{time.time() - job_start:.1f} s",
+                    flush=True,
+                )
 
     timing = {
         "jobs": len(mine),

@@ -1,8 +1,18 @@
 """Shared numerical checks, thread settings and comparison reports."""
 
 import hashlib
+import logging
 import os
 
+# Cobaya writes its messages through Python's logging. Its INFO and WARNING
+# lines (module loaded, evaluation times, repeated parameter labels, external
+# priors not normalized) repeat on every MPI rank, so the tests keep only
+# ERROR lines. The root logger level is set here for the Prior and
+# Parameterization objects built before any model; make_model passes the
+# same level to Cobaya's get_model. COBAYA_DEBUG=1 still turns on Cobaya's
+# debug output at the model build.
+COBAYA_LOG_LEVEL = logging.ERROR
+logging.getLogger().setLevel(COBAYA_LOG_LEVEL)
 
 
 # =============================================================================
@@ -903,8 +913,11 @@ def sha256_of(path):
 def make_model(info):
     """Build a cobaya model (theory plus likelihood, ready to evaluate).
 
+    Every test model is built here, so Cobaya's log level is set in one
+    place.
+
     Arguments:
-      info = a cobaya input dictionary from load_frozen_info.
+      info = a cobaya input dictionary, for example from load_frozen_info.
 
     Returns:
       the cobaya Model. Building one loads CAMB and the compiled
@@ -918,7 +931,9 @@ def make_model(info):
     """
     from cobaya.model import get_model
 
-    return get_model(info)
+    # get_model resets the root logger level from debug, so the test level
+    # is passed here (see COBAYA_LOG_LEVEL)
+    return get_model(info, debug=COBAYA_LOG_LEVEL)
 
 
 def evaluate_chi2(
@@ -2458,7 +2473,6 @@ def sigma8_window_model(
     """
     from copy import deepcopy
 
-    from cobaya.model import get_model
     from cobaya.yaml import yaml_load_file
 
     info = yaml_load_file(str(yaml_path))
@@ -2466,11 +2480,10 @@ def sigma8_window_model(
     for name, spec in info["params"].items():
         if not name.startswith(nuisance_prefix):
             params[name] = spec
-    model = get_model({
+    model = make_model({
         "likelihood": {"one": None},
         "theory": deepcopy(info["theory"]),
         "params": params,
-        "debug": False,
     })
     if "sigma8" not in model.parameterization.derived_params():
         model.close()

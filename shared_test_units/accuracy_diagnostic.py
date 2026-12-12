@@ -571,7 +571,8 @@ def _measure_cases(
                 trial = deepcopy(info)
                 trial["likelihood"][like].update(changes.get("likelihood", {}))
                 trial["theory"]["camb"]["extra_args"].update(changes.get("camb", {}))
-                print(f"Rank {rank}: measuring {name}", flush=True)
+                if 0 == rank:
+                    print(f"measuring {name}", flush=True)
                 measured = measure_fn(
                     u=u,
                     info=trial,

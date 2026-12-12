@@ -1248,7 +1248,7 @@ class MatterEmulatorCheckSettings:
     validate_fisher_steps: bool  # True runs the explicit full audit
     save_fisher_contours: bool  # True saves a Fisher reference
     stencil_rows_provider: object  # optional stencil row masks
-    get_model: object  # Cobaya model builder, None for Cobaya's
+    get_model: object  # Cobaya model builder, None for make_model
     matter_theory: object  # candidate theory class, None imports emulmps
     run_jobs: object  # MPI job owner, None for run_owned_jobs
     emulator_code_dir: object  # emulator code checkout, None for the default
@@ -1501,10 +1501,10 @@ def run_matter_emulator_prior_check(
         Fisher stage, which keeps every cut's boundary in the bounded
         integrals.
       get_model = function that builds every Cobaya model of this routine
-        from an input dictionary, called as
-        get_model(info_or_yaml_or_file=settings); None (the default) uses
-        cobaya.model.get_model. A test passes a toy model builder here, so
-        no Cobaya function is replaced at run time.
+        from an input dictionary, called as get_model(settings); None
+        (the default) uses make_model (Cobaya's get_model with Cobaya's
+        log at ERROR). A test passes a toy model builder here, so no
+        Cobaya function is replaced at run time.
       matter_theory = Cobaya theory class of the candidate matter
         emulator; None (the default) imports emulmps from
         EMULATOR_CODE_DIR. Python imports a module once per process, so
@@ -1798,7 +1798,7 @@ def _prior_check_configuration(
     # run_matter_emulator_prior_check).
     get_model = settings.get_model
     if get_model is None:
-        from cobaya.model import get_model
+        from .common import make_model as get_model
     run_jobs = settings.run_jobs
     if run_jobs is None:
         from cosmolike_notebook_utils.mpi_batching import run_owned_jobs as run_jobs
@@ -2061,7 +2061,7 @@ def _sigma8_window_model(
     model_settings = copy.deepcopy(run.info)
     if settings.use_emulator_switch:
         model_settings["likelihood"][run.likelihood_name]["use_emulator"] = 0
-    model = run.get_model(info_or_yaml_or_file=model_settings)
+    model = run.get_model(model_settings)
     if "sigma8" not in model.parameterization.derived_params():
         model.close()
         raise ValueError(
@@ -2521,8 +2521,6 @@ def _zero_nonlimber_early_exit(
 def _fisher_derivative_mode(
     likelihood,  # the stage's project likelihood
     project,  # resolved project directory (its name finds the interface)
-    rank,  # MPI rank, for the printed check
-    stage,  # stage name, for the printed check
 ):
     """Return a context that keeps the non-Limber early exit off in the interface.
 
@@ -2532,15 +2530,12 @@ def _fisher_derivative_mode(
     cosmolike_notebook_utils.fisher.nonlimber_derivative_mode restores
     the production values (the likelihood's own, else the core defaults
     0.002 for gg and 0.01 for gs). When the interface can report its
-    tolerances, they are printed after the model build and before the
-    stencils, and checked again after the stencils.
+    tolerances, they are checked before and after the stencils.
 
     Arguments:
       likelihood = the stage's project likelihood.
       project = resolved project directory; cosmolike_<name>_interface
         is the fallback module name of the interface.
-      rank = MPI rank, for the printed check.
-      stage = stage name, for the printed check.
 
     Returns:
       a context manager (contextlib.nullcontext for an interface without
@@ -2579,9 +2574,7 @@ def _fisher_derivative_mode(
     # ExitStack collects the cleanup steps; closing it runs them in
     # reverse order (the check below first, then the restore)
     mode = contextlib.ExitStack()
-    built = None
-    if hasattr(native, "get_nonlimber_tolerance"):
-        built = tuple(float(x) for x in native.get_nonlimber_tolerance())
+    can_report = hasattr(native, "get_nonlimber_tolerance")
     # the likelihoods' own fallbacks are the core defaults;
     # nonlimber_derivative_mode restores them on exit, also
     # after an exception
@@ -2601,7 +2594,7 @@ def _fisher_derivative_mode(
         ),
     )
     try:
-        if built is not None:
+        if can_report:
             in_use = tuple(float(x) for x in native.get_nonlimber_tolerance())
             if in_use != (0.0, 0.0):
                 raise ValueError(
@@ -2609,12 +2602,6 @@ def _fisher_derivative_mode(
                     "exit off; the interface reports tolerances "
                     f"{in_use}",
                 )
-            print(
-                f"Rank {rank} {stage}: non-Limber early-exit tolerances "
-                f"(gg, gs) after the model build {built}, before the "
-                f"stencils {in_use}.",
-                flush=True,
-            )
 
             # runs on exit before the production values return,
             # so it reads the tolerances the last stencil used
@@ -2622,11 +2609,6 @@ def _fisher_derivative_mode(
                 after = tuple(
                     float(x)
                     for x in native.get_nonlimber_tolerance()
-                )
-                print(
-                    f"Rank {rank} {stage}: non-Limber early-exit tolerances "
-                    f"(gg, gs) after the stencils {after}.",
-                    flush=True,
                 )
                 if after != (0.0, 0.0):
                     raise ValueError(
@@ -2850,7 +2832,7 @@ def _run_fisher_stage(
     try:
         error = None
         try:
-            model = run.get_model(info_or_yaml_or_file=current)
+            model = run.get_model(current)
             likelihood = model.likelihood[run.likelihood_name]
             native_precision = np.asarray(settings.get_precision())
             if reference_precision is None:
@@ -2900,8 +2882,6 @@ def _run_fisher_stage(
         with _fisher_derivative_mode(
             likelihood=likelihood,
             project=run.project,
-            rank=run.rank,
-            stage=stage,
         ):
             compute_matter_emulator_fisher(
                 model=model,
@@ -3996,7 +3976,7 @@ def _route_model(
     model = None
     model_error = None
     try:
-        model = run.get_model(info_or_yaml_or_file=route_settings)
+        model = run.get_model(route_settings)
         if "candidate" == route and settings.use_emulator_switch:
             _verify_emul2_candidate(
                 model=model,
