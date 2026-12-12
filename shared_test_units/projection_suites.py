@@ -6935,6 +6935,10 @@ def search_native_integration_cost(
     active_keys,  # local quadratures entering this probe's retained vector
     directory,  # benchmark and both named joint 25-point tables
     table_hash,  # digest of the full-coordinate focused archive
+    table=None,  # LCDM native focused table, or None for the w0wa E5 draws
+    broad_points=None,  # with table: the 25 (id, point) broad pairs of the native check
+    reference_setting=NATIVE_REFERENCE,  # quadrature used as the comparison reference
+    report_name=None,  # the report is cost_<report_name>.txt; None uses the example key
 ):
     """Compare local refinements when the minimum quadrature misses a target.
 
@@ -6945,47 +6949,64 @@ def search_native_integration_cost(
     the first ten changing focused points after warm-up. The search stops when
     both targets have a recommendation. The broad-prior points in
     native_integration_suite remain a separate diagnostic.
+
+    The points and the model:
+      - table = None: the w0wa E5 draws of directory (focused_25_joint.txt,
+        prior_25_joint.txt) and the Fisher benchmark model;
+      - a table (a project's opt-in): the LCDM points of the native check,
+        the 25 focused rows of the table and the 25 broad_points, and the
+        frozen example as the model (_focused_native_table_inputs);
+        directory is not read.
     """
     import json
     from pathlib import Path
     import numpy as np
 
-    assert int(NATIVE_TIMING_THREADS) == int(u.REQUIRED_OMP_THREADS)
-    directory = Path(directory)
-    with (directory / "focused_25.txt").open() as stream:
-        cosmology = stream.readline().removeprefix("# ").split()
-    with np.load(directory / "focused_nuisance_25.npz", allow_pickle=False) as saved:
-        fixed_nla = json.loads(saved["nla_extra_json"].item())
+    from .common import require_timing_threads
+
+    # a timing run: the timing thread count (common.TIMING_OMP_THREADS)
+    require_timing_threads(threads=u.REQUIRED_OMP_THREADS)
     tables = []
     metadata = []
-    # 13 focused rows inside the joint 68% Fisher region, 12 between 68%
-    # and 95% of the reference's bounded Fisher
-    from .common import check_reference_focused_table
-    check_reference_focused_table(
-        table=directory / "focused_25_joint.txt",
-        reference=directory,
-    )
-    for filename in ("focused_25_joint.txt", "prior_25_joint.txt"):
-        path = directory / filename
-        with path.open() as stream:
-            names = stream.readline().removeprefix("# ").split()
-        data = np.loadtxt(path)
-        assert (25, len(names)) == data.shape and len(set(names)) == len(names)
-        assert np.isfinite(data).all()
-        for i, name in enumerate(names):
-            if "focused_25_joint.txt" == filename and name in fixed_nla:
-                assert np.all(data[:, i] == fixed_nla[name])
-            else:
-                assert np.ptp(data[:, i]) > 0, f"{filename}: {name} stays fixed"
-        cosmo = [names.index(name) for name in cosmology]
-        nuisance = [i for i, name in enumerate(names) if name not in cosmology]
-        assert nuisance and 25 == len(np.unique(data[:, cosmo], axis=0))
-        assert 25 == len(np.unique(data[:, nuisance], axis=0))
-        rows = []
-        for row in data:
-            rows.append(dict(zip(names, row, strict=True)))
-        tables.append(rows)
-        metadata.append(f"{filename} SHA-256 {u.sha256_of(path)}")
+    if table is not None:
+        if broad_points is None or 25 != len(broad_points):
+            raise ValueError("The LCDM route needs the 25 broad points of the native check.")
+        metadata.append(f"focused: {_focused_table_label(u, table)} pin {table_hash}")
+        metadata.append("broad: the 25 broad points of the native check")
+    else:
+        directory = Path(directory)
+        with (directory / "focused_25.txt").open() as stream:
+            cosmology = stream.readline().removeprefix("# ").split()
+        with np.load(directory / "focused_nuisance_25.npz", allow_pickle=False) as saved:
+            fixed_nla = json.loads(saved["nla_extra_json"].item())
+        # 13 focused rows inside the joint 68% Fisher region, 12 between 68%
+        # and 95% of the reference's bounded Fisher
+        from .common import check_reference_focused_table
+        check_reference_focused_table(
+            table=directory / "focused_25_joint.txt",
+            reference=directory,
+        )
+        for filename in ("focused_25_joint.txt", "prior_25_joint.txt"):
+            path = directory / filename
+            with path.open() as stream:
+                names = stream.readline().removeprefix("# ").split()
+            data = np.loadtxt(path)
+            assert (25, len(names)) == data.shape and len(set(names)) == len(names)
+            assert np.isfinite(data).all()
+            for i, name in enumerate(names):
+                if "focused_25_joint.txt" == filename and name in fixed_nla:
+                    assert np.all(data[:, i] == fixed_nla[name])
+                else:
+                    assert np.ptp(data[:, i]) > 0, f"{filename}: {name} stays fixed"
+            cosmo = [names.index(name) for name in cosmology]
+            nuisance = [i for i, name in enumerate(names) if name not in cosmology]
+            assert nuisance and 25 == len(np.unique(data[:, cosmo], axis=0))
+            assert 25 == len(np.unique(data[:, nuisance], axis=0))
+            rows = []
+            for row in data:
+                rows.append(dict(zip(names, row, strict=True)))
+            tables.append(rows)
+            metadata.append(f"{filename} SHA-256 {u.sha256_of(path)}")
 
     prepared = {}
     for family, config in families.items():
@@ -6995,7 +7016,18 @@ def search_native_integration_cost(
             config=config,
             directory=directory,
             table_hash=table_hash,
+            table=table,
         )
+        if table is not None:
+            # the 25 focused rows, then the 25 broad points; each trial
+            # keeps the parameters its model samples (_family_point)
+            assert 25 == len(inputs["points"])
+            inputs["points"] = list(inputs["points"]) + list(broad_points)
+            # the row ids key the stored CAMB grids, so they must differ
+            assert 50 == len({row for row, _ in inputs["points"]})
+            inputs["timing_count"] = 10
+            prepared[family] = inputs
+            continue
         focused = inputs["points"]
         assert set(tables[0][0]) == set(tables[1][0])
         assert set(tables[0][0]) == set(focused[0][1])
@@ -7019,7 +7051,7 @@ def search_native_integration_cost(
     trials = {}
     for family, inputs in prepared.items():
         reference, _, precision = _native_trial(
-            setting=NATIVE_REFERENCE,
+            setting=reference_setting,
             expected_precision=None,
             **inputs,
         )
@@ -7051,12 +7083,18 @@ def search_native_integration_cost(
     postprocessing = None
     probe = next(iter(families.values()))["example"]
     assert all(config["example"] == probe for config in families.values())
+    if report_name is not None:
+        probe = report_name
     with (output / f"cost_{probe}.txt").open("w") as stream:
         for line in metadata:
             print("#", line, file=stream)
-        print("# reference", NATIVE_REFERENCE, "settings", NATIVE_KEYS, file=stream)
-        print("# focused TATT extras", u.TATT_POINT, file=stream)
-        print("# broad TATT uses every saved coordinate", file=stream)
+        print("# reference", reference_setting, "settings", NATIVE_KEYS, file=stream)
+        if table is None:
+            print("# focused TATT extras", u.TATT_POINT, file=stream)
+            print("# broad TATT uses every saved coordinate", file=stream)
+        else:
+            print("# TATT coefficients outside the table: the frozen "
+                  "configuration of each IA model", file=stream)
         print(
             "# family L ss gs gg native_mean_first10_s max_focused max_broad",
             file=stream,
