@@ -1597,6 +1597,78 @@ def nonlimber_tolerance_suite(
             )
             return record
 
+        def _write_stencil_record(self):
+            """Write the stencil noise measured so far at tolerance 0.
+
+            Tests 4-6 measure the whitened fourth difference sigma (the
+            norm divided by sqrt(70), get_stencil_noise) of each engine and
+            cap with both early exits off; each test calls this after its
+            assertions, so the record holds every setting measured in the
+            process. It goes to nonlimber_stencil_level<L>.json, with L the
+            production integration level, in chains/test_records/ or, with
+            pytest's --install-records, in tests/data_vector/figures/
+            (baseline_yamls.record_path).
+
+            Returns:
+              nothing; writes the record and prints its path.
+            """
+            import json
+
+            from .baseline_yamls import record_path
+
+            production = self.production
+            sigma = {}
+            # the keys are (engine, cap, tolerance pair); sorted gives a
+            # fixed order in the record
+            for key, record in sorted(self.measurements.items()):
+                (
+                    engine,
+                    lmax,
+                    tolerance,
+                ) = key
+                if (0.0, 0.0) != tuple(tolerance):
+                    continue
+                values = []
+                for column in columns:
+                    values.append(float(record["sigma"][column]))
+                sigma[f"{engine}_cap_{lmax}"] = values
+            # the project folder name, so the command carries no folder
+            # of the machine
+            project = os.path.basename(os.path.dirname(os.path.abspath(u.TESTS_DIR)))
+            level = int(production["integration_accuracy"])
+            record = {
+                "command": (f"python -m pytest -s -v projects/{project}/tests/"
+                            f"data_vector/test_nonlimber.py::{name} "
+                            "-k 'stencil or handoff or svd_noise'"),
+                "openmp_threads": int(os.environ.get("OMP_NUM_THREADS", "0")),
+                "blas_threads": int(os.environ.get("OPENBLAS_NUM_THREADS", "0")),
+                "configuration": {
+                    "step": NONLIMBER_TOL_STEP,
+                    "integration_accuracy": level,
+                    "ordinary_cap": int(production["lmax_nonlimber"]),
+                    "ordinary_early_exits_gg_gs": [
+                        float(production["gg_tol"]),
+                        float(production["gs_tol"]),
+                    ],
+                    "stencil_early_exits_gg_gs": [0.0, 0.0],
+                    "SVD_rank": NONLIMBER_TOL_SVD_RANK,
+                },
+                "coordinate_order": list(columns),
+                "whitened_fourth_difference_divided_by_sqrt70": sigma,
+                "checks": {
+                    "absolute_bound": noise_bound,
+                    "svd_rule": svd_rule,
+                    "svd_margin": svd_margin,
+                },
+            }
+            path = record_path(
+                tests_dir=u.TESTS_DIR,
+                name=f"nonlimber_stencil_level{level}.json",
+            )
+            with open(path, "w") as stream:
+                stream.write(json.dumps(record, indent=2) + "\n")
+            print(f"  wrote {path}", flush=True)
+
         def _noise_table(self, rows):
             """Print sigma per column for a list of (label, record)."""
             header = "    " + f"{'setting':34s}" + "".join(
@@ -1879,6 +1951,7 @@ def nonlimber_tolerance_suite(
                         f"{column}: sigma = {zero['sigma'][column]:.3e} "
                         f"at tolerance 0 is not below {noise_bound}",
                     )
+            self._write_stencil_record()
 
         def test_5_fkem_handoff_adds_no_jump(self):
             """FKEM at caps 150 and 200 with tolerance 0."""
@@ -1937,6 +2010,7 @@ def nonlimber_tolerance_suite(
                         f"{column}: sigma = {at_low:.3e} at cap {low} is "
                         f"not below {noise_bound}",
                     )
+            self._write_stencil_record()
 
         def test_6_svd_noise(self):
             """The low-rank engine's noise at caps 150 and 200, next to FKEM."""
@@ -1983,6 +2057,7 @@ def nonlimber_tolerance_suite(
                             f"{column}, cap {lmax}: sigma_SVD = "
                             f"{value:.3e} is not below {noise_bound}",
                         )
+            self._write_stencil_record()
 
         def test_7_invalid_tolerance_is_refused(self):
             """A negative or nonfinite tolerance stops with its name.
