@@ -753,11 +753,128 @@ def configure_nmodels_threads(
     interface.set_omp_threads(n=int(requested_threads))
 
 
+def distributed_nmodels_vectors(
+    u,  # the project's cocoa_test_utils module
+    example,  # a key of u.EXAMPLES
+    points,  # saved points in their required output order
+    high_accuracy,  # True for the pushed reference settings
+    expected_precision=None,  # masked precision to check before evaluations
+    mpi_comm=None,  # communicator distributing distinct point rows
+):
+    """Evaluate saved N-model rows and return them in input order on rank zero.
+
+    Each rank builds one model and evaluates rows at indices rank, rank + size,
+    and so on. Rank zero reconstructs the original order, checks that every
+    worker used the same masked precision, and reports worker failures to all
+    ranks before an archive or score can be written. The serial call keeps
+    the established direct evaluator path.
+
+    Arguments:
+      u = the project's test configuration and model constructor.
+      example = a key of u.EXAMPLES.
+      points = sequence of sampled-parameter dictionaries, in record order.
+      high_accuracy = True for pushed settings, False for ordinary settings.
+      expected_precision = saved masked inverse covariance, or None.
+      mpi_comm = optional MPI communicator; None evaluates all rows locally.
+
+    Returns:
+      (vectors, precision) on rank zero, with vectors in the input row order;
+      None on every other MPI rank.
+
+    Raises:
+      ValueError when the point list is empty.
+      RuntimeError on every rank when a worker fails, its precision differs,
+      or the gathered vectors have an unexpected shape.
+    """
+    from . import suites
+
+    if mpi_comm is None:
+        return suites.nmodels_vectors(
+            u=u,
+            example=example,
+            points=points,
+            high_accuracy=high_accuracy,
+            expected_precision=expected_precision,
+        )
+
+    import hashlib
+    import traceback
+
+    import numpy as np
+
+    rank = mpi_comm.Get_rank()
+    size = mpi_comm.Get_size()
+    if not points:
+        raise ValueError("N-model MPI evaluation needs at least one point.")
+
+    failure = None
+    if rank >= len(points):
+        vectors = None
+        precision = None
+        fingerprint = None
+    else:
+        try:
+            vectors, precision = suites.nmodels_vectors(
+                u=u,
+                example=example,
+                points=points[rank::size],
+                high_accuracy=high_accuracy,
+                expected_precision=expected_precision,
+            )
+            fingerprint = (
+                precision.shape,
+                precision.dtype.str,
+                hashlib.sha256(
+                    memoryview(np.ascontiguousarray(precision)).cast("B")
+                ).hexdigest(),
+            )
+        except Exception as error:
+            traceback.print_exc()
+            vectors = None
+            precision = None
+            fingerprint = None
+            failure = f"rank {rank}: {type(error).__name__}: {error}"
+
+    parts = mpi_comm.gather((vectors, fingerprint, failure), root=0)
+    problem = None
+    if 0 == rank:
+        try:
+            for owner, (part, digest, worker_failure) in enumerate(parts):
+                if worker_failure is not None:
+                    raise RuntimeError(worker_failure)
+                if owner >= len(points):
+                    if part is not None or digest is not None:
+                        raise ValueError(f"rank {owner}: idle rank returned a result")
+                    continue
+                if digest != fingerprint:
+                    raise ValueError(f"rank {owner}: masked precision differs from rank 0")
+                expected_shape = (len(points[owner::size]), len(precision))
+                if part.shape != expected_shape:
+                    raise ValueError(
+                        f"rank {owner}: N-model vector array has shape {part.shape}; "
+                        f"expected {expected_shape}",
+                    )
+            if size > 1:
+                combined = np.empty((len(points), len(precision)), dtype=float)
+                for owner, (part, unused_digest, unused_failure) in enumerate(parts):
+                    if owner < len(points):
+                        combined[owner::size] = part
+                vectors = combined
+        except Exception as error:
+            problem = f"{type(error).__name__}: {error}"
+    problem = mpi_comm.bcast(problem, root=0)
+    if problem is not None:
+        raise RuntimeError(f"N-model MPI evaluation failed: {problem}")
+    if 0 != rank:
+        return None
+    return vectors, precision
+
+
 def generate_nmodels_vectors(
     u,  # the project's cocoa_test_utils module
     example,  # a key of u.NMODELS_EXAMPLES
     focused=False,  # generate the Fisher-region reference only
-    mpi_comm=None,  # communicator distributing distinct focused points
+    mpi_comm=None,  # communicator distributing distinct saved points
     changed_rows=False,  # compute only the rows that differ from the stored archive
 ):
     """Compute and store the high-accuracy vectors of the N-models points.
@@ -791,7 +908,8 @@ def generate_nmodels_vectors(
       u       = the project's cocoa_test_utils module.
       example = a key of u.NMODELS_EXAMPLES.
       focused = use the extra fixed-cosmology Fisher-region draw table.
-      mpi_comm = optional communicator distributing those draws across ranks.
+      mpi_comm = optional communicator distributing saved rows across ranks;
+                 rank zero checks equal precision and writes the archive.
       changed_rows = broad current-prior archives only: keep the stored
                      vector of every row whose names, values and hold flag
                      equal the stored ones, and compute only the other rows
@@ -807,33 +925,43 @@ def generate_nmodels_vectors(
     from shared_test_units import RANDOM_MODEL_SEED
     from . import suites
 
-    if focused:
-        points, held = suites.nmodels_focused_points(u=u, example=example)
-    else:
-        points, held = suites.nmodels_draw(u, example)
-    names = sorted(points[0])
-    values = np.zeros((len(points), len(names)))
-    for index in range(len(points)):
-        for column in range(len(names)):
-            values[index, column] = points[index][names[column]]
-    print(
-        f"N-models {example}: {len(points)} points, seed base "
-        f"{RANDOM_MODEL_SEED}",
-        flush=True,
-    )
+    rank = 0 if mpi_comm is None else mpi_comm.Get_rank()
+    setup_error = None
+    try:
+        if focused:
+            points, held = suites.nmodels_focused_points(u=u, example=example)
+        else:
+            points, held = suites.nmodels_draw(u, example)
+        names = sorted(points[0])
+        values = np.zeros((len(points), len(names)))
+        for index in range(len(points)):
+            for column in range(len(names)):
+                values[index, column] = points[index][names[column]]
+        print(
+            f"N-models {example}: {len(points)} points, seed base "
+            f"{RANDOM_MODEL_SEED}",
+            flush=True,
+        )
+        expected = None
+        if focused:
+            with np.load(suites.nmodels_file(u, example), allow_pickle=False) as broad:
+                expected = broad["precision"]
+    except Exception as error:
+        if mpi_comm is None:
+            raise
+        import traceback
+
+        traceback.print_exc()
+        setup_error = f"rank {rank}: {type(error).__name__}: {error}"
+    if mpi_comm is not None:
+        for error in mpi_comm.allgather(setup_error):
+            if error is not None:
+                raise RuntimeError(f"N-model MPI inputs failed: {error}")
     current = getattr(
         u,
         "NMODELS_CURRENT_PRIOR",
         False,
     )
-    rank = 0 if mpi_comm is None else mpi_comm.Get_rank()
-    size = 1 if mpi_comm is None else mpi_comm.Get_size()
-    if size > len(points):
-        raise ValueError("Use at most one MPI rank per focused draw.")
-    expected = None
-    if focused:
-        with np.load(suites.nmodels_file(u, example), allow_pickle=False) as broad:
-            expected = broad["precision"]
     if changed_rows:
         if focused or not current or mpi_comm is not None:
             raise ValueError("changed_rows applies to a broad current-prior archive "
@@ -866,20 +994,17 @@ def generate_nmodels_vectors(
             )
             vectors[rows] = fresh
     else:
-        vectors, precision = suites.nmodels_vectors(
+        result = distributed_nmodels_vectors(
             u=u,
             example=example,
-            points=points[rank::size],
+            points=points,
             high_accuracy=True,
             expected_precision=expected,
+            mpi_comm=mpi_comm,
         )
-    if mpi_comm is not None:
-        parts = mpi_comm.gather(vectors, root=0)
-        if 0 != rank:
+        if mpi_comm is not None and 0 != rank:
             return
-        vectors = np.empty((len(points), len(precision)), dtype=float)
-        for owner, part in enumerate(parts):
-            vectors[owner::size] = part
+        vectors, precision = result
     stored = {
         "names": np.array(names),
         "values": values,
@@ -1005,12 +1130,14 @@ def freeze_main(
           stay as they are, and a warning names the generated vectors
           built from the example and, without NMODELS_CURRENT_PRIOR,
           its stored N-models vectors;
-      --nmodels [example ...] [--changed-rows]
+      --nmodels [example ...] [--changed-rows] [--mpi]
           compute the stored high-accuracy vectors of the
           N-random-models check for the listed NMODELS_EXAMPLES keys
           (all of them when none is listed) and re-pin the manifest;
           --changed-rows computes only the rows whose point differs from
-          the stored archive and keeps the other stored vectors;
+          the stored archive and keeps the other stored vectors. With
+          --mpi, each rank evaluates different complete rows and rank zero
+          writes the archive and manifest; --changed-rows is not supported;
       --write-focused-draws example [--summary PATH]
           draw the focused input table (13 rows inside the joint 68%
           Fisher region, 12 between 68% and 95%) from the committed
@@ -1343,6 +1470,40 @@ def freeze_main(
             requested.append(argument)
         if not requested:
             requested = known
+        comm = None
+        if "--mpi" in sys.argv:
+            if "--changed-rows" in sys.argv:
+                raise ValueError("--nmodels --mpi cannot use --changed-rows")
+            from mpi4py import MPI
+
+            comm = MPI.COMM_WORLD
+        else:
+            for key in ("OMPI_COMM_WORLD_SIZE", "PMI_SIZE", "PMIX_SIZE",
+                        "MV2_COMM_WORLD_SIZE"):
+                if 1 < int(os.environ.get(key, "1")):
+                    raise ValueError("use --mpi for --nmodels under mpirun")
+        if comm is not None:
+            preflight_error = None
+            try:
+                u.verify_frozen()
+                if getattr(u, "NMODELS_CURRENT_PRIOR", False):
+                    configure_nmodels_threads(u=u)
+            except Exception as error:
+                import traceback
+
+                traceback.print_exc()
+                preflight_error = (
+                    f"rank {comm.Get_rank()}: {type(error).__name__}: {error}"
+                )
+            preflight_errors = comm.allgather(preflight_error)
+            for preflight_error in preflight_errors:
+                if preflight_error is not None:
+                    raise RuntimeError(f"N-model MPI preflight failed: {preflight_error}")
+            for example in requested:
+                generate_nmodels_vectors(u=u, example=example, mpi_comm=comm)
+            if 0 == comm.Get_rank():
+                write_manifest(u)
+            return 0
         u.verify_frozen()
         extra = []
         if "--changed-rows" in sys.argv:

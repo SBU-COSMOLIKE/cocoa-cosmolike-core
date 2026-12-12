@@ -69,6 +69,7 @@ def redraw_e5_focused_tables(
     destination=None,  # folder receiving the tables; None writes into reference
     seed=E5_FOCUSED_SEED,  # seed of the Gaussian proposals
     get_model=None,  # Cobaya model constructor; None uses make_model
+    mpi_comm=None,  # split the CAMB window checks across ranks
 ):
     """Redraw the four focused tables of one E5 reference folder.
 
@@ -100,6 +101,7 @@ def redraw_e5_focused_tables(
       destination = output folder; None replaces the tables of reference.
       seed = seed of the Gaussian proposals.
       get_model = Cobaya model constructor.
+      mpi_comm = optional MPI communicator; only rank zero publishes the tables.
 
     Returns:
       {file name: digest} of the four written files: the SHA-256 of the
@@ -185,7 +187,10 @@ def redraw_e5_focused_tables(
                 support_info=info,
                 window_check=window_check,
                 window_label=window_label,
+                window_comm=mpi_comm,
             )
+            if mpi_comm is not None and 0 != mpi_comm.Get_rank():
+                return None
             joint_text = Path(table).read_text()
             definition = (Path(work) / "focused_definition.txt").read_text()
             selection = json.loads((Path(work) / "focused_selection.json").read_text())

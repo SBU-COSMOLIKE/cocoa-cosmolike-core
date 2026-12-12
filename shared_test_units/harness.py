@@ -3315,6 +3315,7 @@ class CocoaTestHarness:
         vectors_dir=None,  # the directory the per-point vectors are printed into
         reference_label=None,  # None to only print vectors
         mask="frozen",  # a fastpt_masks entry, forwarded to _fastpt_comparison_info
+        indices=None,  # optional original row indices of one MPI worker
     ):
         """Run the 30-point sweep on ONE model: the comparison's worker half.
 
@@ -3445,7 +3446,10 @@ class CocoaTestHarness:
                 f"{sorted(sampled - set(base))}; point only "
                 f"{sorted(set(base) - sampled)}",
             )
-        n_points = len(self.fastpt_points)
+        points = self.fastpt_points
+        if indices is not None:
+            points = [points[index] for index in indices]
+        n_points = len(points)
         fiducial_truth = None
         if "frozen" != mask:
             # Under a non-frozen mask the shipped TATT data vector
@@ -3499,7 +3503,7 @@ class CocoaTestHarness:
         eval_seconds = []
         # enumerate pairs each point with a counter; start=1 makes
         # the printed rows read 1..30 instead of 0..29
-        for i, ia_values in enumerate(self.fastpt_points, start=1):
+        for i, ia_values in enumerate(points, start=1):
             # perf_counter is a monotonic wall clock; the difference
             # of two readings is the elapsed time of the evaluation
             # alone
@@ -3551,12 +3555,13 @@ class CocoaTestHarness:
         # this implementation's perturbation-theory tables); the mean
         # of the rest is the steady per-point cost. eval_seconds[1:]
         # is the list without its first entry.
-        print(
-            f"  {code}: first evaluation {eval_seconds[0]:.2f} s "
-            f"(CAMB + PT tables + data vector); later evaluations "
-            f"mean {float(np.mean(eval_seconds[1:])):.3f} s",
-            flush=True,
-        )
+        if 1 < n_points:
+            print(
+                f"  {code}: first evaluation {eval_seconds[0]:.2f} s "
+                f"(CAMB + PT tables + data vector); later evaluations "
+                f"mean {float(np.mean(eval_seconds[1:])):.3f} s",
+                flush=True,
+            )
         if reference_label is None:
             return {
                 "chi2s": chi2s,
@@ -3610,6 +3615,7 @@ class CocoaTestHarness:
         vectors_dir,  # directory containing the stored prediction vectors
         reference_label,  # label of the reference prediction
         mask="frozen",  # data-vector entries selected for the comparison
+        indices=None,  # optional original row indices of one MPI worker
     ):
         """Run one _fastpt_comparison_block in a fresh python subprocess.
 
@@ -3659,7 +3665,7 @@ class CocoaTestHarness:
             f"fastpt={fastpt!r}, high={high!r}, "
             f"fastpt_settings={fastpt_settings!r}, "
             f"label={label!r}, vectors_dir={vectors_dir!r}, "
-            f"reference_label={reference_label!r}, mask={mask!r})\n"
+            f"reference_label={reference_label!r}, mask={mask!r}, indices={indices!r})\n"
             f"with open({out_path!r}, 'w') as f:\n"
             "    json.dump(result, f)\n"
         )
@@ -3679,10 +3685,11 @@ class CocoaTestHarness:
             # a finally block runs on EVERY exit from the try, so no
             # failure mode leaves the temporary directory behind
             shutil.rmtree(workdir, ignore_errors=True)
-        if len(result["chi2s"]) != len(self.fastpt_points):
+        expected = len(self.fastpt_points) if indices is None else len(indices)
+        if len(result["chi2s"]) != expected:
             raise RuntimeError(
                 f"worker returned {len(result['chi2s'])} chi2 values "
-                f"for {len(self.fastpt_points)} comparison points",
+                f"for {expected} comparison points",
             )
         return result
 
@@ -3691,6 +3698,7 @@ class CocoaTestHarness:
         example,  # a key of the project's EXAMPLES table
         high=False,  # False compares at the frozen default camb/cosmolike settings
         mask="frozen",  # a fastpt_masks entry, applied to all three
+        indices=None,  # optional original row indices of one MPI worker
     ):
         """Compute the per-point quantities under the three configurations.
 
@@ -3747,6 +3755,7 @@ class CocoaTestHarness:
                 vectors_dir=vectors_dir,
                 reference_label=None,
                 mask=mask,
+                indices=indices,
             )
             fastpt_low = self._run_fastpt_comparison_worker(
                 example,
@@ -3757,6 +3766,7 @@ class CocoaTestHarness:
                 vectors_dir=vectors_dir,
                 reference_label="cfastpt",
                 mask=mask,
+                indices=indices,
             )
             fastpt_high = self._run_fastpt_comparison_worker(
                 example,
@@ -3767,6 +3777,7 @@ class CocoaTestHarness:
                 vectors_dir=vectors_dir,
                 reference_label="cfastpt",
                 mask=mask,
+                indices=indices,
             )
         finally:
             # the shared vectors die with the sweep, whether it

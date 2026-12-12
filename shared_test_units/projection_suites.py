@@ -4513,11 +4513,122 @@ def _checked_native_entry(
     return entry
 
 
+def _focused_native_rows(
+    mpi_comm,  # MPI communicator
+    request,  # one setting and the rows of one family, in saved order
+    u,  # local survey inputs and native interface
+    stored_grids,  # local CAMB grids of this family across all settings
+):
+    """Evaluate every Nth row and gather the vectors on rank zero.
+
+    Each active rank warms up one model. Return its precision only on
+    rank zero and compare the digests from the other ranks. Include
+    failures in the gather so every worker can receive the stop message.
+    """
+    rank = mpi_comm.Get_rank()
+    size = mpi_comm.Get_size()
+    local = dict(request)
+    local["points"] = request["points"][rank::size]
+    precision = None
+    result = None
+    error = None
+    if local["points"]:
+        try:
+            vectors, seconds, precision = _native_trial(
+                u=u,
+                expected_precision=None,
+                stored_grids=stored_grids,
+                report=False,
+                **local,
+            )
+            result = (vectors, seconds, _native_array_digest(precision))
+        except Exception as caught:
+            error = f"rank {rank}: {type(caught).__name__}: {caught}"
+    gathered = mpi_comm.gather((error, result), root=0)
+    if 0 == rank:
+        return _collect_focused_native_rows(
+            gathered=gathered,
+            count=len(request["points"]),
+            precision=precision,
+        )
+
+
+def _collect_focused_native_rows(
+    gathered,  # (error, result) pairs in rank order
+    count,  # number of rows of the complete bank
+    precision,  # masked inverse covariance from rank zero
+):
+    """Restore input order before either scoring or storing a trial."""
+    import numpy as np
+
+    for error, _ in gathered:
+        if error is not None:
+            raise RuntimeError(f"Focused native evaluation failed on {error}")
+    digest = _native_array_digest(precision)
+    size = len(gathered)
+    vectors = np.empty((count, len(precision)), dtype=float)
+    elapsed = 0.
+    for rank, (_, result) in enumerate(gathered):
+        if rank >= count and result is None:
+            continue
+        rows = vectors[rank::size]
+        if result is None or result[0].shape != rows.shape:
+            raise ValueError(f"Incomplete focused native rows on rank {rank}.")
+        values, seconds, actual = result
+        if actual != digest:
+            raise ValueError(f"Focused native precision differs on rank {rank}.")
+        rows[:] = values
+        elapsed += seconds * len(rows)
+    return vectors, elapsed / count, precision
+
+
+def _focused_native_trial(
+    setting,  # quadrature controls
+    expected_precision,  # reference precision or None on the first trial
+    common,  # full set of _native_trial inputs for one family
+    mpi_comm,  # communicator on rank zero, or None for serial
+):
+    """Run a complete trial, distributing only the uncached model evaluations."""
+    import time
+    import numpy as np
+
+    if mpi_comm is None:
+        return _native_trial(
+            setting=setting,
+            expected_precision=expected_precision,
+            **common,
+        )
+
+    # Neither the compiled interface nor the growing CAMB cache needs
+    # to cross the network. Each process has its own copy of both.
+    request = dict(common, setting=setting)
+    u = request.pop("u")
+    grids = request.pop("stored_grids")
+    start = time.monotonic()
+    mpi_comm.bcast(request, root=0)
+    vectors, seconds, precision = _focused_native_rows(
+        mpi_comm=mpi_comm,
+        request=request,
+        u=u,
+        stored_grids=grids,
+    )
+    if expected_precision is not None:
+        np.testing.assert_array_equal(precision, expected_precision)
+    print(
+        f"  {common['family']} {setting}: {len(vectors)} points on "
+        f"{min(len(vectors), mpi_comm.Get_size())} ranks "
+        f"({time.monotonic() - start:.1f} s)",
+        flush=True,
+    )
+    return vectors, seconds, precision
+
+
 def _stored_native_trial(
     store,  # reference_store context, or None to evaluate without a store
     setting,  # one value per native key
     expected_precision,  # None in the first trial, else its masked C^-1
     common,  # the other keyword arguments of _native_trial
+    mpi_comm=None,  # rank zero can send uncached focused rows to other ranks
 ):
     """Return a reference trial from the store, or evaluate it and store it.
 
@@ -4527,7 +4638,8 @@ def _stored_native_trial(
     (_checked_native_entry), and _native_trial with stored=entry checks
     its precision digest, mask and row count. Otherwise the trial is
     evaluated and its vectors are written into the store. Call it in one
-    process only: it writes.
+    process only: it writes. With mpi_comm, only new evaluations use the
+    other ranks. Lookup and validation still use the full list of points.
 
     Arguments:
       store = the store context, or None.
@@ -4544,10 +4656,11 @@ def _stored_native_trial(
     from . import reference_store
 
     if store is None:
-        return _native_trial(
+        return _focused_native_trial(
             setting=setting,
             expected_precision=expected_precision,
-            **common,
+            common=common,
+            mpi_comm=mpi_comm,
         )
     key = _native_reference_key(
         store=store,
@@ -4573,20 +4686,26 @@ def _stored_native_trial(
         setting=setting,
         common=common,
     )
-    vectors, seconds, precision = _native_trial(
+    if entry is not None:
+        return _native_trial(
+            setting=setting,
+            expected_precision=expected_precision,
+            stored=entry,
+            **common,
+        )
+    vectors, seconds, precision = _focused_native_trial(
         setting=setting,
         expected_precision=expected_precision,
-        stored=entry,
-        **common,
+        common=common,
+        mpi_comm=mpi_comm,
     )
-    if entry is None:
-        reference_store.save(
-            context=store,
-            key=key,
-            vectors=vectors,
-            precision=precision,
-            mask=reference_store.mask_from_precision(precision=precision),
-        )
+    reference_store.save(
+        context=store,
+        key=key,
+        vectors=vectors,
+        precision=precision,
+        mask=reference_store.mask_from_precision(precision=precision),
+    )
     return vectors, seconds, precision
 
 
@@ -4607,6 +4726,7 @@ def _native_trial(
     settings_readback=None,  # optional record of instantiated numerical settings
     keys=NATIVE_KEYS,  # controls represented by setting, including optional CMB-lensing terms
     stored=None,  # reference_store entry of this trial, or None to evaluate
+    report=True,  # false when rank zero reports the whole distributed trial
 ):
     """Evaluate one likelihood at all supplied points with one quadrature setting.
 
@@ -4682,7 +4802,8 @@ def _native_trial(
     )
     example = config["example"]
     _check_fixed_physics(info)
-    print(f"  {family}: building the model at {setting} ...", flush=True)
+    if report:
+        print(f"  {family}: building the model at {setting} ...", flush=True)
     start = time.time()
     with u.make_model(info) as model:
         like = model.likelihood[like_name]
@@ -4829,11 +4950,12 @@ def _native_trial(
         assert len(points) == like.timer.n_avg(), (
             f"{family} {setting}: the timer averaged {like.timer.n_avg()} "
             f"calls, expected {len(points)}")
-    print(
-        f"  {family} {setting}: {seconds:.3f} s per evaluation "
-        f"(first {timing_count} changing points; {time.time() - start:.0f} s for trial)",
-        flush=True,
-    )
+    if report:
+        print(
+            f"  {family} {setting}: {seconds:.3f} s per evaluation "
+            f"(first {timing_count} changing points; {time.time() - start:.0f} s for trial)",
+            flush=True,
+        )
     return np.array(vectors), seconds, precision
 
 
@@ -6776,6 +6898,7 @@ def select_focused_native_setting(
     output,  # new folder receiving the records
     store=None,  # reference_store context of the project, or None
     table=None,  # LCDM native focused table, or None for focused_nuisance_25.npz
+    mpi_comm=None,  # each rank evaluates its own rows at every setting
 ):
     """Select the MCMC native setting on the 25 focused points of one probe.
 
@@ -6814,6 +6937,8 @@ def select_focused_native_setting(
       reference_setting = the reference quadrature.
       finer_setting = the independent finer quadrature.
       output = folder for the records; it must not exist yet.
+      mpi_comm = optional communicator. Rank zero chooses the next trial,
+                 checks the references and writes the ordered records.
       store = the project's reference store (reference_store.open_store):
               the reference and finer trials of step 1 are reused from it
               when their key matches and written into it otherwise
@@ -6839,6 +6964,64 @@ def select_focused_native_setting(
       RuntimeError when the reference is unstable, or when no candidate
       passes (after the record of the walk is written).
     """
+    if mpi_comm is not None and 1 == mpi_comm.Get_size():
+        mpi_comm = None
+    if mpi_comm is not None and 0 != mpi_comm.Get_rank():
+        # A point always visits the same rank at every accuracy. Keep its
+        # CAMB grids there for the comparison with the next trial.
+        grids = {}
+        while True:
+            request = mpi_comm.bcast(None, root=0)
+            if "error" in request:
+                raise RuntimeError(request["error"])
+            if "selected" in request:
+                return request["selected"]
+            _focused_native_rows(
+                mpi_comm=mpi_comm,
+                request=request,
+                u=u,
+                stored_grids=grids.setdefault(request["family"], {}),
+            )
+
+    try:
+        selected = _choose_focused_native(
+            u=u,
+            label=label,
+            families=families,
+            directory=directory,
+            table_hash=table_hash,
+            candidates=candidates,
+            reference_setting=reference_setting,
+            finer_setting=finer_setting,
+            output=output,
+            store=store,
+            table=table,
+            mpi_comm=mpi_comm,
+        )
+    except Exception as error:
+        if mpi_comm is not None:
+            mpi_comm.bcast({"error": str(error)}, root=0)
+        raise
+    if mpi_comm is not None:
+        mpi_comm.bcast({"selected": selected}, root=0)
+    return selected
+
+
+def _choose_focused_native(
+    u,  # survey test inputs
+    label,  # probe name
+    families,  # likelihood configurations
+    directory,  # benchmark directory
+    table_hash,  # pin of the full table
+    candidates,  # candidate quadrature settings
+    reference_setting,  # comparison reference
+    finer_setting,  # independent refinement
+    output,  # new directory for this selection
+    store,  # reference store or None
+    table,  # saved LCDM points or None
+    mpi_comm,  # workers waiting for the next setting, or None
+):
+    """Walk the candidates on rank zero and return the first passing setting."""
     from pathlib import Path
     import numpy as np
 
@@ -6885,12 +7068,14 @@ def select_focused_native_setting(
             setting=reference_setting,
             expected_precision=None,
             common=common,
+            mpi_comm=mpi_comm,
         )
         finer, _, _ = _stored_native_trial(
             store=store,
             setting=finer_setting,
             expected_precision=precision,
             common=common,
+            mpi_comm=mpi_comm,
         )
         difference = reference - finer
         # one delta chi2 per point: row-wise (d P d) of the difference rows
@@ -6928,10 +7113,11 @@ def select_focused_native_setting(
         scored[row] = {}
         for family in trials:
             common, reference, finer, precision, _ = trials[family]
-            vectors, _, _ = _native_trial(
+            vectors, _, _ = _focused_native_trial(
                 setting=candidates[row],
                 expected_precision=precision,
-                **common,
+                common=common,
+                mpi_comm=mpi_comm,
             )
             to_reference = vectors - reference
             to_finer = vectors - finer

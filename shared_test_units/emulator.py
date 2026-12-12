@@ -4028,6 +4028,8 @@ def _compare_routes(
             # Fisher driver. Small rounds let rank zero save checkpoints
             # between rounds, without another scheduling implementation.
             pending = np.flatnonzero(~done)
+            rank_counts = [0] * run.size
+            rank_seconds = [0.] * run.size
             for first in range(
                 0,
                 len(pending),
@@ -4038,11 +4040,15 @@ def _compare_routes(
                 if mpi_comm is None:
                     gathered = [evaluate_point(job) for job in jobs]
                 else:
-                    results, _ = run.run_jobs(
+                    results, timings = run.run_jobs(
                         mpi_comm,
                         jobs,
                         evaluate_point,
                     )
+                    if 0 == rank:
+                        for owner, timing in enumerate(timings):
+                            rank_counts[owner] += timing["jobs"]
+                            rank_seconds[owner] += timing["seconds"]
                     gathered = list(results.values()) if 0 == rank else None
                 _save_route_round(
                     settings=settings,
@@ -4083,6 +4089,12 @@ def _compare_routes(
                 model.close()
             if 0 == rank:
                 elapsed = perf_counter() - route_start
+                if mpi_comm is not None:
+                    workloads = []
+                    for count, seconds in zip(rank_counts, rank_seconds):
+                        workloads.append((count, round(seconds, 2)))
+                    print(f"MPI work for {route} (points, seconds) by rank: {workloads}",
+                          flush=True)
                 print(
                     f"{output.name} {route}: {elapsed:.3f} s; "
                     f"{n_models - reused} new points; {reused} reused.",
@@ -5010,6 +5022,7 @@ def draw_matter_emulator_focused_points(
     support_info=None,  # benchmark configuration for fixed support coordinates
     window_check=None,  # callable testing exact CAMB sigma8 at one joint point
     window_label=None,  # human-readable CAMB window for the provenance text
+    window_comm=None,  # MPI communicator for the CAMB checks only
 ):
     """Save the focused draws of a Fisher summary: 13 inner and 12 shell rows.
 
@@ -5054,6 +5067,7 @@ def draw_matter_emulator_focused_points(
       window_check = optional exact CAMB sigma8 test of one joint point
                      (True inside the window).
       window_label = description of the exact CAMB window when it is checked.
+      window_comm = optional communicator for distributing independent sigma8 checks.
 
     Returns:
       path of focused_points.txt; the file contains named parameter columns
@@ -5122,6 +5136,7 @@ def draw_matter_emulator_focused_points(
             point = base_point | point
         return point
 
+    decisions = {}
     window_rejections = [0]
     window_budget = 20 * (FOCUSED_INNER + FOCUSED_SHELL)
 
@@ -5151,23 +5166,52 @@ def draw_matter_emulator_focused_points(
             inside, _ = _matter_emulator_support(support_example, [point], support_info)
             if not inside[0]:
                 return "emul2_support"
-        if window_check is not None and not window_check(point):
+        if window_check is None:
+            return ""
+        if window_comm is None:
+            accepted = window_check(point)
+        else:
+            accepted = decisions.get(row.tobytes(), True)
+        if not accepted:
             window_rejections[0] += 1
             if window_rejections[0] > window_budget:
                 raise ValueError("Too few focused Fisher draws inside CAMB window.")
             return "camb_sigma8_window"
         return ""
 
-    drawn = draw_focused_rows(
-        proposal={
-            "kind": "gaussian",
-            "center": center,
-            "root": root,
-            "root_of": "covariance",
-        },
-        check_row=check_row,
-        seed=seed,
-    )
+    # Propose a complete bank before running CAMB. If a point fails the
+    # window, replay the same proposal stream with its rejection known.
+    # Only the final walk counts proposals and rejections in the record.
+    while True:
+        window_rejections[0] = 0
+        drawn = draw_focused_rows(
+            proposal={
+                "kind": "gaussian",
+                "center": center,
+                "root": root,
+                "root_of": "covariance",
+            },
+            check_row=check_row,
+            seed=seed,
+        )
+
+        if window_comm is None or window_check is None:
+            break
+        pending = []
+        for row in drawn["rows"]:
+            if row.tobytes() not in decisions:
+                pending.append(row)
+        if not pending:
+            break
+        rank = window_comm.Get_rank()
+        size = window_comm.Get_size()
+        local = {}
+        for row in pending[rank::size]:
+            local[row.tobytes()] = window_check(as_point(row))
+        for part in window_comm.allgather(local):
+            decisions.update(part)
+        if all(decisions[row.tobytes()] for row in pending):
+            break
 
     # Write the table, its definition and the selection record.
     columns = names

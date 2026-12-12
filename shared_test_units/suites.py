@@ -2490,13 +2490,20 @@ def accuracy_suite(
             self.assertTrue(2 == high_vectors.ndim and len(high_vectors) == n_models)
             self.assertTrue(np.isfinite(high_vectors).all())
 
-            default_vectors, inv_cov = nmodels_vectors(
-                u,
-                nm_example,
-                points,
+            from .freeze import distributed_nmodels_vectors
+
+            measured = distributed_nmodels_vectors(
+                u=u,
+                example=nm_example,
+                points=points,
                 high_accuracy=False,
                 expected_precision=expected_precision,
+                mpi_comm=getattr(u, "NMODELS_COMM", None),
             )
+            if measured is None:
+                # Only rank zero compares the assembled bank and writes the figure.
+                return
+            default_vectors, inv_cov = measured
             self.assertEqual(
                 high_vectors.shape,
                 default_vectors.shape,
@@ -2768,6 +2775,53 @@ def fastpt_reference_suite(
     return TestFastptReference
 
 
+def _fastpt_sweeps_by_rank(
+    u,  # project settings and isolated FAST-PT workers
+    cases,  # the probes in the record's order
+    comm,  # MPI communicator
+):
+    """Distribute probe and IA point pairs while keeping each comparison together.
+
+    Alternate probes first so each worker can reuse a single cosmology
+    for all of its points of a probe. Only rank zero writes the joint record.
+    """
+    count = len(u.FASTPT_COMPARISON_POINTS)
+    rank = comm.Get_rank()
+    size = comm.Get_size()
+    local = []
+    error = None
+    try:
+        for probe, (_, _, example, _) in enumerate(cases):
+            indices = []
+            for row in range(count):
+                if rank == (row * len(cases) + probe) % size:
+                    indices.append(row)
+            if indices:
+                columns = u.cfastpt_vs_fastpt_chi2s(
+                    example=example,
+                    high="1" == os.environ.get("COCOA_FASTPT_HIGH", "0"),
+                    mask=os.environ.get("COCOA_FASTPT_MASK", "frozen"),
+                    indices=indices,
+                )
+                local.append((probe, indices, columns))
+    except Exception as caught:
+        error = f"rank {rank}: {caught}"
+    results = [[[None] * count for _ in range(5)] for _ in cases]
+    for failure, parts in comm.allgather((error, local)):
+        if failure is not None:
+            raise RuntimeError(f"FAST-PT sweep failed on {failure}")
+        for probe, indices, columns in parts:
+            for values, target in zip(columns, results[probe], strict=True):
+                for index, value in zip(indices, values, strict=True):
+                    if target[index] is not None:
+                        raise ValueError(f"Repeated FAST-PT point {index} for probe {probe}.")
+                    target[index] = value
+    for columns in results:
+        if any(None in column for column in columns):
+            raise ValueError("Incomplete FAST-PT sweep.")
+    return results
+
+
 def fastpt_sweep_suite(
     u,  # the project's cocoa_test_utils module
     name,  # the class name to build
@@ -2811,6 +2865,8 @@ def fastpt_sweep_suite(
             """Move to ROOTDIR and verify the frozen state, once per class."""
             u.require_cocoa_environment()
             u.verify_frozen()
+            if getattr(u, "FASTPT_COMM", None) is not None:
+                cls.sweeps = _fastpt_sweeps_by_rank(u=u, cases=cases, comm=u.FASTPT_COMM)
 
     def make_sweep(
         method_name,  # Python method name generated for this check
@@ -2827,17 +2883,19 @@ def fastpt_sweep_suite(
             high = "1" == os.environ.get("COCOA_FASTPT_HIGH", "0")
             setting = "high accuracy" if high else "default settings"
             mask = os.environ.get("COCOA_FASTPT_MASK", "frozen")
+            if getattr(u, "FASTPT_COMM", None) is None:
+                columns = u.cfastpt_vs_fastpt_chi2s(example, high=high, mask=mask)
+            else:
+                if 0 != u.FASTPT_COMM.Get_rank():
+                    return
+                columns = self.sweeps[index]
             (
                 chi2_cfastpt,
                 chi2_fastpt_low,
                 chi2_fastpt_high,
                 dchi2_low,
                 dchi2_high,
-            ) = u.cfastpt_vs_fastpt_chi2s(
-                example,
-                high=high,
-                mask=mask,
-            )
+            ) = columns
             largest = u.report_fastpt_comparison(
                 number,
                 f"{label}, TATT, camb/cosmolike {setting}, "

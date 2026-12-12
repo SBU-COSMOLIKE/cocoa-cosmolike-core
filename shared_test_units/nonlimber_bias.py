@@ -541,6 +541,7 @@ class BiasStudy:
         ci,  # loaded project native interface for this process
         output,  # directory holding this study’s models, predictions and plots
         samples,  # number of logarithmically spaced wavenumber cuts
+        comm=None,  # MPI communicator, or None for one process
     ):
         """Split both clustering observables at k_cut/D(z); save every lens bin.
 
@@ -553,6 +554,8 @@ class BiasStudy:
             W_GG_SCALE_CUT_PARTITION_RTOL,
         )
 
+        rank = 0 if comm is None else comm.rank
+        size = 1 if comm is None else comm.size
         cut = np.geomspace(
             .015,
             4.,
@@ -633,6 +636,9 @@ class BiasStudy:
                         return autos
                     prefix = mode+"_"+observable
                     full = window(-1., 1)
+                    if comm is not None:
+                        for other in comm.allgather(full):
+                            np.testing.assert_array_equal(other, full)
                     if "w" == observable:
                         relative = np.max(abs(direct-full), axis=1) / np.max(abs(direct), axis=1)
                         if not np.all(relative <= W_GG_SCALE_CUT_NONLIMBER_RTOL):
@@ -643,38 +649,92 @@ class BiasStudy:
                     # nodes for long comparisons and verify their physics before reuse.
                     snapshot = output / (prefix + "_partial.npz")
                     ir, uv = [], []
-                    if snapshot.exists():
-                        with np.load(snapshot) as saved:
-                            np.testing.assert_array_equal(saved["cut"], cut)
-                            np.testing.assert_array_equal(saved["full"], full)
-                            if saved["config_sha256"].item() != digest:
-                                raise ValueError(f"Stale window inputs in {snapshot}.")
-                            ir = list(saved["ir"])
-                            uv = list(saved["uv"])
-                    for index in range(len(ir), len(cut)):
-                        progress = f"{prefix}: {index+1}/{len(cut)}, kcut={cut[index]:.17g}"
-                        print(progress + " IR", flush=True)
-                        ir.append(window(cut[index], 1))
-                        print(progress + " UV", flush=True)
-                        uv.append(window(cut[index], 0))
-                        temporary = snapshot.with_suffix(".tmp.npz")
-                        np.savez(
-                            temporary,
-                            cut=cut,
-                            full=full,
-                            ir=ir,
-                            uv=uv,
-                            config_sha256=digest,
-                        )
-                        temporary.replace(snapshot)
-                    ir = np.array(ir)
-                    uv = np.array(uv)
-                    scale = np.abs(ir) + np.abs(uv)
-                    if not np.all(np.abs(ir+uv-full) <= W_GG_SCALE_CUT_PARTITION_RTOL*scale):
-                        raise ValueError(f"Window partition failed for {prefix}.")
-                    tables[prefix+"_full"] = full
-                    tables[prefix+"_ir"] = ir
-                    tables[prefix+"_uv"] = uv
+                    problem = None
+                    try:
+                        if rank == 0 and snapshot.exists():
+                            with np.load(snapshot) as saved:
+                                np.testing.assert_array_equal(saved["cut"], cut)
+                                np.testing.assert_array_equal(saved["full"], full)
+                                if saved["config_sha256"].item() != digest:
+                                    raise ValueError(f"Stale window inputs in {snapshot}.")
+                                ir = list(saved["ir"])
+                                uv = list(saved["uv"])
+                            if len(ir) != len(uv) or len(ir) > len(cut):
+                                raise ValueError(f"Incomplete window snapshot in {snapshot}.")
+                    except Exception as failure:
+                        if comm is None:
+                            raise
+                        problem = f"{snapshot}: {failure}"
+                    first = len(ir)
+                    if comm is not None:
+                        first, problem = comm.bcast((first, problem), root=0)
+                    if problem is not None:
+                        raise ValueError(problem)
+                    for start in range(first, len(cut), size):
+                        index = start + rank
+                        result = None
+                        if index < len(cut):
+                            try:
+                                result = (index, window(cut[index], 1),
+                                          window(cut[index], 0), None)
+                            except Exception as failure:
+                                result = (index, None, None, str(failure))
+                        gathered = [result] if comm is None else comm.gather(result, root=0)
+                        problem = None
+                        if rank == 0:
+                            try:
+                                for item in gathered:
+                                    if item is None:
+                                        continue
+                                    index, infrared, ultraviolet, error = item
+                                    if error is not None:
+                                        raise RuntimeError(f"{prefix} cut {index}: {error}")
+                                    if index != len(ir):
+                                        raise ValueError(f"Incomplete window batch for {prefix}.")
+                                    progress = (
+                                        f"{prefix}: {index+1}/{len(cut)}, "
+                                        f"kcut={cut[index]:.17g}"
+                                    )
+                                    print(progress + " IR", flush=True)
+                                    ir.append(infrared)
+                                    print(progress + " UV", flush=True)
+                                    uv.append(ultraviolet)
+                                    temporary = snapshot.with_suffix(".tmp.npz")
+                                    np.savez(
+                                        temporary,
+                                        cut=cut,
+                                        full=full,
+                                        ir=ir,
+                                        uv=uv,
+                                        config_sha256=digest,
+                                    )
+                                    temporary.replace(snapshot)
+                            except Exception as failure:
+                                problem = str(failure)
+                        if comm is not None:
+                            problem = comm.bcast(problem, root=0)
+                        if problem is not None:
+                            raise RuntimeError(problem)
+                    # Every process must leave this observable together,
+                    # even when the partition test on rank zero fails.
+                    problem = None
+                    if 0 == rank:
+                        try:
+                            ir = np.array(ir)
+                            uv = np.array(uv)
+                            scale = np.abs(ir) + np.abs(uv)
+                            limit = W_GG_SCALE_CUT_PARTITION_RTOL * scale
+                            if not np.all(np.abs(ir + uv - full) <= limit):
+                                raise ValueError(f"Window partition failed for {prefix}.")
+                            tables[prefix+"_full"] = full
+                            tables[prefix+"_ir"] = ir
+                            tables[prefix+"_uv"] = uv
+                        except Exception as failure:
+                            problem = str(failure)
+                    if comm is not None:
+                        problem = comm.bcast(problem, root=0)
+                    if problem is not None:
+                        raise ValueError(problem)
                 np.testing.assert_array_equal(
                     original,
                     self.prediction(
@@ -685,8 +745,9 @@ class BiasStudy:
                 )
             finally:
                 model.close()
-        np.savez_compressed(output / "clustering_windows.npz", **tables)
-        plot_windows(output)
+        if rank == 0:
+            np.savez_compressed(output / "clustering_windows.npz", **tables)
+            plot_windows(output)
 
 
     def configuration(
@@ -1045,6 +1106,7 @@ class BiasStudy:
         self,
         u,  # project test configuration and model constructor
         output,  # directory holding this study’s models, predictions and plots
+        comm=None,  # distribute the CAMB sigma8 cuts over these ranks
     ):
         """Keep exactly 25 joint prior draws and 25 full-dimensional Fisher draws.
 
@@ -1109,6 +1171,8 @@ class BiasStudy:
         # CAMB sigma8 outside u.SIGMA8_WINDOW takes the next proposal of the
         # same walk that passes check_row and the window.
         sigma8_example = getattr(u, "BIAS_STUDY_SIGMA8_EXAMPLE", None)
+        rank = 0 if comm is None else comm.Get_rank()
+        size = 1 if comm is None else comm.Get_size()
         sigma8_record = {}
         model = None
         if sigma8_example is not None:
@@ -1124,32 +1188,57 @@ class BiasStudy:
                 Path(u.TESTS_DIR).parent / relative,
                 u.SIGMA8_NUISANCE_PREFIX,
             )
-            sigma8 = []
-            for row in rows:
-                sigma8.append(camb_sigma8(model, dict(zip(names, row))))
+
+            def evaluate_sigma8(batch):
+                """Return one CAMB result per row in proposal order on every rank."""
+                local = []
+                for row in batch[rank::size]:
+                    local.append(camb_sigma8(model, dict(zip(names, row))))
+                if comm is None:
+                    return local
+                result = [None] * len(batch)
+                for owner, values in enumerate(comm.allgather(local)):
+                    result[owner::size] = values
+                return result
+
+            sigma8 = evaluate_sigma8(rows)
             replaced = []
             skipped = []
-            for slot in range(25):
-                if inside_sigma8_window(sigma8[slot], window):
-                    continue
-                while True:
+            remaining = []
+            for slot, value in enumerate(sigma8):
+                if not inside_sigma8_window(value, window):
+                    remaining.append(slot)
+
+            # Draw at most one proposal per empty slot. Each accepted
+            # point fills the next slot, in exactly the serial RNG order.
+            while remaining:
+                proposals = []
+                indices = []
+                while len(proposals) < len(remaining):
                     i += 1
                     proposal = prior.sample(ignore_external=True, random_state=rng)[0]
                     values = dict(zip(prior.params, proposal, strict=True))
                     row = np.array([values[n] for n in names])
-                    if "" != check_row(row):
+                    if "" == check_row(row):
+                        proposals.append(row)
+                        indices.append(i)
+                measured = evaluate_sigma8(proposals)
+                for index, row, value in zip(indices, proposals, measured, strict=True):
+                    if not inside_sigma8_window(value, window):
+                        skipped.append({"index": index, "sigma8": value})
                         continue
-                    value = camb_sigma8(model, dict(zip(names, row)))
-                    if inside_sigma8_window(value, window):
-                        break
-                    skipped.append({"index": i, "sigma8": value})
-                replaced.append({"slot": slot, "old_index": ids[slot], "new_index": i,
-                                 "old_sigma8": sigma8[slot], "new_sigma8": value})
-                print(f"  broad slot {slot}: proposal {ids[slot]} (sigma8 "
-                      f"{sigma8[slot]:.4f}) -> {i} (sigma8 {value:.4f})", flush=True)
-                ids[slot] = i
-                rows[slot] = row
-                sigma8[slot] = value
+                    slot = remaining.pop(0)
+                    replaced.append({
+                        "slot": slot, "old_index": ids[slot], "new_index": index,
+                        "old_sigma8": sigma8[slot], "new_sigma8": value,
+                    })
+                    if 0 == rank:
+                        print(f"  broad slot {slot}: proposal {ids[slot]} (sigma8 "
+                              f"{sigma8[slot]:.4f}) -> {index} (sigma8 {value:.4f})",
+                              flush=True)
+                    ids[slot] = index
+                    rows[slot] = row
+                    sigma8[slot] = value
             sigma8_record = {
                 "sigma8_window": np.array(window),
                 "sigma8_yaml": relative,
@@ -1174,8 +1263,7 @@ class BiasStudy:
         if model is not None:
             # the focused rows are not redrawn: each must lie inside the
             # window, so a future draw outside it fails here
-            for row in drawn["rows"]:
-                sigma8.append(camb_sigma8(model, dict(zip(names, row))))
+            sigma8.extend(evaluate_sigma8(drawn["rows"]))
             model.close()
             outside = []
             for slot in range(25, 50):
@@ -1184,6 +1272,8 @@ class BiasStudy:
             if outside:
                 raise ValueError(f"Focused rows {outside} lie outside sigma8 {window}.")
             sigma8_record["sigma8"] = np.array(sigma8)
+        if 0 != rank:
+            return
         selected = rows + drawn["rows"]
         trials = ids + drawn["proposal_indices"]
         deviations = np.array(selected) - mu
@@ -2157,9 +2247,14 @@ class BiasStudy:
             "timing",
             "steps",
             "radial",
-            "windows",
         ):
-            raise ValueError("Use one process for step, radial and window comparisons.")
+            raise ValueError("Use one process for step and radial comparisons.")
+        if args.bias_study in ("points", "windows") and comm is None:
+            launched = 1
+            for key in ("OMPI_COMM_WORLD_SIZE", "PMI_SIZE", "PMIX_SIZE", "MV2_COMM_WORLD_SIZE"):
+                launched = max(launched, int(os.environ.get(key, "1")))
+            if launched > 1:
+                parser.error("Use --mpi for multi-rank point and window studies.")
         if "windows" == args.bias_study and 129 > args.samples:
             raise ValueError("The cutoff scan requires at least 129 logarithmic samples.")
         rank = 0 if comm is None else comm.rank
@@ -2234,12 +2329,12 @@ class BiasStudy:
                 print(f"Validated FKEM/SVD caps {caps} and {len(center)} named coordinates.")
                 print({n: center[n] for n in self.bias_names})
             return
-        if args.bias_study in ("points", "contours"):
+        if "points" == args.bias_study:
+            self.point_stage(u=u, output=output, comm=comm)
+            return
+        if "contours" == args.bias_study:
             if 0 == rank:
-                if "points" == args.bias_study:
-                    self.point_stage(u, output)
-                else:
-                    self.contour_stage(output)
+                self.contour_stage(output)
             return
         configure_nmodels_threads(u=u)
         if args.bias_study == "timing":
@@ -2263,6 +2358,7 @@ class BiasStudy:
                 ci=ci,
                 output=output,
                 samples=args.samples,
+                comm=comm,
             )
         elif "fisher" == args.bias_study:
             self.fisher_stage(
