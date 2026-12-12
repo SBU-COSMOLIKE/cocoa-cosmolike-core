@@ -241,7 +241,9 @@ void get_FPT_bias(void)
     FPTbias.krange[RANGE_MIN]    = 0.05;
     FPTbias.krange[RANGE_MAX]    = 1.0e+6;
     FPTbias.k_cutoff = 1.0e+4;
-    FPTbias.N        = 1100 + 200 * Ntable.FPTboost;
+    // the output grid: FPT_refinement = r multiplies its intervals over
+    // the fixed k range, so the r = 1 nodes stay nodes of every finer grid
+    FPTbias.N        = (1100 + 200 * Ntable.FPTboost) * Ntable.FPT_refinement;
     // internal (convolution) grid, rounded up to even (the FFTLog engine
     // requires it); == N makes tab_int alias tab (exact legacy path)
     FPTbias.N_int = ((int) ceil(FPTbias.N
@@ -861,7 +863,8 @@ void get_FPT_IA(void)
     FPTIA.krange[RANGE_MAX]    = 1.0e+6;
     FPTIA.k_cutoff = 1.0e+4;
     FPTIA.sigma4   = 0.0;
-    FPTIA.N        = 1100 + 200 * Ntable.FPTboost;
+    // the output grid, refined as in get_FPT_bias
+    FPTIA.N        = (1100 + 200 * Ntable.FPTboost) * Ntable.FPT_refinement;
     // internal (convolution) grid, rounded up to even (the FFTLog engine
     // requires it); == N makes tab_int alias tab (exact legacy path)
     FPTIA.N_int = ((int) ceil(FPTIA.N

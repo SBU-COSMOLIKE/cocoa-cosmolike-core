@@ -1045,6 +1045,9 @@ static double nl_accuracy_boost = 1.0;
 // build's values instead.
 static int boost_base[MAX_SIZE_ARRAYS*MAX_SIZE_ARRAYS];
 static double fpt_boost_base = 0.0;
+// the last accuracy boost, which N_a reads together with
+// Ntable.N_a_refinement (set_n_a below)
+static double n_a_accuracy_boost = 1.0;
 
 static void reset_boost_baselines(void)
 {
@@ -1054,6 +1057,7 @@ static void reset_boost_baselines(void)
   fpt_boost_base = 0.0;
   nl_nchi_base = 0;
   nl_accuracy_boost = 1.0;
+  n_a_accuracy_boost = 1.0;
 }
 
 static void set_nl_nchi(void)
@@ -1120,6 +1124,129 @@ void init_nonlimber_accuracy_boost(const double nonlimber_boost)
   Ntable.random = RandomNumber::get_instance().get(); // update cache
   debug("{}: {}", fname, errends);
   return;
+}
+
+// ---------------------------------------------------------------------------
+// The size of the scale-factor grid of the lensing-efficiency tables,
+// Ntable.N_a, from its unboosted value boost_base[0], the last accuracy
+// boost and Ntable.N_a_refinement. init_accuracy_boost and
+// init_lensing_efficiency_refinement both call it, so the same rule holds
+// whichever of the two runs last (the idiom of set_nl_nchi).
+//
+// The grid is endpoint-inclusive, so N_a - 1 counts its intervals. The
+// boost multiplies them by m, a power of two up to 16; the refinement r
+// multiplies them once more. Both keep the nodes of every coarser grid,
+// and r = 1 gives the sizes of the accuracy boost alone. A boost at or
+// below 1 keeps ceil(baseline * boost) intervals plus one before r.
+// ---------------------------------------------------------------------------
+static void set_n_a(void)
+{
+  if (n_a_accuracy_boost > 1.0) {
+    const int m = static_cast<int>(
+      fmin(pow(2.0, ceil(log2(n_a_accuracy_boost))), 16.0));
+    Ntable.N_a = (boost_base[0] - 1)*m*Ntable.N_a_refinement + 1;
+  }
+  else {
+    const int n = static_cast<int>(ceil(boost_base[0]*n_a_accuracy_boost));
+    Ntable.N_a = (n - 1)*Ntable.N_a_refinement + 1;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Refine the scale-factor grid of the lensing-efficiency tables on top of
+// the accuracy boost: N_a - 1 = (baseline - 1) * m * refinement, with m
+// the boost rounded up to a power of two (the rule at set_n_a; 256
+// nodes = the baseline). The yaml key lensing_efficiency_refinement.
+//
+// Why a separate knob: g_tomo and its relatives (redshift_spline.c)
+// tabulate the lensing efficiencies on this grid and are read by linear
+// interpolation. A test of that grid alone keeps every other table at
+// accuracyboost 1. The same N_a also sizes the halo-model tables of
+// scale factor (halo.c, the sigma^2 field of cosmo3D.c).
+//
+// Cache invalidation:
+// bumps Ntable.random.
+//
+// Validation: 1 <= refinement <= 16, else critical() + exit(1).
+//
+// Parameters:
+//   refinement - integer multiplier of the N_a - 1 intervals
+//
+// Returns:
+//   void
+// ---------------------------------------------------------------------------
+void init_lensing_efficiency_refinement(const int refinement)
+{
+  static constexpr std::string_view fname =
+      "init_lensing_efficiency_refinement"sv;
+  debug("{}: {}", fname, errbegins);
+  if (refinement < 1 || refinement > 16) {
+    critical("{}: refinement = {} must be an integer in [1, 16]",
+             fname, refinement);
+    exit(1);
+  }
+  // capture the unboosted size, as init_accuracy_boost does, when this
+  // setter runs first in the setup
+  if (0 == boost_base[0]) {
+    boost_base[0] = Ntable.N_a;
+  }
+  Ntable.N_a_refinement = refinement;
+  set_n_a();
+  debug("{}: N_a = {}", fname, Ntable.N_a);
+  Ntable.random = RandomNumber::get_instance().get(); // update cache
+  debug("{}: {}", fname, errends);
+  return;
+}
+
+// ---------------------------------------------------------------------------
+// Refine the output k grid of C FAST-PT (pt_cfastpt.c, get_FPT_IA and
+// get_FPT_bias): N = (1100 + 200 * FPTboost) * refinement nodes over the
+// fixed k range, so every node of the refinement-1 grid stays a node.
+// The yaml key fastpt_refinement. The internal convolution grid follows
+// N through Ntable.FPT_internal_accuracy_boost, and the Kaiser tables
+// (get_FPT_kaiser) keep their own grid.
+//
+// Why a separate knob: the TATT and one-loop galaxy-bias spectra are
+// read from this table by linear interpolation in ln k, and a test of
+// that grid alone keeps every other table at accuracyboost 1.
+//
+// Cache invalidation:
+// bumps Ntable.random.
+//
+// Validation: 1 <= refinement <= 16, else critical() + exit(1).
+//
+// Parameters:
+//   refinement - integer multiplier of the output grid intervals
+//
+// Returns:
+//   void
+// ---------------------------------------------------------------------------
+void init_fastpt_refinement(const int refinement)
+{
+  static constexpr std::string_view fname = "init_fastpt_refinement"sv;
+  debug("{}: {}", fname, errbegins);
+  if (refinement < 1 || refinement > 16) {
+    critical("{}: refinement = {} must be an integer in [1, 16]",
+             fname, refinement);
+    exit(1);
+  }
+  Ntable.FPT_refinement = refinement;
+  Ntable.random = RandomNumber::get_instance().get(); // update cache
+  debug("{}: {}", fname, errends);
+  return;
+}
+
+// The grid sizes the two refinements set, for tests: N_a, and the C
+// FAST-PT output grid size the next table build uses (the rule of
+// get_FPT_IA and get_FPT_bias). Neither call changes any state.
+int get_lensing_efficiency_nodes()
+{
+  return Ntable.N_a;
+}
+
+int get_fastpt_nodes()
+{
+  return (1100 + 200*Ntable.FPTboost)*Ntable.FPT_refinement;
 }
 
 // ---------------------------------------------------------------------------
@@ -1532,7 +1659,9 @@ void init_nonlinear_kaiser_gg(const int flag)
 //   Ntable.N_a                     -> (baseline - 1) * m + 1, m =
 //                                     2^ceil(log2(boost)) <= 16 (nested,
 //                                     see below); ceil(baseline * boost)
-//                                     at boost <= 1
+//                                     at boost <= 1; then times the
+//                                     lensing-efficiency refinement
+//                                     (the rule at set_n_a)
 //   Ntable.N_ell[NODES_DENSE]                   -> ceil(baseline * boost)
 //   Ntable.N_ell[NODES_COARSE]          -> ceil(baseline * boost)
 //   Ntable.dCX_dlnk_nlnk[NODES_DENSE]           -> ceil(baseline * boost)
@@ -1675,15 +1804,10 @@ void init_accuracy_boost(
   // jumped between +0.28 and -0.17 from boost 2 to 5 with no trend, for
   // data-vector changes of delta^T C^-1 delta <= 1e-4.
   // Boost <= 1 (the emulator path asks for 0.35) keeps ceil(baseline*boost).
+  // set_n_a applies the rule, with the lensing-efficiency refinement on top.
   if (0 == boost_base[0]) boost_base[0] = Ntable.N_a;
-  if (accuracy_boost > 1.0) {
-    const int m = static_cast<int>(
-      fmin(pow(2.0, ceil(log2(accuracy_boost))), 16.0));
-    Ntable.N_a = (boost_base[0] - 1)*m + 1;
-  }
-  else {
-    Ntable.N_a = static_cast<int>(ceil(boost_base[0]*accuracy_boost));
-  }
+  n_a_accuracy_boost = accuracy_boost;
+  set_n_a();
   
   if (0 == boost_base[1]) boost_base[1] = Ntable.N_ell[NODES_DENSE];
   Ntable.N_ell[NODES_DENSE] =

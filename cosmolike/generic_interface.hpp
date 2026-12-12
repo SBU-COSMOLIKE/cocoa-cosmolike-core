@@ -708,6 +708,24 @@ void init_nonlimber_accuracy_boost(
     const double nonlimber_boost
   );
 
+// Integer multiplier of the intervals of the lensing-efficiency scale-factor
+// grid (Ntable.N_a), on top of the accuracy boost; 1 to 16, reset default 1.
+void init_lensing_efficiency_refinement(
+    const int refinement
+  );
+
+// Integer multiplier of the C FAST-PT output k grid intervals; 1 to 16,
+// reset default 1.
+void init_fastpt_refinement(
+    const int refinement
+  );
+
+// The grid sizes the two refinements set: Ntable.N_a, and the C FAST-PT
+// output grid size of the next table build. For tests; no side effects.
+int get_lensing_efficiency_nodes();
+
+int get_fastpt_nodes();
+
 // Upper redshift of the galaxy and cluster non-Limber FFTLog grids.
 // Finite and >= 4; reset default 4. Changing it invalidates radial tables.
 void init_nonlimber_zmax(

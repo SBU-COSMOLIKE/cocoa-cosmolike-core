@@ -272,6 +272,7 @@ void reset_Ntable_struct(void)
   Ntable.LMAX     = 100000;
   Ntable.random   = 0.0;
   Ntable.N_a      = 256;   // N_a       
+  Ntable.N_a_refinement = 1; // init_lensing_efficiency_refinement
   Ntable.N_k_lin  = 512;   // N_k_lin
   Ntable.N_k_nlin = 512;   // N_k_nlin
   Ntable.N_ell[NODES_DENSE]    = 512;   // N_ell
@@ -330,6 +331,7 @@ void reset_Ntable_struct(void)
   Ntable.integration_accuracy_cs = 1.0;
   Ntable.integration_accuracy_n = 1.0;
   Ntable.FPTboost=0;
+  Ntable.FPT_refinement = 1; // init_fastpt_refinement
   Ntable.dCX_dlnk_nlnk[NODES_DENSE] = 256;
   Ntable.dCX_dlnk_k[RANGE_MIN] = 1.e-5;
   Ntable.dCX_dlnk_k[RANGE_MAX] = 1.e2;
