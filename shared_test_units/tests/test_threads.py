@@ -35,11 +35,9 @@ class TestValidationThreads(unittest.TestCase):
         program,  # Python code to execute with this environment
     ):
         environment = dict(os.environ)
-        environment.pop("COCOA_TEST_OMP_THREADS", None)
+        environment.pop("OMP_NUM_THREADS", None)
         if value is not None:
-            environment["COCOA_TEST_OMP_THREADS"] = value
-        # An invalid override must fail on Cocoa's explicit worker check.
-        environment["OMP_NUM_THREADS"] = value if value in ("1", "6") else "4"
+            environment["OMP_NUM_THREADS"] = value
         core = Path(__file__).resolve().parents[2]
         environment["PYTHONPATH"] = str(core)
         return subprocess.run(
@@ -58,7 +56,10 @@ class TestValidationThreads(unittest.TestCase):
     def test_default_and_override(self):
         """Use four by default and honor an explicit six-thread run."""
         program = CONSTRUCT + """
+import os
 from shared_test_units import REQUIRED_OMP_THREADS, assert_omp_threads
+# a project entry point sets the default count when the user set none
+os.environ.setdefault("OMP_NUM_THREADS", REQUIRED_OMP_THREADS)
 construct()
 assert_omp_threads()
 print(REQUIRED_OMP_THREADS)

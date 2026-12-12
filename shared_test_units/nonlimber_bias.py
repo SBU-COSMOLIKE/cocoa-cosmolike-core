@@ -840,7 +840,7 @@ class BiasStudy:
             ci=ci,
             point=center,
         )
-        _check_native_threads(ci=ci, expected=int(os.environ["COCOA_TEST_OMP_THREADS"]))
+        _check_native_threads(ci=ci, expected=int(os.environ["OMP_NUM_THREADS"]))
         np.testing.assert_array_equal(ci.get_nonlimber_tolerance(), [0., 0.])
         controls = native_projection_controls(ci)
         like = info["likelihood"][self.likelihood]
@@ -854,7 +854,7 @@ class BiasStudy:
             raise ValueError(f"Compiled FKEM/SVD controls {controls} differ from {expected}.")
         print(
             f"Native FKEM/SVD caps, SVD switch and rank: {controls}; "
-            f"OpenMP maximum {os.environ['COCOA_TEST_OMP_THREADS']}; BLAS 1",
+            f"OpenMP maximum {os.environ['OMP_NUM_THREADS']}; BLAS 1",
             flush=True,
         )
         return (
@@ -1921,7 +1921,7 @@ class BiasStudy:
         from threadpoolctl import threadpool_info
 
         # a timing run: the timing thread count (common.TIMING_OMP_THREADS)
-        threads = int(os.environ["COCOA_TEST_OMP_THREADS"])
+        threads = int(os.environ["OMP_NUM_THREADS"])
         require_timing_threads(threads=threads)
         points_file = output / "bias_points.npz"
         point_hash = hashlib.sha256(points_file.read_bytes()).hexdigest()

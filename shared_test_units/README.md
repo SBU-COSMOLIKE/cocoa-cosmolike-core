@@ -33,20 +33,20 @@ source start_cocoa.sh
 
 - Linux
 
-      export COCOA_TEST_OMP_THREADS=4 OMP_NUM_THREADS=4 OMP_DYNAMIC=FALSE \
+      export OMP_NUM_THREADS=4 OMP_DYNAMIC=FALSE \
           OMP_PROC_BIND=close OMP_PLACES=cores OPENBLAS_NUM_THREADS=1 \
           OPENBLAS_DEFAULT_NUM_THREADS=1 MKL_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
 
 - macOS (arm)
 
-      export COCOA_TEST_OMP_THREADS=4 OMP_NUM_THREADS=4 OMP_DYNAMIC=FALSE \
+      export OMP_NUM_THREADS=4 OMP_DYNAMIC=FALSE \
           OMP_PROC_BIND=disabled OMP_PLACES=cores OPENBLAS_NUM_THREADS=1 \
           OPENBLAS_DEFAULT_NUM_THREADS=1 MKL_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
 
-The shared harness reads `COCOA_TEST_OMP_THREADS` when Python imports the
+The shared harness reads `OMP_NUM_THREADS` when Python imports the
 package. Four is the default. A project harness or a race check requires at
 least two so that different threads can actually reach the native code.
-Set both counts before starting Python. Standalone plotting utilities can
+Set it before starting Python. Standalone plotting utilities can
 also be imported and used in a serial process.
 
 **Step :three:** Run the 3×2pt frozen reference check.

@@ -14,10 +14,9 @@ import os
 # worker subprocess runs at this count too (_run_isolated and the
 # comparison sweeps' child programs set it). The value is a string,
 # not a number: environment variables only carry text.
-# Four is the reproducible default. A long validation run can explicitly
-# select another multi-threaded count before importing any native library.
-# Project entry points read the same override before setting OMP_NUM_THREADS.
-REQUIRED_OMP_THREADS = os.environ.get("COCOA_TEST_OMP_THREADS", "4")
+# The count is the user's OMP_NUM_THREADS; four when it is unset. It must
+# be set before any native library is imported.
+REQUIRED_OMP_THREADS = os.environ.get("OMP_NUM_THREADS", "4")
 
 # Accuracy checks accept any thread count. A timing run (a run that
 # measures or reports times) uses five OpenMP threads, or every core of a
@@ -595,7 +594,7 @@ def _validate_test_threads():
     if (not REQUIRED_OMP_THREADS.isdecimal()
             or (2 > int(REQUIRED_OMP_THREADS) and not accuracy_only_single)):
         raise ValueError(
-            f"COCOA_TEST_OMP_THREADS={REQUIRED_OMP_THREADS!r}; "
+            f"OMP_NUM_THREADS={REQUIRED_OMP_THREADS!r}; "
             "choose an integer >= 2 so the race checks use multiple threads",
         )
 
@@ -656,7 +655,6 @@ def require_timing_threads(
             f"This run measures times with {threads} OpenMP threads. Timing "
             "runs use five threads, or every core of a machine with fewer "
             f"than five: {TIMING_OMP_THREADS} here. Set OMP_NUM_THREADS="
-            f"{TIMING_OMP_THREADS} and COCOA_TEST_OMP_THREADS="
             f"{TIMING_OMP_THREADS} before starting Python.",
         )
 
@@ -692,8 +690,7 @@ def timing_record_problem(
             f"{path} holds times measured at {', '.join(other)} OpenMP threads. "
             "Published times use the timing count: five threads, or every "
             f"usable core of a machine with fewer than five ({TIMING_OMP_THREADS} "
-            f"here). Rerun with OMP_NUM_THREADS={TIMING_OMP_THREADS} "
-            f"COCOA_TEST_OMP_THREADS={TIMING_OMP_THREADS}."
+            f"here). Rerun with OMP_NUM_THREADS={TIMING_OMP_THREADS}."
         )
     return None
 
