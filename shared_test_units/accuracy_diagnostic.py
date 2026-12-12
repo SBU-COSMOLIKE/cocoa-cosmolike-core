@@ -854,9 +854,11 @@ def check_diagnostic_receipt(
       timing thread count, else "cost receipt: repeat: <reason>".
     """
     path = Path(published) / RECEIPT_NAME
-    if not path.is_file():
-        print(f"cost receipt: repeat: {path} does not exist", flush=True)
-        return 0
+    record = Path(published) / "diagnostic.json"
+    for required in (path, record):
+        if not required.is_file():
+            print(f"cost receipt: repeat: {required} does not exist", flush=True)
+            return 0
     saved = json.loads(path.read_text())["parts"]
     today = diagnostic_receipt_parts(
         u=u,
@@ -868,7 +870,7 @@ def check_diagnostic_receipt(
         if saved.get(name) != today.get(name):
             differing.append(name)
     # the published times are reused only at the timing thread count
-    timed = json.loads((Path(published) / "diagnostic.json").read_text())["omp_threads"]
+    timed = json.loads(record.read_text())["omp_threads"]
     if str(timed) != TIMING_OMP_THREADS:
         print(f"cost receipt: repeat: the published times use {timed} OpenMP threads, "
               f"the timing count is {TIMING_OMP_THREADS}", flush=True)

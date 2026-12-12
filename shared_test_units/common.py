@@ -23,8 +23,14 @@ REQUIRED_OMP_THREADS = os.environ.get("COCOA_TEST_OMP_THREADS", "4")
 # measures or reports times) uses five OpenMP threads, or every core of a
 # machine with fewer than five, so the times of different runs compare.
 # The run records its count with the times; a reused timing record must
-# hold the same count. os.cpu_count() counts logical cores.
-TIMING_OMP_THREADS = str(min(5, os.cpu_count() or 5))
+# hold the same count. The cores are those this process may use
+# (os.sched_getaffinity, which a batch system such as SLURM restricts;
+# Linux only), else every logical core (os.cpu_count()).
+if hasattr(os, "sched_getaffinity"):
+    _USABLE_CORES = len(os.sched_getaffinity(0))
+else:
+    _USABLE_CORES = os.cpu_count() or 5
+TIMING_OMP_THREADS = str(min(5, _USABLE_CORES))
 
 # Reference tests: |chi2(now) - chi2(frozen reference)| must stay
 # below this. The bound is a chosen regression tolerance: wide enough
@@ -653,6 +659,43 @@ def require_timing_threads(
             f"{TIMING_OMP_THREADS} and COCOA_TEST_OMP_THREADS="
             f"{TIMING_OMP_THREADS} before starting Python.",
         )
+
+
+def timing_record_problem(
+    path,  # a record that holds times, before it is published
+    pattern,  # regular expression; its first group is a recorded OpenMP count
+):
+    """Return why a timing record may not be published, or None.
+
+    Published times compare across runs only at one thread count, the
+    timing count (TIMING_OMP_THREADS). Every match of pattern in the
+    record must name that count, and at least one must exist.
+
+    Arguments:
+      path = the record (text file).
+      pattern = a regular expression (re.MULTILINE) whose first group is
+                the OpenMP thread count the record states.
+
+    Returns:
+      None when the record may be published; else the reason (text) with
+      the fix.
+    """
+    import re
+
+    with open(path) as stream:
+        counts = re.findall(pattern, stream.read(), flags=re.MULTILINE)
+    if not counts:
+        return f"{path} states no OpenMP thread count; its times cannot be published"
+    other = sorted(set(counts) - {TIMING_OMP_THREADS})
+    if other:
+        return (
+            f"{path} holds times measured at {', '.join(other)} OpenMP threads. "
+            "Published times use the timing count: five threads, or every "
+            f"usable core of a machine with fewer than five ({TIMING_OMP_THREADS} "
+            f"here). Rerun with OMP_NUM_THREADS={TIMING_OMP_THREADS} "
+            f"COCOA_TEST_OMP_THREADS={TIMING_OMP_THREADS}."
+        )
+    return None
 
 
 def assert_aborts(attempt):

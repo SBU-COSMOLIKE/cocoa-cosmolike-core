@@ -3965,6 +3965,10 @@ NATIVE_EXTENDED_CANDIDATES = NATIVE_CANDIDATES + (
 # Compare each setting against 16384 and 32768 nodes per probe rule.
 NATIVE_EXTENDED_REFERENCE = (7, 2.0, 2.0, 2.0)
 NATIVE_EXTENDED_FINER = (7, 4.0, 4.0, 4.0)
+# The native integration scan (test_native_integration_accuracy) takes
+# hours, so a plain pytest skips it; this variable set to 1, or the
+# project script's --native-mpi (which sets native_output), runs it.
+NATIVE_SCAN_FLAG = "COCOA_TEST_NATIVE_SCAN"
 
 # Gauss-Legendre node counts per panel of the three Limber rules, one entry
 # per integration_accuracy level 0..7. They copy the szint ladders of
@@ -5603,6 +5607,10 @@ def native_integration_suite(
 
         def test_native_integration_accuracy(self):
             """Report numerical errors without imposing tail settings on chains."""
+            if self.native_output is None and "1" != os.environ.get(NATIVE_SCAN_FLAG):
+                self.skipTest(
+                    f"the native integration scan takes hours: set {NATIVE_SCAN_FLAG}=1, "
+                    "or run the project script's --native-mpi")
             launched_ranks = 1
             for key in ("OMPI_COMM_WORLD_SIZE", "PMI_SIZE", "PMIX_SIZE", "MV2_COMM_WORLD_SIZE"):
                 launched_ranks = max(launched_ranks, int(os.environ.get(key, "1")))

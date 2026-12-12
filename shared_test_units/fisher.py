@@ -2014,9 +2014,9 @@ def _fom_accuracy_table(
     carries the target's verdict: passed when every ratio of the block
     is finite and positive and the last change is below the tolerance.
     A comment line above the column names records the selected Fisher
-    setting: the first setting above the ordinary one whose more accurate
-    settings change every target by less than the tolerance ("none" when
-    no setting before the last one qualifies).
+    setting: the first setting above the ordinary one from which every
+    more accurate setting differs by less than the tolerance in every
+    target ("none" when no setting before the last one qualifies).
 
     Arguments:
       stage_rows = list of (stage, controls, shifts, settings file);
@@ -2081,8 +2081,8 @@ def _fom_accuracy_table(
         ),
     )
     failed = 0
-    # changes[i] = the fractional changes of every target at setting i
-    changes = [[] for _ in stage_rows]
+    # ratios[i] = the estimated FoM ratio of every target at setting i
+    ratios = [[] for _ in stage_rows]
     for label, (pair, _) in first["targets"].items():
         previous, valid = 1., True
         if mcmc is not None:
@@ -2134,7 +2134,7 @@ def _fom_accuracy_table(
                 )
             valid &= bool(np.isfinite(ratio) and 0. < ratio)
             change = ratio / previous - 1. if 0. < previous else np.nan
-            changes[index].append(change)
+            ratios[index].append(ratio)
             verdict = "-"
             if index == len(stage_rows) - 1:
                 passed = valid and bool(np.isfinite(change)) and abs(change) < tolerance
@@ -2170,12 +2170,17 @@ def _fom_accuracy_table(
             )
             previous = ratio
     # The Fisher setting: the first setting above the ordinary (MCMC) one
-    # whose more accurate settings change every estimated FoM by less than
-    # the tolerance. The last setting has no setting above it to confirm
-    # it, so it is never selected.
+    # from which every more accurate setting differs by less than the
+    # tolerance in every estimated FoM (each compared with the selected
+    # setting, not step by step). The last setting has no setting above it
+    # to confirm it, so it is never selected.
     selected = "none"
     for index in range(1, len(stage_rows) - 1):
-        later = [change for row in changes[index + 1:] for change in row]
+        later = []
+        for row in ratios[index + 1:]:
+            for target, ratio in enumerate(row):
+                # numpy division: a zero ratio gives inf, not an exception
+                later.append(np.float64(ratio) / ratios[index][target] - 1.)
         if all(np.isfinite(change) and abs(change) < tolerance for change in later):
             stage = stage_rows[index][0]
             selected = f"{stage_labels.get(stage, stage)} ({stage})"
@@ -2183,8 +2188,8 @@ def _fom_accuracy_table(
     ordinary = stage_labels.get(stage_rows[0][0], stage_rows[0][0])
     text = (
         f"selected Fisher setting: {selected}; the first setting above "
-        f"{ordinary} whose more accurate settings change every estimated FoM "
-        f"by less than {tolerance}"
+        f"{ordinary} from which every more accurate setting differs by less "
+        f"than {tolerance} in every estimated FoM"
     )
     lines.insert(header_at, "# " + text)
     print(text, flush=True)
