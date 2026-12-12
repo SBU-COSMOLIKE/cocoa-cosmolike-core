@@ -7,6 +7,13 @@ from .common import _emulator_baryon_sample_mask
 # reads: every prior whose name starts with this text is one joint cut on
 # a primordial amplitude and one linear galaxy bias.
 AMPLITUDE_CUT_PREFIX = "amplitude_cut"
+FISHER_NOISE_FRACTION = 0.95
+
+# Shifts of the primordial spectrum leave the growth history unchanged.
+# set_growth retains the first table within fdiff tolerance. Start with
+# the fiducial table on ranks taking these shifts, before changing the
+# background, so roundoff in the growth ratio cannot enter the stencil.
+SPECTRUM_PARAMETERS = ("As_1e9", "As", "logA", "ns")
 
 
 def declared_amplitude_bias_cuts(
@@ -113,11 +120,12 @@ def compute_matter_emulator_fisher(
     mpi_comm=None,  # MPI communicator for distributing derivative evaluations
     sample=True,  # integrate bounded contours after saving the full Fisher
     noise_reference=None,  # optional default-accuracy Fisher directory
-    noise_fraction=0.95,  # fraction of baseline noise contribution prioritized
+    noise_fraction=FISHER_NOISE_FRACTION,  # fraction of baseline noise to cover
     noise_screen=False,  # save the shared fourth-difference/FoM noise diagnostics
     single_step=False,  # use only the fixed h stencil
     stencil_rows_provider=None,  # callable supplying predictions at the stencil points
     fom_pairs=None,  # optional declared FoM target pairs, "x:y,..." (resolve_pairs)
+    screen_points=None,  # this rank's (name, multiple) pairs for one refinement
 ):
     """Compute the reference model's local Fisher information and contours.
 
@@ -173,6 +181,7 @@ def compute_matter_emulator_fisher(
       noise_reference = optional default-accuracy Fisher directory. Its
         measured noise contributions select the higher-accuracy columns.
         Only the explicit full audit then evaluates the remaining columns.
+      screen_points = optional local share of a single-step MPI refinement.
       noise_fraction = fraction of baseline noise contribution prioritized;
         omitted higher-accuracy contributions are unknown in the cheap test.
       single_step = use only the fixed h stencil. With a noise reference,
@@ -189,8 +198,10 @@ def compute_matter_emulator_fisher(
         fom_pairs), and every FoM screen that reads this file uses it.
     Returns:
       sample_matter_emulator_fisher's dictionary of weighted samples.
+      With screen_points, return only the assigned predictions and center
+      metadata. The caller closes the model and gathers the predictions.
     Side effects:
-      Evaluates the live reference model and restores its fiducial state.
+      Whole-stage calls restore the fiducial before returning.
       Saves Fisher information before sampling, permitting inexpensive retries.
 
     This is a centered forecast approximation. It does not fit the observed
@@ -208,7 +219,7 @@ def compute_matter_emulator_fisher(
     # ---------------------------------------------------------------
     rank = 0 if mpi_comm is None else mpi_comm.Get_rank()
     output = Path(output)
-    if 0 == rank:
+    if 0 == rank and screen_points is None:
         output.mkdir(parents=True, exist_ok=True)
     cuts = {} if amplitude_bias_cuts is None else dict(amplitude_bias_cuts)
     external = getattr(
@@ -296,6 +307,48 @@ def compute_matter_emulator_fisher(
         n_data=len(precision),
         selected=selected,
     )
+    # bounds = {name: (lower prior bound, upper prior bound)}
+    bounds = dict(zip(names, zip(lower, upper)))
+
+    def supplied_columns():
+        """Read the exact columns while the likelihood holds the fiducial."""
+        supplied = {} if derivative_provider is None else derivative_provider(
+            model=model,
+            likelihood=likelihood,
+            center=dict(center),
+            steps=dict(absolute_steps),
+        )
+        return _supplied_derivative_columns(
+            supplied=supplied,
+            names=names,
+            single_step=single_step,
+            select_vector=select_vector,
+            n_data=len(precision),
+            selected=selected,
+        )
+
+    if screen_points is not None:
+        # Only the assigned center enters the stencil. Count local
+        # growth-table initializations in the timing record as well.
+        predictions = {}
+        metadata = None
+        if screen_points[0][0] in SPECTRUM_PARAMETERS:
+            predict(center)
+        for name, multiple in screen_points:
+            if name is None:
+                predictions[None, 0] = predict(center)
+                metadata = (predict.loglike, list(supplied_columns()))
+            else:
+                point = _fisher_stencil_point(
+                    center=center,
+                    members=(name,),
+                    multiple=multiple,
+                    absolute_steps=absolute_steps,
+                    bounds=bounds,
+                )
+                predictions[name, multiple] = predict(point)
+        return predictions, metadata, predict.evaluations
+
     # The existing cache reuses identical shared stencil points only within
     # this fixed model. It never treats nearby cosmologies as the same point.
     reference = predict(center)
@@ -309,11 +362,7 @@ def compute_matter_emulator_fisher(
             model.logposterior(params_values=center, cached=False).loglike,
         )
     if 0 == rank:
-        (output / "fiducial_likelihood.txt").write_text(
-            f"CAMB Fisher reference: logL={center_loglike:.17g}; -2logL={-2*center_loglike:.17g}\n"
-            "This is the declared Fisher fiducial and theory; consult numerical_settings.txt for the runner's choices.\n"
-            "It need not have zero residual against a synthetic vector made with another prescription.\n",
-        )
+        _write_fisher_center(output=output, center_loglike=center_loglike)
 
     # Subtract one fixed vector before differencing. An inactive parameter
     # then gives exactly zero at every stencil point, rather than a tiny
@@ -323,25 +372,9 @@ def compute_matter_emulator_fisher(
         return predict(point) - reference
 
     cache = cf.ExactMeanCache(centered_prediction)
-    # bounds = {name: (lower prior bound, upper prior bound)}
-    bounds = dict(zip(names, zip(lower, upper)))
     try:
-        supplied = {} if derivative_provider is None else derivative_provider(
-            model=model,
-            likelihood=likelihood,
-            center=dict(center),
-            steps=dict(absolute_steps),
-        )
-        # columns = {name: [derivative at h] or [at h, at h/2]}, filled
-        # first by the supplied columns, then by the stencil jobs
-        columns = _supplied_derivative_columns(
-            supplied=supplied,
-            names=names,
-            single_step=single_step,
-            select_vector=select_vector,
-            n_data=len(precision),
-            selected=selected,
-        )
+        columns = supplied_columns()
+        supplied_names = list(columns)
         # stencil_columns = {name: the stencil values of each step}
         stencil_columns = {}
         remaining = [name for name in names if name not in columns]
@@ -434,7 +467,7 @@ def compute_matter_emulator_fisher(
                             baseline=baseline,
                             names=names,
                             selected_names=selected_names,
-                            supplied_names=list(supplied),
+                            supplied_names=supplied_names,
                             absolute_steps=absolute_steps,
                             stencil_columns=stencil_columns,
                             single_step=single_step,
@@ -477,7 +510,7 @@ def compute_matter_emulator_fisher(
                 columns=columns,
                 stencil_columns=stencil_columns,
                 remaining=remaining,
-                supplied_names=list(supplied),
+                supplied_names=supplied_names,
                 widths=widths,
                 arguments=arguments,
                 metric=metric,
@@ -917,8 +950,9 @@ class _FisherPrediction:
             )
         if 1 != vector.ndim or not np.all(np.isfinite(vector)):
             raise ValueError("Fisher prediction has wrong shape or nonfinite entries.")
+        vector_loglike = likelihood.compute_logp(datavector=vector)
         if not np.isclose(
-            likelihood.compute_logp(datavector=vector),
+            vector_loglike,
             result.loglike,
             rtol=1.e-12,
             atol=1.e-8,
@@ -928,6 +962,10 @@ class _FisherPrediction:
             vector = np.asarray(self.select_vector(vector))
         if vector.shape != (self.n_data,) or not np.all(np.isfinite(vector)):
             raise ValueError("Selected Fisher prediction does not match its precision.")
+        if hasattr(likelihood, "last_datavector"):
+            self.loglike = float(vector_loglike)
+        else:
+            self.loglike = float(result.loglike)
         return vector[self.selected]
 
 
@@ -1037,6 +1075,174 @@ def _stencil_row_support(
     return row_support
 
 
+def _write_fisher_center(
+    output,  # directory of this stage
+    center_loglike,  # measured log likelihood at its center
+):
+    """Save the fiducial likelihood beside the Fisher records."""
+    (output / "fiducial_likelihood.txt").write_text(
+        f"CAMB Fisher reference: logL={center_loglike:.17g}; "
+        f"-2logL={-2*center_loglike:.17g}\n"
+        "This is the declared Fisher fiducial and theory; "
+        "consult numerical_settings.txt for the runner's choices.\n"
+        "It need not have zero residual against a synthetic vector "
+        "made with another prescription.\n",
+    )
+
+
+def _save_fisher_points(
+    output,  # directory for this level
+    baseline,  # Default Fisher archive
+    selected_names,  # selected parameters in Default noise order
+    results,  # each rank's predictions, center metadata and elapsed time
+    times,  # rows of the per-rank timing table
+):
+    """Check one level and write the selected-column noise records.
+
+    Return the effective model settings and longest time a rank spent on
+    this level. Levels overlap, so these times do not add to the run time.
+    """
+    predictions = {}
+    center = None
+    counts = []
+    longest = 0.
+    for rank, result in enumerate(results):
+        count = 0
+        seconds = 0.
+        if result is not None:
+            vectors, metadata, count, seconds = result
+            if predictions.keys() & vectors.keys():
+                raise ValueError(f"Duplicate Fisher point in {output.name}.")
+            predictions.update(vectors)
+            longest = max(longest, seconds)
+            if metadata is not None:
+                center = metadata
+        counts.append(count)
+        times.append(f"{output.name}\t{rank}\t{count}\t{seconds:.6f}\n")
+
+    if center is None or len(predictions) != 1 + 4 * len(selected_names):
+        raise ValueError(f"Incomplete Fisher stencil in {output.name}.")
+    loglike, supplied_names, record = center
+    if supplied_names != baseline["analytic_names"].tolist():
+        raise ValueError(f"Exact Fisher columns changed in {output.name}.")
+    names = baseline["names"].tolist()
+    steps = dict(zip(names, baseline["steps"].tolist()))
+    columns = _assemble_fisher_points(
+        predictions=predictions,
+        selected_names=selected_names,
+        absolute_steps=steps,
+    )
+    output.mkdir(parents=True, exist_ok=True)
+    _write_fisher_center(output=output, center_loglike=loglike)
+    (output / "evaluation_counts.txt").write_text(
+        f"Model evaluations per rank: {counts}; total={sum(counts)}.\n",
+    )
+    _write_selected_noise_screen(
+        output=output,
+        baseline=baseline,
+        names=names,
+        selected_names=selected_names,
+        supplied_names=supplied_names,
+        absolute_steps=steps,
+        stencil_columns={name: columns[name][1] for name in selected_names},
+        single_step=True,
+    )
+    return record, longest
+
+
+def _fisher_point_assignments(
+    stages,  # refinement levels in increasing accuracy order
+    selected_names,  # columns selected from the Default noise terms
+    size,  # MPI rank count
+):
+    """Assign the most expensive evaluations first, across all levels.
+
+    Return one dictionary per rank, with that rank's (name, offset) pairs
+    grouped by level. A rank builds each model at most once. The center
+    (None, 0) is shared by all columns of a level.
+    """
+    # A rank assigned a spectrum shift needs the fiducial first. Let
+    # one of these ranks supply the center for the whole level.
+    spectrum = [name for name in selected_names if name in SPECTRUM_PARAMETERS]
+    other = [name for name in selected_names if name not in SPECTRUM_PARAMETERS]
+    points = []
+    for name in spectrum + other:
+        for multiple in (-2, -1, 1, 2):
+            points.append((name, multiple))
+
+    assignments = [{} for rank in range(size)]
+    work = [0] * size
+    # Equal numbers of LSST Y1 evaluations took roughly three times
+    # longer per successive level. This estimate only assigns work.
+    for level in reversed(range(len(stages))):
+        stage = stages[level]
+        cost = 3 ** level
+        rank = min(range(size), key=work.__getitem__)
+        assignments[rank][stage] = [(None, 0)]
+        work[rank] += cost
+        for name, multiple in points:
+            if not spectrum or (name, multiple) != points[0]:
+                rank = min(range(size), key=work.__getitem__)
+            local = assignments[rank].setdefault(stage, [])
+            if not local and name in SPECTRUM_PARAMETERS:
+                work[rank] += cost
+            local.append((name, multiple))
+            work[rank] += cost
+    return assignments
+
+
+def _fisher_stencil_point(
+    center,  # sampled fiducial values
+    members,  # parameters shifted together
+    multiple,  # signed offset in units of h
+    absolute_steps,  # {name: h}
+    bounds,  # {name: (lower, upper)}
+):
+    """Return a shifted point, checking each moved coordinate against its prior."""
+    point = dict(center)
+    for name in members:
+        point[name] += multiple * absolute_steps[name]
+        lo, hi = bounds[name]
+        if not lo < point[name] < hi:
+            raise ValueError(f"Stencil for {name} leaves its prior.")
+    return point
+
+
+def _fisher_stencil_derivative(
+    column,  # centered predictions in order -2h, -h, 0, h, 2h
+    step,  # absolute step h
+):
+    """Return the derivative in the order used by the shared five-point rule."""
+    from cosmolike_notebook_utils import fisher as cf
+
+    rows = [int(offset) + 2 for offset in cf.FIVE_POINT_OFFSETS]
+    return cf.five_point(column[rows], step)
+
+
+def _assemble_fisher_points(
+    predictions,  # {(name, multiple): uncentered data vector} for one level
+    selected_names,  # selected derivative names in Default noise order
+    absolute_steps,  # {name: h}
+):
+    """Return each derivative and its centered stencil in parameter order."""
+    import numpy as np
+
+    reference = predictions[None, 0]
+    columns = {}
+    for name in selected_names:
+        vectors = []
+        for multiple in (-2, -1, 0, 1, 2):
+            vector = reference if 0 == multiple else predictions[name, multiple]
+            vectors.append(vector - reference)
+        column = np.asarray(vectors)
+        derivative = _fisher_stencil_derivative(
+            column=column,
+            step=absolute_steps[name],
+        )
+        columns[name] = (derivative, [column])
+    return columns
+
+
 def _evaluate_fisher_column(
     job,  # one parameter name, or a tuple of names with disjoint rows
     single_step,  # True for the one-step five-point stencil
@@ -1076,7 +1282,6 @@ def _evaluate_fisher_column(
     from cosmolike_notebook_utils import fisher as cf
 
     # The archive stores ascending offsets; five_point expects descending ones.
-    five_point_rows = [int(offset) + 2 for offset in cf.FIVE_POINT_OFFSETS]
     try:
         if single_step:
             members = (job,) if isinstance(job, str) else job
@@ -1088,12 +1293,13 @@ def _evaluate_fisher_column(
                 1,
                 2,
             ):
-                point = dict(center)
-                for name in members:
-                    point[name] += multiple * absolute_steps[name]
-                    lo, hi = bounds[name]
-                    if not lo < point[name] < hi:
-                        raise ValueError(f"Stencil for {name} leaves its prior.")
+                point = _fisher_stencil_point(
+                    center=center,
+                    members=members,
+                    multiple=multiple,
+                    absolute_steps=absolute_steps,
+                    bounds=bounds,
+                )
                 stencil.append(cache(point))
             values = np.asarray(stencil)
             result = {}
@@ -1103,9 +1309,9 @@ def _evaluate_fisher_column(
                     values,
                     0.,
                 )
-                derivative = cf.five_point(
-                    column[five_point_rows],
-                    absolute_steps[name],
+                derivative = _fisher_stencil_derivative(
+                    column=column,
+                    step=absolute_steps[name],
                 )
                 result[name] = (
                     derivative,
@@ -1155,8 +1361,8 @@ def _noise_screen_selection(
     noise_reference,  # default-accuracy Fisher directory
     single_step,  # True for the one-step screen
     noise_fraction,  # fraction of the baseline noise to cover, in (0, 1]
-    names,  # differentiated parameter names
-    remaining,  # names computed by finite differences
+    names,  # differentiated parameter names, or None to read the archive
+    remaining,  # finite differences, also read from the archive if names is None
 ):
     """Pick the columns a higher-accuracy noise screen measures.
 
@@ -1170,8 +1376,8 @@ def _noise_screen_selection(
       noise_reference = default-accuracy Fisher directory (fisher.npz).
       single_step = True for the one-step screen (only the h terms).
       noise_fraction = fraction of the baseline noise to cover, in (0, 1].
-      names = differentiated parameter names.
-      remaining = names computed by finite differences.
+      names, remaining = differentiated and finite-difference names.
+        Pass None for both to use the Default archive's partition.
 
     Returns:
       (baseline, baseline_noise, selected_names): the loaded baseline
@@ -1185,6 +1391,9 @@ def _noise_screen_selection(
     import numpy as np
 
     baseline = np.load(Path(noise_reference)/"fisher.npz")
+    if names is None:
+        names = baseline["names"].tolist()
+        remaining = baseline["stencil_names"].tolist()
     baseline_noise = matter_emulator_fisher_noise(
         baseline,
         single_step=single_step,

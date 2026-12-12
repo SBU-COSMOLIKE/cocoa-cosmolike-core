@@ -12,6 +12,10 @@ from .common import (
     _emulator_baryon_sample_mask,
 )
 from .fisher import (
+    FISHER_NOISE_FRACTION,
+    _fisher_point_assignments,
+    _noise_screen_selection,
+    _save_fisher_points,
     compute_matter_emulator_fisher,
     _fom_screen_stages,
     _top_accuracy_controls,
@@ -2324,17 +2328,21 @@ def _run_fisher_calibration(
         )
         reference_precision = None
         stage_rows = []
-        effective = None
-        for stage, current in stage_inputs.items():
+        physics = None
+        split_points = (
+            single_step and 1 < run.size and settings.stencil_rows_provider is None
+        )
+        # Only Default needs the full matrix for a distributed screen.
+        for stage in (stages[:1] if split_points else stages):
             (
                 reference_precision,
                 stage_row,
-                effective,
+                physics,
             ) = _run_fisher_stage(
                 settings=settings,
                 run=run,
                 stage=stage,
-                current=current,
+                current=stage_inputs[stage],
                 stages=stages,
                 stage_labels=stage_labels,
                 single_step=single_step,
@@ -2342,6 +2350,16 @@ def _run_fisher_calibration(
             )
             if stage_row is not None:
                 stage_rows.append(stage_row)
+        if split_points:
+            rows, physics = _run_fisher_refinements(
+                settings=settings,
+                run=run,
+                stages=stages,
+                stage_inputs=stage_inputs,
+                stage_labels=stage_labels,
+                reference_precision=reference_precision,
+            )
+            stage_rows.extend(rows)
         # the explicit full audit compares its last two settings; the
         # cheap test decides later, from fom_accuracy.tsv
         _fisher_full_audit_gate(
@@ -2357,7 +2375,7 @@ def _run_fisher_calibration(
                 run=run,
                 stage_rows=stage_rows,
                 stage_labels=stage_labels,
-                effective=effective,
+                physics=physics,
                 single_step=single_step,
                 window_discarded=window_discarded,
                 start=start,
@@ -2778,6 +2796,107 @@ def _fisher_stage_settings(
     return stage_inputs
 
 
+def _run_fisher_refinements(
+    settings,  # MatterEmulatorCheckSettings of this call
+    run,  # _PriorCheckRun after the Default matrix
+    stages,  # Default followed by the refinement levels
+    stage_inputs,  # {stage: resolved model input}
+    stage_labels,  # {stage: printed name}
+    reference_precision,  # native precision of the Default model
+):
+    """Distribute all selected stencils together, then report in ladder order.
+
+    Each rank closes one model before building the next. Ranks can skip
+    levels, so no collective belongs inside the local loop. Gather errors
+    with the vectors so a failed evaluation cannot strand another rank.
+
+    Return the ordered table rows and final CAMB physics on rank zero.
+    """
+    comm = settings.mpi_comm
+    destination = run.output / "fisher"
+    assignments = None
+    baseline = None
+    error = None
+    if 0 == run.rank:
+        try:
+            baseline, _, selected = _noise_screen_selection(
+                noise_reference=destination,
+                single_step=True,
+                noise_fraction=FISHER_NOISE_FRACTION,
+                names=None,
+                remaining=None,
+            )
+            assignments = _fisher_point_assignments(
+                stages=stages[1:],
+                selected_names=selected,
+                size=run.size,
+            )
+        except Exception as caught:
+            error = f"Fisher point selection: {caught}"
+    error = comm.bcast(error, root=0)
+    if error is not None:
+        raise ValueError(error)
+
+    local = {}
+    for stage, points in comm.scatter(assignments, root=0).items():
+        try:
+            _, local[stage], _ = _run_fisher_stage(
+                settings=settings,
+                run=run,
+                stage=stage,
+                current=stage_inputs[stage],
+                stages=stages,
+                stage_labels=stage_labels,
+                single_step=True,
+                reference_precision=reference_precision,
+                screen_points=points,
+            )
+        except Exception as caught:
+            error = f"{stage}, rank {run.rank}: {caught}"
+            break
+    gathered = comm.gather((error, local), root=0)
+    rows = []
+    physics = None
+    if 0 == run.rank:
+        try:
+            with baseline:
+                for failure, _ in gathered:
+                    if failure is not None:
+                        raise ValueError(failure)
+                times = [
+                    "# Levels overlap. Each level's wall_time.txt gives the longest "
+                    "rank duration.\n",
+                    "stage\trank\tevaluations\tseconds\n",
+                ]
+                for stage in stages[1:]:
+                    record, seconds = _save_fisher_points(
+                        output=destination / stage,
+                        baseline=baseline,
+                        selected_names=selected,
+                        results=[data.get(stage) for _, data in gathered],
+                        times=times,
+                    )
+                    physics, row = _write_fisher_stage_records(
+                        settings=settings,
+                        run=run,
+                        stage=stage,
+                        stage_labels=stage_labels,
+                        destination=destination / stage,
+                        record=record,
+                        seconds=seconds,
+                        single_step=True,
+                        baseline_stage=False,
+                    )
+                    rows.append(row)
+                (destination / "refinement_times.tsv").write_text("".join(times))
+        except Exception as caught:
+            error = f"Fisher refinements: {caught}"
+    error = comm.bcast(error, root=0)
+    if error is not None:
+        raise ValueError(error)
+    return rows, physics
+
+
 def _run_fisher_stage(
     settings,  # MatterEmulatorCheckSettings of this call
     run,  # _PriorCheckRun with output filled
@@ -2787,6 +2906,7 @@ def _run_fisher_stage(
     stage_labels,  # {stage: printed name}
     single_step,  # True for the cheap test
     reference_precision,  # precision of the first stage, or None
+    screen_points=None,  # local evaluations of a distributed refinement
 ):
     """Build one stage's model, compute its Fisher matrix and record its settings.
 
@@ -2807,12 +2927,14 @@ def _run_fisher_stage(
       stage_labels = {stage: printed name}.
       single_step = True for the cheap test.
       reference_precision = precision of the first stage, or None for it.
+      screen_points = local (name, multiple) pairs, or None for a whole stage.
 
     Returns:
-      (reference_precision, stage_row, effective): the reference
+      (reference_precision, stage_row, physics): the reference
       precision; on rank zero of the cheap test the row of
       _fom_accuracy_table (else None); on rank zero the model's
-      effective Cobaya input (else None).
+      CAMB physics (else None). For local evaluations, the
+      second item holds the predictions, center metadata and elapsed time.
 
     Raises:
       ValueError when a model setup fails on any rank, the precision
@@ -2828,7 +2950,7 @@ def _run_fisher_stage(
     stage_start = perf_counter()
     model = None
     stage_row = None
-    effective = None
+    physics = None
     try:
         error = None
         try:
@@ -2844,7 +2966,9 @@ def _run_fisher_stage(
                 )
         except Exception as caught:
             error = f"{type(caught).__name__}: {caught}"
-        errors = [error] if mpi_comm is None else mpi_comm.allgather(error)
+        errors = [error]
+        if mpi_comm is not None and screen_points is None:
+            errors = mpi_comm.allgather(error)
         if any(item is not None for item in errors):
             raise ValueError(f"Fisher model setup failed: {errors}")
         fisher_rows, fisher_covariance = None, None
@@ -2883,7 +3007,8 @@ def _run_fisher_stage(
             likelihood=likelihood,
             project=run.project,
         ):
-            compute_matter_emulator_fisher(
+            result = compute_matter_emulator_fisher(
+                screen_points=screen_points,
                 model=model,
                 likelihood=likelihood,
                 center=center,
@@ -2906,30 +3031,58 @@ def _run_fisher_stage(
                 single_step=single_step,
                 noise_reference=noise_reference,
             )
-        if 0 == run.rank:
-            (
-                effective,
-                stage_row,
-            ) = _write_fisher_stage_records(
-                settings=settings,
-                run=run,
-                stage=stage,
-                stage_labels=stage_labels,
-                destination=destination,
-                model=model,
-                seconds=perf_counter() - stage_start,
-                single_step=single_step,
-                baseline_stage=baseline_stage,
-            )
-        model.close()
-        model = None
-    except Exception:
-        # a failed stage still releases its model (one live model per
-        # process: the native library has one global state)
+        if screen_points is not None:
+            predictions, metadata, count = result
+            if metadata is not None:
+                record = _fisher_stage_record(model=model, name=run.likelihood_name)
+                metadata = (*metadata, record)
+            stage_row = (predictions, metadata, count, perf_counter() - stage_start)
+        else:
+            # All ranks need the completed Default archive before the
+            # scatter. A write error must reach them before that call.
+            error = None
+            if 0 == run.rank:
+                try:
+                    physics, stage_row = _write_fisher_stage_records(
+                        settings=settings,
+                        run=run,
+                        stage=stage,
+                        stage_labels=stage_labels,
+                        destination=destination,
+                        record=_fisher_stage_record(model=model, name=run.likelihood_name),
+                        seconds=perf_counter() - stage_start,
+                        single_step=single_step,
+                        baseline_stage=baseline_stage,
+                    )
+                except Exception as caught:
+                    error = f"{stage} records: {caught}"
+            if mpi_comm is not None:
+                error = mpi_comm.bcast(error, root=0)
+            if error is not None:
+                raise ValueError(error)
+    finally:
+        # Each process has one native state, shared by all its models.
         if model is not None:
             model.close()
-        raise
-    return reference_precision, stage_row, effective
+    return reference_precision, stage_row, physics
+
+
+def _fisher_stage_record(
+    model,  # model on the rank that evaluated the fiducial
+    name,  # project likelihood name
+):
+    """Keep the printed settings and FoM controls, excluding Cobaya callables."""
+    info = model.info()
+    native = info["likelihood"][name]
+    camb = info["theory"]["camb"]["extra_args"]
+    controls = (
+        native["accuracyboost"],
+        native["integration_accuracy"],
+        native.get("nonlimber_accuracyboost", ""),
+        camb.get("AccuracyBoost", 1.),
+        camb.get("k_per_logint", 0),
+    )
+    return str(native), str(camb), _configuration_physics(info), controls
 
 
 def _write_fisher_stage_records(
@@ -2938,7 +3091,7 @@ def _write_fisher_stage_records(
     stage,  # stage name
     stage_labels,  # {stage: printed name}
     destination,  # folder of this stage's Fisher archive
-    model,  # the stage's live Cobaya model
+    record,  # data from _fisher_stage_record
     seconds,  # wall time of the stage so far [s]
     single_step,  # True for the cheap test
     baseline_stage,  # True for default_accuracy
@@ -2957,13 +3110,13 @@ def _write_fisher_stage_records(
       stage = stage name.
       stage_labels = {stage: printed name}.
       destination = folder of this stage's Fisher archive.
-      model = the stage's live Cobaya model.
+      record = likelihood and CAMB settings from _fisher_stage_record.
       seconds = wall time of the stage so far [s].
       single_step = True for the cheap test.
       baseline_stage = True for default_accuracy (it has no shift file).
 
     Returns:
-      (effective, stage_row): the model's effective Cobaya input, and
+      (physics, stage_row): the model's CAMB physics, and
       for the cheap test the row (stage, controls, shifts, settings
       file) of _fom_accuracy_table, else None.
     """
@@ -2976,14 +3129,12 @@ def _write_fisher_stage_records(
         flush=True,
     )
     settings_file = destination / "numerical_settings.txt"
-    effective = model.info()
-    native_options = effective["likelihood"][run.likelihood_name]
-    camb_options = effective["theory"]["camb"]["extra_args"]
+    native_options, camb_options, physics, controls = record
     settings_file.write_text(
         f"stage={stage}\n"
         f"likelihood={native_options}\n"
         f"CAMB={camb_options}\n"
-        f"physics={_configuration_physics(effective)}\n"
+        f"physics={physics}\n"
         f"FoM relative tolerance={settings.fisher_fom_tolerance}\n"
         "Fisher uses the example's physical theory with mnu=0.06 eV.\n"
         "Non-Limber early exit off: tolerances 0 during the stencils.\n"
@@ -2997,17 +3148,11 @@ def _write_fisher_stage_records(
         )
         stage_row = (
             stage,
-            (
-                native_options["accuracyboost"],
-                native_options["integration_accuracy"],
-                native_options.get("nonlimber_accuracyboost", ""),
-                camb_options.get("AccuracyBoost", 1.),
-                camb_options.get("k_per_logint", 0),
-            ),
+            controls,
             shifts,
             settings_file.relative_to(run.output / "fisher"),
         )
-    return effective, stage_row
+    return physics, stage_row
 
 
 def _fisher_full_audit_gate(
@@ -3058,7 +3203,7 @@ def _finish_fisher_calibration(
     run,  # _PriorCheckRun with output and points_file filled
     stage_rows,  # rows of _fom_accuracy_table (cheap test)
     stage_labels,  # {stage: printed name}
-    effective,  # effective Cobaya input of the last stage
+    physics,  # CAMB physics of the last stage
     single_step,  # True for the cheap test
     window_discarded,  # broad draws outside the sigma8 window, or None
     start,  # perf_counter value at the start of the calibration
@@ -3077,7 +3222,7 @@ def _finish_fisher_calibration(
       run = _PriorCheckRun with output and points_file filled.
       stage_rows = rows of _fom_accuracy_table (cheap test).
       stage_labels = {stage: printed name}.
-      effective = effective Cobaya input of the last stage.
+      physics = CAMB physics of the last stage.
       single_step = True for the cheap test.
       window_discarded = broad draws outside the sigma8 window, or None.
       start = perf_counter value at the start of the calibration.
@@ -3095,7 +3240,7 @@ def _finish_fisher_calibration(
             stage_rows,
             stage_labels,
             settings.fisher_fom_tolerance,
-            physics=_configuration_physics(effective),
+            physics=physics,
         )
         (destination / "fom_accuracy.tsv").write_text(table)
     else:
