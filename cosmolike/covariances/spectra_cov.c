@@ -4033,6 +4033,43 @@ struct fftlog_workspace_cov* fftlog_create_cov(
   return work;
 }
 
+#if defined(SIMDE_X86_AVX2_NATIVE)
+// Explicit real arithmetic for the repeated FFTLog products. Construct
+// the complex value from its two parts, preserving the sign of zero.
+// Round each product before combining the parts. Contraction here can
+// systematically shift the phase during its 64-node recurrence.
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((optimize("fp-contract=off")))
+#endif
+static inline double complex fftlog_product_cov(
+    double complex x, double complex y
+  )
+{
+#if defined(__clang__)
+  #pragma clang fp contract(off)
+#endif
+  const double real = creal(x)*creal(y) - cimag(x)*cimag(y);
+  const double imag = creal(x)*cimag(y) + cimag(x)*creal(y);
+  return __builtin_complex(real, imag);
+}
+
+// For s=1+i eta, (ell+s-2)(ell+3-s) = a+i b, where
+// a=(ell-1)(ell+2)+eta^2 and b=3 eta. At ell>=2, a>=4+eta^2>|b|.
+// Divide both numerator and denominator of the conjugate formula by
+// a before evaluating it. The bounded ratio avoids squaring a and b.
+static inline double complex fftlog_lensing_kernel_cov(
+    double complex kernel, double ell, double eta
+  )
+{
+  const double a = (ell-1.0)*(ell+2.0) + eta*eta;
+  const double b = 3.0*eta;
+  const double ratio = b/a;
+  const double denominator = a + b*ratio;
+  const double real = (creal(kernel) + cimag(kernel)*ratio)/denominator;
+  const double imag = (cimag(kernel) - creal(kernel)*ratio)/denominator;
+  return __builtin_complex(real, imag);
+}
+#endif
 
 // -----------------------------------------------------------------------
 // Integrate each radial Fourier mode against a spherical Bessel function.
@@ -4285,6 +4322,23 @@ void fftlog_execute_cov(
         // (s-1)(s-2), the same factors the data-vector FFTLog carries in
         // its derivative-2 configuration.
         double complex kernel = work->kernel[index][node];
+#if defined(SIMDE_X86_AVX2_NATIVE)
+        if (0 != work->inverse_power[field]) {
+          const double eta = 2.0*M_PI*node/period;
+          kernel = fftlog_lensing_kernel_cov(kernel, ell, eta);
+          if (work->inverse_power[field] == FFTLOG_RSD_COV) {
+            // (s-1)(s-2) = -eta^2 - i eta.
+            kernel = fftlog_product_cov(kernel, __builtin_complex(-eta*eta, -eta));
+          }
+        }
+
+        // Step 5: multiply by the kernel first, then the phase. The
+        // conjugate switches the Fourier sign for the inverse transform.
+        const double complex filtered =
+            fftlog_product_cov(work->forward[field][node], kernel);
+        work->scratch[id][node] = conj(fftlog_product_cov(filtered, phase));
+        phase = fftlog_product_cov(phase, rotation);
+#else
         if (0 != work->inverse_power[field]) {
           const double complex s = 1.0+I*(2.0*M_PI*node/period);
           kernel /= (ell+s-2.0)*(ell+3.0-s);
@@ -4299,6 +4353,7 @@ void fftlog_execute_cov(
         work->scratch[id][node] =
             conj(work->forward[field][node]*kernel*phase);
         phase *= rotation;
+#endif
       }
 
       // New-array execution of the shared inverse recipe: it reads this
