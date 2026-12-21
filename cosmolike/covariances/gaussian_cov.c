@@ -524,6 +524,143 @@ void gaussian_project_cov(
 }
 
 
+#if defined(SIMDE_X86_AVX2_NATIVE)
+// The survey assembler reuses the same packed operators across all blocks.
+// Four bins at each multipole form a contiguous AVX2 vector. Keep the
+// per-worker weighted tile small; the public projector's scratch contract
+// remains GAUSSIAN_PROJECT_ELL_TILE_COV.
+enum { GAUSSIAN_PACKED_ELL_TILE_COV = 256 };
+
+static double* pack_gaussian_kernels_cov(
+    const int nprobe, const int nbin, const int nell, const int ngroup,
+    const double* const* kernels
+  )
+{
+  // Check the full allocation before forming any byte or row offsets.
+  if ((size_t) nell > SIZE_MAX/(4*sizeof(double))/(size_t)ngroup/nprobe) {
+    log_fatal("Gaussian covariance: packed operators exceed size range");
+    exit(1);
+  }
+  const size_t stride = 4*(size_t)nell;
+  const int groups = nprobe*ngroup;
+  void* raw = NULL;
+  if (0 != posix_memalign(&raw, 64, groups*stride*sizeof(double))) {
+    log_fatal("Gaussian covariance: cannot allocate packed operators");
+    exit(1);
+  }
+  double* packed = raw;
+
+  #pragma omp parallel for if(!omp_in_parallel()) schedule(static)
+  for (int group=0; group<groups; group++) {
+    const int probe = group/ngroup;
+    const int bin = 4*(group%ngroup);
+    const int bin1 = bin+1 < nbin ? bin+1 : nbin-1;
+    const int bin2 = bin+2 < nbin ? bin+2 : nbin-1;
+    const int bin3 = bin+3 < nbin ? bin+3 : nbin-1;
+    const double* k0 = kernels[probe*nbin+bin];
+    const double* k1 = kernels[probe*nbin+bin1];
+    const double* k2 = kernels[probe*nbin+bin2];
+    const double* k3 = kernels[probe*nbin+bin3];
+    double* strip = packed+(size_t)group*stride;
+    // Copy four bins at each multipole. Edge lanes repeat the last
+    // valid bin, and no read depends on padding in the caller's rows.
+    for (int ell=0; ell<nell; ell++) {
+      double* lane = strip+4*(size_t)ell;
+      lane[0] = k0[ell];
+      lane[1] = k1[ell];
+      lane[2] = k2[ell];
+      lane[3] = k3[ell];
+    }
+  }
+  return packed;
+}
+
+// gaussian_matrix_cov assigns the whole block to this worker. Keep the
+// bin loops local so we never start a nested team for a multipole tile.
+static void gaussian_project_packed_cov(
+    const int nbin, const int ngroup, const int nell,
+    const double* packed_left, const double* packed_right,
+    const double* gaussian, double* const* weighted,
+    double* const* covariance
+  )
+{
+  const size_t stride = 4*(size_t)nell;
+  enum { tile = GAUSSIAN_PACKED_ELL_TILE_COV };
+  for (int ell_start=0; ell_start<nell;) {
+    const int ell_count = nell-ell_start < tile ? nell-ell_start : tile;
+
+    for (int group=0; group<ngroup; group++) {
+      const double* left = packed_left+(size_t)group*stride+4*(size_t)ell_start;
+      double* weights = weighted[group];
+      // scalar: weights[4*node+lane] = left[4*node+lane]*G[ell_start+node].
+      // Load four adjacent bins, multiply by their common Wick weight,
+      // then store four independently rounded products in tile order.
+      // The packing guarantees four valid lanes even at the bin tail.
+      for (int node=0; node<ell_count; node++) {
+        const v4d vk = simde_mm256_load_pd(left+4*node);
+        const v4d vg = simde_mm256_set1_pd(gaussian[ell_start+node]);
+        const v4d vw = simde_mm256_mul_pd(vk, vg);
+        simde_mm256_store_pd(weights+4*node, vw);
+      }
+    }
+
+    for (int lg=0; lg<ngroup; lg++) {
+      for (int rg=0; rg<ngroup; rg++) {
+        const int left = 4*lg;
+        const int right = 4*rg;
+        const int right1 = right+1 < nbin ? right+1 : nbin-1;
+        const int right2 = right+2 < nbin ? right+2 : nbin-1;
+        const int right3 = right+3 < nbin ? right+3 : nbin-1;
+        const double* weights = weighted[lg];
+        const double* kernels = packed_right+(size_t)rg*stride
+                              +4*(size_t)ell_start;
+        v4d totals[4];
+        for (int row=0; row<4; row++) {
+          const int i = left+row < nbin ? left+row : nbin-1;
+          if (ell_start == 0) {
+            totals[row] = simde_mm256_setzero_pd();
+          } else if (right+3 < nbin) {
+            totals[row] = simde_mm256_loadu_pd(covariance[i]+right);
+          } else {
+            // Resume the prior tile without reading past a partial row.
+            totals[row] = simde_mm256_set_pd(covariance[i][right3],
+                covariance[i][right2], covariance[i][right1], covariance[i][right]);
+          }
+        }
+        // scalar: C[i][j] += (K_left[i][ell]*G[ell])*K_right[j][ell].
+        // One contiguous vector of right bins serves four adjacent
+        // weights. Broadcast each weight to its four independent sums.
+        // Every valid output resumes its original increasing-ell FMA
+        // sequence, including the last (possibly partial) multipole tile.
+        for (int node=0; node<ell_count; node++) {
+          const v4d vk = simde_mm256_load_pd(kernels+4*node);
+          for (int row=0; row<4; row++) {
+            const v4d vw = simde_mm256_set1_pd(weights[4*node+row]);
+            totals[row] = cosmo_fmadd4(vw, vk, totals[row]);
+          }
+        }
+        for (int row=0; row<4 && left+row<nbin; row++) {
+          double* out = covariance[left+row]+right;
+          if (right+3 < nbin) {
+            // Store all four valid column sums directly.
+            simde_mm256_storeu_pd(out, totals[row]);
+          } else {
+            // Discard the repeated edge lanes before writing output.
+            double results[4];
+            simde_mm256_storeu_pd(results, totals[row]);
+            for (int column=0; right+column<nbin; column++) {
+              out[column] = results[column];
+            }
+          }
+        }
+      }
+    }
+    ell_start += ell_count;
+  }
+}
+#endif
+
+
 // ============================================================================
 // PURE NOISE FROM ANGULAR PAIR COUNTS
 // ============================================================================
@@ -915,10 +1052,26 @@ void gaussian_matrix_cov(
     workers = omp_get_max_threads();
   }
 #endif
-  const int tile = GAUSSIAN_PROJECT_ELL_TILE_COV;
   double*** harmonic_work = (double***) malloc3d(workers, 2, nell);
-  double*** weighted_work = (double***) malloc3d(
-      workers, nbin, nell < tile ? nell : tile);
+  double*** weighted_work;
+#if defined(SIMDE_X86_AVX2_NATIVE)
+  const int ngroup = 1+(nbin-1)/4;
+  const size_t probe_stride = (size_t)ngroup*4*nell;
+  // A single block can still divide its bins between workers through
+  // the public projector. There is no operator reuse to amortize a copy.
+  double* packed = nobs > 1 ? pack_gaussian_kernels_cov(
+      realspace ? 4 : 1, nbin, nell, ngroup, kernels) : NULL;
+  if (NULL != packed) {
+    const int tile = GAUSSIAN_PACKED_ELL_TILE_COV;
+    weighted_work = (double***) malloc3d(
+        workers, ngroup, 4*(nell < tile ? nell : tile));
+  }
+  else
+#endif
+  {
+    const int tile = GAUSSIAN_PROJECT_ELL_TILE_COV;
+    weighted_work = (double***) malloc3d(workers, nbin, nell < tile ? nell : tile);
+  }
   double*** block_work = (double***) malloc3d(workers, nbin, nbin);
   #pragma omp parallel if(nobs > 1)
   {
@@ -1035,8 +1188,18 @@ void gaussian_matrix_cov(
       // probe 0 for Fourier bands). weighted is this worker's K_left*G
       // scratch. Inside the team the helper runs on this worker alone and
       // sums each entry in increasing ell.
-      gaussian_project_cov(nbin, nbin, nell, kernels+left_probe*nbin,
-          kernels+right_probe*nbin, harmonic, weighted, block);
+#if defined(SIMDE_X86_AVX2_NATIVE)
+      if (NULL != packed) {
+        gaussian_project_packed_cov(nbin, ngroup, nell,
+            packed+(size_t)left_probe*probe_stride,
+            packed+(size_t)right_probe*probe_stride, harmonic, weighted, block);
+      }
+      else
+#endif
+      {
+        gaussian_project_cov(nbin, nbin, nell, kernels+left_probe*nbin,
+            kernels+right_probe*nbin, harmonic, weighted, block);
+      }
 
       if (realspace) {
         // Distinct angular bins do not share pure pair noise. Its diagonal
@@ -1068,6 +1231,9 @@ void gaussian_matrix_cov(
       }
     }
   }
+#if defined(SIMDE_X86_AVX2_NATIVE)
+  free(packed);
+#endif
   free(harmonic_work);
   free(weighted_work);
   free(block_work);
