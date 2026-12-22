@@ -2476,6 +2476,8 @@ def test_forecast_rejects_camb_array_count_before_native_setup(tmp_path, count):
     from cosmolike_notebook_utils.covariance.forecast import initialize_forecast
 
     class Interface:
+        """Reject invalid CAMB arrays before the native interface is initialized."""
+
         has_covariance = True
 
         def initial_setup(self):

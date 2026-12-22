@@ -73,9 +73,11 @@ How the check works, stage by stage:
      tensor J_abJ1J2Jk at 32 and 34 physical samples. It compares the
      internally extended tail with six explicitly supplied samples.
 
-How to run it (from the Cocoa/ folder, cocoa environment active, so the
-compiler and the gsl/fftw headers of the environment are found):
+How to run it (from the Cocoa/ folder, with the Cocoa Conda environment active
+so the compiler and its gsl/fftw headers are found). Replace cocoapy311 with
+the name of your installed Cocoa environment:
 
+    conda activate cocoapy311
     source start_cocoa.sh
     python ./external_modules/code/cosmolike_core/shared_test_units/tests/native_checks/\\
 fft_parity_check/check_fft_parity.py
@@ -267,8 +269,8 @@ def locate_toolchain():
     """
     prefix = os.environ.get("CONDA_PREFIX", "")
     assert "" != prefix, (
-        "CONDA_PREFIX is not set: activate the cocoa environment first "
-        "(source start_cocoa.sh)")
+        "CONDA_PREFIX is not set: activate your Cocoa Conda environment "
+        "(for example, conda activate cocoapy311), then source start_cocoa.sh")
     fftw_header = os.path.join(
         prefix,
         "include",
@@ -305,8 +307,8 @@ def locate_toolchain():
     assert fftw_library is not None, (
         f"no fftw3 library found under {os.path.join(prefix, 'lib')} "
         "(looked for libfftw3.dylib, libfftw3.so, libfftw3.a); the "
-        "cocoa environment provides it - activate it first "
-        "(source start_cocoa.sh)")
+        "Cocoa Conda environment provides it - activate that environment "
+        "(for example, conda activate cocoapy311), then source start_cocoa.sh")
     selected = os.environ.get("C_COMPILER")
     if selected:
         compiler = shutil.which(selected)

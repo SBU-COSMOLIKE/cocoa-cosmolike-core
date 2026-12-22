@@ -4,7 +4,7 @@ The core allocators return one aligned block that the caller releases with
 one `free`. An empty logical array still has a non-NULL owner. A zero-byte
 request reserves 64 bytes without creating readable elements. For a
 multidimensional array, pointer levels before a zero extent remain present.
-there are no entries at that extent or any later dimension. Existing
+There are no entries at that extent or any later dimension. Existing
 positive-size row padding and pointer offsets are preserved.
 
 This case occurs in the three-point covariance. A request containing only

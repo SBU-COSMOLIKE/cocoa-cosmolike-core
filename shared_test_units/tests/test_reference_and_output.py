@@ -1542,6 +1542,8 @@ def test_reuse_rows_of_replaced_sample(tmp_path):
 def test_optical_replay_refuses_a_linked_module(tmp_path, source):
     """A build may only ignore sources for modules that it does not link."""
     class Optical(W0waAccuracyCore):
+        """Use a build that omits the cluster and CMB modules."""
+
         PROJECT = tmp_path
         CLUSTER_FREE_BUILD = True
         CMB_FREE_BUILD = True
@@ -1565,10 +1567,14 @@ def test_w0wa_sources_are_build_specific(module):
     core = "external_modules/code/cosmolike_core/cosmolike/"
 
     class Survey(W0waAccuracyCore):
+        """Include cluster and CMB sources in the computation identity."""
+
         COMPUTATION_ROOTS = ("projects/survey/", "external_modules/code/")
         THREE_POINT_ROOT = core + "3pcf/"
 
     class Optical(Survey):
+        """Omit the selected module from the optical build."""
+
         CLUSTER_FREE_BUILD = "cluster" == module
         CMB_FREE_BUILD = "cmb" == module
 
@@ -1796,9 +1802,9 @@ def test_w0wa_post_ladder_preserves_sampler_and_measures_raised_rung(tmp_path):
 
     A ladder is a list of numerical settings (rungs), from cheap to accurate.
     The sampler is the MCMC. Postprocessing computes the likelihood of the
-    finished chain again with a more accurate setting. Its lAccuracyBoost, the
-    number of multipoles in CAMB's Boltzmann hierarchy, is one step above that
-    of the MCMC: 1 becomes 2, and 2 becomes 3.
+    finished chain again with a more accurate setting. Its lAccuracyBoost,
+    which sets how many multipoles CAMB evolves in the Boltzmann hierarchies,
+    is one step above that of the MCMC: 1 becomes 2, and 2 becomes 3.
 
     From "camb2" every postprocessing rung therefore has the value 3. "high" is
     then equal to "mcmc_high" and is dropped. adjusted holds the names of the
@@ -1806,6 +1812,8 @@ def test_w0wa_post_ladder_preserves_sampler_and_measures_raised_rung(tmp_path):
     setting, so its saved prediction must not give the postprocessing score.
     """
     class Study(W0waAccuracyDriver):
+        """Return one synthetic row for the raised postprocessing rung."""
+
         LIMIT = 0.2
 
         def evaluate_all_rows(self, jobs, mpi_comm):

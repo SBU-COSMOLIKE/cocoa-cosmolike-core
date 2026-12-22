@@ -5335,6 +5335,8 @@ def test_count_window_refusal_names_footprints():
     from cosmolike_notebook_utils.covariance.forecast_cluster import _count_variance
 
     class SmallerVariance:
+        """Supply an SSC count variance below the two-point variance."""
+
         def covariance_ssc_mask_variance(self, mask_cl, area_sr, distance, power):
             """Supply a finite count variance below the two-point variance."""
             return np.full(distance.shape, 0.5)

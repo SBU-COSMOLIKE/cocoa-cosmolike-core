@@ -65,7 +65,7 @@ void* trace_malloc(
 {
   void* storage = fftw_malloc(count);
   if (storage != nullptr) {
-    // Every work buffer starts poisoned. Execution checks the entire FFT
+    // Every work buffer starts filled with NaN. Execution checks the entire FFT
     // input, including padding, before FFTW can consume uninitialized cells.
     auto* values = static_cast<double*>(storage);
     std::fill_n(values, count/sizeof(double),
