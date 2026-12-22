@@ -397,9 +397,7 @@ typedef struct
   int N_M[2];       // [NODES_DENSE] ln M nodes of the sigma^2(M) halo-
                     // model table over limits.halo_m (sigma2_fields_build
                     // in cosmo3D.c adds lower-mass nodes at the same
-                    // spacing); no table reads [NODES_COARSE], although
-                    // structs.c, init_ntable_nm_internal and the accuracy
-                    // boost still set it
+                    // spacing); no table reads [NODES_COARSE]
 
   // ---------------------------------------------------
   // NON-LIMBER FFTLOG SAMPLING AND CONVERGENCE

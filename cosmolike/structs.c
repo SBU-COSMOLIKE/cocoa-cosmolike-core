@@ -754,7 +754,7 @@ void reset_Ntable_struct(void)
 
   // N_M[NODES_COARSE]: no table reads this slot (structs.h); the FFTLog
   // variance of cosmo3D.c fills every N_M[NODES_DENSE] node itself
-  Ntable.N_M[NODES_COARSE] = 192;
+  Ntable.N_M[NODES_COARSE] = 0;
 
   // 4. Halo-model interpolation and quadrature grids.
   Ntable.halo_uks_n[UKS_N_LNC] = 40; // u_KS coarse ln c nodes (not compiled)
