@@ -15,17 +15,20 @@ inputs change. Reusable transform plans own their FFT scratch.
 """
 
 import math
+from numbers import Real
 import sys
 
 from cosmolike_notebook_utils import covariance, fisher
 from cosmolike_notebook_utils.camb_cosmology import get_camb_cosmology as _get_camb_tables
 
+# _state imports raw from this package, so bind the extension first.
 from . import _cosmolike_core as raw
 from . import analytic_nz
 from ._state import initialize, set_omp_threads
 
-# These are re-exports of the same shared modules used by Cocoa.
-# Both import forms use one module object.
+# Python checks sys.modules before loading a module. The two public names
+# below refer to the same objects as the Cocoa helpers. These aliases do
+# not register every nested module under both names.
 sys.modules[f"{__name__}.covariance"] = covariance
 sys.modules[f"{__name__}.fisher"] = fisher
 
@@ -69,23 +72,52 @@ def _check_camb_version(version):
 
 
 def get_camb_cosmology(
-    omegam, omegab, H0, ns, As_1e9, w=-1.0, w0pwa=None, mnu=0.06, *,
-    wa=None, **options,
+    omegam,  # present matter density fraction
+    omegab,  # present baryon density fraction
+    H0,  # Hubble constant in km/s/Mpc
+    ns,  # scalar spectral index
+    As_1e9,  # primordial scalar amplitude times 10^9
+    w=-1.0,  # w0, the dark energy equation of state today
+    w0pwa=None,  # sum w0 + wa
+    mnu=0.06,  # summed neutrino mass in eV
+    *,
+    wa=None,  # coefficient of (1 - a) in the flat CPL model
+    **options,  # extra settings of the shared CAMB calculation
 ):
-    """Run CAMB and return keyword arguments for raw.set_cosmology.
+    """Compute the tables expected by raw.set_cosmology for a flat universe.
 
-    The underlying shared CAMB helper supplies all ten cosmology tables.
-    In this facade they are returned as a dictionary, for example
-    raw.set_cosmology(omegam=omegam, omegab=omegab, H0=H0, **tables).
+    Pass the returned dictionary as **tables together with omegam, omegab
+    and H0. The two asterisks match each key to a named native argument.
 
-    Specify either wa or w0pwa (the sum w + wa) for the CPL dark-energy
-    model. If both are omitted the equation of state is constant.
-    Remaining keyword arguments are forwarded to the shared CAMB helper.
-    Wavenumbers are in h/Mpc, distances in Mpc/h and power spectra in
-    (Mpc/h)^3; linear and nonlinear log-power tables are flattened with
-    redshift varying fastest. The optional CAMB dependency is required
-    only when this function is called.
+    Arguments:
+      omegam, omegab = present matter and baryon density fractions.
+      H0 = Hubble constant in km/s/Mpc.
+      ns, As_1e9 = spectral index and 10^9 times the primordial amplitude As.
+      w, wa, w0pwa = w(a) = w + wa (1 - a), with w0pwa = w + wa. Giving
+          neither wa nor w0pwa selects constant w.
+      mnu = total neutrino mass in eV.
+      options = CAMB helper controls, including halofit_version, which
+          defaults to mead2020 (HMCode 2020).
+
+    Returns:
+      A dictionary of one-dimensional float64 arrays and one float.
+      log10k_2D [nk] gives log10 of k in h/Mpc. z_2D [nz] gives redshift.
+      lnP_linear and lnP_nonlinear [nk*nz] contain the natural log of
+      total matter power in (Mpc/h)^3. lnP_linear_cb has the same shape
+      and units for cold dark matter plus baryons. Redshift varies fastest.
+      G and z_G [ng] hold the scaled growth D(z)(1+z) and its redshifts.
+      z_1D and chi [nd] give the redshifts and comoving distances in Mpc/h.
+      omegan2 is the scalar neutrino density Omega_nu h^2.
+
+    Raises:
+      ValueError for invalid inputs or inconsistent dark energy parameters.
+      ModuleNotFoundError if the CAMB extra is missing, or RuntimeError
+      for an unsupported CAMB version.
     """
+    if wa is not None and (
+        isinstance(wa, bool) or not isinstance(wa, Real) or not math.isfinite(wa)
+    ):
+        raise ValueError(f"wa={wa!r} must be a finite real number. Omit it for constant w.")
     if w0pwa is None:
         w0pwa = w if wa is None else w + wa
     elif wa is not None and not math.isclose(w0pwa, w + wa, abs_tol=1e-12, rel_tol=1e-12):
@@ -98,10 +130,13 @@ def get_camb_cosmology(
             w=w, w0pwa=w0pwa, mnu=mnu, **options,
         )
     except ModuleNotFoundError as exc:
-        if exc.name == "camb":
+        if exc.name in ("camb", "packaging"):
             raise ModuleNotFoundError(
-                "CAMB is required for get_camb_cosmology; install cosmolike-core[camb].",
-                name="camb",
+                f"Missing {exc.name} for get_camb_cosmology. "
+                "Install 'cosmolike-core[camb]' with pip.",
+                name=exc.name,
             ) from exc
         raise
+    # strict=True reports a missing or extra table instead of silently
+    # truncating the longer sequence at the last available pair.
     return dict(zip(_CAMB_TABLE_KEYS, values, strict=True))

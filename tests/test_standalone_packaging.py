@@ -163,6 +163,55 @@ def test_notebook_accuracy_rejects_unsupported_boost_before_setter():
     assert interface.calls == [(1.0, 0)]
 
 
+def test_rejected_grid_preserves_the_survey_and_threads():
+    """An invalid FFT grid must fail before resetting a notebook calculation."""
+    cl.initialize(1)
+    ell = [30., 100., 350.]
+    raw.init_binning_fourier_ells(ell, 1500)
+    from fractions import Fraction
+
+    with pytest.raises(ValueError, match="integration_accuracy_ss"):
+        cl.initialize(2, integration_accuracy_ss=Fraction(1, 10**400))
+    for bad in (1.e-15, 1.e30):
+        with pytest.raises(ValueError, match="FAST-PT"):
+            cl.initialize(2, internal_accuracyboost=bad)
+        assert raw.threepcf.get_omp_threads() == 1
+        np.testing.assert_array_equal(raw.get_binning_fourier_space(), ell)
+
+
+@pytest.mark.parametrize("key", ["z_grid", "z0", "alpha", "sigma_z0", "bin_edges"])
+def test_redshift_parameters_reject_boolean_and_text(key):
+    """NumPy conversion must not turn a Boolean or text into a redshift."""
+    inputs = dict(z_grid=[0., .4, .8, 1.], z0=.3, alpha=.8,
+                  sigma_z0=.1, bin_edges=[0., 1.])
+    for value in (False, np.bool_(True), "0.3", np.timedelta64(1, "s")):
+        if key in ("z_grid", "bin_edges"):
+            value = [value, .4, .8, 1.]
+        with pytest.raises(ValueError, match=key):
+            cl.analytic_nz.smail_tomographic_nz(**{**inputs, key: value})
+
+
+def test_standalone_example_domains():
+    """Reject ambiguous dark energy, overflowing bands and massive neutrinos."""
+    from cosmolike_core.examples.lsst_y1_cfastpt_and_3pcf import make_threepcf_model
+
+    for value in (True, np.bool_(False), "0.0", np.inf):
+        with pytest.raises(ValueError, match="wa"):
+            cl.get_camb_cosmology(**{**y1.FIDUCIAL_COSMOLOGY, "wa": value})
+    with pytest.raises(ValueError):
+        y1.make_log_fourier_bands(ell_max=2**31 - 1)
+    with pytest.raises(ValueError, match="at least one multipole"):
+        y1.make_log_fourier_bands(2, 10, 10)
+    for integers, unsigned in zip(y1.make_log_fourier_bands(2, 100, 4),
+                                  y1.make_log_fourier_bands(2, 100, np.uint64(4)),
+                                  strict=True):
+        np.testing.assert_array_equal(integers, unsigned)
+    with pytest.raises(ValueError, match="mnu"):
+        make_threepcf_model(None, None, cosmology={"mnu": .06})
+    with pytest.raises(ValueError, match="omegan2"):
+        make_threepcf_model(None, {"omegan2": .001}, cosmology={})
+
+
 def test_errors_leave_the_notebook_usable():
     cl.initialize(1)
     with pytest.raises(RuntimeError):

@@ -203,6 +203,10 @@ PYBIND11_MODULE(_cosmolike_core, m)
     spdlog::set_level(spdlog::level::debug);
     log_set_level(LOG_DEBUG);
   });
+  // Let initialize check the proposed grid before replacing the active
+  // survey. A fresh setup always starts with refinement one.
+  m.def("_valid_fpt_grid", &ci::valid_fpt_grid, py::arg("fraction"),
+        py::arg("boost"), py::arg("refinement"));
   m.def("init_accuracy_boost", &set_accuracy,
         "Apply the common grid boost and per-probe quadrature factors.",
         py::arg("accuracy_boost") = 1., py::arg("integration_accuracy") = 0,
