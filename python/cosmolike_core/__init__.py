@@ -18,6 +18,8 @@ import math
 from numbers import Real
 import sys
 
+import numpy as np
+
 from cosmolike_notebook_utils import covariance, fisher
 from cosmolike_notebook_utils.camb_cosmology import get_camb_cosmology as _get_camb_tables
 
@@ -41,6 +43,19 @@ _CAMB_TABLE_KEYS = (
     "log10k_2D", "z_2D", "lnP_linear", "lnP_nonlinear", "G",
     "z_G", "z_1D", "chi", "omegan2", "lnP_linear_cb",
 )
+
+
+def _finite_dark_energy(value, name):
+    """Return a finite CPL parameter in CAMB's double precision."""
+    if isinstance(value, (bool, np.bool_, np.timedelta64)) or not isinstance(value, Real):
+        raise ValueError(f"{name}={value!r} must be a finite real number.")
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{name}={value!r} must be a finite real number.") from exc
+    if not math.isfinite(number):
+        raise ValueError(f"{name}={value!r} must be a finite real number.")
+    return number
 
 
 def _check_camb_version(version):
@@ -114,10 +129,11 @@ def get_camb_cosmology(
       ModuleNotFoundError if the CAMB extra is missing, or RuntimeError
       for an unsupported CAMB version.
     """
-    if wa is not None and (
-        isinstance(wa, bool) or not isinstance(wa, Real) or not math.isfinite(wa)
-    ):
-        raise ValueError(f"wa={wa!r} must be a finite real number. Omit it for constant w.")
+    w = _finite_dark_energy(w, "w")
+    if wa is not None:
+        wa = _finite_dark_energy(wa, "wa")
+    if w0pwa is not None:
+        w0pwa = _finite_dark_energy(w0pwa, "w0pwa")
     if w0pwa is None:
         w0pwa = w if wa is None else w + wa
     elif wa is not None and not math.isclose(w0pwa, w + wa, abs_tol=1e-12, rel_tol=1e-12):

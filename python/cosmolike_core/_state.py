@@ -29,7 +29,7 @@ def _thread_count(n_threads):
     Python counts True as the integer one. A Boolean switch would silently
     select one OpenMP worker, so refuse it explicitly.
     """
-    if isinstance(n_threads, bool) or not isinstance(n_threads, Integral):
+    if isinstance(n_threads, (bool, np.timedelta64)) or not isinstance(n_threads, Integral):
         raise ValueError("n_threads must be a positive integer")
     n_threads = int(n_threads)
     if not 1 <= n_threads <= _INT_MAX:
@@ -87,10 +87,11 @@ def initialize(
     if n_threads is not None:
         n_threads = _thread_count(n_threads)
     accuracy_boost = _positive_factor(accuracy_boost, "accuracy_boost")
-    if isinstance(integration_accuracy, bool) or not isinstance(
+    if isinstance(integration_accuracy, (bool, np.timedelta64)) or not isinstance(
         integration_accuracy, Integral,
     ):
         raise ValueError("integration_accuracy must be an integer")
+    integration_accuracy = int(integration_accuracy)
     if not 1.0 <= accuracy_boost <= 1024.0 or not -126 <= integration_accuracy <= 126:
         raise ValueError(
             "Require accuracy_boost in [1,1024] and integration_accuracy in [-126,126]"
@@ -126,6 +127,6 @@ def initialize(
         raw.set_omp_threads(n_threads)
     raw.init_accuracy_boost(
         accuracy_boost=accuracy_boost,
-        integration_accuracy=int(integration_accuracy),
+        integration_accuracy=integration_accuracy,
         **accuracy,
     )

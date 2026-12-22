@@ -228,7 +228,7 @@ def make_log_fourier_bands(ell_min=20, ell_max=3000, n_bands=20):
         ValueError for invalid bounds or duplicate rounded boundaries.
     """
     if (any(
-            isinstance(v, (bool, np.bool_))
+            isinstance(v, (bool, np.bool_, np.timedelta64))
             or not isinstance(v, (int, np.integer))
             for v in (ell_min, ell_max, n_bands))
             or not 2 <= ell_min <= ell_max or n_bands < 1):

@@ -184,6 +184,14 @@ def test_rejected_grid_preserves_the_survey_and_threads():
             cl.initialize(2, internal_accuracyboost=bad)
         assert raw.threepcf.get_omp_threads() == 1
         np.testing.assert_array_equal(raw.get_binning_fourier_space(), ell)
+    for setting in ("n_threads", "integration_accuracy"):
+        with pytest.raises(ValueError, match=setting):
+            if setting == "n_threads":
+                cl.initialize(np.timedelta64(1, "s"))
+            else:
+                cl.initialize(2, integration_accuracy=np.timedelta64(1, "s"))
+        assert raw.threepcf.get_omp_threads() == 1
+        np.testing.assert_array_equal(raw.get_binning_fourier_space(), ell)
 
 
 @pytest.mark.parametrize("key", ["z_grid", "z0", "alpha", "sigma_z0", "bin_edges"])
@@ -202,9 +210,17 @@ def test_standalone_example_domains():
     """Reject ambiguous dark energy, overflowing bands and massive neutrinos."""
     from cosmolike_core.examples.lsst_y1_cfastpt_and_3pcf import make_threepcf_model
 
-    for value in (True, np.bool_(False), "0.0", np.inf):
+    for value in (True, np.bool_(False), "0.0", np.inf,
+                  np.timedelta64(1, "s"), 10**400):
         with pytest.raises(ValueError, match="wa"):
             cl.get_camb_cosmology(**{**y1.FIDUCIAL_COSMOLOGY, "wa": value})
+    for name in ("w", "w0pwa"):
+        for value in (None, np.timedelta64(1, "s"), 10**400):
+            if name == "w0pwa" and value is None:
+                continue
+            with pytest.raises(ValueError, match=name):
+                cl.get_camb_cosmology(**{**y1.FIDUCIAL_COSMOLOGY,
+                                         name: value, "wa": 0.0})
     with pytest.raises(ValueError):
         y1.make_log_fourier_bands(ell_max=2**31 - 1)
     with pytest.raises(ValueError, match="at least one multipole"):
@@ -213,10 +229,57 @@ def test_standalone_example_domains():
                                   y1.make_log_fourier_bands(2, 100, np.uint64(4)),
                                   strict=True):
         np.testing.assert_array_equal(integers, unsigned)
+    for name in ("ell_min", "ell_max", "n_bands"):
+        with pytest.raises(ValueError):
+            y1.make_log_fourier_bands(**{name: np.timedelta64(4, "s")})
+    with pytest.raises(ValueError, match="n_equal_bins"):
+        cl.analytic_nz.smail_tomographic_nz(
+            [0., .4, .8, 1.], z0=.3, alpha=.8, sigma_z0=.1,
+            n_equal_bins=np.timedelta64(2, "s"),
+        )
     with pytest.raises(ValueError, match="mnu"):
         make_threepcf_model(None, None, cosmology={"mnu": .06})
     with pytest.raises(ValueError, match="omegan2"):
         make_threepcf_model(None, {"omegan2": .001}, cosmology={})
+    with pytest.raises(ValueError, match="mnu"):
+        make_threepcf_model(None, None, cosmology={"mnu": False})
+    with pytest.raises(ValueError, match="omegan2"):
+        make_threepcf_model(None, {"omegan2": np.bool_(False)}, cosmology={})
+
+
+def test_threepcf_model_uses_nonfiducial_cosmology():
+    """The owning model uses the matter fraction of its nonfiducial inputs."""
+    from cosmolike_core.examples.lsst_y1_cfastpt_and_3pcf import (
+        C_OVER_H0, make_threepcf_model,
+    )
+
+    cosmology = {**y1.FIDUCIAL_COSMOLOGY, "omegam": .29, "ns": .99}
+    _, source_nz, camb_tables = y1.setup_lsst_y1_analytic(
+        cosmology, n_threads=1,
+    )
+    model = make_threepcf_model(
+        source_nz, camb_tables, n_threads=1, cosmology=cosmology,
+    )
+    triangles = np.array([[.1, .1, .1], [.5, .7, .8]])
+    redshifts = np.array([.5, .5])
+    bispectrum = model.matter_notebook(triangles, redshifts)
+    assert np.all(np.isfinite(bispectrum)) and np.all(bispectrum > 0)
+
+    radial = model.radial()
+    lens_distance = radial["chi"][20]
+    source_z = source_nz[:, 0]
+    source_density = source_nz[:, 1]
+    source_distance = np.asarray(raw.chi(1.0 / (1.0 + source_z))).ravel() * C_OVER_H0
+    efficiency = np.where(
+        source_distance > lens_distance,
+        source_density * (1.0 - lens_distance / source_distance),
+        0.0,
+    )
+    expected_lens = (
+        1.5 * cosmology["omegam"] / C_OVER_H0**2
+        * trapezoid(efficiency, source_z) / trapezoid(source_density, source_z)
+    )
+    np.testing.assert_allclose(radial["lens"][0, 20], expected_lens, rtol=1e-2)
 
 
 def test_errors_leave_the_notebook_usable():

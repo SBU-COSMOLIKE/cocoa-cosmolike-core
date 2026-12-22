@@ -102,7 +102,7 @@ def smail_tomographic_nz(
         return np.where(left > 0, ndtr(-left)-ndtr(-right), ndtr(right)-ndtr(left))
 
     if bin_edges is None:
-        if (isinstance(n_equal_bins, (bool, np.bool_))
+        if (isinstance(n_equal_bins, (bool, np.bool_, np.timedelta64))
                 or not isinstance(n_equal_bins, (int, np.integer))
                 or n_equal_bins < 1):
             raise ValueError("n_equal_bins must be a positive integer")

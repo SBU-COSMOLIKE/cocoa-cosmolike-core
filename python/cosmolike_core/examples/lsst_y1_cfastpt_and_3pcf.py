@@ -98,7 +98,7 @@ def make_threepcf_model(
         Reads the active native cosmology and builds a BiHalofit grid.
     """
     neutrino_mass = cosmology.get("mnu", 0.0)
-    if neutrino_mass != 0.0:
+    if isinstance(neutrino_mass, (bool, np.bool_)) or neutrino_mass != 0.0:
         raise ValueError(
             f"3PCF cosmology has mnu={neutrino_mass!r} eV. This "
             "background requires 0.0 eV. Recompute CAMB and native "
@@ -106,7 +106,8 @@ def make_threepcf_model(
         )
     # The CAMB helper defaults to a nonzero mass when mnu is omitted.
     # Check its output as well as the parameters supplied to this example.
-    if camb_tables.get("omegan2", 0.0) != 0.0:
+    neutrino_density = camb_tables.get("omegan2", 0.0)
+    if isinstance(neutrino_density, (bool, np.bool_)) or neutrino_density != 0.0:
         raise ValueError(
             "CAMB tables have nonzero omegan2. Recompute them with mnu=0."
         )
