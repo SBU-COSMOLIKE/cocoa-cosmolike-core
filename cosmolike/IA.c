@@ -423,6 +423,15 @@ void IA_A1_Z1Z2(
     {
       const double A_IA = nuisance.ia[IA_ROW_A1][0];
       const double eta  = nuisance.ia[IA_ROW_A1][1];
+      if (0.0 == A_IA) {
+        res[0] = 0.0;
+        res[1] = 0.0;
+        return;
+      }
+      if (!(nuisance.oneplusz0_ia > 0.0)) {
+        log_fatal("Invalid IA redshift pivot %g", nuisance.oneplusz0_ia);
+        exit(1);
+      }
       A_Z1 = A_IA*pow((1.0/a)/nuisance.oneplusz0_ia, eta);
       A_Z2 = A_Z1;
       break;
@@ -525,6 +534,15 @@ void IA_A2_Z1Z2(
     {
       const double A_IA = nuisance.ia[IA_ROW_A2][0];
       const double eta  = nuisance.ia[IA_ROW_A2][1];
+      if (0.0 == A_IA) {
+        res[0] = 0.0;
+        res[1] = 0.0;
+        return;
+      }
+      if (!(nuisance.oneplusz0_ia > 0.0)) {
+        log_fatal("Invalid IA redshift pivot %g", nuisance.oneplusz0_ia);
+        exit(1);
+      }
       A2_Z1 = A_IA*pow(1.0/(a*nuisance.oneplusz0_ia), eta);
       A2_Z2 = A2_Z1;
       break;
