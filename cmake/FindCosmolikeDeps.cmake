@@ -112,26 +112,82 @@ if(COSMOLIKE_ALLOW_FETCHCONTENT)
   endif()
 endif()
 
-# Keep upstream files read-only. A one-line forwarding header lets the
-# same C++ sources include <carma.h> with either installation layout.
-if(NOT EXISTS "${CARMA_INCLUDE_DIR}/carma.h")
-  if(NOT EXISTS "${CARMA_INCLUDE_DIR}/carma" OR IS_DIRECTORY "${CARMA_INCLUDE_DIR}/carma")
-    message(FATAL_ERROR "Set CARMA_INCLUDE_DIR to the directory containing carma or carma.h")
-  endif()
-  set(generated "${CMAKE_CURRENT_BINARY_DIR}/generated_include")
-  file(CONFIGURE OUTPUT "${generated}/carma.h" CONTENT "#include <carma>\n" @ONLY)
-  # An installed package already has config.h. For a source tree, expand
-  # #cmakedefine switches here. @ONLY leaves dollar-brace text untouched.
-  if(NOT EXISTS "${CARMA_INCLUDE_DIR}/carma_bits/config.h")
-    configure_file("${CARMA_INCLUDE_DIR}/carma_bits/config.h.in"
-                   "${generated}/carma_bits/config.h" @ONLY)
-  endif()
-  target_include_directories(cosmolike_dependencies SYSTEM BEFORE INTERFACE
-    "${CARMA_INCLUDE_DIR}" "${generated}")
+# CARMA includes "carma_bits/cnalloc.h" relative to its own top-level
+# header. Keep the complete set together so every source file uses the
+# same allocator, even when the SDK also supplies other dependencies.
+set(carma_build "${CMAKE_CURRENT_BINARY_DIR}/generated_carma")
+if(EXISTS "${CARMA_INCLUDE_DIR}/carma.h")
+  set(carma_main carma.h)
+elseif(EXISTS "${CARMA_INCLUDE_DIR}/carma" AND NOT IS_DIRECTORY "${CARMA_INCLUDE_DIR}/carma")
+  set(carma_main carma)
 else()
-  target_include_directories(cosmolike_dependencies SYSTEM BEFORE INTERFACE "${CARMA_INCLUDE_DIR}")
+  message(FATAL_ERROR "Set CARMA_INCLUDE_DIR to the directory containing carma or carma.h")
 endif()
-message(STATUS "CosmoLike CARMA: ${CARMA_INCLUDE_DIR}")
+configure_file("${CARMA_INCLUDE_DIR}/${carma_main}" "${carma_build}/carma.h" COPYONLY)
+
+# Accept upstream v0.7.0 or the corresponding Cocoa header. Compare the
+# result with Cocoa as well, so a change to either fix cannot pass silently.
+function(carma_header name upstream cocoa)
+  set(src "${CARMA_INCLUDE_DIR}/carma_bits/${name}.h")
+  set(dst "${carma_build}/carma_bits/${name}.h")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${src}")
+  file(READ "${src}" text)
+  string(SHA256 version "${text}")
+  if(version STREQUAL cocoa)
+    configure_file("${src}" "${dst}" COPYONLY)
+    return()
+  elseif(NOT version STREQUAL upstream)
+    message(FATAL_ERROR "Unrecognized ${src}. Use CARMA v0.7.0 or Cocoa's patched headers.")
+  endif()
+
+  if(name STREQUAL "cnalloc")
+    # Use the NumPy API loaded at allocation, even when a different C++
+    # file destroys the array after Python has stopped accepting imports.
+    string(REPLACE "#include <cstddef>" "#include <carma_bits/numpyapi.h>\n#include <cstddef>" text "${text}")
+    string(REPLACE "inline void* npy_malloc" [=[// Allocation and destruction can run in different C++ source files.
+// Use CARMA's shared NumPy function table for both. A capsule can outlive
+// Python's import machinery, so its destructor cannot import NumPy anew.
+inline void* npy_malloc]=] text "${text}")
+    string(REPLACE "    if (PyArray_API == nullptr) {\n        _import_array();\n    }\n" "" text "${text}")
+    foreach(op IN ITEMS NEW FREE)
+      string(REPLACE "PyDataMem_${op}(" "carman::npy_api::get().PyDataMem_${op}_(" text "${text}")
+    endforeach()
+  else()
+    # A temporary conversion needs its own storage after load() returns.
+    string(REPLACE "        // borrow the array" [=[        // A dtype or list conversion can produce a temporary NumPy array.
+        // Own its contents before the local buffer is released.
+        if (buffer.ptr() != src.ptr()) {
+            value = carma::to_arma<armaT>::from(buffer, true);
+            return true;
+        }
+        // borrow the array]=] text "${text}")
+  endif()
+  string(SHA256 result "${text}")
+  if(NOT result STREQUAL cocoa)
+    message(FATAL_ERROR "CARMA fix for ${src} differs from Cocoa's tested header.")
+  endif()
+  file(CONFIGURE OUTPUT "${dst}" CONTENT "${text}" @ONLY)
+endfunction()
+
+carma_header(cnalloc
+  e71179e04cca003cc04b91d5a535e968d17cda719c9a5ef8242c5641020aeba5
+  ad601a4cceee5e00f1d0b265d04cfc371f15efbb0a8357829cfcad08cd5a915e)
+carma_header(converters
+  7ee1c3b92540cadcdae6bf4c45c98729ed72f9fa72b2d944a3675ef77eeba277
+  488490abb05790e7f06504df379fcbfd11a970d20e801238c3980e72c27c3584)
+
+file(GLOB carma_bits CONFIGURE_DEPENDS "${CARMA_INCLUDE_DIR}/carma_bits/*.h")
+foreach(header IN LISTS carma_bits)
+  if(NOT header MATCHES "/(cnalloc|converters)\\.h$")
+    configure_file("${header}" "${carma_build}/carma_bits/" COPYONLY)
+  endif()
+endforeach()
+if(NOT EXISTS "${CARMA_INCLUDE_DIR}/carma_bits/config.h")
+  configure_file("${CARMA_INCLUDE_DIR}/carma_bits/config.h.in"
+                 "${carma_build}/carma_bits/config.h" @ONLY)
+endif()
+target_include_directories(cosmolike_dependencies SYSTEM BEFORE INTERFACE "${carma_build}")
+message(STATUS "CosmoLike CARMA: ${CARMA_INCLUDE_DIR} -> ${carma_build}")
 
 # Leave this variable visible to the separate BiHalofit target.
 core_header(SIMDE simde/x86/avx2.h)

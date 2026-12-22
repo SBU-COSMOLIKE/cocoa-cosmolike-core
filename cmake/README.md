@@ -52,7 +52,7 @@ for finding development packages. Check the versions on your system.
 | GSL and GSL CBLAS | Quadrature, splines, special functions and CBLAS | GSL | `libgsl-dev` | `gsl-devel` | `gsl` |
 | HDF5 | Serial baryon power-ratio input | HDF5 | `libhdf5-dev` | `hdf5-devel` | `hdf5` |
 | spdlog | C++ diagnostics and formatted errors | spdlog | `libspdlog-dev` | SDK source at `1.15.3` | SDK source at `1.15.3` |
-| CARMA | Armadillo arrays returned as NumPy arrays | CARMA headers | SDK source at `v0.7.0` | pinned header download | pinned header download |
+| CARMA | Armadillo and NumPy array ownership | Cocoa's patched `v0.7.0` | SDK headers at `v0.7.0` | pinned header download | pinned header download |
 | SIMDe | Portable vector operations in kernels and BiHalofit | checked-out SIMDe | SDK source at `v0.8.2` | pinned header download | pinned header download |
 | LAPACK | SVD and Armadillo linear algebra | LAPACK | `liblapack-dev` | `lapack-devel` | `lapack` |
 | OpenBLAS | BLAS backend and direct thread control | OpenBLAS | `libopenblas-dev` | `openblas-devel`, `openblas-threads` | `openblas` |
@@ -91,9 +91,9 @@ and `-G Ninja` chooses Ninja to run compilation commands.
 `COSMOLIKE_NATIVE=OFF` avoids tuning to the build CPU. On Linux x86-64,
 [CMakeLists.txt](../CMakeLists.txt) still selects `-march=x86-64-v3` unless
 `COSMOLIKE_ARCH_FLAGS` sets another baseline. The configure step reports
-the resolved paths for headers and libraries. Its build tree contains the
-generated CARMA compatibility headers when the installed CARMA header is
-named `carma` instead of `carma.h`.
+the resolved paths for headers and libraries. Check the `CosmoLike CARMA`
+line for the original include directory and the private copy used by the
+compiler.
 
 ## 4. Allow pinned header downloads <a name="fetch"></a>
 
@@ -156,12 +156,26 @@ The native link search accepts `hdf5` and `hdf5_serial` library names.
 
 ### What do the header adapters create? <a name="adapters"></a>
 
-The C++ interfaces include `<carma.h>`. Cocoa's installed CARMA supplies
-that spelling, while upstream CARMA installs `carma/carma`. For the upstream
-layout, CMake writes a forwarding `carma.h` in the build tree. If the source
-provides only a template, CMake also creates `carma_bits/config.h` there.
-`configure_file(... @ONLY)` processes the template's
-`#cmakedefine` lines without replacing unrelated `${...}` text.
+Whether CARMA comes from a local SDK or a download, CMake copies its
+headers into `generated_carma/` in the build directory. The top-level
+header becomes `carma.h`. Its quoted includes look beside it first, so the
+whole set must stay together. CMake copies an installed `config.h` or
+generates it from `config.h.in`. The original headers remain unchanged.
+
+Two headers control how long array data stays valid.
+
+- `cnalloc.h` uses one shared NumPy allocation table. One C++ file can
+  allocate a covariance array and another can release it as Python exits.
+  At that point Python may already have disabled imports.
+- `converters.h` copies data when converting an input creates a temporary
+  NumPy array. The native matrix then survives the temporary array.
+
+The finder accepts each of these headers from CARMA `v0.7.0` or from
+Cocoa's patched copy. It checks that both resulting headers match Cocoa's
+versions. If configuration rejects an unfamiliar header, point
+`CARMA_INCLUDE_DIR` at a supported installation. The
+[shutdown test](../tests/test_standalone_packaging.py) keeps a returned
+array alive until the Python process exits and checks both import orders.
 
 `SOURCE_SUBDIR headers_only` tells `FetchContent` to fetch the pinned headers
 without configuring their upstream CMake projects. The subdirectory name is

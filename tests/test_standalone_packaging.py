@@ -71,11 +71,18 @@ def test_unsupported_camb_versions(version):
 
 @pytest.mark.parametrize("first", [True, False])
 def test_independent_imports(tmp_path, first):
-    # Import each native library first in a new interpreter. A crash at
-    # Python shutdown is a failure even when all imports succeeded.
+    # Keep the native NumPy allocation at module scope so its destructor runs
+    # during interpreter shutdown. Check both native-library import orders.
     modules = ["numpy", "scipy", "h5py", "camb"]
     modules.insert(0 if first else len(modules), "cosmolike_core")
-    script = "import " + ", ".join(modules) + "\ncosmolike_core.initialize(1)"
+    script = "\n".join((
+        "import " + ", ".join(modules),
+        "cosmolike_core.initialize(1)",
+        "rule = cosmolike_core.raw.covariance_integration_rule(64)",
+        "assert isinstance(rule, numpy.ndarray)",
+        "assert rule.shape == (2, 64)",
+        "assert numpy.isfinite(rule).all()",
+    ))
     env = {k: v for k, v in os.environ.items() if k not in ("ROOTDIR", "PYTHONPATH")}
     subprocess.run([sys.executable, "-I", "-c", script], env=env, cwd=tmp_path, check=True)
 

@@ -219,7 +219,7 @@ at construction. An unset variable selects one worker.
 Use a native software development kit (SDK). The build needs GNU C99,
 C++23, CMake, Ninja, OpenMP, FFTW3, GSL,
 Armadillo, BLAS and LAPACK with OpenBLAS, ARPACK, serial HDF5, Boost,
-spdlog 1.15.3 through 1.15.x, CARMA and SIMDe. On macOS use a Clang
+spdlog 1.15.3 through 1.15.x, CARMA 0.7.0 and SIMDe. On macOS use a Clang
 toolchain with OpenMP. Set `CC` and `CXX` before configuring CMake.
 The example assumes the SDK supplies headers under `include/` and libraries
 under `lib/`. Run from the root of this repository in the fresh environment.
@@ -236,7 +236,9 @@ export CMAKE_PREFIX_PATH=/path/to/native/sdk
 python -m pip wheel --no-deps . --wheel-dir dist
 ```
 
-CMake discovers local headers by default. Setting
+CMake discovers local headers by default. It applies Cocoa's two array
+ownership fixes to a private copy of CARMA and accepts headers that
+already have those fixes. The SDK stays unchanged. Setting
 `CMAKE_ARGS=-DCOSMOLIKE_ALLOW_FETCHCONTENT=ON` explicitly allows downloads
 of missing CARMA and SIMDe headers. For a build that will run on the build
 machine, `COSMOLIKE_NATIVE=1` enables CPU-specific instructions and link-time
