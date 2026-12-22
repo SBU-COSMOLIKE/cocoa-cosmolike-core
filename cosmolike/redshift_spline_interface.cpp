@@ -38,7 +38,8 @@ static matrix copy_redshift_table(const RedshiftArray& input)
   }
   matrix table(input.shape(0), cols, arma::fill::none);
   if (table.n_elem > 0) {
-    std::memcpy(table.memptr(), input.data(), input.nbytes());
+    std::memcpy(table.memptr(), static_cast<const py::array&>(input).data(),
+                input.nbytes());
   }
   return table;
 }
