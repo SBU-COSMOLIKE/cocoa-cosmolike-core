@@ -412,7 +412,7 @@ void threepcf_core_set_nuisance_shear_photoz(
 // of IA_MODEL alone keeps them.
 void threepcf_core_init_ia(
   int ia_model,             // 0 = IA_MODEL_NLA, 1 = IA_MODEL_TATT
-  int ia_redshift_evolution, // NO_IA .. IA_REDSHIFT_EVOLUTION (IA.h)
+  int ia_redshift_evolution, // 0, 2, or 3 (IA.h); IA_NLA_LF unsupported
   int ia_code               // 0 = C-FAST-PT; other backends unsupported
 );
 

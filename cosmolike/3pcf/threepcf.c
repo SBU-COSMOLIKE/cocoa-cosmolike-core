@@ -2043,13 +2043,24 @@ void threepcf_core_set_nuisance_shear_photoz(
 // torque and density-weighting operators.
 void threepcf_core_init_ia(
   const int ia_model, // 0 = IA_MODEL_NLA, 1 = IA_MODEL_TATT
-  const int ia_redshift_evolution, // NO_IA .. IA_REDSHIFT_EVOLUTION (IA.h)
+  const int ia_redshift_evolution, // 0, 2, or 3 (IA.h); IA_NLA_LF unsupported
   const int ia_code // 0 = C-FAST-PT; other backends unsupported
 )
 {
   if (0 != ia_code) {
     log_fatal("threepcf bridge supports only IA_code = 0 (C-FAST-PT); got %d",
               ia_code);
+    exit(1);
+  }
+  if (IA_MODEL_NLA != ia_model && IA_MODEL_TATT != ia_model) {
+    log_fatal("threepcf bridge: invalid IA_MODEL = %d", ia_model);
+    exit(1);
+  }
+  if (NO_IA != ia_redshift_evolution
+      && IA_REDSHIFT_BINNING != ia_redshift_evolution
+      && IA_REDSHIFT_EVOLUTION != ia_redshift_evolution) {
+    log_fatal("threepcf bridge: invalid IA mode = %d",
+              ia_redshift_evolution);
     exit(1);
   }
   // The model registry and backend both feed IA consumers. The backend
@@ -2078,25 +2089,8 @@ void threepcf_core_init_ia(
       }
     }
   }
-  if (0 == ia_model
-      || 1 == ia_model) {
-    nuisance.IA_MODEL = ia_model;
-  }
-  else {
-    log_fatal("threepcf bridge: invalid IA_MODEL = %d", ia_model);
-    exit(1);
-  }
-  if (NO_IA == ia_redshift_evolution
-      || IA_NLA_LF == ia_redshift_evolution
-      || IA_REDSHIFT_BINNING == ia_redshift_evolution
-      || IA_REDSHIFT_EVOLUTION == ia_redshift_evolution) {
-    nuisance.IA = ia_redshift_evolution;
-  }
-  else {
-    log_fatal("threepcf bridge: invalid IA mode = %d",
-              ia_redshift_evolution);
-    exit(1);
-  }
+  nuisance.IA_MODEL = ia_model;
+  nuisance.IA = ia_redshift_evolution;
   nuisance.IA_code = ia_code;
 }
 
