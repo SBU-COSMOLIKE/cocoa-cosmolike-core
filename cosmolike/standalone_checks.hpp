@@ -139,7 +139,8 @@ inline void bin(int ni, int nbin)
 
 inline void ia_tables()
 {
-  if (nuisance.IA_code && !is_FPT_IA_from_python()) {
+  if (IA_MODEL_TATT == nuisance.IA_MODEL && nuisance.IA_code &&
+      !is_FPT_IA_from_python()) {
     throw std::runtime_error("Install the Python IA FAST-PT table first");
   }
 }
