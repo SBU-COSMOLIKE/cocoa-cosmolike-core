@@ -2127,8 +2127,8 @@ double zmean_source(int ni)
       const double dz = nuisance.photoz[PHOTOZ_SOURCE][PHOTOZ_SHIFT][i];
       const double lower = fmax(0.0, redshift.shear_zdist_z[RANGE_MIN][i] + dz);
       const double upper = redshift.shear_zdist_z[RANGE_MAX][i] + dz;
-      table[i] = 0.0;
-      if (upper > lower) {
+      table[i] = NAN;
+      if (upper > lower && isfinite(upper)) {
         const double num = gsl_integration_glfixed(&F, lower, upper, w);
         F.function = norm_for_zmean_source;
         const double den = gsl_integration_glfixed(&F, lower, upper, w);

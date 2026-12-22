@@ -81,6 +81,9 @@ arma::Col<double> zmean_source_cpp()
   for (int i = 0; i < redshift.shear_nbin; ++i) {
     means(i) = zmean_source(i);
   }
+  if (!means.is_finite()) {
+    throw std::invalid_argument("Source bin has no finite mean at z >= 0");
+  }
   return means;
 }
 
