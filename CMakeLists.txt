@@ -81,4 +81,5 @@ install(DIRECTORY theory/bihalofit theory/bacco_bispectrum
   DESTINATION cosmolike_core/theory FILES_MATCHING PATTERN "*.py"
   PATTERN "__pycache__" EXCLUDE PATTERN "bihalofit/__init__.py" EXCLUDE)
 install(DIRECTORY cosmolike_notebook_utils DESTINATION .
-  FILES_MATCHING PATTERN "*.py" PATTERN "*.yaml" PATTERN "__pycache__" EXCLUDE)
+  FILES_MATCHING PATTERN "*.py" PATTERN "*.yaml"
+  PATTERN "__pycache__" EXCLUDE PATTERN "tests" EXCLUDE)

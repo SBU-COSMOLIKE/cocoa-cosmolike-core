@@ -71,9 +71,13 @@ wheel builds, plus the CARMA and SIMDe headers. A Clang build on
 macOS needs an OpenMP-capable compiler and runtime.
 
 **Step :one:** Configure with an explicit SDK prefix and local headers.
+Replace `/path/to/native/sdk` with the prefix on this computer. The shell
+substitutes the active interpreter path for `$(command -v python)`. The
+second substitution locates the CMake files of that interpreter's pybind11,
+which can live outside the SDK when installed by pip.
 
 ```bash
-cmake -S . -B build/standalone-offline -G Ninja -DCMAKE_PREFIX_PATH=/path/to/native/sdk -DCOSMOLIKE_NATIVE=OFF -DCOSMOLIKE_ALLOW_FETCHCONTENT=OFF
+cmake -S . -B build/standalone-offline -G Ninja -DPython_EXECUTABLE="$(command -v python)" -Dpybind11_DIR="$(python -m pybind11 --cmakedir)" -DCMAKE_PREFIX_PATH=/path/to/native/sdk -DCOSMOLIKE_NATIVE=OFF -DCOSMOLIKE_ALLOW_FETCHCONTENT=OFF
 ```
 
 **Step :two:** Compile the configured extensions.
@@ -101,7 +105,7 @@ configuration. This route needs network access at that time. The default is
 **Step :one:** Configure a separate build tree with header downloads enabled.
 
 ```bash
-cmake -S . -B build/standalone-fetch -G Ninja -DCMAKE_PREFIX_PATH=/path/to/native/sdk -DCOSMOLIKE_NATIVE=OFF -DCOSMOLIKE_ALLOW_FETCHCONTENT=ON
+cmake -S . -B build/standalone-fetch -G Ninja -DPython_EXECUTABLE="$(command -v python)" -Dpybind11_DIR="$(python -m pybind11 --cmakedir)" -DCMAKE_PREFIX_PATH=/path/to/native/sdk -DCOSMOLIKE_NATIVE=OFF -DCOSMOLIKE_ALLOW_FETCHCONTENT=ON
 ```
 
 **Step :two:** Compile the configured extensions.
@@ -130,7 +134,8 @@ CosmoLike sources remain visible.
 `Interpreter` runs Python during configuration. `NumPy` locates its C
 headers. `Development.Module` supplies the headers needed to compile a
 Python extension without requiring a link to `libpython`. The extension
-loads into an existing Python process. `pybind11 CONFIG` reads the installed
+loads into an existing Python process. The broader `Development` component
+also requests support for embedding Python in another executable. `pybind11 CONFIG` reads the installed
 `pybind11Config.cmake` and provides `pybind11_add_module`.
 
 ### How does spdlog link? <a name="spdlog"></a>
