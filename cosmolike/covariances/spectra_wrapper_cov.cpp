@@ -18,6 +18,9 @@
 #include "gaussian_cov.h"
 #include "nongaussian_cov.h"
 #include "spectra_cov.h"
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+#include "cosmolike/standalone_checks.hpp"
+#endif
 
 // Invalid input goes through fail_interactive (interactive_failure.hpp):
 // a project module logs the message and exits with status 1, and the pip
@@ -152,6 +155,12 @@ py::dict covariance_limber_spectra_cpp(
       "set_cosmology before spectra", "covariance_limber_spectra_cpp");
   }
 
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  // Declaring the number of bins need not install the matching n(z).
+  standalone::source();
+  standalone::lens();
+#endif
+
   // Only the NLA and TATT alignment models have covariance spectra.
   if (include_ia
       && nuisance.IA_MODEL != IA_MODEL_NLA
@@ -253,6 +262,17 @@ py::dict covariance_limber_spectra_cpp(
     }
   }
 
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  // The covariance switch requests the bias table even when all b2
+  // amplitudes vanish. Only the TATT part of IA needs a second table.
+  if (include_oneloop) {
+    standalone::bias_table();
+  }
+  if (include_ia) {
+    standalone::ia_tables();
+  }
+#endif
+
   // Low-rank SVD gg: check the rank, then the setup that the SVD
   // projection supports (nonlinear power, the non-Limber range, no
   // one-loop terms, no RSD, zero lens magnification bias).
@@ -316,6 +336,24 @@ py::dict covariance_limber_spectra_cpp(
   std::unique_ptr<radial_cov, decltype(&free_radial_cov)> radial(
       radial_inputs_cov(a_edges.n_elem-1, a_edges.memptr(), nquad,
                         nwindow, include_ia), &free_radial_cov);
+
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  // The one-loop covariance models only b2 and bs2. For b3 = b1(z) - 1,
+  // test the actual quadrature nodes. Unit bias gives a valid zero b3.
+  if (include_oneloop) {
+    const int nodes = B3_FROM_B1 == like.galaxy_bias_model[GB_B3NL]
+        ? radial->nnode : 1;
+    for (int lens = 0; lens < radial->nlens; ++lens) {
+      for (int i = 0; i < nodes; ++i) {
+        const double z = 1.0 / radial->geometry[0][i] - 1.0;
+        if (0.0 != gb3(z, lens) || 0.0 != gbK(z, lens)) {
+          free(triangular);
+          fail_interactive("One-loop covariance requires b3 = bK = 0 in lens bin {}", lens);
+        }
+      }
+    }
+  }
+#endif
 
   // radial_inputs_cov samples a, chi, f_K, the dchi weight and every field
   // window on npanel*nquad Gauss-Legendre nodes. limber_spectra_cov then
@@ -512,9 +550,10 @@ valid across later calls:
 Distances use c/H0 and windows its inverse. Spectra contain no noise,
 mask or pair exclusions. Bias is linear unless include_oneloop is true:
 then every pair with a lens field adds the one-loop b2 and bs2 terms of
-the core bias state, from the core C-FAST-PT tables. The radial panels
-and node count belong to covariance and do not modify the data-vector
-accuracy settings.
+the core bias state. The covariance uses the same FAST-PT backend as the
+data vector. With IA_code = 1, install the Python bias table for one-loop
+bias and the Python IA table for TATT. The radial panels and node count
+belong to covariance and do not modify the data-vector accuracy settings.
 The non-Limber correction adds exact separable linear minus its matched
 Limber approximation. Both use D(a)^2*P(k,1). Nonlinear residuals remain
 Limber. covariance_spectra and covariance_limber_spectra name the same

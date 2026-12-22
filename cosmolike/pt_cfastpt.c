@@ -389,9 +389,9 @@ static void fpt_regrid(
 // data vectors read FAST-PT tables that set_IA_PS / set_bias_PS
 // (pt_cfastpt_interface.cpp) install from Python.
 //
-// A covariance call rebuilds the same storage with C-FAST-PT, and the
-// next data vector would then silently read the C tables as if they
-// were the Python ones.
+// Covariance spectra follow the same choice. An explicit call to
+// get_FPT_IA or get_FPT_bias can replace the selected Python table
+// with the native one, so the next reader must check its origin.
 //
 // These flags record which origin the storage holds: 1 while an
 // installed Python table is in place, cleared when a C-FAST-PT rebuild
@@ -449,8 +449,8 @@ void FPT_IA_tables(void)
     get_FPT_IA();
   }
   else if (0 == FPTIA_tab_from_python) {
-    log_fatal("the Python FAST-PT IA table is not installed or was replaced "
-              "(a covariance call rebuilds C-FAST-PT): call set_IA_PS again");
+    log_fatal("the Python FAST-PT IA table is unavailable. "
+              "Please call set_IA_PS again");
     exit(1);
   }
 }
@@ -461,9 +461,8 @@ void FPT_bias_tables(void)
     get_FPT_bias();
   }
   else if (0 == FPTbias_tab_from_python) {
-    log_fatal("the Python FAST-PT bias table is not installed or was "
-              "replaced (a covariance call rebuilds C-FAST-PT): call "
-              "set_bias_PS again");
+    log_fatal("the Python FAST-PT bias table is unavailable. "
+              "Please call set_bias_PS again");
     exit(1);
   }
 }

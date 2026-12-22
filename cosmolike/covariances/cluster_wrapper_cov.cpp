@@ -16,6 +16,9 @@
 #include "cosmolike/structs.h"
 #include "cosmolike/cluster_data_vector/structs_cluster.h"
 #include "spectra_cov.h"
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+#include "cosmolike/standalone_checks.hpp"
+#endif
 
 // Invalid input goes through fail_interactive (interactive_failure.hpp):
 // a project module logs the message and exits with status 1, and the pip
@@ -471,6 +474,12 @@ py::dict covariance_cluster_nonlimber_cpp(
     fail_interactive("{}: initialize lens/source/cluster samples and "
       "set_cosmology first", "covariance_cluster_nonlimber_cpp");
   }
+
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  // Declaring the number of bins need not install the matching n(z).
+  standalone::source();
+  standalone::lens();
+#endif
 
   // The separable field D(a) delta(k,1) excludes massive neutrinos, and
   // insert_clusters (covariances/cluster_cov.c) gives the cluster fields a

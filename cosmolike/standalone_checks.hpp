@@ -145,6 +145,13 @@ inline void ia_tables()
   }
 }
 
+inline void bias_table()
+{
+  if (nuisance.IA_code && !is_FPT_bias_from_python()) {
+    throw std::runtime_error("Install the Python bias FAST-PT table first");
+  }
+}
+
 inline void bias_terms()
 {
   bool has_b2 = B2_FROM_B1 == like.galaxy_bias_model[GB_B2];
@@ -164,10 +171,7 @@ inline void bias_terms()
     if (const char* reason = oneloop_tidal_bias_error(nuisance.bs2_is_free)) {
       throw std::invalid_argument(reason);
     }
-  }
-  if (!include_HOD_GX && has_b2 && nuisance.IA_code &&
-      !is_FPT_bias_from_python()) {
-    throw std::runtime_error("Install the Python bias FAST-PT table first");
+    bias_table();
   }
 }
 

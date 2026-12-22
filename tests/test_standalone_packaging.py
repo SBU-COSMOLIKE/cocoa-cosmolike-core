@@ -251,6 +251,61 @@ def test_covariance_refusal_then_success():
     assert np.isfinite(rule).all()
 
 
+def test_covariance_checks_only_the_requested_fastpt_tables():
+    """The covariance switches determine which Python tables C will read."""
+    y1.setup_lsst_y1_analytic(y1.FIDUCIAL_COSMOLOGY, n_threads=1, power_refinement=1)
+    args = dict(ell=[30., 100.], a_edges=[.26, .4, .5, .7, .8, .99],
+                nquad=64, include_rsd=False)
+    raw.init_IA(0, 3, 1)
+    # NLA alone needs no Python IA table. Switching on the galaxy loops
+    # requests the bias table even with the example's zero b2 amplitudes.
+    nla = raw.covariance_spectra(**args, include_ia=True)["spectra"]
+    with pytest.raises(RuntimeError, match="bias FAST-PT"):
+        raw.covariance_spectra(**args, include_oneloop=True)
+    np.testing.assert_array_equal(
+        raw.covariance_spectra(**args, include_ia=True)["spectra"], nla,
+    )
+    # Changing the IA evolution law clears its amplitudes. Compare the
+    # recovered spectra with the same IA-free calculation in each case.
+    no_ia = raw.covariance_spectra(**args, include_ia=False)["spectra"]
+    for evolution in (0, 3):
+        raw.init_IA(1, evolution, 1)
+        with pytest.raises(RuntimeError, match="IA FAST-PT"):
+            raw.covariance_spectra(**args, include_ia=True)
+        recovered = raw.covariance_spectra(**args, include_ia=False)
+        assert recovered["b_spectra"] is None
+        np.testing.assert_array_equal(recovered["spectra"], no_ia)
+
+
+def test_covariance_rejects_unsupported_bias_and_incomplete_samples():
+    """Check the physical b3 at the sampled redshifts before entering C."""
+    y1.setup_lsst_y1_analytic(y1.FIDUCIAL_COSMOLOGY, n_threads=1, power_refinement=1)
+    args = dict(ell=[30., 100.], a_edges=[.26, .4, .5, .7, .8, .99],
+                nquad=64, include_rsd=False, include_ia=False, include_oneloop=True)
+    zero = np.zeros(y1.NLENS)
+    for b3, bk in ((zero + .1, zero), (zero, zero + .1)):
+        raw.set_nuisance_bias(zero + 1., zero + .1, zero, b3, bk)
+        with pytest.raises(ValueError, match="b3 = bK = 0"):
+            raw.covariance_spectra(**args)
+
+    # With b3 derived from b1, unit bias is allowed only if it remains
+    # unity at every node. Switch on evolution without changing its pivot.
+    raw.set_nuisance_bias(zero + 1., zero + .1, zero, zero, zero)
+    raw.init_bias([1, 0, 0, 1, 0, 0])
+    with pytest.raises(ValueError, match="b3 = bK = 0"):
+        raw.covariance_spectra(**args)
+    raw.init_bias([0, 0, 0, 1, 0, 0])
+    assert np.isfinite(raw.covariance_spectra(**args)["spectra"]).all()
+
+    raw.init_lens_sample_size(y1.NLENS - 1)
+    with pytest.raises(RuntimeError, match="lens redshift sample"):
+        raw.covariance_spectra(**args)
+    raw.init_lens_sample_size(y1.NLENS)
+    raw.init_source_sample_size(y1.NSOURCE - 1)
+    with pytest.raises(RuntimeError, match="source redshift sample"):
+        raw.covariance_spectra(**args)
+
+
 def test_threepcf_refusal_then_success():
     coupling = raw.threepcf.notebook.legendre_coupling
     with pytest.raises(ValueError, match="rank"):

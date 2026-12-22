@@ -92,9 +92,9 @@ int is_FPT_bias_from_python(void);
 // before the next C-FAST-PT calculation.
 void reset_FPT_from_python(void);
 
-// The FAST-PT tables a data vector reads: with IA_code = 0 the C-FAST-PT
-// tables, built on demand; with IA_code = 1 the installed Python tables,
-// refused when a C-FAST-PT rebuild (a covariance call) replaced them
+// Data vectors and covariance spectra share the FAST-PT backend.
+// IA_code = 0 builds native tables on demand. IA_code = 1 requires
+// Python tables installed since the last reset or native replacement.
 void FPT_IA_tables(void);
 
 void FPT_bias_tables(void);

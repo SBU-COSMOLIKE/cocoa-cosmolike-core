@@ -306,7 +306,8 @@ void bind_nuisance(py::module_& m)
      "or a nonzero B2 entry) they raise ValueError: set the bs2 code "
      "(third entry of bias_model) to 1, or pass bs2 per bin through "
      "set_nuisance_bias_tidal. With the one-loop terms off, nothing reads "
-     "bs2 and every b1 code is accepted.");
+     "bs2. Code 4 requires at least two lens bins. B1[0] sets the "
+     "amplitude and B1[1] the exponent.");
   m.def("set_nuisance_bias_tidal", [](py::handle b1, py::handle b2, py::handle s2,
                                      py::handle mag, py::handle b3, py::handle k) {
     const auto linear = lens_values(b1, "B1");
@@ -334,7 +335,9 @@ void bind_nuisance(py::module_& m)
      "with code 1 the prediction derives bs2 from b1 and would ignore "
      "BS2. The library records that BS2 is free, so a later init_bias "
      "keeps the free values. A nonzero BS2 also needs the one-loop terms "
-     "(b2 from b1, or a nonzero B2 entry), or bs2 would never be read.");
+     "(b2 from b1, or a nonzero B2 entry), or bs2 would never be read. "
+     "Code 4 requires at least two lens bins. B1[0] sets the amplitude "
+     "and B1[1] the exponent.");
 }
 
 // Imported FAST-PT spectra use row-major storage. The final two rows

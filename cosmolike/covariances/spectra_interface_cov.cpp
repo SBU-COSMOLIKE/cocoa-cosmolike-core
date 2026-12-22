@@ -557,9 +557,10 @@ valid across later calls:
 Distances use c/H0 and windows its inverse. Spectra contain no noise,
 mask or pair exclusions. Bias is linear unless include_oneloop is true:
 then every pair with a lens field adds the one-loop b2 and bs2 terms of
-the core bias state, from the core C-FAST-PT tables. The radial panels
-and node count belong to covariance and do not modify the data-vector
-accuracy settings.
+the core bias state. The covariance uses the same FAST-PT backend as the
+data vector. With IA_code = 1, install the Python bias table for one-loop
+bias and the Python IA table for TATT. The radial panels and node count
+belong to covariance and do not modify the data-vector accuracy settings.
 The non-Limber correction adds exact separable linear minus its matched
 Limber approximation. Both use D(a)^2*P(k,1). Nonlinear residuals remain
 Limber. covariance_spectra and covariance_limber_spectra name the same
