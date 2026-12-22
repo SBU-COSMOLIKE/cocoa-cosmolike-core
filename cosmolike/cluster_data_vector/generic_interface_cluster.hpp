@@ -125,8 +125,7 @@ void init_accuracy_boost_cluster(
 
 
 // probe combination by name ("4x2pt_N", "6x2pt_N", ...): sets
-// like.probe[] for ss/gs/gg (gk, ks, kk off) and cluster.probe[] for
-// N/cs/cc/cg
+// like.probe[] for ss/gs/gg and cluster.probe[] for N/cs/cc/cg
 void init_probes_cluster(std::string possible_probes);
 
 // the four cluster probe flags (0 or 1) one by one

@@ -23,8 +23,9 @@ namespace cosmolike_interface {
 // Both routes hand a raw pointer and an element count to these helpers,
 // so one rule serves both and the two routes cannot drift apart.
 //
-// Every helper stops the process (critical + exit) at the first invalid
-// value, like the C routines. context, or name, says which function or
+// Every helper calls fail_interactive at the first invalid value
+// (interactive_failure.hpp: a project module logs and exits, the pip
+// module raises ValueError). context, or name, says which function or
 // dimension failed.
 //
 // The callers check rank and size first. require_angle_edges_cov and
@@ -192,7 +193,7 @@ inline void validate_ratio_modes_cov(
 
 // Convert a NumPy or Armadillo count, or a product of counts formed in
 // 64 bits, into the int that the C routines take. A value above INT_MAX
-// would wrap to a wrong (often negative) size, so it stops the process.
+// would wrap to a wrong (often negative) size, so it is refused.
 inline int checked_count_cov(
     const std::uint64_t count, // count to narrow to a C int
     const char* name           // input name used in validation errors

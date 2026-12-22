@@ -103,15 +103,15 @@ from shared_test_units.worker_process import validate
 #
 # How these tests work
 # --------------------
-# The first three tests run their checks inside a separate Python process
-# started by run_worker, the test group's worker-subprocess pattern, used
-# instead of monkey patches: the child process builds toy communicators
-# and toy measurement functions before anything under test is imported.
+# Three tests (complete_configuration_measurements, settings_candidates and
+# paired_rank_assignment) run their checks in a separate Python process
+# started by run_worker, with ROOTDIR set to a temporary folder. The child
+# passes toy communicators and toy measurement functions as arguments.
 # Each child program is a string literal in this file; its own comments
 # and docstrings explain its steps, and the outer test only asserts that
 # the child exited cleanly, printing the child's output on failure. The
-# last test calls refined_cost directly in this process. No cosmological
-# model is built anywhere.
+# other tests call the helpers in this process. No cosmological model is
+# built anywhere.
 #
 # What each test checks, and why
 # ------------------------------
@@ -126,6 +126,9 @@ from shared_test_units.worker_process import validate
 #   candidate, nothing mutated, controls already at their reference value
 #   skipped, and the fallback row choice (smallest largest distance) used
 #   when the table has no accepted row.
+# - test_native_cost_angular_score_provenance and
+#   test_native_cost_angular_table: a score file is used only if its two
+#   lAccuracyBoost values are the requested ones, and the table prints them.
 # - test_paired_rank_assignment_and_target_only_measurement: the selected
 #   native case stays on the same rank as the ordinary case (paired
 #   costs), target-only cases are evaluated without timings, and the
@@ -160,8 +163,8 @@ def test_complete_configuration_measurements(tmp_path):
     with a clear error. See the child program below for the step-by-step
     detail; this test only requires its clean exit.
     """
-    # Use a fresh interpreter so the toy MPI communicator is present before the scan
-    # imports its worker code.
+    # Use a fresh interpreter, so that ROOTDIR can point to the temporary folder
+    # without a change of this process.
     core = Path(__file__).resolve().parents[2]
     environment = dict(os.environ)
     environment['ROOTDIR'] = str(tmp_path)
@@ -588,13 +591,13 @@ assert serial['finer'][2:] == ([], [])
 
 
 def test_refinement_cache_identity_and_timed_promotion():
-    """Check that a cached target-only record never passes as a timed one.
+    """Check the helpers that separate target-only records from timed ones.
 
     A measurement cached for its vector alone (target-only) carries no
-    wall times. When a finer grid is promoted to reference, the cost
-    machinery must look for a separate timed record under its own cache
-    key, recognize that the target-only record has no reference timings,
-    and refuse to form a cost result from it; with the timed record
+    wall times. It must have another cache key than the timed record. The
+    timing check must see that it has no reference timings, and no cost
+    result may be formed from it. refine() itself does not run here. With
+    the timed record
     present, the mean wall and likelihood seconds come out of it.
     Accepting the target-only record would report a cost of nothing for
     the most expensive configuration.

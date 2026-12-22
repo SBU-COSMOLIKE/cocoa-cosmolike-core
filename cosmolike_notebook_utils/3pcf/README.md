@@ -74,8 +74,9 @@ that module, [Reading Fisher accuracy diagnostics](#fisher-accuracy) and
 
 ## What is on the axes? <a name="axes"></a>
 
-An aperture mass is a weighted average of the projected density over a circle.
-Its filter has positive and negative regions whose integral is zero. Its third
+An aperture mass is the sum of the projected density around a point, multiplied
+by a filter. The filter is positive in the center and negative outside, and its
+integral is zero, so a uniform sheet of matter gives zero. Its third
 moment, written $`\langle M_{\rm ap}^3\rangle`$ and called Map3 in function
 names, is sensitive to departures from a Gaussian density field.
 

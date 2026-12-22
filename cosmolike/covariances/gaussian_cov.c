@@ -646,8 +646,8 @@ double annulus_pair_area_cov(
 //
 // This is the pair-count form of the sampling terms in Friedrich et al.
 // (2021), arXiv:2012.08568, Sections 6.10.1--6.10.3. For auto shear it
-// gives 4 sigma_component^4 / N_ordered. A paper that defines the
-// dispersion sigma_e^2 = 2 sigma_component^2 as the sum of both component
+// gives 4 sigma_component^4 / N_ordered. A paper that defines the total
+// variance sigma_e^2 = 2 sigma_component^2 as the sum of both component
 // variances writes the same number as sigma_e^4 / N_ordered; N_s here
 // must always use the per-component value.
 //

@@ -144,7 +144,9 @@ void bind_standalone_physics(py::module_& m)
   m.def("C_gg_cross_tomo", [](py::handle l) {
     auto values = C_gg_cross_tomo_cpp(owned_column(l, "l"));
     return carma::cube_to_arr(values);
-  }, py::arg("l"), "C_l^gg (ell, lens, lens), autos and selected symmetric cross pairs.");
+  }, py::arg("l"),
+     "C_l^gg (ell, lens, lens), autos and selected symmetric cross pairs. "
+     "init_adopt_limber_gg selects Limber (1) or non-Limber (0).");
 
   bind_at_a(m, "hb1nu", "nu", "Linear halo bias at peak height nu.",
       py::overload_cast<double,double>(&hb1nu_cpp),
@@ -195,9 +197,16 @@ void bind_standalone_physics(py::module_& m)
   bind_one(m, "g_cmb", "a", "CMB lensing efficiency.",
       py::overload_cast<double>(&g_cmb_cpp), py::overload_cast<Column>(&g_cmb_cpp));
   m.def("zmean_source", []() { return array_result(zmean_source_cpp()); },
-      "Current source mean redshifts.");
+      "Mean redshift of each source bin with the current photo-z shifts: "
+      "the shifted first moment divided by the shifted normalization, "
+      "integrated over z >= 0. A shifted bin with no finite mean there "
+      "raises ValueError.");
   m.def("zmean_lens", []() { return array_result(zmean_lens_cpp()); },
-      "Current lens mean redshifts.");
+      "Mean redshift of each lens bin with the current photo-z shift dz "
+      "and stretch. The stretch acts about the fiducial mean m, so the "
+      "mean is m + dz while the moved bin stays at z >= 0; a bin clipped "
+      "at z = 0 is renormalized, and a bin with no support left raises "
+      "ValueError. The fiducial stretch pivot never changes.");
   m.def("baryon_ratio", [](py::handle k, py::handle a) -> py::object {
     if (is_scalar(a)) {
       const double scale = scalar(a, "a");

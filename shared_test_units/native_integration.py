@@ -136,7 +136,8 @@ NATIVE_EXTENDED_CANDIDATES = NATIVE_CANDIDATES + (
     (0, 4.0, 1.0, 1.0),
     (0, 8.0, 1.0, 1.0),
 )
-# Compare each setting against 16384 and 32768 nodes per probe rule.
+# Compare each setting against rules of 16384 and 32768 nodes. Cosmic shear can
+# use more than 16384 in the first one (see shear_nodes below).
 NATIVE_EXTENDED_REFERENCE = (7, 2.0, 2.0, 2.0)
 NATIVE_EXTENDED_FINER = (7, 4.0, 4.0, 4.0)
 # The native integration scan (test_native_integration_accuracy) takes
@@ -155,7 +156,9 @@ NATIVE_SCAN_FLAG = "COCOA_TEST_NATIVE_SCAN"
 #
 # Every level above 7 keeps the 8192 nodes of level 7 in those ladders. A
 # probe multiplier m gives ceil(nodes*m) nodes (malloc_gslint_glfixed_scaled
-# in cosmolike/basics.c). The selection uses these counts only to order the
+# in cosmolike/basics.c). For cosmic shear this is the first count: shear_nodes
+# (cosmolike/cosmo2D.c) doubles it, up to 32768, when a source n(z) ends
+# abruptly between two nodes. The selection uses these counts only to order the
 # candidates from cheap to expensive; it never reads a timing.
 NATIVE_SHEAR_NODES = (96, 128, 256, 512, 1024, 2048, 4096, 8192)
 NATIVE_GGL_NODES = (64, 128, 256, 512, 1024, 2048, 4096, 8192)
@@ -2173,7 +2176,9 @@ def _collect_native_mpi_trials(
     a silently incomplete comparison.
 
     Returns:
-      {family: {setting: record}} in the requested orders.
+      {family: (vectors, seconds, precision, controls)}. vectors and seconds are
+      lists with one entry per setting; precision is the masked inverse
+      covariance, and controls the CosmoLike settings read from the model.
     """
     ordered = {}
     for records in gathered:
@@ -3331,8 +3336,9 @@ def check_focused_native_accuracy(
     their saved values for this IA model. A TATT evaluation on an NLA
     calibration measures the TATT response at those same coordinates.
 
-    All trials use the physical model of the calibration, including its
-    sampled dark-energy parameters. The MCMC quadrature includes the
+    All trials use the physical model of the points: with table = None the Fisher
+    benchmark, which samples dark energy; with a table the frozen LambdaCDM
+    example (w0 = -1, wa = 0). The MCMC quadrature includes the
     example's overrides of the class defaults. CAMB grids and survey precision must
     agree between trials. Every prediction distance must be below the
     project's tolerance.
@@ -4007,8 +4013,7 @@ def search_native_integration_cost(
     in a survey class. A stage compares all its settings before choosing the
     fastest passing sum of the two mean likelihood times, each measured over
     the first ten changing focused points after warm-up. The search stops when
-    both targets have a recommendation. The broad-prior points in
-    native_integration_suite remain a separate diagnostic.
+    both targets have a recommendation.
 
     The points and the model:
       - table = None: the w0wa E5 draws of directory (focused_25_joint.txt,

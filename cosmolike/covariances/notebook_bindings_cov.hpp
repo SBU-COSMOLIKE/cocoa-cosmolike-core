@@ -12,8 +12,10 @@
 #include <cstdlib>
 #include <spdlog/spdlog.h>
 
-// Abort on invalid input like the data-vector layer: print through
-// the shared logger, then end the process. No C++ exceptions.
+// Invalid input goes through fail_interactive (interactive_failure.hpp):
+// a project module logs the message and exits with status 1, and the pip
+// module _cosmolike_core raises a Python ValueError. The C kernels keep
+// their own fatal checks, which stop the process in both builds.
 namespace cosmolike_interface {
 // ---------------------------------------------------------------------------
 // Copy one NumPy argument into an owning Armadillo container.
@@ -40,17 +42,17 @@ namespace cosmolike_interface {
 // rank 1 gives arma::Col, rank 2 arma::Mat and rank 3 arma::Cube.
 //
 // 1. numpy.asarray turns the argument into an array, so a NumPy array
-//    or a nested Python list both work. A masked array stops the process
-//    (critical + exit): asarray would drop its mask and expose the
+//    or a nested Python list both work. A masked array is refused
+//    (fail_interactive): asarray would drop its mask and expose the
 //    hidden values. rank is the number of axes (NumPy ndim) that the
-//    wrapper expects; another rank also stops the process.
+//    wrapper expects; another rank is refused too.
 //
 // 2. The dtype is checked before any conversion:
 //    - an int container (catalog and probe IDs) needs an integer dtype,
 //      and every value must fit int32, signed and unsigned 64-bit inputs
 //      included, so the narrowing copy cannot wrap a value;
 //    - a double container accepts floating and integer dtypes; complex,
-//      Boolean, object and string arrays stop the process.
+//      Boolean, object and string arrays are refused.
 //
 // 3. astype(dtype, order="F", copy=True) makes a private NumPy copy
 //    with the container's element type: float64 for double, int32 for int.

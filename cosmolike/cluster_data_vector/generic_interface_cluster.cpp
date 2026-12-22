@@ -272,8 +272,8 @@ void reset_cluster()
 
 // ---------------------------------------------------------------------------
 // Probe combination by name. Flags in the cluster_block order
-// (ss, gs, gg, cg, N, cc, cs). The CMB-lensing probes (gk, ks, kk) are
-// always off: they have no slot in the joint vector.
+// (ss, gs, gg, cg, N, cc, cs). The CMB-lensing probes (gk, ks, kk) have
+// no slot in the joint vector, and this function does not change them.
 //
 //   4x2pt_N = CL+GC of arXiv 2503.13631: gg + cg + N + cc + cs
 //   6x2pt_N = CL+3x2pt: every block

@@ -5,7 +5,9 @@ predictions. A test draws a figure, reads the plotted arrays or the layout
 back and closes it, or checks that a refused input leaves no figure open.
 No file is written.
 
-The separate render_examples.py draws every figure family from pinned
+The separate render_examples.py draws the Map3, Gamma, IA-component,
+natural-component, code-comparison, covariance and parameter-error
+figures from pinned
 public Y3 arrays, the saved original IA reference and an analytic shear
 reference, for a visual check. It writes its figures into the des_3pcf
 project, not into Cosmolike Core.
@@ -129,7 +131,7 @@ def test_zero_component_is_not_excluded():
 
 
 def test_gamma_map_axis_order_and_mask():
-    """A rectangular grid must not swap its two Fourier/source legs."""
+    """A rectangular grid must not exchange its two triangle sides."""
     first = np.array([1.0, 2.0])
     second = np.array([
         3.0,

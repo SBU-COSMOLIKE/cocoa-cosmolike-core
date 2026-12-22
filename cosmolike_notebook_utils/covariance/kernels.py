@@ -1121,8 +1121,8 @@ def gaussian_block(
     spectra,  # signal-only float [nell,nfield,nfield], observed convention
     noise,  # shot- and shape-noise spectra
     fields,  # four integer IDs (A,B,C,D), zero based
-    left,  # fields of the first spectrum
-    right,  # fields of the second spectrum
+    left,  # [nbin,nell] angular-bin operator of the AB spectrum
+    right,  # [nbin,nell] angular-bin operator of the CD spectrum
     ell_min,  # first integer multipole, >= 0
     area_sr,  # common survey area in steradians
     include_noise_noise=True,  # keep pure noise products for bandpowers
@@ -1324,7 +1324,7 @@ def shear_gaussian(
     a_edges,  # scale-factor boundaries of the radial integration panels
     radial_nquad,  # quadrature nodes per radial panel
     nwindow,  # number of radial window samples
-    angle_nquad,  # Gaussian nodes per angular bin
+    angle_nquad,  # Gauss-Legendre nodes per angular panel (a wide bin has several)
     mask_ell_max,  # separate cap-mask multipole cutoff
     noise,  # [nlens+nsource] catalog noise powers, lenses first
 ):
@@ -1341,7 +1341,7 @@ def shear_gaussian(
                        cap.
         edges_rad    = common disjoint angular bins, in radians.
         a_edges, radial_nquad, nwindow = covariance-owned radial controls.
-        angle_nquad  = Gaussian nodes per angular bin.
+        angle_nquad  = Gauss-Legendre nodes per angular panel; a wide bin has several.
         mask_ell_max = separate cap-mask multipole cutoff.
 
     Returns:
@@ -1528,7 +1528,9 @@ def halo_mass_edges():
         step=4.0,
     )
     lower = np.log(10.0)*np.concatenate((tail, [4.0, 5.0]))
-    lower[0] = np.log(1.e-40)  # match the C reader's lower-domain boundary
+    # -40.0*np.log(10.0) rounds to one floating-point step below
+    # np.log(1.e-40), the lower limit that the C code accepts.
+    lower[0] = np.log(1.e-40)
     upper = np.linspace(
         start=np.log(1.e6),
         stop=np.log(1.e17),

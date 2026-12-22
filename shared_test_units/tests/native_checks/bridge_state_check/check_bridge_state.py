@@ -94,8 +94,10 @@ EARLY_POWER_LAW = {
     ),
 }
 
-# Controlled binned amplitudes with one entry per source
-# bin. The bin-2 A2 value 1.7 is the one that leaked into C_t.
+# Controlled binned amplitudes, one entry per source bin. C_t is the
+# amplitude of the velocity-shear term of the power-law mode. The C code
+# stores it in nuisance.ia[1][2]. In the binned mode the same element holds
+# A2 of source bin 2, here 1.7. The switch to the power law must clear it.
 BINNED = {
     "A1": (
         0.3,
@@ -259,7 +261,7 @@ def check_ia_switch(
         "binned_to_power_law",
     )
 
-    # The binned C_t term must not survive the mode switch into a power-law calculation.
+    # The binned A2 of source bin 2 must not remain in the C_t slot after the switch.
     assert 0.0 == switched["ct"], (
         f"after the binned-to-power-law switch C_t = {switched['ct']}; "
         "the old bin-2 A2 amplitude 1.7 leaked into the C_t slot")
@@ -1025,7 +1027,7 @@ def sequence_consistent(
     core,  # compiled CosmoLike interface under test
     numpy,  # NumPy module used to construct the input arrays
 ):
-    """A correct power-law setup, a model, a C_t change and a rebuild."""
+    """A correct power-law setup, a model, a C_t change and a second read."""
     core.initial_setup()
     install_background(
         core,

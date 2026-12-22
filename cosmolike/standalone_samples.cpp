@@ -180,6 +180,7 @@ void bind_samples(py::module_& m)
   m.def("init_photoz_conventions", [](int interpolation, int zmid) {
     require(interpolation >= 0, "Invalid photo-z interpolation type");
     zmid = toggle(zmid);
+    // As for the reader below: a changed choice reloads the stored n(z).
     if (interpolation != Ntable.photoz_interpolation_type ||
         zmid != Ntable.photoz_zmid_convention) {
       if (const char* reason = histogram_reload_error(1)) {
@@ -243,7 +244,10 @@ void bind_samples(py::module_& m)
       set_nuisance_clustering_photoz_stretch(s);
     }
     set_nuisance_clustering_photoz(b);
-  }, arg("bias"), arg("stretch") = py::none());
+  }, arg("bias"), arg("stretch") = py::none(),
+     "Set the photo-z shift and, if given, the stretch of each lens bin. "
+     "stretch = None keeps the stretches of the previous call (1 after "
+     "initial_setup).");
 }
 
 void bind_nuisance(py::module_& m)
@@ -295,7 +299,14 @@ void bind_nuisance(py::module_& m)
       throw py::value_error(reason);
     }
     set_nuisance_bias_fastpt(linear, quadratic, magnification, third, nonlocal);
-  }, arg("B1"), arg("B2"), arg("B_MAG"), arg("B3nl"), arg("BK"));
+  }, arg("B1"), arg("B2"), arg("B_MAG"), arg("B3nl"), arg("BK"),
+     "Per-bin galaxy bias with the tidal bias bs2 derived from entry i of "
+     "B1 as bs2 = -(4/7)(b1 - 1). b1 codes 3 (growth) and 4 (power law) "
+     "have no b1 per bin, so with the one-loop terms active (b2 from b1, "
+     "or a nonzero B2 entry) they raise ValueError: set the bs2 code "
+     "(third entry of bias_model) to 1, or pass bs2 per bin through "
+     "set_nuisance_bias_tidal. With the one-loop terms off, nothing reads "
+     "bs2 and every b1 code is accepted.");
   m.def("set_nuisance_bias_tidal", [](py::handle b1, py::handle b2, py::handle s2,
                                      py::handle mag, py::handle b3, py::handle k) {
     const auto linear = lens_values(b1, "B1");
@@ -317,7 +328,13 @@ void bind_nuisance(py::module_& m)
             "BS2 needs nonzero B2 in some bin or b2 from b1");
     set_nuisance_bias_fastpt_tidal(linear, quadratic, tidal,
                                   magnification, third, nonlocal);
-  }, arg("B1"), arg("B2"), arg("BS2"), arg("B_MAG"), arg("B3nl"), arg("BK"));
+  }, arg("B1"), arg("B2"), arg("BS2"), arg("B_MAG"), arg("B3nl"), arg("BK"),
+     "Per-bin galaxy bias with a free tidal bias BS2, valid with every b1 "
+     "code, 3 and 4 included. It needs the bs2 code 0 (one bs2 per bin): "
+     "with code 1 the prediction derives bs2 from b1 and would ignore "
+     "BS2. The library records that BS2 is free, so a later init_bias "
+     "keeps the free values. A nonzero BS2 also needs the one-loop terms "
+     "(b2 from b1, or a nonzero B2 entry), or bs2 would never be read.");
 }
 
 // Imported FAST-PT spectra use row-major storage. The final two rows

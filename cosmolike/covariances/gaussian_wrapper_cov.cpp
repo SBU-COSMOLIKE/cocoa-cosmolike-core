@@ -18,8 +18,10 @@
 #include "nongaussian_cov.h"
 #include "spectra_cov.h"
 
-// Abort on invalid input like the data-vector layer: print through
-// the shared logger, then end the process. No C++ exceptions.
+// Invalid input goes through fail_interactive (interactive_failure.hpp):
+// a project module logs the message and exits with status 1, and the pip
+// module _cosmolike_core raises a Python ValueError. The C kernels keep
+// their own fatal checks, which stop the process in both builds.
 using spdlog::critical;
 using std::exit;
 namespace py = pybind11;
@@ -59,9 +61,9 @@ namespace cosmolike_interface {
 // last array using it is deleted. Each result therefore stays valid
 // across later calls.
 //
-// Checks print through the shared logger and end the process (critical
-// and exit), exactly as the C routines do on the inputs they check
-// themselves. The wrappers test shapes, physical domains and
+// Checks report invalid input through fail_interactive (the note at the
+// top of this file); the C routines still log and exit on the inputs
+// they check themselves. The wrappers test shapes, physical domains and
 // initialization first, so the C routines can trust the rest.
 //
 // Core units: distances in c/H0, wavenumbers in (c/H0)^-1, matter power
@@ -241,13 +243,15 @@ arma::Mat<double> covariance_project_cpp(
 //            / [(2 ell+1) fsky],
 //
 // counting the 2 ell+1 modes of each multipole within the fraction fsky
-// of the sky. include_noise_noise=false omits the N*N products. N is in
-// steradians: 1/n for a galaxy field or sigma_e^2/n for a source field,
-// with n per steradian and sigma_e the ellipticity dispersion of one
-// shear component (sigma_component). gaussian_cov.c writes sigma_e^2 for
-// the two-component sum, 2 sigma_component^2; a dispersion quoted in
-// that convention must be halved first. The result is an
-// arma::Col [nell] in the squared units of the spectra.
+// of the sky. include_noise_noise=false omits the N*N products.
+//
+// N is in steradians and is zero for two different fields. For a field
+// with itself it is 1/n (galaxies) or sigma_component^2/n (sources), with
+// n per steradian and sigma_component the rms of one ellipticity
+// component. For a quoted sigma_e^2 = 2 sigma_component^2, use
+// sigma_component = sigma_e/sqrt(2).
+//
+// The result is an arma::Col [nell] in the squared units of the spectra.
 // ---------------------------------------------------------------------------
 arma::Col<double> covariance_gaussian_wick_cpp(
     const arma::Mat<double>& cross_spectra, // [4,nell], signal only
@@ -595,9 +599,9 @@ static arma::Mat<double> gaussian_matrix_cpp(
   // --- 1. CHECK THE PHYSICAL AXES BEFORE ENTERING C ---
 
   // The C assembler trusts its sizes and row pointers: a wrong field ID
-  // would read outside the spectra. These checks catch that first, print
-  // through the shared logger and end the process, like every validation
-  // in this module.
+  // would read outside the spectra. These checks catch that first and
+  // report through fail_interactive, like every validation in this
+  // module.
   if (spectra.is_empty()
       || spectra.n_cols != spectra.n_slices
       || noise.n_elem != spectra.n_cols
@@ -641,8 +645,8 @@ static arma::Mat<double> gaussian_matrix_cpp(
   }
 
   // Counts for the C routines. checked_count_cov
-  // (covariances/dimensions_cov.hpp) stops the process when a count, or
-  // a product formed in 64 bits, exceeds int:
+  // (covariances/dimensions_cov.hpp) refuses, through fail_interactive,
+  // a count, or a product formed in 64 bits, that exceeds int:
   //   nell  - integer multipoles
   //   nobs  - measured field pairs
   //   nbin  - bins within each observable
@@ -825,8 +829,8 @@ void bind_covariance_gaussian_notebook(py::module_& module)
             nquad);
       },
       "GSL Gauss-Legendre nodes and weights [2,nquad] on [-1,1]. "
-      "Supported ladder sizes only (stored through 1024 nodes, generated "
-      "above); see covariance_accuracy_profile.",
+      "nquad is 64, 96, 128, 256, 512, 1024, 2048, 4096 or 8192; see "
+      "cosmolike_notebook_utils.covariance.covariance_accuracy.",
       py::arg("nquad"));
 
   // edges_rad [nbin+1] in radians, mask_cl [nmask] (raw C_L^W from L=0),
@@ -890,7 +894,11 @@ void bind_covariance_gaussian_notebook(py::module_& module)
         py::object arr = carma::col_to_arr(result);
         return arr.attr("reshape")(-1);
       },
-      "Gaussian AB,CD covariance from AC,BD,AD,BC rows on consecutive ell.",
+      "Gaussian AB,CD covariance from AC,BD,AD,BC rows on consecutive ell. "
+      "cross_noise [4] holds the white noise of the same four pairs, in sr: "
+      "0 for two different fields, else 1/n (galaxies) or "
+      "sigma_component^2/n (sources), with sigma_component the rms of one "
+      "ellipticity component.",
       py::arg("cross_spectra"), py::arg("cross_noise"),
       py::arg("ell_min"), py::arg("fsky"),
       py::arg("include_noise_noise") = false);
@@ -943,7 +951,10 @@ void bind_covariance_gaussian_notebook(py::module_& module)
             probe_left, probe_right,
             fields_input, noise_ab_input, pair_area_sr2);
       },
-      "Pure real-space count/shape noise for one angular-bin pair area.",
+      "Pure real-space count/shape noise for one angular-bin pair area. "
+      "noise_ab holds N_A and N_B in sr: 1/n for a galaxy catalog, "
+      "sigma_component^2/n for a source catalog, with sigma_component the "
+      "rms of one ellipticity component.",
       py::arg("probe_left"), py::arg("probe_right"),
       py::arg("fields"), py::arg("noise_ab"),
       py::arg("pair_area_sr2"));
@@ -953,11 +964,12 @@ void bind_covariance_gaussian_notebook(py::module_& module)
   // use the same layout as spectra. Each output axis lists bins within
   // each observable.
   //
-  // The sigma_e of the docstring below is the ellipticity dispersion of
-  // one shear component (sigma_component), so a source entry of noise is
-  // sigma_component^2/n. gaussian_cov.c writes sigma_e^2 for the
-  // two-component sum, 2 sigma_component^2; halve a dispersion quoted in
-  // that convention before dividing by n.
+  // A source entry of noise is sigma_component^2/n, with n galaxies per
+  // steradian and sigma_component the rms of one ellipticity component.
+  //
+  // A paper can quote both components together,
+  // sigma_e^2 = 2 sigma_component^2. Then
+  // sigma_component = sigma_e/sqrt(2).
   //
   // Docstrings are raw string literals, R"doc( ... )doc": the text between
   // the delimiters is kept verbatim, line breaks and quotes included.
@@ -1001,8 +1013,11 @@ void bind_covariance_gaussian_notebook(py::module_& module)
       R"doc(Compute a real-space Gaussian matrix from supplied field spectra.
 
 spectra[ell,field,field] contains signal in the observed-shear convention;
-noise[field] gives independent white shot/shape noise powers in steradians
-(1/n or sigma_e^2/n, with the number density n per steradian).
+noise[field] gives independent white noise powers in steradians, with n
+galaxies per steradian: 1/n for a galaxy field, sigma_component^2/n for a
+source field. sigma_component is the rms of one ellipticity component. If
+a paper quotes both components together, sigma_e^2 = 2 sigma_component^2,
+use sigma_component = sigma_e/sqrt(2).
 Optional b_spectra has the same axes and units as spectra and contains
 source-source BB signals, with galaxy rows/columns zero. EB and gB vanish
 by parity. The xi+/xi- BB signs are applied in C; pure noise is not doubled.
@@ -1028,9 +1043,8 @@ non-Gaussian covariance.
 
   // spectra [nell,nfield,nfield], noise [nfield] in steradians, pairs
   // [nobs,2] int32, operators [nband,nell] -> [nobs*nband,nobs*nband].
-  // A source entry of noise is sigma_component^2/n, with sigma_component
-  // the ellipticity dispersion of one shear component; gaussian_cov.c's
-  // sigma_e^2 is the two-component sum, 2 sigma_component^2.
+  // The shape-noise convention above applies here too: a source entry of
+  // noise is sigma_component^2/n, per ellipticity component.
   module.def("covariance_gaussian_fourier",
       [](
           const py::object& spectra,
@@ -1056,7 +1070,11 @@ non-Gaussian covariance.
 
 spectra[ell,field,field] contains signal (the core-convention C_ell of
 the measured bandpowers) on consecutive integer multipoles starting at
-ell_min>=0. noise[field] is independent white shot/shape power.
+ell_min>=0. noise[field] gives independent white noise powers in
+steradians, with n galaxies per steradian: 1/n for a galaxy field,
+sigma_component^2/n for a source field. sigma_component is the rms of one
+ellipticity component. If a paper quotes both components together,
+sigma_e^2 = 2 sigma_component^2, use sigma_component = sigma_e/sqrt(2).
 pairs[observable,2] contains field IDs (A,B).
 operators[band,ell] supplies normalized band weights; the supplied bands
 may overlap. area_sr is the common survey area in steradians.

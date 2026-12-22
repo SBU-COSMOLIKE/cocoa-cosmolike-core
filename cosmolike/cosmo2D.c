@@ -1756,7 +1756,8 @@ double w_gammat_tomo(
 //   - C_l and the Legendre sums: cosmology.random,
 //     nuisance.random_photoz_clustering, redshift.random_clustering,
 //     Ntable.random, nuisance.random_galaxy_bias, redshift.random_shear
-//     (with magnification the source n(z) sets the lens range), NSIZE,
+//     (with magnification the source n(z), capped at z = 0.01, sets the
+//     lens range), NSIZE,
 //     include_HOD_GX, the limber flag, the packed low-rank DD and
 //     nonlinear Kaiser settings (flag, nrank, lmax; Kaiser flag) and the
 //     early-exit tolerance nonlimber_tolerance_gg().
@@ -1953,8 +1954,9 @@ double w_gg_tomo(
       fdiff2(cache[3], Ntable.random) ||
       fdiff2(cache[4], nuisance.random_galaxy_bias) ||
       // redshift.random_shear: with magnification bias on, amax_lens
-      // (redshift_spline.c) ends the lens range at the source z_min,
-      // so a new source n(z) alone moves these integrals
+      // (redshift_spline.c) is amax_source, set by the source z_min
+      // capped at z = 0.01, so a new source n(z) alone can move these
+      // integrals
       fdiff2(cache[5], redshift.random_shear) ||
       cache_limber != limber ||
       cache_ggdd != ggdd ||
@@ -2303,9 +2305,9 @@ static cosmo_nodes shear_nodes(
 // This is the bound amax_lens (redshift_spline.c) returns for a bin
 // without magnification, written with the same operations in the same
 // order, so the two are the same double: keep them in step. With
-// magnification amax_lens moves past a_nz to the lower edge of the source
-// sample, and a_nz stays the near edge of the padded lens n(z), the
-// support of the density kernel W_gal.
+// magnification amax_lens is amax_source, at z = 0.01 or less, and a_nz
+// stays the near edge of the padded lens n(z), the support of the density
+// kernel W_gal.
 //
 // Parameters:
 //   ni - lens tomographic bin index (0 .. clustering_nbin-1)
@@ -2335,8 +2337,8 @@ static double amax_lens_nz(const int ni)
 //
 // Why the range is split. Without magnification the range is the bin's
 // photo-z padded n(z) support, and one rule w covers it. With
-// magnification (gbmag(0, ni) != 0) amax_lens widens the range down to the
-// lower edge of the source sample, because the magnification kernel W_mag
+// magnification (gbmag(0, ni) != 0) amax_lens widens the range down to
+// z = 0.01 or less (amax_source), because the magnification kernel W_mag
 // has support in front of the lens galaxies.
 //
 // One rule on the widened range spreads its nodes over the whole
@@ -6890,8 +6892,8 @@ static struct {
 //   - values: cosmology.random, nuisance.random_photoz_clustering,
 //     redshift.random_clustering, Ntable.random,
 //     nuisance.random_galaxy_bias, include_HOD_GX, redshift.random_shear
-//     (with magnification the source n(z) sets the lens range) and
-//     redshift.clustering_nbin.
+//     (with magnification the source n(z), capped at z = 0.01, sets the
+//     lens range) and redshift.clustering_nbin.
 //
 // Parameters:
 //   l  - multipole moment (continuous; outside the grid the lookup warns
@@ -6947,8 +6949,9 @@ double C_gg_tomo_limber(
       fdiff2(cache[4], nuisance.random_galaxy_bias) ||
       fdiff2(cache[5], (uint64_t) include_HOD_GX) ||
       // redshift.random_shear: with magnification bias on, amax_lens
-      // (redshift_spline.c) ends the lens range at the source z_min,
-      // so a new source n(z) alone moves these integrals
+      // (redshift_spline.c) is amax_source, set by the source z_min
+      // capped at z = 0.01, so a new source n(z) alone can move these
+      // integrals
       fdiff2(cache[6], redshift.random_shear) ||
       cache[7] != (uint64_t) redshift.clustering_nbin ||
       0 != memcmp(cached_hm, like.halo_model, sizeof cached_hm))
@@ -7303,7 +7306,7 @@ const gsl_integration_glfixed_table* gg_pair_glrule(void)
 //
 // So when both bins have b_mag != 0, one more panel covers that
 // foreground: from the near edge of the nearer bin's support to
-// amax_lens, which for a magnified bin is the source-sample edge.
+// amax_lens, which for a magnified bin is amax_source (z = 0.01 or less).
 // When either bin has b_mag = 0 the term vanishes, and no panel is
 // added.
 //
@@ -7352,14 +7355,14 @@ cosmo_nodes create_cosmo_nodes_lens_pair(
 
   // the foreground panel of the magnification x magnification term:
   // edge[3] is the support edge nearest the observer (largest a), and
-  // amax_lens of a magnified bin is the source-sample edge in front of it
+  // amax_lens of a magnified bin is amax_source, at z = 0.01 or less
   const int both_magnified = (0 != gbmag(0.0, ni) && 0 != gbmag(0.0, nj));
   if (both_magnified) {
-    // Both magnified bins use the same source-sample near edge in
-    // amax_lens, independent of their separate lens n(z) bounds.
+    // For both magnified bins amax_lens is amax_source, which does not
+    // depend on the lens n(z) bounds of either bin.
     const double a_front = amax_lens(ni);  // = amax_lens(nj) here
-    // a source sample starting behind every support edge leaves no
-    // foreground, and no panel is added
+    // a lens support that reaches closer to the observer than a_front
+    // leaves no foreground, and no panel is added
     if (a_front > edge[3]) {
       panel_lower[npanel] = edge[3];
       panel_upper[npanel] = a_front;

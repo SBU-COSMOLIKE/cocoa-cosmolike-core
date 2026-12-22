@@ -115,9 +115,9 @@ JOINT_SETTING_KEYS = (
     "boost",
 )
 
-# The radial-node rule of the boost scan, as its record states it. Table 11
-# computes the node counts with this rule, so a record that states another
-# rule must stop the table instead of giving wrong counts.
+# The radial-node rule of the boost scan, as its record states it. The table
+# `radial_grid_density` computes the node counts with this rule, so a record
+# that states another rule must stop the table instead of giving wrong counts.
 RADIAL_NODES_RULE = ("NL_Nchi = 511 m + 1 with m = accuracyboost x boost rounded "
                      "up to a power of two")
 
@@ -516,10 +516,11 @@ def lmax_text(cap):
     return f"$`\\ell_{{\\max}}={cap}`$"
 
 
-# ---- Table 3: the recommended non-Limber settings ---------------------------
+# ---- the table `nonlimber_recommended`: the recommended non-Limber settings --
 
 
-# The rows of Table 3: (likelihood key, what it controls, where it is
+# The rows of the table `nonlimber_recommended`: (likelihood key, what it
+# controls, where it is
 # tested). The order and the texts are the README's; the values come from
 # the records.
 RECOMMENDED_ROWS = (
@@ -564,7 +565,8 @@ RECOMMENDED_ROWS = (
         None,  # built from the endpoint value, which the record gives
     ),
 )
-# The selections of Table 3: (focused record, broad record, the keys its
+# The selections of the table `nonlimber_recommended`: (focused record,
+# broad record, the keys its
 # "selected" lines give).
 RECOMMENDED_SOURCES = (
     (
@@ -675,7 +677,7 @@ def table_nonlimber_defaults(
 
 
 def table_recommended_nonlimber(records):
-    """Return Table 3, the recommended non-Limber settings for MCMC and post.
+    """Return the table `nonlimber_recommended`: the settings for MCMC and post.
 
     Records read (the MCMC column from the focused records, the Post column
     from the broad records):
@@ -780,10 +782,11 @@ def table_recommended_nonlimber(records):
     )
 
 
-# ---- Table 5: Limber at every multipole -------------------------------------
+# ---- the table `limber_every_multipole`: Limber at every multipole -----------
 
 
-# The observables of Table 5: (the likelihood switch, the README label),
+# The observables of the table `limber_every_multipole`: (the likelihood
+# switch, the README label),
 # in the README row order.
 LIMBER_OBSERVABLES = (
     ("adopt_limber_gs", "Galaxy–galaxy lensing"),
@@ -872,7 +875,7 @@ def limber_results(
 
 
 def table_limber_everywhere(records):
-    """Return Table 5, Limber at every multipole for one observable.
+    """Return the table `limber_every_multipole` for one observable.
 
     Records read: nonlimber_limber_scan_focused.txt (the MCMC decision)
     and nonlimber_limber_scan.txt (the post decision). Each lists the
@@ -936,7 +939,7 @@ def table_limber_everywhere(records):
     )
 
 
-# ---- Table 6: the settings scan ---------------------------------------------
+# ---- the table `nonlimber_settings_scan`: the settings scan ------------------
 
 
 # The likelihood keys of one settings-scan setting, in the order of the
@@ -1026,7 +1029,7 @@ def stability_row(
     path,  # the record path, for the error message
     label,  # the README name of the points
 ):
-    """Return the Table 6 row of the stability check of one record.
+    """Return the `nonlimber_settings_scan` row of the stability check of one record.
 
     The record line "reference stability: cap 600 against the reference
     cap 800 (both exits off): maximum delta chi2 0.0006121 over the 25
@@ -1073,7 +1076,8 @@ def table_settings_scan(
     *,
     focused_record=SETTINGS_FOCUSED,  # path of the focused selection
 ):
-    """Return Table 6, the settings scan of lmax_nonlimber and the early exits.
+    """Return the table `nonlimber_settings_scan`: the scan of lmax_nonlimber
+    and the early exits.
 
     Records read: nonlimber_settings_scan_focused.txt (the focused points,
     the MCMC selection) and nonlimber_settings_scan.txt (the broad and
@@ -1261,7 +1265,8 @@ def joint_groups(
 
 
 def table_joint_refinement(records):
-    """Return Table 7, the joint refinement of the cap and the integration level.
+    """Return the table `joint_refinement`: the joint refinement of the cap and
+    the integration level.
 
     Record read: nonlimber_cap_reference.json (written by
     shared_test_units/nonlimber_checks.py, summarize). Its field
@@ -1379,7 +1384,8 @@ def table_joint_refinement(records):
 
 
 def table_joint_boundary(records):
-    """Return Table 8, the most sensitive boundary point of the joint refinement.
+    """Return the table `joint_refinement_boundary`: the most sensitive boundary
+    point of the joint refinement.
 
     Record read: nonlimber_cap_reference.json. Its "points" list holds the
     detail rows (the broad point with the largest joint delta chi2, then
@@ -1498,10 +1504,11 @@ def table_joint_boundary(records):
     )
 
 
-# ---- Table 9: the clustering engines of the quadratic-bias study ------------
+# ---- the table `bias_engines`: the clustering engines of the bias study ------
 
 
-# The fields of one pair of bias_comparison.json that Table 9 reads.
+# The fields of one pair of bias_comparison.json that the table
+# `bias_engines` reads.
 BIAS_PAIR_KEYS = (
     "broad_max",
     "focused_max",
@@ -1570,7 +1577,7 @@ def table_bias_engines(
     *,
     bias_folder,  # name of the study folder under data_vector/figures
 ):
-    """Return Table 9, the clustering engines at each cap with free b_2.
+    """Return the table `bias_engines`: the engines at each cap with free b_2.
 
     Records read:
       - bias_comparison.json: per pair of predictions
@@ -1685,10 +1692,10 @@ def table_bias_engines(
     )
 
 
-# ---- Table 11: the radial grid density --------------------------------------
+# ---- the table `radial_grid_density` -----------------------------------------
 
 
-# The boost-scan table columns Table 11 reads.
+# The boost-scan table columns the table `radial_grid_density` reads.
 BOOST_COLUMNS = (
     "boost",
     "role",
@@ -1835,7 +1842,8 @@ def boost_label(
 
 
 def table_radial_density(records):
-    """Return Table 11, the largest delta chi2 against boost 8 per radial boost.
+    """Return the table `radial_grid_density`: the largest delta chi2 against
+    boost 8 per radial boost.
 
     Records read: nonlimber_boost_scan_focused.txt (the focused points, the
     MCMC selection) and nonlimber_boost_scan.txt (the broad and held points,

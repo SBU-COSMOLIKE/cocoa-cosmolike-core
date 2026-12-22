@@ -27,8 +27,9 @@ namespace py = pybind11;
 //     tomographic bins;
 //   - only the enumerated pairs are filled (Z1 <= Z2 for C_ss, (ZL, ZS)
 //     for gs, the diagonal for gg); all other entries stay zero;
-//   - xi_pm_tomo_cpp is the exception: it fills both orderings of each
-//     shear pair (xi is symmetric in ni <-> nj);
+//   - two functions fill both orderings of a pair, because the result is
+//     symmetric in ni <-> nj: xi_pm_tomo_cpp (shear pairs) and
+//     C_gg_cross_tomo_cpp (lens cross pairs);
 //   - the scalar overloads are point diagnostics and pay the full batch
 //     cost per call (see each header).
 //

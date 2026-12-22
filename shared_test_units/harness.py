@@ -119,6 +119,7 @@ reaches the terminal instead of a bare PASSED. From the Cocoa/
 folder, with the cocoa conda environment active:
 
     source start_cocoa.sh
+    export OMP_NUM_THREADS=4
     python -m pytest ./projects/<project>/tests/data_vector
 
 A path to one file (.../data_vector/test_fastpt.py) runs that file
@@ -232,6 +233,7 @@ through the shim's names):
     baryon_accuracy_delta = _H.baryon_accuracy_delta
     baryon_drift_chi2 = _H.baryon_drift_chi2
     _worker = _H._worker
+    _sequence_worker = _H._sequence_worker
     _run_isolated = _H._run_isolated
     _fastpt_comparison_info = _H._fastpt_comparison_info
     _fastpt_comparison_block = _H._fastpt_comparison_block
@@ -254,7 +256,8 @@ printers keeps them in the shim next to the data.
 
 Some shim names are looked up by name from another process or file,
 so they must keep their exact spelling: _worker (called by
-_WORKER_DRIVER inside every worker), _fastpt_comparison_block and
+_WORKER_DRIVER inside every worker), _sequence_worker (called by
+_SEQUENCE_DRIVER for setting_sequence_suite), _fastpt_comparison_block and
 _nonlinear_comparison_block (called by the child programs of the
 comparison sweeps, so a project that runs those sweeps needs them),
 and _cct and _H (read by the project's conftest.py; see the banner
@@ -269,8 +272,9 @@ existing one; the order of its first lines matters:
     import os
 
     # OpenMP reads OMP_NUM_THREADS once, when the compiled libraries
-    # load: set it before ANY cobaya/cosmolike import
-    os.environ["OMP_NUM_THREADS"] = "4"
+    # load: set it before any cobaya or cosmolike import. setdefault keeps
+    # the count that the user exported.
+    os.environ.setdefault("OMP_NUM_THREADS", "4")
 
     import sys
     import unittest
@@ -309,20 +313,8 @@ verify_frozen.
 
 MAP OF THIS FILE
 
-  Section 1: MODULE CONSTANTS (identical in every project)
-    REQUIRED_OMP_THREADS, CHI2_TOLERANCE, RACE_TOLERANCE
-    RACE_PERTURBATIONS, HIGH_ACCURACY_CAMB_EXTRA_ARGS
-    BARYON_METHODS, BARYON_POINT_OVERRIDES
-    _baryon_method, _baryon_dataset  label helpers of BARYON_METHODS
-    fastpt_comparison_points  the 30 comparison points, built for a
-                              project's parameter prefix
-    NONLINEAR_COMPARISON_POINTS  the ten Halofit-vs-EE2 cosmologies
-
-  Section 2: MODULE FUNCTIONS (no project state)
-    require_cocoa_environment, assert_omp_threads, sha256_of
-    make_model, evaluate_chi2, _evaluate_cached, _load_datavector
-    report_chi2_test, report_race_test, report_accuracy, report_knob
-    report_fastpt_comparison, report_nonlinear_comparison
+  Sections 1 and 2 are in common.py: the module constants and the functions
+  without project state. This file starts at Section 3.
 
   Section 3: WORKER-SUBPROCESS PLUMBING (shared text)
     _WORKER_FLAG, _WORKER_DRIVER, _SEQUENCE_DRIVER
@@ -406,9 +398,9 @@ _WORKER_FLAG = "COCOA_TESTS_WORKER"
 
 # The driver handed to `python -c` inside the worker: load the
 # project's cocoa_test_utils from its file path (which builds its
-# harness and re-exports _worker) and call _worker with the seven
-# command-line arguments. The * in _worker(*sys.argv[2:9]) spreads
-# the seven-element slice into seven separate arguments.
+# harness and re-exports _worker) and call _worker with the command-line
+# arguments that follow the file path. The * in _worker(*sys.argv[2:])
+# passes each element of the list as a separate argument.
 _WORKER_DRIVER = (
     "import importlib.util, sys\n"
     "spec = importlib.util.spec_from_file_location("
@@ -1118,8 +1110,8 @@ class CocoaTestHarness:
         high_accuracy_likelihood,  # likelihood settings for the high-accuracy reference
         fastpt_low_settings,  # coarse FAST-PT accuracy settings
         fastpt_high_settings,  # refined FAST-PT accuracy settings
-        fastpt_points,  # cosmological points used for the FAST-PT comparison
-        nla_dataset=None,  # dataset for the nonlinear-alignment example
+        fastpt_points,  # intrinsic-alignment points of the FAST-PT comparison
+        nla_dataset=None,  # project-wide synthetic NLA dataset, or None
         fastpt_masks=("frozen",),  # scale-cut masks for the FAST-PT checks
         sequence_inputs=None,  # configuration inputs for the setting-sequence checks
     ):
@@ -1378,8 +1370,8 @@ class CocoaTestHarness:
         pointed at the absolute location of frozen/data, IA_model
         selects the intrinsic-alignment model, the data_file switches
         to the generated TATT or synthetic NLA vector when the
-        project carries one, and cobaya's log level is raised so the
-        component-loading chatter does not bury the test reports.
+        project carries one. make_model later sets Cobaya's log level
+        to errors only.
 
         An EXAMPLES entry carrying the "emulator" flag gets two more
         adjustments, both serving the accuracy measurement of
@@ -1445,8 +1437,7 @@ class CocoaTestHarness:
         # error when the key is absent
         info.pop("sampler", None)
         info.pop("output", None)
-        # log level WARNING (30): component-loading chatter would
-        # bury the test reports
+        # make_model replaces this level by COBAYA_LOG_LEVEL (errors only)
         info["debug"] = 30
         info["timing"] = False
         likelihood_block = info["likelihood"][cfg["likelihood"]]
@@ -1684,7 +1675,7 @@ class CocoaTestHarness:
                            test_accuracy.py).
           baryon         = None, or a BARYON_METHODS label: the bfmt theory block computes
                            the baryonic suppression of the nonlinear power spectrum
-                           (test_accuracy_baryons.py).
+                           (baryon_accuracy_suite of suites.py).
           reference_path = accuracy checks save the ordinary prediction here, or compare a
                            refinement with it at the same physical point.
 
@@ -1896,9 +1887,9 @@ class CocoaTestHarness:
             # enumerate yields (counter, entry) pairs; start=1 makes the
             # printed row numbers begin at 1 instead of 0
             for i, perturbation in enumerate(RACE_PERTURBATIONS, start=1):
-                # an emulator configuration can sample fewer parameters
-                # than the exact ones (mnu is fixed inside the emulator
-                # training), so a perturbation key the model does not
+                # a configuration samples only some of these names (w and
+                # w0pwa are fixed in LambdaCDM, mnu in every frozen
+                # configuration), so a perturbation key the model does not
                 # sample is dropped rather than kept in a separate
                 # perturbation table per configuration. The comprehension
                 # builds a new dictionary from the (name, value) pairs

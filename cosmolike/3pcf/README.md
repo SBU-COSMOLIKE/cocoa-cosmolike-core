@@ -952,17 +952,22 @@ diagnostics when they answer a question about the model; the final
 vector does not require them. Neither interface changes the underlying
 scientific formulas.
 
-The adapters refuse invalid input in two ways, and they use both. Some
-argument checks raise `ValueError`, which a `try/except` can catch: an
-unknown or invalid accuracy control, a model with no `baseline` table, and
-invalid aperture-row or covariance-row options.
+The adapters refuse invalid input in three ways:
 
-Many other argument checks of the four `*_interface.cpp` adapters, and
-every check inside the C calculation, print a fatal message and call
-`exit(1)`. Examples are a wrong array rank or shape, a nonfinite value, an
-unaligned production buffer, an unknown key of an IA dictionary, a
-missing or unknown key of a `physical_covariance` input dictionary, and
-a malformed `baseline` or feedback dictionary.
+- Some argument checks raise `ValueError` in every build, which a
+  `try/except` can catch: an unknown or invalid accuracy control, a model
+  with no `baseline` table, and invalid aperture-row or covariance-row
+  options.
+- Most argument checks of the four `*_interface.cpp` adapters go through
+  one helper (`cosmolike/interactive_failure.hpp`). In the pip module
+  `_cosmolike_core` they raise `ValueError` too; in a project module they
+  print a fatal message and call `exit(1)`. Examples are a wrong array
+  rank or shape, a nonfinite value, an unaligned production buffer, an
+  unknown key of an IA dictionary, a missing or unknown key of a
+  `physical_covariance` input dictionary, and a malformed `baseline` or
+  feedback dictionary.
+- Every check inside the C calculation prints a fatal message and calls
+  `exit(1)` in both builds.
 
 > [!WARNING]
 > A call that fails an `exit(1)` check ends the Python process or the
@@ -1028,9 +1033,13 @@ interfaces as the calculation it serves.
 `TransformPlan.for_aperture` prepares the Fourier grid, finite-triangle
 weights and source-triplet row map once. `aperture_vector` projects the
 current physical model in bounded batches and evaluates the requested rows.
-No cosmology-dependent projection survives that call. Its optional
-`aperture_components` method separates gravity, linear alignment, density
-weighting, tidal torque and velocity shear across the eight G/I placements.
+The projection grids are freed before the call returns. The plan keeps only
+the last total moments without shear calibration, and reuses them while the
+model object and the alignment and feedback parameters stay the same.
+
+The optional `aperture_components` method separates gravity, linear
+alignment, density weighting, tidal torque and velocity shear across the
+eight G/I placements.
 
 It applies the selectors before projection, then reports the sum-minus-total
 closure. Signed-baseline interpolation is required so all terms use the same

@@ -25,8 +25,10 @@ The files of this package:
                         "cosmolike_notebook_utils.3pcf.derivative_templates").
   tests/test_plots.py   pytest checks of the plotted arrays.
   tests/render_examples.py
-                        draws every figure family into the des_3pcf
-                        project's chains/3pcf_plot_examples/ folder.
+                        draws the Map3, Gamma, IA-component,
+                        natural-component, code-comparison, covariance and
+                        parameter-error figures into the des_3pcf project's
+                        chains/3pcf_plot_examples/ folder.
 
 The package also re-exports three figures of plot_covariances:
 plot_correlation, plot_covariance_components and plot_covariance_diagonal.

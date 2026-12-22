@@ -681,9 +681,9 @@ def test_mixed_joint_and_declared_cuts_are_rejected():
 # were trained on), each candidate point needs one CAMB-mode evaluation.
 # _fisher_window_checks (shared_test_units/emulator.py) is a context
 # manager that spreads those evaluations over the MPI ranks (the
-# cooperating copies of the program): every rank builds one CAMB-mode
-# model (the likelihood's use_emulator switched to 0 inside, and restored
-# afterwards), rank zero hands in batches of points and receives one
+# cooperating copies of the program): a rank builds one CAMB-mode model
+# when it receives its first point (use_emulator is 0 in a copy of the
+# input), rank zero hands in batches of points and receives one
 # in-window decision per point, a point whose evaluation fails is kept
 # (so the scoring run records the failure), and on exit every model is
 # closed and rank zero writes a per-rank timing table
@@ -832,11 +832,17 @@ def test_fisher_window_workers(tmp_path, fault):
 # ---------------------------------------------------------------------------
 # nonlimber joint
 # ---------------------------------------------------------------------------
-# Exercise the joint refinement's settings, points and scores without a model.
+# Test the joint refinement's settings, points and scores without a model.
+#
+# The joint refinement compares the chosen non-Limber setting with stricter
+# ones at the same points. FKEM and SVD are the two non-Limber methods; SVD is
+# used for gg only. The cap is the first Limber multipole. A name bB_cL means B
+# times the chosen radial boost at the cap L; the prefix l7_ adds integration
+# level 7.
 #
 # The settings come from small read-back dictionaries, the boundary points
-# from a fixed toy table and the scores from a three-block toy vector with a
-# diagonal precision.
+# from a fixed toy table and the scores from a three-block toy vector. Its
+# precision is diagonal except for one gs-gg entry, which gives the cross term.
 # The reference has zero gg and gs tolerance, while candidate boosts and
 # multipole caps change one control at a time. That separation identifies
 # which change moved a precision-weighted block score.

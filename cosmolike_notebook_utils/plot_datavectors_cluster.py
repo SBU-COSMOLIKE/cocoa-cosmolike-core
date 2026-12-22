@@ -283,7 +283,7 @@ def _plot_cluster_panels(
     marker,  # marker symbols for the plotted curves
     linestyle,  # line styles for the curves
     linewidth,  # line widths for the curves
-    ylim,  # limits on the displayed vertical coordinate
+    ylim,  # factors on each panel's min and max; with a reference, limits
     cmap,  # colormap for the parameter sweep
     legend,  # curve labels used in the legend
     legendloc,  # position of the legend
@@ -1507,7 +1507,7 @@ def plot_sigma_cluster_tomo(
     marker = None,  # marker symbols for the plotted curves
     linestyle = None,  # line styles for the curves
     linewidth = None,  # line widths for the curves
-    ylim = None,  # limits on the displayed vertical coordinate
+    ylim = None,  # factors on each panel's min and max; with a reference, limits
     cmap = 'gist_rainbow',  # colormap for the parameter sweep
     legend = None,  # curve labels used in the legend
     legendloc = None,  # position of the legend
@@ -1563,6 +1563,8 @@ def plot_sigma_cluster_tomo(
     Y(R_max) = 0 identically (P21 eq. 9), so the last row of T is
     zero and that entry carries no signal: it is not a measured
     zero. It is left out of every curve and of the ratio.
+    This also holds for an entry that contains gamma_t (cluster_ytransform = 0),
+    where the last bin is a normal value. Use plot_gammat_cluster_tomo to see it.
 
     Arguments:
       theta_sigma        = list of (theta, sigma) pairs, one per list entry,
@@ -1840,7 +1842,7 @@ def plot_wcc_tomo(
     marker = None,  # marker symbols for the plotted curves
     linestyle = None,  # line styles for the curves
     linewidth = None,  # line widths for the curves
-    ylim = None,  # limits on the displayed vertical coordinate
+    ylim = None,  # factors on each panel's min and max; with a reference, limits
     cmap = 'gist_rainbow',  # colormap for the parameter sweep
     legend = None,  # curve labels used in the legend
     legendloc = None,  # position of the legend
@@ -2152,7 +2154,7 @@ def plot_wcg_tomo(
     marker = None,  # marker symbols for the plotted curves
     linestyle = None,  # line styles for the curves
     linewidth = None,  # line widths for the curves
-    ylim = None,  # limits on the displayed vertical coordinate
+    ylim = None,  # factors on each panel's min and max; with a reference, limits
     cmap = 'gist_rainbow',  # colormap for the parameter sweep
     legend = None,  # curve labels used in the legend
     legendloc = None,  # position of the legend
@@ -2346,7 +2348,7 @@ def plot_C_cs_tomo_limber(
     marker = None,  # marker symbols for the plotted curves
     linestyle = None,  # line styles for the curves
     linewidth = None,  # line widths for the curves
-    ylim = None,  # limits on the displayed vertical coordinate
+    ylim = None,  # factors on each panel's min and max; with a reference, limits
     cmap = 'gist_rainbow',  # colormap for the parameter sweep
     legend = None,  # curve labels used in the legend
     legendloc = None,  # position of the legend
@@ -2540,7 +2542,7 @@ def plot_C_cc_tomo_limber(
     marker = None,  # marker symbols for the plotted curves
     linestyle = None,  # line styles for the curves
     linewidth = None,  # line widths for the curves
-    ylim = None,  # limits on the displayed vertical coordinate
+    ylim = None,  # factors on each panel's min and max; with a reference, limits
     cmap = 'gist_rainbow',  # colormap for the parameter sweep
     legend = None,  # curve labels used in the legend
     legendloc = None,  # position of the legend
@@ -2712,7 +2714,7 @@ def plot_C_cg_tomo_limber(
     marker = None,  # marker symbols for the plotted curves
     linestyle = None,  # line styles for the curves
     linewidth = None,  # line widths for the curves
-    ylim = None,  # limits on the displayed vertical coordinate
+    ylim = None,  # factors on each panel's min and max; with a reference, limits
     cmap = 'gist_rainbow',  # colormap for the parameter sweep
     legend = None,  # curve labels used in the legend
     legendloc = None,  # position of the legend

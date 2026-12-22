@@ -72,7 +72,7 @@ class RealSettingsScan:
         DELTA_CHI2_LIMIT,  # strict covariance-weighted error limit
         SCAN_SETTINGS,  # ordered (cap, gg tolerance, gs tolerance) rows
         REFERENCE_CAP,  # cap of the high-accuracy reference
-        REFERENCE_PAIR,  # reference (gg, gs) tolerance pair
+        REFERENCE_PAIR,  # reference tolerances in the order (gs, gg)
         STABILITY_CAP,  # cap compared with the reference cap
         REQUIRED_CAMB_PHYSICS,  # required physical CAMB parameters
         SHIPPED_KEYS,  # likelihood keys selected by the scan
@@ -94,7 +94,7 @@ class RealSettingsScan:
           DELTA_CHI2_LIMIT         = strict covariance-weighted error limit.
           SCAN_SETTINGS            = ordered (cap, gg, gs) scan rows.
           REFERENCE_CAP            = cap of the high-accuracy reference.
-          REFERENCE_PAIR           = reference (gg, gs) tolerance pair.
+          REFERENCE_PAIR           = reference tolerances, in the order (gs, gg).
           STABILITY_CAP            = cap compared with REFERENCE_CAP.
           REQUIRED_CAMB_PHYSICS    = required physical CAMB parameters.
           SHIPPED_KEYS             = selected likelihood keys.
@@ -154,7 +154,7 @@ class RealSettingsScan:
         new = self.recorded_selection(path=source, bank="broad")
         if new is None:
             raise ValueError(f"{source} names no selected postprocessing setting")
-        # the published times (Table 7) must come from the timing count
+        # the published times must come from a run at the timing thread count
         problem = timing_record_problem(
             path=source,
             pattern=r"^# threads: (\d+) OpenMP per process",
@@ -715,13 +715,16 @@ class RealSettingsScan:
         example,  # the example's setting, {"cap", "gg_tol", "gs_tol"}
         bank="broad",  # the test sample: "focused" or "broad"
     ):
-        """Choose the setting of one test sample by the rule of the module docstring.
+        """Choose the setting of one test sample by the rule below.
 
         Keeps the eligible settings (eligible_positions: every setting on the
         focused sample, those at least as strict as the example's on the
         broad sample), walks them in the cheapest-first order of
         selection_order and selects the first whose delta chi2 is below
-        DELTA_CHI2_LIMIT at every point. When none passes, it still selects:
+        DELTA_CHI2_LIMIT at every point. The reference row is one of the settings
+        and has delta chi2 = 0, so it is selected when every cheaper row fails.
+        Its own error is in the stability line of the record. If a table without
+        the reference row has no passing row, the rule still selects:
         on the broad sample the eligible setting with the smallest largest
         delta chi2 over the points (ties: the smaller median, then the earlier
         setting of the order), on the focused sample the one with the smallest
@@ -983,8 +986,8 @@ class RealSettingsScan:
           record              = path of the record to write.
 
         Returns:
-          the exit status: on the focused sample 0 when a setting passes at
-          every focused point, 1 otherwise; on the broad sample 0.
+          the exit status: 0 for a finished scan. The code returns 1 when no
+          focused row passes, but the reference row always passes.
 
         Raises:
           RuntimeError when a process failed or a point has no result.
@@ -1195,8 +1198,7 @@ class RealSettingsScan:
         from the shipped MCMC setting (--apply-selection first).
 
         Returns:
-          the process exit status: on the focused sample 0 when a setting
-          passes at every focused point, 1 otherwise; 0 on the broad sample
+          the process exit status: 0 for a finished scan of either sample,
           and for --apply-selection and --install-record; without --bank the
           focused status when it is not 0, 1 when the focused selection is
           not shipped, else the broad status.

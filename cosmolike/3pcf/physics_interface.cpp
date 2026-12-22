@@ -36,9 +36,13 @@ namespace cosmolike_interface {
 //   1. Production methods borrow the caller's NumPy buffers: they read
 //      the array's memory in place (a view: the same bytes, no copy),
 //      so the array must already be contiguous float64.
-//      - Every production argument carries .noconvert(), which tells
-//        pybind11 to refuse an array of another dtype or layout; a
+//      - Most production bindings take py::object arguments, and
+//        original_physics_array (or original_physics_int_array for
+//        integers) refuses an array of another dtype or layout; a
 //        silent conversion would hide a copy and could truncate values.
+//        A few bindings take typed py::array_t arguments; there
+//        .noconvert() itself refuses the conversion. On a py::object
+//        argument the flag has no effect: it only documents the rule.
 //      - The borrow ends with the call: model creation copies the
 //        physical values into immutable C tables before it returns.
 //
@@ -77,8 +81,10 @@ namespace cosmolike_interface {
 
 // Array types of the two routes. py::array_t<T, Flags> is a NumPy
 // array of element type T; the flag c_style asks for C-contiguous
-// (row-major, gap-free) memory. With .noconvert(), an array that is
-// not already float64 and C-contiguous is refused, never copied.
+// (row-major, gap-free) memory. An array that is not already float64
+// and C-contiguous is refused, never copied: by .noconvert() on the
+// typed arguments, and by original_physics_array on the py::object
+// arguments.
 //
 // The notebook types set the flags to 0, no layout requirement:
 // sliced and Fortran-order arrays arrive as they are, and the copy
@@ -2253,9 +2259,9 @@ static void bind_threepcf_physics_impl(py::module_& module, const bool include_p
       result[names[axis]] = output;
     }
     return result;
-  }, "Owned copies of the actual interpolation coordinates, keyed by "
-    "the lowercase axis names above, in the axis order of "
-    "physics_grid_3pcf.h; the mu axis includes its endpoint nodes.");
+  }, "Owned copies of the actual interpolation coordinates, with the keys "
+    "log_r, log_u, v, log_p, pu, log_ell, log_psi and mu; the mu axis "
+    "includes its endpoint nodes.");
 
   // --- 2. MODEL CONSTRUCTION ---------------------------------------------
   // PhysicsModel owns one immutable C model: the supplied matter
@@ -2276,8 +2282,8 @@ static void bind_threepcf_physics_impl(py::module_& module, const bool include_p
   // inputs (model_physics_common documents each argument).
   if (include_production) {
     model.def(py::init(&model_physics),
-      // Required tables; .noconvert() refuses any array that is not
-      // already contiguous float64, so the borrow never hides a copy.
+      // Required tables; original_physics_array refuses any array that is
+      // not already contiguous float64, so the borrow never hides a copy.
       py::arg("k").noconvert(),
       py::arg("p_linear0").noconvert(),
       py::arg("z").noconvert(),
@@ -2309,7 +2315,10 @@ static void bind_threepcf_physics_impl(py::module_& module, const bool include_p
       py::arg("omega_m_z") = py::none(),
       py::arg("omega_m_redshift") = py::none(),
       py::arg("baseline") = py::dict(),
-      "Build an immutable physics model from contiguous physical tables.");
+      "Build an immutable physics model from contiguous physical tables. "
+      "baseline and omega_m_z are required, although they have defaults: "
+      "an empty baseline raises ValueError, and a missing omega_m_z ends "
+      "the process.");
   }
 
   // The copying notebook factory: the same keywords and defaults,
@@ -2346,7 +2355,8 @@ static void bind_threepcf_physics_impl(py::module_& module, const bool include_p
     py::arg("omega_m_redshift") = py::none(),
     py::arg("baseline") = py::dict(),
     "Build the same model through the copying notebook adapter, "
-    "which accepts sliced or Fortran-order arrays.");
+    "which accepts sliced or Fortran-order arrays. baseline and omega_m_z "
+    "are required here too.");
 
   // The explicit supplied-bispectrum factories, production then
   // notebook. Their keyword order puts the required baseline and
@@ -2449,7 +2459,7 @@ static void bind_threepcf_physics_impl(py::module_& module, const bool include_p
       const physics_owner_3pcf& owner, // owner of the immutable physical model
       const py::object& raw_sides, // Fourier triangles [point,3], in h/Mpc
       const py::object& raw_redshifts,  // redshift at which each physical query is evaluated
-      int component, // 0 = supplied full B, 1 = tree level; 2, 3 abort
+      int component, // 0 = supplied full B, 1 = tree level; others raise
       double fb // bispectrum-only feedback amplitude
     ) {
       const physics_array sides = original_physics_array(raw_sides);
@@ -2462,8 +2472,8 @@ static void bind_threepcf_physics_impl(py::module_& module, const bool include_p
     }, py::arg("sides").noconvert(), py::arg("redshifts").noconvert(),
       py::arg("component") = 0, py::arg("fb") = 0.0,
       "B_matter[point]: component 0 = the supplied full B, 1 = tree level. "
-      "The model carries no internal one- or three-halo fits: components 2 "
-      "and 3 abort. These are matter terms, not the "
+      "The model carries no internal one- or three-halo fits: any other "
+      "component raises ValueError. These are matter terms, not the "
       "halo integrals of the covariance module.");
 
     model.def("ia", [](
@@ -2705,7 +2715,7 @@ static void bind_threepcf_physics_impl(py::module_& module, const bool include_p
     const physics_owner_3pcf& owner, // owner of the immutable physical model
     const py::object& raw_sides,  // Fourier triangles [point,3], in h/Mpc
     const py::object& raw_redshifts,  // redshift at which each physical query is evaluated
-    int component, // 0 = supplied full B, 1 = tree level; 2, 3 abort
+    int component, // 0 = supplied full B, 1 = tree level; others abort
     double fb // bispectrum-only feedback amplitude
   ) {
     const physics_notebook_array sides = notebook_physics_array(raw_sides);
@@ -2718,7 +2728,9 @@ static void bind_threepcf_physics_impl(py::module_& module, const bool include_p
       physics_notebook_int(), parameters, 0, component, false);
   }, py::arg("sides"), py::arg("redshifts"), py::arg("component") = 0,
     py::arg("fb") = 0.0,
-    "Return matter bispectra at copied triangle and redshift nodes.");
+    "Return matter bispectra at copied triangle and redshift nodes. "
+    "component 0 = the supplied full B, 1 = tree level; any other value "
+    "ends the process.");
 
   model.def("ia_notebook", [](
     const physics_owner_3pcf& owner, // owner of the immutable physical model
@@ -2857,7 +2869,9 @@ static void bind_threepcf_physics_impl(py::module_& module, const bool include_p
         parameters, 4, 0, false);
     }, py::arg("sides").noconvert(), py::arg("redshifts").noconvert(),
       py::arg("amplitude"),
-      "Return the feedback bispectrum response for each triangle.");
+      "Return the feedback response R_B^amplitude for each triangle, with "
+      "R_B the supplied ratio of the bispectra with and without baryons. "
+      "amplitude = 0 gives 1, and amplitude = 1 gives R_B.");
   }
 
   model.def("bispectrum_response_notebook", [](
@@ -2875,7 +2889,9 @@ static void bind_threepcf_physics_impl(py::module_& module, const bool include_p
     return points_notebook_physics(owner, sides, redshifts,
       physics_notebook_int(), parameters, 4, 0, false);
   }, py::arg("sides"), py::arg("redshifts"), py::arg("amplitude"),
-    "Return the feedback bispectrum response for copied triangles.");
+    "Return the feedback response R_B^amplitude for copied triangles, with "
+    "R_B the supplied ratio of the bispectra with and without baryons. "
+    "amplitude = 0 gives 1, and amplitude = 1 gives R_B.");
 
   if (include_production) {
     model.def("nla_power", [](

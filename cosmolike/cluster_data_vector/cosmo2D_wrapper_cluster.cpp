@@ -533,12 +533,17 @@ py::array_t<double,py::array::f_style> w_cg_tomo_cpp(
 // redshift bin (eq 16 of arXiv 2503.13631): no selection bias and no
 // calibration, the N block of the data vector as it is.
 //
-// Engine: N_cluster_tomo(nl, ni), a cached table of every (ni, nl)
-// (survey.area in deg^2 must be set: init_survey_parameters). Serial
-// loop: the first engine call fills the table.
+// Engine: N_cluster_tomo(nl, ni), a cached table of every (ni, nl).
+// Serial loop: the first engine call fills the table.
+//
+// Survey area in deg^2: the table area(z) of set_cluster_area when one is
+// installed, otherwise the constant survey.area of init_survey_parameters.
+//
+// The table must cover every redshift where the selection of a cluster bin
+// is not zero, or the run stops. This range can be wider than the bin.
 //
 // Parameters:
-//   none (reads cluster.richness_nbin, cluster.zdist_nbin, survey.area)
+//   none (reads cluster.richness_nbin, cluster.zdist_nbin and the area)
 //
 // Returns:
 //   arma::Mat (richness_nbin, zdist_nbin): rows = richness bin, columns

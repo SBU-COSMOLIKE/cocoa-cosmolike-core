@@ -112,8 +112,8 @@ double covariance_noise_pair_cpp(
   );
 
 // Shared input checks of the notebook wrappers, defined in
-// covariances/gaussian_wrapper_cov.cpp. Every check stops the process
-// (critical + exit) on invalid input.
+// covariances/gaussian_wrapper_cov.cpp. Every check reports invalid
+// input through fail_interactive (interactive_failure.hpp).
 void vector_cov(
     const arma::Col<double>&, // input vector to check
     const char*               // name for error messages

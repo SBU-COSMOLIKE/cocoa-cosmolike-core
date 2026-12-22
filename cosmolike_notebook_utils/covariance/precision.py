@@ -119,6 +119,12 @@ def precision_expansion(
     With S=L^-1 sample L^-T and nu=N-1, the unbiased estimate of
     (E[S])^2 is Q=(nu^2 S^2-nu S tr(S))/(nu^2+nu-2).
     The first-order polynomial is 2I-S; the second is 3I-3S+Q.
+    Here M = L L^T is the analytic covariance and S = I + X. The
+    polynomials are the series (I + X)^-1 = I - X + X^2 - ... cut at
+    first and second order. The series converges only when every
+    eigenvalue of E[X] lies strictly in (-1, 1). Q replaces S^2 because
+    the average of S^2 over noisy samples is not the square of the
+    average of S.
     Their realization can be indefinite and is returned for diagnosis;
     a Fisher calculation separately requires a positive precision.
 

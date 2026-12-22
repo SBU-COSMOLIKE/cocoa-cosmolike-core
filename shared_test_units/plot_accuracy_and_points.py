@@ -714,7 +714,7 @@ def _legend(style):
 # Draw LCDM and evolving-dark-energy prediction errors by model.
 #
 # Each record supplies focused and broad distances from a refined prediction,
-# plus parameter coordinates. ``draw`` shows those distances and Fisher
+# plus parameter coordinates. ``draw_w0wa`` shows those distances and Fisher
 # contours in the requested planes; ``fisher_contours`` reconstructs a plane
 # from the committed forecast when the record does not store it.
 
@@ -725,10 +725,12 @@ def fisher_contours(
 ):
     """Return the 68% and 95% Fisher ellipses of one plane from the committed summaries.
 
-    The LCDM row reads the N-models summary fisher_reference/lcdm_forecast/
-    3x2pt.json (covariance = inverse of its conditional precision; the
-    same ellipses fisher_region.write_focused_contours draws in the
-    Omega_m-10^9 A_s plane); the w0wa row reads the committed 3x2pt bank
+    The LCDM row reads the bounded covariance of the N-models table
+    nmodels_focused_example2.npz; a legacy table without that array falls
+    back to the summary fisher_reference/lcdm_forecast/3x2pt.json
+    (covariance = inverse of its conditional precision). Both give the
+    ellipses fisher_region.write_focused_contours draws in the
+    Omega_m-10^9 A_s plane. The w0wa row reads the committed 3x2pt bank
     (accuracy_driver.contours: its bounded covariance and center).
 
     Arguments:
@@ -1334,8 +1336,9 @@ def main(script):
 # Draw LCDM and evolving-dark-energy points in shared parameter planes.
 #
 # The plot compares focused banks with their Fisher contours and, for mapped
-# coordinates such as wa = (w0 + wa) - w0, the projected prior box. ``plot``
-# reads saved banks and a certified Fisher reference before opening a figure.
+# coordinates such as wa = (w0 + wa) - w0, the projected prior box.
+# ``plot_parameter_space`` reads saved banks and a certified Fisher reference
+# before opening a figure.
 
 BLUE = "#0072B2"
 ORANGE = "#E69F00"
@@ -1705,7 +1708,7 @@ def plot_parameter_space(tests, survey, output, fisher, pairs=None, lcdm_points=
 # Draw focused and broad distance errors across independent grid controls.
 #
 # Each saved record varies one integration grid and reports the largest
-# prediction distance from a finer reference. ``draw`` overlays these records
+# prediction distance from a finer reference. ``draw_grid`` overlays these records
 # by probe and point bank, with the MCMC accuracy threshold on every panel.
 
 FIGURE_NAME = "accuracy_grid_scans.png"
@@ -1780,7 +1783,8 @@ def panel_points(rows):
     Arguments:
       rows = list of (setting, role, largest delta chi2) of read_record.
     """
-    # Use the finer reference as the common zero point for every plotted setting.
+    # A setting's value is its distance to the reference. For the reference
+    # itself this is 0, so its entry shows its distance to the finer reference.
     labels = []
     values = []
     finer = None

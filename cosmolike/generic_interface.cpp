@@ -136,8 +136,9 @@ std::span<const double> cosmology_column(
 //                                                 (structs.c)
 //                       -> the w_gg_tomo non-Limber dispatch (cosmo2D.c)
 //
-//   nonlinear_kaiser -> init_nonlinear_kaiser_gg
-//                       (nonlimber/cosmo2D_nonlimber_interface.cpp)
+//   nonlinear_kaiser -> init_nonlinear_kaiser_gg, the Python name of
+//                       set_nonlinear_kaiser_GG
+//                       (nonlimber/cosmo2D_nonlimber.c)
 //                                              -> use_nonlinear_kaiser_GG
 //                                                 (structs.c)
 //                       -> the RSD rows of the non-Limber gg engines
@@ -314,8 +315,8 @@ void validate_accuracy_boost(
 // ---------------------------------------------------------------------------
 void init_binning_fourier(
     const int nells,      // number of multipole band centers
-    const int lmin,       // smallest band-center multipole
-    const int lmax,       // largest band-center multipole
+    const int lmin,       // lower edge of the first band
+    const int lmax,       // upper edge of the last band
     const int lmax_shear  // shear multipole cap
   )
 {
@@ -1763,13 +1764,18 @@ void IP::set_inv_cov(const std::string& cov_filename)
       }
     }
 
-    // The positivity check also runs on the correlation matrix: on the raw
-    // covariance, round-off of order 1e-16 times its largest scale can make
-    // a positive-definite matrix look indefinite when the scales are mixed.
+    // The solve below needs the correlation matrix R. The covariance can
+    // mix very different units, and solve could then take a valid matrix
+    // for a singular one. In R every variance is 1, so one tolerance on
+    // |R R^-1 - I| also suits every probe.
     //
-    // The check is a Cholesky factorization R = L L^T, with L lower
-    // triangular. The factorization divides by a sequence of pivots, and
-    // every pivot is positive exactly when R is positive definite.
+    // First check that R is positive definite, with a Cholesky
+    // factorization R = L L^T, L lower triangular. The factorization
+    // divides by a sequence of pivots, and every pivot is positive exactly
+    // when R is positive definite.
+    //
+    // This check alone would give the same answer for the covariance: its
+    // pivot a is the pivot a of R times sigma_a^2, a positive number.
     //
     // So a successful factorization proves positivity and a failed one
     // stops the run. Only this yes/no answer is needed: a full eigenvalue
@@ -1812,7 +1818,7 @@ void IP::set_inv_cov(const std::string& cov_filename)
     }
   }
 
-  // --- 5. EXACT SYMMETRY ---
+  // --- 4. EXACT SYMMETRY ---
 
   // solve(R, I) is symmetric only to round-off. Copying the lower
   // triangle into the upper one makes (a,b) and (b,a) the same double.

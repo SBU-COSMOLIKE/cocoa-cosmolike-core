@@ -5,9 +5,12 @@
 namespace cosmolike_interface
 {
 // The setters below copy Cobaya's tables into the C struct cosmology and
-// bump cosmology.random when a value changed. The tables keep the units
-// they arrive in (Mpc/h, h/Mpc, (Mpc/h)^3); the cosmo3D.c readers return
-// c/H0 units.
+// bump cosmology.random when a value changed. They also bump Ntable.random
+// when the shape of a table changed: its number of nodes, or the pieces of
+// equal spacing of its redshift axis.
+//
+// The tables keep the units they arrive in (Mpc/h, h/Mpc, (Mpc/h)^3); the
+// cosmo3D.c readers return c/H0 units.
 //
 // Ownership: each std::span views the caller's array (for example a
 // NumPy column from cosmology_column, generic_interface.hpp) only during

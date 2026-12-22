@@ -1416,10 +1416,10 @@ static py::dict covariance_inputs_3pcf(
                           "profile_upsample_boost", false, false);
 
   // --- 4. NOISE AND FIELD LABELS ---
-  // The noise matrix is copied through the notebook converter
-  // (input_array_3pcf, 3pcf/threepcf_interface.hpp), which checks that it
-  // is a rank-2 float64 array, so later changes to the caller's array
-  // cannot leak into this input set.
+  // The noise matrix is converted to float64 and copied
+  // (real_notebook_array_3pcf and input_array_3pcf,
+  // 3pcf/threepcf_interface.hpp). It must have rank 2. Later changes to
+  // the caller's array cannot leak into this input set.
   //
   // Each distinct (source bin, aperture radius) pair then becomes one
   // field label. The linear search reuses the first occurrence, so
@@ -1548,12 +1548,14 @@ static py::dict covariance_inputs_3pcf(
 // on the module itself: they always copy, so no input-convention split
 // applies to them.
 //
-// The two-pass loop then runs the same compute registrations twice:
+// filtered_pair, connected_gram and gaussian_aperture_covariance are
+// registered one by one, first for production, then for the notebook.
+//
+// physical_covariance and halo_tables are registered in a loop:
 // copying = false defines the production versions, which borrow
 // contiguous buffers, and copying = true defines the notebook
 // versions, which copy any view. Each lambda captures only that flag
-// and forwards to its binding above, so the two submodules expose
-// identical signatures with different input conventions.
+// and forwards to its binding above.
 //
 // Parameters:
 //   module - the extension module; its production and notebook
@@ -1561,7 +1563,8 @@ static py::dict covariance_inputs_3pcf(
 //
 // Returns:
 //   nothing; the two builders appear on the module and the five
-//   compute functions appear in both submodules
+//   compute functions appear in the notebook submodule, and also in the
+//   production submodule when include_production is true
 // ---------------------------------------------------------------------------
 static void bind_threepcf_covariance_impl(py::module_& module, const bool include_production)
 {
@@ -1714,11 +1717,13 @@ static void bind_threepcf_covariance_impl(py::module_& module, const bool includ
         return halos_binding(model, inputs, z, k_profile, copying);
       }, py::arg("model"), py::arg("inputs"), py::arg("z"),
       py::arg("k_profile"),
-      "Halo tables on the (z, M) grid: sigma2 is the mass variance "
-      "sigma^2(M,z), dndm the halo abundance dn/dM, bias the linear "
-      "halo bias, and concentration the Duffy et al. c(M,z), each with "
-      "shape [z,M]; the fifth output is the normalized NFW Fourier "
-      "profile u(k|M,z) with shape [z,M,k].");
+      "Halo tables on the (z, M) grid, M in Msun/h: sigma2 is the mass "
+      "variance sigma^2(M,z), dndm the halo abundance dn/dM in "
+      "(Mpc/h)^-3 (Msun/h)^-1, bias the linear halo bias, and "
+      "concentration the Duffy et al. c(M,z), each with shape [z,M]; the "
+      "fifth output is the normalized NFW Fourier profile u(k|M,z) with "
+      "shape [z,M,k], k_profile in h/Mpc. All except dndm are "
+      "dimensionless.");
   }
 }
 

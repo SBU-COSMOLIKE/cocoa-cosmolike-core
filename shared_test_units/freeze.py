@@ -573,9 +573,10 @@ def generate_tatt_mask_datasets(
     """Write the per-mask TATT dataset descriptors.
 
     Each variant is a base descriptor with only its mask_file line
-    retyped: the comparison sweeps read them through the --mask
-    option to evaluate the same generated vector under another
-    scale-cut mask. Pure text, no model evaluations, so the variants
+    changed. The comparison sweeps select one with the --mask option.
+    They use its mask only, and compute their own baseline vector. Do not
+    fit a model to a variant: its data vector is zero in the rows that the
+    base mask removed. Pure text, no model evaluations, so the variants
     regenerate in the --overwrite run and in the incremental
     --tatt-masks mode alike.
 
@@ -1398,7 +1399,12 @@ def freeze_main(
                       when needs_stamp, nothing otherwise.
 
     Returns:
-      0 on success, 1 on refusal.
+      0 on success, 1 on refusal, 2 for an option that has moved to another
+      command. --write-baseline-yamls and --draw-nmodels-points return the
+      code of their own function.
+
+    Raises:
+      ValueError for wrong arguments.
     """
     # Catch moved options before any writer, even if the command also
     # contains --overwrite or a project-specific generation flag.

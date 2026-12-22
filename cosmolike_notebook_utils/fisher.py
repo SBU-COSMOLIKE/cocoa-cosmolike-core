@@ -248,9 +248,13 @@ def get_ddv(
     with the standard five-point-stencil weights (the center point has
     weight zero, so it is never evaluated).
 
-    The step is relative (p0 * (1 + s)) so one h suits parameters of
-    any magnitude; a parameter whose fiducial is zero at the 1e-12
-    absolute tolerance (|p0| <= 1e-12) takes absolute steps instead.
+    The step is relative: h*p0. This works when p0 has the size of the
+    parameter's natural scale (H0, Omega_m, a galaxy bias). It fails for
+    a shift parameter, such as a photo-z shift: a fiducial of 1e-4 with
+    h = 0.02 moves by 2e-6, and the difference measures numerical noise.
+    A fiducial of 0 (|p0| <= 1e-12) moves by h itself, which can be many
+    prior widths. Choose an absolute step d, for example 0.1 of the prior
+    width, and pass h = d/|p0|, or h = d when |p0| <= 1e-12.
 
     One test, np.isclose(p0, 0.0, atol=1e-12), selects both the steps
     and the final divisor (h for absolute steps, h * p0 for relative
@@ -620,6 +624,8 @@ def _scaled_fisher_solve(
     Arguments:
       fisher = square positive-definite information matrix.
       right  = vector or matrix of right-hand sides with matching rows.
+      name   = the input's name in validation errors
+               (default: "Fisher matrix").
 
     Returns:
       solution with the same shape as right.
@@ -842,7 +848,8 @@ def get_stencil_noise(
                       of length n_data (the size of invcov).
       index         = position of the parameter inside CV, 0 <= index < len(CV).
       h             = relative step (0.02 = two percent); the absolute step when
-                      |p0| <= 1e-12. Finite and > 0.
+                      |p0| <= 1e-12. Finite and > 0. The same rule as in
+                      get_ddv: see its warning about shift parameters.
       CV            = 1D array of fiducial parameter values (required; the None
                       default is a placeholder). Never modified: each evaluation
                       works on a copy.

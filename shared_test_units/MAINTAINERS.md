@@ -235,7 +235,7 @@ into the example yaml that states it (theory keys always). Otherwise:
   (`likelihood/*.yaml`) that holds its default, except the w0wa MCMC
   examples (`mcmc/EXAMPLE_MCMC3.yaml`, `mcmc/EXAMPLE_MCMC4.yaml`), which
   get their own lines;
-- the other four: into the likelihood yaml for a w0wa example, and as a
+- the other five: into the likelihood yaml for a w0wa example, and as a
   new pinned line in each ΛCDM example.
 
 It never writes `tests/baseline_yamls/`; `publish_run.sh` copies the
@@ -286,7 +286,7 @@ python projects/${COCOA_PROJECT:?}/tests/generate_frozen_reference.py --help
 | `--nmodels [EXAMPLE ...] [--mpi]` | the reference vectors of the N-random-models check; `--changed-rows` recomputes changed points only | all seven |
 | `--nmodels-focused example2 [--mpi]` | the 25 focused reference vectors | lsst_y1, roman_real, des_y3, roman_fourier, roman_kl |
 | `--write-focused-draws example2` | the focused point table and its pin | lsst_y1, roman_real, des_y3 |
-| `--replace-nmodels-rows example2` | the broad rows whose σ8 lies outside `SIGMA8_WINDOW` | lsst_y1, roman_real, des_y3 |
+| `--replace-nmodels-rows example2` | the broad rows whose σ8 lies outside `SIGMA8_WINDOW` | lsst_y1, roman_real |
 | `--draw-nmodels-gaussians example2` | the Gaussian-prior columns of the broad table | lsst_y1, roman_real, des_y3 |
 | `--draw-nmodels-points example2` | the broad point table and its pin | roman_real, des_y3 |
 | `--halo` | the halo reference | roman_real |

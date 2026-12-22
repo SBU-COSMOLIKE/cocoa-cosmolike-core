@@ -677,8 +677,9 @@ void IPCMB::set_wxk_healpix_window(std::string healpixwin_filename) {
 // and the bandpower flag), else critical() + exit(1). Sets
 // is_kk_binning_matrix_set_.
 //
-// Column j weights multipole lmin + j. Extra columns can indicate that
-// the input starts at a different multipole, shifting every band.
+// Column j weights multipole lmin + j, so the matrix needs exactly
+// lmax - lmin + 1 columns: an extra column means the file was built for
+// another multipole range, which would shift every band.
 //
 // Parameters:
 //   binned_matrix_filename - file with the nbins x (lmax - lmin + 1) matrix

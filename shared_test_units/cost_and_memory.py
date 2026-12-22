@@ -1116,7 +1116,7 @@ def _diagnostic_local_controls(
     high,  # the completed fine reference overrides
     local_keys,  # native rules at the shared multiplier
     factor,  # multiplier of each native integration grid
-    ultra,  # whether to raise the CAMB angular sampling for the stability check
+    ultra,  # whether to raise CAMB lAccuracyBoost for the stability check
 ):
     """Copy the reference controls for one local grid and CAMB angular setting.
 
@@ -1124,7 +1124,7 @@ def _diagnostic_local_controls(
       high       = fine reference overrides for the likelihood and CAMB.
       local_keys = tuple of native integration controls.
       factor     = common multiplier for those native controls.
-      ultra      = use the finer CAMB angular floor for an independent check.
+      ultra      = raise lAccuracyBoost to at least CAMB_ANGULAR_ULTRA.
 
     Returns:
       Numerical overrides applied to the ordinary model for this evaluation.

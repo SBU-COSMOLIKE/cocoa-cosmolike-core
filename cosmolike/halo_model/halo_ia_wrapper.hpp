@@ -57,9 +57,11 @@ arma::Col<double> ia_p1h_II_cpp(
 // halo-model IA parameters: a_1h, eta_1h, z_pivot; red-fraction sigmoids;
 // IA-population HOD (halo_ia_wrapper.cpp header)
 void set_nuisance_ia_halo_cpp(
-    const arma::Col<double> ia_halo, // halo intrinsic-alignment parameters
-    const arma::Col<double> ia_red,  // redshift-dependent alignment parameters
-    const arma::Col<double> ia_hod   // halo-occupation alignment parameters
+    const arma::Col<double> ia_halo, // a_1h, eta_1h, z_pivot
+    const arma::Col<double> ia_red,  // red fraction: lg M center and width
+                                     // of centrals, then of satellites
+    const arma::Col<double> ia_hod   // lg M_min, sigma_lgM, lg M_1, lg M_0,
+                                     // alpha, f_c (M in M_sun/h)
   );
 
 // -----------------------------------------------------------------------------

@@ -95,8 +95,8 @@ static void halo_IA_unsupported(const char* where)
 //      All three are nonzero on the Limber integration range of the lens
 //      bin, z in [1/amax_lens - 1, 1/amin_lens - 1], the range of the two
 //      Limber terms of step 6. With bmag != 0 that range reaches down to
-//      the lowest source redshift, because W_mag has support in front of
-//      the lens galaxies. On the n(z) support alone the FFTLog term would
+//      z = 0.01 or less (amax_source), because W_mag has support in front
+//      of the lens galaxies. On the n(z) support alone the FFTLog term would
 //      miss the foreground magnification x magnification power that the
 //      linear Limber term keeps, and the pair would not cancel at high l
 //      (C_gs_tomo uses the same range for its lens rows).

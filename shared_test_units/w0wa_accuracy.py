@@ -238,11 +238,21 @@ class W0waAccuracyCore:
     ):
         """Build the candidate ladder and the finer reference setting.
 
-        The ladder raises the controls cumulatively: base (the LCDM example's
-        controls), zero_early_exit and cap400 (3x2pt only), camb2 and mcmc_high.
-        "high" is the stability reference; "finer" raises kmax, the per-probe
-        integration accuracy and CAMB once more, and every candidate is
-        scored against it.
+        Each rung keeps the changes of the rung before it:
+          - base: the CosmoLike controls of the LCDM example, and LCDM_CAMB;
+          - zero_early_exit (3x2pt): non-Limber tolerances 0;
+          - cap400 (3x2pt): lmax_nonlimber 400;
+          - kmax<value>: kmax_boltzmann, only when PRE_CAMB_KMAX is set;
+          - camb2: AccuracyBoost 2, lAccuracyBoost 2, k_per_logint 50, kmax 50;
+          - mcmc_high: accuracyboost 3, internal_accuracyboost 2,
+            integration_accuracy 10, lmax 200000, kmax_boltzmann 40;
+          - high: lAccuracyBoost 4. The MCMC never uses it. It tests the
+            stability of the reference. With lAccuracyBoost 3 it is also the
+            last postprocessing candidate (full_post_ladder).
+
+        "finer" is the reference of every score: kmax_boltzmann 60, the three
+        probe multipliers 2, AccuracyBoost 3, lAccuracyBoost 5, k_per_logint 70
+        and kmax 70.
 
         Arguments:
           info      = Cobaya input from configuration().
@@ -436,10 +446,11 @@ class W0waAccuracyCore:
         """Check that the LCDM example still holds the first candidate's controls.
 
         The ladder starts at the LCDM example's CosmoLike controls
-        (lcdm_start_controls, read from the example) and at LCDM_CAMB, written
-        in this file. When the LCDM example (EXAMPLE_MCMC1 shear, EXAMPLE_MCMC2
-        3x2pt) changes its CAMB settings, the ladder no longer starts where the
-        LCDM examples run, so the script stops.
+        (lcdm_start_controls, read from the example) and at LCDM_CAMB, a class
+        attribute in the project's test_w0wa_accuracy.py. The script stops when
+        the LCDM example (EXAMPLE_MCMC1 shear, EXAMPLE_MCMC2 3x2pt) has another
+        lmax or other CAMB settings. The other CosmoLike controls come from the
+        example itself, so they need no check.
 
         Arguments:
           probe = 'shear' or '3x2pt'.
@@ -1402,7 +1413,7 @@ class W0waAccuracyCore:
 
         A failed speculative job (a broad evaluation started before the
         selection knows whether it needs that setting) is deferred: its
-        result is {'deferred_error': message}, which w0wa_jobs.prediction()
+        result is {'deferred_error': message}, which w0wa_scoring.prediction()
         raises only if the selection asks for the setting. Any other failure
         stops the batch on all ranks.
 
@@ -1673,8 +1684,13 @@ class W0waAccuracyCore:
         The key of each reference (shared_test_units.reference_store) is the
         likelihood name with the label, the full setting (the resolved
         likelihood block and CAMB extra_args of candidates()), the points and
-        the computation identity: the source files of the computation and the
-        prior and physics hash of the example (provenance_support).
+        the prior and physics hash of the example (provenance_support).
+
+        The source files are not in the key: their digest is saved beside the
+        entry. This lookup does not recompute a row (check=False). An entry
+        computed with other sources is therefore reused only when checks.json
+        records that a recomputed row agreed with it below CHECK_LIMIT under
+        today's digest; otherwise it is a miss.
 
         The candidate ladder and the thread count are not part of the key, so
         a change of the LCDM default that changes the ladder keeps the
@@ -1898,7 +1914,7 @@ class W0waAccuracyCore:
         entry = reference['entry']
         if entry is not None:
             # An entry found in an earlier successful test run ('previous', set
-            # by w0wa_jobs.previous_references) is checked and copied into this
+            # by w0wa_scoring.previous_references) is checked and copied into this
             # run's store by rank 0; any other stored entry is only checked.
             if reference.get('previous') and root:
                 reference_store.save_previous_entry(

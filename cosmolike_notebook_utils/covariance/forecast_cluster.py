@@ -838,7 +838,9 @@ def selected_windows(
     window = density*geometry[2]**2/per_sr[:, None]
 
     # np.tile repeats the [nrichness,nstate] bias block once per redshift
-    # bin, matching the category order redshift*nrichness+richness.
+    # bin, matching the category order redshift*nrichness+richness. With
+    # one redshift bin it keeps the Fortran order of the transpose above,
+    # which the production bindings refuse; ascontiguousarray gives C order.
     return {
         "density": density,
         "derivative": derivative,
@@ -1158,9 +1160,11 @@ def _count_area(
     """Return the survey solid angle of the cluster counts at each radial state.
 
     A radial state is one node of the forecast's line-of-sight grid (one
-    redshift shell). A volume-limited cluster sample loses the parts of
-    the footprint too shallow to detect clusters at z, so the counts see an
-    area Omega(z) smaller than the two-point footprint.
+    redshift shell). The cluster catalog and the two-point catalogs can cover
+    different areas. The cluster area Omega(z) usually becomes smaller with z,
+    where parts of the survey are too shallow to detect clusters. At low z it
+    can be larger than the two-point footprint; _count_variance then refuses
+    the forecast.
 
     The likelihood takes this Omega(z) from set_cluster_area
     (cosmo2D_cluster.c, cluster_counts_fill); this is the same linear
@@ -1573,7 +1577,8 @@ def compute_forecast(
                 "Y operator shape differs from bins; initialize matching binning",
             )
 
-    # All caller inputs have now passed before changing the core table state.
+    # The binning, the spectra options and the Y operator have passed.
+    # cluster_area_table is checked later, in _count_quadrature.
     interface.init_accuracy_boost(
         accuracy_boost=settings['core_accuracyboost'],
         integration_accuracy=settings['integration_accuracy'],
@@ -1809,8 +1814,8 @@ def compute_forecast(
     del kernels
 
     def report_matter(
-        completed,  # number of covariance terms already evaluated
-        total,  # total number of covariance terms requested
+        completed,  # radial shells finished
+        total,  # radial shells of the whole grid
     ):
         """Report the common halo-table progress in whole-forecast seconds."""
         if progress is not None:

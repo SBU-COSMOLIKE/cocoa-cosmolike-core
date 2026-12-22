@@ -14,6 +14,10 @@ change in a survey likelihood. The CAMB test runs a real theory calculation.
 Glossary: C is a data covariance, and its inverse weights residuals by their
 noise and correlation. J is the change of each prediction with a parameter;
 F = J^T C^-1 J is the Fisher matrix and estimates parameter uncertainty.
+PTE (probability to exceed) is the chance of a larger chi^2 when the model
+is right; GOF is goodness of fit. SSC (super-sample) and cNG (connected
+non-Gaussian) are the two non-Gaussian parts of a covariance. FKEM and SVD
+are the two non-Limber methods; SVD16 keeps 16 separable terms.
 A receipt is a small record of settings and file fingerprints used to
 reject out-of-date results. A SHA-256 digest is a fingerprint of exact
 file bytes.
@@ -181,7 +185,10 @@ def test_three_profile_parameters_are_not_rescaled(
     k_density,  # transfer samples per log interval
     kmax,  # maximum wavenumber in inverse Mpc
 ):
-    """Reject applying the CAMB multiplier twice when resolving driver."""
+    """CAMB must keep the boost, k sampling and kmax of each accuracy profile.
+
+    The readback check must refuse a kmax that changes afterwards.
+    """
     # Check all three profile controls after CAMB parameter construction and readback.
     import camb
 
@@ -703,8 +710,7 @@ def test_compare_rejects_incomplete_or_mixed_output(tmp_path):
 
 
 def test_compare_rejects_bad_component_sum_and_full_matrix(tmp_path):
-    """Even a cut row must belong to a physical, complete full covariance."""
-    # A selected-row cut cannot excuse an unphysical full survey covariance.
+    """Refuse a covariance with a wrong sum or that is not positive definite."""
     run = _run(tmp_path / "case")
     _rewrite_matrix(run=run, trial="default", changes={"ssc": np.zeros((4, 4))})
     with pytest.raises(AssertionError):
@@ -2830,7 +2836,11 @@ def test_fisher_solve_rejects_nonfinite_unscaled_shift():
 
 
 def test_table1_cold_power_compatibility():
-    """Only the old full-power convention can omit the newly named option."""
+    """A record without skip_unused_cb_power counts as skip_unused_cb_power = False.
+
+    Such a record was made with the table of the CDM + baryon power always on, so it
+    can be compared only with runs that set the option to False.
+    """
     key = "skip_unused_cb_power"
     base = {key: False}
     angular = {"lAccuracyBoost": 2}

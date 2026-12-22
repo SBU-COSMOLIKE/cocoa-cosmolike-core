@@ -77,14 +77,19 @@ namespace cosmolike_interface {
 //   - the accuracy-resolution helpers that the native preparation
 //     stages share.
 //
-// Cache invalidation: the aperture and xi bindings keep no array or
-// model state; prepared aperture weights belong to the caller, who must
+// Cache invalidation: the aperture bindings keep no array or model
+// state; prepared aperture weights belong to the caller, who must
 // rebuild them after changing bins or filters.
 //
-// The two stateful pieces guard themselves: the cached core-bridge
-// model rebuilds when the bridge's two-tier guard reports a change, and
-// the joint measurement singleton replaces its contents only through
-// init_joint_data and reset_joint_data.
+// Three pieces keep state and guard themselves:
+//   - the cached core-bridge model rebuilds when the bridge's two-tier
+//     guard reports a change;
+//   - the production xi binding keeps one set of Bessel kernels and a
+//     copy of the multipoles, separations, weights and signs they belong
+//     to. Every call compares all these values, and one difference is
+//     enough to build new kernels;
+//   - the joint measurement singleton replaces its contents only through
+//     init_joint_data and reset_joint_data.
 // ---------------------------------------------------------------------------
 
 
@@ -296,8 +301,8 @@ static void set_threads_3pcf(
 // plain C pointers; the struct conversions and the remaining contract
 // checks live in the C bridge.
 
-// Borrow a one-dimensional contiguous float64 argument and abort on a
-// wrong rank, a misaligned buffer or a nonfinite entry.
+// Borrow a one-dimensional contiguous float64 argument; a wrong rank, a
+// misaligned buffer or a nonfinite entry is refused (fail_interactive).
 static const double* bridge_vector_3pcf(
     const array_3pcf& values, // borrowed NumPy argument
     const char* name // argument name for the diagnostic
@@ -1063,15 +1068,17 @@ static void bind_threepcf_core_bridge(
       "Install the velocity-shear amplitude C_t (nuisance.ia[1][2]).",
       py::arg("ct"));
 
-  // Both initial_setup bindings are full resets: this one also clears the
-  // validated joint dataset, as the top-level initial_setup does, so a
-  // notebook that resets through either can never score a new prediction
-  // against the previous dataset.
+  // Both initial_setup bindings are full resets of the core state: this
+  // one also clears the validated joint dataset, as the top-level
+  // initial_setup does, so a notebook that resets through either can
+  // never score a new prediction against the previous dataset. Neither
+  // reaches settings that a project module keeps itself, such as node
+  // counts; the project's own initial_setup resets those too.
   core.def("initial_setup", []() {
     threepcf_core_initial_setup();
     reset_threepcf_state();
-  }, "Reset the global structs, the bridge and the joint dataset, as "
-     "initial_setup does in full-core builds.");
+  }, "Reset the global structs, the bridge and the joint dataset. Settings "
+     "stored in the project module stay; its initial_setup resets them too.");
 
   // --- translations and the factory --------------------------------------
   core.def("ia_parameters_from_core", &ia_parameters_from_core_3pcf,
@@ -1739,7 +1746,7 @@ static py::dict accuracy_model_3pcf(
 //
 // with the multiplier rounded up to a power of two: original nodes
 // survive at their positions, which keeps a refined table comparable to
-// its baseline. The boost is capped at 16 so a mistyped global factor
+// its baseline. A boost above 16 is refused, so a mistyped global factor
 // cannot allocate runaway shared tables.
 //
 // Refuses: a baseline without exactly the five counts, a count below
@@ -1889,8 +1896,11 @@ void reset_threepcf_joint_data()
 //   - sign +1 forms xi+ from J0 and C_ell^E + C_ell^B;
 //   - sign -1 forms xi- from J4 and C_ell^E - C_ell^B.
 //
-// This binding validates shapes and domains; the physics lives in
-// covariance_xi_from_power_3pcf.
+// This binding validates shapes and domains; the integral is in
+// threepcf.c. Production keeps the Bessel kernels between calls
+// (xi_kernel_plan_create_3pcf, xi_kernel_plan_evaluate_3pcf). The
+// notebook route builds them on every call
+// (covariance_xi_from_power_3pcf).
 //
 // Parameters:
 //   ell_object    - multipole nodes [nell], increasing and positive

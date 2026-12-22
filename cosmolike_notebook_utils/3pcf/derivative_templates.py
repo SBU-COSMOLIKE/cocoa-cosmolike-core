@@ -55,6 +55,10 @@ def compare_templates(
                     coefficient to the Map3 rows without refitting.
         joint     = fit on all rows.
 
+      The fit finds the number c that makes (t - c m)^T R^-1 (t - c m) smallest. t and
+      m are the target and the mimic divided by their row errors, and R is the
+      correlation matrix. `coefficient` is c, and `residual` is t - c m.
+
       Each fit dictionary holds the coefficient, the signed template cosine,
       its square reproduced_fraction, target_norm2 and residual[nrow] in the
       plotted units. The residual norms use the full covariance:
@@ -145,7 +149,7 @@ def compare_templates(
             raise ValueError(f"The {name} selection has a zero parameter response.")
         # c = <t,m> / <m,m> in the whitened metric minimizes
         # (t - c m)^T C^-1 (t - c m). The squared cosine is the fraction of
-        # the target norm that c m reproduces.
+        # the target's squared norm that c m reproduces.
         overlap = float(whitened[:, 0] @ whitened[:, 1])
         coefficient = overlap / mimic_norm2
         cosine = overlap / np.sqrt(target_norm2) / np.sqrt(mimic_norm2)

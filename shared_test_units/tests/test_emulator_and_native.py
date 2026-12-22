@@ -123,10 +123,12 @@ from shared_test_units import w0wa_scoring as w0wa_jobs
 #     result table chains/<outroot>.txt already exists stops before it
 #     samples and leaves the table's bytes unchanged.
 #
-# Except for the provider and comparison-candidate tests, which call the
-# shared code directly, each test runs the launcher in a separate Python
-# process (subprocess), as a user would, and reads its output and the
-# files it writes; analytic toy likelihoods replace the survey, so no
+# The provider and comparison-candidate tests call the shared code
+# directly. test_hybrid_minfile_requires_identity_and_finite_score and the
+# two test_plain_nautilus tests import functions of the launcher. Every
+# other test runs the launcher in a separate Python process (subprocess),
+# as a user would, and reads its output and the files it writes.
+# Analytic toy likelihoods replace the survey, so no
 # emulator weights or survey data are needed. A failure points at
 # cocoa_hybrid_sampling.py (or shared_test_units/emulator.py for the
 # provider checks). Run this file with pytest from the activated Cocoa
@@ -1741,8 +1743,8 @@ def test_nmodels_box_override_skips_unsampled():
     range falls outside the frozen box must be refused, because it would
     silently test a region the example cannot reach.
     """
-    # Only sampled coordinates can widen a draw box; fixed parameters keep their
-    # configured values.
+    # An override narrows the box of a parameter with a uniform prior. It is ignored
+    # for every other parameter.
     info = {"params": {
         "x": {"prior": {"min": 0.0, "max": 1.0}},
         "z": {"prior": {
@@ -1975,12 +1977,14 @@ def test_independent_stress_point_table(tmp_path, change, message):
     """Check every refusal of the saved broad point table.
 
     The table reader rebuilds trust in a committed point table before an
-    expensive run reads it. The "none" baseline accepts a valid record of
-    50 rows with 25 held rows. Each other parameter breaks one guarantee:
+    expensive run reads it. Every case first reads a valid record of 50 rows
+    with 25 held rows. The parameter then breaks one guarantee:
     a changed file digest, a coordinate at or beyond the Omega_m and n_s
     analysis cuts, a point outside an external prior cut, a held row
     whose held parameter moved off the fiducial, an unfinished source
-    record, and a seed replaced without its recorded reason. Each must
+    record, and a replacement seed that is not new. The original seeds are 137
+    to 186, so a replacement must be 187 or larger; 138 belongs to another
+    row. Each must
     raise with the matching message; accepting any of them would let an
     expensive run score points that no longer match their provenance.
     """
@@ -2228,7 +2232,7 @@ def test_stress_point_table_gaussian_record(tmp_path, change):
 #
 # What the tested code does in the pipeline
 # -----------------------------------------
-# The native integration scan (shared_test_units/projection_suites.py)
+# The native integration scan (shared_test_units/native_integration.py)
 # compares CosmoLike's own numerical settings on full data vectors. One
 # "trial" is a (family, setting) pair: a family is a probe plus its
 # intrinsic-alignment model (shear_nla, 3x2pt_tatt, ...), and a setting is
@@ -2269,7 +2273,7 @@ def test_stress_point_table_gaussian_record(tmp_path, change):
 # merged arrays. No cosmological model is built, and the plans are checked
 # to be deterministic (two calls give identical jobs).
 #
-# A failure points at the named helper in projection_suites.py; the
+# A failure points at the named helper in native_integration.py; the
 # synthetic inputs rule out numerical causes.
 
 
@@ -2981,7 +2985,7 @@ def test_multiple_selected_rows_are_not_a_missing_native_table(tmp_path):
 # What the tested code does in the pipeline
 # -----------------------------------------
 # After the native integration scan scores its settings, two printers in
-# shared_test_units/projection_suites.py summarize the verdicts in the
+# shared_test_units/native_integration.py summarize the verdicts in the
 # shared terminal format: _print_focused_native_summary reports, per
 # intrinsic-alignment family, the focused Delta chi^2 scores of the
 # selected setting against the reference and finer targets, with the
@@ -3001,7 +3005,7 @@ def test_multiple_selected_rows_are_not_a_missing_native_table(tmp_path):
 # multipliers). The tests feed hand-built score arrays and read the
 # captured output. No model runs.
 #
-# A failure means a printer in projection_suites.py changed; the asserted
+# A failure means a printer in native_integration.py changed; the asserted
 # fragments name the line that broke.
 
 
@@ -3047,7 +3051,7 @@ def test_focused_native_summary_joint(capsys):
     """Check the joint-probe summary with one failing score.
 
     The 3x2pt setting raises the gs and gg multipliers, so both must be
-    printed with their factors (gs x2, gg x4). One NLA score sits
+    printed with their factors (gs x4, gg x2). One NLA score sits
     exactly at the 0.2 limit, which the strict rule counts as a failure:
     the summary must show 3 passed, 1 failed, with one FAIL line and one
     PASS line per family verdict.
@@ -3576,7 +3580,7 @@ def test_integration_exports():
 #   evaluator, and returns the measured records in original job order;
 # - previous_references and previous_matches reuse a reference stored by
 #   an earlier successful run provisionally: the payload is loaded, but it
-#   only counts once a freshly computed anchor (vectors, precision, mask)
+#   only counts once a fresh anchor (precision, mask, number of points)
 #   matches it exactly; otherwise it is dropped and recomputed;
 # - prediction defers a broad-point failure: the error is raised only when
 #   that point's result is actually requested, so one failed broad model
@@ -3822,7 +3826,7 @@ def test_previous_references_and_anchor(tmp_path):
 
     previous_references loads the sibling run's stored payload but must
     not list it as used yet. previous_matches then compares it with a
-    freshly computed anchor (vectors, precision, mask): an exact match
+    fresh anchor (precision, mask, number of points): an exact match
     confirms the reuse, while a changed precision must drop the entry
     (entry None, previous False, a reason naming the difference) so the
     reference is recomputed. Without the anchor step, a reference from a

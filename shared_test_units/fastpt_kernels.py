@@ -28,7 +28,10 @@ BIAS_KEYS = (
     "P_d1d2", "P_d2d2", "P_d1s2", "P_d2s2", "P_s2s2", "P_d1p3",
 )
 KAISER_KEYS = ("P22_dt", "P22_tt", "P13_d", "P13_t")
+# As k goes to 0 these spectra tend to a constant: this factor times sigma4. The
+# data vector uses the spectra after the subtraction of that constant.
 SUBTRACTIONS = {"P_d2d2": 2.0, "P_d2s2": 4.0 / 3, "P_s2s2": 8.0 / 9}
+# k ranges of the comparison, in h/Mpc
 BANDS = ((1e-3, 0.1), (0.1, 1.0), (1.0, 10.0))
 RELATIVE_FLOOR = 1e-3
 
@@ -741,6 +744,7 @@ def fastpt_kernel_parity_suite(project, *, name="TestFastptKernelParity"):
                     for key, row in block["residuals"].items():
                         if key == "P_d1p3":
                             continue
+                        # the third band, 1 to 10 h/Mpc, is reported only
                         for band in BANDS[:2]:
                             with self.subTest(grid=arm, family=family, key=key, band=band):
                                 stats = row["bands"][band]

@@ -1,8 +1,10 @@
 """Plot supplied three-point arrays without changing their scientific model.
 
-Map3 is the aperture third moment <M_ap^3>. An aperture mass M_ap(R) is a
-weighted average of the projected density over a circle of radius R, with
-a filter whose integral is zero. Gamma contains the four complex natural
+Map3 is the aperture third moment <M_ap^3>. An aperture mass M_ap(R) is the
+sum of the projected density around a point, multiplied by a filter of angular
+size R. The filter is positive in the center and negative outside, and its
+integral is zero, so a uniform sheet of matter gives zero. Gamma contains the
+four complex natural
 shear correlations Gamma_0..Gamma_3 of a galaxy triangle. IA means
 intrinsic alignment: galaxy shapes aligned by the local tidal field.
 
@@ -1994,7 +1996,7 @@ def plot_ia_operator_placement(
       printing one input error.
 
     Raises:
-      ValueError if the selected figure size cannot fit a legend below the axes.
+      ValueError if the figure (10 x 5.2 inches) cannot fit a legend below the axes.
 
     Side effects:
       Creates a Matplotlib figure; no rcParams or physical state is changed.

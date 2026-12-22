@@ -9,11 +9,12 @@ bank, checkpoint and final score. Skip resume-file helpers on a first
 reading. A checkpoint is the last completed comparison saved to disk so an
 interrupted scan resumes without silently changing its sample.
 
-At each joint draw, check_emul2_providers verifies that EMUL2 uses no CAMB
-quantities. The focused draws obey the analysis priors, baryon-density
-bound and optional sigma8 window. The file provenance.txt records which
-model, inputs and numerical settings produced the saved predictions. This
-lets a resumed run reject points from a different calculation.
+_verify_emul2_candidate runs once on every MPI rank, after the EMUL2 model
+is built. It checks that no quantity comes from CAMB. The focused draws obey
+the analysis priors, the baryon-density bound and the optional sigma8
+window. The file provenance.txt records which model, inputs and numerical
+settings produced the saved predictions. This lets a resumed run reject
+points from a different calculation.
 """
 
 import os
@@ -213,7 +214,7 @@ def run_matter_emulator_prior_check(
     fisher_reference=None,  # saved Fisher reference used for the comparison
     validate_fisher_steps=False,  # compare both steps and the refined information matrix
     save_fisher_contours=False,  # optional offline bounded integration after the screen
-    stencil_rows_provider=None,  # optional callable with the same call form returning
+    stencil_rows_provider=None,  # optional function that supplies the stencil rows
     get_model=None,  # Cobaya model constructor used for the trial
     matter_theory=None,  # Cobaya theory class of the candidate matter emulator
     run_jobs=None,  # execute the forecast jobs selected by the configuration
@@ -235,11 +236,12 @@ def run_matter_emulator_prior_check(
     10^9 A_s <= 3.5, H0 < 85, Omega_b h^2 < 0.035, and the EMULATOR_BOX_CAPS limits on
     ns, w and w0pwa. Fixed coordinates stay fixed. Random broad draws also obey EMUL2
     priors and sigma8_window. Saved focused draws are filtered by EMUL2 support.
-    Submitted rows outside support or the window are unscored; rows outside the test box
-    reject the table. Calculation failures stay in the table rather than being redrawn.
+    Submitted rows outside support or the window get no score, and the run is then
+    reported as incomplete. Rows outside the test box reject the table. Calculation
+    failures stay in the table rather than being redrawn.
 
     The point score is delta_model.T @ precision @ delta_model; values below limit pass.
-    Importance-weighted effective sample size is a separate test. The stages configure
+    The stages configure
     the benchmark, collect or read points, optionally calibrate a CAMB-only Fisher
     reference, compare both routes, and write records and plots. fisher=True stops after
     calibration.
@@ -299,7 +301,8 @@ def run_matter_emulator_prior_check(
           screen uses selected columns and default Fisher weights; the full audit runs
           this stage only when supplied.
       fisher_top_settings  = optional fourth-stage pair. By default the fourth stage
-                             reaches native boost 4, integration_accuracy 3, CAMB
+                             reaches native boost 4, one integration_accuracy level
+                             above the third stage and at least 3, CAMB
                              AccuracyBoost 4, k_per_logint 100 and 4/3 times the 3PCF
                              controls; larger values and the radial non-Limber boost
                              stay. Only the cheap screen runs this stage.
@@ -346,8 +349,13 @@ def run_matter_emulator_prior_check(
     predictions retain the production non-Limber early exits.
 
     Returns:
-      Failed or nonfinite comparison count. Writes vectors, points, status, summary and
-      figures under chains/. Production YAMLs stay unchanged.
+      The number of failures: broad rows that fail or have no score, focused rows that
+      fail, and one more if the focused setup fails. For an advisory or matter-only run:
+      1 when the run is incomplete, else 0.
+
+    Side effects:
+      Writes vectors, points, status, summary and figures under chains/. Production
+      YAMLs stay unchanged.
     """
     settings = MatterEmulatorCheckSettings(
         project=project,
@@ -706,8 +714,8 @@ def _draw_broad_point(
 ):
     """Draw a joint prior point at a fixed index inside emulator support.
 
-    Initial indices use seed + index. Sigma8 replacements use [seed, 1, index] and
-    focused redraws use [seed, 2], giving separate streams from the integer seeds.
+    Initial indices use seed + index. Sigma8 replacements use [seed, 1, index]. The
+    focused draws use another generator, seed + 10000 (see the focused-point stage).
 
     Arguments:
       settings = MatterEmulatorCheckSettings with seed and n_models.
@@ -978,7 +986,8 @@ def _prior_check_point_table(
       table path or None for draws, resolved path or None, and row count.
 
     Raises:
-      ValueError for missing/unknown columns, empty rows or a failed cut.
+      ValueError for unknown columns, empty rows or a failed cut. A sampled parameter
+      without a column is not an error: it keeps its benchmark value.
     """
     # A supplied point file takes precedence over fresh draws so the prior check can be
     # reproduced exactly.
@@ -3258,8 +3267,7 @@ def _save_route_round(
       settings     = MatterEmulatorCheckSettings for this call.
       run          = _PriorCheckRun with output.
       route        = "camb" or "candidate".
-      gathered     = _evaluate_route_point results, including None for idle ranks; None
-                     on other ranks.
+      gathered     = _evaluate_route_point results on rank zero; None on other ranks.
 
       rows         = prediction checkpoint array, updated in place.
       loglike_rows = likelihood checkpoint array, updated in place.

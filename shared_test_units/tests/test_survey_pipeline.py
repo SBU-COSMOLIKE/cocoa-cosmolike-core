@@ -26,6 +26,8 @@ from an activated Cocoa directory:
     S=external_modules/code/cosmolike_core/shared_test_units
     python -B "$S/worker_process.py" -m pytest -q -k grid_distances \
         "$S/tests/test_survey_pipeline.py"
+
+Remove -k grid_distances to run the whole module.
 """
 
 from copy import deepcopy
@@ -2231,7 +2233,7 @@ def test_bounded_covariance_is_an_explicit_alternative(tmp_path):
 # controls only) while applying the LCDM floor. Deterministic numbers
 # make every threshold crossing explicit. No model runs.
 #
-# The module command in the opening docstring also selects these unittest cases.
+# Add -k TestSurveyRefinement to the module command to run only these cases.
 
 
 class TestSurveyRefinement(unittest.TestCase):
@@ -2456,6 +2458,8 @@ class TestSurveyRefinement(unittest.TestCase):
 #   missing evaluation, and the reader of the figure would trust a check
 #   that never ran. On failure, look at the validation in _read of
 #   figures.py: it must raise before any figure file is written.
+#
+# The module command of the opening docstring, without -k, runs these checks.
 
 
 def _saved_example(folder, *, proposal_only=True):
@@ -2548,7 +2552,7 @@ def test_plot_accuracy_refuses_truncated_scores(tmp_path):
 
 def test_figure_style_restores_callers_defaults():
     """Test figures may use house fonts without changing another figure."""
-    # The plotting helper must restore global Matplotlib settings after drawing its own figure.
+    # set_figure_style changes only rcParams, so rc_context can undo it completely.
     import matplotlib
     from shared_test_units.plot_style import set_figure_style
 
@@ -2779,6 +2783,7 @@ class FakeJointInterface:
         return result
 
 
+# Add -k TestSurveyBlocks to the module command to run only these cases.
 class TestSurveyBlocks(unittest.TestCase):
     """The pure cases check layout, response isolation and reset behavior."""
 
@@ -3541,6 +3546,7 @@ def test_joint_draw_rejects_incomplete_or_invalid_fisher(change):
 #
 # A failure points at variants() or grid_scores() in
 # survey_points_and_blocks.py. The opening guide gives the pytest command.
+# Add -k TestSurveyProjections to run only these cases.
 
 
 class FakeLike:

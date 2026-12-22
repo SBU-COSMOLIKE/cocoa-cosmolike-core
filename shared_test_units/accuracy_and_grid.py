@@ -1408,8 +1408,8 @@ class GridScan:
 # folder, written by --install with --native-selection): the digests of
 # everything the diagnosis is computed from (diagnostic_receipt_parts).
 # --check-receipt compares them with today's and prints "cost receipt:
-# match" or "cost receipt: repeat" with the parts that differ; a test driver
-# runs the diagnosis only after "repeat".
+# match" or "cost receipt: repeat" with the parts that differ. Run the
+# diagnosis again after "repeat": no script runs it automatically.
 
 # Each configuration is evaluated untimed at the target (its vector, and
 # the warm-up of every cache), then timed at TIMING_COUNT other points. One
@@ -2914,6 +2914,11 @@ NATIVE_FAMILIES = {
 }
 
 
+# The stored reference the agreement check recomputes: the level-7
+# reference of cosmic shear with TATT on its 25 focused points. TATT is
+# the family whose vectors differ most between two processes (FAST-PT
+# amplifies the last bits of CAMB's linear power), and cosmic shear is
+# the cheapest probe to evaluate.
 AGREEMENT_FAMILY = "shear_tatt"
 # A recomputed row must agree with the stored row to delta chi2 below this
 # value: far above the noise between two processes (about 1e-11 for TATT)
@@ -3280,11 +3285,6 @@ class NativeAccuracy:
         )
 
 
-    # The stored reference the agreement check recomputes: the level-7
-    # reference of cosmic shear with TATT on its 25 focused points. TATT is
-    # the family whose vectors differ most between two processes (FAST-PT
-    # amplifies the last bits of CAMB's linear power), and cosmic shear is
-    # the cheapest probe to evaluate.
     def check_reference_store(
         self,
         dry_run=False,  # True checks the stored files only (no model)
@@ -3577,8 +3577,9 @@ class NativeAccuracy:
         for ia in ("nla", "tatt"):
             family = f"{probe}_{ia}"
             families[family] = NATIVE_FAMILIES[family]
-        # the LCDM points of the native check: the probe's focused table and
-        # the 25 broad points, scored against the reference of Table 2
+        # The LCDM points of the native check: the probe's focused table and the
+        # 25 broad points. With joint_reference the focused points come from the
+        # joint Fisher draws, and the reference is NATIVE_REFERENCE.
         directory, table, table_hash = self.focused_inputs(families[f"{probe}_nla"]["example"])
         active = ("integration_accuracy_ss",)
         if "3x2pt" == probe:
@@ -3641,9 +3642,6 @@ class NativeAccuracy:
         return int(seeds[row]), row, float(scores[row, 2]), relative
 
 
-    # __name__ is "__main__" only when this file runs directly as a
-    # script; pytest imports the module instead, so this block stays
-    # idle under pytest
     def main(self, native_suite):
         """Run the same project test class directly or under the MPI launcher."""
         if sys.argv[1:2] == ["--native-mpi"]:
@@ -3798,6 +3796,21 @@ class NativeAccuracy:
 
 
 def native_pytest_functions(study):
+    """Bind the two native checks of a study to plain pytest functions.
+
+    pytest collects module-level functions, not the methods of a study object,
+    so each project's test module assigns the two returned functions to names
+    that start with test_.
+
+    Arguments:
+      study = the project's configured native study object; it supplies
+              test_focused_native_accuracy and test_native_cost_search.
+
+    Returns:
+      (test_focused_native_accuracy, test_native_cost_search): the focused
+      accuracy check, one run per family, and the opt-in cost search
+      (COCOA_NATIVE_COST_SEARCH=1), one run per probe.
+    """
     @pytest.mark.parametrize(
         "family", ["shear_nla", "shear_tatt", "3x2pt_nla", "3x2pt_tatt"])
     def test_focused_native_accuracy(family):

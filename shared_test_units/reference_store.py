@@ -132,7 +132,7 @@ CHECKS_NAME = "checks.json"
 # below this value: far above the noise between two processes (about
 # 1e-11 for TATT) and far below the 0.2 accuracy limit of the tests. It
 # is the limit of the reference-store agreement check of the projects
-# (AGREEMENT_LIMIT of tests/data_vector/test_accuracy.py).
+# (AGREEMENT_LIMIT of shared_test_units/accuracy_and_grid.py).
 CHECK_LIMIT = 1.e-4
 # A Git LFS pointer file starts with these bytes. A clone without
 # "git lfs pull" holds this short text in place of the binary file.

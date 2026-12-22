@@ -18,11 +18,17 @@ tests/data_vector/generate_photoz_convention_figure.py evaluates the
 frozen cosmic-shear fiducial under the four runtime photo-z settings
 and plots the fractional data-vector differences against the default,
 per tomographic pair and per angular bin. The settings vary two
-choices in reading the tabulated n(z): which redshift a histogram row
-is attached to (Z_LOW, the lower cell edge and the default, or Z_MID,
-the cell center - a half-cell shift of every distribution), and how
-the table is interpolated (cubic spline, the default; linear;
-Steffen's monotone cubic). The core README's shared data-vector
+choices in reading the tabulated n(z).
+
+  - The meaning of the z column. Z_LOW (the default): z is the left edge
+    of a histogram cell, so the density belongs to the cell center,
+    z + dz/2. Z_MID: z is the sample point itself, so the density stays at
+    the listed z. Z_MID therefore moves every distribution by half a cell
+    to lower redshift, and the shear signal becomes smaller.
+  - The interpolation: cubic spline (the default), linear, or Steffen's
+    monotone cubic.
+
+The core README's shared data-vector
 checks section discusses the conventions in full. Each plotted curve
 is (changed - default)/default: a relative change with no covariance
 weighting, so its size is not a statistical significance, and it
@@ -451,8 +457,8 @@ def _plot(
       nothing; the PNG file is written and the figure closed.
     """
     nrows, _ = grid
-    # the figure height follows the row count (the widths the
-    # projects always used: 7 for two rows, 9 for three, 16 beyond)
+    # the figure height follows the row count, in inches: 7 for two
+    # rows, 9 for three, 16 for more
     height = {2: 7, 3: 9}.get(nrows, 16)
     with plt.rc_context({
         "font.family": "serif",
@@ -609,12 +615,15 @@ def photoz_convention_figures(
       out_dir     = destination chosen by the survey figure script.
 
     Returns:
-      nothing; photoz_zmid_*.png and photoz_interp_*.png are written
-      into out_dir.
+      nothing; photoz_zmid_*.png, photoz_interp_*.png and
+      photoz_conventions_*.npz (the vectors, the inverse covariance and the
+      Delta chi^2 values) are written into out_dir.
 
     Raises:
       RuntimeError if Cocoa is inactive. AssertionError if any frozen
       input differs from the file list and fingerprints in the manifest.
+      ValueError for ylim limits that do not increase, photo-z settings
+      that change the masked covariance, or invalid covariance distances.
     """
     u.require_cocoa_environment()
     u.verify_frozen()
@@ -2498,7 +2507,7 @@ def plot_accuracy(folder):
 
     Each stage shows 25 focused and 25 broad scores against Omega_m,
     then both sets in the full (Omega_m, 10^9 A_s) plane and in a Fisher
-    zoom. Color encodes Delta chi-squared on the shared LSST scale, while
+    zoom. Color encodes Delta chi-squared on one scale for all surveys, while
     marker shape identifies the sample. Gray ellipses show the local
     Fisher 68% and 95% regions. An approximate source is named as a
     proposal in the title, never as a model-specific forecast.

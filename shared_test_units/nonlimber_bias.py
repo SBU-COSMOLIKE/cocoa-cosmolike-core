@@ -1,16 +1,45 @@
 """Compare FKEM and SVD using independently varying quadratic galaxy biases.
 
-FKEM integrates the low-multipole radial projection directly. SVD represents
-that projection using a finite-rank approximation. The comparison changes
-the projection method at the same cosmology and galaxy-bias values, then
-measures each theory-vector difference with one survey precision matrix.
+FKEM and the low-rank engine (SVD) are the two ways to compute galaxy
+clustering beyond the Limber approximation. Both work below a multipole cap.
 
-A project binds its resolved likelihood, sampled bias coordinates and
-native vector layout. The steps, fisher, points and contours stages validate
-local derivatives, form the full Fisher matrix and prepare 25 broad and 25
-focused draws with bounded marginal contours. Compare saves every predicted
-mean and its common survey precision before checking the distances. Agreement
-between the two engines is a relative numerical test.
+  - FKEM projects only the linear part of the galaxy spectrum exactly:
+    b_1^2 D^2(z) P_lin(k). All other terms, also the b_2 terms, use Limber.
+  - The low-rank engine writes sqrt(P_g(k,z)) as a sum of R products
+    u_r(k) v_r(z), found by a singular value decomposition (SVD). It projects
+    every product exactly. The error becomes smaller with a larger rank R.
+
+The two engines treat the terms with the quadratic bias b_2 differently, so
+the study varies every b_2. At each point it computes both vectors with the
+same cosmology and bias values, and
+
+  delta chi2 = (d_FKEM - d_SVD)^T C^-1 (d_FKEM - d_SVD),
+
+with C the survey covariance. A small delta chi2 shows that the engines agree.
+It does not show that either one is exact.
+
+The stages (--bias-study), in the order of a complete study:
+  preflight     check the model configurations; no model is evaluated;
+  steps         compare the b_2 derivatives at two step sizes;
+  fisher        compute the Fisher matrix;
+  points        draw 25 focused and 25 broad points;
+  contours      draw the parameter contours of the Fisher matrix;
+  compare       compute FKEM, SVD rank 5 and SVD rank 16 at the 50 points;
+  paired-zero   repeat compare with every b_2 set to 0, for FKEM and
+                SVD rank 16;
+  ranks         add the SVD ranks 1, 2, 3, 8 and 12;
+  mixed         use one cap for SVD gg and another for FKEM gs (--gs-cap);
+  timing        time the SVD ranks (one process, --gs-cap);
+  radial        double the radial grid at the points with the largest
+                delta chi2, for FKEM and for SVD rank 16;
+  windows       real-space window study, only in projects that supply it;
+  check-receipt compare the published receipt with today's inputs (below);
+  redraw-*      draw a saved figure again.
+
+What a stage needs in the --output folder:
+  paired-zero, ranks, mixed, radial: bias_comparison.npz of compare;
+  mixed: a compare run with exactly two caps (one --compare-cap);
+  timing: bias_ranks.npz of ranks, at the same cap.
 
 A project that publishes the study (BiasStudy.main with published=FOLDER)
 refreshes the 25 + 25 points and the comparison without a copy step:
@@ -34,8 +63,9 @@ refreshes the 25 + 25 points and the comparison without a copy step:
 How to read this file
 ---------------------
 Start with BiasStudy.main to see which calculation a command requests.
-step_stage compares two derivative step sizes and checks continuity at
-zero quadratic bias. fisher_stage and point_stage then construct the joint
+step_stage compares two derivative step sizes. It also reports the size of a
+possible jump at b_2 = 0, without a limit.
+fisher_stage and point_stage then construct the joint
 forecast and its focused and broad points. Follow prediction into
 compare_stage to see FKEM and SVD evaluated at the same parameter values.
 The receipt records the inputs behind each comparison so a later run can
@@ -1407,11 +1437,12 @@ class BiasStudy:
         output,  # directory holding this study's models, predictions and plots
         comm=None,  # MPI communicator, or None for a single process
     ):
-        """Test five-point derivatives at h and 2h; check the zero crossing.
+        """Test five-point derivatives at h and 2h; report the jump at b_2 = 0.
 
         Save the six centered offsets needed for each pair of five-point derivatives.
-        Lens bin 1 crosses b_2 = 0 while the other bins keep nonzero b_2.
-        Save the symmetric residual to detect an unphysical switch.
+        Lens bin 1 crosses b_2 = 0 while the other bins keep nonzero b_2. The
+        saved value even_jump_delta_chi2_at_zero is the delta chi2 of
+        [d(+e) + d(-e)]/2 - d(0) for a small b_2 = e. It has no limit: read it.
 
         Arguments:
           u = project test configuration and model constructor.

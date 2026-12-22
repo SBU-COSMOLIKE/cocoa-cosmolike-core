@@ -229,7 +229,10 @@ int get_fastpt_nodes()
 // Parameters:
 //   PS     - flattened 12 x N table, row-major (FPTIA_K = k grid)
 //   kmin   - lower k edge (h/Mpc)
-//   kmax   - upper k edge (h/Mpc)
+//   kmax   - upper k edge (h/Mpc), one log step above the last node:
+//            k[N-1]*k[1]/k[0]. The readers divide ln(kmax/kmin) by N.
+//            A caller that sends the last node instead reads k too high
+//            by ln(kmax/kmin)/N.
 //   cutoff - high-k cutoff (h/Mpc); stored and compared only, no table
 //            reader uses it
 //   N      - number of k points per row
@@ -238,7 +241,7 @@ int get_fastpt_nodes()
 void set_IA_PS(
     const vector& PS,    // IA FAST-PT spectra [12, N], row-major
     const double kmin,   // minimum wavenumber [h/Mpc]
-    const double kmax,   // maximum wavenumber [h/Mpc]
+    const double kmax,   // k edge, one log step above the last node [h/Mpc]
     const double cutoff, // stored cutoff [h/Mpc]; not read by table
     const int N          // wavenumber nodes per spectrum
   )
@@ -383,7 +386,10 @@ void set_IA_PS(
 // Parameters:
 //   PS     - flattened 8 x N table, row-major (FPTBIAS_K = k grid)
 //   kmin   - lower k edge (h/Mpc)
-//   kmax   - upper k edge (h/Mpc)
+//   kmax   - upper k edge (h/Mpc), one log step above the last node:
+//            k[N-1]*k[1]/k[0]. The readers divide ln(kmax/kmin) by N.
+//            A caller that sends the last node instead reads k too high
+//            by ln(kmax/kmin)/N.
 //   cutoff - high-k cutoff (h/Mpc); stored and compared only, no table
 //            reader uses it
 //   sigma4 - FAST-PT sigma^4 constant (stored / coverH0^3)
@@ -393,7 +399,7 @@ void set_IA_PS(
 void set_bias_PS(
     const vector& PS,    // bias FAST-PT spectra [8, N], row-major
     const double kmin,   // minimum wavenumber [h/Mpc]
-    const double kmax,   // maximum wavenumber [h/Mpc]
+    const double kmax,   // k edge, one log step above the last node [h/Mpc]
     const double cutoff, // stored cutoff [h/Mpc]; not read by table
     const double sigma4, // bias loop variance [(Mpc/h)^3]
     const int N          // wavenumber nodes per spectrum
@@ -542,9 +548,8 @@ void set_bias_PS(
 // Parameters:
 //   accuracy_boost - global accuracy multiplier (> 0)
 //   internal_accuracyboost - optional notebook fraction for this call.
-//     Apply the requested fraction directly so validation sees only the
-//     grid the caller will use. The next ordinary boost uses the setup
-//     baseline again.
+//     It takes the place of the setup baseline, and accuracy_boost still
+//     multiplies it. The next call without it uses the setup baseline.
 // ---------------------------------------------------------------------------
 void apply_pt_cfastpt_accuracy_boost(
     const double accuracy_boost,

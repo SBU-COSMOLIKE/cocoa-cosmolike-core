@@ -43,7 +43,8 @@ const physics_model_3pcf* physics_owner_3pcf::get() const
 // Build the table of one ordered source triplet through
 // physics_grid_create_3pcf (physics_grid_3pcf.h); maximum_order keeps
 // settings.lmax for the multipole readers. A missing model or bins
-// pointer leaves grid empty, and the body then stops the process.
+// pointer leaves grid empty, and the body then refuses the call
+// (fail_interactive).
 physics_grid_owner_3pcf::physics_grid_owner_3pcf(
   const std::shared_ptr<physics_owner_3pcf>& model,  // retained during setup
   const physics_ia_3pcf& parameters,  // intrinsic-alignment and feedback parameters

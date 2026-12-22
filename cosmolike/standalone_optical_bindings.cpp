@@ -410,7 +410,10 @@ void bind_standalone_optical(py::module_& m)
     standalone::bin(ni, 5);
     standalone::variance(1.0, 1);
     set_HOD_cpp(ni);
-  }, py::arg("ni").noconvert(), "Install the built-in Coupon et al. 2012 HOD for lens bins 0-4.");
+  }, py::arg("ni").noconvert(),
+     "Install the built-in Coupon et al. 2012 HOD for lens bins 0-4. This "
+     "also sets the concentration factor of the bin to 1 and replaces its "
+     "linear bias b1 with the mean bias of the HOD.");
   m.def("set_nuisance_hod", [](int ni, py::handle hod, double gc) {
     standalone::bin(ni, redshift.clustering_nbin);
     auto params = owned_column(hod,"hod");

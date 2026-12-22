@@ -402,6 +402,10 @@ def _tree_ratio_geometry(coarse_ell, corner):
     projection_q = diff+corner
     projection_k = r*corner-diff
     square_diff = diff*(r+1.0)
+    # F2 is the second-order kernel of perturbation theory. P_K and P_Q are the
+    # linear power at K and Q. The comment above tree_averages_cov in
+    # nongaussian_cov.c derives the expression; A multiplies P_Q - P_K, and A+B
+    # multiplies P_K.
     # Near Q=K and theta=pi, s^2 is small and separate large F2 terms
     # nearly cancel. Form A+B analytically, then C uses
     # G=A*(P_Q-P_K)+(A+B)*P_K; the small power difference is multiplied
@@ -847,8 +851,8 @@ def _survey_covariance(
                     limber_nquad = Gaussian radial nodes per panel when
                     supplied, otherwise radial_nquad;
                     nwindow = uniform-a samples for cumulative lensing
-                    efficiencies; angle_nquad = GL nodes within each observed
-                    angular bin; lnm_edges, halo_mass_nquad = ln(M/[Msun/h])
+                    efficiencies; angle_nquad = GL nodes per angular panel (a
+                    wide bin has several); lnm_edges, halo_mass_nquad = ln(M/[Msun/h])
                     panels and GL rule; tree_nquad, tree_npanel =
                     relative-wavevector angular rule; response_step = centered
                     finite-difference step in ln(k); area_sr, edges_rad = common
@@ -1273,8 +1277,8 @@ def _survey_covariance(
     # A closure over progress and started: each completed shell count is
     # reported as a stage with the survey's total elapsed time.
     def report_matter(
-        completed,  # number of covariance terms already evaluated
-        total,  # total number of covariance terms requested
+        completed,  # radial shells finished
+        total,  # radial shells of the whole grid
     ):
         """Translate shared-table progress into the survey's elapsed time."""
         if progress is not None:

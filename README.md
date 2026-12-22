@@ -1326,9 +1326,13 @@ intrinsic-alignment or bias model, the run mode, a baryon scenario and
 non-Limber multipole caps.
 
 Each setting-sequence test applies one such sequence of changes in a
-single process, evaluating after every step. It compares each result bit
-for bit with a separate process that saw only the final settings: a
-cached table that did not follow a change fails the comparison.
+single process, evaluating after every step. A second process applies
+the same changes at once, without the evaluations in between, and the
+two results must agree bit for bit. A table left over from an
+intermediate step fails the comparison. When a change alters a bin count
+or the pair list, the second process also evaluates the starting
+settings first, so the comparison cannot show a table left over from the
+starting settings.
 
 A change the loaded data layout cannot follow (the binning or the probe
 selection after the data files are loaded) must instead stop with a

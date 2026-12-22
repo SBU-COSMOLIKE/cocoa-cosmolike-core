@@ -123,8 +123,11 @@ do not reproduce a released survey likelihood.
    Supply grid and quadrature controls here before loading the samples.
 2. Configure the survey and probes on `cl.raw`. Set each sample size before
    passing its matrix with redshift in column zero and one density per
-   subsequent column. Then call `init_ntomo_powerspectra()`. The spectrum
-   example shows the order for bias, intrinsic alignments and photo-z shifts.
+   subsequent column. Shear-only signals, shear scale cuts, CMB-shear and
+   cluster-shear need only the source sample: skip the lens one. Galaxy
+   probes and `raw.covariance_spectra` need both samples. Then call
+   `init_ntomo_powerspectra()`. The spectrum example shows the order for
+   bias, intrinsic alignments and photo-z shifts.
 3. `cl.get_camb_cosmology(**params)` returns a dictionary for
    `cl.raw.set_cosmology(omegam=om, omegab=ob, H0=H0, **tables)`. The
    calculation assumes a flat universe. Supply `H0` in km/s/Mpc, comoving
@@ -143,6 +146,11 @@ own their results. Construct a fresh 3PCF physics model after changing the
 tables it represents. The package exposes notebook methods under
 `raw.threepcf.notebook`. Survey likelihood assembly, masks, χ² scoring and
 borrowed-array production interfaces stay in the Cocoa projects.
+
+An invalid input of a `raw.covariance_*` or `raw.threepcf` function raises
+`ValueError`, and the session continues. The C kernels behind these
+functions keep their own checks: in rare cases one of them can still stop
+the Python process.
 
 ### Worked examples
 

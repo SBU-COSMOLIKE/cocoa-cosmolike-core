@@ -127,12 +127,14 @@ arma::Col<double> p_gg_cpp(
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 
-// halo.c's built-in HOD table (Coupon et al. 2012) for lens bin ni;
-// draws a new nuisance.random_galaxy_bias first
+// halo.c's built-in HOD table (Coupon et al. 2012) for lens bin ni (0 to
+// 4). It also sets nuisance.gc[ni] = 1, replaces the linear bias
+// nuisance.gb[0][ni] with the mean bias of this HOD, and then draws a new
+// nuisance.random_galaxy_bias.
 void set_HOD_cpp(const int ni);
 
 // HOD parameters and galaxy concentration factor of lens bin ni (all
-// finite; sigma_lgM and gc > 0)
+// finite; lg M_min in [10, 16]; sigma_lgM and gc > 0; f_c >= 0)
 void set_nuisance_hod_cpp(
     const int ni,                // lens-bin index
     const arma::Col<double> hod, // halo-occupation parameter vector for lens bin

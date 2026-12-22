@@ -275,8 +275,10 @@ for the prediction and `compute_chi2(datavector)` for $`\chi^2`$.
 | Likelihood | `compute_data_vector_masked`, `compute_chi2` |
 | Notebooks | `w_ks_tomo`, `C_ks_tomo_limber`, `dlnC_ks_dlnk_tomo_limber`, `rf_C_ks_tomo_limber`, `dlnw_ks_dlnk_tomo`, `rf_w_ks_tomo` |
 
-The notebook wrappers of $`C^{gk}_\ell`$ and $`C^{kk}_\ell`$ exist in
-`cosmo2D_wrapper_cmb.cpp` but have no Python binding.
+The DES Y1 x Planck module does not bind the notebook wrappers of
+$`C^{gk}_\ell`$ and $`C^{kk}_\ell`$ (`cosmo2D_wrapper_cmb.cpp`). The
+[standalone Python package](../../README.md#standalone) of the core does:
+`C_gk_tomo_limber` and `C_kk_limber`.
 
 ## How the module relates to the core <a name="core"></a>
 

@@ -139,7 +139,7 @@ void cluster_all_pairs_cov(
     const double* ell,       // multipoles [nell], each at least 2
     int nnode,               // radial quadrature nodes
     const double* a,         // scale factors [nnode]
-    const double* distance,  // comoving distances [nnode] in c/H0
+    const double* distance,  // transverse distances f_K [nnode], in c/H0
     const double* dchi,      // radial weights [nnode] in c/H0
     int nbase,               // galaxy and shear fields together
     int nlens,               // galaxy fields at the start of base

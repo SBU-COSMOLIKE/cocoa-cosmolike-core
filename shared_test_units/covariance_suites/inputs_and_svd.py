@@ -1296,8 +1296,8 @@ def build_ia(
         (the Gaussian, or Wick, covariance of a B field with shape noise N;
         f_sky = area/4pi), projected by the angular-bin operators with sign +1
         in the (xi+, xi+) and (xi-, xi-) blocks and -1 across. The pure-noise
-        N^2 term belongs to the E part and must not be added a second time
-        ("noise once").
+        N^2 term comes from the pair counts. It already contains the noise of
+        the E and of the B mode, so the B part must not add it again.
         """
         ell = np.arange(
             2,
@@ -1615,7 +1615,7 @@ def build_mask(
             """Build scalar bin operators with mask monopole and dipole retained.
 
             realspace_operator_cov writes four blocks of nbin rows (one per
-            probe; 256 quadrature nodes per bin); the last block is the
+            probe; 256 quadrature nodes per angular panel); the last block is the
             scalar (spin-0) bin average that the pair area needs.
 
             Arguments:

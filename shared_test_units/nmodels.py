@@ -308,6 +308,7 @@ def _nmodels_table_points(
     points = []
     for index, row in enumerate(values):
         point = dict(zip(names, row, strict=True))
+        # the Omega_m and n_s limits of the test region in the shared README
         if not (0.475 > point["omegam"] and 0.89 <= point["ns"] <= 1.04):
             raise ValueError(f"Row {index + 1} outside Omega_m or ns bounds in {path}")
         ordered = np.array([point[name] for name in prior.params])
@@ -1332,9 +1333,10 @@ def nmodels_focused_points(
     with their own selection rule and whole-file checksum. A failed check
     never changes which sampling rule the project requests.
 
-    The table (written by write_nmodels_focused_table) pins the
-    draw metric, raw conditional Fisher precision, the original broad reference and the
-    50 published scores. The reader checks the actual resolved prior,
+    The table (written by write_nmodels_focused_table) records the draw
+    metric and the raw conditional Fisher precision. It also holds digests of
+    the broad reference and of the 50 published scores. Those two are only a
+    record: no code compares them. The reader checks the actual resolved prior,
     including correlated hard cuts, and the two groups of the focused
     sample: 13 rows inside the joint 68% Fisher region and 12 between
     the joint 68% and 95% regions. It then replays the draw with the

@@ -41,7 +41,8 @@ int get_fastpt_nodes();
 void set_IA_PS(
     const arma::Col<double>& PS, // IA FAST-PT spectra [12, N], row-major
     const double kmin,           // minimum wavenumber [h/Mpc]
-    const double kmax,           // maximum wavenumber [h/Mpc]
+    const double kmax,           // k edge, one log step above the
+                                 // last node [h/Mpc]
     const double cutoff,         // stored cutoff [h/Mpc]; not read by table
     const int N                  // wavenumber nodes per spectrum
   );
@@ -49,7 +50,8 @@ void set_IA_PS(
 void set_bias_PS(
     const arma::Col<double>& PS, // bias FAST-PT spectra [8, N], row-major
     const double kmin,           // minimum wavenumber [h/Mpc]
-    const double kmax,           // maximum wavenumber [h/Mpc]
+    const double kmax,           // k edge, one log step above the
+                                 // last node [h/Mpc]
     const double cutoff,         // stored cutoff [h/Mpc]; not read by table
     const double sigma4,         // bias loop variance [(Mpc/h)^3]
     const int N                  // wavenumber nodes per spectrum

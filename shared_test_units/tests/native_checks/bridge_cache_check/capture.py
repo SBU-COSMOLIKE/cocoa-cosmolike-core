@@ -210,7 +210,7 @@ def capture(
         threads   = OpenMP workers, from one to six; BLAS always uses one.
     Returns:
         None. Writes arrays and state records, then clears process-global core
-        input after each internal/supplied-bispectrum sequence.
+        input after each of the two supplied-bispectrum sequences.
     """
     environment(threads=threads)
     sys.path.insert(0, str(interface))

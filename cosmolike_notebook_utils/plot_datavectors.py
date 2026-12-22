@@ -982,6 +982,10 @@ def plot_xi(
     Returns:
       0 on malformed input (a printed message names the problem),
       None after drawing, or (fig, axes) when show is None.
+
+    Raises:
+      ValueError when a panel has no free place for its label. Increase
+      figsize, reduce bintextsize or widen ylim.
     """
 
     if ylim is None:
@@ -1376,7 +1380,7 @@ def plot_C_gs_tomo_limber(
     lmin = 30,  # minimum multipole shown
     lmax = 1500,  # maximum multipole shown
     cmap = 'gist_rainbow',  # colormap for the parameter sweep
-    ylim = None,  # limits on the displayed vertical coordinate
+    ylim = None,  # factors on each panel's min and max; with a reference, limits
     linestyle = None,  # line styles for the curves
     linewidth = None,  # line widths for the curves
     legend = None,  # curve labels used in the legend
@@ -1807,7 +1811,7 @@ def plot_C_gg_tomo(
     lmin = 30,  # minimum multipole shown
     lmax = 1500,  # maximum multipole shown
     cmap = 'gist_rainbow',  # colormap for the parameter sweep
-    ylim = None,  # limits on the displayed vertical coordinate
+    ylim = None,  # factors on each panel's min and max; with a reference, limits
     linestyle = None,  # line styles for the curves
     linewidth = None,  # line widths for the curves
     legend = None,  # curve labels used in the legend
@@ -2222,7 +2226,7 @@ def plot_gammat_tomo_limber(
     marker = None,  # list of matplotlib markers cycled across curves
     linestyle = None,  # line styles for the curves
     linewidth = None,  # line widths for the curves
-    ylim = None,  # limits on the displayed vertical coordinate
+    ylim = None,  # factors on each panel's min and max; with a reference, limits
     cmap = 'gist_rainbow',  # colormap for the parameter sweep
     legend = None,  # curve labels used in the legend
     legendloc = None,  # None (the default) lays the legend right above the panels
@@ -2676,7 +2680,7 @@ def plot_wtheta_tomo(
     marker = None,  # list of matplotlib markers cycled across curves
     linestyle = None,  # line styles for the curves
     linewidth = None,  # line widths for the curves
-    ylim = None,  # limits on the displayed vertical coordinate
+    ylim = None,  # factors on each panel's min and max; with a reference, limits
     cmap = 'gist_rainbow',  # colormap for the parameter sweep
     legend = None,  # curve labels used in the legend
     legendloc = None,  # None (the default) lays the legend right above the panels

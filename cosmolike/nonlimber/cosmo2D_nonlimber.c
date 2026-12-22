@@ -1073,7 +1073,7 @@ void cfftlog_ells_p2(
 }
 
 // ---------------------------------------------------------------------------
-// Runtime switch of the nonlinear Kaiser terms (generic_interface.cpp
+// Runtime switch of the nonlinear Kaiser terms (Python name
 // init_nonlinear_kaiser_gg; yaml key nonlinear_kaiser). w_gg_tomo keys
 // its cache on the flag, so one process can flip it and get each vector
 // back bitwise. flag = 1 refuses include_HOD_GX = 1 (no RSD rows there).

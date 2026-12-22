@@ -1176,7 +1176,7 @@ def build_nonlimber_checks(u, ci, bias, likelihood):
           example = path of the CPL benchmark yaml, relative to the project's
                     tests folder.
           tatt    = True asks for TATT intrinsic alignment; this comparison
-                    runs with NLA only, so True fails the assertion below.
+                    runs with NLA only, so True raises ValueError.
 
         Returns:
           (info, point): the Cobaya input dictionary without its sampler
@@ -1241,12 +1241,18 @@ def build_nonlimber_checks(u, ci, bias, likelihood):
 
 
     def test_svd_nonlinear_bias_white_noise_window():
-        """Split the SVD white-noise term at high k and recover ordinary clustering.
+        """Check that the SVD clustering window finishes with quadratic bias.
 
-        With nonzero quadratic bias, k_cut = 4 h/Mpc near the study cap,
-        this projection samples spherical Bessel functions far above the
-        turning point in their argument. Check both the spectrum near the cap
-        and the angular correlation that sums all retained multipoles.
+        At k_cut = 4 h/Mpc the white-noise correction evaluates spherical
+        Bessel functions far above their turning point. The spectra and the
+        angular correlation must be finite, and the ordinary prediction must
+        be unchanged afterwards.
+
+        For the SVD engine the C code computes the UV spectrum as full - IR.
+        The sum IR + UV = full of the spectra therefore holds by construction
+        and does not test the value of the correction. In the angular
+        correlation, only the Limber multipoles above the cap are split
+        independently.
         """
         import numpy as np
         from shared_test_units.projection_suites import W_GG_SCALE_CUT_PARTITION_RTOL
@@ -1267,7 +1273,7 @@ def build_nonlimber_checks(u, ci, bias, likelihood):
             center=center,
         )
         with model:
-            # Orders below 249 enter the Bessel table; 249-251 straddle the splice.
+            # Two orders below the splice at the cap, and three around it.
             cap = bias.STUDY_CAP
             ells = np.array([100., cap - 2., cap - 1., float(cap), cap + 1.])
             for observable in ("spectrum", "angular correlation"):
@@ -2575,7 +2581,7 @@ def vector_of(
     """Apply one setting and return the data vector of the loaded point.
 
     Arguments:
-      ci, like    = as in apply_setting.
+      ci, like    = as in apply_joint_setting.
       read_vector = zero-argument function returning the masked theory vector of
                     the state loaded in cosmolike.
       setting     = {"level", "cap", "gg_tol", "gs_tol", "boost"}.

@@ -1478,7 +1478,7 @@ void cluster_all_pairs_cov(
     const double* ell,       // multipoles [nell], each at least 2
     const int nnode,         // radial quadrature nodes
     const double* a,         // scale factors [nnode]
-    const double* distance,  // comoving distances [nnode] in c/H0
+    const double* distance,  // transverse distances f_K [nnode], in c/H0
     const double* dchi,      // radial weights [nnode] in c/H0
     const int nbase,         // galaxy and shear fields together
     const int nlens,         // galaxy fields at the start of base
@@ -1682,7 +1682,7 @@ static double selected_density(
 // lenses, as lens-type fields:
 //   window[0] = q_c b_c,  q_c = f_K^2 n_c/nbar_c,
 // window[1] (magnification) and window[2] (alignment) zero. q_c is the
-// normalized window of survey_cluster.selected_windows: integral q_c dchi
+// normalized window of forecast_cluster.selected_windows: integral q_c dchi
 // = 1 on the quadrature snapshot, whose number per steradian nbar_c the
 // caller passes for both snapshots, so the exact and matched terms see
 // the same windows. b_c is the selected bias of richness bin A.
@@ -1766,7 +1766,7 @@ static struct radial_cov* insert_clusters(
 //
 // Steps:
 //   1. nbar_c = sum_nodes f_K^2 n_c dchi on the quadrature snapshot, the
-//      normalization of survey_cluster.selected_windows;
+//      normalization of forecast_cluster.selected_windows;
 //   2. the joint quadrature and ln(chi) snapshots (insert_clusters);
 //   3. with include_rsd, the unbiased densities on the ln(chi) nodes:
 //      n_l H/H0 (W_gal) for lens l, q_c for cluster c;

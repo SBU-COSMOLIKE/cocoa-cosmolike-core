@@ -84,9 +84,10 @@ from .nonlimber_bias import quadratic_bias_center
 # records.
 #
 # main() exposes the steps as a command line (draw, projections, timing,
-# scores, apply, table, plot, ...), each writing its records into the run
-# folder so later steps and reruns reuse finished work instead of
-# recomputing it.
+# scores, apply, table, plot, ...). Each step writes its records into the run
+# folder, and later steps read them. A step that runs again computes its
+# results again, except a verified reference pair. run_end_to_end.sh skips the
+# steps that finished.
 
 
 LIMIT = CHI2_TOLERANCE
@@ -119,7 +120,11 @@ GRID_KEYS = (
 
 @dataclass(frozen=True)
 class Case:
-    """One Evaluate configuration and the saved covariance used to propose points."""
+    """One Evaluate configuration of the survey accuracy run.
+
+    reference and recenter are not read by any step: the points come from the
+    Fisher matrix that the run computes.
+    """
 
     example: int
     probe: str
@@ -1061,7 +1066,34 @@ def select(
     scores,  # MCMC candidates and matching post_ trials, focused rows first
     times,  # paired native and CAMB costs for MCMC candidates only
 ):
-    """Apply the focused requirement before considering broad-prior performance."""
+    """Choose the MCMC setting and the postprocessing setting of one probe.
+
+    Each list in scores holds Delta chi^2 against the finer prediction: 25
+    focused points first, then 25 broad points.
+
+      1. base = the first setting, in ladder order, below 0.2 at every focused
+         point.
+      2. selected = the last later setting that also passes, lowers the focused
+         or the broad median by at least 0.1, and is cheap: it adds less than
+         10% or less than 0.01 s to the CosmoLike time and to the CAMB time of
+         base. If there is none, selected = base.
+      3. post = the first post_ setting, from selected upwards, below 0.2 at
+         every focused and every broad point. If none passes every broad point,
+         post is the one with the smallest broad median among those that pass
+         every focused point.
+
+    Arguments:
+      scores = {setting: list of 50 Delta chi^2}, with the post_ trials.
+      times  = {setting: array [n,2]} of CosmoLike and CAMB seconds; no post_
+               trials.
+
+    Returns:
+      (base, selected, post), three setting names.
+
+    Raises:
+      ValueError for missing or nonfinite scores, or when no MCMC setting or no
+      post_ setting passes every focused point.
+    """
 
     # The focused bank sets the pass condition for the ordinary MCMC base.
     passing = []
@@ -2250,8 +2282,9 @@ def main(
 
     The project's driver script calls this with its own cases table.
     Each step reads the records earlier steps wrote into the run folder
-    and writes its own, so the steps can run in separate processes and
-    a finished step is never repeated.
+    and writes its own, so the steps can run in separate processes. A step
+    that runs again computes its results again; run_end_to_end.sh skips the
+    steps that finished.
 
     Returns:
       the process exit code (0 on success).
@@ -3502,11 +3535,15 @@ def prepare_fisher(
     label,  # key in tests/data_vector/accuracy_run.py CASES
     output,  # run-local benchmark YAML
 ):
-    """Resolve a fixed-dark-energy case and save its exact probe configuration."""
+    """Resolve one survey case and save its exact probe configuration.
+
+    The center is LambdaCDM. w and w0pwa are fixed at -1 unless the project sets
+    fisher_keep_dark_energy; they then stay sampled.
+    """
     from .freeze import checked_chains_file
 
     output = checked_chains_file(project, output)
-    # Fisher inputs must name a fixed-dark-energy case with its own pinned settings.
+    # The label must be a case of accuracy_run.py with its own pinned settings.
     cases_path = project / "tests/data_vector/accuracy_run.py"
     spec = importlib.util.spec_from_file_location("survey_accuracy_run", cases_path)
     if spec is None or spec.loader is None:

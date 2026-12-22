@@ -1096,8 +1096,8 @@ def direct_averages(
 
     The rule is one Gauss-Legendre panel over (0,pi), without the graded
     panels of reduced_averages. This slower reference is intended for
-    moderate k ratios, away from the very narrow high-k corner. Refinement
-    is checked rather than assumed.
+    moderate k ratios, away from the very narrow high-k corner. The
+    function does not test its own convergence: choose nquad high enough.
 
     Arguments: positive K,Q (first_k, second_k); scalar callable power(k);
         nquad nodes.

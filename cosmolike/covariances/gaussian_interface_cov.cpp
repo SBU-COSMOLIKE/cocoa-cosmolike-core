@@ -34,9 +34,9 @@ namespace cosmolike_interface {
 // Inputs are borrowed: C reads the caller's NumPy memory directly, without
 // a copy, and never writes to it.
 //
-// original_array_cov<T> checks dtype and C order before the typed
-// borrow; storage_cov rejects masked or unaligned arrays. Binding
-// noconvert() prevents an implicit copy or dtype conversion.
+// original_array_cov<T> refuses another dtype or memory order and never
+// copies; storage_cov rejects masked or unaligned arrays. noconvert()
+// has no effect on a py::object argument: it only documents this rule.
 //
 // Each output is a cov_array allocated in its binding and owned by Python
 // once returned.
@@ -54,8 +54,8 @@ namespace cosmolike_interface {
 //
 // - A typed read through a misaligned pointer is undefined behavior in
 //   C, even when the array is contiguous.
-// - A masked array passes the dtype and layout tests of noconvert(), but
-//   C would read the hidden values under its mask.
+// - A masked array passes the dtype and layout test of
+//   original_array_cov, but C would read the hidden values under its mask.
 void storage_cov(
     const py::array& values, // NumPy input array
     const char* name         // name for error messages
@@ -587,8 +587,8 @@ void bind_production_gaussian_cov(py::module_& module)
 {
   module.def("covariance_integration_rule", &covariance_integration_rule,
       "GSL Gauss-Legendre nodes and weights [2,nquad] on [-1,1]. "
-      "Supported ladder sizes only (stored through 1024 nodes, generated "
-      "above); see covariance_accuracy_profile.",
+      "nquad is 64, 96, 128, 256, 512, 1024, 2048, 4096 or 8192; see "
+      "cosmolike_notebook_utils.covariance.covariance_accuracy.",
       py::arg("nquad"));
 
   module.def("covariance_mask_pair_area", &covariance_mask_pair_area,
@@ -602,7 +602,11 @@ void bind_production_gaussian_cov(py::module_& module)
       py::arg("weight").noconvert());
 
   module.def("covariance_gaussian_wick", &covariance_gaussian_wick,
-      "Gaussian AB,CD covariance from AC,BD,AD,BC rows on consecutive ell.",
+      "Gaussian AB,CD covariance from AC,BD,AD,BC rows on consecutive ell. "
+      "cross_noise [4] holds the white noise of the same four pairs, in sr: "
+      "0 for two different fields, else 1/n (galaxies) or "
+      "sigma_component^2/n (sources), with sigma_component the rms of one "
+      "ellipticity component.",
       py::arg("cross_spectra").noconvert(), py::arg("cross_noise").noconvert(),
       py::arg("ell_min"), py::arg("fsky"),
       py::arg("include_noise_noise") = false);
@@ -617,7 +621,10 @@ void bind_production_gaussian_cov(py::module_& module)
       py::arg("ell_min"), py::arg("nell"));
 
   module.def("covariance_noise_pair", &covariance_noise_pair,
-      "Pure real-space count/shape noise for one angular-bin pair area.",
+      "Pure real-space count/shape noise for one angular-bin pair area. "
+      "noise_ab holds N_A and N_B in sr: 1/n for a galaxy catalog, "
+      "sigma_component^2/n for a source catalog, with sigma_component the "
+      "rms of one ellipticity component.",
       py::arg("probe_left"), py::arg("probe_right"),
       py::arg("fields").noconvert(), py::arg("noise_ab").noconvert(),
       py::arg("pair_area_sr2"));
@@ -923,11 +930,12 @@ void bind_production_gaussian_matrices_cov(py::module_& module)
   // Docstrings are raw string literals, R"doc( ... )doc": the text between
   // the delimiters is kept verbatim, line breaks and quotes included.
   //
-  // The sigma_e of the docstrings below is the ellipticity dispersion of
-  // one shear component (sigma_component), so a source entry of noise is
-  // sigma_component^2/n. gaussian_cov.c writes sigma_e^2 for the
-  // two-component sum, 2 sigma_component^2; halve a dispersion quoted in
-  // that convention before dividing by n.
+  // A source entry of noise is sigma_component^2/n, with n galaxies per
+  // steradian and sigma_component the rms of one ellipticity component.
+  //
+  // A paper can quote both components together,
+  // sigma_e^2 = 2 sigma_component^2. Then
+  // sigma_component = sigma_e/sqrt(2).
   module.def("covariance_gaussian_real",
       [](const py::object& raw_spectra, const py::object& raw_noise,
          const py::object& raw_rows, const py::object& raw_operators,
@@ -969,8 +977,11 @@ void bind_production_gaussian_matrices_cov(py::module_& module)
       R"doc(Compute a real-space Gaussian matrix from supplied field spectra.
 
 spectra[ell,field,field] contains signal in the observed-shear convention;
-noise[field] gives independent white shot/shape noise powers in steradians
-(1/n or sigma_e^2/n, with the number density n per steradian).
+noise[field] gives independent white noise powers in steradians, with n
+galaxies per steradian: 1/n for a galaxy field, sigma_component^2/n for a
+source field. sigma_component is the rms of one ellipticity component. If
+a paper quotes both components together, sigma_e^2 = 2 sigma_component^2,
+use sigma_component = sigma_e/sqrt(2).
 Optional b_spectra has the same axes and units as spectra and contains
 source-source BB signals, with galaxy rows/columns zero. EB and gB vanish
 by parity. The xi+/xi- BB signs are applied in C; pure noise is not doubled.
@@ -1018,7 +1029,11 @@ non-Gaussian covariance.
 
 spectra[ell,field,field] contains signal (the core-convention C_ell of
 the measured bandpowers) on consecutive integer multipoles starting at
-ell_min>=0. noise[field] is independent white shot/shape power.
+ell_min>=0. noise[field] gives independent white noise powers in
+steradians, with n galaxies per steradian: 1/n for a galaxy field,
+sigma_component^2/n for a source field. sigma_component is the rms of one
+ellipticity component. If a paper quotes both components together,
+sigma_e^2 = 2 sigma_component^2, use sigma_component = sigma_e/sqrt(2).
 pairs[observable,2] contains field IDs (A,B).
 operators[band,ell] supplies normalized band weights; the supplied bands
 may overlap. area_sr is the common survey area in steradians.

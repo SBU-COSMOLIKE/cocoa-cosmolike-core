@@ -97,17 +97,17 @@ arma::Mat<double> covariance_tree_averages_logk_cpp(
 // use_geometry is true, ratios, coeff_a and coeff_sum carry the shared
 // separation geometry and the grouped C kernel is used.
 arma::Mat<double> covariance_tree_averages_ratio_cpp(
-    const arma::Mat<double>& k,
-    const arma::Mat<double>& pk,
-    const arma::Col<double>& corner,
-    const arma::Col<double>& weight,
-    const double a,
-    const arma::Mat<double>& log10s,
-    const double shift,
-    const bool use_geometry,
-    const arma::Col<double>& ratios,
-    const arma::Mat<double>& coeff_a,
-    const arma::Mat<double>& coeff_sum
+    const arma::Mat<double>& k,      // [2,npair], positive K and Q
+    const arma::Mat<double>& pk,     // [2,npair], matching linear power
+    const arma::Col<double>& corner, // [nangle], stable 1+cos(theta)
+    const arma::Col<double>& weight, // [nangle], normalized weights
+    const double a,                  // scale factor of the shell
+    const arma::Mat<double>& log10s, // [nk,nangle], log10(|K+Q|/K)
+    const double shift,              // log10 offset, 0 for physical k
+    const bool use_geometry,         // true: use the three arrays below
+    const arma::Col<double>& ratios, // [nk], Q/K
+    const arma::Mat<double>& coeff_a,  // [nk,nangle], A = F2(k+q,-q)
+    const arma::Mat<double>& coeff_sum // [nk,nangle], A+B, B = F2(k+q,-k)
   );
 
 // Planar tree-level averages <P>, <B_tree>, <T_tree> (tree_averages_cov):

@@ -61,8 +61,10 @@ logging.getLogger().setLevel(COBAYA_LOG_LEVEL)
 # worker subprocess runs at this count too (_run_isolated and the
 # comparison sweeps' child programs set it). The value is a string,
 # not a number: environment variables only carry text.
-# The count is the user's OMP_NUM_THREADS; four when it is unset. It must
-# be set before any native library is imported.
+# The count is the user's OMP_NUM_THREADS. start_cocoa.sh sets it to 1, which
+# the harness refuses: export 2 or more before Python starts. The value 4 is
+# used only when the variable is unset. It must be set before any native
+# library is imported.
 REQUIRED_OMP_THREADS = os.environ.get("OMP_NUM_THREADS", "4")
 
 # Accuracy checks accept any thread count. A timing run (a run that
@@ -91,9 +93,11 @@ TIMING_OMP_THREADS = str(min(5, _USABLE_CORES))
 # retain enough decimals to show changes below the bound.
 CHI2_TOLERANCE = 0.2
 
-# The full CAMB accuracy ladders refine the multipole sampling independently
-# of the global integration boost. Postprocessing starts at 2, and the
-# reference pair uses 4 and 5 to test convergence.
+# The CAMB accuracy ladders raise lAccuracyBoost separately from
+# AccuracyBoost. lAccuracyBoost sets how many multipoles CAMB keeps in the
+# Boltzmann hierarchy. It does not change the multipole sampling of the
+# output C_l (lSampleBoost). Postprocessing starts at 2, and the reference
+# pair uses 4 and 5 to test convergence.
 CAMB_ANGULAR_POST = 2.0
 CAMB_ANGULAR_FINE = 4.0
 CAMB_ANGULAR_ULTRA = 5.0
@@ -138,18 +142,19 @@ def nonlinear_tolerances(
 
 
 def post_angular_boost(
-    mcmc_angular,  # angular sampling multiplier from the ordinary CAMB configuration
+    mcmc_angular,  # lAccuracyBoost of the MCMC CAMB configuration
 ):
-    """Return a postprocessing angular step below the fine reference.
+    """Return the lAccuracyBoost of postprocessing, one step above the MCMC value.
 
     Arguments:
-      mcmc_angular = ordinary CAMB lAccuracyBoost, either 1 or 2.
+      mcmc_angular = lAccuracyBoost of the MCMC CAMB configuration, 1 or 2.
 
     Returns:
-      CAMB lAccuracyBoost 2 or 3, one step above ordinary sampling.
+      2 for an MCMC value of 1, and 3 for 2. Both are below the reference values
+      4 and 5.
 
     Raises:
-      ValueError if the ordinary multiplier is outside the supported ladder.
+      ValueError if mcmc_angular is neither 1 nor 2.
     """
     if type(mcmc_angular) not in (int, float) or mcmc_angular not in (1.0, 2.0):
         raise ValueError(
@@ -169,9 +174,12 @@ RACE_TOLERANCE = 1.0e-4
 # parameters in the frozen point; a name the configuration does not
 # sample is skipped (_ten_in_a_row_impl), so one table serves every
 # project. They stay inside the priors of the frozen configurations
-# (an out-of-prior point would evaluate to -inf and abort the test),
-# and they change the chi2 by orders of magnitude, so state leaked
-# from any of them would visibly move the final fiducial evaluation.
+# (an out-of-prior point would evaluate to -inf and abort the test).
+# An entry that changes a sampled parameter changes the chi2 by orders of
+# magnitude, so state leaked from it would visibly move the final fiducial
+# evaluation. An entry whose names are all fixed changes nothing: the
+# {"w", "w0pwa"} entry does nothing in a LambdaCDM configuration, and
+# "mnu" is fixed in the frozen configurations.
 RACE_PERTURBATIONS = [
     {"As_1e9": 1.95},
     {"As_1e9": 2.25},
@@ -200,7 +208,7 @@ HIGH_ACCURACY_CAMB_EXTRA_ARGS = {
     "dark_energy_model": "ppf",
     "accurate_massive_neutrino_transfers": False,
     "k_per_logint": 50,         # default 10
-    "kmax": 50.0,               # default 5.0-7.5
+    "kmax": 50.0,               # 10 in the frozen configurations
 }
 
 # ---- baryonic feedback methods (bfmt theory block) --------------------------
@@ -209,7 +217,7 @@ HIGH_ACCURACY_CAMB_EXTRA_ARGS = {
 # (label, theory-block options selecting it, fixed evaluation point
 # for its sampled parameters). The SP(k) points are pyspk's
 # documented examples; the emulator points are the fiducial values
-# quoted in the example yamls. test_accuracy_baryons.py evaluates
+# quoted in the example yamls. baryon_accuracy_suite (suites.py) evaluates
 # each method at the default and the pushed numerical settings.
 BARYON_METHODS = [
     (
@@ -228,9 +236,9 @@ BARYON_METHODS = [
     ),
     # pyspk's documented double-power-law example (epsilon 0.3,
     # alpha 1.1, beta 0.2, gamma 0.5) pushes fb outside SP(k)'s
-    # calibrated band at z >~ 1.4 (pyspk then returns NaN and the
-    # block falls back to unity per redshift): a check with that
-    # point would test the fallback, not the method. This point
+    # calibrated band at z >~ 1.4. pyspk then returns NaN and the
+    # block rejects the whole point, so a check with that point
+    # would only test the rejection, not the method. This point
     # matches the Akino relation's amplitude and mass slope at the
     # pivot and stays inside the band over the full z grid.
     (
@@ -1123,8 +1131,8 @@ def evaluate_chi2(
     Raises:
       RuntimeError when the model holds more than one likelihood
       (the -2*loglikes[0] extraction would then be ambiguous);
-      AssertionError when the chi2 is not finite, which is how an
-      out-of-prior or rejected point shows up.
+      AssertionError when the point lies outside a prior or a hard cut,
+      or when a theory block or the likelihood rejects it (chi2 not finite).
     """
     posterior = model.logposterior(point, cached=False)
     return _checked_chi2(posterior=posterior, point=point)
@@ -1176,8 +1184,8 @@ def _evaluate_cached(
       chi2 = -2 ln L of the single likelihood, as a plain float.
 
     Raises:
-      RuntimeError on more than one likelihood; AssertionError on a
-      non-finite chi2 (an out-of-prior or rejected point).
+      RuntimeError on more than one likelihood; AssertionError when the point
+      lies outside a prior or a hard cut, or when the chi2 is not finite.
     """
     posterior = model.logposterior(point, cached=True)
     return _checked_chi2(posterior=posterior, point=point)
@@ -2661,8 +2669,8 @@ def sigma8_window_model(
     Raises:
       ValueError when the yaml does not derive sigma8.
     """
-    # Nuisance parameters are fixed while the cosmology varies, isolating the sigma8
-    # window from survey nuisance draws.
+    # Leave the nuisance parameters out of this model: sigma8 does not depend on
+    # them, and the likelihood "one" does not read them.
     from copy import deepcopy
 
     from cobaya.yaml import yaml_load_file
@@ -2743,8 +2751,8 @@ def report_random_model(
     with v_high the stored high-accuracy vector of the point and
     v_default the vector at the default settings, both masked, and C
     the frozen covariance. The three printed parameters locate the
-    point inside the prior at a glance; the full point is
-    reproducible from RANDOM_MODEL_SEED + index.
+    point inside the prior at a glance. The full point is a row of the
+    arrays "names" and "values" in the stored reference of the example.
 
     Arguments:
       index     = the model counter, 0-based (printed 1-based).
@@ -2842,8 +2850,8 @@ def report_emul2_race(
 
     Returns:
       |tenth - fresh|, the printed difference. A value above
-      RACE_TOLERANCE is flagged as a possible race or state leak, but
-      nothing fails: the emulator checks only alert.
+      RACE_TOLERANCE is flagged as a possible race or state leak. This
+      function only prints. The calling test (small_suites.py) then fails.
     """
     delta = abs(tenth - fresh)
     # the a-if-else expression picks the note from the comparison

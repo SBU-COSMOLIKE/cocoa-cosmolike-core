@@ -803,7 +803,8 @@ GRID_SELECTED_PREFIX = {
 # candidate passes; the tables then show "none".
 GRID_NONE_SELECTED = "none"
 
-# The photo-z alternatives of Table 31, in the README's row order: the key
+# The photo-z alternatives of the table `photoz_conventions`, in the
+# README's row order: the key
 # in the record's delta_chi2 field and the row label.
 PHOTOZ_ALTERNATIVES = (
     ("linear", "linear"),
@@ -811,7 +812,8 @@ PHOTOZ_ALTERNATIVES = (
     ("Z_MID", "Z_MID"),
 )
 
-# The probes of Table 33, in the README's row order: the frozen example
+# The probes of the table `hmcode2020_vs_ee2`, in the README's row order:
+# the frozen example
 # whose record holds the probe (nonlinear_<example>.txt) and the row label.
 NONLINEAR_PROBES = (
     ("example1", "Cosmic shear"),
@@ -826,7 +828,8 @@ NONLINEAR_COLUMNS = (
     "delta_chi2_hmcode2020_feedback",
 )
 
-# The probes of Table 34, in the README's row order: the probe name the
+# The probes of the table `fastpt_grid_accuracy`, in the README's row order:
+# the probe name the
 # FAST-PT record writes in each entry's description and the row label.
 FASTPT_PROBES = (
     ("cosmic shear", "Cosmic shear"),
@@ -1309,7 +1312,8 @@ def table_fastpt_grids(records):
 
 
 def table_photoz_conventions(records):
-    """Write Table 31: the fit chi^2 of the default photo-z convention and the
+    """Write the table `photoz_conventions`: the fit chi^2 of the default
+    photo-z convention and the
     Delta chi^2 of each alternative from it.
 
     Record: data_vector/figures/photoz_conventions_example1.json, written
@@ -1476,7 +1480,7 @@ def read_nonlinear_record(
 
 
 def table_hmcode2020_vs_ee2(records):
-    """Write Table 33: the distance of each HMCode2020 prediction from EE2.
+    """Write the table `hmcode2020_vs_ee2`: the distance of HMCode2020 from EE2.
 
     Records: data_vector/figures/nonlinear_example1.txt (cosmic shear) and
     nonlinear_example2.txt (3x2pt), written by test_matter_power.py
@@ -1556,7 +1560,8 @@ def fastpt_entry_probe(
 
 
 def table_fastpt_grid_accuracy(records):
-    """Write Table 34: the largest distance of the Python FAST-PT from CFASTPT.
+    """Write the table `fastpt_grid_accuracy`: the largest distance of the
+    Python FAST-PT from CFASTPT.
 
     Record: data_vector/figures/fastpt_grid_comparison.json, written by
     test_fastpt.py (the CFASTPT versus FASTPT sweep) with the frozen

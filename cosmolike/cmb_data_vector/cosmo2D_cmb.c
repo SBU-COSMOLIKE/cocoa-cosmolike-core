@@ -402,8 +402,9 @@ double w_gk_tomo(
       fdiff2(cache[4], nuisance.random_galaxy_bias) ||
       fdiff2(cache[5], cmb.random) ||
       // redshift.random_shear: with magnification bias on, amax_lens
-      // (redshift_spline.c) ends the lens range at the source z_min,
-      // so a new source n(z) alone moves these integrals
+      // (redshift_spline.c) is amax_source, set by the source z_min
+      // capped at z = 0.01, so a new source n(z) alone can move these
+      // integrals
       fdiff2(cache[6], redshift.random_shear) ||
       cache[7] != (uint64_t) NSIZE)
   {
@@ -1348,9 +1349,10 @@ static struct {
 // - the values refill when any of cosmology.random,
 //   nuisance.random_photoz_clustering, redshift.random_clustering,
 //   Ntable.random, nuisance.random_galaxy_bias, redshift.random_shear
-//   (with magnification the source n(z) sets the lens range) or
-//   redshift.clustering_nbin change. The CMB configuration, gk factor
-//   and integration level also determine the values.
+//   (with magnification the source n(z), capped at z = 0.01, sets the
+//   lens range) or redshift.clustering_nbin change. The CMB
+//   configuration, gk factor and integration level also determine the
+//   values.
 //
 // Parameters:
 //   l  - multipole moment (continuous; outside the grid the lookup warns
@@ -1519,8 +1521,9 @@ double C_gk_tomo_limber(
       fdiff2(cache[3], Ntable.random) ||
       fdiff2(cache[4], nuisance.random_galaxy_bias) ||
       // redshift.random_shear: with magnification bias on, amax_lens
-      // (redshift_spline.c) ends the lens range at the source z_min,
-      // so a new source n(z) alone moves these integrals
+      // (redshift_spline.c) is amax_source, set by the source z_min
+      // capped at z = 0.01, so a new source n(z) alone can move these
+      // integrals
       fdiff2(cache[5], redshift.random_shear) ||
       cache[6] != (uint64_t) redshift.clustering_nbin)
   {

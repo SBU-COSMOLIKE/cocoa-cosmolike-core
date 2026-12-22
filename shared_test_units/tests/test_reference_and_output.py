@@ -1792,7 +1792,19 @@ def test_fresh_w0wa_run_never_reads_standalone_or_published_results(tmp_path):
 
 
 def test_w0wa_post_ladder_preserves_sampler_and_measures_raised_rung(tmp_path):
-    """A broad MCMC prediction cannot supply the raised angular post score."""
+    """Check the postprocessing settings built from the settings of the MCMC.
+
+    A ladder is a list of numerical settings (rungs), from cheap to accurate.
+    The sampler is the MCMC. Postprocessing computes the likelihood of the
+    finished chain again with a more accurate setting. Its lAccuracyBoost, the
+    number of multipoles in CAMB's Boltzmann hierarchy, is one step above that
+    of the MCMC: 1 becomes 2, and 2 becomes 3.
+
+    From "camb2" every postprocessing rung therefore has the value 3. "high" is
+    then equal to "mcmc_high" and is dropped. adjusted holds the names of the
+    rungs whose value changed. The MCMC rung with the same name has another
+    setting, so its saved prediction must not give the postprocessing score.
+    """
     class Study(W0waAccuracyDriver):
         LIMIT = 0.2
 
@@ -1837,6 +1849,8 @@ def test_w0wa_post_ladder_preserves_sampler_and_measures_raised_rung(tmp_path):
                  "post": "base", "post_candidate_settings": dict(ordinary_post),
                  "post_controls": dict(ordinary_post)["base"]}
     assert study.checked_post_setting(ladder, selection, 1.) == dict(ordinary_post)["base"]
+    # The postprocessing copy of "base" was scored with lAccuracyBoost 2. A record
+    # that says 2.5 or 3 does not describe the scored setting and is refused.
     for angular in (2.5, 3.):
         wrong = dict(selection, post_controls={"camb": {"lAccuracyBoost": angular}})
         with pytest.raises(ValueError, match="named trial"):
@@ -2152,9 +2166,10 @@ def test_freeze_preserves_ia_and_theory_settings(
     """Save a CAMB example and an emulator example, then read both files back.
 
     The frozen module's yaml snapshot must carry the example's
-    intrinsic-alignment choice (IA_model 1, the TATT model) and its full
-    theory block unchanged, for both a fully pinned CAMB example and an
-    emulated background provider. For CAMB, removing one pin
+    intrinsic-alignment choice (IA_model 1, the TATT model) and its theory
+    block, for both a fully pinned CAMB example and an emulated background
+    provider. The block is unchanged, except that the emulator's device is
+    always saved as "cpu". For CAMB, removing one pin
     (DoLateRadTruncation) must make a refreeze fail with an error naming
     the file and the key, and the existing archive must keep its bytes:
     a reference must never be replaced by one with fewer pins.
@@ -3383,7 +3398,8 @@ def test_reported_sigma8_zero_rows_and_accuracy_counts(capsys):
     Arguments:
       capsys = pytest capture of the printed report and errors.
     """
-    # Even a sample with no eligible rows needs an explicit count.
+    # Both samples have 25 scored points. The two lines that report 0 discarded
+    # points must not be shown.
     lines = [
         "Effective matched CAMB settings: {'halofit_version': 'mead2020'}",
         "e5_3x2pt camb: 2.8 s; 25 new points; 0 reused.",
@@ -4074,7 +4090,8 @@ def test_stage_five_costs(capsys):
     Arguments:
       capsys = pytest capture of the printed report and errors.
     """
-    # The displayed ratio uses the complete cost of the reference as its denominator.
+    # Each line gives the delta chi2, the CAMB + CosmoLike time and the CosmoLike
+    # time. Color codes surround some lines.
     lines = [
         "Target: {many parameters}",
         "\033[0m" * 3 + "ordinary: delta chi2 = 1.01547; "
@@ -4273,10 +4290,10 @@ def test_w0wa_table1_display(capsys):
 def test_w0wa_retime_titles_show_actual_ranks(capsys):
     """Check that the retiming headings state the caller's actual rank count.
 
-    The retiming step runs its timing on one rank across settings, and
-    the heading must say so with the rank count the caller supplied (9,
-    or the singular "1 MPI rank"), for each retiming variant. A
-    hard-coded count would misdescribe how a timing was taken.
+    The retiming step shares the points over the ranks. Each point stays
+    on one rank for all settings, so its times can be compared. The
+    heading must state the number of ranks of the caller (9, or the
+    singular "1 MPI rank"), for each retiming variant.
 
     Arguments:
       capsys = pytest capture of the printed report and errors.
@@ -4484,8 +4501,8 @@ def test_fiducial_failure_and_incomplete_results(capsys):
 def test_fastpt_counts_only_root_checks(capsys):
     """Check the FAST-PT counts when only rank zero checks the references.
 
-    Both ranks compute the same sweeps but only rank zero compares them
-    with the references, so its larger pytest summary (5 passed) is the
+    Each rank computes a part of every sweep. Only rank zero compares the
+    complete sweep with the references, so its larger pytest summary (5 passed) is the
     step's count and the helper rank's lines are noise. A failure must
     turn into a WARNING, and a run where rank zero's summary never
     arrived must read as incomplete, not as passing.
@@ -4766,7 +4783,7 @@ def table_cells(
 def engine_title(
     mode,  # "fisher", "fkem" or a key of SVD_RANKS
 ):
-    """Return the column title chosen by BiasStudy.configuration.
+    """Return the column title that the test expects for one mode.
 
     Arguments:
       mode = "fisher", "fkem" or a key of SVD_RANKS.

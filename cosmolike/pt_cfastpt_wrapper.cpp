@@ -304,13 +304,16 @@ void bind_pt_cfastpt(py::module_& module, bool interactive)
       &is_FPT_IA_from_python,
       "Ten IA templates from the active backend at many k, one a; "
       "scaled by D(a)^4, k in (c/H0)^-1 and P in (c/H0)^3. "
-      "Linear interpolation in ln k, zero outside the table range.");
+      "Linear interpolation in ln k, zero outside the table range. Each P "
+      "has shape (n, 1): use np.ravel(P) with a k of shape (n,).");
   bind_templates("FPT_bias_templates", &FPT_bias_templates_cpp,
       &is_FPT_bias_from_python,
-      "C-FAST-PT one-loop galaxy-bias templates the likelihood reads, at "
-      "many k, one a: dict with P_d1d2, P_d2d2, P_d1s2, P_d2s2, P_s2s2, "
-      "P_d1p3 (arrays like k) and sigma4, unsubtracted, scaled by D(a)^4; "
-      "k in (c/H0)^-1, P in (c/H0)^3; zero outside the table k range");
+      "One-loop galaxy-bias templates that the likelihood reads, from the "
+      "active backend (IA_code), at many k, one a: dict with P_d1d2, "
+      "P_d2d2, P_d1s2, P_d2s2, P_s2s2, P_d1p3 and sigma4, unsubtracted, "
+      "scaled by D(a)^4; k in (c/H0)^-1, P in (c/H0)^3; zero outside the "
+      "table k range. Each P has shape (n, 1): use np.ravel(P) with a k of "
+      "shape (n,).");
 }
 
 }  // namespace cosmolike_interface

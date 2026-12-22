@@ -21,8 +21,8 @@ checks: compute_matter_emulator_fisher evaluates five-point stencil
 derivatives and assembles F; matter_emulator_fisher_noise estimates,
 from the fourth difference of each stencil, how much apparent
 information numerical jitter adds to each column;
-compare_matter_emulator_fisher_accuracy compares those noise levels
-between the default and a refined setting;
+compare_matter_emulator_fisher_accuracy compares the figures of merit of
+a default and a refined setting, each at the steps h and h/2;
 sample_matter_emulator_fisher draws bounded parameter samples from the
 Fisher approximation; and plot_matter_emulator_fisher draws the
 contours and comparison panels. The saved archives let later runs
@@ -363,7 +363,8 @@ def compute_matter_emulator_fisher(
       output              = directory for derivatives, priors and bounded samples.
 
     Returns:
-      sample_matter_emulator_fisher's dictionary of weighted samples.
+      sample_matter_emulator_fisher's dictionary of weighted samples. None on
+      ranks other than zero, with sample=False, and in the single-step noise run.
       With screen_points, return only the assigned predictions and center
       metadata. The caller closes the model and gathers the predictions.
 
@@ -2499,7 +2500,7 @@ def _fom_accuracy_table(
     stage_rows,  # list of (stage, controls, shifts, settings file)
     stage_labels,  # {stage: printed name of the setting}
     tolerance,  # relative FoM tolerance
-    mcmc=None,  # None, or the "MCMC
+    mcmc=None,  # settings row of the MCMC example, or None
     physics=None,  # physical CAMB prescription shared by all accuracy rungs
 ):
     """Build fom_accuracy.tsv of the cheap test and its verdict.
@@ -2745,7 +2746,7 @@ def _fom_accuracy_table(
 def matter_emulator_fisher_noise(
     record,  # measured Fisher and stencil results
     reference=None,  # baseline Fisher results
-    complete=True,  # also evaluate the full noise diagnostics
+    complete=True,  # require a saved stencil or an analytic derivative per parameter
     single_step=False,  # use one finite-difference spacing
 ):
     """Score saved stencils using one full, default-accuracy Fisher matrix.
@@ -2921,18 +2922,35 @@ def matter_emulator_fisher_noise(
 
 
 def compare_matter_emulator_fisher_accuracy(
-    base,  # baseline Fisher results
-    refined,  # Fisher results at the refined settings
+    base,  # folder with the fisher.npz of the baseline setting
+    refined,  # folder with the fisher.npz of the refined setting
     tolerance=0.01,  # allowed fractional change in the figure of merit
     require_convergence=True,  # raise an error if the convergence criterion fails
 ):
-    """Require target-pair FoM stability in full h/h2 and accuracy comparisons.
+    """Compare the figure of merit (FoM) of two settings at the steps h and h/2.
 
-    This test's default tolerance is one percent, not a universal scientific
-    requirement. Priors, fiducial, data rows and covariance remain fixed.
-    A small fourth-difference estimate alone never passes this gate.
-    Return four FoMs per target, in target order. Each group contains
-    h and h/2 at the base accuracy, then h and h/2 at the refined one.
+    The tolerance of one percent belongs to this test. It is not a general
+    scientific requirement. Priors, fiducial, data rows and covariance stay
+    fixed. A small fourth-difference noise estimate alone does not pass.
+
+    Arguments:
+      base                = folder with the fisher.npz of the baseline setting.
+      refined             = folder with the fisher.npz of the refined setting.
+      tolerance           = largest allowed |fractional change| (default: 0.01).
+      require_convergence = True raises when a change exceeds the tolerance;
+                            False only reports it (default: True).
+
+    Returns:
+      array [4 * n_targets]: for each target pair, in target order,
+      FoM(base, h), FoM(base, h/2), FoM(refined, h), FoM(refined, h/2).
+
+    Raises:
+      ValueError for a tolerance that is not positive and finite, a FoM that
+      is not positive and finite, a shift that is not finite, or (with
+      require_convergence) a shift above the tolerance.
+
+    Side effects:
+      Writes fom_convergence.txt and fom_convergence_status.txt into refined.
     """
     from pathlib import Path
     import numpy as np
@@ -3195,6 +3213,13 @@ def sample_matter_emulator_fisher(
         ],
         dtype=int,
     )
+    # Split the parameters into u (the cosmological and zero-information
+    # parameters with finite bounds, drawn uniformly in their boxes) and c (the
+    # rest). For a fixed u, c is Gaussian: its covariance is F_cc^-1 and its
+    # mean is c0 - F_cc^-1 F_cu (u - u0). The weight of a draw of u is then
+    #     exp[-(u - u0)^T S (u - u0)/2],  S = F_uu - F_uc F_cc^-1 F_cu.
+    # S is the Schur complement: the Fisher matrix of u after marginalizing
+    # over c.
     conditional = np.array([i for i in range(len(names)) if i not in uniform], dtype=int)
     schur = fisher[np.ix_(uniform, uniform)].copy()
     if len(conditional):
@@ -3389,6 +3414,9 @@ def sample_matter_emulator_fisher(
     mass_spread = np.ptp(masses) / np.mean(masses) if 0.0 < np.mean(masses) else np.inf
     # Effective count alone is not a convergence test. Independent
     # scramblings must also agree on means, widths and normalization.
+    # The limits: at least min_effective effective rows per scramble, widths
+    # that agree within 20%, means within 0.25 of a width, total weights
+    # within 25%.
     sampling_valid = bool(
         np.all(diagnostics[:, 1] >= min_effective)
         and 0.2 >= width_spread and 0.25 >= mean_spread and 0.25 >= mass_spread,
@@ -3687,7 +3715,7 @@ def plot_matter_emulator_fisher(
     local_points_file=None,  # path to the saved local cosmological points
     local_distances_file=None,  # path to their saved prediction distances
     amplitude_max=3.5,  # upper plotting and integration bound on 10^9 A_s
-    omega_m_bounds=None,  # optional replacement for the recorded matter-density interval
+    omega_m_bounds=None,  # optional interval, intersected with the recorded one
     show=1,  # 1 (the default) saves the PNG and PDF and closes the figure
     pairs=None,  # --pairs text that adds columns to the default names
 ):
@@ -3835,9 +3863,8 @@ def plot_matter_emulator_fisher(
             raise ValueError("Every comparison must contain the displayed parameters.")
     if contours is None:
         if omega_m_bounds is None:
-            # The bounded Fisher archive records its own parameter intervals.
-            # Without them, display Omega_m over (0.2, 0.5), a window that
-            # contains the emulator-friendly comparison region.
+            # Display Omega_m over (0.2, 0.5) when the caller gives no interval.
+            # The contours use its overlap with the interval of the archive.
             omega_m_bounds = (0.2, 0.5)
         contours = _matter_emulator_contours(
             record,

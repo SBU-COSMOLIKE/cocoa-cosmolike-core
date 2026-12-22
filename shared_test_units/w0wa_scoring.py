@@ -754,7 +754,26 @@ class W0waAccuracyDriver(W0waAccuracyCore):
                              'candidate. Rerun the w0wa accuracy ladder.')
 
     def full_post_ladder(self, ladder, selected, mcmc_angular):
-        """Retain the ladder order with the postprocessing angular accuracy."""
+        """Return the postprocessing rungs, from the selected rung upwards.
+
+        Postprocessing must be more accurate than the chain that it corrects.
+        Each rung therefore gets an lAccuracyBoost (the number of multipoles in
+        CAMB's Boltzmann hierarchy) one step above the MCMC value: 1 becomes 2,
+        and 2 becomes 3. The MCMC value is the larger one of the example and the
+        selected rung. "high" always gets 3, below the 5 of the finer reference.
+        A rung that becomes equal to the rung before it is dropped.
+
+        Arguments:
+          ladder       = (name, setting) pairs of candidates().
+          selected     = name of the rung selected for the MCMC.
+          mcmc_angular = lAccuracyBoost of the example.
+
+        Returns:
+          (post_ladder, adjusted): the (name, setting) pairs in ladder order, and
+          the set of names whose setting changed here. Such a rung has the name
+          of an MCMC rung but another setting, so its distances need their own
+          predictions.
+        """
         start = [name for name, _ in ladder].index(selected)
         floor = post_angular_boost(
             max(mcmc_angular, ladder[start][1]['camb']['lAccuracyBoost']))

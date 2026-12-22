@@ -2584,7 +2584,8 @@ def build_wrappers(ci):
 
     def test_wrapper_rejects_invalid_shapes_and_fields():
         """Reject malformed notebook arrays before the C calculation."""
-        # Invalid dimensions and fields must be rejected before the C call.
+        # The refusal ends the process with status 1, so assert_aborts runs
+        # each call in a child process.
         (
             spectra,
             noise,

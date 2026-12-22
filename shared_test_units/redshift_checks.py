@@ -7,7 +7,8 @@ How to read this file
 ---------------------
 Start with compare_histogram_reconstructions to see how the same redshift
 histogram can produce different predictions. compare_akima_preparation
-varies the density of the interpolation grid at fixed covariance.
+changes the preparation factor (3, 5 or 7) at fixed covariance. The factor
+changes the smooth n(z) that the code builds from the histogram.
 calculate saves the predictions. compare_saved measures their difference
 with that covariance, and audit_and_plot draws the comparison.
 For a result that depends on the order of calls, start at build_nz_cache_tests.
@@ -1136,9 +1137,9 @@ def main(
 # analytic linear density.
 #
 # Each project's tests/data_vector/test_nz_cache_roundtrip.py is a thin
-# stub. It resolves its compiled interface and binds the three common
-# cache checks returned by build_nz_cache_tests. DESI and DES Y6 also bind
-# the sample-node check.
+# stub. It resolves its compiled interface and binds the four common checks
+# returned by build_nz_cache_tests: post_load_boost, zmid_convention,
+# reconstruction and interpolant. The other entries are optional.
 
 
 # How many trailing entries of _state() hold fiducial means (two lens
@@ -1263,10 +1264,12 @@ def build_nz_cache_tests(ci):
     each to a module-level name, which is how pytest collects them:
 
         _suite = build_nz_cache_tests(ci)
+        test_post_load_boost = _suite["post_load_boost"]
         test_zmid_convention_round_trip = _suite["zmid_convention"]
-        test_density_at_sample_nodes = _suite["sample_nodes"]
         test_reconstruction_round_trip = _suite["reconstruction"]
         test_interpolant_round_trip = _suite["interpolant"]
+        # optional
+        test_density_at_sample_nodes = _suite["sample_nodes"]
         test_histogram_reader_refinement = _suite["histogram_refinement"]
     """
 

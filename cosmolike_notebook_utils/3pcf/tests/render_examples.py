@@ -1,4 +1,4 @@
-"""Render each plotting family from declared arrays without running C physics.
+"""Render the supplied-array figure families without running C physics.
 
 Three declared sources answer different questions: the public simulated
 DES Y3 (Dark Energy Survey year 3) inputs, saved kernels of the original

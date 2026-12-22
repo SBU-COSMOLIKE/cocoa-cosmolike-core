@@ -1386,10 +1386,10 @@ static void hod_tables(void)
   // Refill: cosmology, Ntable, the HOD, the clustering n(z), the lens
   // photo-z or the source n(z) changed. The source n(z) enters through
   // the a grid only: with magnification bias on, amax_lens
-  // (redshift_spline.c) is the source edge 1/(1 + max(shear zmin_all,
-  // 0.001)), so a new source n(z) moves the range p_gm and p_gg read
-  // ngal and bgal on. The source photo-z shifts do not enter (amin_lens
-  // and amax_lens never read them).
+  // (redshift_spline.c) is 1/(1 + min(max(shear zmin_all, 0.001), 0.01)),
+  // so a new source n(z) can move the range p_gm and p_gg read ngal and
+  // bgal on. The source photo-z shifts do not enter (amin_lens and
+  // amax_lens never read them).
   if (rebuilt || fdiff2(hod_.cache[0], cosmology.random) ||
       fdiff2(hod_.cache[1], Ntable.random) ||
       fdiff2(hod_.cache[2], nuisance.random_galaxy_bias) ||
@@ -1408,9 +1408,9 @@ static void hod_tables(void)
     //
     // Two effects move the lens ranges (redshift_spline.c) past the
     // clustering table's [1/(1 + zmax_all), 1/(1 + zmin_all)]:
-    //   - magnification bias (gbmag != 0) widens amax_lens to the source
-    //     edge 1/(1 + max(shear zmin_all, 0.001)). DES Y3: the lens n(z)
-    //     starts at z = 0.005 and the source n(z) at z = 0, so every
+    //   - magnification bias (gbmag != 0) widens amax_lens to
+    //     1/(1 + min(max(shear zmin_all, 0.001), 0.01)). DES Y3: the lens
+    //     n(z) starts at z = 0.005 and the source n(z) at z = 0, so every
     //     bin's range ends at a = 1/1.001 = 0.999, past 1/1.005 = 0.995;
     //   - the lens photo-z shift and stretch move both ends: a bin whose
     //     n(z) reaches the table's top extends past 1/(1 + zmax_all) once
@@ -2009,7 +2009,8 @@ void ln_k_spline_upsample(
 //     - nuisance.random_galaxy_bias (HOD, gc, and the magnification bias
 //       that widens amax_lens)
 //     - redshift.random_clustering, nuisance.random_photoz_clustering
-//     - redshift.random_shear (the source n(z) edge amax_lens widens to)
+//     - redshift.random_shear (with magnification amax_lens is
+//       amax_source, set by the source z_min capped at z = 0.01)
 //     - any rebuild of the allocation block
 //
 //   The per-bin a ranges (amin_lens, amax_lens: they move with the lens
@@ -2175,8 +2176,9 @@ double p_gm(
     // a grid of bin l over its lens range, node i at lim[l][0] + i
     // lim[l][2], both ends included. Set at every refill, not in the
     // rebuild block: the range moves with the lens photo-z shift and
-    // stretch, and amax_lens widens to the source n(z)'s lower edge
-    // when magnification bias is on (the redshift.random_shear tag)
+    // stretch, and amax_lens widens to amax_source (the source z_min
+    // capped at z = 0.01) when magnification bias is on (the
+    // redshift.random_shear tag)
     for (int l=0; l<nbin; l++) {
       lim[l][0] = amin_lens(l);
       lim[l][1] = amax_lens(l);
@@ -2763,8 +2765,9 @@ double p_gg(
     // a grid of bin l over its lens range, node i at lim[l][0] + i
     // lim[l][2], both ends included. Set at every refill, not in the
     // rebuild block: the range moves with the lens photo-z shift and
-    // stretch, and amax_lens widens to the source n(z)'s lower edge
-    // when magnification bias is on (the redshift.random_shear tag)
+    // stretch, and amax_lens widens to amax_source (the source z_min
+    // capped at z = 0.01) when magnification bias is on (the
+    // redshift.random_shear tag)
     for (int l=0; l<nbin; l++) {
       lim[l][0] = amin_lens(l);
       lim[l][1] = amax_lens(l);

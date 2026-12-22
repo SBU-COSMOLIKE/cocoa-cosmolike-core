@@ -236,9 +236,14 @@ const char* derived_tidal_bias_error(const vector& B2)
 // for every bin whose b2 or derived bs2 changed
 // (fdiff on each), so a change of b1 alone still updates bs2.
 //
+// For the global b1 laws (codes 3 and 4) the stored amplitude is 0
+// (tidal_amplitude above): there only gbs2 can evaluate b1(z), and with
+// the one-loop terms off nothing reads the stored value.
+//
 // Cache invalidation:
-// bumps nuisance.random_galaxy_bias when any b2 or bs2
-// changed; unchanged input leaves the key alone.
+// bumps nuisance.random_galaxy_bias when any b2 or bs2 changed, and when
+// the previous bs2 was free (nuisance.bs2_is_free): the derived and the
+// free tidal bias permit different later changes of the b1 law.
 //
 // Validation: clustering_nbin set, both inputs of that size, finite
 // entries, else critical() + exit(1).
@@ -442,8 +447,10 @@ void set_nuisance_bias_fastpt(
 // those terms would silently drop a free tidal bias.
 //
 // Cache invalidation:
-// bumps nuisance.random_galaxy_bias when any b2 or bs2 changed;
-// unchanged input leaves the key alone.
+// bumps nuisance.random_galaxy_bias when any b2 or bs2 changed, and when
+// the previous bs2 was derived (nuisance.bs2_is_free was 0): the free
+// and the derived tidal bias permit different later changes of the b1
+// law.
 //
 // Validation: clustering_nbin set, both inputs of that size, finite
 // entries, a per-bin tidal model, and no bs2 without b2, else exit(1).

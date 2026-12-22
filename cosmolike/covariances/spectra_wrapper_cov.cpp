@@ -19,8 +19,10 @@
 #include "nongaussian_cov.h"
 #include "spectra_cov.h"
 
-// Abort on invalid input like the data-vector layer: print through
-// the shared logger, then end the process. No C++ exceptions.
+// Invalid input goes through fail_interactive (interactive_failure.hpp):
+// a project module logs the message and exits with status 1, and the pip
+// module _cosmolike_core raises a Python ValueError. The C kernels keep
+// their own fatal checks, which stop the process in both builds.
 using spdlog::critical;
 using std::exit;
 namespace py = pybind11;
@@ -36,7 +38,8 @@ namespace cosmolike_interface {
 //
 // The wrapper checks them and the initialized state, then calls the
 // shared C spectrum routines, the same ones that the production interface
-// calls. Checks print through the shared logger and end the process.
+// calls. Checks report invalid input through fail_interactive (the note
+// at the top of this file).
 //
 // CARMA exports each result as a self-contained NumPy array whose memory
 // stays valid across later calls. Core units: distances in c/H0,
@@ -118,9 +121,9 @@ py::dict covariance_limber_spectra_cpp(
     const int nonlimber_lowrank_rank // 0: FKEM; 1..16: SVD nonlinear gg
   )
 {
-  // Check the inputs before any allocation or C call. Both routes stop
-  // the process (critical + exit); checking here names the offending
-  // argument before any partial C computation.
+  // Check the inputs before any allocation or C call, through
+  // fail_interactive; checking here names the offending argument before
+  // any partial C computation.
   //
   // Flat geometry is not tested here: radial_inputs_cov itself stops the
   // process for a curved cosmology.
@@ -465,8 +468,9 @@ void bind_covariance_spectra_notebook(py::module_& module)
 
 Arguments:
     ell: float64 1D multipoles >= 1; integer below a non-Limber cutoff.
-    a_edges: float64 increasing panel edges inside (0,1). Include the
-        full source/lens support and the foreground to a close to 1.
+    a_edges: float64 increasing panel edges, from a >= 1/41 (redshift 40,
+        where the core tables start) to below 1. Include the full
+        source/lens support and the foreground to a close to 1.
     nquad: nodes per panel from 64,96,128,256,512,1024,2048,4096,8192.
     nwindow: uniform-a nodes for covariance-owned lensing efficiencies.
     include_ia: include the intrinsic-alignment (IA) spectra of the
@@ -475,7 +479,9 @@ Arguments:
     include_rsd: use the same lens RSD window in every spectrum: the
         linear redshift-space (Kaiser) term, in which infall toward
         overdensities shifts observed redshifts. The core's alpha_2 k^2
-        counterterm (galpha2, bias.c) is not part of these spectra.
+        counterterm (galpha2, bias.c) is not part of these spectra: with
+        include_rsd=True the process stops if a lens bin has a nonzero
+        alpha_2.
     linear: use linear total-matter P instead of the current Pdelta mode.
     nonlimber_lmax: 0 keeps Limber; >=2 corrects all galaxy-galaxy (gg)
         and galaxy-shear (gs) pairs through that integer multipole.
@@ -491,8 +497,9 @@ Arguments:
     nonlimber_lowrank_rank: 0 keeps FKEM for gg, the non-Limber method of
         Fang et al. (2020), arXiv:1911.11947; 1..16 uses a rank-limited
         nonlinear SVD projection for every lens-lens pair at integer ell
-        from 2 through nonlimber_lmax. Requires nonlinear power, positive
-        nonlimber_lmax, and zero one-loop bias, RSD and lens magnification.
+        from 2 through nonlimber_lmax. Requires linear=False,
+        nonlimber_lmax>=2, include_oneloop=False, include_rsd=False and
+        zero lens magnification.
         Galaxy-shear and source-source spectra retain their existing models.
 
 Returns a dict of new, self-contained NumPy arrays whose memory stays

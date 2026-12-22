@@ -724,6 +724,9 @@ The search scores the candidates of each probe at its focused points
 and at the broad points, against the reference of the native
 integration check. The reports `cost_shear.txt` and `cost_3x2pt.txt`
 record the native likelihood costs, in `chains/native_integration/`.
+A survey with a joint Fisher reference (DES Y3) scores its joint draws
+against the reference `(7, 1, 1, 1)` and writes `cost_example1.txt` and
+`cost_example2.txt`.
 
 **Step :four:**: Measure the broad-point errors and native costs of
 every candidate.
@@ -919,8 +922,8 @@ Each angular spectrum switches from FKEM to Limber at some multipole,
 and two criteria decide where:
 
 - **`lmax_nonlimber`**, written $`\ell_{\max,\rm NL}`$ in equations: the
-  largest multipole at which the non-Limber calculation is ever used.
-  Every multipole above it uses Limber.
+  first multipole that always uses Limber. The non-Limber calculation
+  can cover only the multipoles below it.
 - **The early exits**, `nonlimber_tolerance_gg` (clustering) and
   `nonlimber_tolerance_gs` (galaxy–galaxy lensing): below
   $`\ell_{\max,\rm NL}`$, the code computes the multipoles in blocks of
@@ -997,7 +1000,7 @@ separate: FKEM computes them only in Limber, the low-rank engine with
 the exact projection, up to its rank truncation.
 
 **At the fiducial.** The engine switch computes the NLA fiducial of
-3×2pt or of the joint probe twice: with FKEM, up to `lmax_nonlimber`,
+3×2pt or of the joint probe twice: with FKEM, below `lmax_nonlimber`,
 and with the low-rank engine, up to its own limit
 `nonlimber_lowrank_lmax`. The project guide gives both values; when they
 are equal, the distance measures the engines alone.
@@ -1864,7 +1867,7 @@ structure, so the check raises these settings again. Each candidate of
 its ladder adds one family of settings to the candidate before it:
 
 1. non-Limber early exits off: galaxy clustering and galaxy–galaxy
-   lensing use the exact projection up to `lmax_nonlimber`, with no
+   lensing use the exact projection below `lmax_nonlimber`, with no
    early hand-over to the Limber approximation;
 2. non-Limber $`\ell_{\max}`$: a higher `lmax_nonlimber`, so the exact
    projection covers more multipoles;
@@ -2808,9 +2811,9 @@ python -m pytest -s -v projects/${COCOA_PROJECT:?}/tests/data_vector/test_projec
 
 Interactive work, a notebook for example, changes settings on an already
 initialized likelihood instead of restarting Python. Each sequence
-compares the result with a new process that saw only the final settings,
-bit for bit, and a change the loaded data layout cannot follow must stop
-with a message that names the required reinitialization ([Setting
+compares the result, bit for bit, with a new process that applies the
+same changes at once. A change the loaded data layout cannot follow must
+stop with a message that names the required reinitialization ([Setting
 sequences](../README.md#dv_sequences)).
 
 The ownership check switches loaded survey data, angular bins, baryon
@@ -2943,8 +2946,9 @@ python projects/${COCOA_PROJECT:?}/tests/data_vector/generate_photoz_convention_
 The command builds four NLA cosmic-shear models at the same frozen
 fiducial: the default reading, the sample-point (`Z_MID`) reading,
 linear interpolation and Steffen interpolation. Each panel compares one
-pair of source bins with the default prediction. The command saves no
-prediction vector, so each figure run evaluates the models again.
+pair of source bins with the default prediction. The command saves the
+vectors in `photoz_conventions_*.npz`. It does not read this file back, so
+each figure run evaluates the models again.
 
 **Step :four:**: Run the redshift-table state checks on synthetic
 histograms.
@@ -4297,8 +4301,9 @@ The other terms are shared.
   ([arXiv:1911.11947](https://arxiv.org/abs/1911.11947)), explained in
   [The non-Limber checks](#survey_nonlimber).
 - **`lmax_nonlimber`, early exit**: `lmax_nonlimber`, also written
-  $`\ell_{\max,\rm NL}`$, is the largest multipole of the non-Limber
-  calculation. Below it, the non-Limber calculation of a lens bin or a
+  $`\ell_{\max,\rm NL}`$, is the first multipole that always uses Limber;
+  the non-Limber calculation can cover only the multipoles below it.
+  There, the non-Limber calculation of a lens bin or a
   lens–source pair stops once it agrees with Limber within a tolerance
   (`nonlimber_tolerance_gg`, `nonlimber_tolerance_gs`)
   ([The non-Limber to Limber transition](#survey_transition)).
@@ -4881,6 +4886,11 @@ To repeat a finished step:
 3. Source `run_end_to_end.sh --resume RUN_FOLDER` again, with the
    threads and the project of
    [Running the end-to-end tests](#dv_end_to_end).
+
+Exception: an `apply_*` step writes the selected settings into the yaml
+copies of the run. An `accuracy_*` step that runs again after it would start
+from those settings. To repeat such a selection, start a new run. This holds
+for the survey projects with `run_numerical_accuracy.sh`.
 
 A failed setup step stops the run; fix its cause before the resume. A
 failed test is recorded in `summary.txt`, and the run continued past it.

@@ -42,7 +42,7 @@ write_baseline_yamls() checks this for every copy before it writes any
 file (identity_problems).
 
 Working copies of a test run. A run of the end-to-end script copies
-tests/baseline_yamls/ into its run folder (chains/mpi_accuracy/<run>/
+tests/baseline_yamls/ into its run folder (chains/data_vector_tests/<run>/
 yamls/) and names that folder in the environment variable
 COCOA_TEST_YAMLS. Every reader of an example then takes its file from
 yaml_folder(): the working copies when the variable is set, the
@@ -322,7 +322,7 @@ def stable_path(
 
     RUN/yamls/<relative> becomes <tests>/baseline_yamls/<relative> and
     RUN/tests/<relative> becomes <tests>/<relative>, with <tests> the
-    project's tests/ folder (RUN is chains/mpi_accuracy/<run>/ of the
+    project's tests/ folder (RUN is chains/data_vector_tests/<run>/ of the
     project); any other path is returned as it is. Records and receipts
     write labels from this, so they do not name a job folder and do not
     change from one run to the next. The bytes are always read from the

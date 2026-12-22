@@ -266,7 +266,7 @@ def photoz_conventions_suite(
     bound example under the five settings of its sweep in one process, measures
     each alternative's delta chi2 = delta^T C^-1 delta against the
     default vector, and asserts the dead-flag floors, the frozen
-    reference, and the bitwise round trip back to the default.
+    reference, and the round trip to nine printed digits back to the default.
     Running everything in one process is the point: the n(z) caches
     inside the compiled interface must notice a runtime flag change
     and rebuild.
@@ -453,9 +453,9 @@ def photoz_conventions_suite(
                 u.CHI2_TOLERANCE,
             )
 
-            # round trip: after all the flips, the default settings
-            # must reproduce the first vector identically: the cache
-            # rebuilt back to the same state
+            # round trip: after all the flips, the default settings must
+            # reproduce the first vector. Both come from files printed with
+            # nine significant digits, so the comparison has that precision.
             _, dv_return = results[settings[-1][0]]
             self.assertTrue(
                 np.array_equal(dv_return, dv_default),
@@ -777,7 +777,7 @@ def lowrank_gg_suite(
     floor=1.0e-8,  # the dead-flag floor on the delta chi2
     example="example2",  # the key of u.EXAMPLES the sweep evaluates
     default=0,  # the project's nonlimber_lowrank_gg default
-    overrides=None,  # optional {likelihood key: value} applied to all three builds, e.g
+    overrides=None,  # optional {likelihood key: value} applied to all three builds
 ):
     """Build one FKEM-vs-low-rank-SVD clustering class.
 
@@ -1065,7 +1065,7 @@ def nonlimber_tolerance_suite(
     u,  # the project's cocoa_test_utils module
     name,  # the class name to build
     example,  # key of the configuration in u.EXAMPLES
-    bias_parameter,  # the sampled linear-bias parameter of the highest lens bin, e.g
+    bias_parameter,  # the sampled linear-bias parameter of the highest lens bin
     expected_defaults,  # expected numerical settings in the likelihood
     change_bound=None,  # upper bound of the real-space delta^T C^-1 delta of test 3
     noise_bound=None,  # upper bound of sigma at tolerance 0 and the production cap
@@ -1497,7 +1497,7 @@ def nonlimber_tolerance_suite(
             cls,
             engine,  # projection implementation evaluated at this tolerance
             lmax,  # largest multipole computed by the projection
-            tolerance,  # the pair (gg_tol, gs_tol), e.g
+            tolerance,  # the pair (gg_tol, gs_tol), for example (0.001, 0.001)
         ):
             """Measure sigma of the three columns at one setting.
 
@@ -2069,7 +2069,7 @@ def nonlimber_tolerance_suite(
                 rows.append((f"SVD cap {lmax}", svd[lmax]))
             self._noise_table(rows)
 
-            # Compare each cap's noise with the allowed SVD floor.
+            # The SVD noise may exceed the FKEM noise by at most svd_margin.
             for lmax in NONLIMBER_TOL_SVD_LMAX:
                 for column in columns:
                     value = svd[lmax]["sigma"][column]
@@ -2176,7 +2176,8 @@ def nonlimber_tolerance_suite(
             The nonzero setting is the core defaults.
             """
 
-            # Use the resolved production settings as the reference for this check.
+            # Scale the core default tolerances. The production integration
+            # settings stay fixed while the boost changes.
             production = self.production
             settings = NONLIMBER_TOL_CORE_DEFAULTS
             rows = []
@@ -2563,8 +2564,10 @@ def w_gg_scale_cut_suite(
       1. window off, the driver against the data vector's w_gg_tomo:
          bit for bit on the Limber path, within
          W_GG_SCALE_CUT_NONLIMBER_RTOL on the non-Limber engines;
-      2. w_IR (keep_ir = 1) plus an independently computed w_UV
-         (keep_ir = 0) equals w to W_GG_SCALE_CUT_PARTITION_RTOL;
+      2. w_IR (keep_ir = 1) plus w_UV (keep_ir = 0) equals w to
+         W_GG_SCALE_CUT_PARTITION_RTOL. Limber and FKEM compute w_UV
+         independently. SVD computes it below the cap as w - w_IR, so
+         there the sum tests only the bookkeeping;
       4. at 20 h/Mpc the UV fractions and cut mask match the survey's
          expected bins. If any are excluded, also check that all bins
          pass at 1000 h/Mpc;
@@ -3005,7 +3008,7 @@ def _ss_gs_scale_cut_kmax():
 
 def _source_bin_values(
     values,  # {parameter name: value}
-    suffix,  # the name part before the bin number, e.g
+    suffix,  # the name part before the bin number, for example "_DZ_S"
     nbin,  # the number of source bins
 ):
     """One nuisance value per source bin, read from a parameter table.
@@ -4052,7 +4055,9 @@ def pair_quadrature_suite(
             level,  # integration accuracy level being tested
         ):
             """Assert the Fisher tolerances at one level."""
-            # Both pair-block error and off-band leakage must meet the Fisher bound.
+            # The delta chi2 of the pair block, and the largest shift of one band in
+            # units of its error, must meet the Fisher limits. The change outside
+            # the block is printed only.
             self.assertLess(
                 scores[level][1],
                 PAIR_QUADRATURE_FISHER_DCHI2,

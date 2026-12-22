@@ -347,8 +347,9 @@ bins are narrow and the angular bins reach large separations, so at low
 multipoles $`w_{cc}`$ and $`w_{cg}`$ can need the exact projection.
 
 `init_cluster_adopt_limber(adopt_limber_cc, adopt_limber_cg)` selects the
-route of each statistic: 1 is Limber at every multipole (the default for
-both), 0 is the non-Limber route below the switching multipole
+route of each statistic in the data vector: 1 is Limber at every multipole
+(the default for both), 0 is the non-Limber route below the switching
+multipole
 `Ntable.LMAX_NOLIMBER`. The non-Limber route uses the split of
 [Fang et al. 2020](https://arxiv.org/abs/1911.11947) (FKEM), the design
 of the galaxy spectra in [nonlimber/](../nonlimber/README.md):

@@ -17,8 +17,10 @@
 #include "nongaussian_cov.h"
 #include "spectra_cov.h"
 
-// Abort on invalid input like the data-vector layer: print through
-// the shared logger, then end the process. No C++ exceptions.
+// Invalid input goes through fail_interactive (interactive_failure.hpp):
+// a project module logs the message and exits with status 1, and the pip
+// module _cosmolike_core raises a Python ValueError. The C kernels keep
+// their own fatal checks, which stop the process in both builds.
 using spdlog::critical;
 using std::exit;
 namespace py = pybind11;
@@ -37,8 +39,8 @@ namespace cosmolike_interface {
 //
 // The wrapper checks it and copies it into contiguous C rows; the shared
 // C routine does every integral; CARMA exports the result as a
-// self-contained NumPy array. Checks print through the shared logger and
-// end the process.
+// self-contained NumPy array. Checks report invalid input through
+// fail_interactive (the note at the top of this file).
 //
 // Several wrappers read the initialized linear power, growth and halo
 // tables, and check first that those tables exist. Core units: distances
@@ -463,7 +465,7 @@ arma::Mat<double> covariance_power_logk_cpp(
 //
 // The npair x nangle power table never exists in full:
 // tree_averages_logk_cov (covariances/spectra_cov.c) runs one fused
-// OpenMP team with two angle rows per worker.
+// OpenMP team with four angle rows per worker.
 //
 // log10s is the run-constant [npair,nangle] base-10 log of the internal
 // momenta and shift is -log10(f_K); the result is an arma::Mat [3,npair]
@@ -578,17 +580,17 @@ arma::Mat<double> covariance_tree_averages_logk_cpp(
 // C rows so neither the caller's NumPy storage nor the axis order is
 // changed. Both routes invoke the same numerical kernel.
 arma::Mat<double> covariance_tree_averages_ratio_cpp(
-    const arma::Mat<double>& k,
-    const arma::Mat<double>& pk,
-    const arma::Col<double>& corner,
-    const arma::Col<double>& weight,
-    const double a,
-    const arma::Mat<double>& log10s,
-    const double shift,
-    const bool use_geometry,
-    const arma::Col<double>& ratios,
-    const arma::Mat<double>& coeff_a,
-    const arma::Mat<double>& coeff_sum
+    const arma::Mat<double>& k,      // [2,npair], positive K and Q
+    const arma::Mat<double>& pk,     // [2,npair], matching linear power
+    const arma::Col<double>& corner, // [nangle], stable 1+cos(theta)
+    const arma::Col<double>& weight, // [nangle], normalized weights
+    const double a,                  // scale factor of the shell
+    const arma::Mat<double>& log10s, // [nk,nangle], log10(|K+Q|/K)
+    const double shift,              // log10 offset, 0 for physical k
+    const bool use_geometry,         // true: use the three arrays below
+    const arma::Col<double>& ratios, // [nk], Q/K
+    const arma::Mat<double>& coeff_a,  // [nk,nangle], A = F2(k+q,-q)
+    const arma::Mat<double>& coeff_sum // [nk,nangle], A+B, B = F2(k+q,-k)
   )
 {
   constexpr const char* caller = "covariance_tree_averages_ratio_cpp";
@@ -990,8 +992,8 @@ arma::Mat<double> covariance_project_connected_cpp(
   }
 
   // Counts for the C routine. checked_count_cov
-  // (covariances/dimensions_cov.hpp) stops the process when a count, or
-  // a product formed in 64 bits, exceeds int:
+  // (covariances/dimensions_cov.hpp) refuses, through fail_interactive,
+  // a count, or a product formed in 64 bits, that exceeds int:
   //   nobs       - measured catalog pairs
   //   nnode      - common radial quadrature nodes
   //   nbin       - angular bins per statistic
@@ -1236,8 +1238,12 @@ void bind_covariance_nongaussian_notebook(py::module_& module)
             a, notebook_input_cov<arma::Mat<double>>(log10s, 2), shift,
             use_geometry, ratios, coeff_a, coeff_sum));
       },
-      "Upper triangle of a uniform log grid. Row j-i holds relative "
-      "log10(|K+Q|/K). Optional ratio_geometry=(ratio, A, A+B).",
+      "Pairs K=k_i, Q=k_j, i<=j, of a uniform log grid. Row j-i of log10s "
+      "holds log10(|K+Q|/K) at every angle. K and Q are physical, in "
+      "(c/H0)^-1, so pass shift=0: a nonzero shift multiplies every |K+Q| "
+      "by 10^shift. Optional ratio_geometry=(ratio, A, A+B): ratio=Q/K, "
+      "A=F2(k+q,-q) and B=F2(k+q,-k), with k and q the vectors of length K "
+      "and Q and F2 the second-order perturbation-theory kernel.",
       py::arg("k"), py::arg("pk"), py::arg("corner"), py::arg("weight"),
       py::arg("a"), py::arg("log10s"), py::arg("shift"),
       py::arg("ratio_geometry") = py::none());

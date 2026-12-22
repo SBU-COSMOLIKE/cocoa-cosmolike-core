@@ -49,8 +49,11 @@ def _matrix(
         raise ValueError(f"{name} must be a nonempty square matrix")
     if not np.all(np.isfinite(matrix)):
         raise ValueError(f"{name} must contain finite values")
-    # Symmetric to 1e-12 of the largest absolute entry: far above float64
-    # rounding (2.2e-16) and far below the asymmetry of a misordered matrix.
+    # Symmetric to 1e-12 of the largest absolute entry, far above float64
+    # rounding (2.2e-16). This does not see an asymmetric block whose entries are
+    # much smaller than the largest one, for example xi next to cluster counts.
+    # A matrix with the same wrong order on both axes is still symmetric.
+    # covariance_modes (covariance/precision.py) tests each entry on its own scale.
     scale = np.max(np.abs(matrix))
     if np.max(np.abs(matrix-matrix.T)) > 1.e-12*scale:
         raise ValueError(f"{name} must be symmetric; check the matrix ordering")

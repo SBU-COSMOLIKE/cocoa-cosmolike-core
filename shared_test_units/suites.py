@@ -122,7 +122,7 @@ def _chi2_method(
     u,  # the project's cocoa_test_utils module
     example,  # the key of u.EXAMPLES the method evaluates
     number,  # the test number as a string, possibly x-prefixed
-    label,  # the opening of the printed report line, up to the IA model, e.g
+    label,  # the opening of the printed report line, up to the IA model
     tatt,  # True for the TATT variant of the frozen point
 ):
     """Build one chi2-vs-frozen-reference test method.
@@ -269,8 +269,8 @@ def example_suite(
     u,  # the project's cocoa_test_utils module
     name,  # the class name to build
     example,  # the key of u.EXAMPLES the class evaluates
-    label,  # the opening of every printed report line, up to the IA model, e.g
-    numbers,  # the (chi2 test, race test) numbers as strings, e.g
+    label,  # the opening of every printed report line, up to the IA model
+    numbers,  # the (chi2 test, race test) numbers as strings, for example ("1", "2")
     tatt_numbers=None,  # the same pair for the TATT variants
 ):
     """Build one frozen-example test class (chi2 + race, maybe TATT).
@@ -917,7 +917,7 @@ def accuracy_suite(
             elif nmodels_limit is not None:
                 # the comprehension collects the (index, delta) pair
                 # of every model at or over the limit, so the failure
-                # message names each offending model and its seed
+                # message names each offending row of the reference file
                 above = [
                     (index, delta)
                     for index, delta
@@ -1932,8 +1932,9 @@ DRIFT: {name}: {label}
 # sector whose pattern matches, so the order matters and "other" (the
 # pattern "." matches any name) collects the rest. "fog" holds the
 # finger-of-god velocity dispersions of spectroscopic samples. A sector
-# outside the suite's phases (by default bias, fog and other) moves only
-# in the scramble step.
+# outside the suite's phases (by default bias, fog, nz_source_modes and
+# nz_lens_modes) moves only in the scramble step. A parameter of the sector
+# "other" never moves, because LADDER_DELTAS has no step for it.
 LADDER_SECTORS = (
     ("cosmo",
      re.compile(r"^(As_1e9|H0|ns|omegab|omegam|mnu|w|w0pwa)$")),

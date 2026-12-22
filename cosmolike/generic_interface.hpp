@@ -182,8 +182,10 @@ std::span<const double> cosmology_column(
 //
 // Every later prediction or chi2 call builds the layout again from the
 // current globals, and IP::check_layout compares the two with operator==.
-// A setting changed after the loader, even a different gs pair selection
-// of the same count, stops the run instead of reading the wrong rows.
+// A change of the probes, the angular or multipole bins, the pair lists
+// or the shear cut stops the run instead of reading the wrong rows. New
+// kk bands, richness edges or cluster redshift edges of the same count
+// are not compared: load the data again after such a change.
 //
 // The lifecycle, drawn for a 3x2pt x CMB project. A cluster project
 // calls append_cluster_blocks, fill_cluster_blocks and
@@ -468,8 +470,8 @@ void validate_accuracy_boost(
 // lmax_shear caps the shear-shear bands (-1 when no shear block uses it)
 void init_binning_fourier(
     const int nells,      // number of multipole band centers
-    const int lmin,       // smallest band-center multipole
-    const int lmax,       // largest band-center multipole
+    const int lmin,       // lower edge of the first band
+    const int lmax,       // upper edge of the last band
     const int lmax_shear  // shear multipole cap
   );
 

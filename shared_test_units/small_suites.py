@@ -595,15 +595,19 @@ def build_cache_transition_test(script_path):
     ):
         """Check one restored or refused state in an independent interpreter.
 
-        The sequences (_run_sequence, _switch_fastpt): data (normal exit);
-        geometry_vector and geometry_chi2 (a 5% bin-edge shift is refused with
-        "the measurement binning changed"); pca (refused with "baryon PCs not
-        set"); ia and bias (a Python table that a native rebuild replaced is
-        refused with "call set_IA_PS again" / "set_bias_PS again");
-        ia_changed and bias_changed (normal exit); ia_p13 (direct P13 sums
-        agree with both internal native IA rows). The ownership checks live
-        in generic_interface.cpp (IP::check_binning) and pt_cfastpt.c
-        (FPT_IA_tables, FPT_bias_tables).
+        The sequences (run_sequence, _switch_fastpt):
+          - data: normal exit;
+          - geometry_vector, geometry_chi2: a 5% shift of the bin edges is
+            refused with "the measurement binning changed";
+          - pca: refused with "baryon PCs not set";
+          - ia, bias: a Python table that a native rebuild replaced is refused
+            with "call set_IA_PS again" or "set_bias_PS again";
+          - ia_changed, bias_changed: normal exit;
+          - ia_length, bias_length: a table with two nodes is accepted, then a
+            table with one node is refused with "invalid FAST-PT row length";
+          - ia_p13: direct P13 sums agree with both native IA rows.
+        The checks are in generic_interface.cpp (IP::check_layout) and in
+        pt_cfastpt.c (FPT_IA_tables, FPT_bias_tables).
 
         run_worker starts "python test_cache_transitions.py CHECK" through
         the project wrapper, waits at most 120 s, and returns the exit
@@ -1913,25 +1917,34 @@ def _fkem_limber_terms(
 
 
 def probe_quadrature_round_trip(u, ci, probes, forwarded, fkem_probes, fkem_gs=None):
-    """Check that each multiplier owns only its projection and its cache.
+    """Check that each multiplier changes only its own projection and cache.
 
     Steps:
-      1. Build the frozen multi-probe model with one forwarded multiplier at 2
-         and the other multipliers at 1 in the likelihood
-         configuration, evaluate the frozen point, and keep the
-         vector (the yaml path).
-      2. Reset every multiplier to 1 through the setter (the baseline),
-         and check that passing the ten defaults explicitly gives the
-         same vector.
-      3. For each probe with retained rows: raise its multiplier to 2,
-         check that only its block moves (and both FKEM Limber inputs
-         for each active FKEM probe), compare the forwarded probe with step 1,
-         and reset.
+      1. Build the frozen multi-probe model from a likelihood configuration with
+         the forwarded multiplier at 2 and the other multipliers at 1. Evaluate
+         the frozen point and keep the vector (the yaml path).
+      2. Reset every multiplier to 1 through the setter (the baseline). Passing
+         every multiplier that the interface accepts at 1 must give the same
+         vector.
+      3. For each probe with retained rows, raise its multiplier to 2. Only its
+         block may change. For an FKEM probe, both FKEM Limber inputs must
+         change. Compare the forwarded probe with step 1, then reset.
+
+    Arguments:
+      u           = the project's cocoa_test_utils module.
+      ci          = the project's compiled interface.
+      probes      = probe names in data-vector order.
+      forwarded   = the probe whose multiplier is set in the yaml in step 1.
+      fkem_probes = the probes projected with FKEM: "gs", "gg" or both.
+      fkem_gs     = None keeps fkem_probes. True sets adopt_limber_gs to 0 and
+                    checks gs and gg. False needs a frozen adopt_limber_gs of 1
+                    and checks gg only. (default: None)
 
     Raises:
-      ValueError when a multiplier leaves its block unchanged or
-      changes another block, when the yaml and setter paths disagree,
-      or when resetting the multipliers does not restore the baseline.
+      ValueError when a multiplier leaves its block unchanged, or when the
+      frozen likelihood does not use the requested projection. AssertionError
+      when another block changes, when the yaml and setter paths disagree, or
+      when the reset does not restore the baseline.
     """
     if forwarded not in probes:
         raise ValueError(
@@ -2047,8 +2060,10 @@ def probe_quadrature_round_trip(u, ci, probes, forwarded, fkem_probes, fkem_gs=N
         )
 
         # Step 2. Calling the setter without multipliers resets every
-        # multiplier to its default of 1; passing the defaults explicitly
-        # must give the same vector bit for bit. **nominal and **FACTORS
+        # multiplier to its default of 1. Passing 1 for every multiplier that
+        # this interface accepts must give the same vector bit for bit. The
+        # cluster and CMB keys are removed below when the interface does not
+        # have their setters. **nominal and **factors
         # spread the two dictionaries into keyword arguments of one call.
         nominal = {
             "accuracy_boost": like.accuracyboost,
@@ -2163,8 +2178,8 @@ def invalid_probe_quadrature_factor(
 ):
     """Check that the native setter refuses an invalid multiplier.
 
-    A multiplier must be finite and positive. The C code
-    (init_accuracy_boost in cosmolike_core, generic_interface.cpp)
+    A multiplier must be finite and positive. The C++ code
+    (cosmolike_core, cosmo2D_interface.cpp)
     prints an error and exits the process for 0, -1, nan and inf, so
     each call runs in a child Python process; the test checks its
     nonzero exit status and that the message names the key and the

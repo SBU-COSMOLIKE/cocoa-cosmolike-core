@@ -7,8 +7,9 @@ namespace cosmolike_interface {
 
 // Registers the covariance bindings (covariance_interface.cpp): the
 // input builders shape_noise and covariance_inputs on the module
-// itself, and physical_covariance and halo_tables on its production
-// and notebook submodules.
+// itself, and the five compute functions (filtered_pair,
+// connected_gram, gaussian_aperture_covariance, physical_covariance and
+// halo_tables) on its production and notebook submodules.
 void bind_threepcf_covariance(
   pybind11::module_& module // Python module receiving the bindings
 );

@@ -30,8 +30,9 @@ row contents and one-owner cleanup. It never reads padding or treats an
 empty array as containing a data element.
 
 `run_checks.py` builds the current implementation and the `basics.c` from
-a named Git revision. Each uses the current declarations, structs and
-logging code. It compares positive-shape row offsets byte for byte and
+a named Git revision. The reference build uses the `basics.c` and the
+`basics.h` of that revision; both builds use the current structs and
+logging code. The script compares positive-shape row offsets byte for byte and
 runs the candidate's empty/positive checks with one and six OpenMP workers.
 BLAS stays at one. The builds use strict arithmetic, UBSan, and a separate
 AddressSanitizer mode. ASan leak detection is disabled for platform

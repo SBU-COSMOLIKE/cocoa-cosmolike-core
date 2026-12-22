@@ -403,7 +403,9 @@ void bind_standalone_surveys(py::module_& m)
   m.def("init_cluster_adopt_limber", [](int cc, int cg) {
     choice(cc,0,1,"adopt_limber_cc"); choice(cg,0,1,"adopt_limber_cg");
     init_cluster_adopt_limber(cc,cg);
-  }, py::arg("adopt_limber_cc"), py::arg("adopt_limber_cg"));
+  }, py::arg("adopt_limber_cc"), py::arg("adopt_limber_cg"),
+     "No effect in this module, which has no cluster data vector: pass "
+     "limber to w_cc_tomo and w_cg_tomo.");
   m.def("init_cluster_richness_bins", [](py::object lower, py::object upper) {
     auto lo = owned_column(lower,"lambda_min");
     auto hi = owned_column(upper,"lambda_max");

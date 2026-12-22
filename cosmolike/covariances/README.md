@@ -1347,7 +1347,9 @@ same nodes to Python.
 
 Low-level calls also accept the stored 64-node rule. The sole smaller
 internal rule is the smooth low-mass Wynn tail, whose level ladder is
-32/64/128/256/512/1024/2048/4096. Any other rule size stops the process.
+32/64/128/256/512/1024/2048/4096. Any other rule size is refused: a
+`ValueError` in the pip module, a stop of the process in a project
+module.
 
 The independent `accuracy_boost`
 refines interpolation tables and multipole cutoffs, leaving these rule
@@ -1367,13 +1369,17 @@ use $`M_\odot/h`$. Supplied arrays must follow the same conventions.
 
 > [!WARNING]
 > Invalid Python array types or layouts at the pybind11 boundary raise
-> `TypeError`. Numerical checks in the C kernels and shared C++ dimension
-> helpers print the reason and stop the process with `exit(1)`. Python
-> cannot catch that stop with `try/except`, and a Jupyter notebook loses
-> its kernel. The model checks stop the same way:
-> a nonzero $`b_3`$ or $`b_K`$ with the one-loop galaxy bias, and a nonzero
-> $`\alpha_2`$ with RSD. Check array shapes, units and settings against
-> the function headers before a long run.
+> `TypeError`. The numerical checks of the C++ wrappers and shared
+> dimension helpers go through one helper
+> (`cosmolike/interactive_failure.hpp`): the pip module `_cosmolike_core`
+> raises `ValueError`, while a project module prints the reason and stops
+> the process with `exit(1)`. Checks inside the C kernels stop the
+> process in both builds; Python cannot catch that stop with
+> `try/except`, and a Jupyter notebook loses its kernel. The C model
+> checks stop the same way: a nonzero $`b_3`$ or $`b_K`$ with the
+> one-loop galaxy bias, and a nonzero $`\alpha_2`$ with RSD. Check array
+> shapes, units and settings against the function headers before a long
+> run.
 
 The implementation shares geometry, profiles and quadrature inputs
 across related outputs. OpenMP assigns independent work to different

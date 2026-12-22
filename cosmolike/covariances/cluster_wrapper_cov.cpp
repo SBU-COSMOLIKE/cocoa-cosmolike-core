@@ -17,8 +17,10 @@
 #include "cosmolike/cluster_data_vector/structs_cluster.h"
 #include "spectra_cov.h"
 
-// Abort on invalid input like the data-vector layer: print through
-// the shared logger, then end the process. No C++ exceptions.
+// Invalid input goes through fail_interactive (interactive_failure.hpp):
+// a project module logs the message and exits with status 1, and the pip
+// module _cosmolike_core raises a Python ValueError. The C kernels keep
+// their own fatal checks, which stop the process in both builds.
 using spdlog::critical;
 using std::exit;
 namespace py = pybind11;
@@ -48,8 +50,8 @@ namespace cosmolike_interface {
 // whose memory stays valid across later calls
 // (covariances/gaussian_wrapper_cov.cpp gives the details).
 //
-// Checks print through the shared logger and end the process (critical
-// and exit, the data-vector layer's pattern); the C routines trust the
+// Checks report invalid input through fail_interactive (the note at the
+// top of this file); the C routines trust the
 // sizes these checks establish. L denotes one consistent length unit,
 // c/H0 in the survey workflow.
 // ---------------------------------------------------------------------------
@@ -62,9 +64,9 @@ namespace cosmolike_interface {
 // to delta_b, the background density mode averaged over the survey. C
 // converts them to counts per radial distance, using the shell volume.
 //
-// Shape and value checks precede C; a malformed notebook input stops the
-// process (critical + exit) with a message naming it, before any partial
-// C computation. Each result stays valid across later calls. No
+// Shape and value checks precede C: an invalid shape or value is
+// refused (fail_interactive) with a message naming it, before any
+// partial C computation. Each result stays valid across later calls. No
 // likelihood, nuisance parameter or cosmology state is read or changed.
 //
 // With n_i the selected comoving abundance of count bin i and
@@ -409,7 +411,7 @@ py::dict covariance_cluster_spectra_cpp(
 // nquad and nwindow as the caller's Limber spectra, so the matched term
 // uses their windows and nodes.
 //
-// Input checks stop the process (critical + exit) before any allocation.
+// Input checks run through fail_interactive before any allocation.
 // Returns ell [nell] = 2..nonlimber_lmax and correction
 // [nell,nfield,nfield], both valid across later calls.
 // ---------------------------------------------------------------------------

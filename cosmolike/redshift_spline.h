@@ -31,12 +31,14 @@ int shear_cutoffs(
 double zmax_lens_photoz(void);
 
 // Scale-factor bounds of the line-of-sight integrals over bin i. amin is
-// the earliest a with n(z) support, 1/(1 + zmax); amax the latest.
+// the earliest a with n(z) support, 1/(1 + zmax). amax is the end near the
+// observer. It can lie in front of the galaxies, where matter still bends
+// their light.
 
 // 1/(1 + zmax_source_photoz()), the same for every source bin
 double amin_source(int i);
 
-// 1/(1 + max(zmin of the source table, 0.001)); i is unused
+// 1/(1 + min(max(zmin of the source table, 0.001), 0.01)); i is unused
 double amax_source(int i);
 
 // amax_source with a check of the bin index

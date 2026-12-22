@@ -2080,7 +2080,8 @@ static double norm_for_zmean_source(double z, void* params)
 //   ni - source tomographic bin index (0 .. shear_nbin-1)
 //
 // Returns:
-//   tabulated mean redshift of bin ni.
+//   tabulated mean redshift of bin ni; NaN when the shifted bin has no
+//   finite mean at z >= 0 (zmean_source_cpp reports that bin).
 // ---------------------------------------------------------------------------
 double zmean_source(int ni)
 {

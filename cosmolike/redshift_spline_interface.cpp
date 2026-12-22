@@ -567,6 +567,9 @@ void init_ntomo_powerspectra()
 // of numpy arrays. No C global is written; the init_ companion below
 // installs the tables instead.
 //
+// A model without galaxy lenses passes lens_ntomo = 0: the lens file is
+// not read, and the tuple's first entry is an empty (0, 0) array.
+//
 // Returns:
 //   py::tuple(lens table, source table) as numpy arrays
 // ---------------------------------------------------------------------------
@@ -591,6 +594,10 @@ py::tuple read_redshift_distributions_from_files(
 // ---------------------------------------------------------------------------
 // One-call n(z) setup: init_lens_sample, init_source_sample, then
 // init_ntomo_powerspectra (pair counts + pair-map warm-up).
+//
+// A model without galaxy lenses passes lens_ntomo = 0: the lens file is
+// skipped and no lens sample is installed. That needs a fresh setup; a
+// lens sample from an earlier model in the same process is refused.
 //
 // Returns:
 //   void
@@ -617,9 +624,10 @@ void init_redshift_distributions_from_files(
 //
 // Writes tomo.ggl_exclude as a flat [lens0, src0, lens1, src1, ...] array
 // and tomo.N_ggl_exclude = input size / 2; test_zoverlap(l, s) returns 0
-// for listed pairs. When both samples are loaded, init_ntomo_powerspectra
-// recounts tomo.ggl_Npowerspectra (and warms the pair maps) at the end;
-// before that, the n(z) setup's own init_ntomo_powerspectra call does.
+// for listed pairs. When both bin counts are already set,
+// init_ntomo_powerspectra recounts tomo.ggl_Npowerspectra (and warms the
+// pair maps) at the end; before that, the n(z) setup's own
+// init_ntomo_powerspectra call does.
 //
 // Cache invalidation:
 // bumps tomo.random_ggl so the static pair maps
@@ -690,7 +698,7 @@ void init_ggl_exclude(arma::Col<int> ggl_exclude)
 
   // A changed list changes the ggl layout at once, so recount it here
   // instead of keeping the count of the replaced list until the next
-  // init_ntomo_powerspectra. Before both samples are loaded, the n(z)
+  // init_ntomo_powerspectra. Before both bin counts are set, the n(z)
   // setup's own recount runs instead.
   if (redshift.shear_nbin > 0 &&
       redshift.clustering_nbin > 0) {

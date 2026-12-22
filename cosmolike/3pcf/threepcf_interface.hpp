@@ -30,8 +30,9 @@ using int_array_3pcf = pybind11::array_t<int, pybind11::array::c_style>;
 //
 // The product of the factors must fit size_t, and so must its byte
 // count for double elements. A zero factor is allowed and gives an
-// empty buffer. Unlike input_count_3pcf below, an overflow raises a
-// Python ValueError instead of ending the process.
+// empty buffer. An overflow raises a Python ValueError in every build;
+// input_count_3pcf below goes through fail_interactive instead, which
+// exits in a project module.
 //
 // Parameters:
 //   factors - the dimensions, written as a brace list {a, b, c}
@@ -99,39 +100,6 @@ inline size_t input_count_3pcf(
 }
 
 
-// ---------------------------------------------------------------------------
-// One validated input array, as a borrowed view or a private copy.
-//
-// The object must be a NumPy array of the dtype Number and the
-// requested rank. In notebook mode an integer array of another width is
-// range-checked and converted; production requires the exact dtype.
-//
-// - Production (notebook = false) returns a view, an array object that
-//   shares the caller's memory. It checks that the buffer is contiguous
-//   C order (row-major, the last index changing fastest) and aligned for
-//   the element type. The returned object holds a Python reference that
-//   keeps the caller's buffer alive while the adapter reads it.
-// - Notebook mode returns a copy that owns its storage, so slices and
-//   transposed views are welcome.
-//
-// The copy loop walks the flat output index and decodes it into one
-// coordinate per axis, like reading a mixed-radix number: the remainder
-// modulo the last dimension is the last coordinate, and the quotient
-// continues with the next axis.
-//
-// Each coordinate then multiplies that axis's stride (NumPy strides
-// count bytes, not elements) to find the source element wherever the
-// view scattered it.
-//
-// Parameters:
-//   object   - the Python object the dictionary supplied
-//   rank     - the required number of dimensions
-//   notebook - false borrows a contiguous buffer; true copies any view
-//
-// Returns:
-//   a C-order array of the requested type: a view of the caller's
-//   buffer in production, a private copy in notebook mode
-// ---------------------------------------------------------------------------
 // Check the original Python object before pybind11 can discard the
 // MaskedArray subclass while casting to a typed NumPy array.
 inline void reject_masked_3pcf(const pybind11::handle supplied)
@@ -173,6 +141,42 @@ inline pybind11::array real_notebook_array_3pcf(
   return converted;
 }
 
+// ---------------------------------------------------------------------------
+// One validated input array, as a borrowed view or a private copy.
+//
+// The object must be a NumPy array of the dtype Number and the
+// requested rank. Production requires the exact dtype.
+//
+// Notebook mode also accepts a list. For a real quantity it converts
+// integer and float32 arrays to float64; for an integer quantity it
+// range-checks and converts an integer array of another width.
+//
+// - Production (notebook = false) returns a view, an array object that
+//   shares the caller's memory. It checks that the buffer is contiguous
+//   C order (row-major, the last index changing fastest) and aligned for
+//   the element type. The returned object holds a Python reference that
+//   keeps the caller's buffer alive while the adapter reads it.
+// - Notebook mode returns a copy that owns its storage, so slices and
+//   transposed views are welcome.
+//
+// The copy loop walks the flat output index and decodes it into one
+// coordinate per axis, like reading a mixed-radix number: the remainder
+// modulo the last dimension is the last coordinate, and the quotient
+// continues with the next axis.
+//
+// Each coordinate then multiplies that axis's stride (NumPy strides
+// count bytes, not elements) to find the source element wherever the
+// view scattered it.
+//
+// Parameters:
+//   object   - the Python object the dictionary supplied
+//   rank     - the required number of dimensions
+//   notebook - false borrows a contiguous buffer; true copies any view
+//
+// Returns:
+//   a C-order array of the requested type: a view of the caller's
+//   buffer in production, a private copy in notebook mode
+// ---------------------------------------------------------------------------
 template <typename Number>
 pybind11::array_t<Number, pybind11::array::c_style> input_array_3pcf(
   const pybind11::handle object, // Python buffer to validate or copy
@@ -202,6 +206,9 @@ pybind11::array_t<Number, pybind11::array::c_style> input_array_3pcf(
     }
     input = pybind11::reinterpret_borrow<pybind11::array>(object);
   }
+  // check_ compares the data types. Comparing the two dtype objects would
+  // refuse a float64 array that another process sent, because unpickling
+  // makes a new dtype object.
   if (!pybind11::array_t<Number>::check_(input)) {
     // The notebook route copies its inputs anyway, so an integer array of
     // another width (NumPy's default int64, for example) is converted
@@ -234,8 +241,9 @@ pybind11::array_t<Number, pybind11::array::c_style> input_array_3pcf(
       }
     }
 
-    // Every other mismatch is fatal: a real array of another width, or
-    // any dtype mismatch on the borrowing production route.
+    // Every other mismatch is refused (fail_interactive): a real array
+    // of another width, or any dtype mismatch on the borrowing
+    // production route.
     if (!converted) {
       fail_interactive("3pcf interface: array has the wrong dtype; "
         "require float64 or int32 as documented");
@@ -329,8 +337,9 @@ inline void aligned_3pcf(
 }
 
 
-// Abort when any element of a real array is NaN or infinite. The
-// alignment check runs first, so the typed read below is defined.
+// Refuse (fail_interactive) any real array with a NaN or infinite
+// element. The alignment check runs first, so the typed read below is
+// defined.
 inline void finite_3pcf(
     const array_3pcf& values, // real array in any physical units
     const char* name // argument name for the diagnostic
@@ -346,11 +355,12 @@ inline void finite_3pcf(
 }
 
 
-// Abort when a value is NaN or infinite, or falls below its physical
-// lower bound; strict excludes zero as well, for quantities such as side
-// lengths. The test is written as !(value >= bound) so that NaN fails.
+// Refuse (fail_interactive) a value that is NaN or infinite, or falls
+// below its physical lower bound; strict excludes zero as well, for
+// quantities such as side lengths. The test is written as
+// !(value >= bound) so that NaN fails.
 inline void lower_bound_3pcf(
-    const array_3pcf& values, // real array; NaN or infinity also aborts
+    const array_3pcf& values, // real array; NaN or infinity is refused
     const bool strict, // true: >0, false: >=0
     const char* name // argument name for the diagnostic
   )

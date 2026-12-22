@@ -18,8 +18,9 @@
 #include "nongaussian_wrapper_cov.hpp"
 #include "spectra_cov.h"
 
-// Abort on invalid input like the data-vector layer: print through
-// the shared logger, then end the process. No C++ exceptions.
+// Abort on an invalid value like the data-vector layer: print through
+// the shared logger, then end the process. A wrong dtype or memory order
+// instead raises a Python TypeError (original_array_cov).
 using spdlog::critical;
 using std::exit;
 namespace py = pybind11;
@@ -484,9 +485,9 @@ static py::dict covariance_limber_spectra(
 // covariance_limber_spectra, with covariance_spectra as a second name for
 // the same Python function object.
 //
-// original_array_cov<T> checks dtype and C order before borrowing;
-// storage_cov rejects masks and unaligned data. The binding forbids
-// implicit conversion through noconvert().
+// original_array_cov<T> refuses another dtype or memory order and never
+// copies; storage_cov rejects masks and unaligned data. noconvert() has
+// no effect on a py::object argument: it only documents this rule.
 //
 // bind_covariance (above) calls this function first, then registers the
 // Armadillo notebook functions with the same names on parent itself.
@@ -512,8 +513,9 @@ void bind_covariance_production(py::module_& parent)
 
 Arguments:
     ell: float64 1D multipoles >= 1; integer below a non-Limber cutoff.
-    a_edges: float64 increasing panel edges inside (0,1). Include the
-        full source/lens support and the foreground to a close to 1.
+    a_edges: float64 increasing panel edges, from a >= 1/41 (redshift 40,
+        where the core tables start) to below 1. Include the full
+        source/lens support and the foreground to a close to 1.
     nquad: nodes per panel from 64,96,128,256,512,1024,2048,4096,8192.
     nwindow: uniform-a nodes for covariance-owned lensing efficiencies.
     include_ia: include the intrinsic-alignment (IA) spectra of the
@@ -522,7 +524,9 @@ Arguments:
     include_rsd: use the same lens RSD window in every spectrum: the
         linear redshift-space (Kaiser) term, in which infall toward
         overdensities shifts observed redshifts. The core's alpha_2 k^2
-        counterterm (galpha2, bias.c) is not part of these spectra.
+        counterterm (galpha2, bias.c) is not part of these spectra: with
+        include_rsd=True the process stops if a lens bin has a nonzero
+        alpha_2.
     linear: use linear total-matter P instead of the current Pdelta mode.
     nonlimber_lmax: 0 keeps Limber; >=2 corrects all galaxy-galaxy (gg)
         and galaxy-shear (gs) pairs through that integer multipole.
@@ -538,8 +542,9 @@ Arguments:
     nonlimber_lowrank_rank: 0 keeps FKEM for gg, the non-Limber method of
         Fang et al. (2020), arXiv:1911.11947; 1..16 uses a rank-limited
         nonlinear SVD projection for every lens-lens pair at integer ell
-        from 2 through nonlimber_lmax. Requires nonlinear power, positive
-        nonlimber_lmax, and zero one-loop bias, RSD and lens magnification.
+        from 2 through nonlimber_lmax. Requires linear=False,
+        nonlimber_lmax>=2, include_oneloop=False, include_rsd=False and
+        zero lens magnification.
         Galaxy-shear and source-source spectra retain their existing models.
 
 Returns a dict of new, self-contained NumPy arrays whose memory stays

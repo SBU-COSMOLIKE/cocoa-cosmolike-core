@@ -186,7 +186,8 @@ static void shape_transform(
 }
 
 
-// Abort when any element of a real array is NaN or infinite.
+// Refuse (fail_interactive) any real array with a NaN or infinite
+// element.
 static void finite_transform(
     const transform_array& values // aligned real buffer
   )
@@ -214,7 +215,8 @@ static int worker_count_transform()
 // Map a phase-convention name onto the C plan's integer code: "X"
 // selects the x projection (0), "centroid" and "centroid_tatt"
 // both select the TATT reference centroid phase (1), and
-// "centroid_main" selects its explicit conjugate (2). Other names abort.
+// "centroid_main" selects its explicit conjugate (2). Other names are
+// refused (fail_interactive).
 static int projection_transform(
     const std::string& projection // phase-convention name
   )
@@ -243,9 +245,10 @@ static int projection_transform(
 // itself, so this helper accepts whatever asarray accepts: lists,
 // sliced views, read-only and Fortran-order arrays.
 //
-// The result must be real numeric. Complex, object, byte-string and
-// Unicode dtypes are refused: the float64 cast would drop an imaginary
-// part or fail on text. Boolean and integer arrays convert to float64.
+// The result must have a float or integer dtype. Complex, object,
+// byte-string and Unicode dtypes are refused: the float64 cast would drop
+// an imaginary part or fail on text. Boolean arrays are refused too.
+// Integer arrays convert to float64.
 //
 // asarray runs before any Armadillo caster, avoiding the zero-filled
 // result that can occur when a long Python list enters through a
@@ -1704,6 +1707,8 @@ static std::unique_ptr<transform_owner_3pcf> aperture_plan_3pcf(
     settings["prepare_multipoles"] = 1;
   }
 
+  // Filled defaults pass by construction. Each check below catches one
+  // kind of explicit caller value and names it.
   const int settings_lmax = py::cast<int>(settings["lmax"]);
   if (settings_lmax != lmax) {
     throw py::value_error("projection_settings lmax = "
@@ -2077,9 +2082,9 @@ void bind_threepcf_transform(
 {
   py::module_ production = module.attr("production").cast<py::module_>();
 
-  // Stateless production functions. noconvert() makes pybind11 refuse,
-  // rather than silently copy, an array whose dtype or memory order
-  // differs from the declared C-contiguous type.
+  // Stateless production functions. original_transform_array refuses, and
+  // never copies, an array that is not C-contiguous float64. noconvert()
+  // has no effect on a py::object argument: it only documents this rule.
   production.def("legendre_coupling", &coupling_production,
       "Angular coupling table G[M, L, psi]: the coefficients that "
       "couple Legendre degree L and angular Fourier mode M at opening "
@@ -2119,7 +2124,9 @@ void bind_threepcf_transform(
           "Retained double-Bessel FFTLog plan on one logarithmic grid ell: "
           "forward() stores an integrand's Fourier coefficients and inverse() "
           "reuses them for any Bessel order pair in [0, max_order]. Each plan "
-          "owns its scratch; a new grid or setting needs a new plan.",
+          "owns its scratch; a new grid or setting needs a new plan. ell "
+          "needs an even number of values. nu1 and nu2 must lie between 0.5 "
+          "and 2.5.",
           py::arg("ell").noconvert(), py::arg("max_order"),
           py::arg("nu1")=1.01, py::arg("nu2")=1.01, py::arg("xy")=1.0,
           py::arg("dlnt")=0.0, py::arg("padding")=0,
@@ -2167,7 +2174,10 @@ void bind_threepcf_transform(
            "the centroid phase at the bin center. ordered_legs=True keeps "
            "a general b_L with ordered multipole legs; False assumes b_L "
            "symmetric in its two legs and uses the finite-FFT transpose "
-           "shortcut of the fastnc code.",
+           "shortcut of the fastnc code. convention = fastnc returns "
+           "Gamma_0, Gamma_1, Gamma_2, Gamma_3, and treecorr returns "
+           "-[Gamma_0, Gamma_1, Gamma_3, Gamma_2]. ell needs an even number "
+           "of values. nu1 and nu2 must lie between 0.5 and 2.5.",
            // Keyword defaults; aperture_plan_3pcf repeats them for
            // for_aperture, so a change here belongs there too.
            py::arg("ell").noconvert(), py::arg("phi").noconvert(),
@@ -2194,13 +2204,20 @@ void bind_threepcf_transform(
                   py::arg("side_keep") = py::none(),
                   py::arg("representative_rule") = "geometric",
                   py::arg("representative_offset") = 0.0,
-                  "Build an aperture transform plan for the requested bins "
-                  "and filters.")
+                  "Build an aperture transform plan, ready for "
+                  "aperture_vector. bins [row, 3] holds source-bin indices "
+                  "from 0, filters [row, 3] the aperture radii, theta_lower "
+                  "the lower edges of the side bins and phi one opening "
+                  "angle per bin of width dphi; all angles are in radians. "
+                  "dlnt is the width of a side bin in ln(theta).")
 
       .def("aperture_vector", &transform_owner_3pcf::aperture_vector,
            py::arg("model"), py::arg("ia"), py::arg("calibration") = py::none(),
            py::arg("component") = 0,
-           "Aperture moments [nrow]; component 0=total, 1=NLA, 2=IA residual.")
+           "Aperture moments [nrow]; component 0=total, 1=NLA, 2=IA residual. "
+           "For component 0 the plan keeps the last moments without shear "
+           "calibration. A call with the same model object and equal ia "
+           "values reuses them and applies only the new calibration.")
       .def("aperture_components", &transform_owner_3pcf::aperture_components,
            py::arg("model"), py::arg("ia"), py::arg("calibration") = py::none(),
            "Dict: operators, placements, values [5, 8, nrow], total, closure.")
@@ -2231,7 +2248,8 @@ void bind_threepcf_transform(
       .def("natural_components", &transform_owner_3pcf::natural,
            "Natural components from bispectrum multipoles: return the "
            "pair (real, imag) of arrays [4, theta, theta, phi] holding "
-           "the four natural components Gamma_0..Gamma_3 split into "
+           "the four natural components, in the order and sign of the "
+           "plan's convention, split into "
            "real and imaginary parts. b_l holds the Legendre "
            "coefficients of the projected E-mode bispectrum in mu, the "
            "cosine in the triangle closure ell3^2 = ell1^2 + ell2^2 - "
@@ -2269,8 +2287,9 @@ void bind_threepcf_transform(
   module.def("aligned_fft_grid", &aligned_fft_grid_3pcf,
     py::arg("theta_lower"), py::arg("dlnt"), py::arg("ell_min"),
     py::arg("ell_max"), py::arg("minimum_size"),
-    "Return an FFT grid aligned with the requested radial and multipole "
-    "bounds.");
+    "Return (ell, indices). ell is a logarithmic multipole grid that covers "
+    "[ell_min, ell_max]. The list 1/ell in increasing order contains every "
+    "theta_lower [radians]; indices holds their positions in that list.");
 
   bind_transform_notebook_3pcf(module);
 }
@@ -2283,7 +2302,11 @@ void bind_threepcf_transform_notebook(py::module_& module)
   py::module_ notebook = module.attr("notebook").cast<py::module_>();
   notebook.def("next_fft_size", &next_even_fft_size, py::arg("minimum"),
       "Smallest even FFT length >= minimum with factors 2, 3 and 5.");
-  py::class_<bessel_owner_3pcf>(notebook, "TwoBesselPlan", py::module_local())
+  py::class_<bessel_owner_3pcf>(notebook, "TwoBesselPlan", py::module_local(),
+      "Double-Bessel FFTLog plan on one logarithmic grid ell. forward "
+      "stores an integrand [nell, nell], inverse returns its transform for "
+      "one pair of Bessel orders, and evaluate does both steps. theta is in "
+      "radians. ell needs an even number of values.")
       .def(py::init(&bessel_owner_3pcf::notebook),
           py::arg("ell"), py::arg("max_order"),
           py::arg("nu1")=1.01, py::arg("nu2")=1.01, py::arg("xy")=1.0,
@@ -2296,7 +2319,13 @@ void bind_threepcf_transform_notebook(py::module_& module)
           py::arg("integrand"), py::arg("order1"), py::arg("order2"))
       .def_property_readonly("theta", &bessel_owner_3pcf::theta);
 
-  py::class_<transform_owner_3pcf>(notebook, "TransformPlan", py::module_local())
+  py::class_<transform_owner_3pcf>(notebook, "TransformPlan",
+      py::module_local(),
+      "Plan that turns bispectrum multipoles b_l [L, ell1, ell2] into the "
+      "natural components on the triangles (theta1, theta2, phi), in "
+      "radians. convention = fastnc returns Gamma_0, Gamma_1, Gamma_2, "
+      "Gamma_3, and treecorr returns -[Gamma_0, Gamma_1, Gamma_3, Gamma_2]. "
+      "ell needs an even number of values.")
       .def(py::init([](
         const py::object& ell, const py::object& phi, const py::object& indices,
         int lmax, int mmax, double nu1, double nu2, double xy, double dlnt,
@@ -2339,8 +2368,9 @@ void bind_threepcf_transform_notebook(py::module_& module)
   module.def("aligned_fft_grid", &aligned_fft_grid_3pcf,
     py::arg("theta_lower"), py::arg("dlnt"), py::arg("ell_min"),
     py::arg("ell_max"), py::arg("minimum_size"),
-    "Return an FFT grid aligned with the requested radial and multipole "
-    "bounds.");
+    "Return (ell, indices). ell is a logarithmic multipole grid that covers "
+    "[ell_min, ell_max]. The list 1/ell in increasing order contains every "
+    "theta_lower [radians]; indices holds their positions in that list.");
 
   bind_transform_notebook_3pcf(module);
 }

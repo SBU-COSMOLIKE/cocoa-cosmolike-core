@@ -1428,7 +1428,7 @@ def build_perturbation(ci):
 
         def test_explicit_wick_diagrams(self):
             """Direct F2/F3 diagrams reproduce each of the three C averages."""
-            # Enumerate Wick pairings explicitly to catch missing or duplicated Gaussian terms.
+            # Enumerate the Wick pairings to find missing or repeated tree-level diagrams.
             pairs = np.array([
                 [0.2, 0.3],
                 [1., 1.],
@@ -2529,11 +2529,16 @@ def build_primitives(ci):
 #
 #     Cov_SSC[A, B] = integral dchi R_A(chi) R_B(chi) sigma_b^2(chi),
 #
-# with R the response of each observable to delta_b in a radial shell and
-# sigma_b^2 the variance of delta_b over the footprint, computed from the
-# harmonic spectrum C_L of the mask (ssc_mask_variance_cov). Galaxy
-# statistics are normalized by the measured mean density, which subtracts
-# -(b_A + b_B) P from their response (ssc_shell_response_cov). The
+# with R the response of each observable to delta_b in a radial shell, in
+# 1/length. sigma_b^2(chi) is the strength of the long modes,
+#
+#     <delta_b(chi) delta_b(chi')> = sigma_b^2(chi) delta_Dirac(chi - chi'),
+#
+# so it has units of length. It comes from the harmonic spectrum C_L of the
+# mask (ssc_mask_variance_cov). A galaxy spectrum is divided by the measured
+# mean densities, which contain the factors (1 + b_A delta_b) and
+# (1 + b_B delta_b). In a narrow slice its power response is therefore
+# dP/d(delta_b) - (b_A + b_B) P (ssc_shell_response_cov). The
 # projection reuses gaussian_project_cov; a general background covariance
 # between shells (S K S^T) is checked as well. The C functions live in
 # cosmolike/covariances/nongaussian_cov.c and are called through ctypes (argtypes
@@ -3189,8 +3194,10 @@ def build_masked_array_rejection(ci):
       ci = compiled survey interface with cluster covariance bindings.
 
     Returns:
-      One parametrized pytest function covering all array arguments of the
-      29 production covariance functions and the catalog handoff in Python.
+      One parametrized pytest function covering the array arguments of 29
+      covariance functions and the catalog handoff in Python. The readers
+      covariance_tree_averages_ratio and covariance_tree_averages_ratio_batch
+      are not covered.
     """
     from ..worker_process import run_worker
     import json

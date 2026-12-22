@@ -1080,7 +1080,8 @@ def variants(
 #
 # Each forecast uses its own probe and priors. Every sampled parameter must
 # have a column in the joint precision, including every varying quadratic
-# bias. The broad bank draws independently from the full Cobaya prior.
+# bias. The broad bank draws from the Cobaya prior and keeps the points inside
+# the test region (_inside_test_region).
 
 
 def _draw_controls(
@@ -1347,13 +1348,21 @@ def draw_joint_points(
 
 
 METRIC = "prior_bounded_joint_covariance_v1"
+# Arguments of fisher.sample_matter_emulator_fisher, which draws the bounded
+# Fisher distribution: 2**SAMPLE_POWER quasi-random rows for each seed in
+# SCRAMBLES. Every seed must keep at least MIN_EFFECTIVE effective rows.
 SAMPLE_POWER = 18
 SCRAMBLES = (137, 138)
 MIN_EFFECTIVE = 200
 
 
 def refined(info):
-    """Apply the survey Fisher Higher controls on the derivative path only."""
+    """Return a copy of the input with the finer settings of the derivatives.
+
+    A derivative divides a small difference of two vectors by the step, so it
+    needs more accurate vectors than the MCMC. These settings are for the Fisher
+    matrix only, never for an MCMC.
+    """
     derivative = deepcopy(info)
     block, = derivative["likelihood"].values()
     block["accuracyboost"] = max(block["accuracyboost"], 2.0)
@@ -1431,7 +1440,12 @@ def _bias_steps(
     quadratic,  # active b2 names
     comm,  # optional MPI communicator
 ):
-    """Check h versus 2h for every quadratic bias, including the zero switch."""
+    """Check h versus 2h for every quadratic bias.
+
+    h is 2.5% of the center, and the two derivatives must agree within 1%. For the
+    first bias only, the jump at b2 = 0 is recorded without a limit. The other
+    b2 stay nonzero there, so this does not test the case with every b2 zero.
+    """
 
     # Assign independent bias directions to ranks under one Fisher predictor.
     rank = 0 if comm is None else comm.Get_rank()
@@ -1887,7 +1901,7 @@ def grid_scores(
 ):
     """Score ordinary and doubled controls against x4 and x8 references.
 
-    Each grid-prefixed key names one native or CAMB sampling control and its
+    Each grid-prefixed key names one CosmoLike table grid and its
     actual value. Three refinement values, x2, x4 and x8 relative to ordinary,
     are required so the x4 to x8 distance independently tests convergence.
     The optional shear ladders continue to x32 or x256 at the same point.
@@ -1977,9 +1991,9 @@ def choose_grids(
              broad point order.
 
     Returns: JSON-compatible dictionary with per-control selected values,
-      per-point distances and explicit unresolved or broad failing rows.
+      per-point distances, the reference pair used for each control
+      (reference_pairs) and explicit unresolved or broad failing rows.
     Raises: ValueError if point count, control coverage or values disagree.
-    Side effects: reports the maxima if joint shear needs the final pair.
     """
     # The bank has a fixed ordering so only the first COUNT rows decide the
     # MCMC floor; broad rows are retained as postprocessing diagnostics.
@@ -2515,7 +2529,8 @@ def include_post(
 # covariance; point_source records where that proposal came from.
 # _inside_test_region enforces the numerical support bounds. draw_points then
 # draws 13 focused rows inside the joint 68% Fisher region, 12 in its outer
-# 95% shell, and a separate broad bank from the full Cobaya prior.
+# 95% shell, and a separate broad bank from the part of the Cobaya prior inside
+# that test region.
 #
 # The Fisher matrix approximates likelihood curvature near the fiducial
 # parameters. Its inverse estimates covariance across cosmology and nuisance

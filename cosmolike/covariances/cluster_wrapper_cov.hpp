@@ -90,7 +90,8 @@ pybind11::dict covariance_cluster_spectra_cpp(
 // [nell,nfield,nfield], dimensionless, exactly symmetric. Production
 // reads the same C kernel directly into NumPy arrays.
 pybind11::dict covariance_cluster_nonlimber_cpp(
-    const arma::Col<double>& a_edges, // [npanel+1], increasing inside (0,1)
+    const arma::Col<double>& a_edges, // [npanel+1], increasing,
+                                      // a >= 1/41, below 1
     const int nquad,                  // Gauss-Legendre nodes per panel
     const int nwindow,                // uniform-a efficiency samples
     const bool include_rsd,           // Kaiser term on lenses and clusters

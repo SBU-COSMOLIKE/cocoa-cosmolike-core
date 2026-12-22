@@ -211,8 +211,8 @@ void bessel_forward_cpp_3pcf(
 // inverse can overwrite that output; its physical axes are
 // [theta1, theta2], the same order as the row-major C result.
 //
-// Refuses a null workspace and a grid shorter than two nodes, and
-// aborts on a nonfinite transform.
+// Refuses a null workspace, a grid shorter than two nodes and a
+// nonfinite transform (fail_interactive).
 // ---------------------------------------------------------------------------
 arma::Mat<double> bessel_inverse_cpp_3pcf(
     fftlog_workspace_3pcf* work, // workspace with a completed forward

@@ -695,8 +695,8 @@ static int cluster_keys_cc(uint64_t* keys)
 // cluster-galaxy clustering: cosmology, lens n(z) and its photo-z
 // parameters, galaxy bias and magnification, the source n(z), plus the
 // cluster keys. The source n(z) enters because, with magnification bias
-// on, amax_lens (redshift_spline.c) widens the lens range to the source
-// z_min, and the non-Limber lens rows read that range.
+// on, amax_lens (redshift_spline.c) is amax_source, set by the source
+// z_min capped at z = 0.01, and the non-Limber lens rows read that range.
 static int cluster_keys_cg(uint64_t* keys)
 {
   int nkeys = 0;

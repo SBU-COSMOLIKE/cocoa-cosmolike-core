@@ -18,9 +18,10 @@ The project test harness supplies the model-building and prediction helpers.
 A readback is a control value reported by the running native model, checked
 against the requested YAML setting. A digest is a SHA-256 fingerprint of
 saved inputs used to detect a changed configuration or source file.
-The 4800-versus-5000 comparison checks the high-cap reference itself.
-The covariance scan uses a different acceptance condition and does not
-inherit a mean-vector verdict merely because the cap sequence matches.
+The 4800-versus-5000 comparison shows that the two highest caps cover every
+measured band. It does not test the radial grid or the SVD rank.
+The covariance scan is advisory: it reports the change of the figures of
+merit and sets no limit.
 
 From Cocoa/ with its test environment active, study Fourier checks with:
   S=external_modules/code/cosmolike_core/shared_test_units
@@ -567,8 +568,9 @@ def _combine_mean_rows(
     """Put rank results back in point order after every rank has reported.
 
     Each gathered part holds predictions, a failure message or None, and the
-    settings read from that rank's model. Refuse missing, repeated or differently
-    configured points before any score is written.
+    settings read from that rank's model. Refuse missing points and different
+    settings before any score is written. A repeated point is not detected: the
+    last rank that sent it is used.
 
     Arguments:
       gathered    = one (predictions, failure, metadata) tuple per rank.
@@ -602,8 +604,8 @@ def _save_mean_scan(
 ):
     """Score the ordered vectors and write the scan archive and summary.
 
-    The cap-5000 vector at each point is the common target. The neighboring
-    cap-4800 comparison tests that target's own stability. The compressed
+    The cap-5000 vector at each point is the common target. The cap-4800
+    comparison shows that both caps cover every measured band. The compressed
     archive is written to a temporary path and renamed only when complete.
 
     Arguments:
@@ -714,8 +716,8 @@ def run(
     Each rank owns distinct saved points. Root restores point order,
     scores every cap against the cap-5000 reference with the full survey
     precision, and writes the vectors with their configuration and source
-    fingerprints. A separate 4800-versus-5000 score checks whether the
-    high-cap target is itself stable.
+    fingerprints. The 4800-versus-5000 score shows that both caps cover every
+    measured band.
 
     Arguments:
       u = project test helpers for model construction and interface access.
@@ -1058,9 +1060,10 @@ def _engine(
     """Score one projection engine across the measured cutoff sequence.
 
     A single high-cutoff field spectrum supplies the corrected prefix.
-    Each hybrid keeps the common Limber spectrum above its cutoff, then
-    forms Gaussian, super-sample and connected non-Gaussian covariance
-    at the fixed measured bands. The checked derivative archive turns
+    Each hybrid keeps the common Limber spectrum above its cutoff. Only the
+    Gaussian covariance is computed again for each cutoff. The saved
+    super-sample and connected non-Gaussian blocks are added unchanged.
+    The checked derivative archive turns
     that total covariance into comparable forecast metrics.
 
     Returns: per-cutoff metrics and a digest of the galaxy-shear spectrum.

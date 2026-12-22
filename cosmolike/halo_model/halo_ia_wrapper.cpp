@@ -317,8 +317,9 @@ arma::Col<double> ia_p1h_II_cpp(
 // Parameters:
 //   ia_halo, ia_red, ia_hod - as above; wrong sizes, non-finite
 //                             entries, |a_1h| >= 0.3, a red-fraction
-//                             width <= 0, z_pivot <= -1 or an IA
-//                             sigma_lgM <= 0 abort
+//                             width <= 0, z_pivot <= -1, an IA
+//                             sigma_lgM <= 0, an IA lg M_min outside
+//                             [10, 16] or an IA f_c < 0 abort
 //                             (spdlog::critical + exit)
 //
 // Returns:

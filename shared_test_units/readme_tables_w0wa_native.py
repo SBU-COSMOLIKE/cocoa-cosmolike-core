@@ -149,7 +149,7 @@ def bold(text):
 
 
 # ------------------------------------------------------------------------------
-# Table 19: native integration accuracy in w0waCDM
+# The table `native_w0wa`: native integration accuracy in w0waCDM
 # ------------------------------------------------------------------------------
 
 # The sections of cosmolike_postprocessing.json, in the order of the
@@ -505,7 +505,7 @@ def table_native_w0wa(
     *,
     reference_rows=False,  # True adds the reference and finer-reference rows
 ):
-    """Table 19: the native integration check in w0waCDM (broad points).
+    """The table `native_w0wa`: the native integration check in w0waCDM (broad points).
 
     Records (written by the run into RUN/tests):
       data_vector/w0wa_accuracy/shear/cosmolike_postprocessing.json
@@ -687,7 +687,8 @@ def table_native_w0wa(
 # ------------------------------------------------------------------------------
 
 # The candidates of the w0wa ladder (test_w0wa_accuracy.py candidates()),
-# in order, then the reference; each with its Table 20 column title. The
+# in order, then the reference; each with its `w0wa_scan_settings` column
+# title. The
 # reference is the record's finer_setting.
 LADDER = (("base", "ΛCDM setting"),
           ("zero_early_exit", "Non-Limber early exits off"),
@@ -697,7 +698,8 @@ LADDER = (("base", "ΛCDM setting"),
           ("high", "All raised"),
           ("finer", "Reference"))
 
-# The rows of Table 20: a section title, or (label, block, key, probes),
+# The rows of the table `w0wa_scan_settings`: a section title, or
+# (label, block, key, probes),
 # block = "likelihood" or "camb" of a candidate setting, probes = the
 # probes whose values the row shows.
 SCAN_SETTING_ROWS = (
@@ -726,7 +728,7 @@ def ladder_settings(
     result,  # Fisher ladder result
     path,  # record location for errors
 ):
-    """Return the setting of every Table 20 column for one probe.
+    """Return the setting of every `w0wa_scan_settings` column for one probe.
 
     The cosmic-shear ladder has no zero_early_exit or cap400 candidate:
     those two only change 3x2pt keys (test_w0wa_accuracy.py
@@ -764,17 +766,18 @@ def ladder_settings(
 
 
 def table_w0wa_scan_settings(records):
-    """Table 20: the settings of the w0wa scan, one column per candidate.
+    """The table `w0wa_scan_settings`: the settings of the w0wa scan, one column
+    per candidate.
 
     Records (written by the run into RUN/tests):
       data_vector/w0wa_accuracy/shear/results.json
       data_vector/w0wa_accuracy/3x2pt/results.json
     Each holds candidate_settings (the ladder base, zero_early_exit and
-    cap400 for 3x2pt only, camb2, high) and finer_setting (the
+    cap400 for 3x2pt only, camb2, mcmc_high, high) and finer_setting (the
     reference), each with a likelihood and a camb block.
 
     Rows: the keys of SCAN_SETTING_ROWS under three section titles.
-    Columns: the LambdaCDM setting, the four candidates and the reference. A
+    Columns: the LambdaCDM setting, the five candidates and the reference. A
     row of both probes shows one value when the probes agree and
     "shear / 3x2pt" when they differ (lmax).
 
@@ -1086,7 +1089,7 @@ def table_cosmolike_postprocessing(records):
 
 
 # ------------------------------------------------------------------------------
-# Table 23: the EMUL2 support bounds of the hybrid-emulator test
+# The table `emul2_caps`: the EMUL2 support bounds of the hybrid-emulator test
 # ------------------------------------------------------------------------------
 
 # README math of each parameter an EMUL2 support prior bounds.
@@ -1103,7 +1106,8 @@ CAP_SIDES = {
 
 
 def table_emul2_caps(records):
-    """Table 23: the EMUL2 support priors the hybrid-emulator test adds to its box.
+    """The table `emul2_caps`: the EMUL2 support priors the hybrid-emulator test
+    adds to its box.
 
     The values come from shared_test_units/emulator.py, which lists the
     emulator_* priors the test accepts and refuses any other expression
@@ -1146,7 +1150,7 @@ def table_emul2_caps(records):
 
 
 # ------------------------------------------------------------------------------
-# Table 24: EMUL2 against CAMB
+# The table `emul2_distances`: EMUL2 against CAMB
 # ------------------------------------------------------------------------------
 
 # The limits of the two count columns: definitions of the table, matched
@@ -1201,7 +1205,7 @@ def emul2_summary(
 
 
 def table_emul2_distances(records):
-    """Table 24: distance between the EMUL2 and CAMB predictions.
+    """The table `emul2_distances`: distance between the EMUL2 and CAMB predictions.
 
     Records (the run's own folders, RUN/e5_<probe>; RUN/tests holds only
     the copies published before the run, which publish_run.sh replaces
@@ -1247,10 +1251,10 @@ def table_emul2_distances(records):
 
 
 # ------------------------------------------------------------------------------
-# Table 26: the FoM ladder
+# The table `fom_ladder`
 # ------------------------------------------------------------------------------
 
-# The columns of fom_accuracy.tsv that Table 26 reads.
+# The columns of fom_accuracy.tsv that the table `fom_ladder` reads.
 FOM_COLUMNS = ("target", "setting", "stage", "likelihood_accuracyboost",
                "integration_accuracy", "CAMB_AccuracyBoost", "k_per_logint",
                "estimated_fractional_change_from_previous")
@@ -1456,7 +1460,7 @@ def table_fom_ladder(
     *,
     power_column=False,  # True adds the largest wavenumber of the matter power
 ):
-    """Table 26: the FoM ladder, the Fisher setting in bold.
+    """The table `fom_ladder`: the FoM ladder, the Fisher setting in bold.
 
     Records (the run's own folders, RUN/fom_<probe>; RUN/tests holds only
     the copies published before the run, which publish_run.sh replaces
@@ -1550,7 +1554,7 @@ def table_fom_ladder(
 
 
 # ------------------------------------------------------------------------------
-# Table 28: non-Limber early exits inside a derivative stencil
+# The table `stencil_exits`: non-Limber early exits inside a derivative stencil
 # ------------------------------------------------------------------------------
 
 # README names of the stencil coordinates; a lens-bias name
@@ -1652,7 +1656,8 @@ def table_stencil_exits(records):
 
 
 # ------------------------------------------------------------------------------
-# Table 25: the controls of the LCDM examples and of the Fisher forecasts
+# The table `fisher_controls`: the controls of the LCDM examples and of the
+# Fisher forecasts
 # ------------------------------------------------------------------------------
 
 # The 3x2pt column comes first when the probes have different controls.
@@ -2575,7 +2580,7 @@ def table_native_broad(records):
         align=["left", "right", "right", "right"], rows=rows)
 
 
-# ---- Table 17 ---------------------------------------------------------------
+# ---- the table `cost_search` -------------------------------------------------
 
 def cost_record(records):
     """Return the cost-search record, its path and the post integration case.
@@ -2603,7 +2608,7 @@ def cost_record(records):
 
 
 def table_cost_search(records):
-    """Table 17: the postprocessing cost search at the worst broad point.
+    """The table `cost_search`: the postprocessing cost search at the worst broad point.
 
     Record: data_vector/figures/accuracy_diagnostic/diagnostic.json (the
     producer of this table in the repository is cost_diagnostic_table.py).
@@ -2679,7 +2684,7 @@ def table_cost_search(records):
                           rows=rows)
 
 
-# ---- Table 16 ---------------------------------------------------------------
+# ---- the table `nmodels_settings` --------------------------------------------
 
 def nmodels_settings(
     records,  # relative-path record finder
@@ -2754,7 +2759,8 @@ def radial_grid_factor(
 ):
     """Return the factor by which the non-Limber radial grid gets denser.
 
-    The rule of set_nl_nchi in cosmolike/generic_interface.cpp: the product
+    The rule of set_nl_nchi in cosmolike/nonlimber/cosmo2D_nonlimber_interface.cpp:
+    the product
     of the two boosts, rounded up to a power of two (nested interval
     doubling); 1 when the product is at most 1.
 
@@ -2776,7 +2782,8 @@ def nmodels_cell(
     key,  # setting displayed in the cell
     where,  # record location for errors
 ):
-    """Return one cell of Table 16, with the value the code uses in parentheses.
+    """Return one cell of the table `nmodels_settings`, with the value the code
+    uses in parentheses.
 
     Arguments:
       setting = {"likelihood": dict, "camb": dict} of one column.
@@ -2807,7 +2814,7 @@ def table_nmodels_settings(
     *,
     likelihoods,  # expected likelihood names by probe
 ):
-    """Table 16: the settings of the N-random-models check.
+    """The table `nmodels_settings`: the settings of the N-random-models check.
 
     Records (relative to the run):
       data_vector/figures/accuracy_nmodels75_example2_seed137.txt: the
@@ -3331,6 +3338,9 @@ def lcdm_time_texts(
     Arguments:
       cost = the parsed cost record and its case names.
       case = the selected case name.
+      cap  = the non-Limber cap of the settings column; when the case was
+             measured at another lmax_nonlimber, the CosmoLike and sum cells
+             note that measured cap.
 
     Returns:
       Three time cell texts for CosmoLike, CAMB and their sum.

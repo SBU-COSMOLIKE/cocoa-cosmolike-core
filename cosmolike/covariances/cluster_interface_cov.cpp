@@ -20,8 +20,9 @@
 #include "spectra_interface_cov.hpp"
 #include "gaussian_interface_cov.hpp"
 
-// Abort on invalid input like the data-vector layer: print through
-// the shared logger, then end the process. No C++ exceptions.
+// Abort on an invalid value like the data-vector layer: print through
+// the shared logger, then end the process. A wrong dtype or memory order
+// instead raises a Python TypeError (original_array_cov).
 using spdlog::critical;
 using std::exit;
 namespace py = pybind11;
@@ -41,8 +42,8 @@ void bind_covariance_cluster(py::module_& module)
 //
 // original_array_cov<T> checks the caller's float64 arrays (int32
 // richness indices) for dtype and C order before borrowing them;
-// storage_cov rejects masked or unaligned arrays. noconvert() prevents
-// implicit conversion at the binding.
+// storage_cov rejects masked or unaligned arrays. noconvert() has no
+// effect on a py::object argument: it only documents this rule.
 //
 // C reads the caller's memory without copying or modifying it. Every
 // output is a NumPy array allocated here and owned by Python.
@@ -71,9 +72,9 @@ using cluster_cov_array = py::array_t<double, py::array::c_style>;
 // to delta_b, the background density mode averaged over the survey. C
 // converts them to counts per radial distance, using the shell volume.
 //
-// Shape and value checks precede C; a malformed input stops the process
-// (critical + exit) with a message naming it, before any partial C
-// computation.
+// Shape and value checks precede C: an invalid shape or value stops the
+// process (critical + exit) with a message, before any C computation. A
+// wrong dtype or memory order raises a Python TypeError.
 //
 // Returned arrays own their data and remain valid after subsequent calls.
 // No likelihood, nuisance parameter or cosmology state is read or changed.
@@ -855,8 +856,8 @@ static py::dict covariance_cluster_halo_samples(
 
 // Fill the cluster blocks of an already allocated field-ordered spectrum.
 // One worker owns a radial node within each bounded multipole tile.
-// Retain zero-window nodes: their model outputs are still checked for
-// finiteness, as in the original Python preparation path.
+// Radial nodes where every cluster window is zero are not skipped: the
+// power and the profile must also be finite there.
 static void covariance_cluster_all_pairs(
     const py::object& raw_ell,      // multipole nodes [nell]
     const py::object& raw_a,        // scale-factor integration nodes [nnode]
@@ -1197,7 +1198,31 @@ void bind_production_cluster_cov(py::module_& parent)
 
   module.def("covariance_cluster_all_pairs",
       &covariance_cluster_all_pairs,
-      "Fill cluster spectra in a caller-owned [ell,field,field] array.",
+      R"doc(Fill the cluster rows and columns of a joint angular spectrum.
+
+Arguments (contiguous float64, except richness as int32):
+    ell: [nell], multipoles >= 2.
+    a: [nnode], scale factors, limits.a_min <= a < 1.
+    distance, dchi: [nnode], transverse distances f_K and positive radial
+        weights, both in c/H0.
+    base: [nbase,nnode], biased galaxy windows followed by lensing windows,
+        in (c/H0)^-1.
+    window, bias: [ncluster,nnode], normalized q_c in (c/H0)^-1 and the
+        dimensionless selected bias b_c.
+    richness: [ncluster], richness bin of each cluster field.
+    nlens: number of leading galaxy fields in base, from 0 to nbase.
+    result: [nell,nfield,nfield], writable, nfield=nbase+ncluster. It must
+        not share memory with an input. Field order: galaxies, clusters,
+        sources.
+Returns:
+    None. Every entry of result with a cluster field is overwritten with a
+    dimensionless spectrum. The other entries are not read and not
+    written: fill them before or after this call.
+Model:
+    The same as covariance_cluster_spectra. The nonlinear matter power and
+    the one-halo profile P_cm^1h are read at k=(ell+1/2)/f_K from the
+    initialized cosmology and cluster model, not from arguments.
+)doc",
       py::arg("ell").noconvert(), py::arg("a").noconvert(),
       py::arg("distance").noconvert(), py::arg("dchi").noconvert(),
       py::arg("base").noconvert(), py::arg("window").noconvert(),

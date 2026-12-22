@@ -10,6 +10,15 @@
 
 namespace cosmolike_interface {
 
+// fail_interactive reports an invalid input of the covariance and 3PCF
+// C++ bindings. What happens next depends on the build target:
+//   - the pip module _cosmolike_core raises a Python ValueError, because
+//     CMake defines COSMOLIKE_STANDALONE_EXCEPTIONS for that target only
+//     (pybind11 maps std::invalid_argument to ValueError);
+//   - a project module logs the message and exits with status 1.
+// The C kernels behind these bindings keep their own log_fatal + exit
+// checks, so a C-level stop can still end the process in both builds.
+
 [[noreturn]] inline void fail_interactive(const std::string_view message)
 {
 #ifdef COSMOLIKE_STANDALONE_EXCEPTIONS

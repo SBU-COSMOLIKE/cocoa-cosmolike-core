@@ -13,9 +13,9 @@ namespace cosmolike_interface
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 
-// The C-FAST-PT templates P_d1d2, P_d2d2, P_d1s2, P_d2s2, P_s2s2, P_d1p3
+// The one-loop templates P_d1d2, P_d2d2, P_d1s2, P_d2s2, P_s2s2, P_d1p3
 // and sigma4 at many k and one scale factor a, read from the
-// likelihood's own table FPTbias.tab.
+// likelihood's own table FPTbias.tab (filled by the backend of IA_code).
 //
 // Units: k in (c/H0)^-1 and 0 < a <= 1; the templates and sigma4 are
 // returned in (c/H0)^3, scaled from a = 1 to a by D(a)^4.

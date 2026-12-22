@@ -121,6 +121,8 @@ def load_run_configuration(
           - covariance.cluster_area_table outside the joint cluster
             forecast, or covariance.mask_pair_correlation in Fourier space.
 
+        TypeError for an unknown accuracy key.
+
         Fixed params and Cobaya input expressions are accepted. A param with
         a prior needs an explicit evaluate.override; the covariance
         generator never chooses a random reference cosmology.
@@ -230,10 +232,12 @@ def load_run_configuration(
     if set(camb)-{"path", "extra_args"}:
         raise ValueError("theory.camb accepts path and extra_args")
 
-    # AccuracyBoost in this block is CAMB's own boost, matching the
-    # likelihood theory block. Covariance table accuracy stays independent.
-    # camb_options maps each accepted YAML key to its name in the survey
-    # cosmology mapping; only AccuracyBoost is renamed.
+    # AccuracyBoost in this block becomes CAMBAccuracyBoost of
+    # get_camb_cosmology. A value other than 1, above or below, also scales
+    # kmax, k_per_logint, lens_potential_accuracy and CosmoLike's extrap_kmax
+    # and redshift/k table grids there; settings_json keeps the values before
+    # this scaling. camb_options maps each accepted YAML key to its name in
+    # the survey cosmology mapping; only AccuracyBoost is renamed.
     camb_options = {
         "AccuracyBoost": "CAMBAccuracyBoost",
         "kmax": "kmax",
@@ -262,7 +266,9 @@ def load_run_configuration(
     # record in settings["run_yaml"] intact.
     #
     # Three keys of the block are survey geometry, not accuracy controls:
-    #   - mask_cl, the raw mask power spectrum;
+    #   - mask_cl, the raw mask power C_L as a list of numbers for
+    #     L = 0, 1, 2, ... (not a file name; an adapter can read a file with
+    #     kernels.load_mask_cl);
     #   - mask_pair_correlation, the measured mask correlation per angular
     #     bin;
     #   - cluster_area_table, the cluster-count area per redshift.
@@ -362,7 +368,8 @@ def run_covariance(
         These refusals all happen before numerical setup:
           - a disabled build, an unset or non-positive OMP_NUM_THREADS, or
             invalid output options exit through argparse (status 2);
-          - a rejected YAML setting raises ValueError.
+          - a rejected YAML setting raises ValueError;
+          - an unknown accuracy key raises TypeError.
 
         A YAML output destination is created when absent; an explicit
         --output override still requires an existing directory.
@@ -451,7 +458,8 @@ def run_covariance(
     # --- 3. RUN RECORD AND THE OPENMP TEAM ---
 
     # Keep the run record consistent with command-line overrides. The saved
-    # cosmology and accuracy mapping already contain every resolved value.
+    # cosmology mapping holds the arguments of get_camb_cosmology, before its
+    # CAMBAccuracyBoost scaling.
     settings["execution"] = {
         "backend": "production",
         "threads": run["threads"],

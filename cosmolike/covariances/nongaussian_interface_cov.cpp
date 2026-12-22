@@ -15,8 +15,9 @@
 #include "nongaussian_cov.h"
 #include "spectra_cov.h"
 
-// Abort on invalid input like the data-vector layer: print through
-// the shared logger, then end the process. No C++ exceptions.
+// Abort on an invalid value like the data-vector layer: print through
+// the shared logger, then end the process. A wrong dtype or memory order
+// instead raises a Python TypeError (original_array_cov).
 using spdlog::critical;
 using std::exit;
 namespace py = pybind11;
@@ -37,9 +38,9 @@ namespace cosmolike_interface {
 // Inputs are borrowed: C reads the caller's NumPy memory directly, without
 // a copy, and never writes to it.
 //
-// original_array_cov<T> checks dtype and C order before the typed
-// borrow; storage_cov rejects masked or unaligned arrays. Binding
-// noconvert() prevents an implicit copy or dtype conversion.
+// original_array_cov<T> refuses another dtype or memory order and never
+// copies; storage_cov rejects masked or unaligned arrays. noconvert()
+// has no effect on a py::object argument: it only documents this rule.
 //
 // Each output is a cov_array allocated in its binding and owned by Python
 // once returned.
@@ -629,9 +630,14 @@ static void ratio_geometry_cov(
 //
 // Absolute log10s has [npair,nangle] entries and shift=-log10(f_K).
 // Relative log10s has [nk,nangle] entries for separations d=j-i;
-// log10(K) supplies the shell's scale. Validation covers the
-// shapes, the a and shift ranges, K,Q > 0 and the normalized angle rule,
-// as in the two separate entry points.
+// log10(K) supplies the shell's scale, so a call with physical K passes
+// shift=0. Validation covers the shapes, the a and shift ranges, K,Q > 0
+// and the normalized angle rule, as in the two separate entry points.
+//
+// template<bool relative>: the compiler makes two functions from this
+// text, one with relative = true and one with relative = false. The name
+// in a call selects one: covariance_tree_averages_logk<true>. Each
+// "if constexpr (relative)" keeps only the branch of its own function.
 // ---------------------------------------------------------------------------
 template<bool relative>
 static cov_array covariance_tree_averages_logk(
@@ -642,7 +648,7 @@ static cov_array covariance_tree_averages_logk(
     const double a,          // scale factor inside the initialized range
     const py::object& raw_log10s, // [npair,nangle] absolute log10|K+Q|
                                   // or [nk,nangle] relative log10(|K+Q|/K)
-    const double shift,      // common log10 wavenumber offset
+    const double shift,      // log10 offset: -log10(f_K); relative logs: 0
     const py::object& raw_ratio_geometry // optional (ratio, A, A+B) for relative logs
   )
 {
@@ -736,6 +742,8 @@ static cov_array covariance_tree_averages_logk(
   std::vector<double*> rows = output_rows_cov(output);
   std::vector<const double*> logs_rows;
   std::vector<double> pair_log10k;
+  // {} sets the four pointers to NULL. With ratio NULL, C uses the
+  // general kernel of the supplied K,Q pairs.
   struct tree_ratio_rows_cov ratio_rows{};
   if constexpr (relative) {
     const int nk = static_cast<int>(log10s.shape(0));
@@ -800,7 +808,7 @@ static cov_array covariance_tree_averages_ratio_batch(
     const py::object& raw_corner, // [nangle], stable 1+cos(theta)
     const py::object& raw_weight,  // [nangle], normalized weights
     const py::object& raw_log10s,  // [nk,nangle], relative log momenta
-    const double shift,  // common log10 wavenumber offset
+    const double shift,  // log10 wavenumber offset, 0 for physical k
     const py::object& raw_ratio_geometry  // (ratio, A, A+B)
   )
 {
@@ -1091,9 +1099,12 @@ void bind_production_nongaussian_cov(py::module_& module)
 
   module.def("covariance_tree_averages_ratio",
       &covariance_tree_averages_logk<true>,
-      "Upper triangle of a uniform log grid. Row j-i holds "
-      "log10(|K+Q|/K) at every angle. K and Q are in native units. "
-      "Optional ratio_geometry=(ratio, A, A+B) holds the run-constant F2 kernels.",
+      "Pairs K=k_i, Q=k_j, i<=j, of a uniform log grid. Row j-i of log10s "
+      "holds log10(|K+Q|/K) at every angle. K and Q are physical, in "
+      "(c/H0)^-1, so pass shift=0: a nonzero shift multiplies every |K+Q| "
+      "by 10^shift. Optional ratio_geometry=(ratio, A, A+B): ratio=Q/K, "
+      "A=F2(k+q,-q) and B=F2(k+q,-k), with k and q the vectors of length K "
+      "and Q and F2 the second-order perturbation-theory kernel.",
       py::arg("k").noconvert(), py::arg("pk").noconvert(),
       py::arg("corner").noconvert(), py::arg("weight").noconvert(),
       py::arg("a"), py::arg("log10s").noconvert(), py::arg("shift"),
@@ -1101,8 +1112,9 @@ void bind_production_nongaussian_cov(py::module_& module)
 
   module.def("covariance_tree_averages_ratio_batch",
       &covariance_tree_averages_ratio_batch,
-      "Shared relative grid, compact shell modes and powers [na,nk]. "
-      "Return [na,3,npair] tree averages in the original upper-triangle order.",
+      "Shared relative grid, compact shell modes and powers [na,nk]. k is "
+      "physical, in (c/H0)^-1, so pass shift=0. Return [na,3,npair] tree "
+      "averages in the upper-triangle order.",
       py::arg("a").noconvert(), py::arg("k").noconvert(),
       py::arg("pk").noconvert(), py::arg("corner").noconvert(),
       py::arg("weight").noconvert(), py::arg("log10s").noconvert(),

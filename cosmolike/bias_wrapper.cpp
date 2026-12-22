@@ -28,7 +28,8 @@ namespace cosmolike_interface
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
-// The one-loop galaxy-bias templates of C-FAST-PT at many k, one a.
+// The one-loop galaxy-bias templates of the active backend (IA_code) at
+// many k, one a.
 //
 // Calls FPT_bias_tables (pt_cfastpt.c). It builds the tables for the
 // cosmology the setters of cosmo3D_interface.cpp installed last, or
@@ -45,7 +46,9 @@ namespace cosmolike_interface
 //
 // The names follow pt_cfastpt.c: d1 is the density, d2 its square, s2
 // the squared tidal field and p3 the third-order operator of b3.
-// P_d1p3 comes from a fixed table that does not change with cosmology.
+// With IA_code = 0, P_d1p3 comes from a fixed table that does not change
+// with cosmology. With IA_code = 1, Python FAST-PT computes it for the
+// current cosmology.
 //
 // sigma4 sets the low-k plateaus of the quadratic templates: it is half
 // of P_d2d2 at the first table node.
@@ -61,7 +64,7 @@ namespace cosmolike_interface
 //
 // Returns:
 //   dict with the numpy arrays "P_d1d2", "P_d2d2", "P_d1s2", "P_d2s2",
-//   "P_s2s2" and "P_d1p3" (same length and order as k) and the float
+//   "P_s2s2" and "P_d1p3" (shape (n, 1), in the order of k) and the float
 //   "sigma4", all in (c/H0)^3 at scale factor a
 // ---------------------------------------------------------------------------
 py::dict FPT_bias_templates_cpp(

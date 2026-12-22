@@ -479,7 +479,7 @@ def _highest_controls(
 
 
 def inputs(
-    project,  # project folder, one of CASES
+    project,  # project folder, for example projects/lsst_y1
 ):
     """Return the resolved Highest Fisher inputs and their fixed center.
 
@@ -953,7 +953,7 @@ def table1_profiles(
     start,  # controls of the MCMC endpoint
     end,  # controls of the postprocessing endpoint
     expected,  # pinned (MCMC, postprocessing) value per control
-    midpoint_nonlimber,  # survey's inclusive midpoint cutoff
+    midpoint_nonlimber,  # first Limber multipole of the midpoint profile
     detailed_error,  # whether the mismatch message includes observed values
 ):
     """Assemble three covariance profiles and two halo refinements.
@@ -966,7 +966,8 @@ def table1_profiles(
       start              = MCMC endpoint controls.
       end                = postprocessing endpoint controls.
       expected           = pinned (MCMC, postprocessing) pair per control.
-      midpoint_nonlimber = survey's inclusive midpoint cutoff.
+      midpoint_nonlimber = first Limber multipole of the midpoint profile; the
+                           non-Limber calculation ends at midpoint_nonlimber - 1.
       detailed_error     = whether a mismatch names observed values.
 
     Returns:
@@ -1911,13 +1912,14 @@ def diagnostics(
 # Measure covariance sensitivity with one fixed set of data-vector derivatives.
 #
 # Each candidate covariance gives parameter widths and figures of merit
-# with one fixed set of data-vector derivatives. A survey can supply three
-# profiles with optional halo quadrature trials. Other surveys use the four-trial
-# screen for convergence in quadrature and interpolation. Both paths
+# with one fixed set of data-vector derivatives. The projects supply three
+# profiles (MCMC, midpoint, postprocessing) with optional halo quadrature
+# trials. A call without profiles uses the four-trial screen, which tests
+# quadrature and interpolation. Both paths
 # reject inconsistent components, layouts and nonpositive total matrices.
 #
 # main() runs the comparison for one project and writes its records into
-# the project's covariance test output folder.
+# the folder given by --run.
 
 
 # The two single-control trials separate quadrature error from interpolation.

@@ -12,8 +12,8 @@
 
 Arguments:
     a_edges: float64 [npanel+1], the scale-factor panels of the Limber
-        spectra it corrects, increasing inside (0,1); a_edges[0] is also
-        the far end of the FFTLog distance grid.
+        spectra it corrects, increasing from a >= 1/41 to below 1;
+        a_edges[0] is also the far end of the FFTLog distance grid.
     nquad, nwindow: Gauss-Legendre nodes per panel and uniform-a
         efficiency samples, as for those Limber spectra.
     include_rsd: add the linear redshift-space (Kaiser) term to every
@@ -32,8 +32,14 @@ Returns:
     exactly symmetric, in the core harmonic convention.
 Requires:
     initialized lens, source and cluster samples, cluster magnification
-    0, a flat cosmology with massless neutrinos. Invalid input stops the
-    process. No global state changes.
+    0, a flat cosmology with massless neutrinos. Invalid input stops a
+    project module and raises ValueError in the pip module. No global
+    state changes.
+Cluster windows:
+    always weighted by the cluster abundance, as in the data vector with
+    kernel_mode=1 (yaml key cluster_kernel_mode). This function does not
+    read kernel_mode: with kernel_mode=0 the data vector uses different
+    cluster windows, and no error is raised.
 )doc"
 
 namespace cosmolike_interface {

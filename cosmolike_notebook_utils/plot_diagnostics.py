@@ -93,9 +93,9 @@ _BIN_COLORS = [
 ]
 
 # Line widths in points, widest first; four steps stay distinguishable
-# at notebook size, and their cycle (length 4) is coprime with the color
-# cycle (length 6), so the (color, width) pair of a bin repeats only
-# after 12 bins.
+# at notebook size. The least common multiple of this cycle (length 4) and
+# the color cycle (length 6) is 12, so the (color, width) pair of a bin
+# repeats only after 12 bins.
 _BIN_LINEWIDTHS = [
     2.4,
     1.8,
@@ -775,13 +775,10 @@ def plot_response_function(
                     the 8 patterns repeat beyond 8 bins.
 
       ylabel      = y-axis label (LaTeX string).
-      normalize   = divide each curve by its largest absolute value: a display-only
-                    shape comparison. Peak normalization removes the
-                    amplitude differences between bins and slices (the drawn
-                    heights no longer compare physical contributions), takes
-                    no absolute value, integrates nothing, and assumes each
-                    curve's sign is preserved. An all-zero curve stays zero. It is
-                    not a unit-area or probability normalization.
+      normalize   = divide each curve by its largest absolute value, so its highest
+                    point is +1 or -1 and the sign is kept. This is for display
+                    only: the heights of different curves can no longer be
+                    compared. A curve that is zero everywhere stays zero.
       xtickformat = "2g" for two-significant-digit x tick labels (0.01, 0.1,
                     1, 10), or "scalar" for matplotlib's plain number
                     formatter.

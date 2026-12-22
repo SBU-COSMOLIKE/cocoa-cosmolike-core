@@ -19,7 +19,7 @@
 // still call the scalar C readers directly. The general-purpose module
 // uses the validated scalar and array adapters at the end of this file.
 //
-// Conventions shared by every wrapper here:
+// Conventions of every wrapper here except those adapters:
 //
 //   scalar overload = one C call, one number back
 //   array overload  = the same C call in a serial loop over the k array,
@@ -314,7 +314,8 @@ void set_HOD_cpp(
 //
 // Validation, each failure spdlog::critical + exit(1) before any value
 // changes: ni in [0, clustering_nbin); hod of length 6 with every entry
-// finite and sigma_lgM = hod(1) > 0; gc finite and > 0.
+// finite, lg M_min = hod(0) in [10, 16], sigma_lgM = hod(1) > 0 and
+// f_c = hod(5) >= 0; gc finite and > 0.
 //
 // Parameters:
 //   ni  - lens bin; outside [0, clustering_nbin) aborts
@@ -379,6 +380,22 @@ void set_nuisance_hod_cpp(
   }
 }
 
+
+// ---------------------------------------------------------------------------
+// Checked readers of halo.c for the general-purpose Python module.
+//
+// These functions do not end the program on bad input. They throw a C++
+// exception (standalone_checks.hpp), and pybind11 turns it into a Python
+// ValueError or RuntimeError, so a notebook session continues.
+//
+// Limits that are easy to miss:
+//   - fnu needs a < 1;
+//   - dlognudlogm needs a >= limits.a_min;
+//   - dlognudlogm reads a mass outside the variance table at the nearest
+//     end of the table, without a message;
+//   - with the Bhattacharya et al. 2013 concentration, conc shares the
+//     a >= limits.a_min and mass-clamp limits of dlognudlogm.
+// ---------------------------------------------------------------------------
 
 double hb1nu_cpp(double nu, double a)
 {
