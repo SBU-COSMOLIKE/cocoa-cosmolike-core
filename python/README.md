@@ -15,8 +15,8 @@ redshift distributions, follow the [pip instructions](../STANDALONE.md).
 The distribution is named `cosmolike-core`. Import it as `cosmolike_core`.
 
 A Python **wheel** is a package that pip can install directly. The wheel
-contains two worked examples. The [survey examples](../examples/README.md)
-are separate scripts in this repository. They use synthetic measurements
+contains two worked examples. The [survey examples](examples/README.md)
+are separate scripts in `python/examples/`. They use synthetic measurements
 and demonstrate survey layouts, masks and plotting.
 
 ## 2. From a Python request to a spectrum <a name="state"></a>
@@ -57,10 +57,12 @@ shows the full sequence.
 | [BiHalofit initializer](cosmolike_core/theory/bihalofit/__init__.py) | Imports as a package without changing the module search path. |
 
 [pyproject.toml](../pyproject.toml) tells the build backend to package
-`python/cosmolike_core/`. [CMakeLists.txt](../CMakeLists.txt) adds
+`python/cosmolike_core/`. The scripts in `examples/` and the build files
+in `cmake/` stay in the repository and are not part of the wheel.
+[CMakeLists.txt](../CMakeLists.txt) adds
 `_cosmolike_core`, the BiHalofit `_native` extension, shared theory code
 and [notebook utilities](../cosmolike_notebook_utils/). The
-[CMake guide](../cmake/README.md) explains how the compiler finds the
+[CMake guide](cmake/README.md) explains how the compiler finds the
 libraries. The installed BiHalofit initializer takes the place of the
 checkout version, which adjusts `sys.path` for a Cocoa project.
 

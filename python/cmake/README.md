@@ -17,12 +17,12 @@
 
 For a survey likelihood, follow the Cocoa installation workflow beginning
 with `setup_cocoa.sh`. For standalone theory calculations, follow the
-[pip installation guide](../STANDALONE.md). A **wheel** is a Python package
+[pip installation guide](../../STANDALONE.md). A **wheel** is a Python package
 that already contains compiled code. CMake runs when building a wheel
 from source. Installing a compatible wheel with pip needs no compiler.
 
 [FindCosmolikeDeps.cmake](FindCosmolikeDeps.cmake) locates headers and
-libraries for the two extensions in [CMakeLists.txt](../CMakeLists.txt).
+libraries for the two extensions in [CMakeLists.txt](../../CMakeLists.txt).
 `_cosmolike_core` computes spectra, covariances and three-point statistics.
 `_native` builds the BiHalofit table using SIMDe. Both work without a
 survey checkout or Cobaya likelihood.
@@ -35,7 +35,7 @@ environment and Cocoa's `$ROOTDIR/.local` when available.
 ## 2. Native dependency map <a name="dependencies"></a>
 
 **Table 1.** Native inputs by calculation and build environment. The
-[wheel workflow](../.github/workflows/wheels.yml) specifies the AlmaLinux
+[wheel workflow](../../.github/workflows/wheels.yml) specifies the AlmaLinux
 and Homebrew columns. “SDK source” means building that dependency separately
 from the specified source release. The Debian and Ubuntu names are guidance
 for finding development packages. Check the versions on your system.
@@ -89,7 +89,7 @@ cmake --build build/standalone-offline --parallel
 `-S .` selects the source directory, `-B` names the separate build tree,
 and `-G Ninja` chooses Ninja to run compilation commands.
 `COSMOLIKE_NATIVE=OFF` avoids tuning to the build CPU. On Linux x86-64,
-[CMakeLists.txt](../CMakeLists.txt) still selects `-march=x86-64-v3` unless
+[CMakeLists.txt](../../CMakeLists.txt) still selects `-march=x86-64-v3` unless
 `COSMOLIKE_ARCH_FLAGS` sets another baseline. The configure step reports
 the resolved paths for headers and libraries. Check the `CosmoLike CARMA`
 line for the original include directory and the private copy used by the
@@ -174,7 +174,7 @@ The finder accepts each of these headers from CARMA `v0.7.0` or from
 Cocoa's patched copy. It checks that both resulting headers match Cocoa's
 versions. If configuration rejects an unfamiliar header, point
 `CARMA_INCLUDE_DIR` at a supported installation. The
-[shutdown test](../tests/test_standalone_packaging.py) keeps a returned
+[shutdown test](../../tests/test_standalone_packaging.py) keeps a returned
 array alive until the Python process exits and checks both import orders.
 
 `SOURCE_SUBDIR headers_only` tells `FetchContent` to fetch the pinned headers

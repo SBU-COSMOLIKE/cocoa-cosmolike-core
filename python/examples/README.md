@@ -34,25 +34,25 @@ changes the covariance of the aperture moments.
 
 A successful run checks the calculation at an illustrative parameter
 point. It does not establish convergence throughout a posterior. The
-[data-vector guide](../cosmolike/README.md) explains the calculations
+[data-vector guide](../../cosmolike/README.md) explains the calculations
 behind the predictions.
 
 The package also installs separate modules under
 `python/cosmolike_core/examples/`. Those run with `python -m` and are
-documented in [CosmoLike Core for Python](../STANDALONE.md). The scripts
+documented in [CosmoLike Core for Python](../../STANDALONE.md). The scripts
 on this page are files of the repository and run from the checkout root.
 
 # Install the package and run one script <a name="install"></a>
 
 Install the distribution as `cosmolike-core`. In Python, the examples use
 `import cosmolike_core as cl`. The package supports CPython 3.10 through 3.12
-([pyproject.toml](../pyproject.toml) states the exact bounds) and is not
+([pyproject.toml](../../pyproject.toml) states the exact bounds) and is not
 published on PyPI. The install below resolves a binary wheel from
 `wheelhouse/`, and a fresh clone of the repository contains no wheels.
 When upgrading from an earlier local wheel, rebuild it to include the
 new real-space and CMB bindings and install in a fresh environment.
 If you build from source, follow the
-[native build instructions](../STANDALONE.md#build-from-source) and
+[native build instructions](../../STANDALONE.md#build-from-source) and
 place the compatible, repaired wheel in `wheelhouse/` before Step :three:.
 Open a shell at the root of the core checkout.
 
@@ -95,7 +95,7 @@ then draw the figures. The wheel includes OpenMP. This command
 requests four threads.
 
 ```bash
-python examples/roman_fourier_3x2pt.py --threads 4 --output roman_fourier.npz --plots plots
+python python/examples/roman_fourier_3x2pt.py --threads 4 --output roman_fourier.npz --plots plots
 ```
 
 All seven scripts default to four threads. For eight cores, replace
@@ -105,7 +105,7 @@ option controls the native BiHalofit table and the projection. Some
 steps run serially. A redraw with `--from-npz` skips the calculation.
 
 Use `--output` for a new `.npz` file and `--plots` for a directory of
-figures. Omit both for a numerical summary. See [OpenMP in Python](../STANDALONE.md#openmp-in-python)
+figures. Omit both for a numerical summary. See [OpenMP in Python](../../STANDALONE.md#openmp-in-python)
 to set the worker count from a notebook.
 
 # The scripts and their helpers <a name="scripts"></a>
@@ -127,7 +127,7 @@ the cosmology, the command line, the final checks and the archive
 format. `_optical.py` and `_clusters.py` hold the survey inputs, the
 native predictions and covariance calculation for the optical and
 cluster analyses. [`_plots.py`](_plots.py) converts the flat data vectors to the
-tomographic arrays used by [the notebook plotters](../cosmolike_notebook_utils/README.md).
+tomographic arrays used by [the notebook plotters](../../cosmolike_notebook_utils/README.md).
 
 # A complete walk-through <a name="walkthrough"></a>
 
@@ -139,7 +139,7 @@ created `roman_fourier.npz`, continue with Step :two:. Otherwise run the
 following command from the checkout root.
 
 ```bash
-python examples/roman_fourier_3x2pt.py --threads 4 --output roman_fourier.npz
+python python/examples/roman_fourier_3x2pt.py --threads 4 --output roman_fourier.npz
 ```
 
 **Step :two:** Read the printed summary. The script checks the retained
@@ -230,7 +230,7 @@ Use the same script that generated the archive. After the quick start
 you can make a PDF version of the five Roman Fourier figures.
 
 ```bash
-python examples/roman_fourier_3x2pt.py --from-npz roman_fourier.npz --plots plots --plot-format pdf
+python python/examples/roman_fourier_3x2pt.py --from-npz roman_fourier.npz --plots plots --plot-format pdf
 ```
 
 `--from-npz` loads the stored prediction, covariance and cuts. It skips
@@ -286,7 +286,7 @@ density $`n(z) \propto z^2 \exp[-(z/z_0)^\alpha]`$: the $`z^2`$ rise
 reflects the growing volume nearby, the peak redshift scales with
 $`z_0`$, and $`\alpha`$ controls the high-redshift tail.
 `smail_tomographic_nz` in
-[analytic_nz.py](../python/cosmolike_core/analytic_nz.py) implements it
+[analytic_nz.py](../cosmolike_core/analytic_nz.py) implements it
 and documents its arguments.
 
 **Photometric scatter.** A galaxy at true redshift $`z`$ is observed at
@@ -307,7 +307,7 @@ shapes, where $`\sigma_\epsilon`$ is the dispersion of intrinsic
 galaxy ellipticities per shear component. These formulas use densities
 per steradian. The scripts convert from arcminutes through the
 covariance helpers or an explicit area conversion. See
-[galaxy counts, shape noise and the footprint](../cosmolike/covariances/README.md#noise).
+[galaxy counts, shape noise and the footprint](../../cosmolike/covariances/README.md#noise).
 
 **Footprint versus scale cut.** The footprint is the observed sky area.
 At fixed galaxy density, a larger area usually reduces the variance
@@ -326,7 +326,7 @@ functions of the fields and their noise. The super-sample term (SSC)
 comes from matter fluctuations larger than the footprint modulating
 everything inside it. The connected non-Gaussian term (cNG) comes from
 the connected four-point function of nonlinear matter. The
-[covariance guide](../cosmolike/covariances/README.md) derives all
+[covariance guide](../../cosmolike/covariances/README.md) derives all
 three; Table 3 records which terms each example computes and in which
 approximation, as its script sets them.
 
@@ -356,7 +356,7 @@ project's evaluation point. The covariance uses the unshifted analytic
 catalogs and zero intrinsic alignments.
 
 ```bash
-python examples/lsst_y1_3x2pt.py --threads 8 --output lsst_y1.npz --plots plots
+python python/examples/lsst_y1_3x2pt.py --threads 8 --output lsst_y1.npz --plots plots
 ```
 
 ![LSST Y1 shear correlations for the fifteen source pairs.](figures/lsst_y1_3x2pt_xi_plus.png)
@@ -375,7 +375,7 @@ The scale cut is physical. A fixed proper separation of 1.5 Mpc/h
 subtends the angle $`\theta = 1.5\,{\rm Mpc}/h \,/\, D_A(\bar z)`$ at a
 lens bin's mean redshift $`\bar z`$, where $`D_A`$ is the angular
 diameter distance and $`h`$ is the dimensionless Hubble constant (see
-[the units FAQ](../README.md#units)).
+[the units FAQ](../../README.md#units)).
 
 The angular diameter distance reaches a maximum and then decreases at
 high redshift. The script therefore evaluates the cut separately for
@@ -431,7 +431,7 @@ Richness $`\lambda`$ is the observed number of member galaxies, used as
 the mass proxy: a lognormal relation with four parameters (amplitude,
 mass slope, scatter, redshift slope) connects halo mass and redshift to
 the distribution of observed richness. See
-[the selection section of the cluster guide](../cosmolike/cluster_data_vector/README.md#selection).
+[the selection section of the cluster guide](../../cosmolike/cluster_data_vector/README.md#selection).
 
 Each count entry is the expected absolute number of clusters in one
 richness–redshift bin over the footprint: a dimensionless number, not a
@@ -440,7 +440,7 @@ Poisson value. The script deliberately does not normalize the cluster
 redshift selection; normalizing it like a galaxy distribution would
 change the predicted abundance. The halo abundance times the volume per
 unit redshift times the selection integrates to a count. See
-[the counts section](../cosmolike/cluster_data_vector/README.md#counts).
+[the counts section](../../cosmolike/cluster_data_vector/README.md#counts).
 
 The cluster and galaxy cuts use comoving distance. A row survives when its angle
 times the comoving distance to the sample's mean redshift exceeds
@@ -453,7 +453,7 @@ identically zero by construction, so the mask excludes those 48 null
 entries (one per cluster category and source bin), and any selection
 you build yourself must keep them excluded before factorizing or
 inverting. See
-[the Y-transform section](../cosmolike/cluster_data_vector/README.md#ytransform).
+[the Y-transform section](../../cosmolike/cluster_data_vector/README.md#ytransform).
 
 `des_y3_4x2pt_n.py` selects the measured rows and both covariance axes
 before saving the archive. The archive includes localized cluster
@@ -522,7 +522,7 @@ fields are paired, so only the blocks where both observables contain
 $`\kappa`$ carry it. For example, the covariance of galaxy–$`\kappa`$
 with galaxy clustering contains just one $`\kappa`$ field and has no
 reconstruction-noise contribution. See
-[the CMB-lensing guide](../cosmolike/cmb_data_vector/README.md).
+[the CMB-lensing guide](../../cosmolike/cmb_data_vector/README.md).
 
 The prediction uses FKEM for galaxy clustering, Limber for the other
 probes, magnification and NLA intrinsic alignments. The covariance
@@ -567,7 +567,7 @@ alone because a full-aperture covariance integrates over triangles
 excluded by the DES measurement.
 
 ```bash
-python examples/des_3pcf.py --threads 8 --output aperture.npz --plots plots
+python python/examples/des_3pcf.py --threads 8 --output aperture.npz --plots plots
 ```
 
 ![Third aperture moments for twenty source triplets at all four radii.](figures/des_3pcf_aperture.png)

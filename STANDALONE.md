@@ -43,7 +43,7 @@ extra adds CAMB 1.x from 1.5 onward. The `plot` extra adds Matplotlib and
 GetDist. The `dev` extra includes CAMB, h5py and pytest for the example tests.
 Python 3.13, NumPy 2 and CAMB 2 are outside the supported ranges.
 [pyproject.toml](pyproject.toml) lists the pip dependencies and version bounds.
-See the [CMake guide](cmake/README.md) for the libraries needed to build
+See the [CMake guide](python/cmake/README.md) for the libraries needed to build
 a wheel from source.
 
 The Linux x86-64 wheel target requires x86-64-v3 instructions, including
@@ -154,7 +154,7 @@ the Python process.
 
 ### Worked examples
 
-The [seven synthetic survey scripts](https://github.com/CosmoLike/cocoa-cosmolike-core/tree/lowrank_fftlog/examples)
+The [seven synthetic survey scripts](https://github.com/CosmoLike/cocoa-cosmolike-core/tree/lowrank_fftlog/python/examples)
 live in the source repository. They compute analytic redshift samples,
 signals and scale cuts. Six calculate a covariance too. The DES 3PCF
 example predicts the 80 aperture moments selected by the likelihood.
@@ -162,7 +162,7 @@ Install the `camb,plot` extras
 to draw the figures. With the checkout as the working directory, try
 
 ```bash
-python examples/roman_fourier_3x2pt.py --plots figures --output roman_fourier.npz
+python python/examples/roman_fourier_3x2pt.py --plots figures --output roman_fourier.npz
 ```
 
 For the LSST Y1 real-space likelihood settings, the checkout also has
@@ -171,7 +171,7 @@ prediction. This limit is independent of the non-Limber transition
 at multipole 225 and the covariance calculation's upper limit of 100000.
 
 ```bash
-python examples/lsst_y1_3x2pt.py --threads 8 --output lsst_y1.npz --plots figures
+python python/examples/lsst_y1_3x2pt.py --threads 8 --output lsst_y1.npz --plots figures
 ```
 
 The following LSST demonstrations are installed directly with the package.

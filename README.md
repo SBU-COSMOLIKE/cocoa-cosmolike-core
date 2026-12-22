@@ -32,6 +32,51 @@ CosmoLike projects. A project supplies its survey data, redshift bins,
 likelihood configuration and compiled Python interface. This repository
 supplies the calculations that those projects share.
 
+## Repository layout <a name="layout"></a>
+
+```text
+cosmolike_core/
+├── cfastpt/                   C version of the FAST-PT mode-coupling integrals
+├── cosmolike/                 C calculations and their C++ interfaces
+├── cosmolike_notebook_utils/  Python tools: CAMB tables, Fisher, covariances, plots
+├── log.c/                     small C logging library
+├── python/                    the pip package
+│   ├── cosmolike_core/        the Python package that pip installs
+│   ├── examples/              synthetic survey scripts
+│   └── cmake/                 how the pip build finds the native libraries
+├── shared_test_units/         shared code of the Cocoa project tests
+├── tests/                     tests of the pip package and its survey scripts
+├── theory/                    Cobaya theory modules (BiHalofit, BACCO bispectrum)
+├── cocoa_hybrid_sampling.py   Cocoa minimization, profile and Nautilus runs
+├── CMakeLists.txt             native build of the pip wheel
+├── pyproject.toml             pip package settings
+├── STANDALONE.md              pip installation guide
+└── LICENSE                    license terms
+```
+
+The folders form four groups:
+
+1. **Native code:** [cosmolike/](cosmolike/README.md), `cfastpt/` and
+   [log.c/](log.c/README.md). Cocoa and the pip package compile the same
+   code.
+2. **Python code shared by Cocoa and the pip package:**
+   [cosmolike_notebook_utils/](cosmolike_notebook_utils/README.md) and
+   `theory/`. The wheel includes both. Only Cocoa uses
+   `cocoa_hybrid_sampling.py`.
+3. **The pip package:** [python/](python/README.md), with its
+   [survey scripts](python/examples/README.md) and
+   [CMake guide](python/cmake/README.md), and its tests in `tests/`.
+   `pyproject.toml` and `CMakeLists.txt` configure the wheel, and
+   [STANDALONE.md](STANDALONE.md) explains the installation.
+4. **Tests of the Cocoa projects:**
+   [shared_test_units/](shared_test_units/README.md), which the `tests/`
+   folder of each project calls.
+
+A Cocoa user does not need `python/`, `tests/`, `CMakeLists.txt` or
+`pyproject.toml`: the Makefile of each project compiles the native code.
+Table 3 in [Finding the code](#files) lists the folders inside
+`cosmolike/`.
+
 The principal observables are galaxy clustering, galaxy–galaxy lensing
 and cosmic shear, collectively called **3x2pt**. Galaxy clustering
 measures correlations of galaxy positions. Galaxy–galaxy lensing measures
@@ -91,7 +136,7 @@ are reference material for particular calculations.
 > DES cluster also has a joint angular 6x2pt+N forecast with explicitly
 > limited cluster cNG and count-cross approximations. The DES × Planck
 > project forecast covers the optical probes. The standalone
-> [synthetic CMB example](examples/README.md#des_cmb) also computes a
+> [synthetic CMB example](python/examples/README.md#des_cmb) also computes a
 > Gaussian covariance for CMB lensing and its optical cross-correlations.
 
 # Quick start: the standalone Python package <a name="standalone"></a>
@@ -152,7 +197,7 @@ Use `--threads 8` if you have eight cores available. For a Python
 session, see [OpenMP in Python](STANDALONE.md#openmp-in-python).
 
 ```bash
-python examples/roman_fourier_3x2pt.py --threads 4 --output roman_fourier.npz --plots plots
+python python/examples/roman_fourier_3x2pt.py --threads 4 --output roman_fourier.npz --plots plots
 ```
 
 The last command saves the synthetic Roman Fourier prediction and
@@ -163,9 +208,9 @@ The MCMC model evaluates each curve at 15 logarithmic band centers.
 The covariance counts the modes in each band. Thirteen bands per
 galaxy bin survive the multipole cut.
 
-![Roman Fourier galaxy clustering in eight redshift bins with the notebook's per-panel scale factors.](examples/figures/roman_fourier_3x2pt_clustering.png)
+![Roman Fourier galaxy clustering in eight redshift bins with the notebook's per-panel scale factors.](python/examples/figures/roman_fourier_3x2pt_clustering.png)
 
-The [examples guide](examples/README.md#plots) shows how to redraw the
+The [examples guide](python/examples/README.md#plots) shows how to redraw the
 figures from a saved archive and explains the seven synthetic surveys.
 For calculations alone, omit `--plots plots` and install only the
 `camb` extra. [CosmoLike Core for Python](STANDALONE.md) is the
@@ -304,9 +349,9 @@ each responsibility lives.
 
 | Folder or file | Responsibility |
 | --- | --- |
-| [python/](python/README.md) | Python entry points, CAMB tables and worked examples installed with the wheel. |
+| [python/](python/README.md) | Python entry points, CAMB tables and worked examples installed with the wheel, plus the survey scripts and build files that stay outside it. |
 | [tests/](tests/) | Checks of the installed package and the standalone example scripts. |
-| [cmake/](cmake/README.md) | Native libraries and header discovery for building the standalone Python package with pip. |
+| [python/cmake/](python/cmake/README.md) | Native libraries and header discovery for building the standalone Python package with pip. |
 | [cosmolike/](cosmolike/README.md) | Source guide to data-vector physics, halo statistics, cluster extensions and C++ interfaces. |
 | [cosmolike/covariances/](cosmolike/covariances/README.md) | Covariance components with their own numerical grids and integrations. |
 | [cosmolike/3pcf/](cosmolike/3pcf/README.md) | Physical three-point predictions and the declared joint covariance model, with separate production and notebook adapters. |

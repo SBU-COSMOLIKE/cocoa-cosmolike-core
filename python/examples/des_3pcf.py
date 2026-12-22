@@ -6,7 +6,7 @@ supplies the lensing mean using the finite side-angle-side triangle
 selection and numerical settings of the DES likelihood. The example
 produces the data vector and its plots.
 
-Run with python examples/des_3pcf.py after installing cosmolike-core[camb].
+Run with python python/examples/des_3pcf.py after installing cosmolike-core[camb].
 """
 
 from itertools import combinations_with_replacement
