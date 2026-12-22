@@ -38,7 +38,7 @@ How the check works, stage by stage:
   4. probe every request from 2 to 100000: next_fft_size must return the
      smallest admissible length at or above the request, and
      next_even_fft_size_radix7 - the selector every even-required
-     production call site uses - must return the smallest EVEN admissible
+     production call site uses - must return the smallest even admissible
      length at or above it (1040 of these requests are parity traps whose
      first two admissible lengths are both odd, among them the named
      cases 242, 722 and 6056: a round-and-retry-once selection returned
@@ -52,11 +52,11 @@ How the check works, stage by stage:
      below the domain and a request above the largest representable
      admissible length must terminate the probe through log_fatal
      (exit code 1) instead of hanging or returning an unusable 0;
-  7. run the PRODUCTION kernel route. Stages 4-6 exercise the selector
+  7. run the production kernel route. Stages 4-6 exercise the selector
      in isolation, so a second probe (fft_kernel_probe.c) compiles the
      live cfastpt/cfastpt.c (with its utils files) and calls the real
      J_abl - the selector's consumer - on the configuration that
-     formerly selected the odd length: 1306 input points, the public
+     can reach an odd candidate: 1306 input points, the public
      internal-boost-1.187 setting, padded raw request 6056. The driver
      asserts that the selected lengths are even and minimal (asked of
      the same next_even_fft_size_radix7 the production site calls,
@@ -64,16 +64,18 @@ How the check works, stage by stage:
      read-out), that the two in-process calls, a second fresh process
      and an OMP_NUM_THREADS=1 process all agree bitwise (the output
      prints in exact hexadecimal-float form), and that the peak
-     matches the repaired kernel's reference value KERNEL_REFERENCE_PEAK
+     matches the current kernel's reference value KERNEL_REFERENCE_PEAK
      - with an odd length the kernel read an unwritten work-buffer
      entry and these comparisons failed. The unboosted default route
      (1100 points) runs once and must reproduce itself bitwise
      in-process.
+     The same C probe checks high-k extrapolation in scalar J_abl and
+     tensor J_abJ1J2Jk at 32 and 34 physical samples. It compares the
+     internally extended tail with six explicitly supplied samples.
 
 How to run it (from the Cocoa/ folder, cocoa environment active, so the
 compiler and the gsl/fftw headers of the environment are found):
 
-    conda activate cocoapy311
     source start_cocoa.sh
     python ./external_modules/code/cosmolike_core/shared_test_units/tests/native_checks/\\
 fft_parity_check/check_fft_parity.py
@@ -140,14 +142,14 @@ LONG_MAX = 2 ** 63 - 1
 REFUSAL_TIMEOUT_SECONDS = 60
 
 # The kernel-route input sizes: 1306 points is the public
-# internal-boost-1.187 setting whose padded raw request 6056 formerly
-# selected the odd length 6125; 1100 points is the unboosted default,
+# internal-boost-1.187 setting whose padded raw request 6056 has two odd
+# admissible candidates before the next even one; 1100 is the default,
 # whose selection was always even, kept as the no-regression control.
 KERNEL_BOOST_SIZE = 1306
 KERNEL_DEFAULT_SIZE = 1100
 
-# Peak absolute value of the repaired kernel's output at 1306 points
-# (measured on the repaired sources, IEEE-strict optimized build). The
+# Peak absolute value of the current kernel's output at 1306 points
+# (measured on the current sources, IEEE-strict optimized build). The
 # odd-length defect produced peaks near 2098 or 1e298 that also varied
 # between runs, so a loose relative tolerance separates the two cases
 # cleanly while allowing the tiny floating-point drift between this
@@ -170,9 +172,9 @@ def locate_repository():
     moved file fails here with its path instead of as a compiler error.
 
     Returns:
-      a dict with the repository root ("core"), the three C sources the
-      probe links ("basics", "structs", "log"), and the probe source
-      ("probe"), all as absolute paths.
+      a dict of absolute paths with "core", "basics", "structs", "log",
+      "probe", "kernel_probe", "cfastpt", "cfastpt_utils",
+      "cfastpt_complex" and "simde_root".
 
     Raises:
       AssertionError naming the first missing file.
@@ -252,7 +254,8 @@ def locate_toolchain():
     basics.c includes gsl and fftw3 headers, which live in the conda
     environment, so the environment must be active (CONDA_PREFIX set).
     The compiler preference order matches the project makefiles: the
-    environment's clang, then its gcc, then whatever "cc" is on PATH.
+    C_COMPILER, then the environment's clang, then its gcc. The lookup
+    does not search for an unrelated system compiler.
 
     Returns:
       a dict with "compiler" (absolute path or command name) and
@@ -265,7 +268,7 @@ def locate_toolchain():
     prefix = os.environ.get("CONDA_PREFIX", "")
     assert "" != prefix, (
         "CONDA_PREFIX is not set: activate the cocoa environment first "
-        "(conda activate cocoapy311; source start_cocoa.sh)")
+        "(source start_cocoa.sh)")
     fftw_header = os.path.join(
         prefix,
         "include",
@@ -303,7 +306,7 @@ def locate_toolchain():
         f"no fftw3 library found under {os.path.join(prefix, 'lib')} "
         "(looked for libfftw3.dylib, libfftw3.so, libfftw3.a); the "
         "cocoa environment provides it - activate it first "
-        "(conda activate cocoapy311; source start_cocoa.sh)")
+        "(source start_cocoa.sh)")
     selected = os.environ.get("C_COMPILER")
     if selected:
         compiler = shutil.which(selected)
@@ -564,7 +567,7 @@ def check_production_route(
     executable,  # the compiled kernel probe
     even_lengths,  # the even admissible lengths from enumerate_admissible
 ):
-    """Stage 7: the production J_abl on the formerly failing route.
+    """Stage 7: the production J_abl on the parity-sensitive route.
 
     Three child processes run the 1306-point configuration (the public
     internal-boost-1.187 setting, padded raw request 6056): two at
@@ -590,7 +593,7 @@ def check_production_route(
       nothing; prints one line per run and a PASS line.
     """
 
-    # Run the formerly failing boosted route twice with four workers and once with one
+    # Run the parity-sensitive boosted route twice with four workers and once with one
     # worker.
     boost_a = run_kernel_probe(
         executable=executable,
@@ -743,7 +746,7 @@ def expected_selection(
 
     Reproduces, from the enumeration alone, what the two selectors
     must return: the direct result is the first admissible length at
-    or above the request, and the even result is the first EVEN
+    or above the request, and the even result is the first even
     admissible length at or above it. No rounding step is needed here:
     an odd request and its even-rounded successor share the same
     smallest even admissible length, because an even length at or
@@ -772,8 +775,8 @@ def is_parity_trap(
     """Say whether a round-and-retry-once selection failed this request.
 
     A request is a parity trap when the first admissible length at or
-    above its even-rounded value is odd AND the first admissible
-    length above that one is odd as well. The historical selection -
+    above its even-rounded value is odd and the first admissible
+    length above that one is odd as well. A round-and-retry-once selection
     round the request to even, take next_fft_size, retry once past an
     odd result - returned the second odd length exactly there. The
     even-stepping selector never visits an odd candidate, so the traps
@@ -899,7 +902,7 @@ def check_named_cases(
     """Stage 4b: assert the three documented failing requests one by one.
 
     These are inside the exhaustive range, but asserting them separately
-    makes a regression report name the historical cases directly.
+    makes a regression report name these cases directly.
 
     Arguments:
       executable = the compiled probe

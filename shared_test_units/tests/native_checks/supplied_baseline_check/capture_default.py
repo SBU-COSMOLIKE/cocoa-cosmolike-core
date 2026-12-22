@@ -7,17 +7,16 @@ implementation. Run it in separate processes against current supplied-B
 extensions, then compare every saved array exactly. Use one and four
 OpenMP threads in separate processes to check preparation ownership.
 
-Arguments select the interface folder, pinned fixture folder, output NPZ,
-and thread count. The fixture folder is the project's tests/ folder, which
-holds the harness cocoa_test_utils.py, the helper that prepares the
-project's controlled inputs and prediction setup.
-All arrays are saved; a JSON companion records the binary and fixture hashes.
+Arguments select the interface folder, project test folder, output NPZ and
+thread count. The project test folder contains `cocoa_test_utils.py`, which
+prepares the controlled inputs and prediction setup.
+All arrays are saved. A JSON companion records the binary and input hashes.
 BLAS stays at one thread while OpenMP owns the requested worker count.
 
 How to read this file:
   Read `capture` for the controlled physical inputs and arrays written to the NPZ.
-  `main` validates the selected extension, fixture and output paths before calling it;
-  the JSON companion records the input and binary hashes.
+  `main` validates the selected extension, input and output paths before
+  calling it. The JSON companion records the input and binary hashes.
 """
 
 import argparse
@@ -44,7 +43,7 @@ def capture(
     Arguments:
         interface: Directory containing the selected native extension.
         module: Explicit import name of that extension.
-        fixtures: Project tests/ folder holding the harness cocoa_test_utils.py.
+        fixtures: Project tests/ folder holding cocoa_test_utils.py.
         output: Destination NPZ; its parent must already exist.
         threads: OpenMP workers, between one and six.
 
@@ -53,10 +52,11 @@ def capture(
 
     Raises:
         ValueError for unsupported worker counts or non-unit BLAS settings.
-        FileNotFoundError when the extension or fixture is absent.
+        FileNotFoundError when the extension or project input file is absent.
     """
 
-    # Refuse unsupported worker counts before importing the extension or writing output.
+    # Refuse unsupported worker counts before importing the extension or
+    # writing output. A separate process is needed for another thread count.
     if 1 > threads or 6 < threads:
         raise ValueError("threads must be between one and six")
     for name in (
@@ -69,7 +69,7 @@ def capture(
         os.environ[name] = "1"
     os.environ["OMP_NUM_THREADS"] = str(threads)
 
-    # Confirm the selected binary and controlled fixture exist, then import exactly that
+    # Confirm the selected binary and controlled input file exist, then import exactly that
     # binary.
     binaries = [interface / (module + suffix)
                 for suffix in EXTENSION_SUFFIXES
@@ -139,8 +139,8 @@ def capture(
         "ct": 0.2,
     }
 
-    # Evaluate each input with and without native source readers, retaining every output
-    # array.
+    # Evaluate each input with and without native source readers. The saved
+    # array names identify the branch, power prescription and component.
     results = {}
     for source_readers in (False, True):
         inputs = physical_inputs()
@@ -189,7 +189,7 @@ def capture(
             results[f"{prefix}_radial_{name}"] = values
     np.savez(file=output, **results)
 
-    # The companion record identifies the exact binary and fixture bytes.
+    # The companion record identifies exact binary and input-file bytes.
     identity = {
         "module": module,
         "interface_contract": "supplied_full_b",
@@ -212,7 +212,7 @@ def main():
     """Parse explicit paths and run one deterministic capture."""
 
     # Keep the public CLI explicit so a capture always names its selected binary and
-    # fixture.
+    # project input file.
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--interface",

@@ -4,6 +4,10 @@ The projection model reads an absolute matter bispectrum supplied by theory.
 The legacy fit-anchor argument cannot select or renormalize that bispectrum.
 The companion test_snapshot.py checks the shared FFTLog variance numerically.
 
+Two triangle rows and two redshifts distinguish input ownership from a
+single coincident output. Model objects must retain their copied table even
+after the bridge installs a different table or resets global state.
+
 How to read this file:
   Read the small supplied-bispectrum cases first; the final child case isolates a
   native refusal in a separate process. The companion snapshot tests check the
@@ -25,6 +29,8 @@ inputs = selected_helper()
 
 SIDES = np.array([[0.3, 0.4, 0.5], [0.8, 1.0, 1.3]])
 REDSHIFTS = np.array([0.2, 0.8])
+# Two unequal triangle configurations at two redshifts reveal a baseline
+# table that was accidentally replaced or retained from a prior model.
 
 
 def matter(model):
@@ -48,7 +54,8 @@ def install_baseline(
 @pytest.mark.parametrize("adapter", ["production", "notebook"])
 def test_supplied_b_owns_inputs_and_preserves_power(adapter):
     """Changing caller arrays cannot change the full B or linear power."""
-    # The model must own supplied arrays while preserving the original matter power.
+    # The model must copy supplied arrays while preserving linear matter
+    # power. Changing caller storage after construction probes that ownership.
     physical = inputs.supplied_inputs()
     baseline = inputs.baseline_input(varying=False)
     factory = getattr(compiled, adapter).PhysicsModelWithBispectrum
@@ -70,7 +77,8 @@ def test_supplied_b_owns_inputs_and_preserves_power(adapter):
 @pytest.mark.parametrize("adapter", ["production", "notebook"])
 def test_legacy_fit_argument_does_not_select_matter(adapter):
     """A retired fit input cannot silently replace the theory-supplied B."""
-    # Changing legacy fit data must not select a different matter calculation.
+    # The fit fields describe variance inputs. They cannot choose or
+    # renormalize the absolute matter bispectrum supplied by theory.
     physical = inputs.supplied_inputs()
     baseline = inputs.baseline_input(varying=False)
     redshift = np.linspace(start=0.0, stop=2.0, num=33)
@@ -139,7 +147,11 @@ def test_current_input_refusals(
 
 
 def test_bridge_replacement_and_reset():
-    """A/B/A table changes rebuild while returned models retain their B."""
+    """A/B/A table changes rebuild while returned models retain their B.
+
+Reinstalling the same table must reuse the bridge model. A changed absolute
+bispectrum builds a new model, while an earlier model keeps its own arrays.
+    """
 
     # Install controlled physical arrays, then compare models before and after
     # replacement and reset.

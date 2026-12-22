@@ -82,6 +82,9 @@ from shared_test_units.fisher import _bounded_native_covariance
 # ---------------------------------------------------------------------------
 # covariance camb
 # ---------------------------------------------------------------------------
+# CAMB's reported settings, rather than requested defaults, define the theory
+# side of the forecast receipt. Keep its grid checks separate from the native
+# projection controls below: a larger distance grid is not a finer power grid.
 
 
 
@@ -1101,6 +1104,8 @@ def test_metric_shifts_refuse_mismatched_targets():
 # covariance profiles
 # ---------------------------------------------------------------------------
 # Exercise profile settings, forecast comparison and saved matrix checks together.
+# Distinct native caps and CAMB transfer ranges make an accidental reuse of
+# one profile under another name visible in the resulting controls.
 
 
 
@@ -1513,6 +1518,9 @@ def test_correlated_columns_produce_a_symmetric_marginal_plane():
 # fourier cap scan
 # ---------------------------------------------------------------------------
 # Check the cap ladder and the signed full-precision probe decomposition.
+# The reference cap lies beyond the candidate ladder; each trial changes
+# galaxy projection while the shear rows remain fixed. Signed cross terms
+# must be retained when decomposing the total precision-weighted distance.
 
 
 
@@ -1579,6 +1587,7 @@ def test_joint_95_replay_checks_seed_coordinates_and_indices():
 
 
 def test_cap_ladder_and_engine_settings():
+    """Keep the scanned cap ladder below its separate reference cap, for both engines."""
     # The final 5000 cap is a reference beyond the scanned 800..4800 ladder.
     assert CAPS == (800, 1200, 1600, 2000, 2400, 2800,
                     3200, 3600, 4000, 4400, 4800)
@@ -1591,6 +1600,7 @@ def test_cap_ladder_and_engine_settings():
 
 
 def test_signed_cross_and_full_masked_precision():
+    """Retain the signed galaxy cross term after applying the full precision mask."""
     # Shear is inert. The gs/gg covariance coupling makes the cross term
     # negative even though each component's own distance is positive.
     precision = np.array([
@@ -1610,6 +1620,7 @@ def test_signed_cross_and_full_masked_precision():
 
 
 def test_shear_change_is_rejected():
+    """Reject a shear response in a scan that varies only galaxy projection."""
     # This cap scan varies galaxy projection; shear should stay identical.
     precision = np.eye(3)
     differences = np.array([[[1., 0., 0.]]])
@@ -1651,6 +1662,8 @@ def test_cap_display_keeps_results_and_hides_per_rank_details(capsys):
 # fourier covariance scan
 # ---------------------------------------------------------------------------
 # Fast checks of Fourier cap selection, field positivity, and archive binding.
+# Integer multipole bands include both endpoints. A later cap replaces only
+# its newly covered prefix, so repeated bands cannot double-count a mode.
 
 
 
@@ -2460,6 +2473,7 @@ def test_forecast_rejects_camb_array_count_before_native_setup(tmp_path, count):
         has_covariance = True
 
         def initial_setup(self):
+            """Fail if rejected CAMB settings reach the native setup boundary."""
             pytest.fail("An invalid CAMB tuple reached initial_setup")
 
     (tmp_path / "lens.nz").write_text("0.1 1.0\n")
@@ -2633,6 +2647,7 @@ def test_cache_rejects_invalid_inputs_before_build(tmp_path):
     """NaN, absent tier and key collision leave no orphan cache file."""
     calls = []
     def build():
+        """Record any attempted cache build; invalid keys must fail before this call."""
         calls.append(True)
         return {"value": np.array([1.0])}
     for settings, tier in (({"a": float("nan")}, None),
@@ -2695,6 +2710,7 @@ def test_dkit_validates_vector_before_derivkit_import():
     calls = []
 
     def vector(param, AccuracyBoost):
+        """Expose calls to the prediction callback during Fisher input validation."""
         calls.append(param)
         return np.array([param[0]])
 

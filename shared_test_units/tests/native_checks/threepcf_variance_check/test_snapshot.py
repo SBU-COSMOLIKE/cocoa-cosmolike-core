@@ -6,6 +6,11 @@ inputs. Put the extension and its dependencies on PYTHONPATH. These checks
 use a power-law oracle and controlled arrays. They establish neither survey
 convergence nor equivalence of factorized growth and an evolving spectrum.
 
+For a power law P(k,z)=A k^n/(1+z)^2, the dimensionless spectrum scales as
+k^(n+3). Gaussian and spherical top-hat Mellin moments give independent
+infinite-range variance references. Curved cases use dense direct quadrature
+and exercise FFTLog endpoint correction on either side of its bias.
+
 How to read this file:
   Read `install_power` and `request_snapshot` for the controlled spectrum and result
   shape. The oracle tests compare analytic and quadrature variances; later tests
@@ -67,8 +72,9 @@ def install_power(
         num=4001,
     )
 
-    # The outer product has one row per wave number and one column per redshift;
-    # flattening follows the native input layout.
+    # The outer product has one row per wave number and one column per
+    # redshift. P(k,z) is in (Mpc/h)^3 when k is in h/Mpc. Flattening
+    # follows the native input layout.
     power = amplitude * wave[:, None]**slope / (1.0 + redshift[None, :])**2
     core.set_linear_power_spectrum(
         log10k=np.log10(wave),
@@ -137,8 +143,9 @@ def test_power_law_oracle(spectral_slope):
     growth2 = (1.0 + z)**-2
     radius = np.cbrt(3.0 * mass / (4.0 * np.pi * result["reference_rho"]))
     exponent = 3.0 + spectral_slope
-    # Integrating k^exponent against each window gives its Mellin
-    # integral. These closed forms set the infinite-range reference.
+    # Delta^2 = k^3 P/(2 pi^2), so a P proportional to k^slope gives
+    # exponent = 3 + slope. Integrating x^(exponent-1) against each
+    # squared window gives its Mellin moment over the full k range.
     tophat = (4.5 * np.pi * gamma(4.0 - exponent) * gamma(exponent / 2.0)
               / (2.0**(4.0 - exponent) * gamma((5.0 - exponent) / 2.0)**2
                  * gamma(4.0 - exponent / 2.0)))
@@ -204,8 +211,8 @@ def test_curved_spectrum_quadrature(spectrum):
         num=4001,
     )
 
-    # Select a curved spectrum or a low-wave-number tail to test beyond the power-law
-    # oracle.
+    # The denominators change the high-k slope. The low-tail branches
+    # also increase power as k approaches zero, testing both FFTLog ends.
     if "ordinary" == spectrum:
         linear = 2.0e4 * wave / (1.0 + (wave / 0.15)**2)**1.8
     elif "high_tail" == spectrum:
@@ -283,13 +290,15 @@ def test_curved_spectrum_quadrature(spectrum):
     k = np.exp(nodes)
     delta = np.exp(values + 3.0 * nodes) / (2.0 * np.pi**2)
 
-    # Solve the unit-variance crossing separately at each requested redshift.
+    # The Gaussian-smoothed variance equals one at R_NL. The expected
+    # n_eff follows the logarithmic derivative at that same radius.
     expected_rnl = []
     expected_neff = []
     for value in z:
         growth2 = (1.0 + value)**-2
 
         def crossing(radius):
+            """Return the smoothed variance minus one at this trial radius."""
             return simpson(y=delta * np.exp(-(k * radius)**2), x=nodes) * growth2 - 1.0
 
         radius = brentq(
@@ -308,6 +317,8 @@ def test_curved_spectrum_quadrature(spectrum):
         argument = k * value
         small = 1.0e-3 > argument
         window = np.empty_like(argument)
+        # The series avoids subtracting nearly equal sine and cosine terms
+        # when kR is small. Its first omitted term is order (kR)^6.
         window[small] = 1.0 - argument[small]**2 / 10.0 + argument[small]**4 / 280.0
         large = argument[~small]
         window[~small] = 3.0 * (np.sin(large) - large * np.cos(large)) / large**3
@@ -554,7 +565,11 @@ def test_sampling_replacement_and_restoration(setting):
 
 
 def test_halo_only_and_fit_only():
-    """Halo-only works when the nonlinear radius lies outside the fit table."""
+    """Request halo or fit arrays independently when the other is unavailable.
+
+    A very small amplitude moves the unit-variance radius outside the fit
+    table. Halo mass variances remain meaningful at the requested nodes.
+    """
     core = install_power(amplitude=1.0e-7)
     result = request_snapshot(
         core=core,
@@ -596,8 +611,9 @@ def test_covariance_consumes_exact_snapshot(adapter_name):
     )
     np.testing.assert_array_equal(actual[0], snapshot["halo_sigma2"])
 
-    # Recompute the halo abundance from the supplied variance and its mass derivative as
-    # an independent check.
+    # The Sheth-Tormen multiplicity uses peak height delta_c^2/sigma^2.
+    # Multiplying by -rho/M^2 times d ln sigma/d ln M gives abundance
+    # per mass interval, independently of the native halo-table function.
     peak = values["delta_c"]**2 / snapshot["halo_sigma2"]
     apeak = values["st_a"] * peak
     multiplicity = (values["st_norm"] * np.sqrt(2.0 * apeak / np.pi)
@@ -614,7 +630,11 @@ def test_covariance_consumes_exact_snapshot(adapter_name):
 
 
 def test_covariance_term_selection():
-    """Replacing halo variances preserves the mean and non-halo contractions."""
+    """Replacing halo variances preserves the mean and non-halo contractions.
+
+    This isolates the halo-sensitive contraction from terms that do not
+    consume a supplied variance snapshot.
+    """
     core = install_power()
     model = survey_utils.make_covariance_model(compiled=compiled)
     arguments = survey_utils.covariance_arguments()
@@ -655,7 +675,11 @@ def test_covariance_term_selection():
 
 
 def refusal_case(name):
-    """Exercise process-stopping C guards without ending the pytest process."""
+    """Exercise process-stopping C guards without ending the pytest process.
+
+    Cases alter one precondition at a time. A valid snapshot must keep its
+    mass, redshift and reference-density coordinates with its variance rows.
+    """
     core = install_power()
 
     # Each branch creates one invalid native request so the parent can check a process-

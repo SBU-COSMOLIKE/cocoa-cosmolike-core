@@ -4,7 +4,7 @@ Run freeze once, then run capture in separate processes against current
 supplied-B extensions. The input NPZ contains every physical array, scalar,
 query coordinate and response table consumed below. No survey data,
 covariance or mask is used: these are controlled raw-observable comparisons.
-The copied test fixtures define the inputs; capture always reloads the saved
+The project input functions define the inputs. Capture reloads the saved
 arrays. Model-generation records are separate because reuse should change
 those records while leaving all numerical output arrays unchanged.
 The raw IA and projected three-point outputs retain each state's TATT
@@ -100,7 +100,7 @@ def freeze(
 ):
     """This function saves controlled inputs before comparing two builds.
 
-    The fixture functions provide small numerical examples. Saving their
+    The project functions provide small numerical examples. Saving their
     complete results once means later processes compare the same physical
     arrays, rather than independently generating apparently similar inputs.
 
@@ -113,7 +113,7 @@ def freeze(
     environment(threads=1)
     import numpy as np
 
-    # Load the project-controlled fixture before writing any physical arrays.
+    # Load the project-controlled helper before writing any physical arrays.
     utils = harness(helper=helper)
 
 
@@ -227,7 +227,8 @@ def capture(
     compiled.set_omp_threads(nthreads=threads)
     # The context manager closes the archive even if reading one member fails.
 
-    # Reload the frozen arrays; capture must not regenerate values from today's fixture.
+    # Reload frozen arrays. Regenerating values from the current helper would
+    # make builds appear different when only the helper's inputs changed.
     with np.load(file=inputs, allow_pickle=False) as archive:
         frozen = {}
         for name in archive.files:
@@ -272,8 +273,8 @@ def capture(
         ("constant", dictionaries["baseline"]),
     )
 
-    # Repeat every phase with both baseline inputs so cache reuse cannot hide a state
-    # dependency.
+    # Repeat every phase with both a varying and constant bispectrum. The
+    # constant case exposes reuse decisions without a change in table values.
     for baseline_case, baseline in baseline_cases:
         install_bridge(
             compiled=compiled,

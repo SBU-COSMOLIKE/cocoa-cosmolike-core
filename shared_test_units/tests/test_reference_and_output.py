@@ -16,7 +16,10 @@ How to read this file
 6. The emulator tests keep focused and broad samples separate on screen.
 7. The terminal tests combine messages from many MPI processes.
 8. Follow a numerical setting into the YAML that owns it.
-9. The final section checks the settings grids for the bias and endpoint runs.
+9. Check the settings grids for the bias and endpoint runs.
+10. Check that redshift reconstruction figures require complete bin records.
+11. Check notebook cache identity and the plotting input guards.
+12. Follow publication checks and option restoration on resume.
 
 From an activated Cocoa directory, run the entire file or just the tests
 whose names contain previous_run. The -k option selects by name.
@@ -50,7 +53,7 @@ specify which data are used and how differences are weighted.
 
 How pytest runs the checks
 --------------------------
-pytest supplies the named arguments called fixtures. tmp_path is an empty
+pytest supplies named test inputs. tmp_path is an empty
 directory unique to a test. capsys captures the text printed by the code.
 capsys.readouterr().out returns the standard output since the last read
 and clears that capture. A parametrize decorator runs one copy of the test
@@ -1794,12 +1797,14 @@ def test_w0wa_post_ladder_preserves_sampler_and_measures_raised_rung(tmp_path):
         LIMIT = 0.2
 
         def evaluate_all_rows(self, jobs, mpi_comm):
+            """Return the synthetic postprocessing row and its paired timing values."""
             assert len(jobs) == 1
             assert jobs[0]["target"].name.startswith("post_l3_")
             assert jobs[0]["setting"] == dict(post)["camb2"]
             return [{"distance": np.array([0.1]), "costs": np.array([[1., 2.]])}]
 
         def distances(self, result, reference):
+            """Extract the precomputed distance vector used by the ladder selection."""
             return result["distance"]
 
     study = Study()
@@ -4863,7 +4868,7 @@ def test_radial_grid():
 def test_endpoint_fixed():
     """Every override of the endpoint sequences, except the endpoint and the rank."""
 
-    # Rebuild the fixed columns from the endpoint suite overrides.
+    # Rebuild the fixed columns from the endpoint test group overrides.
     header, rows = table_cells(nonlimber.table_endpoint_fixed())
     assert 1 == len(rows)
     expected = {}
@@ -4969,6 +4974,12 @@ def test_project_values_refuse_other_caps():
         )
 
 
+# 10. Are redshift reconstruction records complete in every bin?
+#
+# The figure compares redistribution statistics for each reconstruction arm
+# within each tomographic lens bin. A repeated arm in one bin must not hide
+# a missing arm in another, because that would mislabel a plotted result.
+
 def test_redshift_plot_rejects_swapped_or_missing_bars(tmp_path):
     """A duplicate in one bin cannot fill an absent reader in another."""
     from cosmolike_notebook_utils.plot_nz_reconstruction import plot_nz_four_reconstructions
@@ -4987,6 +4998,13 @@ def test_redshift_plot_rejects_swapped_or_missing_bars(tmp_path):
                 output_file=tmp_path / "unused.png",
             )
 
+
+# 11. Can notebooks reuse these caches and draw these figures?
+#
+# A cache selector may ignore presentation settings such as a YAML label,
+# but it still must compare every physics key, including stored-only keys.
+# The plotting checks then reject incompatible curves, binning, and invalid
+# covariance values before emitting misleading figures.
 
 def test_notebook_cache_comparable_checks_stored_extra_key(tmp_path):
     """A selector retaining a stored-only physics key must reject the cache."""
@@ -5007,6 +5025,7 @@ def test_notebook_cache_comparable_checks_stored_extra_key(tmp_path):
         caches.read_fisher_cache(comparable=lambda settings: settings, **request)
 
     def without_yaml(settings):
+        """Drop only the YAML key so the remaining cosmology key mismatch stays visible."""
         return {"cosmology": settings["cosmology"]}
 
     with pytest.raises(ValueError, match="cosmology/w0"):
@@ -5033,6 +5052,7 @@ def test_notebook_cache_comparable_uses_same_schema(tmp_path):
     )
 
     def comparable(settings):
+        """Check normalized nested settings before removing the ignored YAML key."""
         assert [1, 2] == settings["bins"]
         assert {"bounds": [0.1, 0.5]} == settings["survey"]
         assert {} == settings["model"]
@@ -5324,6 +5344,13 @@ def test_gaussian_contours_reject_nonfinite_covariance():
         )
 
 
+# 12. Can publication and resume preserve the selected run?
+#
+# Publication uses a three-way comparison of the starting snapshot, the
+# current project, and the finished run. Only derived outputs and approved
+# changes may replace project files. The final check sources run_options.sh
+# to confirm a resumed driver restores its recorded options.
+
 def _working_copies(tmp_path):
     """Start with the same survey and YAML inputs in both locations."""
     project = tmp_path / "project"
@@ -5535,6 +5562,7 @@ def test_resume_preserves_run_options(
     '''
 
     def launch(fisher, resume, requested):
+        """Source run_options.sh with one choice of Fisher, resume, and extra option."""
         return run_worker(
             args=["bash", "-c", commands, "driver", str(tmp_path), fisher,
                   resume, requested, str(script), extra],

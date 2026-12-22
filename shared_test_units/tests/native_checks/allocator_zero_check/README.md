@@ -3,7 +3,7 @@
 The core allocators return one aligned block that the caller releases with
 one `free`. An empty logical array still has a non-NULL owner. A zero-byte
 request reserves 64 bytes without creating readable elements. For a
-multidimensional array, pointer levels before a zero extent remain present;
+multidimensional array, pointer levels before a zero extent remain present.
 there are no entries at that extent or any later dimension. Existing
 positive-size row padding and pointer offsets are preserved.
 
@@ -11,8 +11,14 @@ This case occurs in the three-point covariance. A request containing only
 two-point rows has no cubic-row entities, and its contraction list can be
 empty. `covariance_3pcf.c` can then call `malloc1d_int(0)` or
 `calloc1d(0)`. A zero-byte `posix_memalign` call is allowed to succeed with
-a NULL pointer; using an explicit nonzero allocation avoids that
+a NULL pointer. Using an explicit nonzero allocation avoids that
 platform-dependent outcome before initialization and cleanup.
+
+## Contents
+
+1. [What the check exercises](#what-the-check-exercises)
+2. [Run](#run)
+3. [Recorded results](#recorded-results)
 
 ## What the check exercises
 
@@ -29,13 +35,24 @@ logging code. It compares positive-shape row offsets byte for byte and
 runs the candidate's empty/positive checks with one and six OpenMP workers.
 BLAS stays at one. The builds use strict arithmetic, UBSan, and a separate
 AddressSanitizer mode. ASan leak detection is disabled for platform
-compatibility; invalid memory access and frees remain checked.
+compatibility. Invalid memory access and frees remain checked.
 
 The reference implementation's empty case need not fail on a given
-platform: its allocator may return a non-NULL pointer for a zero-byte
+platform. Its allocator may return a non-NULL pointer for a zero-byte
 request. The comparison therefore does not claim a reproduced crash. It
 requires the candidate to honor the declared empty-array contract and
 preserve the reference's positive layouts.
+
+The candidate-only checks also cover these numerical and layout edges.
+
+| Check | Required result |
+| --- | --- |
+| `interpol2d` at the last x node with both y tails | Reads the boundary row without crossing its allocation. |
+| `fmin` and `fmax` with a NaN argument | Returns the finite argument. |
+| `detect_uniform_segments` and `piecewise_index` at a break | `nextafter(3, 0)` selects the preceding cell and 3 selects the next cell. |
+| `interpol2d` at `4.2/(4.2/7)` | Holds the final grid value despite rounding just beyond the final index. |
+| `hankel_kernel_FT` at zero tilt | Has unit complex modulus within `1e-12`. |
+| `check_page_stride` | Adds 128 bytes to rows of 4096, 8192 and 16384 bytes while keeping 64-byte alignment. |
 
 Two cases are outside this check:
 
@@ -48,19 +65,36 @@ Two cases are outside this check:
 
 ## Run
 
-Assume Cocoa has been compiled, the Cocoa Conda environment is active
-(`conda activate cocoa`), and the working directory is `cocoa/Cocoa`.
+Assume Cocoa has been compiled, its Python environment is active and the
+working directory is `cocoa/Cocoa`. Use the [common Linux or macOS thread
+setup](../README.md#common-setup), with BLAS at one thread.
 
-**Step :one:**: Activate the Cocoa environment and enter the core repository.
+**Step :one:** Load Cocoa's paths.
 
 ```bash
 source start_cocoa.sh
+```
+
+**Step :two:** Set OpenMP and one BLAS thread on Linux.
+
+```bash
+export OMP_NUM_THREADS=4 OMP_DYNAMIC=FALSE OMP_PROC_BIND=close OMP_PLACES=cores OPENBLAS_NUM_THREADS=1 OPENBLAS_DEFAULT_NUM_THREADS=1 MKL_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
+```
+
+On macOS, use this command for Step :two: instead.
+
+```bash
+export OMP_NUM_THREADS=4 OMP_DYNAMIC=FALSE OMP_PROC_BIND=false OMP_PLACES=cores OPENBLAS_NUM_THREADS=1 OPENBLAS_DEFAULT_NUM_THREADS=1 MKL_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
+```
+
+**Step :three:** Enter the core repository.
+
+```bash
 cd external_modules/code/cosmolike_core
 ```
 
-**Step :two:**: Run the driver. `--reference` names the revision whose
-`basics.c` is the comparison layout (here, the revision preceding the
-explicit nonzero allocation for zero-byte requests); `--output` names a
+**Step :four:** Run the driver. `--reference` names the revision whose
+`basics.c` is the comparison layout. `--output` names a
 fresh directory outside the source tree.
 
 ```bash
@@ -93,4 +127,5 @@ six OpenMP workers.
 The record pins the exact `basics.c`, driver sources, compiler commands,
 executables and outputs it tested by SHA-256. Compare those hashes with
 the current files before quoting its results for a changed tree. The
-record does not extend the checks to negative or overflowing counts.
+record does not extend the checks to negative or overflowing counts. Editing
+`check_allocators.c` changes its hash relative to this dated archive.

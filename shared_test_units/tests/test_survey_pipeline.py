@@ -1,19 +1,27 @@
-r"""Check survey accuracy from the joint prior draw to the final report.
+r"""Trace survey accuracy from joint draws through saved scores and reports.
 
-How to read this file
----------------------
-Start with the survey inputs and synthetic likelihoods. The first group
-of tests follows the settings and saved references. The second checks
-which data-vector rows each projection changes and how the covariance
-couples different blocks. Read the joint sampling tests to see why the
-same nuisance parameters must be used throughout a comparison.
+Read the sections in pipeline order. Survey accuracy distributes trials,
+scores full vectors, selects settings, and checks saved references. Survey
+cost separates model time from CAMB time. Survey points and refinement
+construct joint parameter draws and choose numerical grids; survey plots
+renders their scores. Survey blocks and block scores check raw versus masked
+rows and signed covariance cross terms. Survey joint draws keeps cosmology
+and nuisance parameters together. Survey projections tests numerical
+responses and shear quadrature. Survey test settings, table, and terminal
+sections check project inputs, broad-point comparisons, and summaries.
 
-pytest supplies tmp_path as an empty private directory. capsys collects
-printed results. A pytest.raises block succeeds only if the tested call
-rejects the input with the specified exception. A fingerprint is a hash
-of the calculation inputs, used to reject out-of-date survey records.
+For a prediction difference d and inverse covariance C^-1, Delta chi^2 is
+d^T C^-1 d. A focused point lies near the fiducial model in the joint
+Fisher metric; a broad point explores the prior. A block is one observable's
+consecutive data-vector rows; a mask removes rows excluded by scale cuts.
+A saved reference has a fingerprint of its inputs, so a changed survey or
+setting cannot silently reuse old vectors. Small synthetic inputs isolate
+these bookkeeping rules without building a CosmoLike model or running CAMB.
 
-From the activated Cocoa directory run the grid subset with
+pytest supplies tmp_path as a private directory and capsys captures printed
+output. pytest.raises checks that invalid inputs raise the specified error;
+parametrize repeats a check over the listed cases. To run the grid subset
+from an activated Cocoa directory:
 
     S=external_modules/code/cosmolike_core/shared_test_units
     python -B "$S/worker_process.py" -m pytest -q -k grid_distances \
@@ -101,36 +109,6 @@ from shared_test_units.survey_reporting import load
 from shared_test_units.terminal_output import show_step
 
 
-# Check how survey test points and accuracy settings lead to saved results.
-#
-# Read the sections in pipeline order: survey accuracy distributes and scores
-# model evaluations; survey cost checks the expense of stricter controls;
-# survey points draws cosmologies and nuisance parameters; survey refinement
-# compares numerical grids; survey plots renders the saved accuracy scores.
-# All model vectors here are small synthetic arrays, so the tests isolate
-# bookkeeping and selection rules without running CosmoLike or CAMB.
-#
-# Terms used throughout this file:
-#   - A focused point lies near the fiducial model in a Fisher approximation;
-#     a broad point explores the prior. Both include varying nuisance values.
-#   - Delta chi^2 = (candidate - reference)^T C^-1 (candidate - reference)
-#     measures the prediction difference using the survey covariance C.
-#   - A reference archive is a saved array file; its digest is a fingerprint
-#     of the bytes used to detect changed data or settings on a later run.
-#   - Provenance is the record of which points, settings, code and survey
-#     inputs produced an array. A payload is the saved array data itself.
-#   - tmp_path is a private temporary directory supplied by pytest. A
-#     pytest.raises(ValueError, match="text") block passes only if the code
-#     rejects the input with that error and matching message text.
-#   - @pytest.mark.parametrize repeats one test with each listed input.
-#
-# From Cocoa/ after activating its test environment, study archive reuse with:
-#   python -B external_modules/code/cosmolike_core/shared_test_units/worker_process.py \
-#     -m pytest -o addopts= -p no:cacheprovider -q -k native_post \
-#     external_modules/code/cosmolike_core/shared_test_units/tests/test_survey_pipeline.py
-# Remove ``-k native_post`` to run the whole module.
-
-
 # ---------------------------------------------------------------------------
 # survey accuracy
 # ---------------------------------------------------------------------------
@@ -166,7 +144,7 @@ from shared_test_units.terminal_output import show_step
 # that ignores the cost budget, or a reused reference that was computed
 # for different inputs. Every test here isolates one such rule with small
 # synthetic inputs and temporary files, so no CosmoLike or CAMB run is
-# needed and the suite stays fast.
+# needed and the test group stays fast.
 #
 # The tests fall into six groups:
 #
@@ -391,21 +369,26 @@ class _BroadcastComm:
     """
 
     def __init__(self, rank, root_problem=None):
+        """Set the simulated rank and optional root failure for collective tests."""
         self.rank = rank
         self.root_problem = root_problem
 
     def Get_rank(self):
+        """Return this stand-in communicator's rank."""
         return self.rank
 
     def Get_size(self):
+        """Report two simulated ranks to exercise the root and worker paths."""
         return 2
 
     def gather(self, value, root):
+        """Give the root a gathered value and the worker no gathered result."""
         if self.rank == root:
             return [value]
         return None
 
     def bcast(self, value, root):
+        """Broadcast the root value or the injected failure to the worker."""
         if self.rank == root:
             return value
         return self.root_problem
@@ -1120,7 +1103,7 @@ def test_publish_requires_complete_run_inputs(tmp_path):
 def _reference_fixture(root, label, legacy=False):
     """Write the on-disk remains of one finished accuracy run plus an empty sibling.
 
-    The fixture imitates two run folders under chains/data_vector_tests:
+    The test data imitates two run folders under chains/data_vector_tests:
     "first", a prior run whose accuracy step finished, and "second", the
     empty current run that would like to reuse the prior's reference. The
     prior holds everything the reuse checks read: points.json with the
@@ -1219,7 +1202,7 @@ def test_previous_reference_uses_only_signed_off_client_step(
     sibling run. It may hand them over only when the sibling's step
     finished successfully and the sample, settings ladder, input
     fingerprint, survey identity and archive checksum all match the
-    current run. With full metadata the fixture's prior run passes and the
+    current run. With full metadata the test data's prior run passes and the
     loaded pair has the stored shape; the legacy archive, which cannot
     prove its provenance, must yield None so the reference is recomputed
     rather than guessed.
@@ -1481,7 +1464,7 @@ def _native_reference_fixture(root, label):
     its own refined pair (native_reference and native_finer); its archive
     and result record live beside the accuracy ones under different file
     names (native_post_reference.npz, native_postprocessing.json) and a
-    different step name in the run summary. The fixture stores a complete,
+    different step name in the run summary. The test data stores a complete,
     checksummed archive under the prior run and marks the
     w0wa_native_post step successful, so the reuse tests can exercise the
     same provenance rules on this second archive family.
@@ -1908,7 +1891,7 @@ def test_record_uses_same_precision_for_reference_and_finer():
 # What the tested code does in the pipeline
 # -----------------------------------------
 # The accuracy tests need 25 focused and 25 broad points with cosmology
-# and nuisance parameters varied together. survey_points.py draws them
+# and nuisance parameters varied together. survey_points_and_blocks.py draws them
 # from a saved Fisher reference (reference.json, fisher.txt and the
 # bounded covariance of a committed forecast):
 #
@@ -1930,7 +1913,7 @@ def test_record_uses_same_precision_for_reference_and_finer():
 # ----------------------------------------
 # The focused sample defines the minimum MCMC accuracy, so a wrong draw
 # region silently certifies settings in the wrong place. The tests write
-# a small correlated Fisher fixture and check: the conditional mean and
+# a small correlated Fisher example and check: the conditional mean and
 # covariance against the hand-computed linear algebra, reproducibility at
 # a fixed seed, the bounds and joint cut on both samples, the labeling of
 # every approximation (borrowed proposal, recentering, marginalized
@@ -1939,7 +1922,7 @@ def test_record_uses_same_precision_for_reference_and_finer():
 # conditional center, a reference lacking a sampled cosmology). No
 # likelihood is evaluated.
 #
-# A failure points at survey_points.py; the fixture docstring below gives
+# A failure points at survey_points_and_blocks.py; the helper docstring below gives
 # the numbers the conditional algebra is checked against.
 
 
@@ -1950,7 +1933,7 @@ def _fixture(tmp_path, *, missing=False, malformed=False):
     the dark-energy coordinate w, and the example fixes w = -1 while the
     saved center has w = -0.8. Conditioning a Gaussian on a fixed
     coordinate shifts the mean of the others by the cross term: the
-    fixture computes that conditional mean with numpy.linalg.solve and
+    helper computes that conditional mean with numpy.linalg.solve and
     writes it into the Evaluate override, so the drawing code must
     reproduce exactly this algebra to accept the fiducial. A bounded
     covariance (half the inverse) is saved as the explicit alternative
@@ -2467,12 +2450,12 @@ class TestSurveyRefinement(unittest.TestCase):
 # - test_plot_accuracy_renders_png_and_pdf catches a renderer that stops
 #   producing both figure files, or that writes an empty or corrupt file.
 #   On failure, look at plot_accuracy and the figure-layout code in
-#   survey_plots.py.
+#   figures.py.
 # - test_plot_accuracy_refuses_truncated_scores catches silent acceptance
 #   of an incomplete record. A figure drawn from 49 scores would hide a
 #   missing evaluation, and the reader of the figure would trust a check
 #   that never ran. On failure, look at the validation in _read of
-#   survey_plots.py: it must raise before any figure file is written.
+#   figures.py: it must raise before any figure file is written.
 
 
 def _saved_example(folder, *, proposal_only=True):
@@ -2577,38 +2560,6 @@ def test_figure_style_restores_callers_defaults():
             assert matplotlib.rcParams["axes.grid"]
             assert matplotlib.rcParams["savefig.format"] == "pdf"
         assert matplotlib.rcParams.copy() == before
-
-
-# Test survey block responses, joint draws, and their displayed results.
-#
-# Read the sections in pipeline order: survey blocks checks raw and masked
-# vector layouts; survey block scores splits a full covariance distance into
-# observable contributions; survey joint and joint draws builds Fisher and
-# prior samples; survey projections and shear quadrature compares numerical
-# controls; survey test settings loads project declarations; survey table
-# recomputes broad-point comparisons; survey terminal checks printed summaries.
-# The small stand-in likelihoods expose bookkeeping errors without a compiled
-# CosmoLike survey or a new numerical forecast.
-#
-# Reading terms:
-#   - A block is one observable's consecutive rows in a data vector. A mask
-#     removes rows excluded by scale cuts; raw and retained indices differ.
-#   - The precision matrix is inverse covariance C^-1. For prediction error
-#     d, Delta chi^2 = d^T C^-1 d includes both individual block terms and
-#     signed cross terms between correlated blocks.
-#   - Fisher focused draws lie near a reference model in the joint metric;
-#     broad draws cover the prior, including nuisance and bias parameters.
-#   - tmp_path is a private temporary folder supplied by pytest; capsys
-#     captures printed text and readouterr().out returns it. A
-#     pytest.raises(ValueError, match="text") block checks that bad inputs
-#     are rejected with the expected message. Parametrize repeats a test
-#     for every case listed by its decorator.
-#
-# From Cocoa/ after activating its test environment, study grid distances with:
-#   python -B external_modules/code/cosmolike_core/shared_test_units/worker_process.py \
-#     -m pytest -o addopts= -p no:cacheprovider -q -k grid_distances \
-#     external_modules/code/cosmolike_core/shared_test_units/tests/test_survey_pipeline.py
-# Remove ``-k grid_distances`` to run the whole module.
 
 
 # ---------------------------------------------------------------------------
@@ -3134,9 +3085,11 @@ def _cluster_projection_inputs(active):
             mask[starts[index]] = 1
 
     def read_sizes():
+        """Return seven equal raw block sizes for the masked cluster layout."""
         return np.full(7, 2, dtype=int)
 
     def read_starts():
+        """Return the configured starts of those raw cluster blocks."""
         return starts
 
     layout = block_layout(
@@ -3309,6 +3262,7 @@ def test_free_bias_is_an_independent_fisher_column():
 
 def _reference(folder, info):
     # Read parameter order from the model before storing the Fisher coordinates.
+    """Write a Fisher archive in the model's sampled parameter order."""
     folder.mkdir(parents=True)
     (folder / "benchmark.yaml").write_text(yaml_dump(info))
     center = survey_joint.sampled_center(info)
@@ -3562,7 +3516,7 @@ def test_joint_draw_rejects_incomplete_or_invalid_fisher(change):
 # What the tested code does in the pipeline
 # -----------------------------------------
 # variants(like, ci, read_vector, probes) runs the one-at-a-time grid
-# checks of the accuracy suite: starting from a likelihood's current
+# checks of the accuracy scan: starting from a likelihood's current
 # numerical settings, it raises one control at a time (per-block
 # integration factors, P(k, z) grid refinements, lensing efficiency,
 # FAST-PT, the non-Limber controls), evaluates the data vector for each
@@ -3909,6 +3863,8 @@ class TestSurveyProjections(unittest.TestCase):
 # shear quadrature
 # ---------------------------------------------------------------------------
 # Regression checks for the additional shear and CMB-lensing references.
+# Higher quadrature levels refine the numerical integral for active probes;
+# they do not authorize changes to galaxy clustering or FAST-PT controls.
 
 
 KEY = "integration_accuracy_ss"
@@ -4440,7 +4396,7 @@ def test_lcdm_overhead_uses_its_own_paired_rows():
     The overhead question is: how much slower would the LCDM example run
     if it adopted the w0wa selection? The summary must therefore form
     per-point ratios between the paired LCDM rows (CosmoLike 2x, CAMB
-    3x in this fixture) and report their medians, keeping the baseline
+    3x in this test data) and report their medians, keeping the baseline
     rows for the record, never a cost read off the w0wa points, whose
     workload differs.
     """
@@ -4523,6 +4479,8 @@ def test_mpi_packets_restore_original_order():
 # survey terminal
 # ---------------------------------------------------------------------------
 # Check concise survey step output against Roman bias and Fisher log shapes.
+# The joint focused count refers to a Fisher draw over every active varying
+# parameter, including quadratic galaxy biases when they are free.
 #
 # The survey runner saves complete worker output with tee, then calls
 # ``show_step`` to give a readable terminal summary. Roman Fourier and Roman KL
@@ -4974,17 +4932,21 @@ def test_assert_aborts_distinguishes_programming_errors():
         pytest.skip("assert_aborts requires fork")
 
     def native_refusal():
+        """Write a native-style diagnostic and terminate the child process."""
         os.write(1, b"native check: ")
         os.write(2, b"outside [0, 1]\n")
         os._exit(1)
 
     def value_refusal():
+        """Raise a Python numerical-input error for abort capture."""
         raise ValueError("invalid numerical input")
 
     def wrong_signature():
+        """Raise a call-signature error for abort capture."""
         raise TypeError("unexpected argument")
 
     def signaled():
+        """Write a diagnostic before ending the child with a signal."""
         os.write(2, b"before signal\n")
         os.kill(os.getpid(), signal.SIGKILL)
 
@@ -5016,21 +4978,26 @@ class _OneRankComm:
     """Exercise collective order without launching MPI."""
 
     def __init__(self):
+        """Initialize flags that record the one-rank collective sequence."""
         self.gathered = False
         self.broadcast = False
 
     def Get_rank(self):
+        """Identify the only simulated rank as the root."""
         return 0
 
     def Get_size(self):
+        """Report a single rank for the local distribution check."""
         return 1
 
     def gather(self, value, root):
+        """Record the root gather and return its one submitted value."""
         assert root == 0
         self.gathered = True
         return [value]
 
     def bcast(self, value, root):
+        """Record the root broadcast and return the submitted value."""
         assert root == 0
         self.broadcast = True
         return value
@@ -5039,6 +5006,7 @@ class _OneRankComm:
 def test_distribution_gathers_worker_failure_before_broadcast():
     """An evaluation error reaches the collective rather than escaping it."""
     def fail_evaluation(**unused):
+        """Inject a failed trial into the collective distribution path."""
         raise ValueError("bad trial")
 
     comm = _OneRankComm()
@@ -5060,6 +5028,7 @@ def test_distribution_gathers_worker_failure_before_broadcast():
 def test_distribution_keeps_normal_result_packet():
     """An error field does not change row ordering or survey identity."""
     def evaluate_one(**unused):
+        """Return one vector, survey identity, and precision row for distribution."""
         return [{"vector": [1.0]}], "same-survey", [[1.0]]
 
     comm = _OneRankComm()

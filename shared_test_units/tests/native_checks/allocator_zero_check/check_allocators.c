@@ -1,6 +1,7 @@
 // Check empty allocations, logical row access and positive-size layouts.
 // Link this file with the actual basics.c, structs.c and log.c objects.
-// No allocation implementation is copied into this test.
+// No allocation implementation is copied into this test. Empty extents
+// still need an aligned owner that can be freed, but offer no readable data.
 #include "cosmolike/basics.h"
 // The assertions are this standalone probe's numerical checks.
 #ifdef NDEBUG
@@ -261,6 +262,8 @@ int main(
   if (positive) assert(0 == strcmp(argv[1], "--positive"));
 #ifdef CHECK_CANDIDATE_ONLY
   if (!positive) {
+    // These numerical edges run only on the candidate. The reference
+    // comparison concerns positive array layouts, which are portable.
     // At the last x node the y extrapolation must use only the last
     // row. Reading another row would cross the allocation boundary.
     double left[2] = {1., 2.};
@@ -291,7 +294,8 @@ int main(
     assert(1. == interpol2d(rows, 2, 0., 1., 1., 1., 8, 0., 4.2,
                             4.2/7., 4.2));
 
-    // For zero tilt the two Gamma arguments are conjugates.
+    // For zero tilt the two Gamma arguments are conjugates. Their ratio
+    // therefore has unit modulus, even when the phase is nonzero.
     double args[] = {0., 0.};
     fftw_complex kernel;
     hankel_kernel_FT(500., &kernel, args, 2);

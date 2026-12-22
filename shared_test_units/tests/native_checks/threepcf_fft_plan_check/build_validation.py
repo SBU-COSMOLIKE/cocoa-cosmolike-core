@@ -119,11 +119,16 @@ $(BUILD)/transform_3pcf.o: CPPFLAGS += -Dfftw_execute_dft_c2r=trace_execute_c2r
     with (interface / makefile.name).open("a") as handle:
         handle.write(extra)
 
+    # Only transform_3pcf.o sees the trace name substitutions above. This
+    # keeps FFTW calls elsewhere in the extension outside the counters.
+
     # Copy the controlled tests beside the private extension so imports select that
     # build.
     tests = output / "tests" / "data_vector"
     tests.mkdir(parents=True, exist_ok=True)
     # The copied tests need the selected module in both pytest and children.
+    # Put the private interface before the core path to prevent an installed
+    # extension with the same import name from being selected.
     private_paths = repr([str(interface), str(core)])
     private_config = (
         "import importlib\n"
@@ -164,8 +169,8 @@ $(BUILD)/transform_3pcf.o: CPPFLAGS += -Dfftw_execute_dft_c2r=trace_execute_c2r
     shutil.copy2(src=here / "test_retained_plan.py",
                  dst=tests / "test_retained_plan.py")
 
-    # Pin nested numerical libraries and construct the child process search path for the
-    # private build.
+    # Pin nested numerical libraries and construct the child process search
+    # path for the private build. The test process inherits these paths.
     environment = os.environ.copy()
     for name in (
         "OPENBLAS_NUM_THREADS",

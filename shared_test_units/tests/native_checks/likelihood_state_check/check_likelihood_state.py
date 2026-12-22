@@ -39,6 +39,8 @@ def verify_snapshot(tests):
     Raises:
         RuntimeError if any file differs from the recorded input version.
     """
+    # Check bytes against the copied manifest, not the source manifest, so
+    # later source edits cannot change the identity of an active comparison.
     manifest = json.loads((tests / "manifest_sha256.json").read_text())
     hashes = manifest["files"]
     for name, expected in hashes.items():

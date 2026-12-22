@@ -4188,6 +4188,9 @@ configuration](#project) and call them during project pytest runs. The
 standalone checks below have their own entry points. Running a project’s
 tests does not launch these checks. The commands assume the activated
 Cocoa environment (`source start_cocoa.sh`) and start in `cocoa/Cocoa`.
+The [test module guide](tests/README.md) maps the top-level Python files to
+their checks. The [native check guide](tests/native_checks/README.md) maps
+all eight native folders and their prerequisites.
 
 **Step :one:**: Set the OpenMP thread count for each worker and give BLAS one thread.
 
@@ -4219,7 +4222,7 @@ python -m pytest shared_test_units/tests/test_*.py
 
 | Test module | What it exercises |
 | --- | --- |
-| [test_reference_and_output.py](tests/test_reference_and_output.py) | Preservation of declared physical settings when writing a reference configuration. Check earlier runs, changed settings, forced recomputation and damaged files. When a stored reference is reused or computed again: each key part, the one-row check of other sources, Git LFS (large-file storage) pointers, changed numbers and atomic writes. The baseline YAML summary and file-level failures with temporary files. The terminal view that summarizes advisory EMUL2 versus CAMB comparisons. Regression checks for human-readable test output and the full step log. The setting tables of the quadratic-bias study and the endpoint test, compared cell by cell with the constants of the shared code, without a model. |
+| [test_reference_and_output.py](tests/test_reference_and_output.py) | Sections 1–9 cover reference identity and reuse, saved settings, terminal output, diagnostic records and setting tables. Section 10 checks redshift figure bars and labels. Section 11 checks notebook cache comparability and plotting. Section 12 checks publication output and `run_options.sh` resume. |
 | [test_emulator_and_native.py](tests/test_emulator_and_native.py) | Hybrid-theory selection, sampler outputs and checkpoint handling. Eligibility of sampled cosmologies and the accuracy settings used to evaluate them. Check MPI assignment, common warm-ups and ordering with one, two and 18 ranks. Native integration trials assigned across MPI ranks. The focused native selection summary from selected score arrays. The integration imports used by existing survey test scripts. Allocation sizes for the Limber, FKEM and SVD paths. |
 | [test_workers_and_distribution.py](tests/test_workers_and_distribution.py) | No test driver or script launches the Conda interpreter (`$CONDA_PREFIX/bin/python`) instead of the `.local` virtual environment's `python`. Thread settings in fresh Python processes and serial access to independent utilities. Complete timing records and collective root failures without model builds. Rank-sized EE2 timing labels and records without running the emulator. MPI job boundaries without constructing cosmological models. Order, completeness and setup ownership in the MPI accuracy checks. Per-node budgets, lens parameters, band centers and simultaneous allocations. Wrong worker placement, separate probe files on resume and failed builds. Worker launches preserving rank affinity and subprocess behavior. Subprocess creation kept in one place so new tests inherit rank affinity. |
 | [test_fisher_and_nonlimber.py](tests/test_fisher_and_nonlimber.py) | Bias-study MPI placement with small, deterministic model stand-ins. FAST-PT MPI assembly and record ownership with synthetic sweeps. Work distribution and numerical order of the MPI Fisher refinements. Fisher window handling under pytest and under `mpirun`. Joint settings, boundary points and split scores without a model. Reject incomplete or mismatched joint records before publication. Check that the final settings reach the joint step before Stage 4. |
@@ -4239,6 +4242,8 @@ the current sources. The first compares the selected lengths with
 independently enumerated admissible sizes. The second calls the FAST-PT
 `J_abl` kernel and checks bitwise agreement across repeated calls and
 fresh processes at one and four OpenMP threads.
+Its `check_tail` also compares supplied and internal high-k extrapolation
+for scalar `J_abl` and tensor `J_abJ1J2Jk` at 32 and 34 samples.
 
 The requested length 242 illustrates the problem. The next two
 admissible sizes are 243 and 245, while the smallest suitable even size
@@ -4258,12 +4263,13 @@ command above requires none of these specialist builds.
 | Standalone entry point | Calculation and inputs |
 | --- | --- |
 | [Allocator driver](tests/native_checks/allocator_zero_check/README.md) | `run_checks.py` builds a C driver and tests empty extents, alignment and ownership against a specified source revision. |
-| [Bridge state driver](tests/native_checks/bridge_state_check/check_bridge_state.py) | Compare state transitions in fresh processes using `--interface` and `--module`. Add `--reference-interface` to compare compatible builds. |
+| [Bridge state driver](tests/native_checks/bridge_state_check/README.md) | Compare state transitions in fresh processes using `--interface` and `--module`. Add `--reference-interface` to compare compatible builds. |
 | [Bridge cache capture](tests/native_checks/bridge_cache_check/README.md) | Freeze controlled inputs and compare bridge states for two supplied bispectra. |
-| [Likelihood input checks](tests/native_checks/likelihood_state_check/test_inputs.py) | Check [copy and hash verification](tests/native_checks/likelihood_state_check/check_likelihood_state.py) with temporary files. A survey owns the likelihood command and frozen cases. |
+| [Likelihood input checks](tests/native_checks/likelihood_state_check/README.md) | Check copy and hash verification with temporary files. A survey owns the likelihood command and frozen cases. |
 | [Supplied bispectrum capture](tests/native_checks/supplied_baseline_check/VALIDATION.md) | Save predictions for a complete bispectrum table using the selected extension and project input functions. |
 | [Retained FFT plan guide](tests/native_checks/threepcf_fft_plan_check/RUN_RECORD.md) | Build a private extension with FFTW counters and run the copied transform checks. |
 | [Three-point variance guide](tests/native_checks/threepcf_variance_check/VALIDATION.md) | Check shared smoothing integrals, supplied inputs and covariance calculations with a selected 3PCF interface. |
+| [FFT parity guide](tests/native_checks/fft_parity_check/README.md) | Check FFT lengths, production FAST-PT kernels and high-k tails against current core sources. |
 
 Each project keeps its measured records, module names and example choices
 under its own `tests/` folder. For a worked example, see

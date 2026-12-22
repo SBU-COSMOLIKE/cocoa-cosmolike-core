@@ -6,6 +6,10 @@ and every execution checks its new-array alignment class. Counters measure
 plan lifetime, not performance. Existing NumPy/SciPy transform references
 supply an independent implementation of the finite operator.
 
+The geometry controls FFT dimensions and the plan recipe. The A and B
+integrands change only values on that geometry. Reusing a plan across them
+tests retained preparation without silently reusing an earlier answer.
+
 How to read this file:
   Read `settings` for the controlled transform geometry, then the tests for numerical
   output, owner lifetime, independent models, thread reuse and fresh-process behavior.
@@ -112,9 +116,13 @@ def settings(case="baseline"):
 
 def inputs(
     ell,  # multipoles of the transform input
-    variant,  # choice of transform geometry
+    variant,  # integrand profile A or B on the geometry selected by settings
 ):
-    """Supply two signed, asymmetric inputs with different shapes."""
+    """Supply two asymmetric integrand profiles on one geometry.
+
+    Profile B changes values and signs while retaining the same array shape.
+    A retained FFTW plan should therefore be reusable for both profiles.
+    """
     values = ell[:, None] ** 1.2 * ell[None, :] ** 0.8
     values *= np.exp(-0.2 * ell[:, None] - 0.4 * ell[None, :])
     if "B" == variant:
@@ -179,8 +187,8 @@ def test_all_geometry_and_replacements(
             max_order=103, **notebook_arguments)
     first = None
 
-    # Replacing the input array must change the output while a repeated input stays
-    # bitwise stable.
+    # A, B, A separates input-value reuse from geometry reuse. The second A
+    # result must reproduce the first A result bitwise after B used the plan.
     for variant in (
         "A",
         "B",
@@ -243,8 +251,8 @@ def test_lifetime_counts_and_output_ownership(compiled):
     arguments = settings()
     values = inputs(ell=arguments["ell"], variant="A")
 
-    # Compare ten temporary plans with one retained owner using creation and destruction
-    # counters.
+    # A one-shot transform prepares forward and inverse FFTW plans each time.
+    # The counter difference is twenty for ten one-shot transforms.
     start = compiled._fftw_trace_counts()
     for index in range(10):
         compiled.production.two_bessel(
@@ -379,7 +387,11 @@ def test_notebook_evaluate_and_strict_production_types(compiled):
 
 
 def test_natural_plan_reuses_fft_pair_across_workers(compiled):
-    """Retained finite-triangle plans use two recipes across worker counts."""
+    """Retained finite-triangle plans use two recipes across worker counts.
+
+    The natural-component transform uses one forward and one inverse FFTW
+    recipe. Changing the multipole input must not allocate either again.
+    """
     (
         ell,
         phi,
@@ -409,6 +421,9 @@ def test_natural_plan_reuses_fft_pair_across_workers(compiled):
             after = compiled._fftw_trace_counts()
             assert 2 == after["created"] - before["created"]
             result = plan.natural_components(b_l=multipoles)
+            # Reversing one multipole axis changes data while preserving
+            # dimensions and contiguous layout. Restoration checks that
+            # worker scratch did not leak between evaluations.
             changed = np.ascontiguousarray(multipoles[:, ::-1, :])
             plan.natural_components(b_l=changed)
             restored = plan.natural_components(b_l=multipoles)
@@ -440,7 +455,11 @@ def test_named_refusals(
     case,  # test configuration identifying the transform inputs
     diagnostic,  # expected diagnostic for the rejected input
 ):
-    """Invalid calls stop before FFTW can consume invalid coefficients."""
+    """Invalid calls stop before FFTW can consume invalid coefficients.
+
+    Each case runs in a child because the native guard ends its process.
+    The parent checks the diagnostic and absence of a sanitizer error.
+    """
     # Inspect the child diagnostic because a fatal native guard cannot be caught here.
     process = run_worker(
         args=[

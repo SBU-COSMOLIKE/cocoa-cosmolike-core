@@ -6,7 +6,9 @@ declarations, structs and logging code. Candidate-only checks are omitted
 from the reference build. Positive-shape output records logical row
 offsets and must match byte for byte. Empty shapes are checked only in
 the candidate because the reference has no portable non-NULL contract for
-zero-byte requests. No runtime function or module is replaced.
+zero-byte requests. Candidate-only checks also cover interpolation edges,
+piecewise indexing, NaN min/max, a zero-tilt Hankel kernel and page-sized
+row strides. No runtime function or module is replaced.
 
 How to read this file:
   Read this file from `main`: it fixes the compiler and thread environment, builds
@@ -174,8 +176,9 @@ def main():
         here / "check_allocators.c",
     ]
 
-    # The optimized, undefined-behavior and address-sanitized builds expose different
-    # failure classes.
+    # The optimized build catches ordinary assertions. UBSan checks invalid
+    # arithmetic, while ASan checks memory access and ownership. Each mode
+    # repeats the same positive-layout comparison.
     modes = {
         "strict": ["-O3", "-march=native"],
         "debug": [

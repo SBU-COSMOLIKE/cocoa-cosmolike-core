@@ -13,7 +13,7 @@
 // counters therefore describe the three-point workspace, without counting
 // unrelated plans or changing production code. Preparation is serialized.
 // A short lock protects each recipe lookup. FFT execution itself remains
-// concurrent; planner creation and destruction share the same lock.
+// concurrent, while planner creation and destruction share the same lock.
 namespace {
 struct recipe {
   int rows; // first padded FFT dimension
@@ -134,6 +134,8 @@ void trace_execute_r2c(
   const recipe value = inspect(plan, input,
       reinterpret_cast<double*>(output), true);
   const size_t size = static_cast<size_t>(value.rows)*value.columns;
+  // The real input spans the full padded grid, including cells that FFTW
+  // reads even when the physical image occupies a smaller region.
   for (size_t index=0; index<size; index++) {
     require(std::isfinite(input[index]), "nonfinite forward FFT input");
   }
@@ -149,6 +151,8 @@ void trace_execute_c2r(
   const recipe value = inspect(plan, reinterpret_cast<double*>(input),
       output, false);
   const size_t size = static_cast<size_t>(value.rows)*(value.columns/2+1);
+  // A real-to-complex transform stores only the nonredundant half-spectrum.
+  // Both components of each complex cell must be initialized before reuse.
   for (size_t index=0; index<size; index++) {
     require(std::isfinite(input[index][0]), "nonfinite inverse real part");
     require(std::isfinite(input[index][1]), "nonfinite inverse imag part");

@@ -339,6 +339,7 @@ def test_fisher_point_derivatives():
     bounds = {"x": (0., 1.), "y": (-2., 0.)}
 
     def predict(point):
+        """Evaluate a four-row analytic vector with nonlinear and constant terms."""
         x, y = point["x"], point["y"]
         return np.array([x*x*y, np.sin(x-y), 1.e9+x*y, 0.1])
 
@@ -836,6 +837,9 @@ def test_fisher_window_workers(tmp_path, fault):
 # The settings come from small read-back dictionaries, the boundary points
 # from a fixed toy table and the scores from a three-block toy vector with a
 # diagonal precision.
+# The reference has zero gg and gs tolerance, while candidate boosts and
+# multipole caps change one control at a time. That separation identifies
+# which change moved a precision-weighted block score.
 
 
 
@@ -1729,6 +1733,8 @@ def test_boost_scan_restores_production_after_failed_vector():
 # ---------------------------------------------------------------------------
 # Run the survey's actual Stage 2 control flow in a temporary folder.
 # Substitute a recorder for run_step so no model, compiler or MPI job starts.
+# The sourced script must dispatch the selected MCMC controls in order and
+# invalidate a stale joint record before scheduling a replacement.
 COCOA = Path(__file__).resolve().parents[5]
 STAGE_TWO = r"""
 PROJECT_DIR=$1
@@ -2376,7 +2382,7 @@ def test_bounded_sampling_failure_is_broadcast(tmp_path):
 # committed record (fastpt_grid_comparison.json). The helpers in
 # shared_test_units/suites.py split the 30 points of the three probes over
 # MPI ranks (the cooperating copies of the program), reassemble the
-# columns on every rank through an allgather, and build the unittest suite
+# columns on every rank through an allgather, and build the unittest test group
 # that runs the sweeps and writes the record on rank zero only.
 #
 # Why these tests exist, and how they work

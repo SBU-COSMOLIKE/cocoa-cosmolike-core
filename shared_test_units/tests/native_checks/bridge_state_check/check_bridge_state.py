@@ -5,15 +5,15 @@ Use --interface and --module to select a current native extension. Each
 sequence runs in a fresh process, so fatal native guards cannot end the
 parent check and state from one sequence cannot affect another. The tests
 compare IA mode switches and source-bin resizing against fresh-process
-results, require named refusals, and check that retained models remain valid.
+results, require named refusals, and check model generations after restoration.
 
 A second current-compatible extension may be supplied with
 --reference-interface. The consistent IA sequence must then give identical
 bitwise fingerprints in both builds.
 
-Example, from Cocoa with its local Python environment active:
+Example, from the core repository with Cocoa's environment active:
 
-    python "$CORE/shared_test_units/tests/native_checks/bridge_state_check/check_bridge_state.py" \\
+    python shared_test_units/tests/native_checks/bridge_state_check/check_bridge_state.py \\
       --interface "$INTERFACE" --module "$MODULE" --threads 1
 
 How to read this file:
@@ -75,7 +75,7 @@ POWER_LAW = {
     ),
 }
 
-# A different earlier power law for the round trip of stage 4.
+# A different earlier power law for the second state transition.
 EARLY_POWER_LAW = {
     "A1": (
         1.2,
@@ -94,7 +94,7 @@ EARLY_POWER_LAW = {
     ),
 }
 
-# The binned amplitudes of the red-team reproduction: one entry per source
+# Controlled binned amplitudes with one entry per source
 # bin. The bin-2 A2 value 1.7 is the one that leaked into C_t.
 BINNED = {
     "A1": (
@@ -232,14 +232,14 @@ def check_ia_switch(
     live,  # build folder of the live extension
     threads,  # OpenMP threads of the children
 ):
-    """Stage 3: binned to power law against a fresh power-law process.
+    """Check binned to power law against a fresh power-law process.
 
     Arguments:
       live    = build folder of the live extension
       threads = OpenMP threads of the children
 
     Returns:
-      the fresh power-law result, reused by stage 4.
+      the fresh power-law result, reused by the round-trip check.
     """
 
     # Compare a direct power-law state with a binned-to-power-law switch in separate
@@ -270,7 +270,7 @@ def check_ia_switch(
         "the b_L multipoles after the switch differ from a fresh "
         "power-law process")
     print(
-        "PASS stage 3: binned -> power law gives C_t = 0.0 and the "
+        "PASS stage 1: binned -> power law gives C_t = 0.0 and the "
         "fresh process's IA dictionary and b_L bitwise",
     )
     return fresh
@@ -279,14 +279,14 @@ def check_ia_switch(
 def check_round_trip(
     live,  # build folder of the live extension
     threads,  # OpenMP threads of the children
-    fresh,  # the fresh power-law result of stage 3
+    fresh,  # the fresh power-law result of the first check
 ):
-    """Stage 4: power law -> binned -> power law against a fresh process.
+    """Check a power law -> binned -> power law round trip.
 
     Arguments:
       live    = build folder of the live extension
       threads = OpenMP threads of the children
-      fresh   = the fresh power-law result of stage 3
+      fresh   = the fresh power-law result of the first check
 
     Returns:
       nothing.
@@ -317,7 +317,7 @@ def check_round_trip(
         "the b_L multipoles after the round trip differ from a fresh "
         "power-law process")
     print(
-        "PASS stage 4: power law with C_t = 0.25 -> binned -> power law "
+        "PASS stage 2: power law with C_t = 0.25 -> binned -> power law "
         "reads C_t = 0.0 and equals the fresh process bitwise",
     )
 
@@ -326,7 +326,7 @@ def check_ct_refusal(
     live,  # build folder of the live extension
     threads,  # OpenMP threads of the children
 ):
-    """Stage 5: the C_t setter under the binned mode exits through log_fatal.
+    """Check that C_t under the binned mode exits through log_fatal.
 
     Arguments:
       live    = build folder of the live extension
@@ -345,7 +345,7 @@ def check_ct_refusal(
         "ct_under_binned",
         CT_DIAGNOSTIC,
     )
-    print("PASS stage 5: C_t under IA_REDSHIFT_BINNING exits 1 through "
+    print("PASS stage 3: C_t under IA_REDSHIFT_BINNING exits 1 through "
           "log_fatal")
 
 
@@ -353,7 +353,7 @@ def check_source_resize(
     live,  # build folder of the live extension
     threads,  # OpenMP threads of the children
 ):
-    """Stage 6: bin-count changes refuse until the matching table arrives.
+    """Check that bin-count changes need a matching source table.
 
     Arguments:
       live    = build folder of the live extension
@@ -406,7 +406,7 @@ def check_source_resize(
         "the two-bin model after 2 -> 3 -> 2 bins differs from the first "
         "two-bin model")
     print(
-        "PASS stage 6: 2 -> 3 and 3 -> 2 bins without a new table exit 1; "
+        "PASS stage 4: 2 -> 3 and 3 -> 2 bins without a new table exit 1, "
         "2 -> 3 -> 2 with matching tables builds and returns bitwise",
     )
 
@@ -585,7 +585,7 @@ def install_background(
         table_boost=8,
     )
 
-    # Return the installed input record for later state and ownership comparisons.
+    # Build the supplied baseline before the model state is compared.
     baseline = {
         "z": numpy.linspace(0.0, 2.0, 4),
         "logk": numpy.linspace(-16.0, 16.0, 5),
@@ -733,7 +733,7 @@ def ia_result(
     core,  # the extension's core submodule
     numpy,  # the numpy module
 ):
-    """The IA part of a stage 3 or 4 result, after the final power law.
+    """The IA result after the final power-law state.
 
     Arguments:
       core  = the extension's core submodule
@@ -788,7 +788,7 @@ def sequence_binned_to_power_law(
     core,  # compiled CosmoLike interface under test
     numpy,  # NumPy module used to construct the input arrays
 ):
-    """The red-team sequence: binned amplitudes, then the power law."""
+    """Install binned amplitudes, then switch to the power law."""
     # Switch from binned to power-law IA in one process to test retained bridge state.
     core.initial_setup()
     install_background(
@@ -1148,8 +1148,7 @@ def main():
         return
     if arguments.interface is None or not arguments.module:
         parser.error(
-            "current checks require --interface and --module; the older "
-            "source-revision builder remains in Git history at 324d8fc"
+            "current checks require --interface and --module"
         )
     if arguments.threads < 1:
         parser.error(f"--threads must be positive; observed {arguments.threads}")

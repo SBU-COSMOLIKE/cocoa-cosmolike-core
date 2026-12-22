@@ -6,7 +6,7 @@ tests exercise replacement during a comparison without requiring CAMB or
 the compiled likelihood. Projects supply the cases for numerical comparisons.
 
 How to read this file:
-  Read `setUp` for the tiny measured-vector fixture, then the test methods for copies,
+  Read `setUp` for the tiny measured-vector input, then the test methods for copies,
   replacement, and manifest mismatch behavior. The tests use the public copy and
   verification functions rather than a compiled likelihood.
 """
@@ -67,6 +67,7 @@ class InputSnapshotTests(unittest.TestCase):
 
     def test_inconsistent_source_is_rejected(self):
         """A changed data file cannot enter a copy with an older manifest."""
+        # The source bytes change while the manifest keeps the previous hash.
         self.source.write_text("0 9.75\n")
         with self.assertRaisesRegex(RuntimeError, "expected"):
             copy_inputs(project=self.project, destination=self.destination)

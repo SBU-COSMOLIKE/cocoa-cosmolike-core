@@ -3,7 +3,7 @@
 // check_fft_parity.py (same folder) compiles this file together with
 // the repository's own cosmolike/basics.c, cosmolike/structs.c and
 // log.c/src/log.c, so every run exercises the next_fft_size that is
-// in the working tree right now, never an extracted copy. The probe
+// in the working tree. The probe
 // only prints plain numbers; the python driver owns every pass/fail
 // decision and checks the numbers against an independent enumeration
 // of the admissible lengths (products of powers of 2, 3, 5 and 7).

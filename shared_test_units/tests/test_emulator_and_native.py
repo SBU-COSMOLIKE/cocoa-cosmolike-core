@@ -1334,7 +1334,7 @@ def test_minimize_refuses_a_leftover_result_table(tmp_path):
 #     columns from the row seeds and refuses any altered value.
 #
 # A failure means the point-selection logic changed, not the physics: the
-# fixtures are synthetic and seeded. Run this file with pytest from the
+# test inputs are synthetic and seeded. Run this file with pytest from the
 # activated Cocoa environment.
 
 
@@ -1487,7 +1487,8 @@ def test_focused_draw_filters_matched_support_before_selection(tmp_path):
     info = {"params": {name: {"value": value} for name, value in base.items()}}
 
     def toy_window(point):
-        # the toy sigma8 window rejects a large nuisance value
+        """Accept only toy points whose nuisance coordinate lies in the window."""
+        # The toy sigma8 window rejects a large nuisance value.
         return point["nuisance"] < 11.0
 
     window_batches = []
@@ -1567,6 +1568,7 @@ class ToyModel:
         params_values,  # sampled parameter values
         cached,  # allow use of the previous Cobaya result
     ):
+        """Return a toy Cobaya likelihood result or the requested failure mode."""
         if params_values.get("fail"):
             raise RuntimeError("toy evaluation failure")
         derived = [] if params_values.get("no_derived") else [params_values["s8"]]
@@ -1621,6 +1623,7 @@ def test_window_draws_keep_failures():
     batches = []
 
     def window_batch(points):
+        """Record each batch size while checking its points against the sigma8 window."""
         batches.append(len(points))
         return [_inside_sigma8_window(model, point, WINDOW) for point in points]
 
@@ -1650,6 +1653,7 @@ def test_window_draws_cap():
     calls = []
 
     def draw(index):
+        """Count random retries and return a point outside the accepted window."""
         calls.append(index)
         return {"s8": 2.0}
 
@@ -1708,6 +1712,7 @@ class ToyHarness(CocoaTestHarness):
         info,  # Cobaya configuration returned to the test
         point,  # sampled cosmological values of the test
     ):
+        """Store the synthetic configuration and parameter point for the example loader."""
         self.info = info
         self.point = point
 
@@ -1717,9 +1722,11 @@ class ToyHarness(CocoaTestHarness):
         tatt=False,  # activate the tidal-alignment and tidal-torquing model
         **kwargs,  # additional options of the model configuration
     ):
+        """Return the supplied frozen configuration regardless of example options."""
         return self.info
 
     def load_frozen_point(self, example):
+        """Return a copy of the supplied frozen point for the requested example."""
         return dict(self.point)
 
 
@@ -3149,7 +3156,9 @@ assert [pixel(ell) for ell in range(-1, 4)] == [0., 1., 0.75, 0.25, 0.]
 # The fixed dimensions come from the C accuracy ladder: six lens and four
 # source bins, 800/1600 exact multipoles, and one or two Gauss-Legendre panels.
 # The tests pin byte counts of the arrays that dominate the memory advice.
-# Run the ``projection_memory`` selector with the pytest command above.
+# Scratch batches and persistent FFTLog pools are separate allocations;
+# retaining their row padding and pointer tables matters at large radial grids.
+# Run this group with ``-k TestProjectionMemory`` in the pytest command above.
 
 
 def _native():
@@ -3580,9 +3589,9 @@ def test_integration_exports():
 # would score candidates against numbers from a different computation.
 # The tests drive the scheduler with toy evaluators whose vectors identify
 # their job and row (value, row index), a stand-in root communicator, and
-# a real reference-store fixture, no cosmological model is built.
+# real reference-store records; no cosmological model is built.
 #
-# A failure points at w0wa_scoring.py (or reference_store.py for the fixture
+# A failure points at w0wa_scoring.py (or reference_store.py for the test data
 # itself); the self-identifying toy vectors show any misplaced row.
 
 
@@ -3757,7 +3766,7 @@ def test_evaluate_pool_restores_jobs_and_rows(tmp_path, size):
 def _reference_fixture(tmp_path):
     """Save a real reference-store entry inside a finished sibling w0wa run.
 
-    The fixture builds two run folders: an old run whose w0wa step is
+    The test data builds two run folders: an old run whose w0wa step is
     marked successful (summary and progress files) and which holds one
     genuine store entry (vectors, a precision with one masked row, the
     mask), and a current run whose store is empty but points at the same

@@ -85,6 +85,9 @@ from shared_test_units.worker_process import validate
 # accuracy diagnostic mpi
 # ---------------------------------------------------------------------------
 # Tests for the accuracy diagnostic's case and timing bookkeeping.
+# Pairing native and ordinary cases on one rank makes their elapsed times
+# comparable; an untimed target can establish accuracy but cannot supply
+# the cost used to promote a candidate.
 #
 # What the tested code does in the pipeline
 # -----------------------------------------
@@ -101,7 +104,7 @@ from shared_test_units.worker_process import validate
 # How these tests work
 # --------------------
 # The first three tests run their checks inside a separate Python process
-# started by run_worker, the suite's worker-subprocess pattern, used
+# started by run_worker, the test group's worker-subprocess pattern, used
 # instead of monkey patches: the child process builds toy communicators
 # and toy measurement functions before anything under test is imported.
 # Each child program is a string literal in this file; its own comments
@@ -116,7 +119,7 @@ from shared_test_units.worker_process import validate
 #   reaches every worker (so no rank hangs at the next collective call),
 #   configuration order is preserved, the input configuration is not
 #   mutated, and a case that returns fewer changing-point timings than
-#   requested is refused, an incomplete timing row would poison the cost
+#   requested is refused, an incomplete timing row would invalidate the cost
 #   comparison.
 # - test_settings_candidates: the configuration list is built from the
 #   native selection table exactly as documented, one raised control per
@@ -1033,17 +1036,17 @@ def test_report_totals(capsys):
 # ---------------------------------------------------------------------------
 # mpi pytest
 # ---------------------------------------------------------------------------
-# Tests for the MPI job boundaries of the stage-3 pytest suites.
+# Tests for the MPI job boundaries of the stage-3 pytest test groups.
 #
 # What the tested code does in the pipeline
 # -----------------------------------------
-# Stage 3 runs the accuracy and baryon unittest suites under MPI (several
+# Stage 3 runs the accuracy and baryon unittest groups under MPI (several
 # cooperating copies of the program, the ranks). worker_process._job assigns
 # each collected test method a grouping key and a cost weight, and
 # class_owners places the groups on ranks: methods that share one
 # expensive class setup (a loaded model) stay together unless the split
 # mode deliberately partitions individual refinements, and heavier groups
-# are placed first so cheap tests cannot crowd them out. The suites under
+# are placed first so cheap tests cannot crowd them out. The test groups under
 # test come from shared_test_units/suites.py (accuracy_suite,
 # baryon_accuracy_suite).
 #
@@ -1061,7 +1064,7 @@ def test_report_totals(capsys):
 # run. No cosmological model is constructed.
 #
 # A failure points at _job or class_owners in worker_process.py, or at the
-# suite factories in suites.py.
+# test group factories in suites.py.
 
 
 class _Predictions:
@@ -1124,7 +1127,7 @@ def _cases(
     split,  # use the MPI selectors
 ):
     """Build the serial or distributed unittest roster, restoring the environment."""
-    # Restore the MPI selector even if suite construction raises.
+    # Restore the MPI selector even if test group construction raises.
     previous = os.environ.get("COCOA_MPI_CLASSES")
     os.environ["COCOA_MPI_CLASSES"] = "1" if split else "0"
     try:
@@ -1196,7 +1199,7 @@ def test_all_refinements_once(size):
     """Check that every refinement runs exactly once at any rank count.
 
     The serial roster is the truth: 33 distinct calls, each once (the
-    two accuracy checks and the baryon suite with eight controls each,
+    two accuracy checks and the baryon test group with eight controls each,
     plus their full-accuracy comparisons). The distributed run at 1, 2
     and 18 ranks with the split selectors must execute exactly the same
     multiset of calls, a dropped refinement would silently skip a
@@ -1283,15 +1286,19 @@ class FakeComm:
     """
 
     def __init__(self, size):
+        """Store the simulated communicator size used by row ownership checks."""
         self.size = size
 
     def Get_size(self):
+        """Return the requested number of simulated ranks."""
         return self.size
 
     def Get_rank(self):
+        """Identify the local process as rank zero."""
         return 0
 
     def allgather(self, value):
+        """Collect the root value with empty entries for the other ranks."""
         return [value] + [None] * (self.size - 1)
 
 
@@ -1321,6 +1328,7 @@ def test_paired_row_owners_keep_sparse_ids_and_timing_pairs(size, tmp_path):
 
     def run_jobs(jobs, mpi_comm, root_only=False, owners=None):
         # Return one result per assigned job while preserving its owner and setting.
+        """Return measured jobs with each sparse row's requested owner preserved."""
         assert root_only
         assert mpi_comm.Get_size() == size
         if owners is None:
@@ -1389,6 +1397,7 @@ def test_paired_row_owners_reject_invalid_input(row_owners, costs, match, tmp_pa
     # Reject a broken owner map before a rank evaluates rows that cannot be paired
     # later.
     def run_jobs(jobs, mpi_comm, root_only=False):
+        """Fail if invalid owner lists reach the evaluation callback."""
         pytest.fail("Invalid owner lists must not start an evaluation")
 
     jobs = [dict(rows=[3, 7], target=tmp_path / "test.npz")]
@@ -1415,6 +1424,7 @@ def test_paired_row_owners_reject_wrong_result_shape(bad_field, tmp_path):
     # vector row.
     def run_jobs(jobs, mpi_comm, root_only=False, owners=None):
         # Corrupt one field at a time so the distributor names the invalid shape.
+        """Return controlled malformed arrays for row-result validation."""
         assert root_only
         assert owners == [0, 1]
         results = []
@@ -1675,11 +1685,11 @@ def test_row_jobs_reject_corrupt_placement(indices):
 def test_fixture_ownership():
     """Check that tests sharing one class setup land on one rank.
 
-    Expensive pytest class fixtures (a loaded model) must be built once:
+    Expensive pytest class setups (a loaded model) must be built once:
     every test whose parent group is the same, even when the group's
     members are not adjacent in the list, must get the same owner rank,
     and all 18 ranks must still receive work. Splitting a group would
-    rebuild the fixture on every rank that holds a member.
+    rebuild the test data on every rank that holds a member.
     """
     # The repeated parent IDs mark tests that share one expensive class setup and must
     # keep one owner.
@@ -1712,7 +1722,7 @@ def test_fixture_ownership():
 # ----------------------------------------
 # OMP_NUM_THREADS is read when libraries initialize, so each case runs in
 # a fresh Python process (run_worker) with the environment set before the
-# import, the suite's substitute for monkey patching. The embedded
+# import, the test group's substitute for monkey patching. The embedded
 # string-literal programs construct the public harness without loading an
 # interface or survey data and print or raise; the outer test asserts on
 # the child's exit status and output. A wrongly accepted team size would
@@ -2082,7 +2092,7 @@ print(build_loop(directory=sys.argv[1]))
 #
 # What the tested code does in the pipeline
 # -----------------------------------------
-# run_worker is the suite's one way to start a child process (a worker):
+# run_worker is the test group's one way to start a child process (a worker):
 # test drivers use it instead of subprocess.run so that, under MPI on
 # Linux, every child starts with its rank's CPU set. A rank is pinned to
 # its CPUs through the scheduler affinity mask (the set of CPUs the
@@ -2359,6 +2369,8 @@ def test_outer_thread_count():
 # shared drivers
 # ---------------------------------------------------------------------------
 # Catch copied test implementations without restricting survey-specific drivers.
+# The AST comparison ignores prose and short wrappers, then normalizes survey
+# names so a copied calculation cannot pass merely by renaming its import.
 
 
 def repeated_implementations(folders):
@@ -2383,7 +2395,7 @@ def repeated_implementations(folders):
                 if ast.get_docstring(node, clean=False) is not None:
                     node.body = node.body[1:]
                 # Count statements, not raw lines. A multiline call to a
-                # shared suite is still just one statement.
+                # shared test group is still just one statement.
                 statements = sum(isinstance(part, ast.stmt) for part in ast.walk(node)) - 1
                 if statements < 30:
                     continue

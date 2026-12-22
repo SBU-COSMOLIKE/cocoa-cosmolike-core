@@ -3,8 +3,9 @@
 How to read this module
 -----------------------
 Read selected_module for the compiled extension selection, then
-selected_helper for its project input file. Both require an explicit path
-so a test cannot silently bind another build.
+selected_helper for its project input file. Python finds the extension by
+its import name on sys.path. Supply the helper as a file path. A missing name skips
+optional native tests, while a missing helper path raises an input error.
 """
 
 import importlib
@@ -17,7 +18,11 @@ import pytest
 
 
 def selected_module():
-    """Return the requested native extension with an explicit import name."""
+    """Return the selected extension or skip an optional native check.
+
+    The import name comes from the caller's process environment. A compiled
+    extension must already be on the import path for this check.
+    """
     name = os.environ.get("COCOA_3PCF_MODULE")
     if not name:
         pytest.skip(
@@ -28,9 +33,13 @@ def selected_module():
 
 
 def selected_helper():
-    """Load the project input module from its explicit path once per process."""
+    """Load the project input module from its explicit path once per process.
+
+    The fixed module name keeps all users in this process on one controlled
+    input module. Run another project in a separate process.
+    """
     # Resolve a single explicit helper path so tests cannot pick up another
-    # project's fixture from the module search path.
+    # project's input helper from the module search path.
     name = os.environ.get("COCOA_3PCF_TEST_HELPER")
     if not name:
         raise ValueError(
@@ -44,6 +53,8 @@ def selected_helper():
         )
     module_name = "cocoa_selected_3pcf_test_helper"
     if module_name not in sys.modules:
+        # Register before execution so imports within the helper see this same
+        # module object. Remove it if execution fails to avoid a partial cache.
         specification = importlib.util.spec_from_file_location(module_name, path)
         module = importlib.util.module_from_spec(specification)
         sys.modules[module_name] = module

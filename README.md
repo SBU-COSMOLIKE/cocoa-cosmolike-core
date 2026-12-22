@@ -304,6 +304,8 @@ each responsibility lives.
 
 | Folder or file | Responsibility |
 | --- | --- |
+| [python/](python/README.md) | Python entry points, CAMB tables and worked examples installed with the wheel. |
+| [tests/](tests/) | Checks of the installed package and the standalone example scripts. |
 | [cmake/](cmake/README.md) | Native libraries and header discovery for building the standalone Python package with pip. |
 | [cosmolike/](cosmolike/README.md) | Source guide to data-vector physics, halo statistics, cluster extensions and C++ interfaces. |
 | [cosmolike/covariances/](cosmolike/covariances/README.md) | Covariance components with their own numerical grids and integrations. |

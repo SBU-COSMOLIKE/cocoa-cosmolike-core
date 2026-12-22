@@ -1,67 +1,98 @@
 # Bridge inputs and cache checks
 
-The bridge is the C layer that reads CosmoLike's global structs and
-assembles the plain-array inputs of the three-point physics model
-(the bridge half of `cosmolike/3pcf/threepcf.c`). A change to an
-intrinsic-alignment amplitude or feedback strength changes
-how the bridge queries the model. It should reuse the prepared tables.
-A change to the physical inputs can require a new model. Keep the numerical
-arrays separate from the model generation counters so each can be checked.
+## Contents
 
-[The capture driver](capture.py) takes a project input file with
-`physical_inputs`, `baseline_input`, `paired_input` and `install_bridge`.
-Use a fresh directory for the outputs. The module and interface directory
-select one compiled three-point extension per process.
+1. [What is captured](#what-is-captured)
+2. [Run](#run)
+3. [Compare records](#compare-records)
 
-Assume Cocoa and a three-point project interface have been compiled and
-the Cocoa Conda environment is active, with the working directory
-`cocoa/Cocoa`.
+## What is captured
 
-**Step :one:**: Activate the Cocoa environment and enter the core
-repository.
+The bridge reads CosmoLike's global structs and assembles plain-array
+inputs for the three-point model. [The capture driver](capture.py) saves
+physical inputs and then records bridge outputs and model generations.
+Changing intrinsic alignment, feedback or the power prescription can change
+the queries. A physical input change can require a new model.
+
+The driver uses a project helper with `physical_inputs`, `baseline_input`,
+`paired_input` and `install_bridge`. It captures varying and constant supplied
+matter bispectra. Two-point alignment uses linear terms. Three-point outputs
+retain quadratic terms. Select one compiled extension per process.
+
+| Captured state | What to compare |
+| --- | --- |
+| Initial, changed and restored alignment | Numerical arrays and model generations across the same input sequence. |
+| Feedback amplitude and power prescription | Output changes at the selected state and restoration afterward. |
+| Varying and constant supplied bispectra | Array identities and values for both baseline cases. |
+| One and several OpenMP workers | Matching numerical arrays with recorded thread counts. |
+
+## Run
+
+Start in `cocoa/Cocoa` with Cocoa and a three-point project interface
+compiled, and Cocoa's environment active. Use the [common Linux or macOS
+thread setup](../README.md#common-setup), with BLAS at one thread.
+
+**Step :one:** Load Cocoa's paths.
 
 ```bash
 source start_cocoa.sh
+```
+
+**Step :two:** Set OpenMP and one BLAS thread on Linux.
+
+```bash
+export OMP_NUM_THREADS=4 OMP_DYNAMIC=FALSE OMP_PROC_BIND=close OMP_PLACES=cores OPENBLAS_NUM_THREADS=1 OPENBLAS_DEFAULT_NUM_THREADS=1 MKL_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
+```
+
+On macOS, use this command for Step :two: instead.
+
+```bash
+export OMP_NUM_THREADS=4 OMP_DYNAMIC=FALSE OMP_PROC_BIND=false OMP_PLACES=cores OPENBLAS_NUM_THREADS=1 OPENBLAS_DEFAULT_NUM_THREADS=1 MKL_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
+```
+
+**Step :three:** Enter the core repository.
+
+```bash
 cd external_modules/code/cosmolike_core
 ```
 
-For the DES 3PCF project, the values used by the later steps are
+**Step :four:** Select a project helper and compiled extension. These are
+DES 3PCF paths, with an output folder outside the core source tree.
 
 ```bash
-HELPER="${ROOTDIR:?}/projects/des_3pcf/tests/cocoa_test_utils.py"
-MODULE=cosmolike_des_3pcf_interface
-INTERFACE="${ROOTDIR:?}/projects/des_3pcf/interface"
-OUT="${ROOTDIR:?}/projects/des_3pcf/chains/bridge_cache_capture"
+export HELPER="$ROOTDIR/projects/des_3pcf/tests/cocoa_test_utils.py" MODULE=cosmolike_des_3pcf_interface INTERFACE="$ROOTDIR/projects/des_3pcf/interface" OUT="$ROOTDIR/projects/des_3pcf/chains/bridge_cache_capture"
 ```
 
-**Step :two:**: Save the inputs once, with the project test helper path
-in `HELPER` and a fresh output directory in `OUT`.
+**Step :five:** Create the output directory.
 
 ```bash
-python shared_test_units/tests/native_checks/bridge_cache_check/capture.py freeze \
-  --helper "$HELPER" --output "$OUT/inputs.npz"
+mkdir -p "$OUT"
 ```
 
-**Step :three:**: Capture the same inputs on each compatible build. Set
-`INTERFACE` to the build directory, `MODULE` to its Python module name
-and `LABEL` to a distinct output name for each build and thread count.
-`--threads` accepts 1 through 6.
+**Step :six:** Save the physical inputs once.
 
 ```bash
-python shared_test_units/tests/native_checks/bridge_cache_check/capture.py capture \
-  --helper "$HELPER" --interface "$INTERFACE" --module "$MODULE" \
-  --inputs "$OUT/inputs.npz" --output "$OUT/$LABEL.npz" --threads 1
+python shared_test_units/tests/native_checks/bridge_cache_check/capture.py freeze --helper "$HELPER" --output "$OUT/inputs.npz"
 ```
 
-Each stage writes its `.npz` archive and an adjacent `.json` record. The
-driver compares nothing itself: compare the array names, shapes, types
-and bytes across runs.
+**Step :seven:** Choose a distinct label for this build and thread count.
 
-The capture uses a varying and a constant supplied matter bispectrum. For
-each one it changes the alignment, feedback and power prescription, then
-restores the initial values. The two-point alignment check uses only the
-linear terms. The three-point outputs retain the quadratic terms.
+```bash
+export LABEL=current_threads1 OMP_NUM_THREADS=1 OMP_THREAD_LIMIT=1 OMP_DYNAMIC=FALSE
+```
 
-The adjacent JSON identifies the build, saved inputs, thread count and
-sequence of model generations. An archive without both supplied tables
-needs a fresh freeze.
+**Step :eight:** Capture the bridge output with one thread.
+
+```bash
+python shared_test_units/tests/native_checks/bridge_cache_check/capture.py capture --helper "$HELPER" --interface "$INTERFACE" --module "$MODULE" --inputs "$OUT/inputs.npz" --output "$OUT/$LABEL.npz" --threads 1
+```
+
+For another build or thread count, change `INTERFACE`, `LABEL`, the OpenMP
+exports and `--threads` together. The driver accepts one through six threads.
+
+## Compare records
+
+Each `.npz` archive has an adjacent `.json` record with the build, input
+identity, thread count and model-generation sequence. Compare array names,
+shapes, dtypes and bytes across runs with the same frozen inputs. A capture
+without both supplied tables needs a new freeze.

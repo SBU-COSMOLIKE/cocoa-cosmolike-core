@@ -1,46 +1,87 @@
 # Checking FFTW plan reuse
 
-The [private builder](build_validation.py) adds counters and allocation
-checks to an isolated copy of a three-point extension. [The tests](test_retained_plan.py)
-check when the transform must rebuild a plan, whether two owners are
-independent, and whether changing the input or thread count changes the
-answer. [The tracer](trace_fftw.cpp) fills fresh workspaces with NaNs and
-checks alignment and finite inputs before each transform.
+## Contents
 
-The project supplies a Makefile, the extension registration, a controlled
-input helper and the transform checks with their NumPy reference. The
-builder copies these into the private directory. The installed extension
-and its FFTW planning policy stay unchanged.
+1. [What the private build checks](#what-the-private-build-checks)
+2. [Run](#run)
 
-## Run the checks
+## What the private build checks
 
-From the core directory in an activated Cocoa session, set `PROJECT` to
-the project directory and `MODULE` to its extension import name. Choose a
-fresh build folder outside Cocoa. Keep BLAS at one thread.
+The [builder](build_validation.py) adds counters and allocation checks to an
+isolated copy of a three-point extension. [The tests](test_retained_plan.py)
+check when a transform needs a new plan, whether two owners are independent,
+and whether input or thread changes alter the answer. [The tracer](trace_fftw.cpp)
+fills fresh workspaces with NaNs, then checks alignment and finite inputs
+before each transform.
+
+The project provides a Makefile, extension registration, controlled input
+helper and transform tests with a NumPy reference. The installed extension
+and its FFTW planning policy stay unchanged. Counters measure plan lifetime.
+Timing the instrumented build does not establish production performance.
+
+| Check | Expected observation |
+| --- | --- |
+| Repeated inputs on one plan | Identical output without another plan allocation. |
+| Changed integrand on one geometry | Changed output with the same retained plan. |
+| Distinct owners and geometry | Independent lifetimes and correct results after one owner is deleted. |
+| Changed worker count | Reused preparation with finite, aligned FFT inputs. |
+| NumPy transform comparison | Numerical agreement with an independent calculation. |
+
+## Run
+
+Start in `cocoa/Cocoa` with Cocoa's environment active and a compiled
+three-point project. Use the [common Linux or macOS thread
+setup](../README.md#common-setup) so BLAS uses one thread.
+
+**Step :one:** Load Cocoa's paths.
 
 ```bash
-BUILD=$(mktemp -d)
-export OMP_NUM_THREADS=4 OMP_THREAD_LIMIT=4 OMP_DYNAMIC=FALSE
-export OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
+source start_cocoa.sh
 ```
+
+**Step :two:** Set OpenMP and one BLAS thread on Linux.
 
 ```bash
-python shared_test_units/tests/native_checks/threepcf_fft_plan_check/build_validation.py \
-  --project "$PROJECT" --module "$MODULE" \
-  --helper "$PROJECT/tests/cocoa_test_utils.py" \
-  --transform-test "$PROJECT/tests/data_vector/test_transform.py" \
-  --output "$BUILD" --root "$ROOTDIR" --conda "$CONDA_PREFIX" \
-  --python "$ROOTDIR/.local/bin/python" --threads 4
+export OMP_NUM_THREADS=4 OMP_DYNAMIC=FALSE OMP_PROC_BIND=close OMP_PLACES=cores OPENBLAS_NUM_THREADS=1 OPENBLAS_DEFAULT_NUM_THREADS=1 MKL_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
 ```
 
-Run pytest from the generated test root so it loads the private extension
-and supplies the same library path to child processes.
+On macOS, use this command for Step :two: instead.
+
+```bash
+export OMP_NUM_THREADS=4 OMP_DYNAMIC=FALSE OMP_PROC_BIND=false OMP_PLACES=cores OPENBLAS_NUM_THREADS=1 OPENBLAS_DEFAULT_NUM_THREADS=1 MKL_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
+```
+
+**Step :three:** Enter the core repository.
+
+```bash
+cd external_modules/code/cosmolike_core
+```
+
+**Step :four:** Select the project and extension name. For DES 3PCF, use
+its project directory and import name.
+
+```bash
+export PROJECT="$ROOTDIR/projects/des_3pcf" MODULE=cosmolike_des_3pcf_interface
+```
+
+**Step :five:** Create a private build directory.
+
+```bash
+export BUILD="$(mktemp -d)"
+```
+
+**Step :six:** Build the instrumented extension with four threads.
+
+```bash
+python shared_test_units/tests/native_checks/threepcf_fft_plan_check/build_validation.py --project "$PROJECT" --module "$MODULE" --helper "$PROJECT/tests/cocoa_test_utils.py" --transform-test "$PROJECT/tests/data_vector/test_transform.py" --output "$BUILD" --root "$ROOTDIR" --conda "$CONDA_PREFIX" --python "$ROOTDIR/.local/bin/python" --threads 4
+```
+
+**Step :seven:** Run pytest against the private test root.
 
 ```bash
 python -B -m pytest -q -p no:cacheprovider --rootdir "$BUILD" "$BUILD/tests"
 ```
 
-For a sanitizer check use a separate fresh folder, add `--debug` to the
-build command and repeat pytest there. Compare the individual results on
-the selected source revision. The counters measure plan lifetimes. Timing
-this instrumented build cannot establish production performance.
+For a sanitizer run, create a different private folder, add `--debug` to
+the build command and run its generated tests. Compare results on the same
+source revision.

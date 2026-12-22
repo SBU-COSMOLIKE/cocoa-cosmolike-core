@@ -1,7 +1,7 @@
 // fft_kernel_probe.c: run the production scalar FAST-PT kernel twice.
 //
-// fft_parity_probe.c (same folder) checks the even-length SELECTION;
-// this probe exercises the production code that CONSUMES the selected
+// fft_parity_probe.c (same folder) checks even-length selection.
+// This probe exercises the production code that consumes the selected
 // length. check_fft_parity.py compiles it together with the
 // repository's own cfastpt/cfastpt.c (plus its utils files),
 // cosmolike/basics.c, cosmolike/structs.c and log.c/src/log.c, so the
@@ -10,14 +10,17 @@
 // path. The python driver asserts bitwise repeatability of the
 // printed output across the two in-process calls, across fresh
 // processes and across OpenMP thread counts, and compares the peak
-// against the reference value of the repaired kernel: with an odd
-// transform length, J_abl read an unwritten work-buffer entry and
-// those comparisons failed (2026-11-18 defect report).
+// against the current kernel reference value. An odd transform length
+// makes J_abl read an unwritten work-buffer entry, which these comparisons
+// are designed to detect.
+// The tail cases below cover both scalar J_abl and tensor J_abJ1J2Jk.
+// They compare an explicitly supplied high-k extension with the kernel's
+// internal extrapolation at 32 and 34 physical input samples.
 //
 // Usage: fft_kernel_probe <size>
 //   size = number of k points of the input spectrum. 1306 reproduces
 //   the public accuracy setting (internal boost 1.187) whose padded
-//   raw request 6056 formerly selected the odd length 6125; 1100 is
+//   raw request 6056 reaches two odd admissible candidates; 1100 is
 //   the unboosted default, whose selection was always even.
 //
 // Output, all on stdout:
@@ -40,8 +43,8 @@
 #include "cosmolike/basics.h"
 
 // Number of FAST-PT terms the probe requests: three exponent triples
-// drawn from the galaxy-bias calculation, the same configuration the
-// defect report used to demonstrate the odd-length failure.
+// drawn from the galaxy-bias calculation. These expose an odd-length
+// failure in the same configuration as a real bias calculation.
 #define NTERMS 3
 
 // ---------------------------------------------------------------------------
@@ -72,6 +75,8 @@ static int check_tail(
     const int tensor  // 1 tests the tensor kernel, 0 the scalar
   )
 {
+  // Compare matching physical nodes only. The supplied extension adds six
+  // samples, while the other call asks the kernel to generate those samples.
   const char* name = tensor ? "J_abJ1J2Jk" : "J_abl";
   const long high = 6;
   const long raw = n + 2*10 + 6 + high;
@@ -154,7 +159,7 @@ int main(
   // extrapolation counts scale with the point count so the padded
   // ln-k spans stay fixed (1500 and 500 points at the default 1100).
   // At size 1306 this gives N_pad 1781 and N_extrap 594 on each side,
-  // the raw request 6056 of the defect report.
+  // the parity-sensitive raw request 6056.
   fastpt_config config;
   config.nu = -2.0;
   config.c_window_width = 0.65;
@@ -179,7 +184,7 @@ int main(
          size, raw, selected, ntotal);
 
   // A smooth positive spectrum on a log-spaced grid from 1e-4 to 10:
-  // the same synthetic input the defect report used, so the repaired
+  // the same synthetic input used for the parity-sensitive route, so the current
   // kernel's reference peak applies.
   double* wavenumber = (double*) malloc(size * sizeof(double));
   double* power = (double*) malloc(size * sizeof(double));
