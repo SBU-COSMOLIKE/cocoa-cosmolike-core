@@ -41,16 +41,14 @@ python -m pip check
 The base installation accepts user-supplied cosmology tables. The `camb`
 extra adds CAMB 1.x from 1.5 onward. The `plot` extra adds Matplotlib and
 GetDist. The `dev` extra includes CAMB, h5py and pytest for the example tests.
-Python 3.13, NumPy 2 and CAMB 2 are outside the supported ranges. Review
-[pyproject.toml](https://github.com/CosmoLike/cocoa-cosmolike-core/blob/lowrank_fftlog/pyproject.toml)
-for direct pip version bounds and the
-[conda recipe](https://github.com/CosmoLike/cocoa-cosmolike-core/blob/lowrank_fftlog/conda-recipe/recipe.yaml)
-for native dependency bounds.
+Python 3.13, NumPy 2 and CAMB 2 are outside the supported ranges.
+[pyproject.toml](pyproject.toml) lists the pip dependencies and version bounds.
+See the [CMake guide](cmake/README.md) for the libraries needed to build
+a wheel from source.
 
 The Linux x86-64 wheel target requires x86-64-v3 instructions, including
 AVX2 and FMA. The macOS wheel workflow targets Apple Silicon on macOS 14
-or newer. These are local build instructions. No public index or conda
-channel publication is assumed.
+or newer. These instructions use a local wheel.
 
 ## OpenMP in Python
 
@@ -210,8 +208,8 @@ at construction. An unset variable selects one worker.
 
 ## Build from source
 
-Use the native development libraries in the conda recipe or an independent
-SDK. The build needs GNU C99, C++23, CMake, Ninja, OpenMP, FFTW3, GSL,
+Use a native software development kit (SDK). The build needs GNU C99,
+C++23, CMake, Ninja, OpenMP, FFTW3, GSL,
 Armadillo, BLAS and LAPACK with OpenBLAS, ARPACK, serial HDF5, Boost,
 spdlog 1.15.3 through 1.15.x, CARMA and SIMDe. On macOS use a Clang
 toolchain with OpenMP. Set `CC` and `CXX` before configuring CMake.
@@ -256,11 +254,8 @@ delocate-wheel --require-archs arm64 -w wheelhouse dist/cosmolike_core-*.whl
 ```
 
 For the complete macOS and Linux build procedures, see the
-[wheel workflow](https://github.com/CosmoLike/cocoa-cosmolike-core/blob/lowrank_fftlog/.github/workflows/wheels.yml)
-which uses delocate on macOS and auditwheel on Linux. Verify third-party licenses
-before redistribution. Conda builds use the solver's shared libraries.
-The [Rattler recipe](https://github.com/CosmoLike/cocoa-cosmolike-core/blob/lowrank_fftlog/conda-recipe/recipe.yaml)
-builds a local checkout.
+[wheel workflow](.github/workflows/wheels.yml). It uses delocate on macOS
+and auditwheel on Linux. Verify third-party licenses before redistribution.
 
 ### Check a repaired wheel
 

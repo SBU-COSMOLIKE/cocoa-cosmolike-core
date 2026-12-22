@@ -1,30 +1,63 @@
-# Both a native SDK supplied through CMAKE_PREFIX_PATH and an existing
-# Cocoa installation can supply these libraries. No survey is a dependency.
-foreach(prefix IN ITEMS "$ENV{CONDA_PREFIX}" "$ENV{ROOTDIR}/.local")
-  if(IS_DIRECTORY "${prefix}")
-    list(APPEND CMAKE_PREFIX_PATH "${prefix}")
-  endif()
-endforeach()
+# Native inputs for the standalone Python package
+#
+# An INTERFACE library builds no binary. Instead, each target that links it
+# inherits its include paths, compiler options and libraries. The main
+# extension uses the whole list. BiHalofit only needs SIMDE_INCLUDE_DIR
+# from our header searches, plus Python and OpenMP. Neither needs a survey.
 
+# Search roots
+#
+# Each prefix can provide include/, lib/ and lib/cmake/. Keep prefixes
+# passed with -DCMAKE_PREFIX_PATH first. The active SDK prefix from CONDA_PREFIX
+# and Cocoa's local libraries can fill gaps in local builds.
+if(IS_DIRECTORY "$ENV{CONDA_PREFIX}")
+  list(APPEND CMAKE_PREFIX_PATH "$ENV{CONDA_PREFIX}")
+endif()
+if(DEFINED ENV{ROOTDIR} AND NOT "$ENV{ROOTDIR}" STREQUAL ""
+   AND IS_DIRECTORY "$ENV{ROOTDIR}/.local")
+  list(APPEND CMAKE_PREFIX_PATH "$ENV{ROOTDIR}/.local")
+endif()
+
+# Python and parallel execution
+#
+# Interpreter locates the Python that can report NumPy's include directory.
+# Development.Module supplies headers for an extension loaded into Python.
+# CONFIG reads pybind11Config.cmake, which defines pybind11_add_module.
+# The C kernels and the C++ bindings must both compile with OpenMP.
 find_package(Python 3.10...<3.13 REQUIRED COMPONENTS Interpreter Development.Module NumPy)
 find_package(pybind11 CONFIG REQUIRED)
 find_package(OpenMP REQUIRED COMPONENTS C CXX)
 add_library(cosmolike_dependencies INTERFACE)
-target_link_libraries(cosmolike_dependencies INTERFACE OpenMP::OpenMP_C
-    OpenMP::OpenMP_CXX Python::NumPy)
+target_link_libraries(cosmolike_dependencies INTERFACE
+  OpenMP::OpenMP_C OpenMP::OpenMP_CXX Python::NumPy)
+
+# Third-party headers
+#
+# For example, core_header(GSL gsl/gsl_math.h) stores the directory above
+# gsl/ in GSL_INCLUDE_DIR. ARGN holds any extra directory suffixes to try.
+# SYSTEM marks external headers so their warnings do not obscure ours.
 function(core_header id header)
   find_path(${id}_INCLUDE_DIR NAMES ${header} PATH_SUFFIXES ${ARGN} REQUIRED)
   target_include_directories(cosmolike_dependencies SYSTEM INTERFACE "${${id}_INCLUDE_DIR}")
   message(STATUS "CosmoLike ${id}: ${${id}_INCLUDE_DIR}")
 endfunction()
 
+# Boost supplies string parsing. Armadillo holds matrices and dense solvers.
 core_header(BOOST boost/version.hpp)
 core_header(ARMADILLO armadillo)
+# FFTW handles Fourier transforms, including FFTLog. GSL supplies numerical
+# integration, splines and special functions. The baryon tables use HDF5.
 core_header(FFTW fftw3.h)
 core_header(GSL gsl/gsl_math.h)
+# Some distributions keep serial and MPI headers in separate directories.
 core_header(HDF5 hdf5.h hdf5/serial)
+
+# Diagnostics
+#
+# Read the version from the selected headers even if no CMake package
+# file was installed. Each parenthesized group captures a number, which
+# CMake stores in CMAKE_MATCH_1. Keep the tested 1.15.x formatting API.
 core_header(SPDLOG spdlog/spdlog.h)
-# Check the actual headers, including installations without a CMake config.
 foreach(part IN ITEMS MAJOR MINOR PATCH)
   file(STRINGS "${SPDLOG_INCLUDE_DIR}/spdlog/version.h" definition
        REGEX "^#define SPDLOG_VER_${part} +[0-9]+")
@@ -37,46 +70,85 @@ set(spdlog_headers "${spdlog_MAJOR}.${spdlog_MINOR}.${spdlog_PATCH}")
 if(spdlog_headers VERSION_LESS 1.15.3 OR NOT spdlog_headers VERSION_LESS 1.16)
   message(FATAL_ERROR "CosmoLike requires spdlog >=1.15.3,<1.16 (found ${spdlog_headers})")
 endif()
+
+# Prefer an exact match. The imported target carries the compiled-library
+# definitions and any external fmt dependency. Without it, spdlog defaults
+# to header-only mode. Link a library if present for builds whose flags or
+# installed headers explicitly request compiled mode.
 find_package(spdlog ${spdlog_headers} EXACT CONFIG QUIET)
 if(TARGET spdlog::spdlog)
   target_link_libraries(cosmolike_dependencies INTERFACE spdlog::spdlog)
 else()
-  # spdlog defaults to header-only mode outside SPDLOG_COMPILED_LIB.
   find_library(SPDLOG_LIBRARY spdlog)
   if(SPDLOG_LIBRARY)
     target_link_libraries(cosmolike_dependencies INTERFACE "${SPDLOG_LIBRARY}")
   endif()
 endif()
 
-find_path(CARMA_INCLUDE_DIR carma.h)
+# CARMA converts between NumPy and Armadillo. SIMDe supplies portable
+# vector operations. Look for installed headers before any download.
+# Cocoa uses carma.h. Upstream can install include/carma/carma, so search
+# for its configuration file to avoid mistaking the directory for a file.
+find_path(CARMA_INCLUDE_DIR NAMES carma.h carma_bits/config.h PATH_SUFFIXES carma)
 find_path(SIMDE_INCLUDE_DIR simde/x86/avx2.h HINTS "$ENV{ROOTDIR}/external_modules/code/simde")
+
+# The default is offline. In wheel builds, SOURCE_SUBDIR names an absent
+# directory so CMake fetches the source without adding the upstream build
+# and its own Python or Armadillo configuration.
 if(COSMOLIKE_ALLOW_FETCHCONTENT)
   include(FetchContent)
-  # Fetch headers alone, avoiding a second pybind11 or Armadillo build.
   if(NOT CARMA_INCLUDE_DIR)
     FetchContent_Declare(carma_headers GIT_REPOSITORY https://github.com/RUrlus/carma.git
       GIT_TAG v0.7.0 SOURCE_SUBDIR headers_only)
     FetchContent_MakeAvailable(carma_headers)
     set(CARMA_INCLUDE_DIR "${carma_headers_SOURCE_DIR}/include")
-    configure_file("${CARMA_INCLUDE_DIR}/carma_bits/config.h.in"
-                   "${CARMA_INCLUDE_DIR}/carma_bits/config.h" @ONLY)
   endif()
   if(NOT SIMDE_INCLUDE_DIR)
+    # Pin the source revision of SIMDe v0.8.2.
     FetchContent_Declare(simde_headers GIT_REPOSITORY https://github.com/simd-everywhere/simde.git
       GIT_TAG 71fd833d9666141edcd1d3c109a80e228303d8d7 SOURCE_SUBDIR headers_only)
     FetchContent_MakeAvailable(simde_headers)
     set(SIMDE_INCLUDE_DIR "${simde_headers_SOURCE_DIR}")
   endif()
 endif()
-core_header(CARMA carma.h)
+
+# Keep upstream files read-only. A one-line forwarding header lets the
+# same C++ sources include <carma.h> with either installation layout.
+if(NOT EXISTS "${CARMA_INCLUDE_DIR}/carma.h")
+  if(NOT EXISTS "${CARMA_INCLUDE_DIR}/carma" OR IS_DIRECTORY "${CARMA_INCLUDE_DIR}/carma")
+    message(FATAL_ERROR "Set CARMA_INCLUDE_DIR to the directory containing carma or carma.h")
+  endif()
+  set(generated "${CMAKE_CURRENT_BINARY_DIR}/generated_include")
+  file(CONFIGURE OUTPUT "${generated}/carma.h" CONTENT "#include <carma>\n" @ONLY)
+  # An installed package already has config.h. For a source tree, expand
+  # #cmakedefine switches here. @ONLY leaves dollar-brace text untouched.
+  if(NOT EXISTS "${CARMA_INCLUDE_DIR}/carma_bits/config.h")
+    configure_file("${CARMA_INCLUDE_DIR}/carma_bits/config.h.in"
+                   "${generated}/carma_bits/config.h" @ONLY)
+  endif()
+  target_include_directories(cosmolike_dependencies SYSTEM BEFORE INTERFACE
+    "${CARMA_INCLUDE_DIR}" "${generated}")
+else()
+  target_include_directories(cosmolike_dependencies SYSTEM BEFORE INTERFACE "${CARMA_INCLUDE_DIR}")
+endif()
+message(STATUS "CosmoLike CARMA: ${CARMA_INCLUDE_DIR}")
+
+# Leave this variable visible to the separate BiHalofit target.
 core_header(SIMDE simde/x86/avx2.h)
 
+# Compiled libraries
+#
+# The uppercase name identifies a cached path such as FFTW3_LIBRARY.
+# ARGN lists alternative library names, including the serial HDF5 name.
 function(core_library name)
   string(TOUPPER "${name}" var)
   find_library(${var}_LIBRARY NAMES ${name} ${ARGN} REQUIRED)
   target_link_libraries(cosmolike_dependencies INTERFACE "${${var}_LIBRARY}")
   message(STATUS "CosmoLike ${name}: ${${var}_LIBRARY}")
 endfunction()
+
+# LAPACK supplies the non-Limber singular value decomposition. OpenBLAS
+# supplies BLAS and its thread control. Armadillo can also use ARPACK.
 core_library(armadillo)
 core_library(lapack)
 core_library(openblas)
@@ -85,4 +157,6 @@ core_library(gsl)
 core_library(gslcblas)
 core_library(fftw3)
 core_library(hdf5 hdf5_serial)
+# dlsym finds symbols at runtime. CMAKE_DL_LIBS selects the system loader
+# library where one is needed. The final m requests the math library.
 target_link_libraries(cosmolike_dependencies INTERFACE ${CMAKE_DL_LIBS} m)

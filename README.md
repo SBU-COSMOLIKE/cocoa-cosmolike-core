@@ -304,6 +304,7 @@ each responsibility lives.
 
 | Folder or file | Responsibility |
 | --- | --- |
+| [cmake/](cmake/README.md) | Native libraries and header discovery for building the standalone Python package with pip. |
 | [cosmolike/](cosmolike/README.md) | Source guide to data-vector physics, halo statistics, cluster extensions and C++ interfaces. |
 | [cosmolike/covariances/](cosmolike/covariances/README.md) | Covariance components with their own numerical grids and integrations. |
 | [cosmolike/3pcf/](cosmolike/3pcf/README.md) | Physical three-point predictions and the declared joint covariance model, with separate production and notebook adapters. |

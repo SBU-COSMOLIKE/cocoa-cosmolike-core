@@ -47,5 +47,4 @@ __pycache__/
 # Local standalone builds
 /dist/
 /wheelhouse/
-/conda-recipe/output/
 /.venv/
