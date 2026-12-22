@@ -275,6 +275,11 @@ def test_means_follow_the_shifted_distribution(interpolation, akima):
     raw.set_nuisance_clustering_photoz([-.5], [1.])
     expected = .0525 if akima else .05
     np.testing.assert_allclose(raw.zmean_lens(), [expected], atol=1.e-12, rtol=0.)
+    raw.set_nuisance_shear_photoz([-1.])
+    with pytest.raises(ValueError, match="Source bin has no finite mean"):
+        raw.zmean_source()
+    raw.set_nuisance_shear_photoz([0.])
+    np.testing.assert_allclose(raw.zmean_source(), [.5], atol=1.e-12, rtol=0.)
     raw.set_nuisance_clustering_photoz([-1.])
     with pytest.raises(ValueError, match="no finite mean"):
         raw.zmean_lens()
@@ -300,6 +305,100 @@ def test_bias_requires_consistent_tidal_model():
         with pytest.raises(ValueError, match="per-bin tidal"):
             raw.set_nuisance_bias_tidal(b1, b2, zero, zero, zero, zero)
         raw.set_nuisance_bias(b1, b2, zero, zero, zero)
+
+
+def test_power_law_bias_needs_both_parameters():
+    """One B1 slot cannot hold both the normalization and the exponent."""
+    power_law = [4, 0, 1, 0, 0, 0]
+    lens, _, _ = y1.setup_lsst_y1_analytic(
+        y1.FIDUCIAL_COSMOLOGY, n_threads=1, power_refinement=1,
+    )
+    raw.init_lens_sample_size(1)
+    raw.set_lens_sample(lens[:, :2])
+    raw.init_ntomo_powerspectra()
+    raw.set_nuisance_bias([1.5], [0.], [0.], [0.], [0.])
+    ell = [50., 100.]
+    expected = raw.C_gg_tomo_limber(ell)
+    with pytest.raises(ValueError, match="amplitude and exponent"):
+        raw.init_bias(power_law)
+    np.testing.assert_array_equal(raw.C_gg_tomo_limber(ell), expected)
+
+    cl.initialize(1)
+    raw.init_bias(power_law)
+    with pytest.raises(ValueError, match="amplitude and exponent"):
+        raw.init_lens_sample_size(1)
+
+    # A previous second bin must never supply the exponent implicitly.
+    raw.init_lens_sample_size(2)
+    zeros = [0., 0.]
+    raw.set_nuisance_bias([1.5, 1.8], zeros, zeros, zeros, zeros)
+    with pytest.raises(ValueError, match="amplitude and exponent"):
+        raw.init_lens_sample_size(1)
+    raw.set_nuisance_bias([1.5, 1.2], zeros, zeros, zeros, zeros)
+    raw.init_bias([0] * 6)
+    raw.init_lens_sample_size(1)
+    with pytest.raises(ValueError, match="amplitude and exponent"):
+        raw.init_bias(power_law)
+
+
+def test_model_changes_recheck_the_tidal_law():
+    """Changing the order of setup must preserve physical bias choices."""
+    y1.setup_lsst_y1_analytic(y1.FIDUCIAL_COSMOLOGY, n_threads=1, power_refinement=1)
+    ell = np.array([30., 100.])
+    b1 = np.array(y1.FIDUCIAL_BIAS)
+    zero = np.zeros_like(b1)
+    b2 = np.full_like(b1, .3)
+
+    def covariance_signal():
+        """The optional covariance loop also needs a consistent tidal model."""
+        return raw.covariance_spectra(
+            ell=ell, a_edges=[.26, .4, .5, .7, .8, .99], nquad=64,
+            include_rsd=False, include_ia=False, include_oneloop=True,
+        )["spectra"]
+
+    # NLA needs no IA table even with the Python FAST-PT backend enabled.
+    expected = raw.C_ss_tomo_limber(ell)[0]
+    raw.init_IA(0, 3, 1)
+    np.testing.assert_array_equal(raw.C_ss_tomo_limber(ell)[0], expected)
+    raw.C_gs_tomo_limber(ell)
+    raw.init_IA(1, 0, 1)
+    with pytest.raises(RuntimeError, match="IA FAST-PT"):
+        raw.C_ss_tomo_limber(ell)
+    raw.init_IA(0, 3, 0)
+
+    for code in (3, 4):
+        raw.init_bias([code, 0, 0, 0, 0, 0])
+        raw.set_nuisance_bias(b1, zero, zero, zero, zero)
+        raw.C_gg_tomo_limber(ell)
+        with pytest.raises(ValueError, match="bs2 code"):
+            covariance_signal()
+
+        raw.init_bias([code, 0, 1, 0, 0, 0])
+        raw.set_nuisance_bias(b1, b2, zero, zero, zero)
+        raw.init_bias([0] * 6)
+        restored = raw.C_gg_tomo_limber(ell)
+        raw.set_nuisance_bias(b1, b2, zero, zero, zero)
+        np.testing.assert_array_equal(restored, raw.C_gg_tomo_limber(ell))
+
+        raw.init_bias([code, 0, 0, 0, 0, 0])
+        with pytest.raises(ValueError, match="bs2 code"):
+            raw.C_gg_tomo_limber(ell)
+        with pytest.raises(ValueError, match="bs2 code"):
+            covariance_signal()
+        # Deliberately supply the same amplitudes as the preceding per-bin
+        # calculation. The free choice is meaningful even if the values match.
+        raw.set_nuisance_bias_tidal(b1, b2, -4./7.*(b1-1.), zero, zero, zero)
+        free = raw.C_gg_tomo_limber(ell)
+        assert np.isfinite(covariance_signal()).all()
+        raw.init_bias([0] * 6)
+        raw.init_bias([code, 0, 0, 0, 0, 0])
+        np.testing.assert_array_equal(free, raw.C_gg_tomo_limber(ell))
+
+    raw.init_bias([0, 1, 0, 0, 0, 0])
+    raw.set_nuisance_bias_tidal(b1, zero, b2, zero, zero, zero)
+    raw.init_bias([0] * 6)
+    with pytest.raises(ValueError, match="free bs2"):
+        raw.C_gg_tomo_limber(ell)
 
 
 def test_default_reader_rejects_irregular_histograms_and_mode_flip():

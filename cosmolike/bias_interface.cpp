@@ -1,5 +1,6 @@
 #include "cosmolike/basics_interface.hpp"
 #include "cosmolike/bias_interface.hpp"
+#include "cosmolike/interactive_failure.hpp"
 
 #include "cosmolike/basics.h"
 #include "cosmolike/bias.h"
@@ -71,6 +72,18 @@ void init_include_HOD_GX(const int include_HOD_GX)
 }
 
 // ---------------------------------------------------------------------------
+// Zero bins can mean the sample has not been declared yet. One bin
+// means the B1 array has no second slot for the power-law exponent.
+void check_bias_lens_count(int model, int bins)
+{
+  if (B1_POWER_LAW == model && 1 == bins) {
+    fail_interactive("Bias code 4 needs an amplitude and exponent in B1. "
+                     "One lens bin supplies only one value. Choose a "
+                     "different bias model for a single bin.");
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Only the per-bin laws can derive a constant tidal amplitude from B1[i].
 // A global law uses gb1(z) in gbs2 instead.
 static double tidal_amplitude(int model, double b1)
@@ -133,6 +146,9 @@ void init_bias(vector bias_z_evol_model)
         bias < 0 || bias > last_model[i]) [[unlikely]] {
       critical("{}: unsupported bias model {} for row {}", fname, bias, i);
       exit(1);
+    }
+    if (GB_B1 == i) {
+      check_bias_lens_count(static_cast<int>(bias), redshift.clustering_nbin);
     }
     // every galaxy-bias consumer keys on nuisance.random_galaxy_bias:
     // redraw it when a model code changes, as init_include_HOD_GX does

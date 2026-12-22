@@ -10,6 +10,9 @@ void init_include_HOD_GX(
     const int include_HOD_GX
   );
 
+// The power law needs two B1 slots. Check whichever setting arrives last.
+void check_bias_lens_count(int model, int bins);
+
 // Redshift-evolution model code of each bias row (B1_*, B2_*, ... of
 // bias.h), passed as doubles and converted to int
 void init_bias(arma::Col<double> bias_z_evol_model);

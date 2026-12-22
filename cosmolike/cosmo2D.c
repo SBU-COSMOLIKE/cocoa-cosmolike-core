@@ -339,7 +339,7 @@ static void halo_IA_unsupported(const char* where)
 // ---------------------------------------------------------------------------
 // A quadratic bias b2 derived from b1 needs the one-loop kernels even
 // when all explicit b2 inputs are zero. With no quadratic bias, reject
-// a nonzero bK or independent b3 here, after the bias model is known.
+// nonzero bK, free bs2 or independent b3 after the model is known.
 // A b3 tied to b1 is inactive in the linear model by convention.
 //
 // Used to guard the allocation and computation of FPTbias one-loop kernels

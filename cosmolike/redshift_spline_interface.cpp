@@ -1,5 +1,7 @@
 #include "cosmolike/basics_interface.hpp"
 #include "cosmolike/redshift_spline_interface.hpp"
+#include "cosmolike/bias_interface.hpp"
+#include "cosmolike/bias.h"
 
 #include "cosmolike/basics.h"
 #include "cosmolike/structs.h"
@@ -761,6 +763,7 @@ void set_lens_sample_size(const int Ntomo)
     critical(unsupported_count,fname,"Ntomo",Ntomo,MAX_SIZE_ARRAYS);
     exit(1);
   }
+  check_bias_lens_count(like.galaxy_bias_model[GB_B1], Ntomo);
   // photo-z mode flag; no code in cosmolike_core reads it
   redshift.clustering_photoz = 4;
   redshift.clustering_nbin = Ntomo;
