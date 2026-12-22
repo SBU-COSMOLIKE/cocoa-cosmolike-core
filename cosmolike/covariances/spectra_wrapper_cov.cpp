@@ -11,6 +11,7 @@
 #include "spectra_wrapper_cov.hpp"
 #include "cosmolike/IA.h"
 #include "cosmolike/basics.h"
+#include "cosmolike/bias.h"
 #include "cosmolike/cosmo3D.h"
 #include "cosmolike/halo_model/halo.h"
 #include "cosmolike/structs.h"
@@ -241,6 +242,12 @@ py::dict covariance_limber_spectra_cpp(
       && linear) {
     fail_interactive("{}: include_oneloop requires linear = false",
       "covariance_limber_spectra_cpp");
+  }
+
+  if (include_oneloop) {
+    if (const char* reason = oneloop_tidal_bias_error(nuisance.bs2_is_free)) {
+      fail_interactive(reason);
+    }
   }
 
   // Low-rank SVD gg: check the rank, then the setup that the SVD

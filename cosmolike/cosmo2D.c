@@ -358,14 +358,23 @@ int has_b2_galaxies(void) {
       res = 1;
     }
     if (0.0 != nuisance.gb[GB_BK][i] ||
+        (nuisance.bs2_is_free && BS2_PER_BIN == like.galaxy_bias_model[GB_BS2] &&
+         0.0 != nuisance.gb[GB_BS2][i]) ||
         (B3_PER_BIN == like.galaxy_bias_model[GB_B3NL] &&
          0.0 != nuisance.gb[GB_B3NL][i])) {
       needs_b2 = 1;
     }
   }
+  if (1 == res) {
+    const char* reason = oneloop_tidal_bias_error(nuisance.bs2_is_free);
+    if (NULL != reason) {
+      log_fatal("%s", reason);
+      exit(1);
+    }
+  }
   if (0 == res && 1 == needs_b2) {
-    log_fatal("bK or a per-bin b3 is nonzero, but b2 = 0 in every bin: "
-              "the one-loop terms are off and would drop it");
+    log_fatal("Nonzero bK, per-bin b3 or free bs2 needs a nonzero b2 "
+              "in at least one bin to enable the one-loop terms");
     exit(1);
   }
   return res;

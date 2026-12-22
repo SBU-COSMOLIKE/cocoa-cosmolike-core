@@ -68,6 +68,9 @@ double gb2(
     const int ni    // clustering bin index
   ); // quadratic bias b2
 
+// Return the reason for rejecting a one-loop tidal model, or NULL.
+const char* oneloop_tidal_bias_error(int bs2_is_free);
+
 double gbs2(
     const double z, // redshift
     const int ni    // clustering bin index

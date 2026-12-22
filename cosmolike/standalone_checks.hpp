@@ -152,11 +152,18 @@ inline void bias_terms()
   for (int i = 0; i < redshift.clustering_nbin; ++i) {
     has_b2 = has_b2 || 0.0 != nuisance.gb[GB_B2][i];
     needs_b2 = needs_b2 || 0.0 != nuisance.gb[GB_BK][i] ||
+        (nuisance.bs2_is_free && BS2_PER_BIN == like.galaxy_bias_model[GB_BS2] &&
+         0.0 != nuisance.gb[GB_BS2][i]) ||
         (B3_PER_BIN == like.galaxy_bias_model[GB_B3NL] &&
          0.0 != nuisance.gb[GB_B3NL][i]);
   }
   if (!include_HOD_GX && needs_b2 && !has_b2) {
-    throw std::invalid_argument("bK or b3 needs nonzero b2 in some bin");
+    throw std::invalid_argument("bK, b3 or free bs2 needs nonzero b2 in some bin");
+  }
+  if (!include_HOD_GX && has_b2) {
+    if (const char* reason = oneloop_tidal_bias_error(nuisance.bs2_is_free)) {
+      throw std::invalid_argument(reason);
+    }
   }
   if (!include_HOD_GX && has_b2 && nuisance.IA_code &&
       !is_FPT_bias_from_python()) {

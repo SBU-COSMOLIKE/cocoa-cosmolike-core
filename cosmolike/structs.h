@@ -1166,6 +1166,9 @@ typedef struct
   // HOD of the IA (source) population, {lg M_min, sigma_lgM, lg M_1,
   // lg M_0, alpha, f_c} (the Zheng07 form of HOD_nc, HOD_ns)
   double ia_hod[MAX_SIZE_ARRAYS];
+
+  // Only the explicit tidal setter supplies an independent bs2 per bin.
+  int bs2_is_free;
 } nuisanceparams;
 
 // ---------------------------------------------------------------------------

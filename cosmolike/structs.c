@@ -639,6 +639,7 @@ void reset_nuisance_struct(void)
   nuisance.random_photoz_clustering = cosmolike_next_tag();
   nuisance.random_galaxy_bias = cosmolike_next_tag();
   nuisance.random_gas = cosmolike_next_tag();
+  nuisance.bs2_is_free = 0;
 
   // Zero the nuisance amplitudes and shifts. The photoz array is
   // indexed as [sample][parameter][bin], with one sample for sources

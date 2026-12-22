@@ -2426,6 +2426,12 @@ void oneloop_bias_spectra_cov(
 
   // --- 1. CHECK THE BIAS MODEL AND SELECT THE FAST-PT TABLES ---
 
+  const char* reason = oneloop_tidal_bias_error(nuisance.bs2_is_free);
+  if (NULL != reason) {
+    log_fatal("%s", reason);
+    exit(1);
+  }
+
   // Only b1, b2 and bs2 have terms here. A nonzero third-order bias b3 or
   // k^2 counterterm bK at any node of any lens bin would otherwise be
   // dropped without notice, so it stops the calculation. gb3 and gbK

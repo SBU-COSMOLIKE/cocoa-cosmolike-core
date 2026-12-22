@@ -71,9 +71,20 @@ void init_include_HOD_GX(const int include_HOD_GX)
 }
 
 // ---------------------------------------------------------------------------
+// Only the per-bin laws can derive a constant tidal amplitude from B1[i].
+// A global law uses gb1(z) in gbs2 instead.
+static double tidal_amplitude(int model, double b1)
+{
+  if (B1_GROWTH_SCALING == model || B1_POWER_LAW == model) {
+    return 0.0;
+  }
+  return (-4./7.)*(b1 - 1.0);
+}
+
+// ---------------------------------------------------------------------------
 // Select the redshift-evolution model of each galaxy-bias parameter.
 //
-// Writes like.galaxy_bias_model[i] (model codes, not amplitudes; bias.c
+// Writes like.galaxy_bias_model[i] and updates derived tidal bias (bias.c
 // dispatches on them, e.g. [0] = b1 evolution: B1_PER_BIN,
 // B1_PER_BIN_EVOLV, B1_PER_BIN_PASS_EVOLV, B1_GROWTH_SCALING,
 // B1_POWER_LAW). Amplitudes arrive separately via set_nuisance_*_bias.
@@ -126,6 +137,14 @@ void init_bias(vector bias_z_evol_model)
     // every galaxy-bias consumer keys on nuisance.random_galaxy_bias:
     // redraw it when a model code changes, as init_include_HOD_GX does
     if (like.galaxy_bias_model[i] != static_cast<int>(bias)) {
+      // A model switch can follow the amplitudes. Returning from a global
+      // law needs the per-bin values again. Never overwrite a free bs2.
+      if (GB_B1 == i && !nuisance.bs2_is_free) {
+        for (int j=0; j<redshift.clustering_nbin; j++) {
+          nuisance.gb[GB_BS2][j] =
+              tidal_amplitude(static_cast<int>(bias), nuisance.gb[GB_B1][j]);
+        }
+      }
       nuisance.random_galaxy_bias = RandomNumber::get_instance().get();
     }
     like.galaxy_bias_model[i] = static_cast<int>(bias);
@@ -189,12 +208,8 @@ static void set_nuisance_linear_bias(const vector& B1)
 // With the one-loop terms off, the prediction never reads bs2.
 const char* derived_tidal_bias_error(const vector& B2)
 {
-  const int model = like.galaxy_bias_model[GB_B1];
-  if ((B1_GROWTH_SCALING == model || B1_POWER_LAW == model) &&
-      BS2_PER_BIN == like.galaxy_bias_model[GB_BS2] &&
-      (B2_FROM_B1 == like.galaxy_bias_model[GB_B2] || arma::any(B2 != 0.0))) {
-    return "b1 codes 3 and 4 have no b1 per lens bin. Set the bs2 code "
-           "(third entry of bias_model) to 1 to derive bs2 from b1(z)";
+  if (B2_FROM_B1 == like.galaxy_bias_model[GB_B2] || arma::any(B2 != 0.0)) {
+    return oneloop_tidal_bias_error(0);
   }
   return nullptr;
 }
@@ -246,7 +261,11 @@ void set_nuisance_nonlinear_bias(
     critical("{}: {}", fname, reason);
     exit(1);
   }
-  int cache_update = 0;
+  // A free and a derived bs2 may agree numerically but permit different
+  // subsequent changes of the linear bias law.
+  int cache_update = nuisance.bs2_is_free;
+  nuisance.bs2_is_free = 0;
+  const int model = like.galaxy_bias_model[GB_B1];
   for (int i=0; i<redshift.clustering_nbin; i++) {
     // bs2 = -(4/7)(b_1 - 1) depends on B1 alone: recompute the
     // candidate first, so a B1-only change with B2 fixed still updates
@@ -255,7 +274,7 @@ void set_nuisance_nonlinear_bias(
     // Keep bs2 continuous when one bin's freely sampled b2 crosses zero.
     // With every b2 fixed to zero, has_b2_galaxies() still disables the
     // one-loop terms, preserving the ordinary linear-bias prediction.
-    const double bs2 = (-4./7.)*(B1(i)-1.0);
+    const double bs2 = tidal_amplitude(model, B1(i));
     if (fdiff(nuisance.gb[GB_B2][i], B2(i)) ||
         fdiff(nuisance.gb[GB_BS2][i], bs2)) {
       cache_update = 1;
@@ -468,8 +487,9 @@ void set_nuisance_nonlinear_bias_tidal(
     exit(1);
   }
 
-  // store each changed (b2, bs2) pair, rows 1 and 2
-  int cache_update = 0;
+  // Store each changed pair and record the choice of free tidal bias.
+  int cache_update = !nuisance.bs2_is_free;
+  nuisance.bs2_is_free = 1;
   for (int i=0; i<redshift.clustering_nbin; i++) {
     if (fdiff(nuisance.gb[GB_B2][i], B2(i)) ||
         fdiff(nuisance.gb[GB_BS2][i], BS2(i))) {

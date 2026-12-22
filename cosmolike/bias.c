@@ -151,6 +151,19 @@ double gb2(
   return b2;
 }
 
+// For a global b1 law, B1[1] can be an exponent instead of a bias.
+// Check at evaluation as well as setup, since init_bias can run last.
+const char* oneloop_tidal_bias_error(const int bs2_is_free)
+{
+  const int model = like.galaxy_bias_model[GB_B1];
+  if (!bs2_is_free && BS2_PER_BIN == like.galaxy_bias_model[GB_BS2] &&
+      (B1_GROWTH_SCALING == model || B1_POWER_LAW == model)) {
+    return "b1 codes 3 and 4 have no b1 per lens bin. Set the bs2 code "
+           "(third entry of bias_model) to 1 or supply bs2 per bin";
+  }
+  return NULL;
+}
+
 // ---------------------------------------------------------------------------
 // Tidal galaxy bias bs2 of clustering bin ni at redshift z, by the model
 // in like.galaxy_bias_model[GB_BS2]:
