@@ -690,8 +690,11 @@ double C_cs_tomo_limber_cpp(
   if (nl < 0 || nl > cluster.richness_nbin - 1 ||
       ni < 0 || ni > cluster.zdist_nbin - 1 ||
       ns < 0 || ns > redshift.shear_nbin - 1) {
-    spdlog::critical("{}: invalid bin input (nl, ni, ns) = ({}, {}, {})",
-                     "C_cs_tomo_limber_cpp", nl, ni, ns);
+    spdlog::critical("{}: invalid bin input (nl, ni, ns) = ({}, {}, {}); "
+                     "the numbers of bins are ({}, {}, {})",
+                     "C_cs_tomo_limber_cpp", nl, ni, ns,
+                     cluster.richness_nbin, cluster.zdist_nbin,
+                     redshift.shear_nbin);
     exit(1);
   }
 
@@ -830,8 +833,11 @@ double C_cc_tomo_limber_cpp(
   if (nl1 < 0 || nl1 > cluster.richness_nbin - 1 ||
       nl2 < 0 || nl2 > cluster.richness_nbin - 1 ||
       ni < 0 || ni > cluster.zdist_nbin - 1) {
-    spdlog::critical("{}: invalid bin input (nl1, nl2, ni) = ({}, {}, {})",
-                     "C_cc_tomo_limber_cpp", nl1, nl2, ni);
+    spdlog::critical("{}: invalid bin input (nl1, nl2, ni) = ({}, {}, {}); "
+                     "the numbers of bins are ({}, {}, {})",
+                     "C_cc_tomo_limber_cpp", nl1, nl2, ni,
+                     cluster.richness_nbin, cluster.richness_nbin,
+                     cluster.zdist_nbin);
     exit(1);
   }
 
@@ -972,8 +978,11 @@ double C_cg_tomo_limber_cpp(
   if (nl < 0 || nl > cluster.richness_nbin - 1 ||
       ni < 0 || ni > cluster.zdist_nbin - 1 ||
       ng < 0 || ng > redshift.clustering_nbin - 1) {
-    spdlog::critical("{}: invalid bin input (nl, ni, ng) = ({}, {}, {})",
-                     "C_cg_tomo_limber_cpp", nl, ni, ng);
+    spdlog::critical("{}: invalid bin input (nl, ni, ng) = ({}, {}, {}); "
+                     "the numbers of bins are ({}, {}, {})",
+                     "C_cg_tomo_limber_cpp", nl, ni, ng,
+                     cluster.richness_nbin, cluster.zdist_nbin,
+                     redshift.clustering_nbin);
     exit(1);
   }
 

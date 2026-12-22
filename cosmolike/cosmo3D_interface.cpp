@@ -248,8 +248,9 @@ void set_distances(
   // The inverse-distance lookup stores two buckets per input row.
   if (io_z.size() != io_chi.size() || io_z.size() < 5 ||
       io_z.size() > static_cast<size_t>(INT_MAX/2)) [[unlikely]] {
-    critical("{}: {} = {:d} and chi.size = {:d}", fname, incompatible_size,
-             io_z.size(), io_chi.size());
+    critical("{}: z has {} values and chi has {}; they need the same length, "
+             "at least 5 and at most {}", fname, io_z.size(), io_chi.size(),
+             INT_MAX/2);
     exit(1);
   }
 

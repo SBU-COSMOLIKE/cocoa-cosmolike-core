@@ -467,11 +467,11 @@ void fill_cmb_blocks(
   const auto& ks = layout.block("ks");
   const auto& kk = layout.block("kk");
   if ((gk.enabled || ks.enabled) && space != Space::real) {
-    critical("CMB cross-correlations require angular bins");
+    critical("fill_cmb_blocks: gk and ks need a real-space layout");
     exit(1);
   }
   if ((gk.enabled || ks.enabled) && Ntable.Ntheta <= 0) {
-    critical("CMB cross-correlations require angular bins");
+    critical("fill_cmb_blocks: set the angular bins before gk or ks");
     exit(1);
   }
 

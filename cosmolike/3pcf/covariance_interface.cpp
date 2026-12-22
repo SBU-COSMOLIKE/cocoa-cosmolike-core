@@ -388,7 +388,7 @@ class covariance_arguments {
         // only checked against the known set.
         if (!(0 != scalars.count(name))) {
           fail_interactive("3pcf covariance interface: unknown covariance "
-            "dictionary key");
+            "dictionary key {}", name);
         }
       }
     }
@@ -400,19 +400,20 @@ class covariance_arguments {
     for (const auto& name : real_vectors) {
       if (!(0 != this->real.count(name))) {
         fail_interactive("3pcf covariance interface: missing real input "
-          "vector");
+          "vector {}", name);
       }
     }
     for (const auto& name : real_matrices) {
       if (!(0 != this->real.count(name))) {
         fail_interactive("3pcf covariance interface: missing real input "
-          "matrix");
+          "matrix {}", name);
       }
     }
 
     for (const auto& name : integer_vectors) {
       if (!(0 != this->integer.count(name))) {
-        fail_interactive("3pcf covariance interface: missing integer vector");
+        fail_interactive("3pcf covariance interface: missing integer "
+          "vector {}", name);
       }
     }
     if (!(0 != this->integer.count("row_fields"))) {
@@ -618,8 +619,8 @@ class covariance_arguments {
   ) const
   {
     if (!(this->vector_length(name) == expected)) {
-      fail_interactive("3pcf covariance interface: integration nodes and "
-        "weights have different lengths");
+      fail_interactive("3pcf covariance interface: {} has {} values, but "
+        "its grid has {}", name, this->vector_length(name), expected);
     }
   }
 
@@ -633,7 +634,8 @@ class covariance_arguments {
     const auto& values = this->real.at(name);
     if (!(values.shape(0) == rows && values.shape(1) == columns)) {
       fail_interactive("3pcf covariance interface: matrix shape disagrees "
-        "with physical labels");
+        "with physical labels: {} is [{}, {}], expected [{}, {}]", name,
+        values.shape(0), values.shape(1), rows, columns);
     }
   }
 
@@ -648,7 +650,7 @@ class covariance_arguments {
     const double result = values.contains(name)
       ? py::cast<double>(values[name]) : fallback;
     if (!(std::isfinite(result))) {
-      fail_interactive("3pcf covariance interface: scalar input is nonfinite");
+      fail_interactive("3pcf covariance interface: {} is not finite", name);
     }
     return result;
   }
@@ -667,8 +669,8 @@ class covariance_arguments {
       return fallback;
     }
     if (!(py::isinstance<py::int_>(values[name]))) {
-      fail_interactive("3pcf covariance interface: discrete model settings "
-        "must be Python integers");
+      fail_interactive("3pcf covariance interface: {} must be a Python int, "
+        "not a float or a NumPy integer", name);
     }
     return py::cast<int>(values[name]);
   }

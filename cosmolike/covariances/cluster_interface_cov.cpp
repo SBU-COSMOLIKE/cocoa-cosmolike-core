@@ -582,7 +582,8 @@ static py::dict covariance_cluster_moments(
   const int nprofile = checked_count_cov(
       std::uint64_t(na)*nk, "profile rows");
   if (nk > 65535) {
-    critical("{}: packed mode count exceeds int range", "covariance");
+    critical("{}: packed mode count exceeds int range",
+      "covariance_cluster_moments");
     exit(1);
   }
   const int npair = checked_count_cov(

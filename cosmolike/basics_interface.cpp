@@ -131,28 +131,44 @@ void set_blas_single_threaded()
 //     come back as NaN or +/-inf rather than being rejected; a caller
 //     that must exclude them needs its own isfinite check.
 //
-// Error behavior: throws std::runtime_error when the token contains no
-// numeric prefix (strtod consumes zero characters) or on overflow
-// (errno == ERANGE with a non-finite result).
+// Error behavior: throws std::runtime_error when the token is not one
+// number (nothing was read, or characters are left over, as in the Fortran
+// form 1.0D-05) or on overflow (errno == ERANGE with a non-finite result).
 //
 // Parameters:
-//   tok - the token to parse
+//   tok       - the token to parse
+//   file_name - path of the table, for the messages
+//   row       - row of the table, for the messages (0 is the first row;
+//               comment lines and blank lines do not count)
 //
 // Returns:
 //   the parsed double; underflowed input comes back as subnormal or 0.0
 // ---------------------------------------------------------------------------
-static double parse_double_or_throw(const std::string& tok) {
+static double parse_double_or_throw(
+    const std::string& tok,       // token to parse
+    const std::string& file_name, // path of the table
+    const size_t row              // row of the table
+  )
+{
   errno = 0;
   char* end = nullptr;
   const double v = std::strtod(tok.c_str(), &end);
 
   if (end == tok.c_str() || '\0' != *end) {
-    throw std::runtime_error(
-      fmt::format("read_table: cannot parse '{}' as double", tok));
+    if (0 == row && tok == "version") {
+      throw std::runtime_error(fmt::format(
+        "read_table: file {}, row 0 starts with 'version'. Check for a "
+        "Git LFS pointer and download the data with git lfs pull.",
+        file_name));
+    }
+    throw std::runtime_error(fmt::format(
+      "read_table: file {}, row {}: cannot read '{}' as a number",
+      file_name, row, tok));
   }
   if (errno == ERANGE && !std::isfinite(v)) {
-    throw std::runtime_error(
-      fmt::format("read_table: range error parsing '{}' (non-finite)", tok));
+    throw std::runtime_error(fmt::format(
+      "read_table: file {}, row {}: '{}' is too large for a double",
+      file_name, row, tok));
   }
   return v;
 }
@@ -269,7 +285,7 @@ arma::Mat<double> read_table(const std::string& file_name)
     result.set_size(lines.size(), ncols);
 
     for (size_t j=0; j<ncols; j++) {
-      result(0,j) = parse_double_or_throw(words[j]);
+      result(0,j) = parse_double_or_throw(words[j], file_name, 0);
     }
   }
 
@@ -299,7 +315,7 @@ arma::Mat<double> read_table(const std::string& file_name)
         continue;
       }
       for (size_t j = 0; j < ncols; j++) {
-        result(i, j) = parse_double_or_throw(words[j]);
+        result(i, j) = parse_double_or_throw(words[j], file_name, i);
       }
     }
     catch (...) {
@@ -312,8 +328,8 @@ arma::Mat<double> read_table(const std::string& file_name)
   // rethrown to the caller.
   for (size_t i = 1; i < lines.size(); i++) {
     if (bad_width[i]) {
-      critical("{}: file {} is not well formatted "
-               "(regular table required)", "read_table", file_name);
+      critical("{}: file {}, row {}: expected {} columns, as in the first "
+               "row", "read_table", file_name, i, ncols);
       exit(1);
     }
     if (parse_errors[i]) {

@@ -316,7 +316,8 @@ static py::tuple covariance_halo_moments(
   // Packed pair moments index the k pairs with an int. nk = 65535 is the
   // largest count whose pair count nk*(nk+1)/2 still fits INT_MAX.
   if (pair_moments && nk > 65535) {
-    critical("{}: packed mode count exceeds int range", "covariance");
+    critical("{}: packed mode count exceeds int range",
+      "covariance_halo_moments");
     exit(1);
   }
   const int npair = pair_moments
@@ -460,7 +461,7 @@ static cov_array covariance_power_logk(
       || a >= 1.0
       || !std::isfinite(shift)
       || nullptr == cosmology.lnPL) {
-    critical("{}: initialize power tables and use a_min<=a<1",
+    critical("{}: initialize power tables, use a_min<=a<1 and a finite shift",
       "covariance_power_logk");
     exit(1);
   }
@@ -582,24 +583,6 @@ static cov_array covariance_tree_averages(
 }
 
 
-// ---------------------------------------------------------------------------
-// Tree-level averages fed by the log-domain power reader, pair by pair.
-//
-// In absolute-log mode this gives the same physics and arithmetic as
-// covariance_power_logk followed by covariance_tree_averages. Relative
-// mode uses one log-momentum and F2 row per separation on a uniform ln k
-// grid; it changes floating-point grouping but no quadrature or model.
-//
-// The npair x nangle power table never exists in full: one fused OpenMP
-// team holds four angle rows per worker. Relative mode aliases pointers
-// to nk run-constant rows rather than copying nk(nk+1)/2 rows.
-//
-// Absolute log10s has [npair,nangle] entries and shift=-log10(f_K).
-// Relative log10s has [nk,nangle] entries for separations d=j-i;
-// log10(K) supplies the shell's scale. Validation covers the
-// shapes, the a and shift ranges, K,Q > 0 and the normalized angle rule,
-// as in the two separate entry points.
-// ---------------------------------------------------------------------------
 // Geometry owners remain alive across the native call. The same canonical
 // ratios and coefficients are shared by every pair of a separation.
 static void ratio_geometry_cov(
@@ -632,6 +615,24 @@ static void ratio_geometry_cov(
   validate_ratio_modes_cov(modes, nk, ratios.data(), caller);
 }
 
+// ---------------------------------------------------------------------------
+// Tree-level averages fed by the log-domain power reader, pair by pair.
+//
+// In absolute-log mode this gives the same physics and arithmetic as
+// covariance_power_logk followed by covariance_tree_averages. Relative
+// mode uses one log-momentum and F2 row per separation on a uniform ln k
+// grid; it changes floating-point grouping but no quadrature or model.
+//
+// The npair x nangle power table never exists in full: one fused OpenMP
+// team holds four angle rows per worker. Relative mode aliases pointers
+// to nk run-constant rows rather than copying nk(nk+1)/2 rows.
+//
+// Absolute log10s has [npair,nangle] entries and shift=-log10(f_K).
+// Relative log10s has [nk,nangle] entries for separations d=j-i;
+// log10(K) supplies the shell's scale. Validation covers the
+// shapes, the a and shift ranges, K,Q > 0 and the normalized angle rule,
+// as in the two separate entry points.
+// ---------------------------------------------------------------------------
 template<bool relative>
 static cov_array covariance_tree_averages_logk(
     const py::object& raw_k,      // [2,npair], positive K and Q
@@ -692,7 +693,7 @@ static cov_array covariance_tree_averages_logk(
       || a >= 1.0
       || !std::isfinite(shift)
       || nullptr == cosmology.lnPL) {
-    critical("{}: initialize power tables and use a_min<=a<1",
+    critical("{}: initialize power tables, use a_min<=a<1 and a finite shift",
       caller);
     exit(1);
   }

@@ -116,14 +116,16 @@ static void shape_physics(
 )
 {
   if (!(values.ndim() == rank)) {
-    fail_interactive("3pcf physics interface: wrong input rank");
+    fail_interactive("3pcf physics interface: an input array has {} axes, "
+      "expected {}", values.ndim(), rank);
   }
 
   size_t product = 1;
   for (int axis=0; axis<rank; axis++) {
     if (!(0 < values.shape(axis)
           && INT_MAX >= values.shape(axis))) {
-      fail_interactive("3pcf physics interface: invalid input dimension");
+      fail_interactive("3pcf physics interface: axis {} of an input array "
+        "has length {}, outside 1 to {}", axis, values.shape(axis), INT_MAX);
     }
     const size_t length = static_cast<size_t>(values.shape(axis));
     if (!(length <= SIZE_MAX/product)) {
@@ -516,15 +518,15 @@ physics_grid_settings_3pcf settings_physics_grid(
     if (real.count(name)) {
       *real.at(name) = py::cast<double>(item.second);
       if (!(std::isfinite(*real.at(name)))) {
-        fail_interactive("3pcf physics interface: nonfinite interpolation "
-          "setting");
+        fail_interactive("3pcf physics interface: interpolation setting {} "
+          "is not finite", name);
       }
     } else {
       // Not a real setting: the key must name an integer field, and the
       // value must be a Python int.
       if (!(0 != integer.count(name))) {
         fail_interactive("3pcf physics interface: unknown interpolation "
-          "setting");
+          "setting {}", name);
       }
       // YAML uses booleans for on/off options, including reference_mode.
       // Counts and refinement factors require actual integers.
@@ -533,8 +535,9 @@ physics_grid_settings_3pcf settings_physics_grid(
           name == "residual_scaling";
       if (!py::isinstance<py::int_>(item.second) ||
           (!toggle && py::isinstance<py::bool_>(item.second))) {
-        fail_interactive("3pcf physics interface: interpolation counts must "
-          "be integers");
+        fail_interactive("3pcf physics interface: interpolation setting {} "
+          "must be a Python int, not a float or a NumPy integer; only an "
+          "on/off setting accepts a bool", name);
       }
       *integer.at(name) = py::cast<int>(item.second);
     }

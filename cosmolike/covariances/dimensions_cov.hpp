@@ -87,7 +87,8 @@ inline void require_scale_edges_cov(
         edges[edge] >= 1.0 || (0 == edge && edges[edge] < a_min) ||
         (edge > 0 && edges[edge] <= edges[edge-1])) {
       fail_interactive(
-          "{}: a_edges must increase strictly inside (0,1)", context);
+          "{}: a_edges must increase strictly, be finite, start at a >= {} "
+          "(the core tables start there) and stay below 1", context, a_min);
     }
   }
 }

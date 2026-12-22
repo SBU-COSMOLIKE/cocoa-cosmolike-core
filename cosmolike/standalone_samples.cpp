@@ -258,8 +258,9 @@ void bind_nuisance(py::module_& m)
   m.def("init_IA", [](int model, int evolution, int code) {
     require(evolution == NO_IA || evolution == IA_REDSHIFT_BINNING ||
             evolution == IA_REDSHIFT_EVOLUTION,
-            "IA evolution needs 0, 2, or 3; value 1 needs a missing "
-            "luminosity function");
+            "ia_redshift_evolution must be 0 (none), 2 (per source bin) or "
+            "3 (power law). Value 1 needs a luminosity function that this "
+            "module cannot load");
     init_IA_fastpt(toggle(model), evolution, toggle(code));
   }, arg("ia_model"), arg("ia_redshift_evolution"), arg("ia_code"));
   m.def("set_nuisance_ia", [](py::handle a1, py::handle a2, py::handle bta) {

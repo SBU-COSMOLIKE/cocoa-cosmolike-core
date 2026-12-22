@@ -268,7 +268,8 @@ py::tuple covariance_halo_moments_cpp(
   // Packed pair moments index the k pairs with an int. nk = 65535 is the
   // largest count whose pair count nk*(nk+1)/2 still fits INT_MAX.
   if (pair_moments && nk > 65535) {
-    fail_interactive("{}: packed mode count exceeds int range", "covariance");
+    fail_interactive("{}: packed mode count exceeds int range",
+      "covariance_halo_moments_cpp");
   }
   const arma::uword npair = nk*(nk+1)/2;
   arma::Mat<double> i11(na, nk);
@@ -422,7 +423,7 @@ arma::Mat<double> covariance_power_logk_cpp(
       || a >= 1.0
       || !std::isfinite(shift)
       || nullptr == cosmology.lnPL) {
-    fail_interactive("{}: initialize power tables and use a_min<=a<1",
+    fail_interactive("{}: initialize power tables, use a_min<=a<1 and a finite shift",
       "covariance_power_logk_cpp");
   }
 
@@ -499,7 +500,7 @@ arma::Mat<double> covariance_tree_averages_logk_cpp(
       || a >= 1.0
       || !std::isfinite(shift)
       || nullptr == cosmology.lnPL) {
-    fail_interactive("{}: initialize power tables and use a_min<=a<1",
+    fail_interactive("{}: initialize power tables, use a_min<=a<1 and a finite shift",
       "covariance_tree_averages_logk_cpp");
   }
 
@@ -607,7 +608,8 @@ arma::Mat<double> covariance_tree_averages_ratio_cpp(
   }
   if (!std::isfinite(a) || a < limits.a_min || a >= 1.0
       || !std::isfinite(shift) || nullptr == cosmology.lnPL) {
-    fail_interactive("{}: initialize power tables and use a_min<=a<1", caller);
+    fail_interactive("{}: initialize power tables, use a_min<=a<1 and a finite shift",
+      caller);
   }
   for (arma::uword point=0; point<k.n_elem; point++) {
     if (k(point) <= 0.0) {

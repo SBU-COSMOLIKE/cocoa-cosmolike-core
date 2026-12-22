@@ -343,7 +343,8 @@ static void validate_redshift_table(
   for (arma::uword i=0; i<table.n_rows; i++) {
     if (!std::isfinite(z[i]) || z[i] < 0.0 ||
         (i > 0 && z[i] <= z[i-1])) {
-      critical("bad n(z) file (z vector not monotonic)");
+      critical("{}: n(z) row {} has z = {}; z must be finite, >= 0 and "
+               "strictly increasing", fname, i, z[i]);
       exit(1);
     }
   }

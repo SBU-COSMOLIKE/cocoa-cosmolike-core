@@ -1158,7 +1158,10 @@ void IP::set_mask(const std::string& filename)
   const int ndata = this->get_ndata();
   if (table.n_rows != static_cast<arma::uword>(ndata) ||
       table.n_cols < 2) {
-    critical("{}: inconsistent mask {}", this->layout_.init_name, filename);
+    critical("{}: inconsistent mask {}: it has {} rows and {} columns, but "
+             "the bins of this setup need {} rows and at least 2 columns",
+             this->layout_.init_name, filename, table.n_rows, table.n_cols,
+             ndata);
     exit(1);
   }
 
@@ -1207,8 +1210,10 @@ void IP::set_data(const std::string& filename)
 {
   const matrix table = read_table(filename);
   if (table.n_rows != this->mask_.n_elem || table.n_cols < 2) {
-    critical("{}: inconsistent data vector {}",
-             this->layout_.init_name, filename);
+    critical("{}: inconsistent data vector {}: it has {} rows and {} "
+             "columns, but the mask has {} rows, and at least 2 columns are "
+             "needed", this->layout_.init_name, filename, table.n_rows,
+             table.n_cols, this->mask_.n_elem);
     exit(1);
   }
   this->data_masked_.set_size(this->mask_.n_elem);

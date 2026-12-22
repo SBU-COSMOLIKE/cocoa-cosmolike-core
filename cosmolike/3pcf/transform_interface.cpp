@@ -226,8 +226,8 @@ static int projection_transform(
     return 1;
   }
   if (!(projection == "centroid_main")) {
-    fail_interactive("3pcf transform: projection must be X, centroid_tatt, "
-      "or centroid_main");
+    fail_interactive("3pcf transform: projection must be X, centroid (the "
+      "same as centroid_tatt) or centroid_main");
   }
   return 2;
 }
@@ -1787,7 +1787,8 @@ static std::unique_ptr<transform_owner_3pcf> aperture_plan_3pcf(
                py::cast<std::string>(item.second) == "centroid") {
     } else if (key == "xy" && 1.0 == py::cast<double>(item.second)) {
     } else {
-      throw py::value_error("Unsupported aperture transform option: "+key);
+      throw py::value_error(
+          "Unsupported aperture transform option or option value: "+key);
     }
   }
 

@@ -834,7 +834,8 @@ py::tuple C_gg_kwindow_tomo_cpp(
 {
   // validation: a finite kmax, keep_ir a flag, and the band centers set
   if (!std::isfinite(kmax)) {
-    spdlog::critical("kmax = {} (must be finite)", kmax);
+    spdlog::critical("{}: kmax = {} (must be finite)",
+                     "C_gg_kwindow_tomo_cpp", kmax);
     exit(1);
   }
   if (0 != keep_ir && 1 != keep_ir) {
@@ -907,7 +908,8 @@ py::tuple C_gg_kwindow_white_noise_cpp(
   // validation: a finite, positive cut (the correction exists only
   // under the window) and the Fourier band centers
   if (!std::isfinite(kmax)) {
-    spdlog::critical("kmax = {} (must be finite)", kmax);
+    spdlog::critical("{}: kmax = {} (must be finite)",
+                     "C_gg_kwindow_white_noise_cpp", kmax);
     exit(1);
   }
   if (!(kmax > 0.0)) {
@@ -1014,7 +1016,8 @@ py::dict gg_scale_cuts_tomo_cpp(
   // and alpha)
   for (arma::uword i = 0; i < kmax.n_elem; i++) {
     if (!std::isfinite(kmax(i)) || kmax(i) <= 0.0) {
-      spdlog::critical("kmax[{}] = {} (must be finite and > 0)", i, kmax(i));
+      spdlog::critical("{}: kmax[{}] = {} (must be finite and > 0)",
+                       "gg_scale_cuts_tomo_cpp", i, kmax(i));
       exit(1);
     }
   }
@@ -1126,7 +1129,8 @@ py::tuple C_gg_kwindow_tomo_ells_cpp(
 {
   // validation: a finite kmax, keep_ir a flag, and a nonempty ells array
   if (!std::isfinite(kmax)) {
-    spdlog::critical("kmax = {} (must be finite)", kmax);
+    spdlog::critical("{}: kmax = {} (must be finite)",
+                     "C_gg_kwindow_tomo_ells_cpp", kmax);
     exit(1);
   }
   if (0 != keep_ir && 1 != keep_ir) {
@@ -1145,7 +1149,8 @@ py::tuple C_gg_kwindow_tomo_ells_cpp(
   const FreeGuard lv_guard(lv, &std::free);
   for (int i=0; i<nell; i++) {
     if (!std::isfinite(ells(i)) || ells(i) <= 0.0) {
-      spdlog::critical("ells[{}] = {} (must be finite and > 0)", i, ells(i));
+      spdlog::critical("{}: ells[{}] = {} (must be finite and > 0)",
+                       "C_gg_kwindow_tomo_ells_cpp", i, ells(i));
       exit(1);
     }
     lv[i] = ells(i);
@@ -1155,7 +1160,7 @@ py::tuple C_gg_kwindow_tomo_ells_cpp(
   // when a pair list is set
   const int nautos = tomo.clustering_Npowerspectra;
   if (nautos <= 0 || nautos != redshift.clustering_nbin) {
-    spdlog::critical("C_gg_kwindow_tomo_cpp: clustering pair count "
+    spdlog::critical("C_gg_kwindow_tomo_ells_cpp: clustering pair count "
                      "must match the installed lens bins");
     exit(1);
   }
@@ -1211,7 +1216,8 @@ arma::Mat<double> C_ss_kwindow_tomo_cpp(
 {
   // validation: a finite kmax, keep_ir a flag, and the band centers set
   if (!std::isfinite(kmax)) {
-    spdlog::critical("kmax = {} (must be finite)", kmax);
+    spdlog::critical("{}: kmax = {} (must be finite)",
+                     "C_ss_kwindow_tomo_cpp", kmax);
     exit(1);
   }
   if (0 != keep_ir && 1 != keep_ir) {
@@ -1271,7 +1277,8 @@ arma::Mat<double> C_gs_kwindow_tomo_cpp(
 {
   // validation: a finite kmax, keep_ir a flag, and the band centers set
   if (!std::isfinite(kmax)) {
-    spdlog::critical("kmax = {} (must be finite)", kmax);
+    spdlog::critical("{}: kmax = {} (must be finite)",
+                     "C_gs_kwindow_tomo_cpp", kmax);
     exit(1);
   }
   if (0 != keep_ir && 1 != keep_ir) {
@@ -1354,7 +1361,8 @@ py::dict ss_scale_cuts_tomo_cpp(
   // and alpha)
   for (arma::uword i = 0; i < kmax.n_elem; i++) {
     if (!std::isfinite(kmax(i)) || kmax(i) <= 0.0) {
-      spdlog::critical("kmax[{}] = {} (must be finite and > 0)", i, kmax(i));
+      spdlog::critical("{}: kmax[{}] = {} (must be finite and > 0)",
+                       "ss_scale_cuts_tomo_cpp", i, kmax(i));
       exit(1);
     }
   }
@@ -1484,7 +1492,8 @@ py::dict gs_scale_cuts_tomo_cpp(
   // and alpha)
   for (arma::uword i = 0; i < kmax.n_elem; i++) {
     if (!std::isfinite(kmax(i)) || kmax(i) <= 0.0) {
-      spdlog::critical("kmax[{}] = {} (must be finite and > 0)", i, kmax(i));
+      spdlog::critical("{}: kmax[{}] = {} (must be finite and > 0)",
+                       "gs_scale_cuts_tomo_cpp", i, kmax(i));
       exit(1);
     }
   }
@@ -1606,7 +1615,8 @@ arma::Mat<double> w_gg_kwindow_tomo_cpp(
 {
   // validation: a finite kmax, keep_ir a flag, and the angular binning set
   if (!std::isfinite(kmax)) {
-    spdlog::critical("kmax = {} (must be finite)", kmax);
+    spdlog::critical("{}: kmax = {} (must be finite)",
+                     "w_gg_kwindow_tomo_cpp", kmax);
     exit(1);
   }
   if (0 != keep_ir && 1 != keep_ir) {
@@ -1694,7 +1704,8 @@ py::dict w_gg_scale_cuts_tomo_cpp(
   // alpha)
   for (arma::uword i = 0; i < kmax.n_elem; i++) {
     if (!std::isfinite(kmax(i)) || kmax(i) <= 0.0) {
-      spdlog::critical("kmax[{}] = {} (must be finite and > 0)", i, kmax(i));
+      spdlog::critical("{}: kmax[{}] = {} (must be finite and > 0)",
+                       "w_gg_scale_cuts_tomo_cpp", i, kmax(i));
       exit(1);
     }
   }

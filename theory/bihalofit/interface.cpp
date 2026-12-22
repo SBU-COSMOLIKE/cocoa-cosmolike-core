@@ -153,7 +153,11 @@ static void bind_table(
         workers, &team_size, output.mutable_data());
     if (status != 0) {
       throw py::value_error(
-          "BiHalofit table kernel rejected invalid or nonfinite inputs");
+          "BiHalofit table kernel stopped. Check for at least four nodes "
+          "per axis, finite inputs, positive wavenumbers, nonlinear radius "
+          "and coefficient c. For seven planes, factors in planes 3 to 6 "
+          "must be at least DBL_MIN. The fitted bispectrum must be finite "
+          "and positive. Check available memory for the work arrays.");
     }
     if (return_team_size) {
       return py::make_tuple(std::move(output), team_size);

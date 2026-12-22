@@ -1951,26 +1951,26 @@ static py::array_t<double> xi_binding(
         && weight.shape(1) == ntheta && spectra_e.shape(0) == nrow
         && spectra_e.shape(1) == nell && spectra_b.shape(0) == nrow
         && spectra_b.shape(1) == nell && sign.size() == nrow)) {
-    fail_interactive("3pcf covariance interface: xi input shapes disagree");
+    fail_interactive("3pcf interface: xi input shapes disagree");
   }
   for (int node=0; node<nell; node++) {
     if (!(0.0 < ell.data()[node] && 0.0 < dell.data()[node]
           && (0 == node || ell.data()[node] > ell.data()[node - 1]))) {
-      fail_interactive("3pcf covariance interface: xi Fourier nodes must "
+      fail_interactive("3pcf interface: xi Fourier nodes must "
         "increase and have positive weights");
     }
   }
 
   for (int row=0; row<nrow; row++) {
     if (!(1 == sign.data()[row] || -1 == sign.data()[row])) {
-      fail_interactive("3pcf covariance interface: xi sign must be +1 or -1");
+      fail_interactive("3pcf interface: xi sign must be +1 or -1");
     }
 
     double normalization = 0.0;
     for (int node=0; node<ntheta; node++) {
       const size_t index = static_cast<size_t>(row)*ntheta + node;
       if (!(0.0 < theta.data()[index] && 0.0 <= weight.data()[index])) {
-        fail_interactive("3pcf covariance interface: xi separation nodes "
+        fail_interactive("3pcf interface: xi separation nodes "
           "must be positive and weights nonnegative");
       }
       normalization += weight.data()[index];
@@ -1978,7 +1978,7 @@ static py::array_t<double> xi_binding(
     // A bin average needs weights that sum to one (the same rule and
     // 1.0e-10 roundoff allowance as in covariance_arguments).
     if (!(1.0e-10 >= std::abs(normalization - 1.0))) {
-      fail_interactive("3pcf covariance interface: xi-bin weights must sum "
+      fail_interactive("3pcf interface: xi-bin weights must sum "
         "to one");
     }
   }
