@@ -22,7 +22,7 @@ dependencies = ["numpy>=1.26,<2", "scipy>=1.10,<1.18", "PyYAML>=6,<7"]
 [project.urls]
 Repository = "https://github.com/CosmoLike/cocoa-cosmolike-core"
 Documentation = "https://github.com/CosmoLike/cocoa-cosmolike-core/blob/lowrank_fftlog/STANDALONE.md"
-Examples = "https://github.com/CosmoLike/cocoa-cosmolike-core/tree/lowrank_fftlog/examples"
+Examples = "https://github.com/CosmoLike/cocoa-cosmolike-core/tree/lowrank_fftlog/python/examples"
 Issues = "https://github.com/CosmoLike/cocoa-cosmolike-core/issues"
 
 [project.optional-dependencies]
@@ -45,4 +45,10 @@ wheel.license-files = [
     "cosmolike/pk_1loop/LICENSE.velocileptors",
     "log.c/LICENSE",
 ]
-sdist.exclude = [".claude", "shared_test_units", "**/*.so", "**/*.o", "**/*.d", "**/__pycache__"]
+sdist.exclude = [
+    ".claude", "shared_test_units", "cocoa_hybrid_sampling.py", "cosmolike/figures",
+    "wheelhouse", "dist", "build", "**/*.so", "**/*.o", "**/*.d", "**/__pycache__",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

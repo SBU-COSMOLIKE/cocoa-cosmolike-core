@@ -16,7 +16,7 @@ option(COSMOLIKE_NATIVE "Tune for the build CPU, never for distributed wheels" "
 option(COSMOLIKE_DEBUG "Compile with diagnostic checks" "$ENV{COSMOLIKE_DEBUG_MODE}")
 option(COSMOLIKE_ALLOW_FETCHCONTENT "Download missing CARMA or SIMDe headers" OFF)
 set(COSMOLIKE_ARCH_FLAGS "" CACHE STRING "Explicit compiler architecture flags")
-include(cmake/FindCosmolikeDeps.cmake)
+include(python/cmake/FindCosmolikeDeps.cmake)
 
 add_library(core_options INTERFACE)
 target_include_directories(core_options INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -63,6 +63,7 @@ file(GLOB core_sources CONFIGURE_DEPENDS
 pybind11_add_module(_cosmolike_core MODULE NO_EXTRAS ${core_sources}
   log.c/src/log.c cosmolike/pk_1loop/rept.c
   cosmolike/pk_1loop/rept_interface.cpp cosmolike/pk_1loop/rept_wrapper.cpp)
+target_include_directories(_cosmolike_core SYSTEM BEFORE PRIVATE "${carma_build}")
 target_link_libraries(_cosmolike_core PRIVATE core_options cosmolike_dependencies)
 target_compile_definitions(_cosmolike_core PRIVATE COSMOLIKE_STANDALONE_EXCEPTIONS)
 

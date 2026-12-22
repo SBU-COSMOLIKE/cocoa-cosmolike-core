@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 
-EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+EXAMPLES = Path(__file__).resolve().parents[1] / "python" / "examples"
 
 
 @pytest.mark.parametrize("window", [False, True])

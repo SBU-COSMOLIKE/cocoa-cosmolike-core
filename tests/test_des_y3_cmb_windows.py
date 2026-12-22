@@ -9,7 +9,7 @@ import pytest
 
 @pytest.fixture
 def example(monkeypatch):
-    examples = Path(__file__).resolve().parents[1] / "examples"
+    examples = Path(__file__).resolve().parents[1] / "python" / "examples"
     monkeypatch.syspath_prepend(str(examples))
     return runpy.run_path(str(examples / "des_y3_6x2pt_cmb.py"))
 

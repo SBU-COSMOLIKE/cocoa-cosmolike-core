@@ -11,7 +11,7 @@ mpl.use("Agg")
 from matplotlib import pyplot as plt
 
 # These examples live in the checkout and can run from an unrelated folder.
-plots = runpy.run_path(str(Path(__file__).resolve().parents[1] / "examples/_plots.py"))
+plots = runpy.run_path(str(Path(__file__).resolve().parents[1] / "python/examples/_plots.py"))
 
 
 def test_masked_correlation_drops_null_rows_and_preserves_block_order():
