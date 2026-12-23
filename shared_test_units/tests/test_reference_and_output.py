@@ -6066,3 +6066,18 @@ def test_mpi_shutdown_does_not_hide_fom_failure(line, interrupted):
     output = list(_survey_messages([line, "MPI_ABORT was invoked on rank 1"]))
     assert line in output
     assert any("Calculation interrupted" in text for text in output) == interrupted
+
+
+@pytest.mark.parametrize("project,expected", [("des_y3", 1), ("des_y6", 0)])
+def test_des_y3_fisher_inputs_survive_lcdm_selection(tmp_path, project, expected):
+    from shared_test_units import survey_reporting as reporting
+
+    for n in (5, 6):
+        path = tmp_path / f"EXAMPLE_EVALUATE{n}.yaml"
+        path.write_text(f"likelihood:\n  {project}.cosmic_shear:\n    integration_accuracy: 1\n")
+    reporting.apply_working(
+        folder=tmp_path, likelihoods=(f"{project}.cosmic_shear",),
+        values={"integration_accuracy": 0}, selection="LCDM",
+    )
+    for path in tmp_path.glob("*.yaml"):
+        assert f"integration_accuracy: {expected}" in path.read_text()

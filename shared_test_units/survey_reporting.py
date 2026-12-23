@@ -129,6 +129,21 @@ WORKING_EXCLUDED = (
     "mcmc/EXAMPLE_MCMC4.yaml",
 )
 
+# DES Y3's EVALUATE5/6 are w0wa NLA Fisher inputs. EVALUATE5 pins
+# integration_accuracy: 1, which an LCDM selection must not lower.
+DES_Y3_WORKING_EXCLUDED = (
+    "EXAMPLE_EVALUATE5.yaml",
+    "EXAMPLE_EVALUATE6.yaml",
+)
+
+
+def working_excluded(likelihoods):
+    """DES Y3 has two additional w0wa examples reserved for its Fisher runs."""
+    if any(name.startswith("des_y3.") for name in likelihoods):
+        return WORKING_EXCLUDED + DES_Y3_WORKING_EXCLUDED
+    return WORKING_EXCLUDED
+
+
 # The E5 benchmark yamls of a test run (RUN/tests/<path>, the run's copy):
 # apply_working writes the selected keys into their likelihood blocks (a
 # key left to the class yaml only when the selection changes its default),
@@ -601,7 +616,7 @@ def apply_working(
         project=folder,
         likelihoods=likelihoods,
         keys=tuple(values),
-        excluded=WORKING_EXCLUDED,
+        excluded=working_excluded(likelihoods),
     )
     made = []
     for path, block, present in pins:
