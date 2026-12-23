@@ -7574,9 +7574,11 @@ cosmo_nodes create_cosmo_nodes_lens_pair(
 //   C_l = sum_p wt_p * mask_p * K_i * K_j * PK * (dchi/da) / fK^2
 //
 // over the pair's panel nodes (cn_all[n]), with
-//   mask_p = 0 where either bin's RSD kernel would reach beyond
-//            chi(limits.a_min), 1 elsewhere (the auto work's reach
-//            mask, applied per bin and combined)
+//   mask_p = 0 where the RSD second radius chi_1 (below) would reach
+//            beyond chi(limits.a_min), 1 elsewhere (the auto work's
+//            reach mask), times the k window when gg_kwin is active.
+//            Both bins of a pair share their nodes, so they share
+//            chi_1 and one mask.
 //
 // With one-loop bias, the full output adds W_gal_i W_gal_j times the
 // pair's one-loop spectrum to K_i K_j PK (step 4), and the DD output
@@ -7596,6 +7598,43 @@ cosmo_nodes create_cosmo_nodes_lens_pair(
 // bin's W_gal*b1 becomes W_gal (b1 - A_sel/3), in the DD outputs and in
 // the geometric mean's linear-bias part too, and its W_RSD becomes
 // W_RSD + A_sel W_RSD_unit; the one-loop terms keep b1.
+//
+// The RSD kernel is built here from its factors, with the products of
+// W_RSD and W_RSD_unit (radial_weights.c, which explains the physics).
+// For bin b, W_RSD is a first-radius term minus a second-radius term.
+// Each term is the product of:
+//   - a coefficient that depends on the multipole alone;
+//   - n_b, the lens redshift distribution of bin b (nz_lens_photoz);
+//   - H/H0, the Hubble rate over its present value H0;
+//   - f, the linear growth rate dln D/dln a (D the growth factor).
+//
+// The first radius, chi_0 = fK, is the node's own distance, so its
+// factors depend on the node alone. The second radius,
+// chi_1 = (l + 3/2)/k, depends on the multipole. The code therefore
+// evaluates:
+//   - rsd_coeff: the two coefficients, once per multipole;
+//   - RSD0: n_i, n_j, H/H0 and f at chi_0, once per (pair, node), in
+//     stage 1;
+//   - the factors at chi_1: once per (pair, multipole, node), in stage
+//     2, for both bins of the pair together.
+//
+// W_RSD_unit is W_RSD without f at either radius. The selection term
+// adds A_sel W_RSD_unit to each bin's kernel, with A_sel the selection
+// coefficient of the bin (gsel in bias.c). A_sel is one number per bin,
+// the same at both radii, so it multiplies the whole sum. The selection
+// term uses the n_b and H/H0 factors of both radii, never f.
+//
+// Each product keeps the left-to-right factor order of W_RSD and
+// W_RSD_unit. A floating-point product depends on the grouping of its
+// factors, so this order keeps each KG entry equal, to the last bit, to
+// the value built from W_RSD and W_RSD_unit themselves.
+//
+// Side effects: writes the non-NULL output tables. The single-threaded
+// warm-up at the top may build or update lazily initialized global
+// tables for the current cosmology, for example the distance,
+// lens-efficiency and FPT tables. A failed input or range check ends
+// the process with exit(1).
+// Thread safety: call outside parallel regions.
 //
 // Parameters:
 //   cn_all        - quadrature nodes per pair [gg_cross_npairs]
@@ -7710,6 +7749,8 @@ void C_gg_cross_tomo_limber_work(
     if (1 == rsd) {
       (void) chi(limits.a_min);
       (void) a_chi(0.9);
+      // W_RSD calls nz_lens_photoz, hoverh0 and f_rsd, the functions
+      // stages 1 and 2 call to build the RSD kernel
       (void) W_RSD(100, 0.9, 0.95, 0);
     }
     if (1 == nonlinear_bias) {
@@ -7725,6 +7766,8 @@ void C_gg_cross_tomo_limber_work(
       get_FPT_kaiser();
     }
   }
+  // the comoving distance at the smallest scale factor limits.a_min; no
+  // RSD radius may exceed it (the reach mask of stage 2)
   const double chi_a_min = (1 == rsd) ? chi(limits.a_min) : 0.0;
 
   // the ln k grid of the FPT tables and their white-noise constant
@@ -7750,13 +7793,20 @@ void C_gg_cross_tomo_limber_work(
   //                                  row also W_mag, b_mag (rows 2, 3)
   //   WO[4][side][pair][node]        b2, bs2, b3, bK   (one-loop only)
   //
-  //   KG[side][pair][width][node]    W_RSD (zero when rsd = 0)
+  //   RSD0[4][pair][node]            the factors of W_RSD at the first
+  //                                  radius (rsd = 1 only; see below)
+  //   rsd_coeff[2][nell]             the two multipole coefficients of
+  //                                  W_RSD (rsd = 1 only)
+  //
+  //   KG[side][pair][width][node]    W_RSD, plus A_sel W_RSD_unit with
+  //                                  the selection term (rsd = 1 only)
   //   KP[pair][width][node]          P_delta(k, a)
   //   KL[pair][width][node]          separable linear spectrum
   //   KPL[pair][width][node]         P_lin(k, a), the counterterm's
   //                                  spectrum in the full model
   //                                  (alpha_2 on only)
-  //   MASKP[pair][width][node]       the combined RSD reach mask
+  //   MASKP[pair][width][node]       the RSD reach mask times the k
+  //                                  window
   //
   // The one-loop templates are not tabulated: stage 3 reads them once
   // per (pair, multipole, node), the same count a table would cost,
@@ -7772,6 +7822,22 @@ void C_gg_cross_tomo_limber_work(
   if (1 == rsd) {
     KG = (double****) malloc4d(2, npairs, width, npts_max);
   }
+  // RSD0 holds the factors of W_RSD at the first radius chi_0 = fK, one
+  // factor per plane, at every (pair, node):
+  //   - plane 0: n_i(z_0), the lens redshift distribution of bin i;
+  //   - plane 1: n_j(z_0), the same for bin j;
+  //   - plane 2: H/H0 at a_0 (hoverh0);
+  //   - plane 3: f(a_0), the growth rate (f_rsd).
+  // Here a_0 = a_chi(chi_0), the scale factor at that distance, and
+  // z_0 = 1/a_0 - 1. Stage 1 writes only the nodes with
+  // chi_0 <= chi_a_min (the other entries stay unset), and stage 2 reads
+  // only those.
+  //
+  // rsd_coeff holds the two coefficients of W_RSD, which depend on the
+  // multipole alone: row 0 multiplies the first-radius term, row 1 the
+  // second-radius term. Each row is the coefficient expression of W_RSD,
+  // evaluated at ell = l + 1/2, the argument the Limber callers give
+  // W_RSD.
   double*** RSD0 = (1 == rsd) ?
       (double***) malloc3d(4, npairs, npts_max) : NULL;
   double** rsd_coeff = (1 == rsd) ?
@@ -7814,8 +7880,10 @@ void C_gg_cross_tomo_limber_work(
 
   #pragma omp parallel
   {
-    // --- 1. lens weights and biases of both sides at the pair nodes ---
-    // Stage 2 reads RSD0, so all stage-1 writes must finish first.
+    // --- 1. lens weights, biases and the RSD first-radius factors ---
+    // This loop has no nowait clause, so OpenMP ends it with a barrier.
+    // Stage 2 needs that barrier: one stage-2 iteration reads RSD0 at
+    // the nodes of its pair, and other threads may have written them.
     #pragma omp for collapse(2) schedule(static)
     for (int n=0; n<npairs; n++) {
       for (int p=0; p<npts_max; p++) {
@@ -7825,8 +7893,15 @@ void C_gg_cross_tomo_limber_work(
         }
         const double a = cn->data[CN_A][p];
         const double z = 1.0/a - 1.0;
+        // The RSD factors at the first radius chi_0 = fK. The second
+        // radius is larger, so a node with chi_0 > chi_a_min is masked
+        // in stage 2 at every multipole, and its factors are never read.
         if (1 == rsd && cn->data[CN_FK][p] <= chi_a_min) {
           const double a_0 = a_chi(cn->data[CN_FK][p]);
+          // the scale-factor test of W_RSD: for a_0 outside 0 < a_0 < 1,
+          // or a NaN (which fails both comparisons), z_0 = 1/a_0 - 1 is
+          // not a positive, finite redshift, so the program stops before
+          // it evaluates any factor
           if (!(a_0 > 0.0) || !(a_0 < 1.0)) {
             log_fatal("a>0 and a<1 not true");
             exit(1);
@@ -7836,6 +7911,12 @@ void C_gg_cross_tomo_limber_work(
           RSD0[0][n][p] = nz_lens_photoz(1. / a_0 - 1., gg_cross_i[n]);
           RSD0[1][n][p] = nz_lens_photoz(1. / a_0 - 1., gg_cross_j[n]);
         }
+        // H/H0 at the node, from the node table: the value W_gal takes.
+        // RSD0 plane 2 holds hoverh0(a_0) instead, as W_RSD does; a_0
+        // comes from inverting the distance table and need not equal
+        // the node's a to the last bit. The name differs from the
+        // function hoverh0 on purpose: a local variable with that name
+        // would hide the function in the rest of this block.
         const double h_at_node = cn->data[CN_HOVERH0][p];
         const int bins[2] = {gg_cross_i[n], gg_cross_j[n]};
 
@@ -7864,12 +7945,19 @@ void C_gg_cross_tomo_limber_work(
       const double* batch_lx = lx + offset;
 
       // --- 2. P(k, a), the linear model, RSD and the reach mask ---
-      // One iteration = one (pair, multipole): it walks the pair's nodes,
-      // reads the power spectra at the Limber wavenumber k = ell/fK, and
-      // evaluates both bins' RSD kernels at the two radii the extended-
-      // Limber recipe samples (chi_0 = fK, chi_1 = (l + 3/2)/k; the
-      // physics note lives at the auto work function). The mask kills a
-      // node when either bin's chi_1 would leave the distance table.
+      // One iteration = one (pair, multipole): it walks the pair's nodes
+      // and reads the power spectra at the Limber wavenumber k = ell/fK,
+      // with ell = l + 1/2 for the multipole l.
+      //
+      // With RSD on, it also builds both bins' RSD kernels. The
+      // extended-Limber recipe samples two radii, chi_0 = fK and
+      // chi_1 = (ell + 1)/k; the W_RSD comment in radial_weights.c
+      // explains them. The chi_0 factors come from RSD0 (stage 1). The
+      // chi_1 factors are evaluated here once per unmasked node and used
+      // for both bins.
+      //
+      // The mask zeroes a node when chi_1 > chi_a_min. Both bins share
+      // chi_1, so one test serves the pair.
       #pragma omp for collapse(2) schedule(static)
       for (int n=0; n<npairs; n++) {
         for (int i=0; i<batch; i++) {
@@ -7900,10 +7988,18 @@ void C_gg_cross_tomo_limber_work(
                 maskp = 0.0;
               }
               else {
+                // Stage 1 wrote RSD0 only where fK <= chi_a_min. Here
+                // chi_1 <= chi_a_min, and chi_1 exceeds fK by the factor
+                // (ell+1)/ell, so the test holds; if it ever fails, the
+                // program stops instead of reading an RSD0 entry that
+                // stage 1 did not write.
                 if (!(fK <= chi_a_min)) {
                   log_fatal("RSD first radius exceeds distance table");
                   exit(1);
                 }
+                // The factors at the second radius. a_1, H/H0 and f are
+                // the same for both bins; n_b(z_1) is evaluated for each.
+                // The scale-factor test is that of W_RSD (see stage 1).
                 const double a_1 = a_chi(chi_1);
                 if (!(a_1 > 0.0) || !(a_1 < 1.0)) {
                   log_fatal("a>0 and a<1 not true");
@@ -7918,11 +8014,24 @@ void C_gg_cross_tomo_limber_work(
                   nz_lens_photoz(1./a_1 - 1., bins[0]),
                   nz_lens_photoz(1./a_1 - 1., bins[1])
                 };
+                // W_RSD of each side: the first-radius term
+                // c0 n_b(z_0) (H/H0)(a_0) f(a_0) minus the same product
+                // at the second radius with c1, for the side's bin b.
+                // The factors multiply left to right in the order of
+                // W_RSD, so KG equals W_RSD(ell, a_0, a_1, b) to the last
+                // bit (the header explains why the order matters).
                 for (int side=0; side<2; side++) {
                   double w = c0*RSD0[side][n][p]*RSD0[2][n][p]*RSD0[3][n][p];
                   w -= c1*nz1[side]*h1*f1;
                   KG[side][n][i][p] = w;
                 }
+                // The selection term A_sel (mu^2 - 1/3) delta (gsel in
+                // bias.c; mu the cosine between the wavevector and the
+                // line of sight, delta the matter density contrast). Its
+                // mu^2 part adds A_sel W_RSD_unit to each kernel, and its
+                // -1/3 part shifts b1 in stage 3. W_RSD_unit keeps the
+                // n_b and H/H0 factors of both radii and omits f (RSD0
+                // plane 3 and f1), in the factor order of W_RSD_unit.
                 if (1 == sel) {
                   for (int side=0; side<2; side++) {
                     double u = c0*RSD0[side][n][p]*RSD0[2][n][p];
@@ -7990,10 +8099,11 @@ void C_gg_cross_tomo_limber_work(
             const double fK = cn->data[CN_FK][p];
             const double wt = cn->data[CN_WT][p]*cn->data[CN_DCHIDA][p]/
                               (fK*fK);
-            // 0 where either bin's extended-Limber RSD evaluation would
-            // leave the distance table (set by stage 2), 1 elsewhere;
-            // multiplying by it keeps the node count and summation order
-            // fixed instead of branching per node
+            // 0 where the RSD second radius chi_1, shared by both bins,
+            // exceeds chi_a_min or the k window removes the mode (both
+            // set by stage 2), 1 elsewhere; multiplying by it keeps the
+            // node count and summation order fixed instead of branching
+            // per node
             const double maskp = MASKP[n][i][p];
             // each side's density coefficient: b1 (WB row 1), or
             // b1 - A_sel/3 with the selection term on - side 0 is bin i,
