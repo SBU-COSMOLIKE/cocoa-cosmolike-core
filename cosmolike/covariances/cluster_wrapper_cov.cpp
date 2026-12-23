@@ -493,6 +493,10 @@ py::dict covariance_cluster_nonlimber_cpp(
       "cluster magnification", "covariance_cluster_nonlimber_cpp");
   }
 
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  standalone::covariance_zero_redshift();
+#endif
+
   // unique_ptr owns the temporary snapshot. Its deleter, of type
   // decltype(&free_radial_cov), points at that C function, which
   // releases the snapshot when this function returns or throws.

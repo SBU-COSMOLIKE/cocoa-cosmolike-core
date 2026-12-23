@@ -12,8 +12,42 @@
 #include <stdexcept>
 #include <string>
 
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+#include "cosmolike/redshift_spline.h"
+#include <sstream>
+#endif
+
 namespace cosmolike_interface::standalone
 {
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+inline void covariance_zero_redshift()
+{
+  for (int i = 0; i < redshift.clustering_nbin; ++i) {
+    const double density = nz_lens_photoz(0.0, i);
+    if (0.0 != density) {
+      std::ostringstream out;
+      out << "Covariance lensing efficiency requires n(z=0)=0, but lens bin "
+          << i << " has n(0)=" << density
+          << " (shift=" << nuisance.photoz[PHOTOZ_LENS][PHOTOZ_SHIFT][i]
+          << ", stretch=" << nuisance.photoz[PHOTOZ_LENS][PHOTOZ_STRETCH][i]
+          << ")";
+      throw std::invalid_argument(out.str());
+    }
+  }
+  for (int i = 0; i < redshift.shear_nbin; ++i) {
+    const double density = nz_source_photoz(0.0, i);
+    if (0.0 != density) {
+      std::ostringstream out;
+      out << "Covariance lensing efficiency requires n(z=0)=0, but source bin "
+          << i << " has n(0)=" << density
+          << " (shift=" << nuisance.photoz[PHOTOZ_SOURCE][PHOTOZ_SHIFT][i]
+          << ")";
+      throw std::invalid_argument(out.str());
+    }
+  }
+}
+#endif
+
 inline void finite(double x, const char* name)
 {
   if (!std::isfinite(x)) {

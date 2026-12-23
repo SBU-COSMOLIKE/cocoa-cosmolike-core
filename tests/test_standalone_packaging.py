@@ -781,6 +781,80 @@ def test_cluster_covariance_requires_mass_observable_relation(y1_fourier):
         )
 
 
+def test_covariance_zero_redshift_and_recovery(y1_fourier):
+    """A photo-z shift or stretch can move a nonzero density onto the observer."""
+    (
+        _,
+        sources,
+        _,
+    ) = y1_fourier.setup_lsst_y1_analytic(
+        y1_fourier.FIDUCIAL_COSMOLOGY,
+        n_threads=1,
+        power_refinement=1,
+    )
+    # Place the first center half a bin above zero, at z = 0.0025.
+    sources[:, 0] -= 0.0025
+    raw.set_source_sample(nofz=sources)
+    args = dict(
+        ell=[30., 100.],
+        a_edges=[.26, .4, .5, .7, .8, .99],
+        nquad=64,
+        include_rsd=False,
+    )
+    reference = raw.covariance_limber_spectra(**args)["spectra"].copy()
+    assert np.isfinite(reference).all()
+
+    source_shift = np.zeros(y1_fourier.NSOURCE)
+    source_shift[0] = -0.02
+    raw.set_nuisance_shear_photoz(bias=source_shift)
+    with pytest.raises(ValueError, match=r"source bin 0 has n\(0\)=.+shift=-0\.02"):
+        raw.covariance_limber_spectra(**args)
+    raw.set_nuisance_shear_photoz(bias=np.zeros_like(source_shift))
+    restored = raw.covariance_limber_spectra(**args)
+    np.testing.assert_array_equal(restored["spectra"], reference)
+
+    # Include the alias. A stretch alone can place galaxies at z = 0.
+    for shift, stretch in [(-0.02, 1.), (0., 1.15)]:
+        offsets = np.zeros(y1_fourier.NLENS)
+        widths = np.ones(y1_fourier.NLENS)
+        offsets[0] = shift
+        widths[0] = stretch
+        raw.set_nuisance_clustering_photoz(bias=offsets, stretch=widths)
+        with pytest.raises(ValueError, match=r"lens bin 0 has n\(0\)=") as error:
+            raw.covariance_spectra(**args)
+        assert f"(shift={shift:g}, stretch={stretch:g})" in str(error.value)
+        raw.set_nuisance_clustering_photoz(
+            bias=np.zeros_like(offsets),
+            stretch=np.ones_like(widths),
+        )
+        restored = raw.covariance_spectra(**args)
+        np.testing.assert_array_equal(restored["spectra"], reference)
+
+
+def test_cluster_zero_redshift_and_recovery(y1_fourier):
+    """The cluster correction also integrates the sources down to the observer."""
+    _setup_cluster_pair_model(y1_fourier, [0, 1, 2])
+    args = dict(
+        a_edges=[.5, .7, .99],
+        nquad=64,
+        nwindow=8,
+        include_rsd=False,
+        nonlimber_lmax=3,
+        nonlimber_nchi=65,
+        nonlimber_chi_min=1.e-6,
+    )
+    reference = raw.covariance_cluster_nonlimber(**args)["correction"].copy()
+    assert np.isfinite(reference).all()
+    shifts = np.zeros(y1_fourier.NSOURCE)
+    shifts[1] = -0.02
+    raw.set_nuisance_shear_photoz(bias=shifts)
+    with pytest.raises(ValueError, match=r"source bin 1 has n\(0\)=.+shift=-0\.02"):
+        raw.covariance_cluster_nonlimber(**args)
+    raw.set_nuisance_shear_photoz(bias=np.zeros_like(shifts))
+    restored = raw.covariance_cluster_nonlimber(**args)
+    np.testing.assert_array_equal(restored["correction"], reference)
+
+
 def test_more_than_twenty_tomographic_bins():
     cl.initialize(1)
     raw.init_probes("3x2pt")

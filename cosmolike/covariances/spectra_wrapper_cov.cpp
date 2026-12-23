@@ -300,6 +300,10 @@ py::dict covariance_limber_spectra_cpp(
     }
   }
 
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  standalone::covariance_zero_redshift();
+#endif
+
   // --- 1. ALLOCATE ONE SPECTRUM PER UNORDERED FIELD PAIR ---
 
   // The field and pair counts are formed in 64 bits and must fit an int
