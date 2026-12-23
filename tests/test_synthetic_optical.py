@@ -52,7 +52,7 @@ def test_three_probe_mcmc_projection(monkeypatch, survey_name):
         edges = np.geomspace(30., 4000., 16)
         np.testing.assert_allclose(scale, np.sqrt(edges[:-1]*edges[1:]), rtol=2.e-14)
         expected = cl.raw.C_ss_tomo_limber(scale)[0][:, 0, 0]
-        dimensions = (1750, 837)
+        dimensions = (1500, 210)
     else:
         # Each source contributes one multiplicative shear calibration.
         m = survey.get("calibration", np.zeros(len(survey["bias"])))

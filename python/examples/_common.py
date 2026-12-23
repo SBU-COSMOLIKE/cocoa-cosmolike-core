@@ -55,6 +55,8 @@ script from the repository root, for example:
 """
 
 import argparse
+from dataclasses import asdict, dataclass, replace
+from numbers import Integral, Real
 from pathlib import Path
 import sys
 
@@ -139,54 +141,156 @@ def covariance_camb_parameters(cosmology):
     """
     return dict(
         **cosmology,
+        settings=cl.CambSettings(),
         kmax=20.,
         k_per_logint=20,
     )
 
 
-def mcmc_camb_parameters(
-    cosmology,              # parameters for the likelihood mean
-    *,
-    accuracy_boost=1.,      # native table resolution multiplier
-    pk_z_refinement=1,      # redshift refinement of the power grid
-    kmax=10.,               # maximum CAMB wavenumber in 1/Mpc
-):
-    """Return the cl.run_camb keywords of the projects' MCMC likelihoods.
+@dataclass(frozen=True, kw_only=True)
+class MeanSettings:
+    """Resolved controls for one mean, including optional example overrides."""
 
-    explicit_accuracy=True keeps the CAMB hierarchy independent of the
-    CosmoLike tables: CAMB runs with its own boost CAMBAccuracyBoost =
-    1.05, lAccuracyBoost = 1, lens_potential_accuracy = 1, 10 k samples
-    per logarithmic interval and HMCode2020, as the projects' MCMC yamls
-    set them. CLAccuracyBoost = accuracy_boost then sets
-    only the CosmoLike grids: the number of k nodes, the redshift nodes
-    of the power tables and of the distances.
+    settings_key: str
+    accuracy_boost: float
+    internal_accuracyboost: float
+    integration_accuracy: int
+    integration_accuracy_ss: float
+    integration_accuracy_gs: float
+    lmax: int
+    nonlimber_lmax: int
+    nonlimber_boost: float
+    nonlimber_zmax: float
+    gg_tolerance: float
+    gs_tolerance: float
+    pk_z_refinement: int
+    pk_k_refinement: int
+    kmax: float
+    cluster_magnification: float = -2.
 
-    Arguments:
-      cosmology       = mapping of cl.run_camb cosmology keywords; a tau
-                        key replaces TAU.
-      accuracy_boost  = CosmoLike table multiplier, the accuracy_boost of
-                        the mean's native settings.
-      pk_z_refinement = positive integer multiplying the redshift nodes
-                        of the power tables only.
-      kmax            = largest CAMB wavenumber in 1/Mpc.
+    def __post_init__(self):
+        """Refuse a value outside the native range before any native call.
 
-    Returns:
-      A new dictionary of cosmology and CAMB settings for cl.run_camb.
-    """
-    # In a dict literal a later key wins, so a tau in cosmology replaces TAU.
-    parameters = {"tau": TAU, **cosmology}
-    return dict(
-        **parameters,
-        explicit_accuracy=True,
-        CAMBAccuracyBoost=1.05,
-        lAccuracyBoost=1.,
-        lens_potential_accuracy=1.,
-        CLAccuracyBoost=accuracy_boost,
-        pk_z_refinement=pk_z_refinement,
-        kmax=kmax,
-        k_per_logint=10,
-        halofit_version="mead2020",
+        The dataclass calls this method after it sets the fields. A bool
+        and np.timedelta64 count as numbers in Python and NumPy, so the
+        checks refuse them by name.
+
+        Raises:
+          ValueError naming the field, its value and the allowed range.
+        """
+        cl.accuracy_settings(self.settings_key)
+        bounds = {
+            "accuracy_boost": (1., 1024.),
+            "internal_accuracyboost": (0., np.inf),
+            "integration_accuracy_ss": (0., (2**31-1)/8192.),
+            "integration_accuracy_gs": (0., (2**31-1)/8192.),
+            "nonlimber_boost": (0., np.inf),
+            "nonlimber_zmax": (4., 40.),
+            "gg_tolerance": (0., np.inf),
+            "gs_tolerance": (0., np.inf),
+            "cluster_magnification": (-np.inf, np.inf),
+            "kmax": (0., np.inf),
+        }
+        for name, (lower, upper) in bounds.items():
+            value = getattr(self, name)
+            if (isinstance(value, (bool, np.bool_)) or not isinstance(value, Real)
+                    or not np.isfinite(value) or not lower <= value <= upper):
+                raise ValueError(
+                    f"{name}={value!r} is invalid. "
+                    f"Supply a finite real value in [{lower}, {upper}]."
+                )
+        for name in ("internal_accuracyboost", "integration_accuracy_ss",
+                     "integration_accuracy_gs", "kmax"):
+            value = getattr(self, name)
+            if not 0. < value:
+                raise ValueError(f"{name}={value!r} must be positive.")
+        integer_bounds = {
+            "integration_accuracy": (-126, 126),
+            "lmax": (32, 2**31-2),
+            "nonlimber_lmax": (32, self.lmax),
+            "pk_z_refinement": (1, 2**31-1),
+            "pk_k_refinement": (1, 2**31-1),
+        }
+        for name, (lower, upper) in integer_bounds.items():
+            value = getattr(self, name)
+            if (isinstance(value, (bool, np.bool_, np.timedelta64))
+                    or not isinstance(value, Integral) or not lower <= value <= upper):
+                raise ValueError(
+                    f"{name}={value!r} is invalid. "
+                    f"Supply an integer from {lower} to {upper}."
+                )
+        factor = self.nonlimber_boost*self.accuracy_boost
+        if not 32./512. <= factor <= 1024.:
+            raise ValueError(
+                f"nonlimber_boost * accuracy_boost = {factor} is out of range. "
+                "Choose a total non-Limber boost from 32/512 to 1024."
+            )
+
+
+def resolve_settings(settings=None, **overrides):
+    """Start with the named table, then apply explicit per-call overrides."""
+    if isinstance(settings, MeanSettings):
+        return replace(settings, **overrides)
+    key = "mcmc" if settings is None else settings
+    row = cl.accuracy_settings(key)
+    mean = MeanSettings(
+        settings_key=key,
+        accuracy_boost=row.accuracy_boost,
+        internal_accuracyboost=row.internal_accuracyboost,
+        integration_accuracy=row.integration_accuracy,
+        integration_accuracy_ss=row.integration_accuracy_ss,
+        integration_accuracy_gs=row.integration_accuracy_gs,
+        lmax=row.lmax,
+        nonlimber_lmax=row.lmax_nonlimber,
+        nonlimber_boost=row.nonlimber_accuracyboost,
+        nonlimber_zmax=row.nonlimber_zmax,
+        gg_tolerance=row.nonlimber_tolerance_gg,
+        gs_tolerance=row.nonlimber_tolerance_gs,
+        pk_z_refinement=row.pk_z_refinement,
+        pk_k_refinement=row.pk_k_refinement,
+        kmax=row.effective_kmax,
     )
+    return replace(mean, **overrides) if overrides else mean
+
+
+def initialize_mean(threads, mean):
+    """The explicitly resolved controls include any changes made in a notebook."""
+    cl.initialize(
+        n_threads=threads, settings=mean.settings_key,
+        accuracy_boost=mean.accuracy_boost,
+        internal_accuracyboost=mean.internal_accuracyboost,
+        integration_accuracy=mean.integration_accuracy,
+        integration_accuracy_ss=mean.integration_accuracy_ss,
+        integration_accuracy_gs=mean.integration_accuracy_gs,
+        lmax=mean.lmax, lmax_nonlimber=mean.nonlimber_lmax,
+        nonlimber_accuracyboost=mean.nonlimber_boost,
+        nonlimber_zmax=mean.nonlimber_zmax,
+        nonlimber_tolerance_gg=mean.gg_tolerance,
+        nonlimber_tolerance_gs=mean.gs_tolerance,
+    )
+
+
+def mean_metadata(mean):
+    """Use the same flat, non-object archive fields for all six surveys."""
+    values = asdict(cl.accuracy_settings(mean.settings_key))
+    values.update(asdict(mean))
+    values.pop("cluster_magnification")
+    for old, new in (
+        ("nonlimber_lmax", "lmax_nonlimber"),
+        ("nonlimber_boost", "nonlimber_accuracyboost"),
+        ("gg_tolerance", "nonlimber_tolerance_gg"),
+        ("gs_tolerance", "nonlimber_tolerance_gs"),
+    ):
+        values[new] = values.pop(old)
+    values["CLAccuracyBoost"] = mean.accuracy_boost
+    return {f"mean_{name}": value for name, value in values.items()}
+
+
+def mean_parameters(cosmology, mean):
+    """Use the selected transfer cutoff in 1/Mpc, including any explicit override."""
+    return {"tau": TAU, **cosmology, "settings": mean.settings_key,
+            "CLAccuracyBoost": mean.accuracy_boost,
+            "pk_z_refinement": mean.pk_z_refinement, "kmax": mean.kmax}
 
 
 def initialize_optical(
@@ -600,14 +704,18 @@ def run_example(
         choices=["png", "pdf"],
         default="png",
     )
+    if case is None:
+        case = Path(sys.argv[0]).stem
+    if case != "des_3pcf":
+        parser.add_argument("--settings", choices=tuple(cl.ACCURACY_SETTINGS))
+        if case != "des_y3_4x2pt_n":
+            parser.add_argument("--fisher", action="store_true",
+                                help="forecast the optical 3x2pt parameters")
     add_debug_argument(parser)
     args = parser.parse_args()
     debug = debug_archive(parser, args)
-    # The survey scripts pass no case, so the name of the running file is
-    # used (sys.argv[0] without its folder and .py, e.g. lsst_y1_3x2pt).
-    # Another caller can name the survey explicitly.
-    if case is None:
-        case = Path(sys.argv[0]).stem
+    if args.from_npz and (getattr(args, "settings", None) or getattr(args, "fisher", False)):
+        parser.error("--from-npz redraws the stored calculation. Omit --settings and --fisher.")
     if 1 > args.threads:
         parser.error(f"--threads={args.threads} is invalid. Choose at least one worker.")
     if args.output and (".npz" != args.output.suffix or args.output.exists()):
@@ -667,10 +775,14 @@ def run_example(
         print(f"Redrawing {args.from_npz}", flush=True)
     else:
         print(description.splitlines()[0], flush=True)
-        if debug is None:
-            result = compute(args.threads)
-        else:
+        if case == "des_3pcf":
             result = compute(args.threads, debug=debug)
+        else:
+            result = compute(args.threads, debug=debug, settings=args.settings or "mcmc")
+            if getattr(args, "fisher", False):
+                from _forecast import forecast
+
+                result.update(forecast(case, result, args.threads))
     signal = result["signal"]
     mask = result["mask"]
     probe = result["probe"]

@@ -819,6 +819,27 @@ def cluster_figures(data):
     yield "Y_cs", fig
 
 
+def fisher_triangle(data):
+    """Redraw the prior-cut marginal samples saved with the forecast."""
+    from getdist import MCSamples
+    from getdist import plots as gdplots
+
+    names = list(data["fisher_plot_names"])
+    bounds = {
+        name: list(limits)
+        for name, limits in zip(names, data["fisher_plot_ranges"], strict=True)
+        if np.isfinite(limits).all()
+    }
+    samples = MCSamples(
+        samples=data["fisher_plot_samples"], names=names,
+        labels=[r"10^9 A_s", r"\Omega_m", "w_0", "w_a"],
+        ranges=bounds, label="Synthetic 3x2pt",
+    )
+    plotter = gdplots.get_subplot_plotter(width_inch=8)
+    plotter.triangle_plot([samples], names, filled=True, contour_colors=["#0072B2"])
+    return plotter.fig
+
+
 def figures(
     data,  # survey archive with predictions and covariance
     case,  # key in SURVEYS selecting the figure set
@@ -848,6 +869,8 @@ def figures(
         yield "aperture", aperture_figure(data=data)
         return
     yield from matrix_figures(data=data, survey=survey_title)
+    if "fisher_plot_samples" in data:
+        yield "fisher", fisher_triangle(data)
     yield from optical_figures(data=data)
     if "N" in probes:
         yield from cluster_figures(data=data)

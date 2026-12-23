@@ -41,9 +41,6 @@ Run a script from the repository root, for example:
     python python/examples/des_y3_4x2pt_n.py --threads 4 --output des_4x2pt.npz
 """
 
-from dataclasses import asdict, dataclass, replace
-from numbers import Integral, Real
-
 import numpy as np
 from scipy.integrate import cumulative_trapezoid
 from scipy.special import ndtr
@@ -55,7 +52,10 @@ from cosmolike_notebook_utils.covariance.forecast_cluster import (
     compute_forecast, observable_layout,
 )
 
-from _common import covariance_camb_parameters, mcmc_camb_parameters
+from _common import (
+    MeanSettings as ClusterMeanSettings, covariance_camb_parameters,
+    initialize_mean, mean_metadata, mean_parameters, resolve_settings,
+)
 
 
 # DES cluster synthetic Y6-like likelihood fiducial and survey parameters
@@ -298,184 +298,18 @@ def analytic_catalogs():
     return lens, source, cluster
 
 
-@dataclass(frozen=True, kw_only=True)
-class ClusterMeanSettings:
-    """Numerical settings of the cluster mean, as in the des_cluster likelihood.
-
-    frozen=True makes an instance read-only: dataclasses.replace returns
-    a changed copy. kw_only=True requires every field by name. The
-    covariance ignores these settings and keeps its own resolution.
-
-    Fields:
-      accuracy_boost       = global native grid multiplier in [1, 1024];
-                             it is also CLAccuracyBoost of the CAMB
-                             tables.
-      internal_accuracyboost = positive fraction of the internal FAST-PT
-          grid.
-      integration_accuracy = signed native quadrature level in
-                             [-126, 126].
-      integration_accuracy_ss = positive node multiplier of the shear
-          integrals; times 8192, the largest unscaled rule, it must fit
-          a C int.
-      integration_accuracy_gs = the same for the galaxy-shear integrals.
-      lmax                 = largest multipole of the native tables.
-
-      nonlimber_lmax       = largest multipole that FKEM corrects, from
-                             32 to lmax.
-      nonlimber_boost      = multiplier of the 512-node FKEM radial grid;
-                             times accuracy_boost it must lie in
-                             [32/512, 1024].
-      nonlimber_zmax       = largest redshift of that grid, in [4, 40].
-      gg_tolerance,
-      gs_tolerance         = early-exit tolerances of the non-Limber
-                             sums.
-
-      cluster_magnification = magnification coefficient of the cluster
-          sample in the mean; the covariance uses 0.
-
-      pk_z_refinement      = positive integer multiplying the redshift
-                             nodes of the power tables only.
-      pk_k_refinement      = log-k intervals replacing each CAMB
-                             interval; 1 keeps the CAMB grid.
-      kmax                 = largest CAMB wavenumber in 1/Mpc.
-
-    CLUSTER_4X2PT (CL+GC) keeps the defaults: quadrature level 1.
-    CLUSTER_6X2PT (CL+3x2pt) uses level 2 with node multipliers 4 for
-    shear and 2 for galaxy-shear.
-    """
-
-    accuracy_boost: float = 1.
-    internal_accuracyboost: float = 1.
-    integration_accuracy: int = 1
-    integration_accuracy_ss: float = 1.
-    integration_accuracy_gs: float = 1.
-    lmax: int = 75000
-    nonlimber_lmax: int = 150
-    nonlimber_boost: float = 1.
-    nonlimber_zmax: float = 4.
-    gg_tolerance: float = 0.002
-    gs_tolerance: float = 0.01
-    cluster_magnification: float = -2.
-    pk_z_refinement: int = 1
-    pk_k_refinement: int = 1
-    kmax: float = 10.
-
-    def __post_init__(self):
-        """Refuse a value outside the native range before any native call.
-
-        The dataclass calls this method after it sets the fields. A bool
-        and np.timedelta64 count as numbers in Python and NumPy, so the
-        checks refuse them by name.
-
-        Raises:
-          ValueError naming the field, its value and the allowed range.
-        """
-        bounds = {
-            "accuracy_boost": (1., 1024.),
-            "internal_accuracyboost": (0., np.inf),
-            "integration_accuracy_ss": (0., (2**31-1)/8192.),
-            "integration_accuracy_gs": (0., (2**31-1)/8192.),
-            "nonlimber_boost": (0., np.inf),
-            "nonlimber_zmax": (4., 40.),
-            "gg_tolerance": (0., np.inf),
-            "gs_tolerance": (0., np.inf),
-            "cluster_magnification": (-np.inf, np.inf),
-            "kmax": (0., np.inf),
-        }
-        for name, (lower, upper) in bounds.items():
-            value = getattr(self, name)
-            if (isinstance(value, (bool, np.bool_)) or not isinstance(value, Real)
-                    or not np.isfinite(value) or not lower <= value <= upper):
-                raise ValueError(
-                    f"{name}={value!r} is invalid. "
-                    f"Supply a finite real value in [{lower}, {upper}]."
-                )
-        for name in ("internal_accuracyboost", "integration_accuracy_ss",
-                     "integration_accuracy_gs", "kmax"):
-            value = getattr(self, name)
-            if not 0. < value:
-                raise ValueError(f"{name}={value!r} must be positive.")
-        integer_bounds = {
-            "integration_accuracy": (-126, 126),
-            "lmax": (32, 2**31-2),
-            "nonlimber_lmax": (32, self.lmax),
-            "pk_z_refinement": (1, 2**31-1),
-            "pk_k_refinement": (1, 2**31-1),
-        }
-        for name, (lower, upper) in integer_bounds.items():
-            value = getattr(self, name)
-            if (isinstance(value, (bool, np.bool_, np.timedelta64))
-                    or not isinstance(value, Integral) or not lower <= value <= upper):
-                raise ValueError(
-                    f"{name}={value!r} is invalid. "
-                    f"Supply an integer from {lower} to {upper}."
-                )
-        factor = self.nonlimber_boost*self.accuracy_boost
-        if not 32./512. <= factor <= 1024.:
-            raise ValueError(
-                f"nonlimber_boost * accuracy_boost = {factor} is out of range. "
-                "Choose a total non-Limber boost from 32/512 to 1024."
-            )
+CLUSTER_4X2PT = CLUSTER_6X2PT = resolve_settings("mcmc")
 
 
-CLUSTER_4X2PT = ClusterMeanSettings()
-CLUSTER_6X2PT = ClusterMeanSettings(
-    integration_accuracy=2,
-    integration_accuracy_ss=4.,
-    integration_accuracy_gs=2.,
-)
-
-
-def resolve_mean_settings(
-    n_probes,  # four or six two-point probes
-    settings=None,  # mean-model numerical settings
-    **overrides,  # explicit replacements for those settings
-):
-    """Return the mean's settings: the probe default or a given set, with overrides.
-
-    Arguments:
-      n_probes  = 4 selects CLUSTER_4X2PT, 6 selects CLUSTER_6X2PT.
-      settings  = ClusterMeanSettings to use instead of that default
-                  (default: None).
-      overrides = field values that replace those of the selected
-                  settings, checked again by __post_init__.
-
-    Returns:
-      A ClusterMeanSettings instance. The two defaults never change.
-
-    Raises:
-      ValueError for n_probes other than 4 or 6 or an invalid value;
-      TypeError for settings of another type or an unknown field name.
-    """
+def resolve_mean_settings(n_probes, settings=None, **overrides):
+    """Both cluster layouts use the same named mean settings."""
     if n_probes not in (4, 6):
-        raise ValueError(
-            f"n_probes={n_probes!r} is invalid. Select 4 or 6 for the cluster forecast."
-        )
-    if settings is None:
-        settings = CLUSTER_4X2PT if 4 == n_probes else CLUSTER_6X2PT
-    if not isinstance(settings, ClusterMeanSettings):
-        raise TypeError(
-            f"settings={settings!r} must be a ClusterMeanSettings instance."
-        )
-    return replace(settings, **overrides)
+        raise ValueError("Select 4 or 6 for the cluster forecast")
+    return resolve_settings(settings, **overrides)
 
 
 def mean_camb_parameters(settings):
-    """Return the cl.run_camb keywords of the mean at MEAN_COSMOLOGY.
-
-    Arguments:
-      settings = ClusterMeanSettings; accuracy_boost, pk_z_refinement and
-                 kmax enter the CAMB call.
-
-    Returns:
-      The dictionary of _common.mcmc_camb_parameters for MEAN_COSMOLOGY.
-    """
-    return mcmc_camb_parameters(
-        cosmology=MEAN_COSMOLOGY,
-        accuracy_boost=settings.accuracy_boost,
-        pk_z_refinement=settings.pk_z_refinement,
-        kmax=settings.kmax,
-    )
+    return mean_parameters(MEAN_COSMOLOGY, settings)
 
 
 def prepare_catalogs(
@@ -510,33 +344,11 @@ def prepare_catalogs(
       its accuracy and non-Limber settings. No cosmology is installed.
     """
     raw = cl.raw
-    cl.initialize(n_threads=threads)
-    if not covariance:
-        # Production data-vector quadrature: CL+GC uses level 1, while
-        # CL+3x2pt uses level 2 with finer shear and galaxy-shear integrals.
-        # settings.lmax is the largest multipole of the native tables. FKEM
-        # corrects the clustering spectra below settings.nonlimber_lmax, up
-        # to z = settings.nonlimber_zmax. Flag 0 switches low-rank FKEM off.
-        raw.init_ntable_lmax(lmax=settings.lmax)
-        raw.init_accuracy_boost(
-            accuracy_boost=settings.accuracy_boost,
-            internal_accuracyboost=settings.internal_accuracyboost,
-            integration_accuracy=settings.integration_accuracy,
-            integration_accuracy_ss=settings.integration_accuracy_ss,
-            integration_accuracy_gs=settings.integration_accuracy_gs,
-        )
-        raw.init_nonlimber_accuracy_boost(nonlimber_boost=settings.nonlimber_boost)
-        raw.init_nonlimber_zmax(zmax=settings.nonlimber_zmax)
-        raw.init_lmax_nonlimber(lmax=settings.nonlimber_lmax)
-        raw.init_nonlimber_tolerance(
-            gg_tol=settings.gg_tolerance,
-            gs_tol=settings.gs_tolerance,
-        )
-        raw.init_lowrank_nonlimber_gg(
-            flag=0,
-            nrank=5,
-            lmax=settings.nonlimber_lmax,
-        )
+    if covariance:
+        cl.initialize(n_threads=threads)
+    else:
+        initialize_mean(threads, settings)
+        raw.init_lowrank_nonlimber_gg(flag=0, nrank=5, lmax=settings.nonlimber_lmax)
     raw.init_cosmo_runmode(is_linear=False)
     raw.init_survey_parameters(
         surveyname="Synthetic DES Y6-like clusters",
@@ -596,6 +408,27 @@ def prepare_catalogs(
 
 
 
+def set_galaxy_parameters(
+    *, bias=GALAXY_BIAS, ia=(0., 0.), dz_lens=LENS_SHIFT,
+    dz_source=SOURCE_SHIFT, calibration=None, covariance=False,
+):
+    """Install the optical nuisance parameters before evaluating the mean."""
+    raw = cl.raw
+    zero = np.zeros_like(GALAXY_BIAS)
+    raw.set_nuisance_bias(
+        B1=bias, B2=zero, B_MAG=zero if covariance else GALAXY_MAGNIFICATION,
+        B3nl=zero, BK=zero,
+    )
+    raw.set_nuisance_clustering_photoz(bias=dz_lens, stretch=np.ones_like(zero))
+    raw.set_nuisance_shear_photoz(bias=dz_source)
+    raw.set_nuisance_ia(
+        A1=np.r_[ia, 0., 0.], A2=np.zeros(4), B_TA=[1., 0., 0., 0.],
+    )
+    raw.set_nuisance_shear_calib(
+        M=np.zeros_like(SOURCE_DENSITY) if calibration is None else calibration,
+    )
+
+
 def finish_catalogs(
     cluster,  # cluster selection samples
     *,
@@ -623,33 +456,7 @@ def finish_catalogs(
       parameters for the mean.
     """
     raw = cl.raw
-    zero = np.zeros_like(GALAXY_BIAS)
-    if covariance:
-        magnification = zero
-    else:
-        magnification = GALAXY_MAGNIFICATION
-    raw.set_nuisance_bias(
-        B1=GALAXY_BIAS,
-        B2=zero,
-        B_MAG=magnification,
-        B3nl=zero,
-        BK=zero,
-    )
-    raw.set_nuisance_clustering_photoz(bias=LENS_SHIFT, stretch=np.ones_like(zero))
-    raw.set_nuisance_shear_photoz(bias=SOURCE_SHIFT)
-    # NLA has zero fiducial A1 and eta1. Fiducial shear calibration
-    # and galaxy-shear point masses are also zero.
-    raw.set_nuisance_ia(
-        A1=np.zeros(4),
-        A2=np.zeros(4),
-        B_TA=[
-            1.,
-            0.,
-            0.,
-            0.,
-        ],
-    )
-    raw.set_nuisance_shear_calib(M=np.zeros_like(SOURCE_DENSITY))
+    set_galaxy_parameters(covariance=covariance)
 
     # The mean uses the DES volume-only window, scale-dependent selection
     # correction and magnification. The joint covariance uses abundance-
@@ -755,6 +562,7 @@ def initialize_catalogs(
 def native_signal(
     layout,  # common observable row order
     n_probes,  # four or six two-point probes
+    *, calibration=None,
 ):
     """Read the same native real-space observables as the MCMC likelihood.
 
@@ -810,6 +618,9 @@ def native_signal(
     cluster_cluster = raw.w_cc_tomo(limber=0)
     cluster_shear = raw.w_sigma_cluster_tomo()
     if 6 == n_probes:
+        factor = np.ones(len(SOURCE_DENSITY))
+        if calibration is not None:
+            factor += np.asarray(calibration, dtype=float)
         shear_plus, shear_minus = raw.xi_pm_tomo()
         galaxy_shear = raw.w_gammat_tomo()
     first_source = lens_count + cluster_count
@@ -835,14 +646,14 @@ def native_signal(
             if 6 == n_probes:
                 signal[indices] = galaxy_shear[
                     :, first_field, second_field-first_source,
-                ]
+                ] * factor[second_field-first_source]
         elif (kind in (KIND_XI_PLUS, KIND_XI_MINUS)
               and min(first_field, second_field) >= first_source):
             if 6 == n_probes:
                 shear = shear_plus if KIND_XI_PLUS == kind else shear_minus
                 signal[indices] = shear[
                     :, first_field-first_source, second_field-first_source,
-                ]
+                ] * (factor[first_field-first_source] * factor[second_field-first_source])
         elif lens_count <= first_field < first_source:
             cluster_redshift_bin, richness_bin = divmod(
                 first_field-lens_count, richness_count,
@@ -1392,11 +1203,6 @@ def package_archive(
         covariance_cosmology_value=np.array(list(COVARIANCE_COSMOLOGY.values())),
         covariance_cluster_kernel="abundance weighted",
         mean_cluster_kernel="volume only",
-        mean_integration_accuracy=mean_settings.integration_accuracy,
-        mean_integration_accuracy_ss=mean_settings.integration_accuracy_ss,
-        mean_integration_accuracy_gs=mean_settings.integration_accuracy_gs,
-        mean_lmax=mean_settings.lmax,
-        mean_lmax_nonlimber=mean_settings.nonlimber_lmax,
         covariance_ell_max=settings["ell_max"],
         covariance_nonlimber_lmax=settings["nonlimber_lmax"],
         lens_density_arcmin2=LENS_DENSITY,
@@ -1428,15 +1234,7 @@ def package_archive(
         ]),
     )
 
-    # asdict lists every field of the settings. Two fields already have
-    # archive keys (cluster_magnification and mean_lmax_nonlimber), and
-    # the integration levels and lmax were saved above.
-    for name, value in asdict(mean_settings).items():
-        key = f"mean_{name}"
-        if name in ("cluster_magnification", "nonlimber_lmax"):
-            continue
-        if key not in data:
-            data[key] = value
+    data.update(mean_metadata(mean_settings))
     return data
 
 

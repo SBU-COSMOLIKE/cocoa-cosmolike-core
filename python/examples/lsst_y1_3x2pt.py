@@ -26,9 +26,9 @@ import numpy as np
 import cosmolike_core as cl
 from cosmolike_core.analytic_nz import smail_tomographic_nz
 
-from _common import COSMOLOGY, covariance_camb_parameters, record_comparison, run_example
+from _common import COSMOLOGY, covariance_camb_parameters, record_comparison, resolve_settings, run_example
 from _optical import (
-    REAL_SPACE, covariance_observables, package_archive, prediction_camb_parameters,
+    covariance_observables, package_archive, prediction_camb_parameters,
     prediction_observables, prepare_covariance, prepare_prediction,
 )
 
@@ -116,7 +116,7 @@ def survey_inputs():
     )
 
 
-def compute(threads=4, *, debug=None):
+def compute(threads=4, *, debug=None, settings="mcmc"):
     """Build the 1,560 entries, then apply the LSST Y1 M1 angular cuts.
 
     Arguments:
@@ -140,8 +140,8 @@ def compute(threads=4, *, debug=None):
         27,
     )
     # Stage 2: the mean at the likelihood's physics and accuracy.
-    print("Computing the 3x2pt prediction at the MCMC settings", flush=True)
-    settings = REAL_SPACE
+    print(f"Computing the 3x2pt prediction at {settings}", flush=True)
+    settings = resolve_settings(settings)
     prepare_prediction(
         threads=threads,
         survey=survey,

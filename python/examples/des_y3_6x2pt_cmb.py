@@ -66,7 +66,7 @@ from cosmolike_notebook_utils.covariance.kernels import (
 from _common import (
     MCMC_COSMOLOGY, Y3_LENS_DENSITY, Y3_SIGMA_E, Y3_SOURCE_DENSITY,
     covariance_camb_parameters,
-    mcmc_camb_parameters,
+    initialize_mean, mean_parameters, mean_metadata, resolve_settings,
     record_comparison,
     run_example,
 )
@@ -107,7 +107,6 @@ THETA_EDGES_ARCMIN = np.geomspace(
     250.0,
     31,
 )
-SIGNAL_LMAX = 75_000
 COVARIANCE_ELL_MAX = 100_000
 COVARIANCE_NQUAD = 96
 MAGNIFICATION_BIAS = np.array([
@@ -195,6 +194,9 @@ def initialize_model(
     source_nz,              # z and source densities by bin
     *,
     debug=None,             # optional archive of CAMB inputs
+    settings="mcmc",
+    covariance=False,
+    cosmology=None,
 ):
     """Install the project's MCMC model on the analytic galaxy samples.
 
@@ -210,12 +212,16 @@ def initialize_model(
       installs the run with cl.set_cosmology and sets the nuisance
       values. With debug, records the run under the label mean.
     """
-    cl.initialize(
-        n_threads=threads,
-        accuracy_boost=1.,
-        integration_accuracy=0,
-    )
-    raw.init_ntable_lmax(lmax=SIGNAL_LMAX)
+    mean = resolve_settings(settings)
+    if covariance:
+        # Keep the covariance independent even after a high-resolution mean.
+        cl.initialize(
+            n_threads=threads, lmax=75_000, lmax_nonlimber=150,
+            nonlimber_zmax=4., nonlimber_tolerance_gg=0.002,
+            nonlimber_tolerance_gs=0.01,
+        )
+    else:
+        initialize_mean(threads, mean)
     raw.init_survey_parameters(
         surveyname="DES_Y3_analytic",
         area=AREA_DEG2,
@@ -230,14 +236,6 @@ def initialize_model(
     )
     raw.init_adopt_limber_gs(adopt_limber_gs=1)
     raw.init_adopt_limber_gg(adopt_limber_gg=0)
-    raw.init_lmax_nonlimber(lmax=150)
-    raw.init_nonlimber_zmax(zmax=4.)
-    raw.init_nonlimber_tolerance(gg_tol=0.002, gs_tol=0.01)
-    raw.init_accuracy_boost_cmb(
-        integration_accuracy_gk=1.,
-        integration_accuracy_ks=1.,
-        integration_accuracy_kk=1.,
-    )
 
     # The analytic samples supply densities at z_mid, unlike the
     # project's histograms in Z_LOW. Use its cubic spline interpolation.
@@ -264,28 +262,45 @@ def initialize_model(
         1,
         0,
     ])
-    run = cl.run_camb(**mcmc_camb_parameters(MCMC_COSMOLOGY))
+    if covariance:
+        run = cl.run_camb(**covariance_camb_parameters(MCMC_COSMOLOGY))
+        refinement = 8
+    else:
+        point = MCMC_COSMOLOGY if cosmology is None else cosmology
+        run = cl.run_camb(**mean_parameters(point, mean))
+        refinement = mean.pk_k_refinement
+    run = cl.covariance.refine_power_tables(run, refinement=refinement)
     cl.set_cosmology(run)
-    record_comparison(debug, run, "mean")
+    record_comparison(debug, run, "covariance" if covariance else "mean")
+    set_nuisance()
+
+
+def set_nuisance(*, bias=LENS_BIAS, ia=IA_A1, dz_lens=None, dz_source=None,
+                 calibration=None):
+    """Install the parameters varied by the optical forecast."""
     # A1 is the amplitude at the IA pivot and eta is its redshift slope.
     raw.set_nuisance_ia(
-        A1=IA_A1,
+        A1=ia,
         A2=np.zeros(2),
         B_TA=np.zeros(1),
     )
     zero = np.zeros(NLENS)
     raw.set_nuisance_bias(
-        B1=LENS_BIAS,
+        B1=bias,
         B2=zero,
         B_MAG=MAGNIFICATION_BIAS,
         B3nl=zero,
         BK=zero,
     )
-    # The analytic catalogs define the fiducial calibration and redshift
-    # distributions, and the example sets these nuisance shifts to zero.
-    raw.set_nuisance_clustering_photoz(bias=zero, stretch=np.ones(NLENS))
-    raw.set_nuisance_shear_photoz(bias=np.zeros(NSOURCE))
-    raw.set_nuisance_shear_calib(M=np.zeros(NSOURCE))
+    raw.set_nuisance_clustering_photoz(
+        bias=zero if dz_lens is None else dz_lens, stretch=np.ones(NLENS),
+    )
+    raw.set_nuisance_shear_photoz(
+        bias=np.zeros(NSOURCE) if dz_source is None else dz_source,
+    )
+    raw.set_nuisance_shear_calib(
+        M=np.zeros(NSOURCE) if calibration is None else calibration,
+    )
 
 
 def optical_spectra(ell):
@@ -584,6 +599,7 @@ def signal_prediction(
     offsets,                # additive CMB band corrections
     cmb_ell,                # multipoles of the synthetic CMB map
     pixel_window,           # dimensionless pixel response per multipole
+    *, calibration=None,
 ):
     """Evaluate the native configuration's unmasked six-probe mean.
 
@@ -622,18 +638,22 @@ def signal_prediction(
     # kind indexes NAMES. For xi+ and xi- (kind 0 or 1) the tuple picks the
     # matching table; subtracting NLENS turns a source field ID into its
     # source bin.
+    factor = np.ones(NSOURCE)
+    if calibration is not None:
+        factor += np.asarray(calibration, dtype=float)
     signals = []
     for kind, first, second in rows:
         if 2 > kind:
-            signals.append((xi_plus, xi_minus)[kind][:, first-NLENS, second-NLENS])
+            i, j = first - NLENS, second - NLENS
+            signals.append((xi_plus, xi_minus)[kind][:, i, j] * (factor[i] * factor[j]))
         elif 2 == kind:
-            signals.append(gamma_t[:, first, second-NLENS])
+            signals.append(gamma_t[:, first, second-NLENS] * factor[second-NLENS])
         elif 3 == kind:
             signals.append(w_theta[:, first, second])
         elif 4 == kind:
             signals.append(gk[:, first])
         elif 5 == kind:
-            signals.append(ks[:, second-NLENS])
+            signals.append(ks[:, second-NLENS] * factor[second-NLENS])
         else:
             signals.append(kk)
     return np.concatenate(signals)
@@ -718,6 +738,7 @@ def compute(
     threads=4,   # OpenMP workers
     *,
     debug=None,  # optional archive of CAMB inputs
+    settings="mcmc",
 ):
     """Project the mean and covariance with the same filters and bins.
 
@@ -735,8 +756,10 @@ def compute(
       Resets the native model once, installs two cosmologies and, with
       debug, adds the arrays of both CAMB runs to it.
     """
+    mean = resolve_settings(settings)
     lens_nz, source_nz = redshift_distributions()
     initialize_model(
+        settings=mean,
         threads=threads,
         lens_nz=lens_nz,
         source_nz=source_nz,
@@ -786,13 +809,14 @@ def compute(
 
     # 3. Covariance spectra. The covariance retains its independent
     # multipole range, angular quadrature and CMB integration controls.
-    # Preserve the covariance's higher-resolution P(k,z) tables at the
-    # same cosmological parameter point. cl.set_cosmology replaces the
-    # tables of the mean; the survey and nuisance values stay installed.
-    run = cl.run_camb(**covariance_camb_parameters(MCMC_COSMOLOGY))
-    run = cl.covariance.refine_power_tables(run, refinement=8)
-    cl.set_cosmology(run)
-    record_comparison(debug, run, "covariance")
+    initialize_model(
+        threads=threads, lens_nz=lens_nz, source_nz=source_nz, debug=debug,
+        covariance=True,
+    )
+    raw.init_cmb_cross_correlation(
+        lmin=CMB_CROSS_ELL_MIN, lmax=CMB_CROSS_ELL_MAX,
+        fwhm=CMB_FWHM_ARCMIN, pixel_window=np.r_[np.ones(CMB_ELL_MIN), pixel_window],
+    )
     raw.init_accuracy_boost_cmb(
         integration_accuracy_gk=2.,
         integration_accuracy_ks=2.,
@@ -872,7 +896,8 @@ def compute(
         "linear_galaxy_bias": LENS_BIAS,
         "magnification_bias": MAGNIFICATION_BIAS,
         "ia_a1": IA_A1,
-        "signal_lmax": SIGNAL_LMAX,
+        "signal_lmax": mean.lmax,
+        **mean_metadata(mean),
         "covariance_lmax": COVARIANCE_ELL_MAX,
         "cosmology_parameter": np.array(list(MCMC_COSMOLOGY)),
         "cosmology_value": np.array(list(MCMC_COSMOLOGY.values())),

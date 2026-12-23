@@ -26,9 +26,9 @@ import numpy as np
 import cosmolike_core as cl
 from scipy.integrate import trapezoid
 
-from _common import COSMOLOGY, covariance_camb_parameters, record_comparison, run_example
+from _common import COSMOLOGY, covariance_camb_parameters, record_comparison, resolve_settings, run_example
 from _optical import (
-    REAL_SPACE, covariance_observables, package_archive, prediction_camb_parameters,
+    covariance_observables, package_archive, prediction_camb_parameters,
     prediction_observables, prepare_covariance, prepare_prediction,
     roman_sample, roman_survey,
 )
@@ -68,7 +68,7 @@ def survey_inputs():
     return survey, excluded
 
 
-def compute(threads=4, *, debug=None):
+def compute(threads=4, *, debug=None, settings="mcmc"):
     """Transform the spectra into 15 annuli from 2.5 to 250 arcmin.
 
     Arguments:
@@ -93,8 +93,8 @@ def compute(threads=4, *, debug=None):
     )
     # Stage 2: the mean at the likelihood's physics and accuracy. Its CAMB
     # distances are kept in tables for the scale cut of stage 4.
-    print("Computing the 3x2pt prediction at the MCMC settings", flush=True)
-    settings = REAL_SPACE
+    print(f"Computing the 3x2pt prediction at {settings}", flush=True)
+    settings = resolve_settings(settings)
     prepare_prediction(
         threads=threads,
         survey=survey,

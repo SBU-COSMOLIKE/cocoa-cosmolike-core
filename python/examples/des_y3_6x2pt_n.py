@@ -32,15 +32,15 @@ Add --plots DIRECTORY to draw the figures; --help lists every option.
 
 import cosmolike_core as cl
 
-from _common import covariance_camb_parameters, record_comparison, run_example
+from _common import covariance_camb_parameters, record_comparison, resolve_settings, run_example
 from _clusters import (
-    CLUSTER_6X2PT, COVARIANCE_COSMOLOGY, analytic_catalogs, build_observable_layout,
+    COVARIANCE_COSMOLOGY, analytic_catalogs, build_observable_layout,
     covariance_observables, finish_catalogs, forecast_settings, mean_camb_parameters,
     native_signal, package_archive, prepare_catalogs, scale_mask,
 )
 
 
-def compute(threads=4, *, debug=None):
+def compute(threads=4, *, debug=None, settings="mcmc"):
     """Calculate CL+3x2pt with the six two-point functions and counts.
 
     Arguments:
@@ -73,7 +73,7 @@ def compute(threads=4, *, debug=None):
         cluster=cluster,
     )
     # Stage 2: the mean at the likelihood's physics and accuracy.
-    mean_settings = CLUSTER_6X2PT
+    mean_settings = resolve_settings(settings)
     prepare_catalogs(
         threads=threads,
         lens=lens,

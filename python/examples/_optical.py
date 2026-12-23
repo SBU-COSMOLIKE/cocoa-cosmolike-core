@@ -55,16 +55,14 @@ Run a script from the repository root, for example:
     python python/examples/lsst_y1_3x2pt.py --threads 4 --output lsst_y1.npz
 """
 
-from dataclasses import asdict, dataclass, replace
-from numbers import Integral, Real
-
 import numpy as np
 import cosmolike_core as cl
 from cosmolike_notebook_utils.covariance.forecast import compute_forecast
 
 from _common import (
     COSMOLOGY, covariance_camb_parameters, initialize_optical,
-    mcmc_camb_parameters, set_optical_nuisance,
+    initialize_mean, mean_metadata, mean_parameters, resolve_settings,
+    set_optical_nuisance, MeanSettings as PredictionSettings,
 )
 
 
@@ -83,172 +81,18 @@ POINT = dict(
 )
 
 
-@dataclass(frozen=True, kw_only=True)
-class PredictionSettings:
-    """Numerical settings of the mean, as in the projects' MCMC likelihoods.
-
-    frozen=True makes an instance read-only: dataclasses.replace returns
-    a changed copy. kw_only=True requires every field by name.
-
-    Fields:
-      accuracy_boost       = global native grid multiplier in [1, 1024];
-                             it is also CLAccuracyBoost of the CAMB
-                             tables (k and redshift nodes).
-      internal_accuracyboost = positive fraction of the internal FAST-PT
-          grid, before the global scaling.
-      integration_accuracy = signed native quadrature level in
-                             [-126, 126]; the rules read its absolute
-                             value.
-
-      nonlimber_boost      = multiplier of the 512-node radial grid of
-                             FKEM, the non-Limber galaxy calculation;
-                             times accuracy_boost it must lie in
-                             [32/512, 1024].
-      nonlimber_zmax       = largest redshift of that grid, in [4, 40].
-      nonlimber_lmax       = largest multipole that FKEM corrects, at
-                             least 32 and in real space at most the
-                             survey's lmax.
-      gg_tolerance,
-      gs_tolerance         = early-exit tolerances of the non-Limber
-                             sums of clustering and galaxy-shear.
-
-      pk_z_refinement      = positive integer multiplying the redshift
-                             nodes of the power tables only.
-      pk_k_refinement      = log-k intervals replacing each CAMB
-                             interval (refine_power_tables); 1 keeps
-                             the CAMB grid.
-      kmax                 = largest CAMB wavenumber in 1/Mpc.
-
-    REAL_SPACE, for LSST Y1 and Roman real space, keeps the defaults.
-    FOURIER, for Roman Fourier, sets accuracy_boost = 2,
-    nonlimber_boost = 4, nonlimber_zmax = 5, gg_tolerance = 0.002,
-    gs_tolerance = 0.01, pk_z_refinement = 2 and kmax = 20.
-    """
-
-    accuracy_boost: float = 1.
-    internal_accuracyboost: float = 1.
-    integration_accuracy: int = 0
-    nonlimber_boost: float = 1.
-    nonlimber_zmax: float = 4.5
-    nonlimber_lmax: int = 225
-    gg_tolerance: float = 0.001
-    gs_tolerance: float = 0.0002
-    pk_z_refinement: int = 1
-    pk_k_refinement: int = 1
-    kmax: float = 10.
-
-    def __post_init__(self):
-        """Refuse a value outside the native range before any native call.
-
-        The dataclass calls this method after it sets the fields. A bool
-        and np.timedelta64 count as numbers in Python and NumPy, so the
-        checks refuse them by name.
-
-        Raises:
-          ValueError naming the field, its value and the allowed range.
-        """
-        bounds = {
-            "accuracy_boost": (1., 1024.),
-            "internal_accuracyboost": (0., np.inf),
-            "nonlimber_boost": (0., np.inf),
-            "nonlimber_zmax": (4., 40.),
-            "gg_tolerance": (0., np.inf),
-            "gs_tolerance": (0., np.inf),
-            "kmax": (0., np.inf),
-        }
-        for name, (lower, upper) in bounds.items():
-            value = getattr(self, name)
-            if (isinstance(value, (bool, np.bool_)) or not isinstance(value, Real)
-                    or not np.isfinite(value) or not lower <= value <= upper):
-                raise ValueError(
-                    f"{name}={value!r} is out of range. "
-                    f"Supply a finite real value in [{lower}, {upper}]."
-                )
-        integer_bounds = {
-            "integration_accuracy": (-126, 126),
-            "nonlimber_lmax": (32, 2**31-1),
-            "pk_z_refinement": (1, 2**31-1),
-            "pk_k_refinement": (1, 2**31-1),
-        }
-        for name, (lower, upper) in integer_bounds.items():
-            value = getattr(self, name)
-            if (isinstance(value, (bool, np.bool_, np.timedelta64))
-                    or not isinstance(value, Integral) or not lower <= value <= upper):
-                raise ValueError(
-                    f"{name}={value!r} is invalid. "
-                    f"Supply an integer from {lower} to {upper}."
-                )
-        factor = self.nonlimber_boost*self.accuracy_boost
-        if not 32./512. <= factor <= 1024.:
-            raise ValueError(
-                f"nonlimber_boost * accuracy_boost = {factor} is out of range. "
-                "Choose a total non-Limber boost from 32/512 to 1024."
-            )
-        for name in ("internal_accuracyboost", "kmax"):
-            value = getattr(self, name)
-            if not 0. < value:
-                raise ValueError(f"{name}={value!r} must be positive.")
+# Keep the names used in older interactive examples. Both now use the
+# same named setting, independent of the space of the measurement.
+REAL_SPACE = FOURIER = resolve_settings("mcmc")
 
 
-REAL_SPACE = PredictionSettings()
-FOURIER = PredictionSettings(
-    accuracy_boost=2.,
-    nonlimber_boost=4.,
-    nonlimber_zmax=5.,
-    gg_tolerance=0.002,
-    gs_tolerance=0.01,
-    pk_z_refinement=2,
-    kmax=20.,
-)
-
-
-def resolve_prediction_settings(
-    theta_edges,  # real-space bin edges, or None for Fourier space
-    settings=None,  # default selection by measurement space
-    **overrides,  # explicit replacements for the selected settings
-):
-    """Return the mean's settings: the space default or a given set, with overrides.
-
-    Arguments:
-      theta_edges = real-space angular edges in arcminutes, or None for
-                    Fourier space; it selects REAL_SPACE or FOURIER.
-      settings    = PredictionSettings to use instead of that default
-                    (default: None).
-      overrides   = field values that replace those of the selected
-                    settings, checked again by __post_init__.
-
-    Returns:
-      A PredictionSettings instance. REAL_SPACE and FOURIER never change.
-
-    Raises:
-      TypeError for settings of another type or an unknown field name;
-      ValueError for an invalid value.
-    """
-    if settings is None:
-        settings = FOURIER if theta_edges is None else REAL_SPACE
-    if not isinstance(settings, PredictionSettings):
-        raise TypeError(
-            f"settings={settings!r} must be a PredictionSettings instance."
-        )
-    return replace(settings, **overrides)
+def resolve_prediction_settings(theta_edges, settings=None, **overrides):
+    """Resolve the mean independently of the angular or Fourier bin edges."""
+    return resolve_settings(settings, **overrides)
 
 
 def prediction_camb_parameters(settings):
-    """Return the cl.run_camb keywords of the mean at POINT.
-
-    Arguments:
-      settings = PredictionSettings; accuracy_boost, pk_z_refinement and
-                 kmax enter the CAMB call.
-
-    Returns:
-      The dictionary of _common.mcmc_camb_parameters for POINT.
-    """
-    return mcmc_camb_parameters(
-        cosmology=POINT,
-        accuracy_boost=settings.accuracy_boost,
-        pk_z_refinement=settings.pk_z_refinement,
-        kmax=settings.kmax,
-    )
+    return mean_parameters(POINT, settings)
 
 
 def roman_sample(
@@ -343,8 +187,7 @@ def prepare_prediction(
       settings    = PredictionSettings of the mean.
 
     Raises:
-      ValueError in real space when settings.nonlimber_lmax exceeds
-      survey["lmax"], before the native model changes.
+      ValueError for invalid settings before the native model changes.
 
     Side effects:
       Clears the native model and installs the survey, binning,
@@ -353,17 +196,7 @@ def prepare_prediction(
     """
     raw = cl.raw
     fourier = theta_edges is None
-    if not fourier and settings.nonlimber_lmax > survey["lmax"]:
-        raise ValueError(
-            f"nonlimber_lmax={settings.nonlimber_lmax} exceeds the survey's "
-            f"lmax={survey['lmax']}. Lower the non-Limber cap."
-        )
-    cl.initialize(
-        n_threads=threads,
-        accuracy_boost=settings.accuracy_boost,
-        internal_accuracyboost=settings.internal_accuracyboost,
-        integration_accuracy=settings.integration_accuracy,
-    )
+    initialize_mean(threads, settings)
     raw.init_probes(possible_probes="3x2pt")
     raw.init_survey_parameters(
         surveyname=survey["name"],
@@ -387,17 +220,8 @@ def prepare_prediction(
             theta_min_arcmin=theta_edges[0],
             theta_max_arcmin=theta_edges[-1],
         )
-        raw.init_ntable_lmax(lmax=survey["lmax"])
 
-    # Both galaxy probes use FKEM at low multipoles. The denser Roman
-    # Fourier grid extends to z=5 and has no early exit in ell.
-    raw.init_nonlimber_accuracy_boost(nonlimber_boost=settings.nonlimber_boost)
-    raw.init_nonlimber_zmax(zmax=settings.nonlimber_zmax)
-    raw.init_lmax_nonlimber(lmax=settings.nonlimber_lmax)
-    raw.init_nonlimber_tolerance(
-        gg_tol=settings.gg_tolerance,
-        gs_tol=settings.gs_tolerance,
-    )
+    # At low multipoles both galaxy probes use FKEM.
     raw.init_adopt_limber_gg(adopt_limber_gg=0)
     raw.init_adopt_limber_gs(adopt_limber_gs=0)
     # The likelihoods read n(z) with a cubic spline (interpolation_type 0)
@@ -488,22 +312,28 @@ def prediction_observables(
     # at these parameter points.
     if fourier:
         scale = np.asarray(raw.get_binning_fourier_space()).ravel()
-        shear = [raw.C_ss_tomo_limber(scale)[0]]
-        galaxy_shear = raw.C_gs_tomo(scale)
-        galaxy_clustering = raw.C_gg_tomo(scale)
     else:
-        # Area-weighted center of each annulus: the mean angle over the
-        # annulus area, (2/3)(t2^3 - t1^3)/(t2^2 - t1^2) for edges t1, t2.
         scale = (2./3.) * np.diff(theta_edges**3) / np.diff(theta_edges**2)
+    return optical_blocks(calibration, scale if fourier else None), scale
+
+
+def optical_blocks(calibration, ell=None):
+    """Pack the native two-point predictions in spectrum then scale order."""
+    raw = cl.raw
+    if ell is None:
         shear = raw.xi_pm_tomo()
         galaxy_shear = raw.w_gammat_tomo()
         galaxy_clustering = raw.w_gg_tomo()
+    else:
+        shear = [raw.C_ss_tomo_limber(ell)[0]]
+        galaxy_shear = raw.C_gs_tomo(ell)
+        galaxy_clustering = raw.C_gg_tomo(ell)
     # np.triu_indices lists the source pairs i <= j row by row, the order
     # of the shear rows. gs_bins lists the measured (lens, source) pairs
     # after the exclusions; .T splits its two columns.
-    source_first, source_second = np.triu_indices(bin_count)
+    source_first, source_second = np.triu_indices(len(calibration))
     lens_bin, source_bin = np.asarray(raw.gs_bins(), dtype=int).T
-    galaxy_bin = np.arange(bin_count)
+    galaxy_bin = np.arange(galaxy_clustering.shape[1])
     # Indexing [:, first, second] picks one column per bin pair; .T then
     # makes one row per pair with the scale index running along the row.
     blocks = []
@@ -514,7 +344,7 @@ def prediction_observables(
     blocks.append((galaxy_shear[:, lens_bin, source_bin]
                    * (1+calibration[source_bin])).T)
     blocks.append(galaxy_clustering[:, galaxy_bin, galaxy_bin].T)
-    return np.concatenate(blocks), scale
+    return np.concatenate(blocks)
 
 
 def prediction(
@@ -866,8 +696,7 @@ def package_archive(
             theta_arcmin=np.tile(scale, len(rows)),
             theta_edges_arcmin=theta_edges,
         )
-    for name, value in asdict(mean_settings).items():
-        data[f"mean_{name}"] = value
+    data.update(mean_metadata(mean_settings))
     return data
 
 
@@ -894,7 +723,7 @@ def three_probes(
       and the CAMB tables of the mean.
     """
     mean_settings = resolve_prediction_settings(theta_edges, settings, **overrides)
-    print("Computing the 3x2pt prediction at the MCMC settings", flush=True)
+    print(f"Computing the 3x2pt prediction at {mean_settings.settings_key}", flush=True)
     (
         signal,
         scale,
