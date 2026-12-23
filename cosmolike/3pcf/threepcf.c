@@ -2626,16 +2626,18 @@ void aperture_weights_3pcf(
 #endif
   for (int filter=0; filter<nfilter; filter++) {
     for (int first=0; first<nd2; first++) {
-      const double radius1 = filters[3*(size_t)filter];
-      const double ratio2 = filters[3*(size_t)filter + 1]/radius1;
-      const double ratio3 = filters[3*(size_t)filter + 2]/radius1;
-      const double side = d2[first]/radius1;
+      // The source bins follow the first side, the second side and the
+      // vertex shared by the two. Reflection keeps each bin with its filter.
+      const double origin_radius = filters[3*(size_t)filter + 2];
+      const double other_ratio = filters[3*(size_t)filter + 1]/origin_radius;
+      const double side_ratio = filters[3*(size_t)filter]/origin_radius;
+      const double side = d2[first]/origin_radius;
 
       // Each second-side bin fixes the remaining radial area factor.
       // This code never assumes the d2 and d3 grids are equal; it only
       // uses that both share the logarithmic width dlnd.
       for (int second=0; second<nd3; second++) {
-        const double other_length = d3[second]/radius1;
+        const double other_length = d3[second]/origin_radius;
 
         // This guard protects the triangle construction: a physical
         // length can be finite while its ratio to the aperture radius
@@ -2670,14 +2672,12 @@ void aperture_weights_3pcf(
           const double complex other = other_length
             *(cos(phi[angle]) + I*sin(phi[angle]));
           double complex direct[4];
-          double complex mirrored[4];
           const size_t triangle =
             ((size_t)first*(size_t)nd3 + (size_t)second)*(size_t)nphi
             + (size_t)angle;
 
-          if (!(aperture_kernel_3pcf(side, other, ratio2, ratio3, direct)
-                && aperture_kernel_3pcf(side, other, ratio3, ratio2,
-                  mirrored))) {
+          if (!aperture_kernel_3pcf(side, other, other_ratio, side_ratio,
+                                    direct)) {
             failed = 1;
             continue;
           }
@@ -2690,7 +2690,7 @@ void aperture_weights_3pcf(
             const size_t offset =
               (4*(size_t)filter + (size_t)component)*ntriangle + triangle;
             const double complex weight =
-              measure*(direct[component] + mirrored[component]);
+              measure*(2.0*direct[component]);
 
             weights_real[offset] = creal(weight);
             weights_imag[offset] = cimag(weight);
