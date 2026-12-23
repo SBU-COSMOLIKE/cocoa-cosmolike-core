@@ -14,15 +14,19 @@ changes to the active cosmology. Build a new model when its physical
 inputs change. Reusable transform plans own their FFT scratch.
 """
 
-import math
-from numbers import Real
 import os
 import sys
 
-import numpy as np
-
 from cosmolike_notebook_utils import covariance, fisher
-from cosmolike_notebook_utils.camb_cosmology import get_camb_cosmology as _get_camb_tables
+from cosmolike_notebook_utils.camb_cosmology import (
+    CambRun,
+    CambSettings,
+    TableGrids,
+    _CAMB_TABLE_KEYS,
+    _check_camb_version,
+    get_camb_cosmology as _get_camb_tables,
+    run_camb as _run_camb,
+)
 
 
 def _load_extension():
@@ -48,7 +52,7 @@ def _load_extension():
 # _state reads raw when it is imported.
 raw = _load_extension()
 from . import analytic_nz
-from ._state import initialize, set_omp_threads
+from ._state import _current_requested_threads, initialize, set_omp_threads
 
 # Python checks sys.modules before loading a module. The two public names
 # below refer to the same objects as the Cocoa helpers. These aliases do
@@ -64,76 +68,27 @@ __all__ = [
     "initialize",
     "set_omp_threads",
     "get_camb_cosmology",
+    "run_camb",
+    "set_cosmology",
+    "CambRun",
+    "CambSettings",
+    "TableGrids",
 ]
 
-_CAMB_TABLE_KEYS = (
-    "log10k_2D",
-    "z_2D",
-    "lnP_linear",
-    "lnP_nonlinear",
-    "G",
-    "z_G",
-    "z_1D",
-    "chi",
-    "omegan2",
-    "lnP_linear_cb",
-)
 
-
-def _finite_dark_energy(
-    value,  # candidate CPL parameter
-    name,  # parameter name used in validation errors
+def _call_camb(
+    function,  # shared CAMB calculation
+    **options,  # settings and cosmology
 ):
-    """Return a finite CPL parameter in CAMB's double precision."""
-    if isinstance(value, (bool, np.bool_, np.timedelta64)) or not isinstance(
-        value, Real,
-    ):
-        raise ValueError(
-            f"{name}={value!r} is not a real CPL parameter. "
-            "Supply a finite real number."
-        )
+    """Restore the selected native team size even when CAMB raises."""
+    # Read the authoritative target, including calls made through raw since
+    # initialize or set_omp_threads. A zero target means no explicit request.
+    requested = _current_requested_threads()
     try:
-        number = float(value)
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError(
-            f"{name}={value!r} cannot be represented as a finite double. "
-            "Supply a finite real number."
-        ) from exc
-    if not math.isfinite(number):
-        raise ValueError(
-            f"{name}={value!r} is not finite. Supply a finite real number."
-        )
-    return number
-
-
-def _check_camb_version(version):
-    """Require a released CAMB version in the same range as the pip extra.
-
-    A release candidate such as 1.5rc1 precedes 1.5. Comparing only the
-    first two numbers would also admit malformed suffixes such as 1.5foo.
-
-    Arguments:
-      version = the version string from the imported CAMB module.
-
-    Raises:
-      RuntimeError if the version is malformed or unsupported.
-    """
-    from packaging.specifiers import SpecifierSet
-    from packaging.version import InvalidVersion, Version
-
-    required = SpecifierSet(">=1.5,<2", prereleases=False)
-    try:
-        installed = Version(version)
-    except (InvalidVersion, TypeError) as error:
-        raise RuntimeError(
-            f"CAMB version {version!r} is malformed. Install a release of "
-            "camb>=1.5,<2."
-        ) from error
-    if installed not in required:
-        raise RuntimeError(
-            f"CAMB version {version!r} is unsupported. Install a release of "
-            "camb>=1.5,<2."
-        )
+        return function(**options)
+    finally:
+        if requested is not None:
+            set_omp_threads(requested)
 
 
 def get_camb_cosmology(
@@ -141,92 +96,104 @@ def get_camb_cosmology(
     omegab,  # present baryon density fraction
     H0,  # Hubble constant in km/s/Mpc
     ns,  # scalar spectral index
-    As_1e9,  # primordial scalar amplitude times 10^9
-    w=-1.0,  # w0, the dark energy equation of state today
-    w0pwa=None,  # sum w0 + wa
-    mnu=0.06,  # summed neutrino mass in eV
+    As_1e9,  # primordial amplitude times 10^9
+    w=-1.0,
+    w0pwa=None,
+    mnu=0.06,
     *,
-    wa=None,  # coefficient of (1 - a) in the flat CPL model
-    **options,  # extra settings of the shared CAMB calculation
+    wa=None,
+    settings=None,
+    grids=None,
+    accuracy_record=None,
+    boost=None,
+    boost_k_min=None,
+    boost_k_max=None,
+    boost_z_max=None,
+    **overrides,
 ):
-    """Compute the tables expected by raw.set_cosmology for a flat universe.
+    """Return writable native table arrays and the neutrino density in a dictionary."""
+    values = _call_camb(
+        _get_camb_tables,
+        omegam=omegam,
+        omegab=omegab,
+        H0=H0,
+        ns=ns,
+        As_1e9=As_1e9,
+        w=w,
+        w0pwa=w0pwa,
+        mnu=mnu,
+        wa=wa,
+        settings=settings,
+        grids=grids,
+        accuracy_record=accuracy_record,
+        boost=boost,
+        boost_k_min=boost_k_min,
+        boost_k_max=boost_k_max,
+        boost_z_max=boost_z_max,
+        **overrides,
+    )
+    return dict(zip(_CAMB_TABLE_KEYS, values, strict=True))
 
-    Pass the returned dictionary as **tables together with omegam, omegab
-    and H0. The two asterisks match each key to a named native argument.
 
-    Arguments:
-      omegam, omegab = present matter and baryon density fractions.
-      H0 = Hubble constant in km/s/Mpc.
-      ns, As_1e9 = spectral index and 10^9 times the primordial amplitude As.
-      w, wa, w0pwa = w(a) = w + wa (1 - a), with w0pwa = w + wa. Giving
-          neither wa nor w0pwa selects constant w.
-      mnu = total neutrino mass in eV.
-      options = CAMB helper controls, including halofit_version, which
-          defaults to mead2020 (HMCode 2020).
+def run_camb(
+    omegam,  # present matter density fraction
+    omegab,  # present baryon density fraction
+    H0,  # Hubble constant in km/s/Mpc
+    ns,  # scalar spectral index
+    As_1e9,  # primordial amplitude times 10^9
+    w=-1.0,
+    w0pwa=None,
+    mnu=0.06,
+    *,
+    wa=None,
+    settings=None,
+    grids=None,
+    accuracy_record=None,
+    boost=None,
+    boost_k_min=None,
+    boost_k_max=None,
+    boost_z_max=None,
+    _include_unlogged_power=False,
+    **overrides,
+):
+    """Return a CambRun containing power, distance, growth and background tables."""
+    return _call_camb(
+        _run_camb,
+        omegam=omegam,
+        omegab=omegab,
+        H0=H0,
+        ns=ns,
+        As_1e9=As_1e9,
+        w=w,
+        w0pwa=w0pwa,
+        mnu=mnu,
+        wa=wa,
+        settings=settings,
+        grids=grids,
+        accuracy_record=accuracy_record,
+        boost=boost,
+        boost_k_min=boost_k_min,
+        boost_k_max=boost_k_max,
+        boost_z_max=boost_z_max,
+        _include_unlogged_power=_include_unlogged_power,
+        **overrides,
+    )
 
-    Returns:
-      A dictionary of one-dimensional float64 arrays and one float.
-      log10k_2D [nk] gives log10 of k in h/Mpc. z_2D [nz] gives redshift.
-      lnP_linear and lnP_nonlinear [nk*nz] contain the natural log of
-      total matter power in (Mpc/h)^3. lnP_linear_cb has the same shape
-      and units for cold dark matter plus baryons. Redshift varies fastest.
-      G and z_G [ng] hold the scaled growth D(z)(1+z) and its redshifts.
-      z_1D and chi [nd] give the redshifts and comoving distances in Mpc/h.
-      omegan2 is the scalar neutrino density Omega_nu h^2.
 
-    Raises:
-      ValueError for invalid inputs or inconsistent dark energy parameters.
-      ModuleNotFoundError if the CAMB extra is missing, or RuntimeError
-      for an unsupported CAMB version.
-    """
-    w = _finite_dark_energy(w, "w")
-    if wa is not None:
-        wa = _finite_dark_energy(wa, "wa")
-    if w0pwa is not None:
-        w0pwa = _finite_dark_energy(w0pwa, "w0pwa")
-    if w0pwa is None:
-        w0pwa = w if wa is None else w + wa
-        if not math.isfinite(w0pwa):
-            raise ValueError(
-                f"w + wa={w0pwa!r} is not finite. Supply finite dark "
-                "energy parameters whose sum fits a native double."
-            )
-    elif wa is not None and not math.isclose(
-        w0pwa,
-        w + wa,
-        abs_tol=1e-12,
-        rel_tol=1e-12,
-    ):
-        raise ValueError(
-            f"w0pwa={w0pwa} conflicts with w + wa={w + wa}. "
-            "Supply values satisfying w0pwa = w + wa within 1e-12."
+def set_cosmology(run):
+    """Install the cosmology and tables from one CambRun in the native state."""
+    if not isinstance(run, CambRun):
+        raise TypeError(
+            f"set_cosmology received {type(run).__name__}. Require a CambRun. "
+            "Create it with run_camb or use raw.set_cosmology for manual tables."
         )
-    try:
-        import camb
-        _check_camb_version(camb.__version__)
-        values = _get_camb_tables(
-            omegam=omegam,
-            omegab=omegab,
-            H0=H0,
-            ns=ns,
-            As_1e9=As_1e9,
-            w=w,
-            w0pwa=w0pwa,
-            mnu=mnu,
-            **options,
-        )
-    except ModuleNotFoundError as exc:
-        if exc.name in ("camb", "packaging"):
-            raise ModuleNotFoundError(
-                f"Missing {exc.name} for get_camb_cosmology. "
-                "Install 'cosmolike-core[camb]' with pip.",
-                name=exc.name,
-            ) from exc
-        raise
-    # strict=True reports a missing or extra table instead of silently
-    # truncating the longer sequence at the last available pair.
-    return dict(zip(
-        _CAMB_TABLE_KEYS,
-        values,
-        strict=True,
-    ))
+    options = dict(run.tables)
+    if run.allow_narrow_k_range:
+        options["allow_narrow_k_range"] = True
+    raw.set_cosmology(
+        omegam=run.omegam,
+        omegab=run.omegab,
+        H0=run.H0,
+        **options,
+    )
+    raw.reset_cache()

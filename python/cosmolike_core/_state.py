@@ -28,6 +28,7 @@ _PROBE_FACTORS = frozenset((
     "integration_accuracy_kk",  # CMB auto-spectrum
 ))
 _INT_MAX = 2**31 - 1
+_requested_threads: int | None = None
 
 
 def _thread_count(n_threads):
@@ -84,7 +85,18 @@ def _positive_factor(
 
 def set_omp_threads(n_threads):
     """Set the OpenMP workers for subsequent native calculations in this process."""
-    raw.set_omp_threads(_thread_count(n_threads))
+    global _requested_threads
+    requested = _thread_count(n_threads)
+    raw.set_omp_threads(requested)
+    _requested_threads = requested
+
+
+def _current_requested_threads():
+    """Synchronize the Python thread request with the native setters."""
+    global _requested_threads
+    requested = raw._requested_omp_threads()
+    _requested_threads = requested if 0 < requested else None
+    return _requested_threads
 
 
 def initialize(
@@ -169,7 +181,7 @@ def initialize(
 
     raw.initial_setup()
     if n_threads is not None:
-        raw.set_omp_threads(n_threads)
+        set_omp_threads(n_threads)
     raw.init_accuracy_boost(
         accuracy_boost=accuracy_boost,
         integration_accuracy=integration_accuracy,

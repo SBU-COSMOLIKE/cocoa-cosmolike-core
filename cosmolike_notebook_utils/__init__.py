@@ -104,7 +104,13 @@ thin wrappers that bind those to the functions here.
 
 from importlib import import_module as _import_module
 
-from .camb_cosmology import get_camb_cosmology
+from .camb_cosmology import (
+    CambRun,
+    CambSettings,
+    TableGrids,
+    get_camb_cosmology,
+    run_camb,
+)
 from .fisher import (add_gaussian_priors, get_Fisher, get_Fisher2,
                      get_FoM, get_ddv, get_ddv_dkit,
                      get_fom_noise_weights, get_stencil_noise,
@@ -148,6 +154,7 @@ def __dir__():
 
 __all__ = [
     "camb_cosmology", "fisher", "plot_fastpt", "get_camb_cosmology",
+    "run_camb", "CambRun", "CambSettings", "TableGrids",
     "add_gaussian_priors", "get_Fisher", "get_Fisher2", "get_FoM",
     "get_ddv", "get_ddv_dkit", "get_fom_noise_weights", "get_stencil_noise",
     "plot_Fisher", "plot_Fisher_amplitude_cut", "plot_Fisher_prior_walls",

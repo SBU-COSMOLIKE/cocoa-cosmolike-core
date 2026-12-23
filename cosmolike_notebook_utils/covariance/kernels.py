@@ -41,11 +41,14 @@ a comment at the start of each section defines its terms.
        DenseLogTable              tabulate a spline once, read it linearly
 """
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import yaml
 from scipy.interpolate import CubicSpline
+
+from ..camb_cosmology import CambRun
 
 
 # Resolve each project's covariance accuracy baseline and nested refinements.
@@ -1876,7 +1879,7 @@ def refine_power_tables(
     """Insert log-k samples into all three power tables without moving z nodes.
 
     Arguments:
-        tables     = CAMB arrays in the set_cosmology interchange format, with
+        tables     = CambRun or CAMB array mapping in the native format, with
                      at least log10k_2D, z_2D, lnP_linear, lnP_nonlinear and
                      lnP_linear_cb. log10k_2D[ik] = log10(k / (h/Mpc)) is
                      uniform; z_2D is dimensionless redshift; each flattened
@@ -1886,10 +1889,10 @@ def refine_power_tables(
                      original interval. Eight turns 1,500 k nodes into 11,993.
 
     Returns:
-        A new dictionary with the dense log10k_2D grid and dense linear,
+        A new CambRun or dictionary with the dense log10k_2D grid and dense linear,
         nonlinear and cb lnP arrays, flattened in the same order. Other
-        inputs are shared unchanged. A factor of one returns a shallow copy
-        without inspecting the tables. The supplied dictionary and arrays
+        inputs have unchanged values. A factor of one copies the mapping or run
+        without refining the tables. The supplied mapping and arrays
         are never modified.
 
     Raises:
@@ -1925,8 +1928,13 @@ def refine_power_tables(
     # dict(tables) copies the mapping only; the arrays inside stay shared.
     # Entries are replaced below, never written into, so the caller's
     # dictionary and arrays keep their values.
+    run = tables if isinstance(tables, CambRun) else None
+    if run is not None:
+        tables = run.tables
     result = dict(tables)
     if 1 == refinement:
+        if run is not None:
+            return replace(run, tables=result)
         return result
 
     # --- 2. THE INPUT k GRID: FINITE, INCREASING AND UNIFORM ---
@@ -1998,6 +2006,8 @@ def refine_power_tables(
         # ravel(order="F") flattens column by column: redshift fastest again,
         # the same layout as the input arrays.
         result[name] = refined.ravel(order="F")
+    if run is not None:
+        return replace(run, tables=result, _unlogged_power=None)
     return result
 
 

@@ -6,7 +6,8 @@ The module computes, from one CAMB run, every cosmology table a notebook
 hands to the compiled cosmolike interface through ci.set_cosmology: the
 matter power spectra, the growth factor and the comoving distances. Read
 it in this order:
-  - get_camb_cosmology: the one public function. Its body runs in steps:
+  - get_camb_cosmology and run_camb: the two public entry points.
+    The common calculation runs in steps:
     check the inputs, split the accuracy boost between CAMB and
     cosmolike, build the redshift and k grids, run CAMB, fill the power
     tables (with the optional EuclidEmulator2 boost), then fill the
@@ -35,7 +36,7 @@ The interpolation grids follow the likelihoods
 The 2D z grid is the nested dyadic grid: raising the accuracy boost
 multiplies its interval count by a power of 2, the factor m, with the
 same block endpoints. A boost increase then keeps every old node and
-adds new ones between them, a true refinement of the previous grid; a
+adds new ones between them, a true refinement of the previous grid. a
 grid with shifted nodes would only move the linear-interpolation error
 around (re-phase it).
 
@@ -66,9 +67,758 @@ Units handed back (cosmolike conventions):
   distances  in Mpc/h
 """
 
+from dataclasses import dataclass, field, fields, replace
+from math import isclose
 from numbers import Integral, Real
+from types import MappingProxyType
+import warnings
 
 import numpy as np
+
+
+@dataclass(frozen=True, kw_only=True)
+class CambSettings:
+    """Scalar physics and accuracy controls for CAMB."""
+
+    n_eff: float = 3.046
+    growth_k: float = 0.05  # 1/Mpc
+    pk_z_refinement: int = 1
+    AccuracyBoost: float = 1.0
+    CAMBAccuracyBoost: float = 1.0
+    CLAccuracyBoost: float = 1.0
+    lAccuracyBoost: float = 1.0
+    camb_grid_reference_boost: float = 1.0
+    explicit_accuracy: bool = False
+    lens_potential_accuracy: float = 1.0
+    kmax: float = 10.0  # 1/Mpc
+    k_per_logint: int = 10
+    non_linear_emul: int = 2
+    halofit_version: str = "mead2020"
+    tau: float = 0.06
+    want_cls: bool = True
+    extrap_kmax: float | None = None  # 1/Mpc
+    lmax: int = 10
+    num_massive_neutrinos: int = 1
+    lens_margin: int = 150
+    k_eta_fac: float = 2.5
+    lens_k_eta_reference: float = 18000.0
+
+
+def _finite_real(
+    value,  # candidate scalar
+    name,  # setting name
+):
+    """Represent a finite real number as a native double."""
+    if isinstance(value, (bool, np.bool_, np.timedelta64)) or not isinstance(
+        value, Real,
+    ):
+        raise ValueError(f"{name}={value!r}. Supply a finite real number.")
+    try:
+        number = float(value)
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise ValueError(f"{name}={value!r}. Supply a finite real number.") from exc
+    if not np.isfinite(number):
+        raise ValueError(f"{name}={value!r}. Supply a finite real number.")
+    return number
+
+
+def _integer(
+    value,  # candidate count
+    name,  # setting name
+    minimum,  # inclusive minimum
+):
+    """Require an integer representable by the native signed int."""
+    number = _finite_real(value, name)
+    if int(number) != number or not minimum <= number <= 2**31 - 1:
+        raise ValueError(
+            f"{name}={value!r}. Supply an integer in [{minimum}, {2**31 - 1}]."
+        )
+    return int(number)
+
+
+def _grid_array(
+    value,  # array-like coordinate
+    name,  # coordinate name
+    min_nodes,  # minimum length
+    max_pieces,  # maximum number of piecewise-uniform spacings, or None
+):
+    """Copy and validate a real, increasing tabulation axis."""
+    try:
+        data = np.asarray(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{name} must be a one-dimensional real numeric array.") from exc
+    if data.dtype.kind not in "iuf":
+        raise ValueError(
+            f"{name} has dtype {data.dtype}. Supply a real numeric array."
+        )
+    if isinstance(value, (list, tuple)):
+        for entry in value:
+            if isinstance(entry, (bool, np.bool_, np.timedelta64)):
+                raise ValueError(
+                    f"{name} contains {entry!r}. Supply real numeric coordinates."
+                )
+    with np.errstate(over="ignore", invalid="ignore"):
+        axis = np.array(data, dtype=np.float64, copy=True, order="C")
+    if axis.ndim != 1 or axis.size < min_nodes or not np.all(np.isfinite(axis)):
+        raise ValueError(
+            f"{name} has shape {axis.shape}. Supply at least {min_nodes} "
+            "finite nodes in a one-dimensional array."
+        )
+    with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
+        steps = np.diff(axis)
+        valid_steps = np.all(np.isfinite(steps)) and np.all(np.isfinite(1.0 / steps))
+    if np.any(steps <= 0.0) or not valid_steps:
+        raise ValueError(f"{name} must increase strictly with finite spacing.")
+    if name != "log10k_2D" and 0.0 != axis[0]:
+        raise ValueError(f"{name}[0]={axis[0]}. Start the redshift grid at zero.")
+    if max_pieces is not None:
+        # Match the segments used by the native arithmetic interpolator.
+        pieces = 1
+        step = steps[0]
+        for delta in steps[1:]:
+            if abs(delta - step) > 1.e-9 * step:
+                pieces += 1
+                step = delta
+            if max_pieces < pieces:
+                raise ValueError(
+                    f"{name} has more than {max_pieces} distinct spacings. "
+                    "Supply a piecewise-uniform grid."
+                )
+    axis.flags.writeable = False
+    return axis
+
+
+@dataclass(frozen=True, kw_only=True, eq=False)
+class TableGrids:
+    """Power, distance and CAMB transfer axes and their default sampling."""
+
+    z_dense_max: float = 5.0
+    z_power_max: float = 49.99
+    z_distance_mid_max: float = 50.1
+    z_cmb_min: float = 1070.0
+    z_cmb_max: float = 1100.0
+    z_dense_intervals: int = 175
+    z_tail_intervals: int = 34
+    z_distance_base: int = 1000
+    z_distance_boost_nodes: int = 250
+    z_distance_reference: float = 3.0
+    z_distance_dense_fraction: float = 0.80
+    z_distance_mid_fraction: float = 0.40
+    z_distance_cmb_fraction: float = 0.10
+    z_distance_min_intervals: int = 100
+    z_distance_cmb_min_nodes: int = 50
+    max_dyadic_refinement: int = 16
+    log10k_min_mpc: float = -4.99
+    log10k_max_mpc: float = 2.0
+    k_base_nodes: int = 1250
+    k_boost_nodes: int = 250
+    z_1D: np.ndarray | None = field(default=None, repr=False)
+    z_2D: np.ndarray | None = field(default=None, repr=False)
+    z_camb: np.ndarray | None = field(default=None, repr=False)
+    log10k_2D: np.ndarray | None = field(default=None, repr=False)
+    allow_narrow_k_range: bool = False
+
+    def __post_init__(self):
+        """Validate the controls and retain private read-only copies of axes."""
+        for name, minimum, max_pieces in (
+            ("z_1D", 5, 10),
+            ("z_2D", 5, 10),
+            ("z_camb", 1, None),
+            ("log10k_2D", 5, 1),
+        ):
+            value = getattr(self, name)
+            if value is not None:
+                axis = _grid_array(value, name, minimum, max_pieces)
+                object.__setattr__(self, name, axis)
+
+        if not isinstance(self.allow_narrow_k_range, (bool, np.bool_)):
+            raise ValueError(
+                f"allow_narrow_k_range={self.allow_narrow_k_range!r}. "
+                "Supply a Boolean."
+            )
+        for name in (
+            "z_dense_max",
+            "z_power_max",
+            "z_distance_mid_max",
+            "z_cmb_min",
+            "z_cmb_max",
+            "z_distance_reference",
+            "z_distance_dense_fraction",
+            "z_distance_mid_fraction",
+            "z_distance_cmb_fraction",
+        ):
+            value = _finite_real(getattr(self, name), name)
+            if value <= 0.0:
+                raise ValueError(f"{name}={value}. Supply a positive number.")
+            object.__setattr__(self, name, value)
+        if not self.z_dense_max < self.z_power_max:
+            raise ValueError(
+                "z_dense_max must be below z_power_max. Adjust the endpoints."
+            )
+        if not (
+            self.z_dense_max < self.z_distance_mid_max
+            < self.z_cmb_min < self.z_cmb_max
+        ):
+            raise ValueError(
+                "Distance block endpoints must increase strictly. Adjust "
+                "z_dense_max, z_distance_mid_max, z_cmb_min and z_cmb_max."
+            )
+        for name, minimum in (
+            ("z_dense_intervals", 1),
+            ("z_tail_intervals", 1),
+            ("z_distance_base", 1),
+            ("z_distance_boost_nodes", 0),
+            ("z_distance_min_intervals", 1),
+            ("z_distance_cmb_min_nodes", 2),
+            ("max_dyadic_refinement", 1),
+            ("k_base_nodes", 5),
+            ("k_boost_nodes", 0),
+        ):
+            value = _integer(getattr(self, name), name, minimum)
+            object.__setattr__(self, name, value)
+        dyadic = self.max_dyadic_refinement
+        if dyadic & (dyadic - 1):
+            raise ValueError(
+                f"max_dyadic_refinement={dyadic}. Supply a positive power of two."
+            )
+        if (self.z_camb is None
+                and 256 < self.z_dense_intervals + self.z_tail_intervals + 1):
+            raise ValueError(
+                "The default CAMB transfer grid exceeds 256 nodes. Reduce "
+                "z_dense_intervals or z_tail_intervals."
+            )
+        lower = _finite_real(self.log10k_min_mpc, "log10k_min_mpc")
+        upper = _finite_real(self.log10k_max_mpc, "log10k_max_mpc")
+        if not lower < upper:
+            raise ValueError("log10k_min_mpc must be below log10k_max_mpc. Adjust them.")
+        object.__setattr__(self, "log10k_min_mpc", lower)
+        object.__setattr__(self, "log10k_max_mpc", upper)
+
+        if self.z_camb is not None:
+            if 256 < self.z_camb.size:
+                raise ValueError(
+                    f"z_camb has {self.z_camb.size} nodes. CAMB allows at most "
+                    "256 transfer redshifts. Supply a smaller grid."
+                )
+            z_end = self.z_power_max if self.z_2D is None else self.z_2D[-1]
+            if self.z_camb[-1] < z_end:
+                raise ValueError(
+                    f"z_camb ends at {self.z_camb[-1]}, z_2D at {z_end}. "
+                    "Extend z_camb through the last power-table redshift."
+                )
+
+
+
+_CAMB_SETTINGS_FIELDS = frozenset(item.name for item in fields(CambSettings))
+_TABLE_GRIDS_FIELDS = frozenset(item.name for item in fields(TableGrids))
+assert _CAMB_SETTINGS_FIELDS.isdisjoint(_TABLE_GRIDS_FIELDS)
+
+_CAMB_TABLE_KEYS = (
+    "log10k_2D",
+    "z_2D",
+    "lnP_linear",
+    "lnP_nonlinear",
+    "G",
+    "z_G",
+    "z_1D",
+    "chi",
+    "omegan2",
+    "lnP_linear_cb",
+)
+
+
+def _readonly_array(value):
+    """Copy an array into read-only storage."""
+    result = np.array(value, dtype=np.float64, copy=True, order="C")
+    result.flags.writeable = False
+    return result
+
+
+@dataclass(frozen=True, kw_only=True, eq=False)
+class CambRun:
+    """Cosmology, native interchange tables and background from one CAMB run."""
+
+    omegam: float
+    omegab: float
+    H0: float
+    tables: MappingProxyType = field(repr=False)
+    dz_dchi: np.ndarray = field(repr=False)
+    omega_m_z: np.ndarray = field(repr=False)
+    sigma8: float = field(repr=False)
+    allow_narrow_k_range: bool = field(default=False, repr=False)
+    _unlogged_power: MappingProxyType | None = field(default=None, repr=False)
+
+    def __post_init__(self):
+        """Own the table arrays, exposing them through an immutable mapping."""
+        if set(self.tables) != set(_CAMB_TABLE_KEYS):
+            raise ValueError(
+                "CambRun.tables requires exactly the ten native CAMB table keys. "
+                "Construct the run with run_camb."
+            )
+        tables = dict(self.tables)
+        for key in _CAMB_TABLE_KEYS:
+            if key != "omegan2":
+                tables[key] = _readonly_array(tables[key])
+        object.__setattr__(self, "tables", MappingProxyType(tables))
+        object.__setattr__(self, "dz_dchi", _readonly_array(self.dz_dchi))
+        object.__setattr__(self, "omega_m_z", _readonly_array(self.omega_m_z))
+        if self._unlogged_power is not None:
+            values = {}
+            for key, value in self._unlogged_power.items():
+                values[key] = _readonly_array(value)
+            object.__setattr__(self, "_unlogged_power", MappingProxyType(values))
+
+
+def _resolve_dark_energy(
+    w,  # present equation of state
+    w0pwa,  # sum w + wa
+    wa,  # CPL slope
+):
+    """Check the CPL parameters and resolve the sum and slope."""
+    w = _finite_real(w, "w")
+    if wa is not None:
+        wa = _finite_real(wa, "wa")
+    if w0pwa is not None:
+        w0pwa = _finite_real(w0pwa, "w0pwa")
+    if w0pwa is None:
+        w0pwa = w if wa is None else w + wa
+        if not np.isfinite(w0pwa):
+            raise ValueError(f"w + wa={w0pwa!r}. Supply finite CPL parameters.")
+    elif wa is not None and not isclose(w0pwa, w + wa, abs_tol=1e-12, rel_tol=1e-12):
+        raise ValueError(
+            f"w0pwa={w0pwa} conflicts with w + wa={w + wa}. Supply matching values."
+        )
+    slope = w0pwa - w
+    if not np.isfinite(slope):
+        raise ValueError(f"w0pwa - w={slope}. Supply finite CPL parameters.")
+    return w, w0pwa
+
+
+def _resolve_settings(
+    settings,  # optional scalar controls
+    grids,  # optional grid controls
+    overrides,  # direct keyword overrides
+):
+    """Route named overrides to the two disjoint settings classes."""
+    if settings is None:
+        settings = CambSettings()
+    if grids is None:
+        grids = TableGrids()
+    if not isinstance(settings, CambSettings):
+        raise TypeError(f"settings={settings!r}. Supply a CambSettings instance.")
+    if not isinstance(grids, TableGrids):
+        raise TypeError(f"grids={grids!r}. Supply a TableGrids instance.")
+    camb_overrides = {}
+    grid_overrides = {}
+    for name, value in overrides.items():
+        if name in _CAMB_SETTINGS_FIELDS:
+            camb_overrides[name] = value
+        elif name in _TABLE_GRIDS_FIELDS:
+            grid_overrides[name] = value
+        else:
+            raise TypeError(
+                f"Unknown CAMB override {name!r}. Use a CambSettings or TableGrids "
+                "field. Correct its spelling or remove the override."
+            )
+    if camb_overrides:
+        settings = replace(settings, **camb_overrides)
+    if grid_overrides:
+        grids = replace(grids, **grid_overrides)
+    return settings, grids
+
+
+# Before settings were exposed as dataclasses, the tuple helper accepted these
+# controls as positional arguments. Retain their original order.
+_LEGACY_CONTROLS = (
+    "AccuracyBoost",
+    "kmax",
+    "k_per_logint",
+    "CAMBAccuracyBoost",
+    "CLAccuracyBoost",
+    "non_linear_emul",
+    "lens_potential_accuracy",
+    "halofit_version",
+    "camb_grid_reference_boost",
+    "explicit_accuracy",
+    "pk_z_refinement",
+    "accuracy_record",
+    "lAccuracyBoost",
+    "tau",
+)
+
+
+def get_camb_cosmology(
+    omegam,  # total matter fraction
+    omegab,  # baryon fraction
+    H0,  # km/s/Mpc
+    ns,  # scalar spectral index
+    As_1e9,  # primordial amplitude times 10^9
+    w=-1.0,
+    w0pwa=None,
+    mnu=0.06,
+    *legacy_controls,
+    wa=None,
+    settings=None,
+    grids=None,
+    accuracy_record=None,
+    boost=None,
+    boost_k_min=None,
+    boost_k_max=None,
+    boost_z_max=None,
+    **overrides,
+):
+    """Run CAMB once and package the cosmology for ci.set_cosmology.
+
+    The notebooks call this through thin wrappers that add their
+    project's nuisance parameters. the cosmology itself is generic.
+
+    AccuracyBoost is the overall accuracy control, so one number raises
+    the whole pipeline:
+      - a third of its excess over 1 goes to the CAMB side,
+        CAMB boost = CAMBAccuracyBoost*(1 + (AccuracyBoost - 1)/3);
+      - it multiplies CLAccuracyBoost for the cosmolike grids.
+    In scalar mode the resulting CAMBAccuracyBoost also sets the
+    CosmoLike table boost. With explicit_accuracy=True, AccuracyBoost
+    stays 1 and CLAccuracyBoost sets the tables independently.
+
+    Arguments:
+      omegam            = total matter density parameter Omega_m (cold dark
+                          matter + baryons + massive neutrinos).
+      omegab            = baryon density parameter Omega_b.
+      H0                = Hubble constant in km/s/Mpc.
+      ns                = scalar spectral index.
+      As_1e9            = 10^9 x A_s (primordial amplitude, so ~2.1).
+      w                 = dark-energy equation of state today.
+      w0pwa             = w0 + wa. wa is reconstructed as w0pwa - w.
+      mnu               = sum of neutrino masses in eV (one massive state).
+      tau               = optical depth to reionization.
+
+      non_linear_emul   = 1 replaces the z < 10 nonlinear spectrum with the
+                          EuclidEmulator2 boost on top of the linear one. 2
+                          keeps CAMB's halofit everywhere.
+      halofit_version   = CAMB halofit flavor for the nonlinear P(k).
+
+      AccuracyBoost     = overall accuracy control (see above).
+      kmax              = CAMB maximum k in 1/Mpc before the boost scaling.
+      k_per_logint      = CAMB k samples per log interval before boost.
+      CAMBAccuracyBoost = CAMB-only boost multiplier.
+      lAccuracyBoost    = CAMB angular hierarchy accuracy, independent of k.
+      CLAccuracyBoost   = cosmolike-only boost multiplier. with AccuracyBoost
+                          it sets the dyadic z-grid factor m and the number
+                          of k nodes.
+      lens_potential_accuracy = CAMB lensing accuracy. Scalar mode multiplies
+          this value by the CAMB boost. With explicit_accuracy=True CAMB uses
+          the supplied value.
+      camb_grid_reference_boost = CAMB boost at which kmax and k_per_logint
+          have their supplied values. Increasing the effective CAMB boost
+          above it refines the transfer k grid.
+      explicit_accuracy = supply CAMB's final boost, lensing accuracy and
+                          transfer k sampling directly, with AccuracyBoost=1.
+                          The CosmoLike boost then sets its distance and
+                          power grids as it does in the project likelihood.
+      pk_z_refinement   = positive integer multiplying the power-table
+                          redshift resolution after the global boost. other
+                          grids stay unchanged.
+      settings, grids   = optional CambSettings and TableGrids objects.
+      wa                = CPL slope, equivalent to specifying w0pwa = w + wa.
+      boost             = optional nonlinear-to-linear power ratio callback.
+      boost_k_min, boost_k_max, boost_z_max = inclusive callback bounds.
+      accuracy_record   = optional empty dictionary. Fill it from results.Params
+                          and verify the requested controls in explicit mode.
+
+    Returns:
+      (log10k_interp_2D, z_interp_2D, lnPL, lnPNL, G_growth, z_growth,
+       z_interp_1D, chi, omegan2, lnPL_cb): what ci.set_cosmology
+      consumes, as the keywords log10k_2D, z_2D, lnP_linear,
+      lnP_nonlinear, G, z_G, z_1D, chi, omegan2 and lnP_linear_cb.
+      omegan2 is a float, every other entry a 1D float64 array:
+        log10k_interp_2D = log10 of k in h/Mpc, n_k nodes.
+        z_interp_2D      = z nodes of the power spectra, n_z2D nodes.
+        lnPL, lnPNL      = ln of the linear and nonlinear P(k) in
+                           (Mpc/h)^3: the (n_z2D, n_k) tables flattened
+                           in Fortran (column) order, the layout the
+                           compiled interface expects.
+        G_growth         = G(z) = D_*(z) (1 + z) on z_growth, divided
+                           by its value at z_interp_2D[-1]. n_zG
+                           entries. D_*(z) = sqrt(P(k_*, z)/P(k_*, 0))
+                           is the growth factor read off the
+                           total-matter linear power at the one fixed
+                           sub-horizon scale k_* = 0.05/Mpc. cosmolike
+                           renormalizes to D(z = 0) = 1 on its side,
+                           so D_*(z) = G(z)/[(1 + z) G(0)]. Applying
+                           this one scalar table at every scale is an
+                           approximation wherever growth depends on k,
+                           as with massive neutrinos. the full k
+                           dependence stays in the P(k) tables.
+        z_growth         = z nodes of G_growth: the z_interp_1D nodes
+                           up to z_interp_2D[-1]. n_zG nodes.
+        z_interp_1D      = z nodes of chi, n_z1D nodes.
+        chi              = comoving distance in Mpc/h, n_z1D entries.
+        omegan2          = omega_nu h^2 of the massive neutrinos, as
+                           CAMB computed it (pars.omnuh2).
+        lnPL_cb          = ln of the linear P_cb (cold dark matter +
+                           baryons) in (Mpc/h)^3, laid out as lnPL.
+      Halo statistics require both of the last two quantities.
+      G_growth is not on the z_2D nodes: it must go to set_cosmology
+      together with z_G = z_growth (set_cosmology without z_G pairs G
+      with z_2D, and the size mismatch aborts the process).
+
+    Raises:
+      ValueError for an unknown nonlinear prescription, invalid sampling
+      controls or disagreement with the requested explicit CAMB settings.
+    """
+    if len(legacy_controls) > len(_LEGACY_CONTROLS):
+        raise TypeError("Too many positional CAMB controls. Use named settings.")
+    for name, value in zip(_LEGACY_CONTROLS, legacy_controls):
+        if name == "accuracy_record":
+            if accuracy_record is not None:
+                raise TypeError("accuracy_record supplied twice. Pass it once.")
+            accuracy_record = value
+        elif name in overrides:
+            raise TypeError(f"{name} supplied twice. Pass it once.")
+        else:
+            overrides[name] = value
+    return _compute_camb_cosmology(
+        omegam=omegam,
+        omegab=omegab,
+        H0=H0,
+        ns=ns,
+        As_1e9=As_1e9,
+        w=w,
+        w0pwa=w0pwa,
+        wa=wa,
+        mnu=mnu,
+        settings=settings,
+        grids=grids,
+        accuracy_record=accuracy_record,
+        boost=boost,
+        boost_k_min=boost_k_min,
+        boost_k_max=boost_k_max,
+        boost_z_max=boost_z_max,
+        include_background=False,
+        include_unlogged_power=False,
+        overrides=overrides,
+    )
+
+
+def run_camb(
+    omegam,  # total matter fraction
+    omegab,  # baryon fraction
+    H0,  # km/s/Mpc
+    ns,  # scalar spectral index
+    As_1e9,  # primordial amplitude times 10^9
+    w=-1.0,
+    w0pwa=None,
+    mnu=0.06,
+    *,
+    wa=None,
+    settings=None,
+    grids=None,
+    accuracy_record=None,
+    boost=None,
+    boost_k_min=None,
+    boost_k_max=None,
+    boost_z_max=None,
+    _include_unlogged_power=False,
+    **overrides,
+):
+    """Return a read-only CambRun including background tables from one CAMB run.
+
+    The cosmology and numerical arguments match get_camb_cosmology.
+    The arrays dz_dchi and omega_m_z use the distance redshifts z_1D.
+    dz_dchi has units h/Mpc. omega_m_z is the sum of baryon, CDM and
+    massive-neutrino density fractions. sigma8 is the total matter
+    fluctuation at redshift zero.
+    """
+    return _compute_camb_cosmology(
+        omegam=omegam,
+        omegab=omegab,
+        H0=H0,
+        ns=ns,
+        As_1e9=As_1e9,
+        w=w,
+        w0pwa=w0pwa,
+        wa=wa,
+        mnu=mnu,
+        settings=settings,
+        grids=grids,
+        accuracy_record=accuracy_record,
+        boost=boost,
+        boost_k_min=boost_k_min,
+        boost_k_max=boost_k_max,
+        boost_z_max=boost_z_max,
+        include_background=True,
+        include_unlogged_power=_include_unlogged_power,
+        overrides=overrides,
+    )
+
+
+def _boost_selection(
+    boost,  # user nonlinear-to-linear ratio
+    k,  # power wavenumbers in h/Mpc
+    z,  # power redshifts
+    k_min,  # inclusive lower wavenumber
+    k_max,  # inclusive upper wavenumber
+    z_max,  # inclusive redshift bound
+    non_linear_emul,  # nonlinear prescription
+):
+    """Check the custom boost and select its inclusive rectangular support."""
+    if boost is None:
+        if any(value is not None for value in (k_min, k_max, z_max)):
+            raise ValueError("Boost bounds require boost(k, z). Supply a callable.")
+        return None
+    if not callable(boost) or 1 == non_linear_emul:
+        raise ValueError(
+            "boost must be callable and use non_linear_emul=2. "
+            "Remove the conflicting nonlinear prescription or user boost."
+        )
+    bounds = []
+    for name, value, default in (
+        ("boost_k_min", k_min, 0.0),
+        ("boost_k_max", k_max, np.inf),
+        ("boost_z_max", z_max, np.inf),
+    ):
+        if value is None:
+            value = default
+        if (name != "boost_k_min" and isinstance(value, Real)
+                and not isinstance(value, (bool, np.bool_, np.timedelta64))
+                and value == np.inf):
+            bounds.append(np.inf)
+            continue
+        value = _finite_real(value, name)
+        if value < 0.0:
+            raise ValueError(f"{name}={value}. Supply a nonnegative bound.")
+        bounds.append(value)
+    lower, upper, z_upper = bounds
+    if upper < lower:
+        raise ValueError("boost_k_min exceeds boost_k_max. Order the bounds.")
+    ik = np.flatnonzero((lower <= k) & (k <= upper))
+    iz = np.flatnonzero(z <= z_upper)
+    if 0 == ik.size or 0 == iz.size:
+        raise ValueError(
+            f"Boost bounds select {ik.size} k nodes and {iz.size} z nodes. "
+            "Extend the bounds to select at least one of each."
+        )
+    return ik, iz
+
+
+def _user_ln_boost(boost, k_sub, z_sub):
+    """Evaluate a positive nonlinear-to-linear ratio on a grid in h/Mpc."""
+    value = boost(_readonly_array(k_sub), _readonly_array(z_sub))
+    try:
+        result = np.asarray(value)
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise ValueError("boost must return a real rectangular ratio array.") from exc
+    if result.dtype.kind not in "iuf":
+        raise ValueError(
+            f"boost returned dtype {result.dtype}. Supply positive real ratios."
+        )
+    if result.shape != (k_sub.size, z_sub.size):
+        raise ValueError(
+            f"boost returned shape {result.shape}, require "
+            f"({k_sub.size}, {z_sub.size}). Return one ratio per (k, z) pair."
+        )
+    with np.errstate(over="ignore", invalid="ignore"):
+        result = np.asarray(result, dtype=np.float64)
+    if not np.all(np.isfinite(result)) or np.any(result <= 0.0):
+        raise ValueError("boost returned nonfinite or nonpositive ratios. Correct them.")
+    return np.log(result).T
+
+
+def _euclidemu2_ln_boost(params, z, log10k):
+    """Read EE2 ratios and extrapolate their logarithms onto the table grid."""
+    import euclidemu2
+    from scipy.interpolate import interp1d
+
+    kbt, tmp_bt = euclidemu2.get_boost(
+        params,
+        z,
+        10**np.linspace(-2.0589, 0.973, log10k.size),
+    )
+    bt = np.array(tmp_bt, dtype="float64")
+    result = interp1d(
+        np.log10(kbt),
+        np.log(bt),
+        axis=1,
+        kind="linear",
+        fill_value="extrapolate",
+        assume_sorted=True,
+    )(log10k)
+    result[:, 8.73e-3 > 10**log10k] = 0.0
+    return result
+
+
+def _apply_ln_boost(lnPL, lnPNL, nz, nk, ik, iz, ln_boost):
+    """Replace the supported nonlinear nodes, preserving Fortran layout."""
+    linear = lnPL.reshape((nz, nk), order="F")
+    nonlinear = lnPNL.reshape((nz, nk), order="F")
+    nonlinear[np.ix_(iz, ik)] = linear[np.ix_(iz, ik)] + ln_boost
+    return nonlinear.ravel(order="F")
+
+
+def _warn_splice(lnPL, lnPNL, k, z, ik, iz, ln_boost):
+    """Report a discontinuity relative to CAMB at an active splice edge."""
+    # ik and iz select consecutive rows and columns. Only the outermost
+    # replaced nodes can touch a region still using CAMB nonlinear power.
+    edges = []
+    if 0 < ik[0]:
+        edges.append(("lower k", k[ik[0]], (iz, ik[0]), ln_boost[:, 0]))
+    if ik[-1] < k.size - 1:
+        edges.append(("upper k", k[ik[-1]], (iz, ik[-1]), ln_boost[:, -1]))
+    if iz[-1] < z.size - 1:
+        edges.append(("upper z", z[iz[-1]], (iz[-1], ik), ln_boost[-1, :]))
+    if not edges:
+        return
+
+    linear = lnPL.reshape((z.size, k.size), order="F")
+    nonlinear = lnPNL.reshape((z.size, k.size), order="F")
+    messages = []
+    warn = False
+    for name, coordinate, index, ratio in edges:
+        delta = linear[index] + ratio - nonlinear[index]
+        with np.errstate(over="ignore"):
+            maximum = float(np.max(np.abs(np.expm1(delta))))
+        messages.append(
+            f"{name}={coordinate:g} has maximum fractional jump {maximum:g}"
+        )
+        if 1.e-6 < maximum:
+            warn = True
+    if warn:
+        warnings.warn(
+            "Nonlinear boost splice at " + ", ".join(messages),
+            UserWarning,
+            stacklevel=4,
+        )
+
+
+def _check_camb_version(version):
+    """Require a released CAMB version in the same range as the pip extra.
+
+    A release candidate such as 1.5rc1 precedes 1.5. Comparing only the
+    first two numbers would also admit malformed suffixes such as 1.5foo.
+
+    Arguments:
+      version = the version string from the imported CAMB module.
+
+    Raises:
+      RuntimeError if the version is malformed or unsupported.
+    """
+    from packaging.specifiers import SpecifierSet
+    from packaging.version import InvalidVersion, Version
+
+    required = SpecifierSet(">=1.5,<2", prereleases=False)
+    try:
+        installed = Version(version)
+    except (InvalidVersion, TypeError) as error:
+        raise RuntimeError(
+            f"CAMB version {version!r} is malformed. Install a release of "
+            "camb>=1.5,<2."
+        ) from error
+    if installed not in required:
+        raise RuntimeError(
+            f"CAMB version {version!r} is unsupported. Install a release of "
+            "camb>=1.5,<2."
+        )
 
 
 def _camb_accuracy_values(pars):
@@ -98,173 +848,239 @@ def _validate_explicit_camb_accuracy(
             matches = np.isclose(observed, required, rtol=1e-12, atol=0.0)
         if not matches:
             raise ValueError(
-                f"CAMB {source} {setting} = {observed!r}; explicit_accuracy "
+                f"CAMB {source} {setting} = {observed!r}. explicit_accuracy "
                 f"requires {required!r}. Check the supplied CAMB settings."
             )
 
 
-def get_camb_cosmology(
-    omegam,  # total matter density parameter Omega_m
-    omegab,  # baryon density parameter Omega_b
-    H0,  # Hubble constant in km/s/Mpc
-    ns,  # scalar spectral index
-    As_1e9,  # 10^9 x A_s (primordial amplitude, so ~2.1)
-    w,  # dark-energy equation of state today
-    w0pwa,  # w0 + wa; wa is reconstructed as w0pwa - w
-    mnu=0.06,  # sum of neutrino masses in eV (one massive state)
-    AccuracyBoost=1.0,  # overall accuracy control (see the docstring)
-    kmax=10.0,  # CAMB maximum k in 1/Mpc before the boost scaling
-    k_per_logint=10,  # CAMB k samples per log interval before boost
-    CAMBAccuracyBoost=1.0,  # CAMB-only boost multiplier
-    CLAccuracyBoost=1.0,  # cosmolike-only boost multiplier
-    non_linear_emul=2,  # nonlinear matter-power prescription for the emulator
-    lens_potential_accuracy=1.0,  # CAMB lensing accuracy
-    halofit_version='mead2020',  # CAMB halofit flavor for the nonlinear P(k)
-    camb_grid_reference_boost=1.0,  # CAMB boost at the supplied k sampling
-    explicit_accuracy=False,  # use the supplied CAMB integration and grid settings
-    pk_z_refinement=1,  # positive integer multiplying only the power-table z grid
-    accuracy_record=None,  # optional dictionary for the applied CAMB controls
-    lAccuracyBoost=1.0,  # angular hierarchy multiplier, separate from the grid
-    tau=0.06,  # reionization optical depth
+def _build_redshift_grids(
+    grids,  # table and transfer redshift settings
+    table_boost,  # distance-grid multiplier
+    power_boost,  # dyadic power-grid multiplier
+    pk_z_refinement,  # power-table-only integer refinement
 ):
-    """Run CAMB once and package the cosmology for ci.set_cosmology.
-
-    The notebooks call this through thin wrappers that add their
-    project's nuisance parameters; the cosmology itself is generic.
-
-    AccuracyBoost is the overall accuracy control, so one number raises
-    the whole pipeline:
-      - a third of its excess over 1 goes to the CAMB side,
-        CAMB boost = CAMBAccuracyBoost*(1 + (AccuracyBoost - 1)/3);
-      - it multiplies CLAccuracyBoost for the cosmolike grids.
-    In scalar mode the resulting CAMBAccuracyBoost also sets the
-    CosmoLike table boost. With explicit_accuracy=True, AccuracyBoost
-    stays 1 and CLAccuracyBoost sets the tables independently.
-
-    Arguments:
-      omegam            = total matter density parameter Omega_m (cold dark
-                          matter + baryons + massive neutrinos).
-      omegab            = baryon density parameter Omega_b.
-      H0                = Hubble constant in km/s/Mpc.
-      ns                = scalar spectral index.
-      As_1e9            = 10^9 x A_s (primordial amplitude, so ~2.1).
-      w                 = dark-energy equation of state today.
-      w0pwa             = w0 + wa; wa is reconstructed as w0pwa - w.
-      mnu               = sum of neutrino masses in eV (one massive state).
-      tau               = optical depth to reionization.
-
-      non_linear_emul   = 1 replaces the z < 10 nonlinear spectrum with the
-                          EuclidEmulator2 boost on top of the linear one; 2
-                          keeps CAMB's halofit everywhere.
-      halofit_version   = CAMB halofit flavor for the nonlinear P(k).
-
-      AccuracyBoost     = overall accuracy control (see above).
-      kmax              = CAMB maximum k in 1/Mpc before the boost scaling.
-      k_per_logint      = CAMB k samples per log interval before boost.
-      CAMBAccuracyBoost = CAMB-only boost multiplier.
-      lAccuracyBoost    = CAMB angular hierarchy accuracy, independent of k.
-      CLAccuracyBoost   = cosmolike-only boost multiplier; with AccuracyBoost
-                          it sets the dyadic z-grid factor m and the number
-                          of k nodes.
-      lens_potential_accuracy = CAMB lensing accuracy. Scalar mode multiplies
-          this value by the CAMB boost. With explicit_accuracy=True CAMB uses
-          the supplied value.
-      camb_grid_reference_boost = CAMB boost at which kmax and k_per_logint
-          have their supplied values. Increasing the effective CAMB boost
-          above it refines the transfer k grid.
-      explicit_accuracy = supply CAMB's final boost, lensing accuracy and
-                          transfer k sampling directly, with AccuracyBoost=1.
-                          The CosmoLike boost then sets its distance and
-                          power grids as it does in the project likelihood.
-      pk_z_refinement   = positive integer multiplying the power-table
-                          redshift resolution after the global boost; other
-                          grids stay unchanged.
-      accuracy_record   = optional empty dictionary. Fill it from results.Params
-                          and verify the requested controls in explicit mode.
-
-    Returns:
-      (log10k_interp_2D, z_interp_2D, lnPL, lnPNL, G_growth, z_growth,
-       z_interp_1D, chi, omegan2, lnPL_cb): what ci.set_cosmology
-      consumes, as the keywords log10k_2D, z_2D, lnP_linear,
-      lnP_nonlinear, G, z_G, z_1D, chi, omegan2 and lnP_linear_cb.
-      omegan2 is a float, every other entry a 1D float64 array:
-        log10k_interp_2D = log10 of k in h/Mpc, n_k nodes.
-        z_interp_2D      = z nodes of the power spectra, n_z2D nodes.
-        lnPL, lnPNL      = ln of the linear and nonlinear P(k) in
-                           (Mpc/h)^3: the (n_z2D, n_k) tables flattened
-                           in Fortran (column) order, the layout the
-                           compiled interface expects.
-        G_growth         = G(z) = D_*(z) (1 + z) on z_growth, divided
-                           by its value at z_interp_2D[-1]; n_zG
-                           entries. D_*(z) = sqrt(P(k_*, z)/P(k_*, 0))
-                           is the growth factor read off the
-                           total-matter linear power at the one fixed
-                           sub-horizon scale k_* = 0.05/Mpc; cosmolike
-                           renormalizes to D(z = 0) = 1 on its side,
-                           so D_*(z) = G(z)/[(1 + z) G(0)]. Applying
-                           this one scalar table at every scale is an
-                           approximation wherever growth depends on k,
-                           as with massive neutrinos; the full k
-                           dependence stays in the P(k) tables.
-        z_growth         = z nodes of G_growth: the z_interp_1D nodes
-                           up to z_interp_2D[-1]; n_zG nodes.
-        z_interp_1D      = z nodes of chi, n_z1D nodes.
-        chi              = comoving distance in Mpc/h, n_z1D entries.
-        omegan2          = omega_nu h^2 of the massive neutrinos, as
-                           CAMB computed it (pars.omnuh2).
-        lnPL_cb          = ln of the linear P_cb (cold dark matter +
-                           baryons) in (Mpc/h)^3, laid out as lnPL.
-      Halo statistics require both of the last two quantities.
-      G_growth is not on the z_2D nodes: it must go to set_cosmology
-      together with z_G = z_growth (set_cosmology without z_G pairs G
-      with z_2D, and the size mismatch aborts the process).
-
-    Raises:
-      ValueError for an unknown nonlinear prescription, invalid sampling
-      controls or disagreement with the requested explicit CAMB settings.
-    """
-    for label, value in (
-        ("omegam", omegam),
-        ("omegab", omegab),
-        ("H0", H0),
-        ("ns", ns),
-        ("As_1e9", As_1e9),
-        ("w", w),
-        ("w0pwa", w0pwa),
-        ("mnu", mnu),
-        ("tau", tau),
-    ):
-        if (isinstance(value, bool) or not isinstance(value, Real)
-                or not np.isfinite(value)):
+    """Build or copy the distance, internal power and CAMB transfer grids."""
+    if grids.z_1D is None:
+        # Keep dz about 0.003 through the galaxy kernels at boost one.
+        count = grids.z_distance_base + grids.z_distance_boost_nodes*table_boost
+        if not np.isfinite(count) or count > 2**31 - 1:
+            raise ValueError(f"Distance grid count {count} overflows. Reduce the boost.")
+        tmp = int(count)
+        dense_count = grids.z_distance_dense_fraction * tmp
+        mid_count = grids.z_distance_mid_fraction * tmp
+        cmb_count = grids.z_distance_cmb_fraction * tmp
+        for node_count in (dense_count, mid_count, cmb_count):
+            if not np.isfinite(node_count) or node_count > 2**31 - 1:
+                raise ValueError(
+                    f"Distance block has {node_count} nodes. Reduce its multiplier."
+                )
+        dense_reference = max(grids.z_distance_min_intervals, int(dense_count))
+        dense_intervals = np.ceil(
+            grids.z_dense_max * dense_reference / grids.z_distance_reference,
+        )
+        mid_count = max(grids.z_distance_min_intervals, int(mid_count))
+        cmb_count = max(grids.z_distance_cmb_min_nodes, int(cmb_count))
+        count = dense_intervals + mid_count + cmb_count
+        if not np.isfinite(count) or not 5 <= count <= 2**31 - 1:
             raise ValueError(
-                f"Invalid {label}={value!r}; require a finite real value. "
-                "Correct the cosmology input."
+                f"Distance grid has {count} nodes. Adjust the boost or node counts."
             )
+        z_1D = np.concatenate(
+            (
+                np.linspace(
+                    0.0,
+                    grids.z_dense_max,
+                    int(dense_intervals),
+                    endpoint=False,
+                ),
+                np.linspace(
+                    grids.z_dense_max,
+                    grids.z_distance_mid_max,
+                    mid_count,
+                    endpoint=False,
+                ),
+                np.linspace(grids.z_cmb_min, grids.z_cmb_max, cmb_count),
+            ),
+            axis=0,
+        )
+    else:
+        z_1D = grids.z_1D.copy()
+
+    if grids.z_2D is None:
+        # A dyadic increase retains the original power-table nodes.
+        m = int(min(
+            2**np.ceil(np.log2(max(1.0, power_boost))),
+            grids.max_dyadic_refinement,
+        ))
+        m = m * pk_z_refinement
+        count = (grids.z_dense_intervals + grids.z_tail_intervals)*m + 1
+        if not 5 <= count <= 2**31 - 1:
+            raise ValueError(
+                f"Power redshift grid has {count} nodes. Adjust its refinement."
+            )
+        z_2D = np.concatenate(
+            (
+                np.linspace(
+                    0,
+                    grids.z_dense_max,
+                    grids.z_dense_intervals*m,
+                    endpoint=False,
+                ),
+                np.linspace(
+                    grids.z_dense_max,
+                    grids.z_power_max,
+                    grids.z_tail_intervals*m + 1,
+                ),
+            ),
+            axis=0,
+        )
+    else:
+        z_2D = grids.z_2D.copy()
+
+    if grids.z_camb is not None:
+        z_camb = grids.z_camb.copy()
+    else:
+        # CAMB uses its own grid through the power redshift range, independent
+        # of the extra internal interpolation nodes introduced by refinement.
+        z_camb = np.concatenate(
+            (
+                np.linspace(
+                    0,
+                    grids.z_dense_max,
+                    grids.z_dense_intervals,
+                    endpoint=False,
+                ),
+                np.linspace(
+                    grids.z_dense_max,
+                    grids.z_power_max,
+                    grids.z_tail_intervals + 1,
+                ),
+            ),
+            axis=0,
+        )
+        if z_2D[-1] > z_camb[-1]:
+            remaining = 256 - z_camb.size
+            if remaining == 0:
+                raise ValueError(
+                    "z_2D extends beyond the 256-node CAMB grid. "
+                    "Supply z_camb covering the power table."
+                )
+            tail = np.linspace(z_camb[-1], z_2D[-1], remaining + 1)[1:]
+            # Rounding can duplicate the last node for a short extension.
+            z_camb = np.unique(np.concatenate((z_camb, tail)))
+
+    z_growth = z_1D[z_1D <= z_2D[-1]]
+    if z_growth.size < 5:
+        raise ValueError(
+            f"z_G contains {z_growth.size} nodes. Use distance and power "
+            "grids with at least five shared-range distance nodes."
+        )
+    return z_1D, z_2D, z_camb, z_growth
+
+
+def _compute_camb_cosmology(
+    *,
+    omegam,
+    omegab,
+    H0,
+    ns,
+    As_1e9,
+    w,
+    w0pwa,
+    wa,
+    mnu,
+    settings,
+    grids,
+    accuracy_record,
+    boost,
+    boost_k_min,
+    boost_k_max,
+    boost_z_max,
+    include_background,
+    include_unlogged_power,
+    overrides,
+):
+    """Compute the shared CAMB power, distance and growth tables."""
+    settings, grids = _resolve_settings(settings, grids, overrides)
+    w, w0pwa = _resolve_dark_energy(w, w0pwa, wa)
+    omegam = _finite_real(omegam, "omegam")
+    omegab = _finite_real(omegab, "omegab")
+    H0 = _finite_real(H0, "H0")
+    ns = _finite_real(ns, "ns")
+    As_1e9 = _finite_real(As_1e9, "As_1e9")
+    mnu = _finite_real(mnu, "mnu")
+    tau = _finite_real(settings.tau, "tau")
+    n_eff = _finite_real(settings.n_eff, "n_eff")
+    growth_k = _finite_real(settings.growth_k, "growth_k")
+    k_eta_fac = _finite_real(settings.k_eta_fac, "k_eta_fac")
+    lens_k_eta_reference = _finite_real(
+        settings.lens_k_eta_reference, "lens_k_eta_reference",
+    )
+    lmax = _integer(settings.lmax, "lmax", 2)
+    lens_margin = _integer(settings.lens_margin, "lens_margin", 0)
+    num_massive_neutrinos = _integer(
+        settings.num_massive_neutrinos, "num_massive_neutrinos", 0,
+    )
+    if lmax + lens_margin > 2**31 - 1:
+        raise ValueError("lmax + lens_margin exceeds the signed int. Reduce the counts.")
+    if n_eff < 0.0 or growth_k <= 0.0 or k_eta_fac <= 0.0 or lens_k_eta_reference <= 0.0:
+        raise ValueError(
+            "Require n_eff >= 0 and positive growth_k, k_eta_fac and "
+            "lens_k_eta_reference. Correct the CAMB settings."
+        )
+    if mnu > 0.0 and (num_massive_neutrinos == 0 or n_eff == 0.0):
+        raise ValueError(
+            "Positive mnu requires positive n_eff and num_massive_neutrinos. "
+            "Supply consistent neutrino settings."
+        )
+    for name in ("explicit_accuracy", "want_cls"):
+        value = getattr(settings, name)
+        if not isinstance(value, (bool, np.bool_)):
+            raise ValueError(f"{name}={value!r}. Supply a Boolean.")
+    halofit_version = settings.halofit_version
+    if not isinstance(halofit_version, str) or not halofit_version:
+        raise ValueError("halofit_version must name a CAMB nonlinear model. Supply text.")
+    explicit_accuracy = settings.explicit_accuracy
+    non_linear_emul = settings.non_linear_emul
+    if include_unlogged_power and (non_linear_emul != 2 or boost is not None):
+        raise ValueError("Unlogged powers require CAMB nonlinear mode without a boost.")
+    lens_potential_accuracy = _finite_real(
+        settings.lens_potential_accuracy, "lens_potential_accuracy",
+    )
+    AccuracyBoost = _finite_real(settings.AccuracyBoost, "AccuracyBoost")
+    CAMBAccuracyBoost = _finite_real(settings.CAMBAccuracyBoost, "CAMBAccuracyBoost")
+    lAccuracyBoost = _finite_real(settings.lAccuracyBoost, "lAccuracyBoost")
+    CLAccuracyBoost = _finite_real(settings.CLAccuracyBoost, "CLAccuracyBoost")
+    kmax = _finite_real(settings.kmax, "kmax")
+    camb_grid_reference_boost = _finite_real(
+        settings.camb_grid_reference_boost, "camb_grid_reference_boost",
+    )
+    k_per_logint = _integer(settings.k_per_logint, "k_per_logint", 0)
+    pk_z_refinement = _integer(settings.pk_z_refinement, "pk_z_refinement", 1)
     if not 0 < omegab < omegam:
         raise ValueError(
-            f"Matter densities omegab={omegab!r}, omegam={omegam!r}; require "
+            f"Matter densities omegab={omegab!r}, omegam={omegam!r}. Require "
             "0 < omegab < omegam. Correct the cosmology input."
         )
     for label, value in (("H0", H0), ("ns", ns), ("As_1e9", As_1e9)):
         if value <= 0:
             raise ValueError(
-                f"Invalid {label}={value!r}; require a positive value. "
+                f"Invalid {label}={value!r}. Require a positive value. "
                 "Correct the cosmology input."
             )
+    if H0 < 1.0:
+        raise ValueError(f"H0={H0}. Supply at least 1 km/s/Mpc.")
     if tau < 0:
         raise ValueError("The optical depth tau must be nonnegative.")
     if mnu < 0:
         raise ValueError(
-            f"Invalid mnu={mnu!r}; require nonnegative neutrino mass. "
+            f"Invalid mnu={mnu!r}. Require nonnegative neutrino mass. "
             "Correct the cosmology input."
         )
-    if (isinstance(lens_potential_accuracy, bool)
-            or not isinstance(lens_potential_accuracy, Real)
-            or not np.isfinite(lens_potential_accuracy)
-            or lens_potential_accuracy < 0):
+    if lens_potential_accuracy < 0:
         raise ValueError(
-            f"Invalid lens_potential_accuracy={lens_potential_accuracy!r}; "
-            "require a finite nonnegative value. Correct the CAMB setting."
+            f"Invalid lens_potential_accuracy={lens_potential_accuracy!r}. "
+            "Require a finite nonnegative value. Correct the CAMB setting."
         )
     if (isinstance(non_linear_emul, bool) or not isinstance(non_linear_emul, Integral)
             or non_linear_emul not in (1, 2)):
@@ -278,25 +1094,14 @@ def get_camb_cosmology(
         ("lAccuracyBoost", lAccuracyBoost),
         ("CLAccuracyBoost", CLAccuracyBoost),
         ("kmax", kmax),
-        ("k_per_logint", k_per_logint),
         ("camb_grid_reference_boost", camb_grid_reference_boost),
     ):
-        if (isinstance(value, bool) or not isinstance(value, Real)
-                or not np.isfinite(value) or 0 >= value):
+        if 0 >= value:
             raise ValueError(f"Invalid {label}={value!r}. Use a positive finite value.")
-    if int(k_per_logint) != k_per_logint:
-        raise ValueError(f"k_per_logint={k_per_logint}. Use a whole number of samples.")
-    k_per_logint = int(k_per_logint)
-    if (isinstance(pk_z_refinement, bool) or not isinstance(pk_z_refinement, Real)
-            or not np.isfinite(pk_z_refinement) or 1 > pk_z_refinement
-            or int(pk_z_refinement) != pk_z_refinement):
-        raise ValueError(
-            f"pk_z_refinement = {pk_z_refinement}; choose a positive integer.",
-        )
     if accuracy_record is not None:
         if type(accuracy_record) is not dict or accuracy_record:
             raise ValueError(
-                "accuracy_record must be a fresh empty dict; pass {} to "
+                "accuracy_record must be a fresh empty dict. Pass {} to "
                 "record the CAMB settings from results.Params."
             )
     # Checking the controls is independent of whether the notebook saves them.
@@ -306,26 +1111,35 @@ def get_camb_cosmology(
             "lAccuracyBoost": lAccuracyBoost,
             "k_per_logint": k_per_logint,
             "kmax": kmax,
-            "nnu": 3.046,
+            "nnu": n_eff,
             "halofit_version": halofit_version,
-            "max_eta_k": max(400.0, 18000.0 * lens_potential_accuracy),
+            "max_eta_k": max(
+                (lmax + lens_margin) * k_eta_fac,
+                lens_k_eta_reference * lens_potential_accuracy,
+            ),
         }
 
     h = H0/100.0
     As = 1e-9*As_1e9
     wa = w0pwa - w
-    omegabh2 = omegab*h**2
-    # Massive-neutrino share at N_eff=3.046, in omega_nu h^2.
-    neutrino_h2 = (mnu*(3.046/3)**0.75)/94.0708
-    omegach2 = (omegam - omegab)*h**2 - neutrino_h2
-    if not np.isfinite(omegach2) or omegach2 <= 0:
+    try:
+        omegabh2 = omegab*h**2
+        # Massive-neutrino share at the specified N_eff, in omega_nu h^2.
+        neutrino_h2 = (mnu*(n_eff/3)**0.75)/94.0708
+        omegach2 = (omegam - omegab)*h**2 - neutrino_h2
+    except OverflowError as exc:
         raise ValueError(
-            f"Cold-matter density omega_c h^2={omegach2!r}; require a positive "
+            f"H0={H0} or densities produce overflowing physical densities. "
+            "Supply finite physical density parameters."
+        ) from exc
+    if not np.isfinite(omegabh2) or not np.isfinite(omegach2) or omegach2 <= 0:
+        raise ValueError(
+            f"Cold-matter density omega_c h^2={omegach2!r}. Require a positive "
             "finite value. Reduce mnu or increase omegam."
         )
 
     # the overall boost hands one third of its excess over 1 to the
-    # CAMB side (AccuracyBoost = 4 doubles it); the CAMB-side settings
+    # CAMB side (AccuracyBoost = 4 doubles it). the CAMB-side settings
     # then scale together
     if explicit_accuracy:
         if 1.0 != AccuracyBoost:
@@ -335,120 +1149,134 @@ def get_camb_cosmology(
         CAMBAccuracyBoost = CAMBAccuracyBoost*(1.0 + (AccuracyBoost-1.0)/3.0)
         lens_potential_accuracy = lens_potential_accuracy*CAMBAccuracyBoost
         grid_boost_delta = CAMBAccuracyBoost - camb_grid_reference_boost
+        if not np.isfinite(30*grid_boost_delta):
+            raise ValueError("Scaled CAMB grid boost overflows. Reduce AccuracyBoost.")
         kmax = kmax*(1.0 + 3*grid_boost_delta)
-        k_per_logint = int(k_per_logint) + int(30*grid_boost_delta)
+        if k_per_logint > 0:
+            k_per_logint = int(k_per_logint) + int(30*grid_boost_delta)
+            if not 1 <= k_per_logint <= 2**31 - 1:
+                raise ValueError(
+                    f"Scaled k_per_logint={k_per_logint}. Choose a positive "
+                    "integer sampling count within the signed int range."
+                )
         table_boost = CAMBAccuracyBoost
-        if 0 >= kmax or not np.isfinite(kmax) or 1 > k_per_logint:
+        if 0 >= kmax or not np.isfinite(kmax):
             raise ValueError(
                 f"Scaled CAMB grid has kmax={kmax} and k_per_logint={k_per_logint}. "
                 "Increase CAMBAccuracyBoost or supply positive explicit settings."
             )
 
-    if table_boost < 0.4:
+    if not np.isfinite(lens_potential_accuracy):
+        raise ValueError("Scaled lens_potential_accuracy overflows. Reduce the boost.")
+    if table_boost < 0.4 or not np.isfinite(table_boost):
         raise ValueError(
-            f"CosmoLike table boost={table_boost!r}; require at least 0.4 "
+            f"CosmoLike table boost={table_boost!r}. Require at least 0.4 "
             "for the redshift and k grids. Increase the accuracy boost."
         )
 
-    # Import only after validation so the notebook can first select its CAMB build.
-    import camb
-    from camb import model
-
-    # the interpolators extrapolate P(k) beyond kmax up to extrap_kmax
-    # (1/Mpc), past the end of the k table at 10^2 = 100/Mpc
-    extrap_kmax=2.5e2*table_boost
-
-    # Distance and growth need a uniform grid through the galaxy kernels.
-    # Scale the interval count with redshift to preserve the low-z spacing.
-    # The other two blocks cover the high-z tail and recombination.
-    tmp=int(1000 + 250*table_boost)
-    intervals_per_three = max(100, int(0.80 * tmp))
-    dense_intervals = int(np.ceil(5.0 * intervals_per_three / 3.0))
-    z_interp_1D = np.concatenate(
-        (
-            np.linspace(
-                0.0,
-                5.0,
-                dense_intervals,
-                endpoint=False,
-            ),
-            np.linspace(
-                5.0,
-                50.1,
-                max(100,int(0.40*tmp)),
-                endpoint=False,
-            ),
-            np.linspace(
-                1070,
-                1100,
-                max(50,int(0.10*tmp)),
-            ),
-        ),
-        axis=0,
-    )
-    len_z_interp_1D = len(z_interp_1D)
-
-    # CosmoLike interpolates ln P linearly in z. Keep dz = 1/(35 m)
-    # through the galaxy kernels up to z = 5. The second block covers
-    # the high-redshift tail up to 49.99, inside the emulator range.
-    #
-    # Each doubling of m retains every old node. The dyadic boost
-    # (capped at 16) and pk_z_refinement multiply the interval counts
-    # in both blocks, giving 175 m + 34 m + 1 nodes in total.
-    m = int(min(2**np.ceil(np.log2(max(1.0, CLAccuracyBoost*AccuracyBoost))), 16))
-    m = m*int(pk_z_refinement)
-    z_interp_2D = np.concatenate(
-        (
-            np.linspace(
-                0,
-                5.0,
-                175*m,
-                endpoint=False,
-            ),
-            np.linspace(
-                5.0,
-                49.99,
-                34*m + 1,
-            ),
-        ),
-        axis=0,
+    power_boost = CLAccuracyBoost*AccuracyBoost
+    if not np.isfinite(power_boost):
+        raise ValueError("Scaled power grid boost overflows. Reduce the boost factors.")
+    (
+        z_interp_1D,
+        z_interp_2D,
+        z_interp_2D_camb,
+        z_growth,
+    ) = _build_redshift_grids(
+        grids=grids,
+        table_boost=table_boost,
+        power_boost=power_boost,
+        pk_z_refinement=pk_z_refinement,
     )
     len_z_interp_2D = len(z_interp_2D)
 
-    # Request 210 CAMB redshifts with dz = 1/35 up to z = 5. This
-    # matches the internal grid at m = 1. Increasing m refines the
-    # internal grid without requesting extra redshifts from CAMB.
-    z_interp_2D_camb = np.concatenate(
-        (
-            np.linspace(
-                0,
-                5.0,
-                175,
-                endpoint=False,
-            ),
-            np.linspace(
-                5.0,
-                49.99,
-                35,
-            ),
-        ),
-        axis=0,
+    # Preserve the physical-k grid for the default evaluation and shift only
+    # its output coordinate. An explicit grid already uses h/Mpc.
+    log10h = np.log10(H0/100.)
+    if grids.log10k_2D is None:
+        node_count = (
+            grids.k_base_nodes + grids.k_boost_nodes*CLAccuracyBoost*AccuracyBoost
+        )
+        if not np.isfinite(node_count) or not 5 <= node_count <= 2**31 - 1:
+            raise ValueError(
+                f"k grid node count {node_count}. Reduce the boost or counts."
+            )
+        if int(node_count) * len_z_interp_2D > 2**31 - 1:
+            raise ValueError(
+                "Power-table size exceeds the native int. Reduce the counts."
+            )
+        log10k_mpc = np.linspace(
+            grids.log10k_min_mpc,
+            grids.log10k_max_mpc,
+            int(node_count),
+        )
+        log10k_interp_2D = log10k_mpc - log10h
+        with np.errstate(over="ignore", under="ignore"):
+            k_grid = np.power(10.0, log10k_mpc)
+    else:
+        log10k_interp_2D = grids.log10k_2D.copy()
+        with np.errstate(over="ignore", under="ignore"):
+            k_grid = np.power(10.0, log10k_interp_2D) * h
+    with np.errstate(over="ignore", under="ignore"):
+        k_grid_hmpc = 10**log10k_interp_2D
+    len_log10k_interp_2D = len(log10k_interp_2D)
+    if len_z_interp_2D * len_log10k_interp_2D > 2**31 - 1:
+        raise ValueError("Power-table size exceeds the native int. Reduce the counts.")
+    for axis in (k_grid, k_grid_hmpc):
+        if (not np.all(np.isfinite(axis)) or np.any(axis <= 0.0)
+                or np.any(np.diff(axis) <= 0.0)):
+            raise ValueError(
+                "log10k_2D produces nonfinite, nonpositive or repeated k nodes. "
+                "Correct the range or spacing."
+            )
+    if not grids.allow_narrow_k_range and (
+        log10k_interp_2D[0] > -4.99 - log10h + 1.e-12
+        or log10k_interp_2D[-1] < 2.0 - log10h - 1.e-12
+    ):
+        raise ValueError(
+            f"log10k_2D spans [{log10k_interp_2D[0]}, {log10k_interp_2D[-1]}]. "
+            "Require the default physical-k range from 10^-4.99 to 100 1/Mpc. "
+            "Supply log10(k [h/Mpc]) or set allow_narrow_k_range=True."
+        )
+    if settings.extrap_kmax is None:
+        extrap_kmax = 2.5e2*table_boost
+        if grids.log10k_2D is not None:
+            extrap_kmax = max(extrap_kmax, 1.01*k_grid[-1])
+    else:
+        extrap_kmax = _finite_real(settings.extrap_kmax, "extrap_kmax")
+    if not np.isfinite(extrap_kmax) or extrap_kmax < max(k_grid[-1], growth_k):
+        raise ValueError(
+            f"extrap_kmax={extrap_kmax}. Extend to cover the last physical k "
+            f"node {k_grid[-1]} and growth_k={growth_k}."
+        )
+    boost_selection = _boost_selection(
+        boost=boost,
+        k=k_grid_hmpc,
+        z=z_interp_2D,
+        k_min=boost_k_min,
+        k_max=boost_k_max,
+        z_max=boost_z_max,
+        non_linear_emul=non_linear_emul,
     )
 
-    # log10 of k in 1/Mpc (CAMB's units while the tables are filled);
-    # shifted to h/Mpc once the tables are evaluated
-    log10k_interp_2D = np.linspace(
-        -4.99,
-        2.0,
-        int(1250+250*CLAccuracyBoost*AccuracyBoost),
-    )
-    len_log10k_interp_2D = len(log10k_interp_2D)
+    try:
+        import camb
+        from camb import model
+        _check_camb_version(getattr(camb, "__version__", None))
+    except ModuleNotFoundError as exc:
+        if exc.name in ("camb", "packaging"):
+            raise ModuleNotFoundError(
+                f"Missing {exc.name} for CAMB calculation. "
+                "Install 'cosmolike-core[camb]' with pip.",
+                name=exc.name,
+            ) from exc
+        raise
 
     # only P(k), distances and the growth factor are read from this
     # run: lmax = 10 keeps the CMB part minimal and tau (reionization)
     # enters none of them. nnu = standard_neutrino_neff = 3.046 (all
     # standard neutrinos, no extra radiation) with one massive state is the
-    # neutrino content omegach2 assumes; CAMB converts mnu with its
+    # neutrino content omegach2 assumes. CAMB converts mnu with its
     # own constants, so pars.omnuh2 differs slightly from that share
     pars = camb.set_params(
         H0=H0,
@@ -460,12 +1288,12 @@ def get_camb_cosmology(
         As=As,
         ns=ns,
         halofit_version=halofit_version,
-        lmax=10,
+        lmax=lmax,
         AccuracyBoost=CAMBAccuracyBoost,
         lens_potential_accuracy=lens_potential_accuracy,
-        num_massive_neutrinos=1,
-        nnu=3.046,
-        standard_neutrino_neff=3.046,
+        num_massive_neutrinos=num_massive_neutrinos,
+        nnu=n_eff,
+        standard_neutrino_neff=n_eff,
         accurate_massive_neutrino_transfers=False,
         neutrino_hierarchy="degenerate",
         MassiveNuMethod="Nu_best",
@@ -480,11 +1308,12 @@ def get_camb_cosmology(
         lSampleBoost=1.0,
         lAccuracyBoost=lAccuracyBoost,
         DoLateRadTruncation=True,
-        lens_margin=150,
-        k_eta_fac=2.5,
-        lens_k_eta_reference=18000.0,
+        lens_margin=lens_margin,
+        k_eta_fac=k_eta_fac,
+        lens_k_eta_reference=lens_k_eta_reference,
         k_per_logint=k_per_logint,
-        kmax = kmax,
+        kmax=kmax,
+        WantCls=settings.want_cls,
     )
     # PPF dark-energy perturbations stay stable when w(a) crosses -1
     pars.set_dark_energy(
@@ -519,11 +1348,9 @@ def get_camb_cosmology(
                 expected=expected_settings,
                 source="results.Params",
             )
-        if accuracy_record is not None:
-            accuracy_record.update(resolved_settings)
 
     # hubble_units=False and k_hunit=False: the interpolators take k
-    # in 1/Mpc and return P in Mpc^3; the h conversions happen when
+    # in 1/Mpc and return P in Mpc^3. the h conversions happen when
     # the tables are filled
     PKL  = results.get_matter_power_interpolator(
         var1="delta_tot",
@@ -553,101 +1380,49 @@ def get_camb_cosmology(
     )
 
     # PKL.P(z, k) evaluates the interpolator on the full z x k grid at
-    # once and returns a 2D table; flatten(order='F') serializes it
+    # once and returns a 2D table. flatten(order='F') serializes it
     # column by column (Fortran order), the memory layout the compiled
     # interface expects. The added log((H0/100)^3) converts P(k) from
     # Mpc^3 to (Mpc/h)^3.
-    lnPL = np.log(PKL.P(z_interp_2D,np.power(10.0, log10k_interp_2D)).flatten(order='F')) + np.log(
+    lnPL = np.log(PKL.P(z_interp_2D, k_grid).flatten(order="F")) + np.log(
         (H0/100.0)**3,
     )
-    # the same grid, layout and units for P_cb
-    k_grid = np.power(10.0, log10k_interp_2D)
-    lnPL_cb = np.log(PKL_cb.P(z_interp_2D, k_grid).flatten(order='F'))
+    lnPL_cb = np.log(PKL_cb.P(z_interp_2D, k_grid).flatten(order="F"))
     lnPL_cb = lnPL_cb + np.log((H0/100.0)**3)
+    nonlinear_power = PKNL.P(z_interp_2D, k_grid)
+    lnPNL = np.log(nonlinear_power.flatten(order="F")) + np.log((H0/100.0)**3)
+    if not include_unlogged_power:
+        del nonlinear_power
 
     if 1 == non_linear_emul:
-        # imported only on this branch: EuclidEmulator2 prints a
-        # warning banner at import time, and the halofit-only branch
-        # should not pay it
-        import euclidemu2
-        from scipy.interpolate import interp1d
         params = {
-            'Omm'  : omegam,
-            'As'   : As,
-            'Omb'  : omegab,
-            'ns'   : ns,
-            'h'    : H0/100.,
-            'mnu'  : mnu,
-            'w'    : w,
-            'wa'   : wa,
+            "Omm": omegam,
+            "As": As,
+            "Omb": omegab,
+            "ns": ns,
+            "h": H0/100.,
+            "mnu": mnu,
+            "w": w,
+            "wa": wa,
         }
-        # Use z_interp_2D < 10 as a boolean mask to select just the
-        # grid points in the redshift range where EE2 was trained.
-        # Retain those grid nodes and request the boost on as many k nodes
-        # as the table, from 10^-2.0589 = 8.73e-3 to
-        # 10^0.973 = 9.40 h/Mpc
-        kbt, tmp_bt = euclidemu2.get_boost(
-            params,
-            z_interp_2D[10.0 > z_interp_2D],
-            10**np.linspace(
-                -2.0589,
-                0.973,
-                len_log10k_interp_2D,
-            ),
+        iz = np.flatnonzero(10.0 > z_interp_2D)
+        ik = np.arange(len_log10k_interp_2D)
+        ln_boost = _euclidemu2_ln_boost(params, z_interp_2D[iz], log10k_interp_2D)
+    elif boost_selection is not None:
+        ik, iz = boost_selection
+        ln_boost = _user_ln_boost(boost, k_grid_hmpc[ik], z_interp_2D[iz])
+        _warn_splice(lnPL, lnPNL, k_grid_hmpc, z_interp_2D, ik, iz, ln_boost)
+
+    if 1 == non_linear_emul or boost_selection is not None:
+        lnPNL = _apply_ln_boost(
+            lnPL,
+            lnPNL,
+            len_z_interp_2D,
+            len_log10k_interp_2D,
+            ik,
+            iz,
+            ln_boost,
         )
-        bt = np.array(tmp_bt, dtype='float64')
-        # interp1d builds a function that linearly interpolates
-        # ln(boost) in log10(k), extrapolating linearly beyond the EE2
-        # nodes; calling it on the shifted grid resamples ln(boost)
-        # onto the table's k nodes in h/Mpc
-        tmp = interp1d(
-            np.log10(kbt),
-            np.log(bt),
-            axis=1,
-            kind='linear',
-            fill_value='extrapolate',
-            assume_sorted=True,
-        )(log10k_interp_2D-np.log10(H0/100.)) #h/Mpc
-        # boolean-mask assignment: every column whose k (in h/Mpc)
-        # sits below EE2's trained range gets ln(boost) = 0, a boost
-        # of 1, so the nonlinear spectrum equals the linear one there
-        # Keep the exact low-k switch; 10**-2.0589 is only its rounded grid end.
-        ee2_low_k_hmpc = 8.73e-3
-        k_table_hmpc = 10**(log10k_interp_2D-np.log10(H0/100))
-        tmp[:,ee2_low_k_hmpc > k_table_hmpc] = 0.0
-        lnbt = np.zeros((len_z_interp_2D, len_log10k_interp_2D))
-        lnbt[10.0 > z_interp_2D, :] = tmp
-        # halofit on every redshift first
-        lnPNL = np.log(
-            PKNL.P(z_interp_2D, np.power(10.0, log10k_interp_2D)).flatten(order='F'),
-        ) + np.log((H0/100.0)**3)
-        # on z < 10.0, replace it with the linear spectrum times the
-        # EE2 boost. np.where(cond, a, b) picks a where cond is True
-        # and b where it is False, row by row: the (z < 10)[:, None]
-        # adds a length-1 axis so the z condition broadcasts across
-        # every k column of the reshaped tables
-        lnPNL = np.where(
-            (10 > z_interp_2D)[:,None],
-            lnPL.reshape(
-                len_z_interp_2D,
-                len_log10k_interp_2D,
-                order='F',
-            ) + lnbt,
-            lnPNL.reshape(
-                len_z_interp_2D,
-                len_log10k_interp_2D,
-                order='F',
-            ),
-        ).ravel(
-            order='F',
-        )
-    elif 2 == non_linear_emul:
-        lnPNL = np.log(
-            PKNL.P(z_interp_2D, np.power(10.0, log10k_interp_2D)).flatten(order='F'),
-        ) + np.log((H0/100.0)**3)
-    # only after the tables were evaluated (k in 1/Mpc): shift the k
-    # grid to h/Mpc
-    log10k_interp_2D = log10k_interp_2D - np.log10(H0/100.)
 
     # growth factor G(z) = D_*(z) (1 + z), with
     # D_*(z) = sqrt(P(k_*, z)/P(k_*, 0)) read off the total-matter
@@ -665,28 +1440,28 @@ def get_camb_cosmology(
     # read the separate P_cb table instead of rescaling this one.
     #
     # The table is sampled on the dense 1D grid, cut where the 2D grid
-    # (the z range of PKL) ends. Cosmolike reads G linearly in z; on the
+    # (the z range of PKL) ends. Cosmolike reads G linearly in z. on the
     # 2D grid (dz ~ 0.03) that read would miss D by up to 9e-5 and the
     # growth rate (the slope of the table) by 1%. PKL is a spline in z
     # through CAMB's transfer redshifts, so the extra nodes ask CAMB for
     # no extra redshifts.
-    z_growth = z_interp_1D[z_interp_1D <= z_interp_2D[-1]]
-    power_ratio = PKL.P(z_growth, 0.05)/PKL.P(0, 0.05)
-    G_growth = np.sqrt(power_ratio)*(1 + z_growth)
+    power_ratio = PKL.P(z_growth, growth_k)/PKL.P(0, growth_k)
+    growth = np.sqrt(power_ratio)
+    G_growth = growth*(1 + z_growth)
     # the table is divided by G at the last 2D node (z = 49.99), just
-    # above the last z_growth node; cosmolike divides by G(z = 0) on
+    # above the last z_growth node. cosmolike divides by G(z = 0) on
     # its side, so D(z = 0) = 1 whatever this constant is
     z_norm = z_interp_2D[-1]
-    power_ratio_norm = PKL.P(z_norm, 0.05)/PKL.P(0, 0.05)
+    power_ratio_norm = PKL.P(z_norm, growth_k)/PKL.P(0, growth_k)
     G_growth = G_growth/(np.sqrt(power_ratio_norm)*(1 + z_norm))
 
-    # CAMB returns Mpc; multiplying by h gives Mpc/h
+    # CAMB returns Mpc. multiplying by h gives Mpc/h
     chi = results.comoving_radial_distance(z_interp_1D) * (H0/100.)
 
     # omega_nu h^2 as CAMB set it from mnu (one massive state)
     omegan2 = float(pars.omnuh2)
 
-    return (
+    values = (
         log10k_interp_2D,
         z_interp_2D,
         lnPL,
@@ -698,3 +1473,38 @@ def get_camb_cosmology(
         omegan2,
         lnPL_cb,
     )
+
+    if not include_background:
+        if accuracy_record is not None:
+            accuracy_record.update(resolved_settings)
+        return values
+
+    dz_dchi = results.hubble_parameter(z_interp_1D) / (299792.458 * h)
+    omega_m_z = np.zeros_like(z_interp_1D)
+    for species in ("baryon", "cdm", "nu"):
+        omega_m_z += results.get_Omega(species, z_interp_1D)
+
+    unlogged_power = None
+    if include_unlogged_power:
+        # The three-point constructor consumes P rather than ln P, and D
+        # normalized at the first distance node rather than G.
+        growth_power = PKL.P(z_growth, growth_k)
+        unlogged_power = dict(
+            p_linear0=PKL.P(0.0, k_grid) * h**3,
+            p_nonlinear=nonlinear_power * h**3,
+            growth=np.sqrt(growth_power / growth_power[0]),
+        )
+    run = CambRun(
+        omegam=omegam,
+        omegab=omegab,
+        H0=H0,
+        tables=dict(zip(_CAMB_TABLE_KEYS, values, strict=True)),
+        dz_dchi=dz_dchi,
+        omega_m_z=omega_m_z,
+        sigma8=float(results.get_sigma8_0()),
+        allow_narrow_k_range=grids.allow_narrow_k_range,
+        _unlogged_power=unlogged_power,
+    )
+    if accuracy_record is not None:
+        accuracy_record.update(resolved_settings)
+    return run
