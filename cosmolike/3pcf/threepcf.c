@@ -1512,8 +1512,6 @@ void reset_threepcf_core_bridge(void)
 // C++ interface does not call them.
 //
 // Deliberate differences, each tied to machinery the bridge never reads:
-//   - set_growth leaves the growth-rate row f at zero (f_growth in
-//     cosmo3D.c reads that row; no bridge path calls it);
 //   - set_source_sample runs no nz_source_photoz warm-up
 //     (redshift_spline.c);
 //   - no OpenMP fill loops: these tables install once per model, and
@@ -1628,14 +1626,15 @@ void threepcf_core_set_growth(
 {
   if (NULL == z
       || NULL == G
-      || n < 5) {
+      || n < GROWTH_STENCIL_WIDTH
+      || n > INT_MAX/2) {
     log_fatal("threepcf bridge: set_growth needs matching z and G "
-              "arrays with at least five nodes");
+              "arrays with 5 to INT_MAX/2 nodes");
     exit(1);
   }
   for (int i=0; i<n; i++) {
-    if (!(isfinite(z[i]) && isfinite(G[i]))) {
-      log_fatal("threepcf bridge: growth table must be finite");
+    if (!isfinite(z[i]) || !isfinite(G[i]) || !(G[i] > 0.0)) {
+      log_fatal("threepcf bridge: growth table must be finite with G > 0");
       exit(1);
     }
   }
@@ -1646,7 +1645,8 @@ void threepcf_core_set_growth(
   else {
     for (int i=0; i<n; i++) {
       if (fdiff(cosmology.G[0][i], z[i]) ||
-          fdiff(cosmology.G[1][i], G[i])) {
+          fdiff(cosmology.G[1][i], G[i]) ||
+          !isfinite(cosmology.G[2][i])) {
         cache_update = 1;
         break;
       }
@@ -1664,10 +1664,12 @@ void threepcf_core_set_growth(
     for (int i=0; i<n; i++) {
       cosmology.G[0][i] = z[i];
       cosmology.G[1][i] = G[i];
-      // row 2 (the growth rate f from set_growth's five-point
-      // stencil) stays zero: its reader is cosmo3D.c's f_growth,
-      // which no bridge path calls, and the bridge reads rows 0-1
-      cosmology.G[2][i] = 0.0;
+    }
+
+    // Each derivative needs its neighbors in the completed growth table.
+    for (int i=0; i<n; i++) {
+      cosmology.G[2][i] =
+          growth_rate_stencil_node(cosmology.G[0], cosmology.G[1], n, i);
     }
     cosmology.random = cosmolike_next_tag();
   }

@@ -472,6 +472,66 @@ double norm_growfac(
 }
 
 // ---------------------------------------------------------------------------
+// Growth rate at a table node, including the ends and spacing changes.
+// Both setters install the complete z and G rows before taking derivatives.
+// ---------------------------------------------------------------------------
+double growth_rate_stencil_node(
+    const double* zgrid, // increasing redshifts [n]
+    const double* ggrid, // positive G = D/a [n]
+    const int n,         // at least five grid nodes
+    const int i          // node at which to evaluate f
+  )
+{
+  const int stencil_width = GROWTH_STENCIL_WIDTH;
+
+  // first node of the window: two nodes below i when possible,
+  // slid inward at the two ends of the table
+  int first = i - 2;
+  if (first < 0) {
+    first = 0;
+  }
+  if (first > n - stencil_width) {
+    first = n - stencil_width;
+  }
+  const double zi = zgrid[i];
+
+  // dG/dz at z_i = sum over the window of weight(node) * G(node),
+  // where weight(node) is the derivative at z_i of the Lagrange
+  // basis polynomial that equals 1 at that node and 0 at the other
+  // four.
+  //
+  // Differentiating that product of four linear factors
+  // (z - z_other)/(z_node - z_other) gives a sum of four terms,
+  // each with one factor differentiated (1/(z_node - z_skip)) and
+  // the other three evaluated at z_i.
+  double dGdz = 0.0;
+  for (int node=first; node<first+stencil_width; node++) {
+    // weight(node): one term per differentiated factor (skip)
+    double weight = 0.0;
+    for (int skip=first; skip<first+stencil_width; skip++) {
+      if (skip == node) {
+        continue;
+      }
+      double term = 1.0/(zgrid[node] - zgrid[skip]);
+      for (int other=first; other<first+stencil_width; other++) {
+        if (other == node) {
+          continue;
+        }
+        if (other == skip) {
+          continue;
+        }
+        term *= (zi - zgrid[other])/(zgrid[node] - zgrid[other]);
+      }
+      weight += term;
+    }
+    dGdz += weight*ggrid[node];
+  }
+
+  // row 2: f = 1 - (1+z) (dG/dz)/G at node i
+  return 1.0 - (1.0 + zi)*dGdz/ggrid[i];
+}
+
+// ---------------------------------------------------------------------------
 // Logarithmic growth rate f(z) = dlnD/dlna for D = G*a (note the argument
 // is z, not a), by linear interpolation of row 2 of the cosmology.G table:
 //

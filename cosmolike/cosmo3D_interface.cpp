@@ -332,7 +332,7 @@ void set_growth(
   static constexpr std::string_view fname = "set_growth"sv;
   // number of nodes in the window of the five-point stencil that gives
   // the growth rate f (row 2 of cosmology.G, filled below)
-  static constexpr int stencil_width = 5;
+  static constexpr int stencil_width = GROWTH_STENCIL_WIDTH;
   debug("{}: {}", fname, errbegins);
   if (io_z.size() != io_G.size() || io_z.size() > INT_MAX) [[unlikely]] {
     critical(size_mismatch, fname, incompatible_size, io_z.size(), io_G.size());
@@ -362,7 +362,8 @@ void set_growth(
   else {
     for (int i=0; i<Ntable.G_nz; i++) {
       if (fdiff(cosmology.G[0][i], io_z[i]) ||
-          fdiff(cosmology.G[1][i], io_G[i])) {
+          fdiff(cosmology.G[1][i], io_G[i]) ||
+          !std::isfinite(cosmology.G[2][i])) {
         cache_update = 1;
         break;
       }
@@ -452,51 +453,8 @@ void set_growth(
     const double* ggrid = cosmology.G[1];
     #pragma omp parallel for schedule(static)
     for (int i=0; i<Ntable.G_nz; i++) {
-      // first node of the window: two nodes below i when possible,
-      // slid inward at the two ends of the table
-      int first = i - 2;
-      if (first < 0) {
-        first = 0;
-      }
-      if (first > Ntable.G_nz - stencil_width) {
-        first = Ntable.G_nz - stencil_width;
-      }
-      const double zi = zgrid[i];
-
-      // dG/dz at z_i = sum over the window of weight(node) * G(node),
-      // where weight(node) is the derivative at z_i of the Lagrange
-      // basis polynomial that equals 1 at that node and 0 at the other
-      // four.
-      //
-      // Differentiating that product of four linear factors
-      // (z - z_other)/(z_node - z_other) gives a sum of four terms,
-      // each with one factor differentiated (1/(z_node - z_skip)) and
-      // the other three evaluated at z_i.
-      double dGdz = 0.0;
-      for (int node=first; node<first+stencil_width; node++) {
-        // weight(node): one term per differentiated factor (skip)
-        double weight = 0.0;
-        for (int skip=first; skip<first+stencil_width; skip++) {
-          if (skip == node) {
-            continue;
-          }
-          double term = 1.0/(zgrid[node] - zgrid[skip]);
-          for (int other=first; other<first+stencil_width; other++) {
-            if (other == node) {
-              continue;
-            }
-            if (other == skip) {
-              continue;
-            }
-            term *= (zi - zgrid[other])/(zgrid[node] - zgrid[other]);
-          }
-          weight += term;
-        }
-        dGdz += weight*ggrid[node];
-      }
-
-      // row 2: f = 1 - (1+z) (dG/dz)/G at node i
-      cosmology.G[2][i] = 1.0 - (1.0 + zi)*dGdz/ggrid[i];
+      cosmology.G[2][i] =
+          growth_rate_stencil_node(zgrid, ggrid, Ntable.G_nz, i);
     }
 
     // publish the new cosmology key only after all three rows are filled

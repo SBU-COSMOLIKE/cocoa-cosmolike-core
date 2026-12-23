@@ -69,6 +69,15 @@ double a_chi(const double io_chi);
 // it after every refill of the table
 void set_chi_bucket_index(void);
 
+// The two-point and three-point setters share the same growth-rate row.
+enum { GROWTH_STENCIL_WIDTH = 5 };
+double growth_rate_stencil_node(
+    const double* zgrid, // increasing redshifts [n]
+    const double* ggrid, // positive G = D/a [n]
+    const int n,         // at least five grid nodes
+    const int i          // node at which to evaluate f
+  );
+
 // linear matter power spectrum P_lin(k, a); k in (c/H0)^-1 units,
 // P in (c/H0)^3 units
 double p_lin(

@@ -346,8 +346,6 @@ void threepcf_core_set_distances(
 );
 
 // set_growth equivalent: G(z) with D = G * a on its redshift grid.
-// The growth-rate row the full core derives (set_growth's five-point
-// stencil) is left at zero: nothing in this module reads it.
 void threepcf_core_set_growth(
   const double* z, // redshift grid [n], at least five nodes
   const double* G, // growth G at z, D = G * a [n]
