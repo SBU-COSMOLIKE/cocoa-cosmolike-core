@@ -175,7 +175,7 @@ class MeanSettings:
         }
         for name, (lower, upper) in bounds.items():
             value = getattr(self, name)
-            if (isinstance(value, (bool, np.bool_)) or not isinstance(value, Real)
+            if (isinstance(value, (bool, np.bool_, np.timedelta64)) or not isinstance(value, Real)
                     or not np.isfinite(value) or not lower <= value <= upper):
                 raise ValueError(
                     f"{name}={value!r} is invalid. "
@@ -449,9 +449,9 @@ def roman_sample(
       Array [400, 9]: the cell centers z = 0.005, 0.015, ..., 3.995, then
       eight n(z) columns, each normalized to integrate to one.
     """
-    import cosmolike_core as cl
+    from ._analytic_nz import smail_tomographic_nz
 
-    return cl.analytic_nz.smail_tomographic_nz(
+    return smail_tomographic_nz(
         z_grid=np.arange(
             0.005,
             4.0,
@@ -1157,7 +1157,7 @@ def lssty1_inputs():
       dz_source, and shear calibration m per source bin. cov_radial and
       zmax set the covariance radial boost and its largest redshift.
     """
-    import cosmolike_core as cl
+    from ._analytic_nz import smail_tomographic_nz
 
     # The first column contains cell centers. Both distributions have
     # equal-width true-z cells and distinct photometric scatter.
@@ -1168,7 +1168,7 @@ def lssty1_inputs():
         3.5,
         0.005,
     )
-    lens = cl.analytic_nz.smail_tomographic_nz(
+    lens = smail_tomographic_nz(
         z_grid=z,
         z0=0.26,
         alpha=0.94,
@@ -1179,7 +1179,7 @@ def lssty1_inputs():
             6,
         ),
     )
-    sources = cl.analytic_nz.smail_tomographic_nz(
+    sources = smail_tomographic_nz(
         z_grid=z,
         z0=0.13,
         alpha=0.78,

@@ -2,6 +2,7 @@
 
 import ast
 import inspect
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -25,6 +26,15 @@ def test_explicit_probe_signatures_and_positional_slots():
         mock.w_theta(A1=[1, 0])
     with pytest.raises(TypeError):
         mock.xi(galaxy_bias_b1=[1])
+    signature = inspect.signature(mock.datavector)
+    assert signature.parameters["survey"].kind == inspect.Parameter.POSITIONAL_OR_KEYWORD
+    assert signature.parameters["survey"].default == "lssty1"
+    assert all(parameter.kind == inspect.Parameter.KEYWORD_ONLY
+               for name, parameter in signature.parameters.items() if name != "survey")
+    assert len(signature.parameters) == 26
+    assert not {"ntheta", "theta_min_arcmin", "theta_max_arcmin", "ell", "limber"} & set(signature.parameters)
+    for name in ("covariance", "fisher"):
+        assert inspect.signature(getattr(mock, name)).parameters["survey"].kind == inspect.Parameter.KEYWORD_ONLY
 
 
 @pytest.mark.parametrize("call, error", [
@@ -33,6 +43,8 @@ def test_explicit_probe_signatures_and_positional_slots():
     (lambda: mock.xi(theory="bad"), "theory"),
     (lambda: mock.xi(ntheta=0), "ntheta"),
     (lambda: mock.xi(theta_min_arcmin=0.), "theta_min_arcmin"),
+    (lambda: mock.xi(As_1e9=2.1e-9), "1e-9"),
+    (lambda: mock.xi(theta_max_arcmin=12000.), "theta_max_arcmin"),
     (lambda: mock.xi(survey="romanfourier"), "romanfourier"),
     (lambda: mock.xi(omegam=0.04, omegab=0.04), "positive cold matter"),
     (lambda: mock.xi(non_linear_emul=2.0), "non_linear_emul"),
@@ -60,6 +72,74 @@ def test_emulator_dispatch_slot_preserves_native_model():
     with pytest.raises(ValueError, match="mnu"):
         mock.xi(theory="emulator", mnu=0.)
     assert cl.raw.get_nonlimber_zmax() == 5.5
+
+
+def test_rejected_camb_cosmology_preserves_native_model_and_threads():
+    from camb.baseconfig import CAMBError
+
+    cl.initialize(n_threads=1)
+    cl.raw.init_nonlimber_zmax(5.5)
+    threads = cl.raw.threepcf.get_omp_threads()
+    with pytest.raises(CAMBError):
+        mock.xi(w=0.2, threads=2)
+    assert cl.raw.get_nonlimber_zmax() == 5.5
+    assert cl.raw.threepcf.get_omp_threads() == threads
+
+
+def test_upper_theta_boundary_is_valid():
+    edges = mock._binning(2, 2.5, 10800.0, (26, 2.5, 900.0))
+    assert edges[-1] == 10800.0
+
+
+@pytest.mark.parametrize("survey", mock.surveys())
+def test_nz_is_extension_free_and_returns_independent_copies(survey, monkeypatch):
+    from cosmolike_notebook_utils import _synthetic_optical as opt
+
+    sample, _, _ = opt.inputs(survey)
+    cl.initialize(n_threads=1)
+    cl.raw.init_nonlimber_zmax(5.5)
+    threads = cl.raw.threepcf.get_omp_threads()
+    with monkeypatch.context() as patch:
+        patch.setitem(sys.modules, "cosmolike_core", None)
+        z, lens, sources = mock.nz(survey)
+    np.testing.assert_array_equal(z, sample["lens"][:, 0])
+    np.testing.assert_array_equal(lens, sample["lens"])
+    np.testing.assert_array_equal(sources, sample["sources"])
+    assert z.flags.writeable and lens.flags.writeable and sources.flags.writeable
+    assert lens is not sources
+    original = sources[0, 1]
+    lens[0, 1] = original + 1
+    assert sources[0, 1] == original
+    assert cl.raw.get_nonlimber_zmax() == 5.5
+    assert cl.raw.threepcf.get_omp_threads() == threads
+
+
+def test_nz_refuses_unknown_survey_without_core(monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setitem(sys.modules, "cosmolike_core", None)
+        with pytest.raises(ValueError, match="survey"):
+            mock.nz("unknown")
+
+
+@pytest.mark.parametrize("value", [True, np.bool_(False), np.timedelta64(1, "s"),
+                                    "0.3", 0, np.inf, 10**400])
+def test_pure_analytic_nz_rejects_invalid_factors_without_core(value, monkeypatch):
+    from cosmolike_notebook_utils._analytic_nz import smail_tomographic_nz
+
+    with monkeypatch.context() as patch:
+        patch.setitem(sys.modules, "cosmolike_core", None)
+        with pytest.raises(ValueError, match="z0"):
+            smail_tomographic_nz([0., .4, .8, 1.], value, .8, .1,
+                                 bin_edges=[0., 1.])
+
+
+def test_mean_settings_rejects_timedelta_real_bound():
+    from dataclasses import replace
+    from cosmolike_notebook_utils import _synthetic_optical as opt
+
+    settings = opt.resolve_settings("mcmc")
+    with pytest.raises(ValueError, match="accuracy_boost"):
+        replace(settings, accuracy_boost=np.timedelta64(1, "s"))
 
 
 def test_direct_calibration_and_positional_call():
@@ -118,6 +198,59 @@ def test_fourier_defaults_and_limber():
     assert gg.shape[0] == 15
     with pytest.raises(ValueError, match="ell"):
         mock.C_gg_tomo()
+
+
+def test_tatt_shear_spectra_are_exactly_symmetric():
+    ee, bb = mock.C_ss_tomo_limber(
+        survey="romanfourier", A2=[0.8, 0.0], BTA=[0.3], threads=1,
+    )
+    i, j = np.triu_indices(ee.shape[1], k=1)
+    assert np.any(bb[:, i, j] != 0)
+    np.testing.assert_array_equal(ee[:, j, i], ee[:, i, j])
+    np.testing.assert_array_equal(bb[:, j, i], bb[:, i, j])
+
+
+@pytest.mark.parametrize("survey, length", [
+    ("lssty1", 1560), ("romanreal", 2115), ("romanfourier", 1485),
+])
+def test_datavector_matches_forecast_signal_bitwise(survey, length):
+    from cosmolike_notebook_utils import _synthetic_optical as opt
+
+    sample, excluded, edges = opt.inputs(survey)
+    signal, _, _ = opt.prediction(1, sample, excluded, edges, settings="mcmc")
+    expected = signal.ravel()
+    assert expected.shape == (length,)
+    actual = mock.datavector(survey, threads=1)
+    np.testing.assert_array_equal(actual, expected)
+    np.testing.assert_array_equal(
+        actual, mock.covariance(survey=survey, threads=1)["signal"],
+    )
+
+
+def test_datavector_parameter_variation():
+    baseline = mock.datavector(threads=1)
+    varied = mock.datavector(omegam=0.32, threads=1)
+    assert varied.shape == baseline.shape
+    assert np.any(varied != baseline)
+
+
+def test_datavector_emulator_route():
+    if not os.environ.get("COCOA_EMULATORS_DATA"):
+        pytest.skip("Set COCOA_EMULATORS_DATA for the trained-network test")
+    emulated = mock.datavector(omegam=0.32, theory="emulator", threads=1)
+    assert emulated.shape == (1560,)
+    assert np.all(np.isfinite(emulated))
+
+
+def test_base_package_imports_without_plot_extra():
+    code = """\
+import sys
+sys.modules["matplotlib"] = None
+import cosmolike_core
+from cosmolike_notebook_utils import mock
+assert len(mock.nz()) == 3
+"""
+    subprocess.run([sys.executable, "-B", "-c", code], check=True)
 
 
 def test_isolated_core_import_in_subprocess():

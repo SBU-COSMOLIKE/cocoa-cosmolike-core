@@ -24,6 +24,17 @@ def surveys():
     return _SURVEYS
 
 
+def nz(survey="lssty1"):
+    """Return fresh redshift, lens n(z), and source n(z) arrays."""
+    if survey not in _SURVEYS:
+        raise ValueError(f"survey={survey!r}. Choose from {surveys()}.")
+    from . import _synthetic_optical as opt
+    sample, _, _ = opt.inputs(survey)
+    lens = sample["lens"]
+    sources = sample["sources"]
+    return lens[:, 0].copy(), lens.copy(), sources.copy()
+
+
 def _import_core():
     try:
         import cosmolike_core as cl
@@ -94,6 +105,8 @@ def _binning(ntheta, low, high, defaults):
     high = _finite(high, "theta_max_arcmin")
     if not 0 < low < high:
         raise ValueError("Require 0 < theta_min_arcmin < theta_max_arcmin.")
+    if high > 10800.0:
+        raise ValueError("theta_max_arcmin must not exceed 10800 (180 degrees).")
     return np.geomspace(low, high, int(n) + 1)
 
 
@@ -156,7 +169,8 @@ def _predict(kind, *, survey, theory, settings, threads, mnu, non_linear_emul,
     """Validate all inputs, install one fresh model, and read one observable."""
     limber = _validate_controls(survey, theory, settings, threads, mnu,
                                 non_linear_emul, baryon_sims, allsims, limber)
-    real = kind in ("xi", "gamma_t", "w_theta")
+    real = ((survey != "romanfourier") if kind == "datavector"
+            else kind in ("xi", "gamma_t", "w_theta"))
     if real and survey == "romanfourier":
         raise ValueError("romanfourier has no real-space bins; use romanreal or a Fourier function.")
     from cosmolike_notebook_utils.camb_cosmology import _resolve_dark_energy
@@ -165,18 +179,22 @@ def _predict(kind, *, survey, theory, settings, threads, mnu, non_linear_emul,
                         ("ns", ns), ("As_1e9", As_1e9)):
         if _finite(value, name) <= 0:
             raise ValueError(f"{name} must be positive.")
+    if As_1e9 < 0.01:
+        raise ValueError(
+            "As_1e9 is in units of 1e-9 (10^9 * A_s); supply a value of at least 0.01."
+        )
     if (omegam - omegab)*(H0/100.)**2 <= mnu*(3.046/3)**0.75/94.0708:
         raise ValueError("omegam, omegab, H0 and mnu must imply positive cold matter density.")
     if not real:
         ell = _ell(ell)
-        if ell is None and survey != "romanfourier":
+        if ell is None and survey != "romanfourier" and kind != "datavector":
             raise ValueError("ell is required for real-space surveys; romanfourier uses its 15 band centers by default.")
-    cl = _import_core()
     from . import _synthetic_optical as opt
     sample, excluded, survey_edges = opt.inputs(survey)
     edges = (_binning(ntheta, theta_min_arcmin, theta_max_arcmin,
                       (len(survey_edges) - 1, survey_edges[0], survey_edges[-1]))
              if real else None)
+    cl = _import_core()
     n_lens = sample["lens"].shape[1] - 1
     n_source = sample["sources"].shape[1] - 1
     lens_zero = np.zeros(n_lens)
@@ -207,6 +225,9 @@ def _predict(kind, *, survey, theory, settings, threads, mnu, non_linear_emul,
         # Reject out-of-domain points or missing networks before clearing
         # a native survey. A successful call starts from a fresh survey.
         run = cl.run_emulator(**cosmology)
+    else:
+        run = cl.run_camb(**cosmology)
+    run = cl.covariance.refine_power_tables(run, refinement=resolved.pk_k_refinement)
 
     opt.prepare_prediction(threads, sample, excluded, edges, settings=resolved)
     raw = cl.raw
@@ -220,9 +241,6 @@ def _predict(kind, *, survey, theory, settings, threads, mnu, non_linear_emul,
         raw.init_bias(bias_model=[0, 0, 0, 0, 0, 0])
     if baryon_sims is not None:
         raw.init_baryons_contamination(baryon_sims, allsims)
-    if theory == "camb":
-        run = cl.run_camb(**cosmology)
-    run = cl.covariance.refine_power_tables(run, refinement=resolved.pk_k_refinement)
     cl.set_cosmology(run)
     raw.set_nuisance_bias(B1=b1, B2=b2, B_MAG=bmag, B3nl=b3, BK=bk)
     raw.set_nuisance_ia(A1=a1, A2=a2, B_TA=bta)
@@ -239,12 +257,20 @@ def _predict(kind, *, survey, theory, settings, threads, mnu, non_linear_emul,
         return raw.get_binning_real_space(), raw.w_gammat_tomo() * (1 + m)
     if kind == "w_theta":
         return raw.get_binning_real_space(), raw.w_gg_tomo()
+    if kind == "datavector":
+        scale = None if real else np.asarray(raw.get_binning_fourier_space()).ravel()
+        return opt.optical_blocks(m, scale).ravel()
     if ell is None:
         ell = np.asarray(raw.get_binning_fourier_space()).ravel()
     if kind == "C_ss_tomo_limber":
         ee, bb = raw.C_ss_tomo_limber(ell)
         factor = np.outer(1 + m, 1 + m)
-        return ee * factor, bb * factor
+        ee = ee * factor
+        bb = bb * factor
+        i, j = np.triu_indices(n_source, k=1)
+        ee[:, j, i] = ee[:, i, j]
+        bb[:, j, i] = bb[:, i, j]
+        return ee, bb
     if kind == "C_gs_tomo_limber":
         return raw.C_gs_tomo_limber(ell) * (1 + m)
     if kind == "C_gs_tomo":
@@ -476,6 +502,39 @@ def C_gg_tomo(
 ):
     """Return the non-Limber or Limber galaxy-clustering spectrum."""
     return _predict("C_gg_tomo", **locals())
+
+
+def datavector(
+    survey="lssty1",  # synthetic survey name
+    *,
+    omegam=0.30,  # matter density today
+    omegab=0.04,  # baryon density today
+    H0=67.32,  # Hubble constant in km/s/Mpc
+    ns=0.96605,  # scalar spectral tilt
+    As_1e9=2.1,  # primordial amplitude times 10^9
+    w=-1.,  # present dark-energy equation of state
+    w0pwa=None,  # w + wa; None selects constant w and wa=0
+    A1=None,  # NLA amplitude and redshift slope
+    A2=None,  # TATT tidal-torquing amplitude and slope
+    BTA=None,  # TATT density-weighting amplitude
+    shear_photoz_bias=None,  # source photo-z shifts
+    M=None,  # source shear calibration
+    lens_photoz_bias=None,  # lens photo-z shifts
+    galaxy_bias_b1=None,  # linear bias per lens bin
+    galaxy_bias_b2=None,  # quadratic bias per lens bin
+    galaxy_bias_bmag=None,  # magnification bias per lens bin
+    galaxy_bias_b3nl=None,  # third-order nonlocal bias per lens bin
+    galaxy_bias_bk=None,  # derivative bias per lens bin
+    baryon_sims=None,  # hydro simulation label or None
+    theory="camb",  # power-table backend
+    settings="mcmc",  # named numerical accuracy preset
+    threads=4,  # positive OpenMP thread count
+    mnu=0.06,  # neutrino mass sum in eV
+    non_linear_emul=2,  # nonlinear power option
+    allsims=None,  # optional external baryon HDF5 path
+):
+    """Return the full optical prediction in covariance row order."""
+    return _predict("datavector", **locals())
 
 
 def covariance(*, survey="lssty1", settings="mcmc", threads=4):
