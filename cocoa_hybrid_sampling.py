@@ -78,9 +78,21 @@ OPTIONS (minimize and profile)
            Optional evaluate YAML for the initial point.
 --cov      Text file with a sampled-parameter covariance; its header must
            list the parameter names in the printed sampled order. Without
-           it, the prior covariance is used. The covariance shapes the
-           starting walker clouds and the profile grid width: its standard
-           deviations are a search scale, not posterior error bars.
+           it, the prior covariance is used and a warning is printed. The
+           covariance shapes the starting walker clouds and the profile grid
+           width: its standard deviations are a search scale, not posterior
+           error bars.
+
+           Supply a chain or Fisher covariance when many parameters are
+           sampled. The prior covariance holds only the variance of each
+           one-parameter prior (external priors are left out), with no
+           correlations, and it is usually much wider than the posterior. In
+           many dimensions the high-posterior region fills a tiny fraction of
+           that cloud, so most walkers start far from it, and the fixed
+           --nstw steps of a stage can end before the search reaches the
+           minimum. A chain or Fisher covariance approximates the posterior
+           widths and correlations, so the walkers start near the minimum and
+           their moves follow the posterior's degeneracy directions.
 
 OPTIONS (profile)
 
@@ -95,8 +107,11 @@ OPTIONS (profile)
 OPTIONS (nautilus)
 
 --nlive    Live points (default 1000). --neff is the target effective
-           posterior sample count (default 15000). --maxfeval caps the
-           total likelihood calls (default 5000000), including earlier calls on resume.
+           posterior sample count (default 15000 for a new run; a resume
+           without --neff keeps the recorded target). --maxfeval caps the
+           total likelihood calls, including earlier calls on resume; every
+           invocation uses its own value (default 5000000), never the
+           recorded one.
            --flive is the stopping fraction of evidence in the live set
            (default 0.01). --nnetworks is the number of boundary networks
            (default 4).
@@ -112,7 +127,11 @@ OPTIONS (nautilus)
 --resume   Continue an unfinished checkpoint at the same output prefix.
            The input, sampled order, seed, MPI ranks, OpenMP threads,
            --nlive, --flive and --nnetworks must match the run record.
-           --neff, --maxfeval and the proposal options may change.
+           --neff, --maxfeval and the proposal options may change. Left
+           out, --neff and the proposal options keep their recorded values,
+           and --maxfeval takes its default. A record without a --neff
+           target resumes with 15000; a recorded target that is not a
+           positive integer stops the resume.
 
 RUNNING
 
@@ -121,6 +140,17 @@ MPI:       mpirun -n 4 python EXAMPLE_EMUL2_MINIMIZE1.py
 Nautilus records use <root>/chains/<outroot>.yaml; minimization and profile
 records use .json. These accompany the mode's own files
 (.txt table, .<name>.txt profile rows, or Nautilus chain files).
+The Nautilus record stores the resolved --neff target; a resume without
+--neff reuses it.
+
+A profile stops at the first grid point whose minimization fails, and the
+error names that point. After each successful point, the rows finished so
+far are saved together to <prefix>.<name>.txt.tmp, with <prefix> =
+<root>/chains/<outroot> and <name> the fixed parameter. The complete scan
+then becomes <prefix>.<name>.txt. A profile does not resume. A new
+minimization or profile run refuses a prefix that already holds any of
+its files, partial .txt.tmp tables included, so a retry cannot overwrite
+them: choose a new --outroot, or move the partial results first.
 
 MPI ranks own their Cobaya models and native library state. Likelihood
 tasks exchange parameter arrays and scores. Optional sampler maps also
@@ -156,6 +186,8 @@ import numpy as np
 
 # Each MPI process installs its own model before entering the worker loop.
 _MODEL = None
+# Nautilus effective-sample target (--neff) of a new run, and of a resume whose
+# run record stores no target.
 DEFAULT_NEFF = 15000
 
 
@@ -477,7 +509,10 @@ def parser_for(
     if mode in ("minimize", "profile"):
         parser.add_argument("--nstw", type=int, default=200)
         parser.add_argument("--cov", type=Path,
-                            help="sampled-parameter covariance with ordered names in its header")
+                            help="sampled-parameter covariance with ordered names in its "
+                                 "header; a chain or Fisher covariance is recommended "
+                                 "for many parameters (default: the prior covariance, "
+                                 "with a warning)")
     if mode == "profile":
         parser.add_argument("--profile", metavar="NAME", default="ns",
                             help="exact sampled parameter name (default: %(default)s)")
@@ -491,7 +526,8 @@ def parser_for(
                             help="total likelihood evaluation cap (default: %(default)s)")
         parser.add_argument(
             "--neff", type=int, default=None,
-            help="minimum effective posterior sample count (default %(default)s)",
+            help="minimum effective posterior sample count (new runs use 15000, "
+                 "resume inherits the recorded target)",
         )
         parser.add_argument("--flive", type=float, default=0.01)
         parser.add_argument("--nnetworks", type=int, default=4)
@@ -650,7 +686,8 @@ def run_nautilus(model, pool, args, prefix, names, cobaya_output=False, resume=F
     Arguments:
         model         = Cobaya model; its prior.pdf gives the one-parameter priors.
         pool          = schwimmbad MPIPool on the master rank, or None.
-        args          = parsed stopping options and resolved sampler settings.
+        args          = parsed stopping options and resolved sampler settings; an
+                        args.neff of None uses DEFAULT_NEFF.
         prefix        = output path without extension.
         names         = sampled parameter names in sampled order.
         cobaya_output = record weighted rows and model settings for Cobaya post.
@@ -774,7 +811,10 @@ def _run_nautilus_record(model, pool, args, prefix, record, hybrid, mcmc_config)
     Side effects:
         Locks the output prefix for the sampler, writes its YAML record, and
         lets run_nautilus save the checkpoint and weighted posterior. Resolves
-        args.split_threshold and args.parallel_sampler against the run record.
+        args.neff, args.split_threshold and args.parallel_sampler against the
+        run record. A None args.neff takes the recorded target on resume
+        (DEFAULT_NEFF when the record has none) and DEFAULT_NEFF on a new run;
+        args.maxfeval is never taken from the record.
     """
     from cobaya.output import FileLock
 
@@ -1080,6 +1120,9 @@ def run(mode, project, example=1, hybrid=True, mcmc_config=False, fiducial_examp
                         suffixes += (".updated.yaml", ".updated.dill")
                     # The result tables themselves: an interrupted run can leave one
                     # without its JSON record, and a restart must not overwrite it.
+                    # This covers a partial .txt.tmp table and a profile's .part
+                    # staging file: no run resumes from them, so they hold the only
+                    # copy of the finished rows.
                     if mode == "minimize":
                         suffixes += (".txt", ".txt.tmp")
                     else:
@@ -1184,6 +1227,9 @@ def run(mode, project, example=1, hybrid=True, mcmc_config=False, fiducial_examp
                                     steps=args.nstw, pool=pool, rng=rng, fixed=fixed,
                                 )
                             except ValueError as error:
+                                # A failed point stops the scan. The error names
+                                # the point and, once earlier points finished,
+                                # the partial table that keeps their rows.
                                 message = (
                                     f"Profile failed at grid point {index + 1}/{len(grid)} "
                                     f"({names[fixed]}={value:.12g}): {error}"
@@ -1197,6 +1243,11 @@ def run(mode, project, example=1, hybrid=True, mcmc_config=False, fiducial_examp
                                     )
                                 raise ValueError(message) from error
                             rows.append(np.concatenate(([value, score], best)))
+                            # Save all finished rows after each point: write the
+                            # staging file, then rename it over the partial table.
+                            # The rename replaces the file in one step, so .txt.tmp
+                            # always holds complete rows; a failed write removes
+                            # only the staging file.
                             try:
                                 np.savetxt(staging_table, rows, header=header)
                                 staging_table.replace(temporary_table)

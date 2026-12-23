@@ -135,6 +135,12 @@ and the entries of the saved archive.
 Before it prepares any input, `command_line.py` checks that the yaml's
 `output` key names a `.npz` archive below the project's `chains/` folder.
 
+Both `save_forecast` functions write a path destination under a temporary
+name in the same folder and rename it only when the archive is complete.
+A failed save therefore keeps an earlier archive at that path. A stream
+passed instead of a path is written directly and stays open: the caller
+owns it.
+
 # Files <a name="files"></a>
 
 **Table 1.** The package's modules and the calculation each one owns.
@@ -294,6 +300,24 @@ a covariance indefinite.
 galaxy and shear covariances. `forecast_cluster.compute_forecast`
 assembles the joint cluster forecast, whose cluster-lensing rows can be
 localized ([Localized cluster lensing](#cluster_lensing)).
+
+`forecast.initialize_forecast` records the settings that it installs in
+the compiled interface. Both `compute_forecast` functions compare that
+record with their settings before any calculation, and raise a ValueError
+that names each changed key. Run the initialization again after a change
+to:
+
+- the path or the content of a redshift or cluster file;
+- a bin count, the cosmology, a bias (`bias`, `bias2`, `bias_s2`), a
+  photo-z choice or `power_refinement`;
+- a cluster population setting: the richness or redshift edges,
+  `cluster_mor`, `cluster_hmf_alpha_mode` or `cg_lens_bin`;
+- the angular edges, when `cluster_ytransform` is true: the setup builds
+  the Y operator for those edges.
+
+New density values with the same bin counts, other noise values and other
+integration orders need no new setup. The module guide of
+[`forecast.py`](forecast.py) lists every compared setting.
 
 ## Galaxy and shear forecasts <a name="galaxy_shear_assembly"></a>
 
@@ -653,6 +677,12 @@ $`|\Delta\chi^2|<0.2`$ rule is not a covariance convergence criterion.
 `covariance_modes` (`precision.py`) tests positivity on the correlation
 matrix: it divides each observable by its own standard deviation. This
 invertible change of units preserves the signs of the covariance modes.
+Its `positive_definite` flag asks for an invertible matrix, so the
+smallest correlation eigenvalue must exceed
+$`n\,\epsilon\,\lambda_{\rm max}`$ ($`n`$ entries, machine epsilon
+$`\epsilon`$, largest eigenvalue $`\lambda_{\rm max}`$). A duplicated
+row is singular even when rounding leaves its zero mode slightly
+positive, and it fails this test.
 
 The rescaling helps when shear, clustering and counts have very different
 variances, because rounding in a raw eigensolver can overwhelm the
@@ -696,6 +726,11 @@ is built, and the saved settings record the resolved choice. The
 galaxy/shear assembly refuses a stored Gaussian model without an `rsd`
 entry: the error names the missing key, and the assembly never reads the
 entry as false.
+
+Both forecasts also refuse a key outside Table 4, a Boolean
+`nonlimber_lowrank_rank` (Python counts `True` as the integer 1), and an
+amplitude that the `ia` model does not use: any nonzero amplitude with
+`ia: none`, or a nonzero `A2` or `B_TA` with `NLA`.
 
 The C kernels own the model calculation. `forecast.py` validates and
 installs the amplitudes; `survey.py` selects the Gaussian spectra and
@@ -770,6 +805,20 @@ The three inputs are physical, so the accuracy boost does not alter their
 values. The saved forecast includes the supplied arrays and resolved area.
 The subsections below give the conventions and checks of each input.
 
+Two checks guard the real-space noise pair areas:
+
+- Without `mask_cl` and `mask_pair_correlation`, the footprint is a
+  spherical cap of area $`\Omega`$. No pair in it is wider than its
+  diameter $`4\arcsin\sqrt{\Omega/4\pi}`$, so an angular bin whose lower
+  edge reaches the diameter raises a ValueError before any spectrum is
+  computed. A supplied footprint can be disconnected, with valid pairs
+  wider than that diameter, so it skips this test.
+- On every route, measured pair factors included, each bin must keep more
+  than $`10^{-10}`$ of the pairs of an unmasked annulus:
+  $`A_{\rm pair}>10^{-10}\,\Omega\,2\pi(\cos\theta_- - \cos\theta_+)`$.
+  With a mask spectrum, nearly cancelling multipoles can leave a tiny
+  area of either sign where the footprint holds no pairs.
+
 ## A binary-mask spectrum <a name="mask_spectrum"></a>
 
 Read the raw spectrum of a common binary survey mask with
@@ -794,9 +843,9 @@ silently truncated.
 
 ## A pair-availability factor <a name="pair_factor"></a>
 
-The pair factor $`w_W`$ is one finite, positive, bin-averaged number per
-angular bin, normalized to the number of pairs expected without boundary
-losses. For angular bin $`[\theta_-,\theta_+]`$, its
+The pair factor $`w_W`$ is one finite, bin-averaged number per angular
+bin, above $`10^{-10}`$, normalized to the number of pairs expected
+without boundary losses. For angular bin $`[\theta_-,\theta_+]`$, its
 ordered-pair area is
 
 ```math
@@ -937,6 +986,12 @@ and the precision-matrix expansion of
 [Friedrich & Eifler](https://arxiv.org/abs/1703.07786). It consumes arrays
 supplied by the project; it neither loads DES data nor calls a physical
 model.
+
+Only the analytic covariance is inverted, through its Cholesky factor,
+so it must be positive definite. A sample covariance is never inverted.
+With fewer realizations than data entries it has zero modes, so it must
+only be positive semidefinite, which is tested in correlation units
+before whitening.
 
 The des_3pcf project's `EXAMPLE_COVARIANCE_PME.ipynb` illustrates the
 analytic-plus-simulation calculation with an explicitly synthetic

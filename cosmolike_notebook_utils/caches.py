@@ -21,7 +21,8 @@ Read the cache part first, in this order:
   - checked_chains_path: checks that a default output path stays below
     the project's chains/.
 The other private helpers (_cache_path, _plain, _flatten, _same_setting,
-_check_result_keys and the two _publish functions) do one step each.
+_text_keys, _check_result_keys and the two _publish functions) do one step
+each.
 
 Read the MPI part when tracing a driver; the comment above pair_coloring
 defines its terms:
@@ -50,6 +51,15 @@ The file layout. A cache is one .npz file (numpy's zip archive of arrays):
 
       {"name", "created", "settings": {flat key: value}, "parameters": [...],
        "data_files": {file name: sha256}}
+
+Result keys are text in the file. Before writing, every key of the result's
+nested dictionaries is converted: a text key stays as it is, a finite
+integer or floating-point key becomes its text form (3 becomes "3", 0.02
+becomes "0.02"), and a read returns those text keys. Boolean keys, nonfinite
+keys (NaN, inf) and keys of other types stop the write, and so do two keys
+of one dictionary with the same text form (1 and "1", or 0.02 and
+np.float32(0.02)). The caller's dictionaries are not changed. Settings keys
+get no conversion: every one must be text.
 
 "settings" is the settings dict the caller passed, flattened with "/"
 (e.g. {"camb": {"lmax": 2000}} becomes {"camb/lmax": 2000}). The keys that
@@ -538,7 +548,27 @@ def _differences(
 
 
 def _text_keys(value):
-    """Copy nested result dictionaries with unambiguous text keys."""
+    """Copy nested result dictionaries with unambiguous text keys.
+
+    The copy follows dictionaries only; any other value, lists and arrays
+    included, is returned as the same object. Key rules:
+      - a str key is kept;
+      - an int or NumPy integer key becomes str(int(key)), exact also for
+        a very large integer such as 10**400;
+      - a finite float or NumPy floating key becomes str(key), its shortest
+        text form, so np.float32(0.02) and 0.02 both become "0.02".
+
+    Arguments:
+      value = a result dictionary, or any leaf below one.
+
+    Returns:
+      a new nested dictionary with text keys, or value itself for a leaf;
+      the input is not modified.
+
+    Raises:
+      ValueError for a Boolean, NumPy timedelta, nonfinite or other key
+      type, and when two keys of one dictionary give the same text.
+    """
     if not isinstance(value, dict):
         return value
     converted = {}
@@ -662,10 +692,12 @@ def write_fisher_cache(
     """Write a computed result to <folder>/<name>.npz with its record.
 
     Arguments:
-      result    = nested dicts of numpy arrays, numbers, text and lists.
+      result    = nested dicts of numpy arrays, numbers, text and lists. Keys are
+                  text or finite numbers; numeric keys are stored as text (0.02
+                  as "0.02", see the module docstring). result is not modified.
       name      = the cache name, e.g. 'model_derivatives_dz0p05_final'.
       settings  = the settings it was computed with (model_settings for each model
-                  among them).
+                  among them); every settings key must be text.
       overwrite = True to replace an existing file.
       folder    = the folder of the file; the project's cache folder (required).
 
@@ -674,7 +706,10 @@ def write_fisher_cache(
 
     Raises:
       FileExistsError when the file exists and overwrite is False.
-      ValueError for ambiguous keys or arrays that require pickle.
+      ValueError, with nothing written, for a result key that is Boolean,
+      nonfinite, empty, reserved, contains '/', or is neither text nor a
+      number; for two result keys with the same text form; for a non-text
+      settings key; and for arrays that require pickle.
     """
     path = _cache_path(folder, name)
 
@@ -688,6 +723,10 @@ def write_fisher_cache(
     # The two JSON texts are stored as np.array(text), a zero-dimensional
     # array holding one string; read_fisher_cache gets the string back with
     # .item().
+    #
+    # Numeric result keys become text before the checks, since the archive
+    # entry names and the JSON entry hold text keys only; _text_keys builds
+    # new dictionaries, so the caller's result is not changed.
     result = _text_keys(result)
     _check_result_keys(result)
     arrays = {}
@@ -788,7 +827,9 @@ def read_fisher_cache(
       folder     = the folder of the file; the project's cache folder (required).
 
     Returns:
-      the cached result: nested dicts, as write_fisher_cache received them.
+      the cached result: nested dicts, as write_fisher_cache received them,
+      except that every key is text (a numeric key 0.02 reads back as
+      "0.02").
 
     Raises:
       FileNotFoundError without the file; ValueError naming every differing

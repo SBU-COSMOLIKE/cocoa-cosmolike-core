@@ -6,7 +6,8 @@ How to read this module
 The module installs a galaxy and shear forecast in a project interface
 and computes its covariance. Start at initialize_forecast, then read
 compute_forecast and save_forecast. The helpers after them resolve,
-check and install the choices of the Gaussian spectra.
+check and install the choices of the Gaussian spectra, keep the record
+of the installed settings and write the archive.
 
   initialize_forecast       check the inputs, build the CAMB tables and
                             install cosmology, n(z) and nuisance state
@@ -24,6 +25,48 @@ check and install the choices of the Gaussian spectra.
   _theta_edges              check the angular bin edges
   _band_centers             geometric centers of the Fourier bands
   _json_array               JSON encoder for numpy settings
+  _installed_inputs         the settings initialize_forecast binds into the
+                            native state, with a digest of each input file
+  _check_setup              compare that record with the current settings
+  _remember_setup           store or drop the record of one interface
+  _setting_value            copy a setting into a value compared by content
+  _savez_atomic             write an archive under a temporary name, then
+                            rename it onto the destination
+
+When to initialize again
+------------------------
+
+initialize_forecast records the settings that it binds into the native
+state. compute_forecast, here and in forecast_cluster.py, compares that
+record with the settings it receives before any calculation, and raises
+a ValueError that names every changed key. Run initialize_forecast again
+after a change to:
+  - a redshift or cluster file: another path, or new content in the same
+    file (the record keeps a SHA-256 digest of each file);
+  - a bin count, the length of the lens or source density list;
+  - the cosmology (its accuracy_record entry is not compared);
+  - bias, bias2 or bias_s2 (an absent entry counts as zero in every bin);
+  - the photo-z choices photoz_interpolation, photoz_zmid and
+    lens_photoz_stretch, or power_refinement;
+  - the cluster population settings cluster_richness_edges,
+    cluster_redshift_edges, cluster_mor, cluster_hmf_alpha_mode and
+    cg_lens_bin (compared by the cluster forecast only);
+  - theta_edges_arcmin when cluster_ytransform is true, because the setup
+    builds the cluster Y operator for these angular edges.
+
+Only these settings are compared. compute_forecast reads the others at
+each call: new density values with the same bin counts, other noise
+values and other integration orders need no new setup.
+
+initialize_forecast drops the record of an interface just before
+initial_setup changes the native state, and stores the new record only
+after the last setter. A failed preflight check leaves both the native
+state and the record as they were. A weak-key dictionary holds the
+records, so a record does not keep its interface alive. An interface
+without a record is not checked: one set up without initialize_forecast,
+one whose initialization failed after initial_setup, or an object that
+Python cannot reference weakly (None, a dict or a SimpleNamespace test
+double).
 
 A project supplies its redshift files, cosmology, catalog densities and
 measurement bins. This module installs that forecast through the ordinary
@@ -73,6 +116,19 @@ def _remember_setup(
     interface,  # native module used for initialization
     setup,      # (project directory, installed inputs) or None to forget
 ):
+    """Store or drop the setup record of one interface.
+
+    Arguments:
+        interface = native module that initialize_forecast set up.
+        setup     = (project directory, _installed_inputs result), or None
+                    to drop the record.
+
+    Side effects:
+        Changes the module-level record _INITIALIZED. An interface that
+        cannot be referenced weakly raises TypeError inside the dictionary;
+        that interface is then not tracked, and compute_forecast skips its
+        comparison.
+    """
     try:
         if setup is None:
             _INITIALIZED.pop(interface, None)
@@ -84,7 +140,21 @@ def _remember_setup(
 
 
 def _setting_value(value):
-    """Compare arrays and lists by value, without retaining mutable inputs."""
+    """Compare arrays and lists by value, without retaining mutable inputs.
+
+    A dataclass becomes a dict, a numpy array or scalar becomes Python
+    values, and every list or tuple becomes a tuple, at every nesting
+    level. The copy shares no list or array with the caller, so a later
+    edit of the caller's settings cannot change the record.
+
+    Arguments:
+        value = one setting: a scalar, string, Path, array, list, tuple,
+                mapping or dataclass.
+
+    Returns:
+        The same content in a form that == compares by value: the list
+        [1.0] and the array np.array([1.0]) both give the tuple (1.0,).
+    """
     if is_dataclass(value):
         value = asdict(value)
     if isinstance(value, Mapping):
@@ -101,7 +171,26 @@ def _installed_inputs(
     settings,  # forecast configuration
     cluster,   # include fields used by the joint cluster initialization
 ):
-    """Record only inputs that cannot be changed by compute_forecast."""
+    """Record only inputs that cannot be changed by compute_forecast.
+
+    Arguments:
+        project  = absolute directory against which the file names resolve.
+        settings = forecast settings mapping.
+        cluster  = True also records cluster_file, the cluster population
+                   settings (richness and redshift edges, cluster_mor,
+                   cluster_hmf_alpha_mode, cg_lens_bin) and
+                   theta_edges_arcmin.
+
+    Returns:
+        dict of comparable values (_setting_value). The bin counts stand
+        for the density lists, so new density values with the same counts
+        match. Each file is stored as (resolved path, SHA-256 digest of
+        its bytes).
+
+    Raises:
+        ValueError when a named file is absent from the settings or cannot
+        be read.
+    """
     nlens = len(settings["lens_density_arcmin2"])
     cosmology = dict(settings["cosmology"])
     cosmology.pop("accuracy_record", None)
@@ -148,6 +237,24 @@ def _check_setup(
     *,
     cluster=False,  # include the cluster catalog and mass relation
 ):
+    """Check that the settings still match the installed forecast inputs.
+
+    Arguments:
+        interface = the interface given to initialize_forecast, not the
+                    production backend that may assemble the matrix.
+        settings  = settings of this covariance call.
+        cluster   = True also compares the cluster settings; the angular
+                    edges then count only when cluster_ytransform is true.
+
+    Returns:
+        None. An interface without a record (see the module guide) also
+        returns None, without a comparison.
+
+    Raises:
+        ValueError naming every changed key, with the instruction to run
+        initialize_forecast again, or naming an input file that cannot be
+        read.
+    """
     try:
         setup = _INITIALIZED.get(interface)
     except TypeError:
@@ -398,6 +505,11 @@ def initialize_forecast(
     Side effects:
         Replaces the interface's cosmology and galaxy/source nuisance state.
         No likelihood data, mask or covariance is read or overwritten.
+        Records the installed settings for compute_forecast (see "When to
+        initialize again" in the module guide): the earlier record is
+        dropped before initial_setup and the new one stored after the last
+        setter. With cluster_file in settings, the record also holds the
+        cluster settings that the caller's cluster setup installs.
 
     Raises:
         These checks all run before the interface state changes:
@@ -409,7 +521,8 @@ def initialize_forecast(
             the lens count, nonfinite bias2/bias_s2 entries, a nonzero
             bias_s2 with bias2 zero in every bin, nonzero mnu, invalid
             densities or dispersions, an invalid lens_photoz_stretch or an
-            invalid Gaussian model, or a CAMB tuple with a count other than ten.
+            invalid Gaussian model, a CAMB tuple with a count other than ten,
+            or an unreadable cluster_file when settings name one.
     """
     # --- 1. PREFLIGHT CHECKS: THE INTERFACE IS NOT TOUCHED UNTIL THESE PASS ---
 
@@ -529,6 +642,11 @@ def initialize_forecast(
     # and set_ calls. IA starts as NLA with zero amplitudes and is replaced
     # by set_gaussian_model below. Bias model code 0 in each of the five
     # slots (b1, b2, bs2, b3, bmag) keeps one constant amplitude per lens bin.
+    #
+    # The record of the installed settings is read first, so an unreadable
+    # file stops here. The old record is dropped before initial_setup and
+    # the new one stored after the last setter: a failed initialization
+    # leaves no record of settings that the native state does not hold.
     project = project.resolve()
     installed = _installed_inputs(
         project=project,
@@ -676,7 +794,7 @@ def compute_forecast(
                     or a cap when no mask spectrum is supplied. These inputs do
                     not add the coupling of signal multipoles by the mask (the
                     mixing of nearby ell that a masked sky produces) to the
-                    Gaussian signal term.
+                    Gaussian signal term. Each w_W must exceed 1e-10.
         space     = "real" for angular bins, "fourier" for E-mode bandpowers.
         backend   = None uses notebook wrappers; interface.covariance uses the
                     direct production bindings to the same C calculations.
@@ -696,6 +814,21 @@ def compute_forecast(
     Side effects:
         Reapplies the core accuracy boost and the Gaussian IA model to
         interface before the calculation.
+
+    Raises:
+        ValueError, before the core state changes, for an invalid space,
+        row table, density, area, angular edge, Fourier band, measured
+        pair fraction or Gaussian model (including an unknown key, a
+        Boolean nonlimber_lowrank_rank, or an amplitude that the ia model
+        does not use), and when a setting recorded by initialize_forecast
+        has changed (see "When to initialize again" in the module guide).
+
+        In real space the assembly then applies two footprint checks.
+        With neither mask_cl nor mask_pair_correlation the footprint is a
+        spherical cap, and a bin whose lower edge lies at or beyond the
+        cap diameter holds no pairs and raises ValueError. On every route,
+        a bin whose ordered pair area is at most 1e-10 of its full annulus
+        raises as well.
     """
     # --- 1. THE CORE STATE, REAPPLIED ON EVERY CALL ---
 
@@ -753,13 +886,15 @@ def compute_forecast(
     if "fourier" == space:
         centers = _band_centers(settings)
 
+    # The settings bound at initialization must be unchanged. The record
+    # belongs to this original interface, not to a production backend.
     _check_setup(interface=interface, settings=settings)
 
     # Reapply the core accuracy boost (the resolution of the C table
-    # readers) and the Gaussian IA model on every calculation. The caller
-    # must reinitialize when changing power_refinement; those input tables
-    # are prepared before this assembly step. Covariance quadrature does
-    # not follow the core boost.
+    # readers) and the Gaussian IA model on every calculation. A changed
+    # power_refinement fails the check above: those input tables are
+    # prepared at initialization. Covariance quadrature does not follow
+    # the core boost.
     interface.init_accuracy_boost(
         accuracy_boost=settings["core_accuracyboost"],
         integration_accuracy=settings["integration_accuracy"],
@@ -838,7 +973,35 @@ def _savez_atomic(
     filename,  # destination path or caller-owned stream
     **arrays,  # named arrays for the NumPy archive
 ):
-    """Publish a file only after NumPy has closed its complete ZIP archive."""
+    """Publish a file only after NumPy has closed its complete ZIP archive.
+
+    A path destination is first written under a temporary name in the
+    destination's folder, .<name>.<random>.tmp. os.replace renames it onto the
+    destination only after the complete write, so a failed or interrupted
+    save leaves an earlier archive at the destination unchanged. After an
+    exception the temporary file is removed.
+
+    A stream is not a path: np.savez writes into it directly and leaves it
+    open. The stream stays with the caller, who closes it and handles a
+    partial write after an error.
+
+    Arguments:
+        filename = destination path (str or os.PathLike), or an open binary
+                   stream. ".npz" is appended to a path whose name does not
+                   end in it, so cov_v1.2 becomes cov_v1.2.npz.
+        arrays   = named arrays; each keyword becomes one archive entry.
+
+    Returns:
+        None.
+
+    Side effects:
+        Creates missing parent folders of a path destination and replaces an
+        existing file there.
+
+    Raises:
+        Any error of the write or the rename, after the temporary file is
+        removed: OSError, for example, when the destination is a folder.
+    """
     if not isinstance(filename, (str, os.PathLike)):
         np.savez(file=filename, **arrays)
         return
@@ -874,11 +1037,15 @@ def save_forecast(
 
     Arguments:
         result   = dict returned by compute_forecast.
-        filename = output .npz path, outside the likelihood's data directory;
-                   numpy.savez appends .npz when the name lacks it.
+        filename = output .npz path, outside the likelihood's data directory,
+                   or an open binary stream that the caller owns. ".npz" is
+                   appended to a path whose name lacks it.
 
     Returns:
-        Nothing. Replaces the named output if it already exists.
+        Nothing. A path destination is replaced only after the complete
+        archive is written (_savez_atomic), so a failed save leaves an
+        earlier archive there unchanged; missing parent folders are created.
+        A stream is written in place and stays open for the caller.
         Arrays load with numpy.load(..., allow_pickle=False). settings_json
         and stages_json are text scalars read with json.loads(str(...)).
         Archive CAMB input tables separately when exact input reuse is needed.

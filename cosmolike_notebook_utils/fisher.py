@@ -30,6 +30,10 @@ Fisher matrix and figure of merit:
                       derivative matrix D
   get_Fisher          the same contraction from a derivative function
   get_Fisher2         the same, with derivkit derivatives
+  invert_symmetric_positive
+                      exactly symmetric inverse of a positive-definite
+                      matrix (unit-diagonal Cholesky solve); use it in
+                      place of np.linalg.inv to form an inverse covariance
   get_FoM             figure of merit of one parameter pair
 
 Numerical noise of the derivatives:
@@ -94,6 +98,13 @@ The private helpers (names that start with _) sit just before their
 first caller: _scaled_fisher_solve and _fisher_covariance before get_FoM,
 and the contour and panel helpers before plot_Fisher_amplitude_cut.
 
+Parameter names. An argument that lists parameter names (names, pair,
+keep, params, biases, the names of a Fisher block) takes any ordered
+sequence: a list, a tuple, an iterator or a one-dimensional NumPy array,
+which becomes a list of plain Python values. A single string, bytes or a
+set raises ValueError: a string would split into characters, and a set
+has no order.
+
 A Fisher matrix forecasts parameter uncertainties from the derivatives
 of the theory data vector. Near the fiducial parameter vector p0, expand
 the predicted data vector mu to first order, mu(p0 + dp) ~ mu0 + D dp,
@@ -145,6 +156,13 @@ import warnings
 
 import numpy as np
 
+# The symmetry bound of symmetric_matrix for inverse-covariance (precision)
+# inputs. np.linalg.inv(cov) ignores the symmetry of cov, so the two triangles
+# of its result differ by round-off that grows with the condition number of
+# cov, often far above the default of 64 double-precision epsilons. 1e-6
+# accepts that round-off and still catches rows out of order, which usually
+# give scaled differences near one. Covariances and Fisher matrices keep the
+# default.
 _PRECISION_SYMMETRY_TOLERANCE = 1.0e-6
 
 # The five-point stencil, the one definition every derivative of this
@@ -680,6 +698,12 @@ def invert_symmetric_positive(
     Covariance entries can use very different physical units. The scaled
     Cholesky solve limits round-off, and averaging the two inverse triangles
     removes the small asymmetry introduced by independent column solves.
+
+    The result is exactly symmetric, so it passes symmetric_matrix even at
+    the default bound of 64 double-precision epsilons. Use it in place of
+    np.linalg.inv(cov) to build the inverse covariance of a forecast. The
+    input itself must pass that default bound, as a covariance or Fisher
+    matrix does.
 
     Arguments:
       matrix = finite symmetric positive-definite 2D square matrix.
@@ -1412,7 +1436,26 @@ def _name_list(
     names,  # ordered parameter labels
     label,  # argument named in a failure
 ):
-    """Return one ordered list of parameter labels."""
+    """Return one ordered list of parameter labels.
+
+    A one-dimensional NumPy array becomes a list of plain Python values
+    (ndarray.tolist), so NumPy string entries compare and print as str.
+    Any other iterable is copied with list(), which also consumes an
+    iterator once, so later loops see every name.
+
+    Arguments:
+      names = ordered parameter labels: a list, a tuple, an iterator or a
+              one-dimensional array.
+      label = argument named in a failure message.
+
+    Returns:
+      a new list of the labels, in their order.
+
+    Raises:
+      ValueError for a string, bytes, a set or frozenset (a string would
+      split into characters, a set has no order), for an array of another
+      dimension, and for an object that cannot be iterated.
+    """
     if isinstance(names, (str, bytes, set, frozenset)):
         raise ValueError(
             f"{label} has type {type(names).__name__}. "
@@ -1811,7 +1854,8 @@ def plot_Fisher_amplitude_cut(
     Arguments:
       F           = one Fisher matrix or a list of them (one contour set each).
       names       = the parameter names of the rows of F: one list for every matrix,
-                    or a list of lists, one per matrix.
+                    or a list of lists, one per matrix. A 1D array counts as one
+                    list, a 2D array as one row of names per matrix.
       fiducial    = {name: value} of the amplitude and the biases (the contour
                     centers).
 
@@ -2119,10 +2163,15 @@ def plot_Fisher_prior_walls(
     part of the axis outside the box and draws each forecast's marginal
     Gaussian (peak 1).
 
+    Only two-parameter walls are drawn. A wall on one parameter, or on
+    more than two, passes the same checks as the others, then is skipped
+    with a UserWarning. Give a one-parameter bound as a box instead.
+
     Arguments:
       F           = one Fisher matrix or a list of them (one contour set each).
       names       = the parameter names of the rows of F: one list for every matrix,
-                    or a list of lists, one per matrix.
+                    or a list of lists, one per matrix. A 1D array counts as one
+                    list, a 2D array as one row of names per matrix.
       fiducial    = {name: value} of the shown parameters (the contour centers).
 
       params      = the names of the parameters to show.
@@ -2133,7 +2182,8 @@ def plot_Fisher_prior_walls(
       walls       = list of linear walls ({name: coefficient}, lo, hi): the prior
                     keeps lo <= sum coefficient*value <= hi (None for an open side);
                     a wall shades only panels whose two parameters are exactly its
-                    names.
+                    names. A wall with another number of names is skipped with a
+                    warning.
 
       labels      = {name: LaTeX label without $}, or None to show the names.
       chain_names = legend labels, one per matrix, or None.
@@ -2149,6 +2199,9 @@ def plot_Fisher_prior_walls(
       ValueError when F and names differ in number, when a shown
       parameter is missing from a matrix's names, from fiducial or from
       ranges, or when a wall names a parameter that is not shown.
+
+    Warns:
+      UserWarning once for each wall that is not on exactly two parameters.
     """
     import matplotlib.pyplot as plt
     from matplotlib.colors import ListedColormap
@@ -2424,16 +2477,30 @@ def symmetric_matrix(
     largest entry instead. Averaging the two triangles then removes
     accepted floating-point asymmetry only.
 
+    The default bound, 64 double-precision epsilons (about 1.4e-14), suits
+    a covariance or Fisher matrix, which is symmetric up to the round-off
+    of assembling it. An inverse covariance from np.linalg.inv(cov) is
+    not: that general inverse ignores the symmetry of cov, and its two
+    triangles differ by round-off that grows with the condition number of
+    cov. The inverse-covariance (precision) inputs of this module therefore
+    pass tolerance=1e-6 (_PRECISION_SYMMETRY_TOLERANCE). To form an inverse
+    that meets the default bound, use invert_symmetric_positive(cov).
+
     Arguments:
-      values   = finite square numerical array.
-      name     = quantity named in failure messages.
-      positive = require a Cholesky factorization when True.
+      values    = finite square numerical array.
+      name      = quantity named in failure messages.
+      positive  = require a Cholesky factorization when True.
+      tolerance = largest accepted scaled difference
+                  |A_ij - A_ji|/sqrt(|A_ii A_jj|), a finite real number
+                  >= 0; None uses 64 double-precision epsilons.
 
     Returns:
       owned symmetric float64 matrix, with the input's units.
 
     Raises:
-      ValueError when shape, finiteness, symmetry or positivity fails.
+      ValueError when shape, finiteness, symmetry or positivity fails, or
+      when tolerance is not a finite nonnegative real number (a Boolean
+      is refused).
     """
     limit = 64.0 * np.finfo(np.float64).eps
     if tolerance is not None:

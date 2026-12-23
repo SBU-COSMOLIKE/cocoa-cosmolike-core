@@ -37,11 +37,20 @@ def read_likelihood_covariance(
     into SSC and cNG is inferred from a combined non-Gaussian column.
     No Hartlap correction, inversion or eigenvalue repair is performed.
 
+    Only the retained entries (mask 1) need a positive variance. A
+    masked-out entry may keep a zero variance: the localized shear Y
+    vanishes by construction in the last angular bin of each DES
+    cluster-lensing row, so those masked bins have zero variance. A zero
+    or negative variance on a retained entry, such as the missing diagonal
+    of a truncated text file, raises instead.
+
     Raises:
         ValueError if the mask rows are not consecutive zero-based 0/1
         cuts, size is not in 1..file_size, a .npy file is not the packed
         upper triangle, a text file has other than 3, 4 or 10 columns, an
-        index lies outside the mask layout, or a value is nonfinite.
+        index lies outside the mask layout, a value is nonfinite, or a
+        retained entry of the leading size has a missing or nonpositive
+        variance (the message gives the count and the first index).
     """
     # --- 1. THE DATASET FILE AND THE TWO FILES IT NAMES ---
 
@@ -189,8 +198,9 @@ def read_likelihood_covariance(
     # text file keep the zero they were given above.
     total[first, second] = values
     total[second, first] = values
-    # A masked-out localized shear bin can have exactly zero variance.
-    # A missing diagonal on a kept bin would instead corrupt the likelihood.
+    # A masked-out localized shear bin can have exactly zero variance (the
+    # last Y bin of each DES cluster-lensing row). A missing diagonal on a
+    # kept bin would instead corrupt the likelihood.
     kept = mask_table[:size, 1].astype(bool)
     invalid = np.flatnonzero(kept & (0.0 >= np.diag(total)))
     if invalid.size:

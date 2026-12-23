@@ -22,8 +22,12 @@ The conventions of plot_datavectors hold here unchanged (value, or
 value/reference - 1 with a *_ref argument, on glued panels; rescale
 = 1 glues the absolute panels with a per-panel power of ten alpha;
 tick labels near an interior panel boundary are hidden; an
-identically zero panel is drawn "excluded"). The glued-panel helpers
-are imported from there, so cluster and galaxy figures look alike.
+identically zero panel is drawn "excluded"). The switches
+(richnesslegend included), the style cycles, the label sequences
+(richnesslabel included) and the nonfinite curve points follow the
+rules of its module docstring. The glued-panel and input-check
+helpers are imported from there, so cluster and galaxy figures look
+alike.
 
 What the cluster blocks add is one more bin index, the richness bin.
 Richness (lambda) is the observed galaxy count of a cluster: the mass
@@ -58,6 +62,25 @@ since halo mass itself is not observable. In the figures:
   skipped. The errors are per-point standard deviations, drawn as
   symmetric bars: correlations between points are not shown, and
   visual overlap with a curve is not a goodness-of-fit statement.
+- The data take the form of their curves. Without a reference a
+  panel shows |d| (the counts show d) and only positive values are
+  drawn on the log axis; with a reference it shows d/ref - 1 with
+  the error err/|ref|, the reference taken as exact. An error that
+  is not finite or is negative draws no bar, and the data of an
+  excluded panel are not drawn.
+- Automatic limits make room for the data. With ylim = None each
+  y-range also covers the drawn measurements and their usable error
+  bars: d + err when finite, and d - err when finite and, on a log
+  axis, positive. With thetashow = None the x range spans the
+  positive finite angles of every curve grid and of the drawn
+  measurements.
+- With rescale, ylim = None and ydecades left out, the four-decade
+  cap below the shared ceiling applies to the curves, and the range
+  then grows to show the drawn measurements. An explicit ydecades,
+  4 included, stays a strict cap; None removes the cap.
+- An explicit ylim, thetashow or ydecades is honored as given. When
+  drawn measurements fall outside the final limits, one UserWarning
+  counts them.
 - The entries of a list may sit on different theta grids (a change
   of the angular binning), as in the galaxy plots; a ratio needs
   every entry, and the data, on the reference's grid.
@@ -89,8 +112,11 @@ Reading guide: the eight public ``plot_*`` functions describe their
 array layouts and select the requested richness bins. The three
 ``_lensing_panels``, ``_cc_panels`` and ``_cg_panels`` helpers arrange
 four-axis arrays as curves and panels. ``_plot_cluster_panels`` draws
-the shared layout; ``plot_N_cluster`` draws counts separately. The
-galaxy module supplies shared curve colors and glued-axis labels.
+the shared layout; ``plot_N_cluster`` draws counts separately.
+``_measurement_data`` and ``_measurement_range`` prepare the data and
+the bounds the automatic limits cover, and ``_clipped_points`` counts
+the data outside the final limits. The galaxy module supplies shared
+curve colors, glued-axis labels and the input checks.
 """
 
 import warnings
@@ -272,12 +298,34 @@ def _proxy_legend(
     )
 
 
+# marks an omitted ydecades: the cap is then 4 decades and may grow to
+# show the measured points, while an explicit ydecades = 4 stays strict
 _DEFAULT_YDECADES = object()
 
 
 def _measurement_data(
     coordinate, values, errors, reference, factor=1., magnitude=False,
 ):
+    """Put measurements in the form of their curves and mark the drawn points.
+
+    Without a reference the values (their magnitude |d| when magnitude
+    is True) and the errors are multiplied by factor, the 10**alpha of
+    the panel. With a reference the values become d/ref - 1 and the
+    errors err/|ref|: the reference is taken as exact, so no reference
+    uncertainty enters. An error that is not finite or is negative
+    becomes NaN, and matplotlib draws no bar there.
+
+    The errors are per-point standard deviations; correlations between
+    points are not drawn. In magnitude mode the symmetric bar about |d|
+    is a display convention: near d = 0 it is not a confidence interval
+    for the magnitude of a noisy signed value (that distribution is
+    folded and asymmetric). Judge agreement with the signed data and the
+    covariance.
+
+    Returns: (values, errors, keep). keep marks the points with a finite
+    coordinate and value and, without a reference, a positive value for
+    the log axis.
+    """
     values = np.asarray(values)
     errors = None if errors is None else np.asarray(errors)
     if reference is None:
@@ -300,6 +348,14 @@ def _measurement_data(
 
 
 def _measurement_range(values, errors, keep, log_axis):
+    """Range of the kept measurements and of their usable error bounds.
+
+    d + err widens the top when finite. d - err widens the bottom when
+    finite and, on a log axis, positive, so a bar that crosses zero
+    cannot pull a log limit down to zero.
+
+    Returns: [low, high], or None when no point is kept.
+    """
     if not np.any(keep):
         return None
     displayed = values[keep]
@@ -320,12 +376,17 @@ def _measurement_range(values, errors, keep, log_axis):
 
 
 def _extend_limits(limits, bounds):
+    """Widen the [low, high] list limits in place to cover bounds.
+
+    bounds = None leaves limits unchanged.
+    """
     if bounds is not None:
         limits[0] = min(limits[0], bounds[0])
         limits[1] = max(limits[1], bounds[1])
 
 
 def _clipped_points(coordinate, values, keep, xlim, ylim):
+    """Count the kept points that fall outside the final x or y limits."""
     outside = ((coordinate < xlim[0]) | (coordinate > xlim[1])
                | (values < ylim[0]) | (values > ylim[1]))
     return np.count_nonzero(keep & outside)
@@ -389,13 +450,15 @@ def _plot_cluster_panels(
                      reference's x grid.
       data         = None, or (x, values, errors): the x axis of the
                      measurements and arrays in the layout of one Y entry
-                     (errors may be None); NaN entries are skipped.
+                     (errors may be None); NaN entries are skipped, and
+                     with default limits the drawn points widen the axes.
 
       bintext      = n_col x n_row nested list of the panel labels.
       curvelabel   = one legend label per richness curve.
       xlabel, ylabel, ylabelglued = axis labels: ylabel on the first column
           of the per-panel layout, ylabelglued once for the rescaled grid.
-      xlim         = x-axis range.
+      xlim         = x-axis range; None spans the positive finite values of
+                     every X grid and of the drawn measurements.
 
       param, colorbarlabel, marker, linestyle, linewidth, ylim, cmap,
       legend, legendloc, richnesslegend, datalabel, yaxislabelsize,
@@ -403,12 +466,19 @@ def _plot_cluster_panels(
       bintextsize, figsize, show, colorbar, colorbarshrink, markersize,
       rescale, alphatextpos, ydecades, legendfontsize = the options of the
           public functions (documented in plot_gammat_cluster_tomo), passed
-          through unchanged.
+          through unchanged. ylim = None and the omitted ydecades
+          (_DEFAULT_YDECADES) are resolved here, so the limits can grow
+          for the data.
 
     Returns:
-      0 on malformed input (a printed message names the problem),
-      None after drawing, or (fig, axes) when show is None; axes is
+      0 on malformed input, such as a panel without finite values (a
+      printed message names the problem), None after drawing, or
+      (fig, axes) when show is None, False or 0; axes is
       1D for a single row of panels, 2D (row, column) otherwise.
+
+    Side effects: one UserWarning counts the skipped nonfinite curve
+    points, and one counts the drawn measurements outside the final
+    limits.
     """
     toggles = _parse_toggles(
         rescale=rescale,
@@ -484,11 +554,18 @@ def _plot_cluster_panels(
     yratio = [ylim[0]-1., ylim[1]-1.]
     xlim_is_default = xlim is None
     if xlim_is_default:
+        # (x,) wraps each grid in the one-entry tuple _angular_range reads
         xlim = _angular_range([(x,) for x in X])
         if xlim is None:
             print("Bad Input (theta / ell: no positive finite coordinates)")
             return 0
 
+    # One pass over the panels before any figure exists. A panel whose
+    # curves (or reference) are identically zero holds a pair the
+    # dataset does not have: it is drawn as an "excluded" placeholder,
+    # since zeros can be neither log scaled nor used as a ratio
+    # reference, and its data enter no limit. Every other panel gets
+    # the range of its finite model values here.
     for i in range(ncol):
         for j in range(nrow):
             excluded[i,j] = all(not np.any(y[:,:,i,j]) for y in Y)
@@ -519,6 +596,10 @@ def _plot_cluster_panels(
                     print("Bad Input (panel values: no finite values)")
                     return 0
 
+            # with default limits the drawn data and their usable error
+            # bars widen the x range and the y range. With rescale and the
+            # default ydecades they are collected in measured_glued, so the
+            # four-decade cap applies to the curves alone.
             if data is not None:
                 coordinate = np.asarray(data[0])
                 for c in range(ncurve):
@@ -552,6 +633,9 @@ def _plot_cluster_panels(
             if rescale:
                 _extend_limits(yglued, panel_limits[i,j])
 
+    # the glued range is the union of the panel ranges; ydecades raises
+    # its floor to ydecades below the ceiling, and with the default
+    # ydecades and ylim the padded range of the data then widens it
     if rescale:
         if not np.isfinite(yglued).all():
             print("Bad Input (rescale: no positive finite values for log scale)")
@@ -734,6 +818,9 @@ def _plot_cluster_panels(
                 ref = None if Y_ref is None else Y_ref[:,c,i,j]
                 for e, y in enumerate(Y):
                     if Y_ref is None:
+                        # nonfinite points are skipped and counted; a zero
+                        # is finite but has no place on the log axis, so
+                        # NaN breaks the line there without a count
                         tmp = np.abs(y[:,c,i,j])*fac
                         coordinate, tmp, count = _finite_plot_data(X[e], tmp)
                         tmp = np.where(0 < tmp, tmp, np.nan)
@@ -743,6 +830,9 @@ def _plot_cluster_panels(
                     skipped += count
                     ax.plot(coordinate, tmp, **style(e, c))
 
+                # only the kept points are drawn (the scale cuts arrive as
+                # NaN). With a sweep the data are black, else they take the
+                # color of their richness curve.
                 if data is not None:
                     d, err, keep = measurements[i,j,c]
                     coordinate = np.asarray(data[0])
@@ -936,14 +1026,16 @@ def plot_N_cluster(
       data                 = None, or (values, errors): 2D arrays in the
                              layout of one N entry, drawn as points with
                              error bars at the bin centers (errors may be
-                             None); NaN entries are skipped.
+                             None); NaN entries are skipped, and without
+                             N_ref so are counts <= 0 (log axis).
       datalabel            = the data's legend label, or None for no legend
                              entry.
 
-      marker               = list of matplotlib markers cycled across curves
+      marker               = one matplotlib marker or a list cycled across curves
                              (points at the bin centers instead of steps),
                              or None for steps.
-      linestyle, linewidth = lists cycled across curves, or None.
+      linestyle, linewidth = one style or a list cycled across curves, or
+                             None (module docstring).
       cmap                 = colormap for the parameter sweep.
       markersize           = marker size in points.
 
@@ -953,7 +1045,11 @@ def plot_N_cluster(
                              the bin number, counted from 1 (default: None).
       ylim                 = without N_ref, multipliers on the min/max of
                              the counts; with it, the band around 1 (drawn
-                             as ylim - 1).
+                             as ylim - 1). None uses [0.75, 1.25] and widens
+                             the range to the drawn data and their usable
+                             error bars; an explicit ylim is kept, and a
+                             warning counts the data it hides
+                             (default: None).
       yaxislabelsize       = font size in points of the y-axis label.
       yaxisticklabelsize   = font size in points of the y-axis tick numbers.
       xaxisticklabelsize   = font size in points of the x-axis tick numbers.
@@ -966,8 +1062,8 @@ def plot_N_cluster(
                              centered on them; an (x, y) pair in figure
                              fractions places its lower-left corner anywhere
                              (default: None).
-      colorbar             = None suppresses the colorbar even with param
-                             set.
+      colorbar             = None, False or 0 suppresses the colorbar even with
+                             param set.
       colorbarshrink       = scale factor for the colorbar length.
       legendfontsize       = entry font size in points; None follows
                              matplotlib's legend.fontsize rcParam.
@@ -976,11 +1072,13 @@ def plot_N_cluster(
                              coordinates.
       bintextsize          = text size of the bin annotations.
       figsize              = figure dimensions in inches.
-      show                 = 1 draws the figure; None returns (fig, axes).
+      show                 = 1 or True draws the figure; None, False or 0 returns
+                             (fig, axes).
 
     Returns:
-      0 on malformed input (a printed message names the problem),
-      None after drawing, or (fig, axes) when show is None; axes is
+      0 on malformed input, such as a panel without finite values (a
+      printed message names the problem), None after drawing, or
+      (fig, axes) when show is None, False or 0; axes is
       the 1D array of panels, one per cluster z bin.
     """
 
@@ -1096,6 +1194,9 @@ def plot_N_cluster(
             plt.close(fig)
             return 0
 
+    # with ylim = None the drawn data and their usable error bars widen
+    # the shared range: directly on the linear ratio band, padded by ylim
+    # on the log axis of the counts
     measured = None
     if data is not None:
         measured = _measurement_data(
@@ -1496,30 +1597,37 @@ def plot_gammat_cluster_tomo(
                              NaN entries (the scale cuts) are skipped. The
                              errors are per-point standard deviations drawn
                              as symmetric bars; correlations between points
-                             are not shown (module docstring).
+                             are not shown (module docstring). With the
+                             default ylim and thetashow the drawn points
+                             widen the axes.
       datalabel            = the data's legend label, or None for no legend
                              entry.
 
-      marker               = list of matplotlib markers (points instead of
+      marker               = one matplotlib marker or a list (points instead of
                              lines), or None for lines.
-      linestyle, linewidth = lists cycled across the richness curves of a
-                             panel, or None: the default line style is
-                             solid, dashed, dashdot, dotted from the lowest
-                             richness bin up. With a single richness bin
-                             drawn, these lists and marker are cycled across
-                             the list entries instead, as in the galaxy
-                             plots.
+      linestyle, linewidth = one style or a list cycled across the richness
+                             curves of a panel, or None: the default line
+                             style is solid, dashed, dashdot, dotted from
+                             the lowest richness bin up. With a single
+                             richness bin drawn, these styles and marker are
+                             cycled across the list entries instead, as in
+                             the galaxy plots.
       cmap                 = colormap for the parameter sweep.
       markersize           = marker size in points.
 
       ylim                 = without gammat_ref, multipliers on each panel's
                              min/max; with it, the band around 1 (drawn as
-                             ylim - 1).
+                             ylim - 1). None uses [0.75, 1.25] and widens
+                             each range to the drawn data and their usable
+                             error bars; an explicit ylim is kept as given,
+                             and a warning counts the data it hides
+                             (default: None).
       yaxislabelsize       = font size in points of the y-axis label.
       yaxisticklabelsize   = font size in points of the y-axis tick numbers.
       xaxisticklabelsize   = font size in points of the x-axis tick numbers.
-      thetashow            = x-axis range in arcmin; None spans the theta
-                             array itself (default: None).
+      thetashow            = x-axis range in arcmin; None spans the positive
+                             finite angles of every theta grid and of the
+                             drawn data (default: None).
       rescale              = 1 multiplies each panel by its own power of
                              ten, chosen so the rescaled maximum lands in
                              [1, 10): every panel then shares one y-range,
@@ -1527,13 +1635,16 @@ def plot_gammat_cluster_tomo(
                              glued together, with the factor alpha annotated
                              inside each panel and the y-axis label reading
                              alpha |gamma_t|. Ignored with gammat_ref
-                             (already dimensionless and shared). None keeps
-                             per-panel y-ranges (default: None).
+                             (already dimensionless and shared). None, False
+                             or 0 keeps per-panel y-ranges (default: None).
       alphatextpos         = axes-fraction (x, y) anchoring the left edge of
                              the alpha annotation.
       ydecades             = with rescale, cap on how many decades the
                              shared y-range extends below its ceiling. None
-                             keeps the full union of the panel ranges
+                             keeps the full union of the panel ranges. Left
+                             out, the cap is 4 and the range still grows to
+                             show the drawn data when ylim is None; a value
+                             given here, 4 included, is a strict cap
                              (default: 4).
       ylabel               = with rescale, the single global y-axis label of
                              the glued grid (drawn once with fig.supylabel).
@@ -1548,10 +1659,10 @@ def plot_gammat_cluster_tomo(
       richnesslabel        = one label per richness bin of the array for the
                              legend of the line styles; None writes "lambda
                              bin n", n counted from 1 (default: None).
-      richnesslegend       = None suppresses that legend, which appears only
-                             when more than one richness bin is drawn.
-      colorbar             = None suppresses the colorbar even with param
-                             set.
+      richnesslegend       = None, False or 0 suppresses that legend, which
+                             appears only when more than one richness bin is drawn.
+      colorbar             = None, False or 0 suppresses the colorbar even with
+                             param set.
       colorbarshrink       = scale factor for the colorbar length.
       legendfontsize       = entry font size in points; None follows
                              matplotlib's legend.fontsize rcParam.
@@ -1560,11 +1671,13 @@ def plot_gammat_cluster_tomo(
                              coordinates.
       bintextsize          = text size of the bin annotations.
       figsize              = figure dimensions in inches.
-      show                 = 1 draws the figure; None returns (fig, axes).
+      show                 = 1 or True draws the figure; None, False or 0 returns
+                             (fig, axes).
 
     Returns:
-      0 on malformed input (a printed message names the problem),
-      None after drawing, or (fig, axes) when show is None; axes is
+      0 on malformed input, such as a panel without finite values (a
+      printed message names the problem), None after drawing, or
+      (fig, axes) when show is None, False or 0; axes is
       the 2D array of panels, [source bin, cluster z bin], or 1D
       (one per cluster z bin) with a single source bin.
     """
@@ -1700,23 +1813,27 @@ def plot_sigma_cluster_tomo(
       datalabel          = the data's legend label, or None for no legend
                            entry.
 
-      marker             = list of matplotlib markers (points instead of
+      marker             = one matplotlib marker or a list (points instead of
                            lines), or None for lines.
-      linestyle          = list cycled across the richness curves of a
-                           panel, or None, as in plot_gammat_cluster_tomo.
-      linewidth          = list cycled across the richness curves of a
-                           panel, or None, as in plot_gammat_cluster_tomo.
+      linestyle          = one style or a list cycled across the richness curves
+                           of a panel, or None, as in plot_gammat_cluster_tomo.
+      linewidth          = one width or a list cycled across the richness curves
+                           of a panel, or None, as in plot_gammat_cluster_tomo.
       cmap               = colormap for the parameter sweep.
       markersize         = marker size in points.
 
       ylim               = without sigma_ref, multipliers on each panel's
                            min/max; with it, the band around 1 (drawn as
-                           ylim - 1).
+                           ylim - 1). None widens the ranges for the drawn
+                           data as in plot_gammat_cluster_tomo
+                           (default: None).
       yaxislabelsize     = font size in points of the y-axis label.
       yaxisticklabelsize = font size in points of the y-axis tick numbers.
       xaxisticklabelsize = font size in points of the x-axis tick numbers.
-      thetashow          = x-axis range in arcmin; None spans the theta
-                           array itself (default: None).
+      thetashow          = x-axis range in arcmin, its upper end cut at the
+                           last retained angle; None spans the positive
+                           finite retained angles of every theta grid and of
+                           the drawn data (default: None).
       rescale            = 1 glues the absolute panels with a per-panel
                            power of ten alpha, the y-axis label reading
                            alpha |Sigma| (the ylabel argument).
@@ -1724,7 +1841,9 @@ def plot_sigma_cluster_tomo(
                            the alpha annotation.
       ydecades           = with rescale, cap on how many decades the shared
                            y-range extends below its ceiling. None keeps the
-                           full union of the panel ranges (default: 4).
+                           full union of the panel ranges; left out, the cap
+                           grows for the data as in plot_gammat_cluster_tomo
+                           (default: 4).
       ylabel             = with rescale, the single global y-axis label
                            (drawn once with fig.supylabel).
       xaxislabelsize     = font size in points of the x-axis label.
@@ -1738,9 +1857,10 @@ def plot_sigma_cluster_tomo(
       richnesslabel      = one label per richness bin of the array for the
                            legend of the line styles; None writes "lambda
                            bin n", n counted from 1 (default: None).
-      richnesslegend     = None suppresses that legend, which appears only
-                           when more than one richness bin is drawn.
-      colorbar           = None suppresses the colorbar even with param set.
+      richnesslegend     = None, False or 0 suppresses that legend, which
+                           appears only when more than one richness bin is drawn.
+      colorbar           = None, False or 0 suppresses the colorbar even with
+                           param set.
       colorbarshrink     = scale factor for the colorbar length.
       legendfontsize     = entry font size in points; None follows
                            matplotlib's legend.fontsize rcParam.
@@ -1749,11 +1869,13 @@ def plot_sigma_cluster_tomo(
                            coordinates.
       bintextsize        = text size of the bin annotations.
       figsize            = figure dimensions in inches.
-      show               = 1 draws the figure; None returns (fig, axes).
+      show               = 1 or True draws the figure; None, False or 0 returns
+                           (fig, axes).
 
     Returns:
-      0 on malformed input (a printed message names the problem),
-      None after drawing, or (fig, axes) when show is None; axes is
+      0 on malformed input, such as a panel without finite values (a
+      printed message names the problem), None after drawing, or
+      (fig, axes) when show is None, False or 0; axes is
       the 2D array of panels, [source bin, cluster z bin], or 1D
       (one per cluster z bin) with a single source bin.
     """
@@ -2013,32 +2135,37 @@ def plot_wcc_tomo(
       datalabel          = the data's legend label, or None for no legend
                            entry.
 
-      linestyle, linewidth, marker = lists cycled across the richness pairs
-          of a panel, or None; with a single pair drawn they are cycled
-          across the list entries instead.
+      linestyle, linewidth, marker = one style or a list cycled across the
+          richness pairs of a panel, or None; with a single pair drawn they
+          are cycled across the list entries instead.
       cmap               = colormap for the parameter sweep.
       markersize         = marker size in points.
 
       ylim               = without theta_wcc_ref, multipliers on each
                            panel's min/max; with it, the band around 1
-                           (drawn as ylim - 1).
+                           (drawn as ylim - 1). None widens the ranges for
+                           the drawn data as in plot_gammat_cluster_tomo
+                           (default: None).
       yaxislabelsize     = font size in points of the y-axis label.
       yaxisticklabelsize = font size in points of the y-axis tick numbers.
       xaxisticklabelsize = font size in points of the x-axis tick numbers.
-      thetashow          = x-axis range in arcmin; None spans the theta
-                           array itself (default: None).
+      thetashow          = x-axis range in arcmin; None spans the positive
+                           finite angles of every theta grid and of the
+                           drawn data (default: None).
       rescale            = 1 multiplies each panel by its own power of ten,
                            chosen so the rescaled maximum lands in [1, 10):
                            the row then shares one y-range and is glued,
                            with the factor alpha annotated inside each panel
                            and one global y label (the ylabel argument).
-                           Ignored with theta_wcc_ref. None keeps per-panel
-                           y-ranges (default: None).
+                           Ignored with theta_wcc_ref. None, False or 0
+                           keeps per-panel y-ranges (default: None).
       alphatextpos       = axes-fraction (x, y) anchoring the left edge of
                            the alpha annotation.
       ydecades           = with rescale, cap on how many decades the shared
                            y-range extends below its ceiling. None keeps the
-                           full union of the panel ranges (default: 4).
+                           full union of the panel ranges; left out, the cap
+                           grows for the data as in plot_gammat_cluster_tomo
+                           (default: 4).
       ylabel             = with rescale, the single global y-axis label
                            (drawn once with fig.supylabel).
       xaxislabelsize     = font size in points of the x-axis label.
@@ -2052,9 +2179,10 @@ def plot_wcc_tomo(
       richnesslabel      = one label per drawn pair for the legend of the
                            line styles; None writes "lambda bins (n, m)",
                            counted from 1 (default: None).
-      richnesslegend     = None suppresses that legend, which appears only
-                           when more than one pair is drawn.
-      colorbar           = None suppresses the colorbar even with param set.
+      richnesslegend     = None, False or 0 suppresses that legend, which
+                           appears only when more than one pair is drawn.
+      colorbar           = None, False or 0 suppresses the colorbar even with
+                           param set.
       colorbarshrink     = scale factor for the colorbar length.
       legendfontsize     = entry font size in points; None follows
                            matplotlib's legend.fontsize rcParam.
@@ -2063,11 +2191,13 @@ def plot_wcc_tomo(
                            coordinates.
       bintextsize        = text size of the bin annotations.
       figsize            = figure dimensions in inches.
-      show               = 1 draws the figure; None returns (fig, axes).
+      show               = 1 or True draws the figure; None, False or 0 returns
+                           (fig, axes).
 
     Returns:
-      0 on malformed input (a printed message names the problem),
-      None after drawing, or (fig, axes) when show is None; axes is
+      0 on malformed input, such as a panel without finite values (a
+      printed message names the problem), None after drawing, or
+      (fig, axes) when show is None, False or 0; axes is
       the 1D array of panels, one per cluster z bin.
     """
 
@@ -2327,35 +2457,40 @@ def plot_wcg_tomo(
       datalabel          = the data's legend label, or None for no legend
                            entry.
 
-      marker             = list of matplotlib markers (points instead of
+      marker             = one matplotlib marker or a list (points instead of
                            lines), or None for lines.
-      linestyle          = list cycled across the richness curves of a
-                           panel, or None, as in plot_gammat_cluster_tomo.
-      linewidth          = list cycled across the richness curves of a
-                           panel, or None, as in plot_gammat_cluster_tomo.
+      linestyle          = one style or a list cycled across the richness curves
+                           of a panel, or None, as in plot_gammat_cluster_tomo.
+      linewidth          = one width or a list cycled across the richness curves
+                           of a panel, or None, as in plot_gammat_cluster_tomo.
       cmap               = colormap for the parameter sweep.
       markersize         = marker size in points.
 
       ylim               = without theta_wcg_ref, multipliers on each
                            panel's min/max; with it, the band around 1
-                           (drawn as ylim - 1).
+                           (drawn as ylim - 1). None widens the ranges for
+                           the drawn data as in plot_gammat_cluster_tomo
+                           (default: None).
       yaxislabelsize     = font size in points of the y-axis label.
       yaxisticklabelsize = font size in points of the y-axis tick numbers.
       xaxisticklabelsize = font size in points of the x-axis tick numbers.
-      thetashow          = x-axis range in arcmin; None spans the theta
-                           array itself (default: None).
+      thetashow          = x-axis range in arcmin; None spans the positive
+                           finite angles of every theta grid and of the
+                           drawn data (default: None).
       rescale            = 1 multiplies each panel by its own power of ten,
                            chosen so the rescaled maximum lands in [1, 10):
                            the row then shares one y-range and is glued,
                            with the factor alpha annotated inside each panel
                            and one global y label (the ylabel argument).
-                           Ignored with theta_wcg_ref. None keeps per-panel
-                           y-ranges (default: None).
+                           Ignored with theta_wcg_ref. None, False or 0
+                           keeps per-panel y-ranges (default: None).
       alphatextpos       = axes-fraction (x, y) anchoring the left edge of
                            the alpha annotation.
       ydecades           = with rescale, cap on how many decades the shared
                            y-range extends below its ceiling. None keeps the
-                           full union of the panel ranges (default: 4).
+                           full union of the panel ranges; left out, the cap
+                           grows for the data as in plot_gammat_cluster_tomo
+                           (default: 4).
       ylabel             = with rescale, the single global y-axis label
                            (drawn once with fig.supylabel).
       xaxislabelsize     = font size in points of the x-axis label.
@@ -2369,9 +2504,10 @@ def plot_wcg_tomo(
       richnesslabel      = one label per richness bin of the array for the
                            legend of the line styles; None writes "lambda
                            bin n", n counted from 1 (default: None).
-      richnesslegend     = None suppresses that legend, which appears only
-                           when more than one richness bin is drawn.
-      colorbar           = None suppresses the colorbar even with param set.
+      richnesslegend     = None, False or 0 suppresses that legend, which
+                           appears only when more than one richness bin is drawn.
+      colorbar           = None, False or 0 suppresses the colorbar even with
+                           param set.
       colorbarshrink     = scale factor for the colorbar length.
       legendfontsize     = entry font size in points; None follows
                            matplotlib's legend.fontsize rcParam.
@@ -2380,11 +2516,13 @@ def plot_wcg_tomo(
                            coordinates.
       bintextsize        = text size of the bin annotations.
       figsize            = figure dimensions in inches.
-      show               = 1 draws the figure; None returns (fig, axes).
+      show               = 1 or True draws the figure; None, False or 0 returns
+                           (fig, axes).
 
     Returns:
-      0 on malformed input (a printed message names the problem),
-      None after drawing, or (fig, axes) when show is None; axes is
+      0 on malformed input, such as a panel without finite values (a
+      printed message names the problem), None after drawing, or
+      (fig, axes) when show is None, False or 0; axes is
       the 1D array of panels, one per (cluster z, lens) pair.
     """
 
@@ -2505,12 +2643,12 @@ def plot_C_cs_tomo_limber(
                            None draws every bin, an index draws one bin, a
                            list draws those bins (default: None).
 
-      marker             = list of matplotlib markers (points instead of
+      marker             = one matplotlib marker or a list (points instead of
                            lines), or None for lines.
-      linestyle          = list cycled across the richness curves of a
-                           panel, or None, as in plot_gammat_cluster_tomo.
-      linewidth          = list cycled across the richness curves of a
-                           panel, or None, as in plot_gammat_cluster_tomo.
+      linestyle          = one style or a list cycled across the richness curves
+                           of a panel, or None, as in plot_gammat_cluster_tomo.
+      linewidth          = one width or a list cycled across the richness curves
+                           of a panel, or None, as in plot_gammat_cluster_tomo.
       cmap               = colormap for the parameter sweep.
       markersize         = marker size in points.
 
@@ -2542,9 +2680,10 @@ def plot_C_cs_tomo_limber(
       richnesslabel      = one label per richness bin of the array for the
                            legend of the line styles; None writes "lambda
                            bin n", n counted from 1 (default: None).
-      richnesslegend     = None suppresses that legend, which appears only
-                           when more than one richness bin is drawn.
-      colorbar           = None suppresses the colorbar even with param set.
+      richnesslegend     = None, False or 0 suppresses that legend, which
+                           appears only when more than one richness bin is drawn.
+      colorbar           = None, False or 0 suppresses the colorbar even with
+                           param set.
       colorbarshrink     = scale factor for the colorbar length.
       legendfontsize     = entry font size in points; None follows
                            matplotlib's legend.fontsize rcParam.
@@ -2553,11 +2692,13 @@ def plot_C_cs_tomo_limber(
                            coordinates.
       bintextsize        = text size of the bin annotations.
       figsize            = figure dimensions in inches.
-      show               = 1 draws the figure; None returns (fig, axes).
+      show               = 1 or True draws the figure; None, False or 0 returns
+                           (fig, axes).
 
     Returns:
-      0 on malformed input (a printed message names the problem),
-      None after drawing, or (fig, axes) when show is None; axes is
+      0 on malformed input, such as a panel without finite values (a
+      printed message names the problem), None after drawing, or
+      (fig, axes) when show is None, False or 0; axes is
       the 2D array of panels, [source bin, cluster z bin], or 1D
       (one per cluster z bin) with a single source bin.
     """
@@ -2697,12 +2838,12 @@ def plot_C_cc_tomo_limber(
                            pair (n, n) of every richness bin
                            (default: None).
 
-      marker             = list of matplotlib markers (points instead of
+      marker             = one matplotlib marker or a list (points instead of
                            lines), or None for lines.
-      linestyle          = list cycled across the richness pairs of a panel,
-                           or None, as in plot_wcc_tomo.
-      linewidth          = list cycled across the richness pairs of a panel,
-                           or None, as in plot_wcc_tomo.
+      linestyle          = one style or a list cycled across the richness pairs
+                           of a panel, or None, as in plot_wcc_tomo.
+      linewidth          = one width or a list cycled across the richness pairs
+                           of a panel, or None, as in plot_wcc_tomo.
       cmap               = colormap for the parameter sweep.
       markersize         = marker size in points.
 
@@ -2734,9 +2875,10 @@ def plot_C_cc_tomo_limber(
       richnesslabel      = one label per drawn pair for the legend of the
                            line styles; None writes "lambda bins (n, m)",
                            counted from 1 (default: None).
-      richnesslegend     = None suppresses that legend, which appears only
-                           when more than one pair is drawn.
-      colorbar           = None suppresses the colorbar even with param set.
+      richnesslegend     = None, False or 0 suppresses that legend, which
+                           appears only when more than one pair is drawn.
+      colorbar           = None, False or 0 suppresses the colorbar even with
+                           param set.
       colorbarshrink     = scale factor for the colorbar length.
       legendfontsize     = entry font size in points; None follows
                            matplotlib's legend.fontsize rcParam.
@@ -2745,11 +2887,13 @@ def plot_C_cc_tomo_limber(
                            coordinates.
       bintextsize        = text size of the bin annotations.
       figsize            = figure dimensions in inches.
-      show               = 1 draws the figure; None returns (fig, axes).
+      show               = 1 or True draws the figure; None, False or 0 returns
+                           (fig, axes).
 
     Returns:
-      0 on malformed input (a printed message names the problem),
-      None after drawing, or (fig, axes) when show is None; axes is
+      0 on malformed input, such as a panel without finite values (a
+      printed message names the problem), None after drawing, or
+      (fig, axes) when show is None, False or 0; axes is
       the 1D array of panels, one per cluster z bin.
     """
 
@@ -2871,12 +3015,12 @@ def plot_C_cg_tomo_limber(
                            every pair that is not identically zero
                            (default: None).
 
-      marker             = list of matplotlib markers (points instead of
+      marker             = one matplotlib marker or a list (points instead of
                            lines), or None for lines.
-      linestyle          = list cycled across the richness curves of a
-                           panel, or None, as in plot_gammat_cluster_tomo.
-      linewidth          = list cycled across the richness curves of a
-                           panel, or None, as in plot_gammat_cluster_tomo.
+      linestyle          = one style or a list cycled across the richness curves
+                           of a panel, or None, as in plot_gammat_cluster_tomo.
+      linewidth          = one width or a list cycled across the richness curves
+                           of a panel, or None, as in plot_gammat_cluster_tomo.
       cmap               = colormap for the parameter sweep.
       markersize         = marker size in points.
 
@@ -2908,9 +3052,10 @@ def plot_C_cg_tomo_limber(
       richnesslabel      = one label per richness bin of the array for the
                            legend of the line styles; None writes "lambda
                            bin n", n counted from 1 (default: None).
-      richnesslegend     = None suppresses that legend, which appears only
-                           when more than one richness bin is drawn.
-      colorbar           = None suppresses the colorbar even with param set.
+      richnesslegend     = None, False or 0 suppresses that legend, which
+                           appears only when more than one richness bin is drawn.
+      colorbar           = None, False or 0 suppresses the colorbar even with
+                           param set.
       colorbarshrink     = scale factor for the colorbar length.
       legendfontsize     = entry font size in points; None follows
                            matplotlib's legend.fontsize rcParam.
@@ -2919,11 +3064,13 @@ def plot_C_cg_tomo_limber(
                            coordinates.
       bintextsize        = text size of the bin annotations.
       figsize            = figure dimensions in inches.
-      show               = 1 draws the figure; None returns (fig, axes).
+      show               = 1 or True draws the figure; None, False or 0 returns
+                           (fig, axes).
 
     Returns:
-      0 on malformed input (a printed message names the problem),
-      None after drawing, or (fig, axes) when show is None; axes is
+      0 on malformed input, such as a panel without finite values (a
+      printed message names the problem), None after drawing, or
+      (fig, axes) when show is None, False or 0; axes is
       the 1D array of panels, one per (cluster z, lens) pair.
     """
 

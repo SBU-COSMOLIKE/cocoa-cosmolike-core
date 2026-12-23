@@ -13,6 +13,23 @@ matrix with zero variance and nonzero cross-covariance is not a covariance.
 Correlated sky patches are not independent samples. The caller must
 establish the independent realization count before using this estimator.
 
+Inversion and zero modes are separate requirements. M is factored by
+Cholesky, M = L L^T, so it must be positive definite. A sample covariance
+is never inverted. From N realizations it has rank at most N - 1, so it
+has zero modes (eigenvalue 0) when N - 1 is below the data size; it needs
+only to be positive semidefinite.
+
+Each sample covariance, and the modeled B_m of the component expansion,
+is tested before whitening. Every variance is divided out (the
+correlation matrix, an invertible change of units that keeps the sign of
+every mode). A mode below -n eps lambda_max then fails: n is the size of
+the tested matrix after rows of zero variance are removed, eps the
+double-precision machine epsilon (about 2.2e-16) and lambda_max the
+largest correlation eigenvalue. A zero variance is allowed only when its
+whole row and column are zero. The known part A = M - B_m may vanish, so
+it is scaled by the variances of M instead, with lambda_max taken from
+the correlation matrix of M.
+
 The last two functions check a covariance in a notebook without changing
 it: covariance_modes reports the eigenvalues of the matrix and of its
 correlation matrix, and compare_covariances measures the variance change
@@ -29,6 +46,9 @@ Read the expansion first, then the two notebook checks.
        split_precision_expansion     the same from independent sample groups
        component_precision_expansion Eq. 12 applied to a simulated covariance
        _restore_precision            back to the measurement units
+       _check_positive_semidefinite  refuse a negative sample mode, allow zero
+       _check_known_component        the same for A = M - B_m, in M units
+       _scaled_eigenvalues           eigenvalues after dividing out variances
   2. Notebook checks of a covariance
        covariance_modes              covariance and correlation eigenvalues
        compare_covariances           variance change in every direction
@@ -113,7 +133,24 @@ def _scaled_eigenvalues(
     inv_std,  # inverse rms of the quantities used to set the scale
     message,  # diagnostic naming the component
 ):
-    """Scale each axis separately to keep small and large variances comparable."""
+    """Scale each axis separately to keep small and large variances comparable.
+
+    The scaled matrix is D matrix D with D = diag(inv_std), a congruence:
+    it keeps the number of positive, zero and negative modes. Each axis is
+    multiplied in turn, so the product of two very small or very large
+    variances is never formed.
+
+    Arguments:
+      matrix  = symmetric [n,n] matrix in measurement units.
+      inv_std = float [n] inverse standard deviations that set the scale.
+      message = ValueError text for a scaled entry that is not finite.
+
+    Returns:
+      Ascending eigenvalues [n] of the symmetrized scaled matrix.
+
+    Raises:
+      ValueError(message) when a scaled entry overflows or is not finite.
+    """
     with np.errstate(over="ignore", invalid="ignore"):
         scaled = (matrix * inv_std[:, None]) * inv_std[None, :]
     if not np.isfinite(scaled).all():
@@ -127,7 +164,27 @@ def _check_positive_semidefinite(
     matrix,   # unwhitened covariance, possibly of lower rank than the model
     message,  # diagnostic naming the component
 ):
-    """Allow zero modes in a sample covariance before applying the model inverse."""
+    """Allow zero modes in a sample covariance before applying the model inverse.
+
+    A sample covariance is never inverted, so it may be singular; it must
+    only be positive semidefinite. The test runs in correlation units: a
+    mode below -n eps lambda_max fails, with n the size of the tested
+    block, eps the machine epsilon and lambda_max its largest eigenvalue.
+
+    Arguments:
+      matrix  = symmetric [n,n] covariance in measurement units, possibly
+                of lower rank than the model.
+      message = ValueError text naming the component.
+
+    Returns:
+      None.
+
+    Raises:
+      ValueError(message) for a negative variance, a nonzero entry in the
+      row or column of a zero variance (Cauchy-Schwarz then forces a
+      negative mode), an overflowing scaled entry, or a mode below the
+      tolerance. A zero matrix passes.
+    """
     diagonal = np.diag(matrix)
     if np.any(0.0 > diagonal):
         raise ValueError(message)
@@ -154,6 +211,24 @@ def _check_known_component(
     model,     # positive definite M = A + B_m
     baseline,  # modeled component B_m
 ):
+    """Require the known component A = M - B_m to be positive semidefinite.
+
+    A can be exactly zero (B_m = M), so it is not divided by its own
+    variances. Both M and A are scaled by the standard deviations of M,
+    and the tolerance n eps lambda_max uses the largest eigenvalue of the
+    correlation matrix of M, not of A.
+
+    Arguments:
+      model    = positive definite [n,n] model covariance M.
+      baseline = modeled component B_m, of the same shape.
+
+    Returns:
+      None.
+
+    Raises:
+      ValueError when a scaled entry is not finite or the scaled A has a
+      mode below -n eps lambda_max.
+    """
     # A can vanish exactly. Use M to scale the subtraction and its rounding
     # error, even when the variances of A would be too small to divide by.
     message = "Known A covariance must be positive semidefinite."
@@ -197,7 +272,8 @@ def precision_expansion(
       analytic          = positive definite joint model covariance, fixed
                           independently.
       sample            = unbiased full sample covariance from independent
-                          realizations.
+                          realizations. It is never inverted and may be
+                          singular: zero modes are allowed.
       independent_count = number of independent Gaussian summary vectors >2.
       order             = 1 or 2, the expansion truncation order.
 
@@ -206,7 +282,9 @@ def precision_expansion(
       the minimum eigenvalue of the whitened precision polynomial.
 
     Raises:
-      ValueError for invalid matrices, count, order or a negative sample mode.
+      ValueError for invalid matrices, count or order, an analytic matrix
+      that is not positive definite, or a sample mode below the rounding
+      tolerance of _check_positive_semidefinite (a zero mode passes).
     """
     model = symmetric_matrix(
         analytic,
@@ -276,7 +354,8 @@ def split_precision_expansion(
 
     Raises:
       ValueError for invalid shapes, symmetry, analytic positivity or a
-      materially negative sample-covariance mode. Rank deficiency is allowed.
+      sample-covariance mode below the rounding tolerance of
+      _check_positive_semidefinite. Rank deficiency is allowed.
     """
     model = symmetric_matrix(
         analytic,
@@ -345,7 +424,10 @@ def component_precision_expansion(
       expansion, which is generally different from the exact true precision.
 
     Raises:
-      ValueError for invalid components, shapes, sample count or order.
+      ValueError for invalid components, shapes, sample count or order: M
+      must be positive definite; B_m, Bhat and A = M - B_m must be positive
+      semidefinite, within the rounding tolerance described in the module
+      guide.
     """
     model = symmetric_matrix(
         values=analytic,
@@ -456,6 +538,15 @@ def covariance_modes(matrix):
         positive and negative modes. It also prevents a large-variance
         block from setting the numerical error scale of tiny raw
         eigenvalues.
+
+        positive_definite tests invertibility, so a mode of rounding size
+        does not count as positive: the smallest correlation eigenvalue
+        must exceed n eps lambda_max, with n the matrix size, eps the
+        machine epsilon and lambda_max the largest correlation eigenvalue.
+        A duplicated row is singular, yet rounding can leave its zero mode
+        slightly positive; it then gives False. This is stricter than the
+        positive semidefinite test of a sample covariance in the precision
+        expansion, which accepts zero modes because it never inverts.
 
         Raw eigenvalues are still returned, unchanged, as diagnostics.
         No negative mode is clipped and no regularization is performed.

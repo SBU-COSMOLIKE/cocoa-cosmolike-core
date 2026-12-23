@@ -21,6 +21,10 @@ a comment at the start of each section defines its terms.
        mask_area                  area of a binary mask from its C_0
        footprint_area             the one area every covariance term uses
        footprint_mask             mask spectrum of SSC and the pair areas
+       _check_pair_geometry       refuse bins wider than an assumed cap
+       _check_pair_area           refuse pair areas at or below 1e-10 of
+                                  the unmasked annulus
+       _noise_pair_area           the pair areas of the noise term, checked
        correlation_pair_area      pair areas from a measured correlation
        angular_rule               angle quadrature of the tree-level terms
   3. Gaussian blocks
@@ -482,6 +486,11 @@ def non_gaussian_multipoles(
 #   correlation_pair_area  the noise pair areas from a mask correlation
 #                          measured per angular bin.
 #
+# Three private checks guard the pair areas. _check_pair_geometry refuses a
+# bin that starts beyond the diameter of an assumed spherical cap.
+# _check_pair_area and _noise_pair_area require each bin to keep more than
+# 1e-10 of the pairs of an unmasked annulus, with either source of areas.
+#
 # Angles are radians, solid angles are steradians, and number densities are
 # per square arcminute at the input boundary. The C routines use densities
 # per steradian. None of these helpers selects a survey's numerical accuracy.
@@ -746,6 +755,11 @@ def footprint_mask(
     return result
 
 
+# Pair-fraction floor: an ordered pair area at or below 1e-10 of the
+# unmasked annulus (w_W <= 1e-10) holds essentially no pairs. Mask
+# multipoles that nearly cancel can leave such a value, of either sign,
+# where the footprint has no pairs at all. The noise variance divides by
+# this area, so the bin is refused. The C routines use the same floor.
 _MIN_PAIR_FRACTION = 1.e-10
 
 
@@ -755,7 +769,33 @@ def _check_pair_geometry(
     mask_cl=None,                # supplied spectrum, before cap substitution
     mask_pair_correlation=None,  # measured fraction per bin, if available
 ):
-    """Reject bins outside the assumed cap before projecting their spectra."""
+    """Reject bins outside the assumed cap before projecting their spectra.
+
+    Without mask_cl and mask_pair_correlation the footprint is a spherical
+    cap of area area_sr = 2 pi (1 - cos r), with radius r. Its angular
+    diameter 2 r = 4 arcsin(sqrt(area_sr/(4 pi))) bounds the separation of
+    any pair inside the cap. A bin whose lower edge lies at or beyond the
+    diameter has no pairs and is refused. A bin that straddles the
+    diameter still holds pairs below it, so only the lower edge is tested.
+
+    A supplied mask_cl or mask_pair_correlation skips the diameter test:
+    a real footprint can be disconnected, with valid pairs wider than the
+    diameter of a cap of the same area. The pair-area floor of
+    _noise_pair_area still applies to it.
+
+    Arguments:
+        area_sr               = footprint solid angle in sr, in (0, 4 pi].
+        edges_rad             = [nbin+1] angular bin edges in rad.
+        mask_cl               = supplied mask spectrum, or None for a cap.
+        mask_pair_correlation = measured w_W per bin, or None.
+
+    Returns:
+        None.
+
+    Raises:
+        ValueError for a nonfinite area or one outside (0, 4 pi], or for
+        the first bin that starts at or beyond the cap diameter.
+    """
     if not np.isfinite(area_sr) or not 0.0 < area_sr <= 4.0*np.pi:
         raise ValueError("area_sr must be finite and inside (0,4*pi]")
     # A supplied footprint can be disconnected, with very distant pairs.
@@ -777,6 +817,25 @@ def _check_pair_area(
     area,      # ordered pair area in each angular bin, sr^2
     unmasked,  # area for a complete annulus around every first point, sr^2
 ):
+    """Require more than 1e-10 of the unmasked pair area in every bin.
+
+    unmasked = area_sr 2 pi (cos theta_low - cos theta_high) is the pair
+    area of a footprint without edges: each of its points keeps the full
+    annulus between the bin edges. The ratio area/unmasked is the pair
+    fraction w_W of the bin.
+
+    Arguments:
+        area     = ordered pair area per bin in sr^2, from the native
+                   routine or from the preliminary estimate.
+        unmasked = float [nbin] complete-annulus pair areas in sr^2.
+
+    Returns:
+        None.
+
+    Raises:
+        ValueError when the shapes differ, or naming the first bin whose
+        area is nonfinite or at most 1e-10 of its unmasked value.
+    """
     values = np.asarray(area).ravel()
     if values.shape != unmasked.shape:
         raise ValueError("The mask must give one pair area per angular bin.")
@@ -802,7 +861,40 @@ def _noise_pair_area(
     nquad,        # angular quadrature order
     correlation=None,  # optional measured fractions in the same angular bins
 ):
-    """Compute the areas used in the pure shape and shot noise terms."""
+    """Compute the areas used in the pure shape and shot noise terms.
+
+    The pure noise variance of a real-space bin divides by the number of
+    galaxy pairs, n_1 n_2 A_pair, so each bin needs its ordered pair area
+    A_pair. Two sources give it:
+      - measured pair fractions w_W (correlation): correlation_pair_area
+        returns A_pair = unmasked * w_W and requires w_W > 1e-10;
+      - otherwise the raw mask spectrum: the native covariance_mask_pair_area
+        sums the scalar w(theta) kernel against it.
+
+    For the spectrum route the same sum is first evaluated here in numpy.
+    In a Cocoa build the C routine stops the process with exit(1) on a
+    vanishing area, so this preliminary check turns that case into a
+    ValueError. The covariance uses the native result, which is checked
+    again afterwards.
+
+    Arguments:
+        interface   = notebook interface or production backend; unused
+                      with correlation.
+        area_sr     = footprint area in sr.
+        edges_rad   = [nbin+1] angular bin edges in rad.
+        mask        = float [nmask] raw mask spectrum C_L, L = 0..nmask-1,
+                      monopole and dipole included; unused with correlation.
+        nquad       = Gauss-Legendre nodes per angular panel of the kernel;
+                      unused with correlation.
+        correlation = optional [nbin] measured w_W in the same bins.
+
+    Returns:
+        float64 [nbin] ordered pair areas in sr^2.
+
+    Raises:
+        ValueError from correlation_pair_area, or from _check_pair_area for a
+        bin with at most 1e-10 of its unmasked pair area.
+    """
     if correlation is not None:
         return correlation_pair_area(
             area_sr=area_sr,
@@ -818,7 +910,8 @@ def _noise_pair_area(
     )
     kernel = np.ascontiguousarray(operators[3])
     # Check cancellation before the Cocoa C routine, which stops on a
-    # vanishing area. Use the native result for the covariance as before.
+    # vanishing area. The covariance uses the native result, not this
+    # estimate. width = cos(low) - cos(high), by the sine identity.
     low, high = edges_rad[:-1], edges_rad[1:]
     width = 2.0 * np.sin(0.5*(high + low)) * np.sin(0.5*(high - low))
     unmasked = 2.0 * np.pi * area_sr * width
@@ -838,7 +931,7 @@ def _noise_pair_area(
 def correlation_pair_area(
     area_sr,  # footprint area in steradians
     edges_rad,  # [nbin+1] increasing angular bin edges in radians
-    correlation,  # [nbin] w_W per bin, finite and positive
+    correlation,  # [nbin] w_W per bin, finite and above 1e-10
 ):
     """Return ordered-pair areas from a measured mask correlation per bin.
 
@@ -873,10 +966,14 @@ def correlation_pair_area(
     2 pi (cos 2.909e-3 - cos 5.818e-3) = 7.975e-5 sr and
     A_pair = 0.1 x 7.975e-5 x 0.95 = 7.58e-6 sr^2.
 
+    Each w_W must exceed 1e-10, the floor that the spectrum route and the
+    C routines also apply: the noise variance divides by A_pair, so a bin
+    that keeps essentially no pairs has no usable noise term.
+
     Arguments:
         area_sr: footprint area in steradians.
         edges_rad: [nbin+1] increasing angular bin edges in radians.
-        correlation: [nbin] w_W per bin, finite and positive.
+        correlation: [nbin] w_W per bin, finite and above 1e-10.
 
     Returns:
         float64 [nbin] pair areas in sr^2, the input of the Gaussian noise
@@ -884,8 +981,8 @@ def correlation_pair_area(
 
     Raises:
         ValueError for an area outside (0, 4 pi], for a correlation that
-        does not match the bins or is not finite and positive, or for
-        edges that do not increase or leave [0, pi].
+        does not match the bins or is not finite and above 1e-10 in every
+        bin, or for edges that do not increase or leave [0, pi].
     """
     edges = np.asarray(edges_rad, dtype=float)
     correlation = np.asarray(correlation, dtype=float)
@@ -1444,6 +1541,11 @@ def shear_gaussian(
     This example uses Limber spectra, zero IA and no RSD; it includes
     neither SSC nor cNG. It never changes data-vector accuracy controls.
     Refine radial, angular, signal-ell and mask-ell choices independently.
+
+    The cap footprint gives two ValueError checks: a bin that starts at or
+    beyond the cap diameter fails before any spectrum is computed, and a
+    bin whose pair area is at most 1e-10 of its unmasked annulus fails
+    before the native pair-area call.
     """
     # --- 1. SPECTRA OF EVERY FIELD PAIR AT EACH ell FROM 2 TO ell_max ---
 

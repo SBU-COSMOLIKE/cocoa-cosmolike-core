@@ -32,12 +32,11 @@ Conventions every panel plotter shares:
   the panels are glued edge to edge (zero subplot spacing).
 - A fractional difference compares shapes and amplitudes point by
   point, nothing more. The reference is taken as exact and the
-  ratio divides by it directly: a zero of the reference makes the
-  drawn point nonfinite (infinity for a nonzero numerator, NaN for
-  0/0), which is not a finite residual and may simply be omitted by
-  the display.
-- The cluster plotters instead replace zero references by NaN before
-  dividing.
+  ratio divides by it directly: a zero of the reference makes that
+  point nonfinite (infinity for a nonzero numerator, NaN for 0/0),
+  and a nonfinite reference gives NaN. Such a point is not a finite
+  residual; it is skipped like every other nonfinite point. The
+  cluster plotters form their ratios the same way.
 - No covariance enters a fractional difference: a large excursion
   near a zero of the reference need not be statistically
   significant, and the visual separation of curves does not measure
@@ -60,6 +59,38 @@ Conventions every panel plotter shares:
   count from 0: the panel labeled (1,2) draws the slice [:, 0, 1],
   and the panel labeled (1) of a one-row plot draws [:, 0, 0].
 
+How the inputs are read and checked:
+
+- The switches (show, colorbar, rescale, and the forcelinearxscale
+  and forcelinearyscale of plot_C_gg_tomo) accept None, a Boolean
+  or the integer 0 or 1. None, False and 0 mean off. Any other
+  value, such as 2, 0.0 or an array, is malformed input.
+- marker, linestyle and linewidth take one style or a nonempty
+  sequence of styles, cycled across the curves. One string is one
+  style: linestyle = "--" dashes every curve.
+- A linestyle tuple (offset, on_off) is one dash pattern: offset is
+  None or a finite number, on_off a sequence of finite nonnegative
+  lengths with at least one positive length.
+- A marker tuple (numsides, style) or (numsides, style, angle) is
+  one polygon marker (style 0 a regular polygon, 1 a star, 2 an
+  asterisk) with a positive number of sides. A list such as [0, 1]
+  is a sequence of two markers.
+- A linewidth is a finite number >= 0. Matplotlib checks every
+  style on a line that belongs to no figure, so a bad style fails
+  before a figure exists.
+- param holds one finite number per curve and legend one label per
+  curve. Each is a list, a tuple or an array with at least one
+  axis, never a single string or a 0-D array.
+- Nonfinite curve points (NaN, infinity, or a ratio at a zero of
+  the reference) are left out of the axis limits and break the
+  drawn line, and one UserWarning counts them. A log axis takes its
+  limits from the positive finite values only.
+- When a panel that is not excluded has no value to set its own
+  y-range (no finite value, or no positive finite value on a log
+  axis), or no finite point remains in the figure, the function
+  prints a Bad Input message, closes any figure it opened and
+  returns 0.
+
 Pure matplotlib and numpy: nothing here touches CAMB or the compiled
 cosmolike interface, so every project shares these functions
 unchanged. Figure styling (fonts, usetex, rcParams) stays in the
@@ -69,7 +100,11 @@ Reading guide: start with the seven public ``plot_*`` functions below.
 Each validates its observable, chooses the panel layout and draws its
 curves. ``_entry_colors`` maps parameter values to the same colors as
 the colorbar; ``_line_styles`` resets line choices in every panel. The
-three glued-axis helpers at the top handle shared labels and ticks.
+three glued-axis helpers above the public functions handle shared
+labels and ticks. ``_parse_toggles`` reads the switches,
+``_normalize_styles`` checks the style cycles, and
+``_finite_plot_data`` with ``_curve_warning`` leaves nonfinite points
+out and counts them.
 """
 
 import math
@@ -119,19 +154,26 @@ def _angular_curves_match(
 
 
 def _finite_minimum(values):
+    """Smallest finite entry of values, or NaN when no entry is finite."""
     values = np.asarray(values)
     finite = values[np.isfinite(values)]
     return np.min(finite) if finite.size else np.nan
 
 
 def _finite_maximum(values):
+    """Largest finite entry of values, or NaN when no entry is finite."""
     values = np.asarray(values)
     finite = values[np.isfinite(values)]
     return np.max(finite) if finite.size else np.nan
 
 
 def _angular_range(curves):
-    """Cover every model grid, including curves with more bins than the first."""
+    """Cover every model grid, including curves with more bins than the first.
+
+    Only positive finite angles count, since the angular axis is
+    logarithmic. Returns [smallest, largest], or None when no such
+    angle exists.
+    """
     angles = np.concatenate([np.asarray(curve[0]) for curve in curves])
     valid = angles[np.isfinite(angles) & (0 < angles)]
     if 0 == valid.size:
@@ -140,6 +182,15 @@ def _angular_range(curves):
 
 
 def _parse_toggle(value):
+    """Read one on/off switch: None, a Boolean, or the integer 0 or 1.
+
+    None counts as off. Python and NumPy Booleans, and the integers 0
+    and 1 of either kind, are accepted. A NumPy timedelta subclasses
+    the NumPy integer type and is rejected.
+
+    Returns: True or False, or None for any other value (2, 0.0, an
+    array), which the caller reports as Bad Input.
+    """
     if value is None or isinstance(value, (bool, np.bool_)):
         return bool(value)
     if isinstance(value, (int, np.integer)) and not isinstance(value, np.timedelta64):
@@ -149,6 +200,14 @@ def _parse_toggle(value):
 
 
 def _parse_toggles(**options):
+    """Read named switches before any figure exists.
+
+    **options gathers the keyword arguments into a dict whose order is
+    the call order.
+
+    Returns: the list of Booleans in that order, or None after printing
+    a Bad Input message that names the first invalid switch.
+    """
     result = []
     for name, value in options.items():
         toggle = _parse_toggle(value)
@@ -160,6 +219,11 @@ def _parse_toggles(**options):
 
 
 def _label_sequence(value):
+    """True for a list, a tuple or an array with at least one axis.
+
+    A string or bytes object counts as one value, not as a sequence of
+    characters, and a 0-D array has no length.
+    """
     if isinstance(value, np.ndarray):
         return 0 < value.ndim
     return isinstance(value, Sequence) and not isinstance(value, (str, bytes))
@@ -170,7 +234,15 @@ def _curve_labels_match(
     param,  # parameter value per curve, if given
     legend=None,  # optional sequence of curve labels
 ):
-    """Validate curve labels before creating a figure."""
+    """Validate curve labels before creating a figure.
+
+    Arguments:
+      nentry = number of curves.
+      param  = None, or a 1D sequence of nentry finite numbers.
+      legend = None, or a sequence of nentry labels.
+
+    Returns: True on success. Otherwise print the problem and return False.
+    """
     for name, entries in (("param", param), ("legend", legend)):
         if entries is None:
             continue
@@ -190,6 +262,11 @@ def _curve_labels_match(
 
 
 def _finite_real(value):
+    """True for a finite real number that is not a Boolean.
+
+    Python counts True and False as the integers 1 and 0, so a Boolean
+    would otherwise pass as a length, a width or a side count.
+    """
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
         return False
     try:
@@ -199,6 +276,12 @@ def _finite_real(value):
 
 
 def _single_linestyle(value):
+    """True for one line style: a name such as "--", or one dash pattern.
+
+    A dash pattern is a tuple (offset, on_off): offset is None or a
+    finite number, on_off is None or a sequence of finite nonnegative
+    on/off lengths. Matplotlib checks the name later.
+    """
     if isinstance(value, str):
         return True
     if not isinstance(value, tuple) or 2 != len(value):
@@ -213,6 +296,13 @@ def _single_linestyle(value):
 
 
 def _single_marker(value):
+    """True for one marker: a name, a marker integer, or one polygon tuple.
+
+    A tuple (numsides, style) or (numsides, style, angle) of finite
+    numbers is one polygon marker. A list such as [0, 1] is not a
+    single marker: it is a sequence of two markers. Matplotlib checks
+    names, integers and the polygon geometry later.
+    """
     if isinstance(value, (bool, np.bool_)):
         return False
     if isinstance(value, (str, int, np.integer)):
@@ -222,10 +312,28 @@ def _single_marker(value):
 
 
 def _single_linewidth(value):
+    """True for one finite, nonnegative, non-Boolean line width."""
     return _finite_real(value) and 0 <= value
 
 
 def _normalize_styles(marker, linestyle, linewidth):
+    """Turn each style argument into the list cycled across the curves.
+
+    Arguments:
+      marker, linestyle, linewidth = None, one style, or a nonempty
+          sequence of styles.
+
+    One style becomes a list of one entry. A dash pattern gets offset
+    0.0 in place of None and its lengths as a tuple; a width becomes a
+    float.
+
+    Returns: (markers, linestyles, linewidths), each a list or None.
+
+    Raises: ValueError naming the argument for an empty sequence, a
+    Boolean, a polygon marker without a positive number of sides, a
+    dash pattern without a positive length, or a value matplotlib
+    rejects.
+    """
     result = []
     for name, value, single in (
         ("marker", marker, _single_marker),
@@ -235,6 +343,8 @@ def _normalize_styles(marker, linestyle, linewidth):
         if value is None:
             result.append(None)
             continue
+        # one valid style is a cycle of one entry; otherwise all(...) asks
+        # every entry of a nonempty sequence to be one valid style
         if single(value):
             cycle = [value]
         elif _label_sequence(value) and len(value) and all(single(item) for item in value):
@@ -266,12 +376,16 @@ def _normalize_styles(marker, linestyle, linewidth):
 
 
 def _line_styles(
-    marker,  # marker sequence in curve order
+    marker,  # one marker or a marker sequence in curve order
     linestyle,  # line patterns, or None for solid lines
     linewidth,  # widths, or None for the probe default
     default_width=1.0,  # width in points
 ):
-    """Return the style lists indexed by the curve number in each panel."""
+    """Return the style lists indexed by the curve number in each panel.
+
+    _normalize_styles turns one style into a list of one entry; None
+    gives solid lines of default_width points.
+    """
     marker, linestyle, linewidth = _normalize_styles(marker, linestyle, linewidth)
     linestyles = ['solid'] if linestyle is None else linestyle
     linewidths = [default_width] if linewidth is None else linewidth
@@ -279,6 +393,12 @@ def _line_styles(
 
 
 def _finite_plot_data(coordinate, values):
+    """Replace each point with a nonfinite coordinate or value by NaN.
+
+    Matplotlib breaks a line at NaN, so the finite points keep their
+    places. Returns (coordinate, values, skipped), where skipped counts
+    the replaced points.
+    """
     coordinate = np.asarray(coordinate)
     values = np.asarray(values)
     finite = np.isfinite(coordinate) & np.isfinite(values)
@@ -290,12 +410,19 @@ def _finite_plot_data(coordinate, values):
 
 
 def _warn_nonfinite(skipped):
+    """Issue one UserWarning with the number of skipped nonfinite points."""
     if skipped:
         warnings.warn(f"Skipped {skipped} non-finite curve points.", UserWarning,
                       stacklevel=2)
 
 
 def _curve_warning(figure, skipped):
+    """Warn about skipped points, or reject a figure with no finite point.
+
+    Returns: True when nothing was skipped, or when some line still has
+    a finite point (one warning then counts the skipped points).
+    Otherwise prints Bad Input, closes the figure and returns False.
+    """
     if skipped:
         for axis in figure.axes:
             for line in axis.lines:
@@ -310,6 +437,12 @@ def _curve_warning(figure, skipped):
 
 
 def _fractional_difference(values, reference):
+    """Return values/reference - 1, the reference taken as exact.
+
+    A zero of the reference gives infinity, or NaN for 0/0, and a
+    nonfinite reference gives NaN; the plotters skip such points.
+    np.errstate silences the floating-point warnings of the division.
+    """
     with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
         return np.where(np.isfinite(reference), values/reference - 1., np.nan)
 
@@ -323,7 +456,11 @@ def _plot_curve(
     styles,  # marker, line style and width cycles
     markersize,  # marker diameter in points
 ):
-    """Draw the selected line or unfilled marker using its spot in the style cycle."""
+    """Draw the selected line or unfilled marker using its spot in the style cycle.
+
+    Nonfinite points are left out (_finite_plot_data). Returns their
+    number, which the caller adds up for one warning per figure.
+    """
     coordinate, values, skipped = _finite_plot_data(coordinate, values)
     markers, linestyles, linewidths = styles
     if markers is None:
@@ -342,6 +479,11 @@ def _plot_curve(
 
 
 def _styles_valid(marker, linestyle, linewidth):
+    """Check the style cycles before creating a grid of axes.
+
+    Returns: True, or False after printing Bad Input with the reason
+    _normalize_styles gives.
+    """
     try:
         _normalize_styles(marker, linestyle, linewidth)
     except ValueError as error:
@@ -351,7 +493,10 @@ def _styles_valid(marker, linestyle, linewidth):
 
 
 def _positive_minimum(values):
-    """A zero has no position on a logarithmic axis."""
+    """Smallest positive finite entry, or NaN when there is none.
+
+    A zero has no position on a logarithmic axis.
+    """
     values = np.asarray(values)
     positive = values[np.isfinite(values) & (0 < values)]
     if 0 == positive.size:
@@ -365,7 +510,13 @@ def _padded_limits(
     padding,  # lower and upper scale factors
     log_axis=True,  # restrict bounds to positive values
 ):
-    """Pad signed linear curves outwards and use positive bounds for log axes."""
+    """Pad signed linear curves outwards and use positive bounds for log axes.
+
+    Nonfinite extremes, and on a log axis nonpositive ones, are left
+    out. Returns [lower, upper], or None when no extreme remains, the
+    padded range is not finite, or a log range is not positive and
+    increasing.
+    """
     minima = [value for value in minima if np.isfinite(value)]
     maxima = [value for value in maxima if np.isfinite(value)]
     if log_axis:
@@ -384,6 +535,12 @@ def _padded_limits(
 
 
 def _bad_panel_limits(maxima, log_axis=True):
+    """Print why a panel has no y-range.
+
+    The message names one of three causes: no finite value, no
+    positive finite value for a log axis, or limits that cannot be
+    formed from the values.
+    """
     if not any(np.isfinite(value) for value in maxima):
         print("Bad Input (panel values: no finite values)")
     elif log_axis and not any(np.isfinite(value) and 0 < value for value in maxima):
@@ -396,7 +553,13 @@ def _scaled_panel(
     curves,  # values of every curve in this panel
     linear=False,  # allow negative values on a linear scale
 ):
-    """Find the power of ten and the range of plotted values in one panel."""
+    """Find the power of ten and the range of plotted values in one panel.
+
+    Only finite values count. Returns (exponent, low, high), with low
+    and high already multiplied by 10**exponent, or (0., None, None)
+    for a panel without a finite value, with only zeros, or (log
+    scale) without a positive value.
+    """
     values = np.concatenate(curves)
     values = values[np.isfinite(values)]
     if not values.size:
@@ -437,7 +600,7 @@ def _sweep_colors(
     axes,  # panels sharing the scale
     param,  # parameter values in curve order
     cmap,  # colormap name
-    colorbar,  # None suppresses the bar
+    colorbar,  # False (or None) suppresses the bar
     label,  # text beside the bar
     shrink,  # fraction of the axes height
     aspect,  # bar length divided by width
@@ -626,9 +789,11 @@ def plot_C_ss_tomo_limber(
                              the curves and the colorbar, or None.
 
       cmap                 = colormap for the parameter sweep.
-      linestyle, linewidth = lists cycled across curves, or None.
-      marker               = point markers drawn instead of lines: a list
-                             cycled across curves, at markersize points.
+      linestyle, linewidth = one style or a list cycled across curves, or
+                             None (module docstring).
+      marker               = point markers drawn instead of lines: one
+                             marker or a list cycled across curves, at
+                             markersize points.
       markersize           = marker size in points of the point markers.
 
       lmin, lmax           = x-axis range in ell.
@@ -645,8 +810,8 @@ def plot_C_ss_tomo_limber(
                              with the factor alpha annotated inside each panel
                              and one global y label (the ylabel argument).
                              Ignored with C_ss_ref (already dimensionless and
-                             shared). None keeps per-panel y-ranges
-                             (default: None).
+                             shared). None, False or 0 keeps per-panel
+                             y-ranges (default: None).
       alphatextpos         = axes-fraction (x, y) anchoring the left edge of
                              the alpha annotation.
       ydecades             = with rescale, cap on how many decades the shared
@@ -663,7 +828,8 @@ def plot_C_ss_tomo_limber(
                              triangle; an (x, y) pair in figure fractions
                              places its lower-left corner anywhere
                              (default: None).
-      colorbar             = None suppresses the colorbar even with param set.
+      colorbar             = None, False or 0 suppresses the colorbar even with
+                             param set.
       legendfontsize       = entry font size in points; None follows
                              matplotlib's legend.fontsize rcParam.
 
@@ -671,13 +837,15 @@ def plot_C_ss_tomo_limber(
                              coordinates.
       bintextsize          = text size of the bin annotations.
       figsize              = figure dimensions in inches.
-      show                 = 1 draws the figure; None returns (fig, axes).
+      show                 = 1 or True draws the figure; None, False or 0 returns
+                             (fig, axes).
       wspace               = horizontal space between neighboring panels.
       hspace               = vertical space between neighboring panels.
 
     Returns:
-      0 on malformed input (a printed message names the problem),
-      None after drawing, or (fig, axes) when show is None.
+      0 on malformed input, such as a panel without finite values (a
+      printed message names the problem), None after drawing, or
+      (fig, axes) when show is None, False or 0.
     """
 
     toggles = _parse_toggles(
@@ -1105,9 +1273,10 @@ def plot_xi(
       param                = list of parameter values (one per curve) coloring
                              the curves and the colorbar, or None.
 
-      marker               = list of matplotlib markers cycled across curves
+      marker               = one matplotlib marker or a list cycled across curves
                              (points instead of lines), or None for lines.
-      linestyle, linewidth = lists cycled across curves, or None.
+      linestyle, linewidth = one style or a list cycled across curves, or
+                             None (module docstring).
       cmap                 = colormap for the parameter sweep.
       markersize           = marker size in points, used with marker.
 
@@ -1119,14 +1288,16 @@ def plot_xi(
       yaxislabelsize       = font size in points of the y-axis label.
       yaxisticklabelsize   = font size in points of the y-axis tick numbers.
       xaxisticklabelsize   = font size in points of the x-axis tick numbers.
-      thetashow            = x-axis range in arcmin.
+      thetashow            = x-axis range in arcmin; None spans the positive
+                             finite angles of every curve's theta grid
+                             (default: None).
       rescale              = 1 multiplies each panel by its own power of ten,
                              chosen so the rescaled maximum lands in [1, 10):
                              every panel then shares one y-range and the
                              panels are glued together, with the factor alpha
                              annotated inside each panel and one global y
-                             label. Ignored with xi_ref. None keeps per-panel
-                             ranges (default: None).
+                             label. Ignored with xi_ref. None, False or 0
+                             keeps per-panel ranges (default: None).
       alphatextpos         = axes-fraction (x, y) anchoring the left edge of
                              the alpha annotation.
       ydecades             = accepted for a uniform signature; the xi panels
@@ -1143,7 +1314,8 @@ def plot_xi(
                              triangle; an (x, y) pair in figure fractions
                              places its lower-left corner anywhere
                              (default: None).
-      colorbar             = None suppresses the colorbar even with param set.
+      colorbar             = None, False or 0 suppresses the colorbar even with
+                             param set.
       legendfontsize       = entry font size in points; None follows
                              matplotlib's legend.fontsize rcParam.
 
@@ -1152,13 +1324,15 @@ def plot_xi(
                              [[x_plus, y_plus], [x_minus, y_minus]].
       bintextsize          = text size of the bin annotations.
       figsize              = figure dimensions in inches.
-      show                 = 1 draws the figure; None returns (fig, axes).
+      show                 = 1 or True draws the figure; None, False or 0 returns
+                             (fig, axes).
       wspace               = horizontal space between neighboring panels.
       hspace               = vertical space between neighboring panels.
 
     Returns:
-      0 on malformed input (a printed message names the problem),
-      None after drawing, or (fig, axes) when show is None.
+      0 on malformed input, such as a panel without finite values (a
+      printed message names the problem), None after drawing, or
+      (fig, axes) when show is None, False or 0.
 
     Raises:
       ValueError when a panel has no free place for its label. Increase
@@ -1621,10 +1795,10 @@ def plot_C_gs_tomo_limber(
                            the curves and the colorbar, or None.
 
       cmap               = colormap for the parameter sweep.
-      linestyle          = list of line styles cycled across curves, or None.
-      linewidth          = list of line widths cycled across curves, or None.
-      marker             = point markers drawn instead of lines: a list cycled
-                           across curves, at markersize points.
+      linestyle          = one line style or a list cycled across curves, or None.
+      linewidth          = one line width or a list cycled across curves, or None.
+      marker             = point markers drawn instead of lines: one marker or
+                           a list cycled across curves, at markersize points.
       markersize         = marker size in points of the point markers.
 
       lmin               = minimum multipole shown.
@@ -1642,7 +1816,8 @@ def plot_C_gs_tomo_limber(
                            with the factor alpha annotated inside each panel
                            and the y-axis label reading alpha |C^gs|. Ignored
                            with C_gs_ref (already dimensionless and shared).
-                           None keeps per-panel y-ranges (default: None).
+                           None, False or 0 keeps per-panel y-ranges
+                           (default: None).
       alphatextpos       = axes-fraction (x, y) anchoring the left edge of the
                            alpha annotation.
       ydecades           = with rescale, cap on how many decades the shared
@@ -1660,7 +1835,8 @@ def plot_C_gs_tomo_limber(
                            centered on them, with up to four entries per row;
                            an (x, y) pair in figure fractions places its
                            lower-left corner anywhere (default: None).
-      colorbar           = None suppresses the colorbar even with param set.
+      colorbar           = None, False or 0 suppresses the colorbar even with
+                           param set.
       colorbarshrink     = scale factor for the colorbar length.
       legendfontsize     = entry font size in points; None follows
                            matplotlib's legend.fontsize rcParam.
@@ -1669,11 +1845,13 @@ def plot_C_gs_tomo_limber(
                            coordinates.
       bintextsize        = text size of the bin annotations.
       figsize            = figure dimensions in inches.
-      show               = 1 draws the figure; None returns (fig, axes).
+      show               = 1 or True draws the figure; None, False or 0 returns
+                           (fig, axes).
 
     Returns:
-      0 on malformed input (a printed message names the problem),
-      None after drawing, or (fig, axes) when show is None.
+      0 on malformed input, such as a panel without finite values (a
+      printed message names the problem), None after drawing, or
+      (fig, axes) when show is None, False or 0.
     """
 
     toggles = _parse_toggles(
@@ -2059,10 +2237,10 @@ def plot_C_gg_tomo(
                            the curves and the colorbar, or None.
 
       cmap               = colormap for the parameter sweep.
-      linestyle          = list of line styles cycled across curves, or None.
-      linewidth          = list of line widths cycled across curves, or None.
-      marker             = point markers drawn instead of lines: a list cycled
-                           across curves, at markersize points.
+      linestyle          = one line style or a list cycled across curves, or None.
+      linewidth          = one line width or a list cycled across curves, or None.
+      marker             = point markers drawn instead of lines: one marker or
+                           a list cycled across curves, at markersize points.
       markersize         = marker size in points of the point markers.
 
       lmin               = minimum multipole shown.
@@ -2073,16 +2251,17 @@ def plot_C_gg_tomo(
       yaxislabelsize     = font size in points of the y-axis label.
       yaxisticklabelsize = font size in points of the y-axis tick numbers.
       xaxisticklabelsize = font size in points of the x-axis tick numbers.
-      forcelinearyscale, forcelinearxscale = True switches that axis to linear
-          even without a reference.
+      forcelinearyscale, forcelinearxscale = True or 1 switches that axis to
+          linear even without a reference; None, False or 0 keeps the
+          default scale.
       overwriteylabel    = y-axis label replacing the default.
       rescale            = 1 multiplies each panel by its own power of ten,
                            chosen so the rescaled maximum lands in [1, 10):
                            the row then shares one y-range and is glued, with
                            the factor alpha annotated inside each panel and
                            one global y label (ylabel, or overwriteylabel when
-                           given). Ignored with C_gg_ref. None keeps per-panel
-                           y-ranges (default: None).
+                           given). Ignored with C_gg_ref. None, False or 0
+                           keeps per-panel y-ranges (default: None).
       alphatextpos       = axes-fraction (x, y) anchoring the left edge of the
                            alpha annotation.
       ydecades           = with rescale, cap on how many decades the shared
@@ -2098,7 +2277,8 @@ def plot_C_gg_tomo(
                            centered on them, with up to four entries per row;
                            an (x, y) pair in figure fractions places its
                            lower-left corner anywhere (default: None).
-      colorbar           = None suppresses the colorbar even with param set.
+      colorbar           = None, False or 0 suppresses the colorbar even with
+                           param set.
       colorbarshrink     = scale factor for the colorbar length.
       legendfontsize     = entry font size in points; None follows
                            matplotlib's legend.fontsize rcParam.
@@ -2107,11 +2287,13 @@ def plot_C_gg_tomo(
                            coordinates.
       bintextsize        = text size of the bin annotations.
       figsize            = figure dimensions in inches.
-      show               = 1 draws the figure; None returns (fig, axes).
+      show               = 1 or True draws the figure; None, False or 0 returns
+                           (fig, axes).
 
     Returns:
-      0 on malformed input (a printed message names the problem),
-      None after drawing, or (fig, axes) when show is None.
+      0 on malformed input, such as a panel without finite values (a
+      printed message names the problem), None after drawing, or
+      (fig, axes) when show is None, False or 0.
     """
 
     toggles = _parse_toggles(
@@ -2484,10 +2666,10 @@ def plot_gammat_tomo_limber(
       param              = list of parameter values (one per curve) coloring
                            the curves and the colorbar, or None.
 
-      marker             = list of matplotlib markers cycled across curves
+      marker             = one matplotlib marker or a list cycled across curves
                            (points instead of lines), or None for lines.
-      linestyle          = list of line styles cycled across curves, or None.
-      linewidth          = list of line widths cycled across curves, or None.
+      linestyle          = one line style or a list cycled across curves, or None.
+      linewidth          = one line width or a list cycled across curves, or None.
       cmap               = colormap for the parameter sweep.
       markersize         = marker size in points of the point markers.
 
@@ -2499,8 +2681,8 @@ def plot_gammat_tomo_limber(
       yaxislabelsize     = font size in points of the y-axis label.
       yaxisticklabelsize = font size in points of the y-axis tick numbers.
       xaxisticklabelsize = font size in points of the x-axis tick numbers.
-      thetashow          = x-axis range in arcmin; None spans the theta arrays
-                           themselves (default: None).
+      thetashow          = x-axis range in arcmin; None spans the positive
+                           finite angles of the theta arrays (default: None).
       rescale            = 1 multiplies each panel by its own power of ten,
                            chosen so the rescaled maximum lands in [1, 10):
                            every panel then shares one y-range, interior y
@@ -2508,7 +2690,7 @@ def plot_gammat_tomo_limber(
                            with the factor alpha annotated inside each panel
                            and the y-axis label reading alpha |gamma_t|.
                            Ignored with gammat_ref (already dimensionless and
-                           shared). None keeps per-panel y-ranges
+                           shared). None, False or 0 keeps per-panel y-ranges
                            (default: None).
       alphatextpos       = axes-fraction (x, y) anchoring the left edge of the
                            alpha annotation.
@@ -2527,7 +2709,8 @@ def plot_gammat_tomo_limber(
                            centered on them, with up to four entries per row;
                            an (x, y) pair in figure fractions places its
                            lower-left corner anywhere (default: None).
-      colorbar           = None suppresses the colorbar even with param set.
+      colorbar           = None, False or 0 suppresses the colorbar even with
+                           param set.
       colorbarshrink     = scale factor for the colorbar length.
       legendfontsize     = entry font size in points; None follows
                            matplotlib's legend.fontsize rcParam.
@@ -2536,11 +2719,13 @@ def plot_gammat_tomo_limber(
                            coordinates.
       bintextsize        = text size of the bin annotations.
       figsize            = figure dimensions in inches.
-      show               = 1 draws the figure; None returns (fig, axes).
+      show               = 1 or True draws the figure; None, False or 0 returns
+                           (fig, axes).
 
     Returns:
-      0 on malformed input (a printed message names the problem),
-      None after drawing, or (fig, axes) when show is None.
+      0 on malformed input, such as a panel without finite values (a
+      printed message names the problem), None after drawing, or
+      (fig, axes) when show is None, False or 0.
     """
 
     toggles = _parse_toggles(
@@ -2950,10 +3135,10 @@ def plot_wtheta_tomo(
       param              = list of parameter values (one per curve) coloring
                            the curves and the colorbar, or None.
 
-      marker             = list of matplotlib markers cycled across curves
+      marker             = one matplotlib marker or a list cycled across curves
                            (points instead of lines), or None for lines.
-      linestyle          = list of line styles cycled across curves, or None.
-      linewidth          = list of line widths cycled across curves, or None.
+      linestyle          = one line style or a list cycled across curves, or None.
+      linewidth          = one line width or a list cycled across curves, or None.
       cmap               = colormap for the parameter sweep.
       markersize         = marker size in points of the point markers.
 
@@ -2963,15 +3148,15 @@ def plot_wtheta_tomo(
       yaxislabelsize     = font size in points of the y-axis label.
       yaxisticklabelsize = font size in points of the y-axis tick numbers.
       xaxisticklabelsize = font size in points of the x-axis tick numbers.
-      thetashow          = x-axis range in arcmin; None spans the theta arrays
-                           themselves (default: None).
+      thetashow          = x-axis range in arcmin; None spans the positive
+                           finite angles of the theta arrays (default: None).
       rescale            = 1 multiplies each panel by its own power of ten,
                            chosen so the rescaled maximum lands in [1, 10):
                            the row then shares one y-range and is glued, with
                            the factor alpha annotated inside each panel and
                            one global y label (the ylabel argument). Ignored
-                           with theta_wtheta_ref. None keeps per-panel
-                           y-ranges (default: None).
+                           with theta_wtheta_ref. None, False or 0 keeps
+                           per-panel y-ranges (default: None).
       alphatextpos       = axes-fraction (x, y) anchoring the left edge of the
                            alpha annotation.
       ydecades           = with rescale, cap on how many decades the shared
@@ -2987,7 +3172,8 @@ def plot_wtheta_tomo(
                            centered on them, with up to four entries per row;
                            an (x, y) pair in figure fractions places its
                            lower-left corner anywhere (default: None).
-      colorbar           = None suppresses the colorbar even with param set.
+      colorbar           = None, False or 0 suppresses the colorbar even with
+                           param set.
       colorbarshrink     = scale factor for the colorbar length.
       legendfontsize     = entry font size in points; None follows
                            matplotlib's legend.fontsize rcParam.
@@ -2996,11 +3182,13 @@ def plot_wtheta_tomo(
                            coordinates.
       bintextsize        = text size of the bin annotations.
       figsize            = figure dimensions in inches.
-      show               = 1 draws the figure; None returns (fig, axes).
+      show               = 1 or True draws the figure; None, False or 0 returns
+                           (fig, axes).
 
     Returns:
-      0 on malformed input (a printed message names the problem),
-      None after drawing, or (fig, axes) when show is None.
+      0 on malformed input, such as a panel without finite values (a
+      printed message names the problem), None after drawing, or
+      (fig, axes) when show is None, False or 0.
     """
 
     toggles = _parse_toggles(
@@ -3363,7 +3551,7 @@ def plot_baryon_suppression(
                            the curves and the colorbar, or None.
 
       cmap               = colormap for the parameter sweep.
-      linewidth          = list cycled across curves, or None.
+      linewidth          = one width or a list cycled across curves, or None.
 
       ylim               = explicit (lo, hi), or None for matplotlib's choice.
       yaxislabelsize     = font size in points of the y-axis label.
@@ -3372,23 +3560,27 @@ def plot_baryon_suppression(
       xaxislabelsize     = font size in points of the x-axis label.
 
       colorbarlabel      = colorbar label, or None.
-      zlabels            = one label per redshift slice for the linestyle
-                           legend, or None for no legend.
+      zlabels            = a sequence with one label per redshift slice for
+                           the linestyle legend (not a single string), or
+                           None for no legend.
       legendloc          = places the linestyle legend; None picks
                            matplotlib's best corner.
       legendfontsize     = sizes the legend entries in points.
-      colorbar           = None suppresses the colorbar even with param set.
+      colorbar           = None, False or 0 suppresses the colorbar even with
+                           param set.
       colorbarshrink     = scale factor for the colorbar length.
 
       title              = panel title (e.g. "method: vary parameter"), or
                            None.
       titlesize          = panel title text size.
       figsize            = figure dimensions in inches.
-      show               = 1 draws the figure; None returns (fig, ax).
+      show               = 1 or True draws the figure; None, False or 0 returns
+                           (fig, ax).
 
     Returns:
-      0 on malformed input (a printed message names the problem),
-      None after drawing, or (fig, ax) when show is None.
+      0 on malformed input, such as a panel without finite values (a
+      printed message names the problem), None after drawing, or
+      (fig, ax) when show is None, False or 0.
     """
 
     toggles = _parse_toggles(

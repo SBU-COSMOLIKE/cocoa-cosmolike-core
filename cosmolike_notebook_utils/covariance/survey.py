@@ -18,6 +18,8 @@ steps; read each helper when that function reaches it.
   project_connected          radial cNG sum over every pair of rows
   has_oneloop_bias           whether bias2 or bias_s2 is nonzero
   _survey_gaussian           check the Gaussian model and quadrature keys
+  _check_gaussian_keys       refuse a key outside the known Gaussian choices
+  _check_ia_amplitudes       refuse an amplitude that the IA model ignores
   _fourier_bands             check the integer band edges
 
 The Gaussian (G), super-sample (SSC) and connected non-Gaussian (cNG)
@@ -72,7 +74,22 @@ def _mirror_upper(matrix):
 
 
 def _check_gaussian_keys(model):
-    """Reject misspelled Gaussian choices before interpreting any defaults."""
+    """Reject misspelled Gaussian choices before interpreting any defaults.
+
+    A misspelled key such as nonLimber or a1 would otherwise be ignored and
+    its default used without notice. forecast.gaussian_model and the survey
+    assembly (_survey_gaussian) share this check.
+
+    Arguments:
+        model = Gaussian mapping, before defaults are applied.
+
+    Returns:
+        None.
+
+    Raises:
+        ValueError listing every key outside nonlimber,
+        nonlimber_lowrank_rank, rsd, ia, A1, A2 and B_TA.
+    """
     allowed = {
         "nonlimber",
         "nonlimber_lowrank_rank",
@@ -92,6 +109,25 @@ def _check_ia_amplitudes(
     name,    # A1, A2 or B_TA
     values,  # supplied scalar or per-bin array
 ):
+    """Reject a nonzero amplitude that the chosen IA model would not use.
+
+    ia=none is installed as NLA with zero amplitudes, so a nonzero value
+    would switch IA on. NLA has no A2 or B_TA term, so a nonzero value
+    there would be dropped without notice. Zero amplitudes pass with every
+    model.
+
+    Arguments:
+        model  = IA model name: none, NLA or TATT.
+        name   = amplitude name: A1, A2 or B_TA.
+        values = scalar or per-source-bin amplitudes.
+
+    Returns:
+        None.
+
+    Raises:
+        ValueError for any nonzero amplitude with ia=none, and for a nonzero
+        A2 or B_TA with ia=NLA.
+    """
     if not np.any(0.0 != np.asarray(values, dtype=float)):
         return
     if "none" == model:
@@ -104,7 +140,31 @@ def _survey_gaussian(
     settings,  # resolved survey forecast
     mass_order='halo_mass_nquad',  # quadrature key required by the assembler
 ):
-    """Check resolved integration orders and the complete survey model."""
+    """Check resolved integration orders and the complete survey model.
+
+    The survey assembly and both forecast drivers read the gaussian entry
+    through this function, without the defaults of forecast.gaussian_model.
+
+    Arguments:
+        settings   = resolved survey settings, with an optional gaussian
+                     mapping; without one the model is Limber, zero IA and
+                     no RSD.
+        mass_order = halo mass quadrature key that a resolved
+                     integration_accuracy_* level requires.
+
+    Returns:
+        The supplied gaussian mapping itself (not a copy), or the default
+        Limber mapping when the entry is absent.
+
+    Raises:
+        ValueError for an unresolved integration_accuracy_limber or
+        integration_accuracy_halo, a non-mapping gaussian entry, a key
+        outside the known choices, a missing rsd, nonlimber or ia entry, a
+        non-Boolean rsd or nonlimber, an unknown ia, a nonlimber model
+        without an integer nonlimber_lmax >= 2, a nonlimber_lowrank_rank
+        that is Boolean (True would otherwise count as rank 1) or not an
+        integer in 0..16, or an amplitude that the ia model does not use.
+    """
     for key in ("integration_accuracy_limber", "integration_accuracy_halo"):
         if key in settings and ("limber_nquad" not in settings
                                 or mass_order not in settings):
@@ -943,7 +1003,14 @@ def _survey_covariance(
           - nonzero lens magnification, or noise or field IDs that do not
             match the initialized fields;
           - a supplied settings['gaussian'] mapping that omits its rsd,
-            nonlimber or ia entry; the message lists the missing keys.
+            nonlimber or ia entry; the message lists the missing keys;
+          - a Gaussian key outside the known choices, a Boolean
+            nonlimber_lowrank_rank, or an amplitude that the ia model does
+            not use (_survey_gaussian);
+          - in real space, with neither mask_cl nor mask_pair_correlation,
+            a bin whose lower edge lies at or beyond the diameter of the
+            assumed spherical cap; on every route, a bin whose ordered
+            pair area is at most 1e-10 of its full annulus.
     """
     # The halo matter model is defined only for mnu=0, and the centered
     # response derivative needs a positive step.
@@ -1012,6 +1079,9 @@ def _survey_covariance(
     if 2 > ell_max:
         raise ValueError("ell_max must be at least 2")
 
+    # The assumed cap holds no pair wider than its diameter. Refuse such a
+    # bin before any spectrum is computed. A supplied mask_cl or
+    # mask_pair_correlation skips this test.
     if "real" == space:
         _check_pair_geometry(
             area_sr=settings["area_sr"],
@@ -1166,6 +1236,12 @@ def _survey_covariance(
             nquad=settings["angle_nquad"],
         )
 
+        # pair_area [nbin] in sr^2: per angular bin, the number of galaxy
+        # pairs the footprint holds divided by the product of the two
+        # densities; the shape and shot noise of the Gaussian term divide
+        # by it. Measured fractions w_W give it directly, otherwise the
+        # mask spectrum does. Either way each bin must keep more than 1e-10
+        # of the pairs of an unmasked annulus.
         pair_area = _noise_pair_area(
             interface=interface,
             area_sr=settings["area_sr"],

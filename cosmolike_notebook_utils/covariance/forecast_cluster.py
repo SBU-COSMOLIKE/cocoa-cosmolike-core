@@ -1465,7 +1465,17 @@ def compute_forecast(
           - nonzero galaxy magnification windows, or nonzero bias2 or
             bias_s2;
           - a Gaussian model with intrinsic alignment, with rsd but not
-            nonlimber, or with a nonzero nonlimber_lowrank_rank.
+            nonlimber, or with a nonzero nonlimber_lowrank_rank;
+          - a Gaussian key outside those of forecast.gaussian_model, a
+            Boolean nonlimber_lowrank_rank, a nonzero IA amplitude, or,
+            when settings hold source_density_arcmin2, an amplitude list
+            whose length differs from the source count;
+          - with neither mask_cl nor mask_pair_correlation, an angular bin
+            whose lower edge lies at or beyond the diameter of the assumed
+            spherical cap; on every route, a bin whose ordered pair area is
+            at most 1e-10 of its full annulus;
+          - a setting recorded by forecast.initialize_forecast that has
+            changed since the setup (see below).
 
         The helpers raise for an invalid layout, geometry or empty
         selected bin.
@@ -1475,9 +1485,25 @@ def compute_forecast(
     integration_accuracy), which also invalidates cached core tables. It
     writes no file and corrects no eigenvalue. Cosmology and catalog
     initialization stay with the caller.
+
+    When forecast.initialize_forecast set up the interface, the call
+    compares its record before any native call: the redshift and cluster
+    files, the bin counts, cosmology, bias, photo-z choices,
+    power_refinement and the cluster population settings
+    (cluster_richness_edges, cluster_redshift_edges, cluster_mor,
+    cluster_hmf_alpha_mode, cg_lens_bin). With cluster_ytransform the
+    angular edges count too: the setup builds the Y operator for them. A
+    record made from settings without cluster_file lacks the cluster
+    entries and fails in the same way. After a change, run the
+    initialization and the caller's cluster setup again. Densities with
+    the same bin counts, noise and integration orders can change between
+    calls.
     """
     # --- 0. Resolved settings, model limits and input checks ---
 
+    # _survey_gaussian refuses unknown keys, a Boolean rank and amplitudes
+    # that ia=none does not use. gaussian_model also checks each amplitude
+    # list against the source count; its resolved copy is not kept.
     model = _survey_gaussian(settings, mass_order="halo_mass_nquad")
     if "source_density_arcmin2" in settings:
         gaussian_model(
@@ -1577,12 +1603,16 @@ def compute_forecast(
     # numpy boolean is not an instance of Python's bool.
     if not isinstance(settings['cluster_ytransform'], (bool, np.bool_)):
         raise ValueError("cluster_ytransform must be True or False")
+    # Without a supplied mask the footprint is a cap, which holds no pair
+    # wider than its diameter. A supplied footprint can be disconnected.
     _check_pair_geometry(
         area_sr=resolved["area_sr"],
         edges_rad=resolved["edges_rad"],
         mask_cl=settings.get("mask_cl"),
         mask_pair_correlation=settings.get("mask_pair_correlation"),
     )
+    # Compare with the record of forecast.initialize_forecast before any
+    # native call. The angular edges count only with cluster_ytransform.
     _check_setup(
         interface=interface,
         settings=settings,
@@ -2076,13 +2106,17 @@ def save_forecast(
 
     Arguments:
         result   = compute_forecast output, including its resolved settings.
-        filename = destination .npz path outside the likelihood data folder.
+        filename = destination .npz path outside the likelihood data folder,
+                   or an open binary stream that the caller owns.
 
     Returns:
-        Nothing. Replaces the named file if present. Numerical arrays,
-        including count positions and Y null-mode selection, load without
-        pickle. settings_json and stages_json are JSON text scalars.
-        Archive the initialization's CAMB tables separately for exact reuse.
+        Nothing. A path destination is replaced only after the complete
+        archive is written (forecast._savez_atomic), so a failed save leaves
+        an earlier archive there unchanged. A stream stays open for the
+        caller. Numerical arrays, including count positions and Y null-mode
+        selection, load without pickle. settings_json and stages_json are
+        JSON text scalars. Archive the initialization's CAMB tables
+        separately for exact reuse.
 
     Raises:
         ValueError if a result array holds Python objects, which would need
