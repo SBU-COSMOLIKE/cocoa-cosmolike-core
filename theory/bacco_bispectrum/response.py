@@ -793,6 +793,11 @@ class BaccoFeedback:
             "settings": asdict(settings),
             "counts": counts,
             "table_sha256": digest.hexdigest(),
+            # Size of the dense C table, from the refined counts and dense_boost.
+            # When a direct call passes accuracy, dense_boost already includes
+            # accuracy_boost and feedback_table_boost, so the 128-million-cell
+            # check above sees the boosted table. The Cobaya block passes no
+            # accuracy, so its check uses settings.boost alone.
             "dense_response_cells": dense_cells,
             "weights": {name: dict(value) for name, value in self.weights.items()},
             "B_neutrinos": "phenomenological mixed-response closure, not calibration",
@@ -820,6 +825,10 @@ class BaccoFeedback:
             log_power=log_power,
             log_bispectrum=log_bispectrum,
             metadata=record,
+            # Keep the unboosted settings.boost, not dense_boost. The consumer
+            # that builds the C model multiplies native["boost"] once by
+            # accuracy_boost * feedback_table_boost (accuracy_count); a boosted
+            # value here would apply that factor twice.
             boost=settings.boost,
         )
         self._cached_key = key

@@ -524,11 +524,25 @@ and installed weight hashes). It does not overwrite `matter_bispectrum`.
 Cobaya therefore reuses the DMO bispectrum and CAMB state on feedback-only
 changes, while rebuilding the response when feedback or cosmology changes.
 
-`response_settings.nz/nk/nu/nv` control the coarse response grids;
-`response_settings.boost` sets their dense-reader preparation factor. The
-`feedback_table_boost` stage of the likelihood's `threepcf_accuracy` preset
-further refines that reader. The resolved reader boost is stored in
-`pair.native["boost"]`.
+The response uses two grids. The coarse grid holds the responses evaluated
+with the emulator, and `response_settings.nz/nk/nu/nv` set its node counts
+on its four axes. The dense C reader upsamples that grid, and
+`response_settings.boost` sets its baseline factor. `pair.native["boost"]`
+stores this baseline. When the likelihood builds the C model, it multiplies
+the baseline once by `accuracy_boost * feedback_table_boost` from its
+`threepcf_accuracy` preset and rounds up.
+
+In Cobaya, set the coarse counts `nz`, `nk`, `nu` and `nv` at
+`theory.bacco_bispectrum.response_settings`. The theory block runs before
+the likelihood and does not read `threepcf_accuracy`, so none of its
+controls, `accuracy_boost` included, changes the coarse grid. The four
+per-axis boosts `feedback_z_boost`, `feedback_k_boost`, `feedback_u_boost`
+and `feedback_v_boost` must therefore be one in Cobaya; the DES likelihood
+refuses any other value. A full 31-key `threepcf_accuracy` dictionary with
+those four values at one remains valid. A direct Python call,
+`BaccoFeedback.prepare(..., accuracy=...)`, applies the four boosts and
+`accuracy_boost` to the coarse grid.
+
 `background_nz` and `power_nk` control the spectra used in the neutrino
 conversion. Their log-k range can extend to 1000 h/Mpc while the actual
 CAMB transfer calculation ends at `kmax_boltzmann=5` in 1/Mpc. Continuation

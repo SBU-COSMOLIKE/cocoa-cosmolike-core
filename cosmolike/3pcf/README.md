@@ -1454,10 +1454,10 @@ each one obeys.
 | `kernel_boost` | Source-window redshift grid | Sampling |
 | `source_boost` | Independent uniform source-density grid, when the configuration declares one | Sampling |
 | `feedback_table_boost` | Paired response dense interpolation ratio | Sampling |
-| `feedback_z_boost` | BACCO response redshift intervals | Sampling |
-| `feedback_k_boost` | BACCO response log-wavenumber intervals | Sampling |
-| `feedback_u_boost` | BACCO response log shortest/middle side-ratio intervals | Sampling |
-| `feedback_v_boost` | BACCO response triangle-opening intervals | Sampling |
+| `feedback_z_boost` | BACCO response redshift intervals (direct `prepare` only) | Sampling |
+| `feedback_k_boost` | BACCO response log-wavenumber intervals (direct `prepare` only) | Sampling |
+| `feedback_u_boost` | BACCO response log shortest/middle side-ratio intervals (direct `prepare` only) | Sampling |
+| `feedback_v_boost` | BACCO response triangle-opening intervals (direct `prepare` only) | Sampling |
 | `power_table_boost` | Physical model's dense interpolation ratio | Sampling |
 | `triangle_boost` | Coarse projected triangle coordinates | Sampling |
 | `multipole_boost` | Coarse projected multipole coordinates | Sampling |
@@ -1517,15 +1517,26 @@ axis's error. The theory block's `fit_nz` and `table_boost` keys refine
 the Python fit's own readers and remain independent of the C-side
 baseline interpolation.
 
-The four BACCO input-axis controls apply to the dynamic producer. A loaded
+The four BACCO input-axis controls apply to the dynamic producer when it is
+called directly, as `BaccoFeedback.prepare(..., accuracy=...)`. A loaded
 fixed response file has no emulator from which to obtain new input values;
 only its dense interpolation can be refined.
 
-For dynamic BACCO, a global sampling boost increases all four input counts
-and the dense multiplier, so its memory cost can grow rapidly. Refine one
-axis at a time. The baryonic-feedback note of the des_3pcf project
-distinguishes these sampling checks from changes to the physical
+In such a direct call, a global sampling boost increases all four input
+counts and the dense multiplier, so its memory cost can grow rapidly.
+Refine one axis at a time. The baryonic-feedback note of the des_3pcf
+project distinguishes these sampling checks from changes to the physical
 continuation beyond the trained domain.
+
+Cobaya does not pass these controls to BACCO. The `bacco_bispectrum` theory
+block runs before the likelihood and does not read `threepcf_accuracy`; set
+its coarse counts with `nz`, `nk`, `nu` and `nv` in
+`theory.bacco_bispectrum.response_settings`. The des_3pcf likelihood
+therefore refuses any non-unity `feedback_z_boost`, `feedback_k_boost`,
+`feedback_u_boost` or `feedback_v_boost`. It stops before it resets the live
+native model, even when feedback is off. For the BACCO response,
+`accuracy_boost` and `feedback_table_boost` then refine only the dense
+reader ([BACCO guide](../../theory/bacco_bispectrum/README.md#cobaya)).
 
 Projection settings still expose the individual axis counts (`nr`, `nu`,
 `nv`, `np`, `nshape`, `nell`, `npsi`, and the reference-coordinate counts).

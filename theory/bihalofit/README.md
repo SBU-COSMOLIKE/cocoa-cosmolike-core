@@ -133,6 +133,19 @@ There is no adaptive integration in the production producer: the numerical
 rules use explicit uniform logarithmic nodes and Simpson integration, with
 the same even-node closing correction as C.
 
+With the default `variance_source: local`, the fit computes the nonlinear
+radius and the effective slope itself. The variance integral that sets the
+radius and the slope integral both include this analytic tail above
+$`100\ h/\mathrm{Mpc}`$, with either reader convention
+(`source_readers=False` or `True`). The slope integrand carries an extra
+factor $`(kR)^2`$, which raises the shape of the incomplete gamma function
+by one. The tail continues $`k^3P`$ as a power law, with the logarithmic
+slope between the last two integration nodes. For a spectrum that is not a
+power law above $`100\ h/\mathrm{Mpc}`$, the tail is an approximation. The
+top-hat integrals, for the normalization and for $`\sigma_8(z)`$, have no
+tail. The [shared variance route](#shared-variance) supplies its own radius
+and slope arrays instead.
+
 A special-function check found that naive downward recurrence loses
 precision when its gamma shape approaches zero: a subtraction of nearly
 equal numbers is divided by that small shape.
