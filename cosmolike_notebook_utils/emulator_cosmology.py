@@ -121,17 +121,16 @@ def _inference():
 
 @lru_cache(maxsize=1)
 def _models(folder, device):
+    from cocoa_emulators.data import required_files, verify_file
     from cocoa_emulators.emulbaosn.emulbaosn import emulbaosn
     from cocoa_emulators.emulmps.emulmps import emulmps
 
-    linear = folder / "emulmps/npce_emul"
-    nonlinear = folder / "emulmps/w0wa_mead2020"
-    expansion = folder / "BAO_SN_RES/w0wa"
+    files = {name: str(verify_file(name, folder)) for name in required_files()}
     power = emulmps(info=dict(stop_at_error=True, extra_args=dict(
-        model_file=str(linear / "emulator_npce.keras"),
-        metadata_file=str(linear / "metadata.joblib"),
-        nl_model_file=str(nonlinear / "emulator_mead2020.keras"),
-        nl_metadata_file=str(nonlinear / "metadata.joblib"),
+        model_file=files["emulmps/npce_emul/emulator_npce.keras"],
+        metadata_file=files["emulmps/npce_emul/metadata.joblib"],
+        nl_model_file=files["emulmps/w0wa_mead2020/emulator_mead2020.keras"],
+        nl_metadata_file=files["emulmps/w0wa_mead2020/metadata.joblib"],
         cold_power="eisenstein_hu", cold_neutrino_species=1, kmax_cut=50.,
         use_syren=False, device=device, fft_workers=1,
         param_order=["As_1e9", "ns", "H0", "omegab", "omegam", "w", "wa"],
@@ -144,14 +143,14 @@ def _models(folder, device):
     })
     background = emulbaosn(info=dict(stop_at_error=True, extra_args=dict(
         device=device,
-        file=[None, str(expansion / "emul_w0wa_H.pt")],
-        extra=[None, str(expansion / "extra_w0wa_H.npy")],
+        file=[None, files["BAO_SN_RES/w0wa/emul_w0wa_H.pt"]],
+        extra=[None, files["BAO_SN_RES/w0wa/extra_w0wa_H.npy"]],
         ord=[None, ["omegam", "H0", "w", "wa"]],
         extrapar=[
             dict(MLA="INT", ZMIN=.0001, ZMAX=3., NZ=600),
             dict(MLA="ResMLP", offset=0., INTDIM=4, NLAYER=6,
-                 TMAT=str(expansion / "PCA_w0wa_H.npy"),
-                 ZLIN=str(expansion / "z_lin_w0wa.npy")),
+                 TMAT=files["BAO_SN_RES/w0wa/PCA_w0wa_H.npy"],
+                 ZLIN=files["BAO_SN_RES/w0wa/z_lin_w0wa.npy"]),
         ],
     )), standalone=True)
     return power, background

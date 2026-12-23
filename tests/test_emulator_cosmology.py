@@ -1,5 +1,7 @@
 """Exercise the optional EMUL2 tables and fail early on unsupported models."""
+from importlib import import_module
 import os
+from pathlib import Path
 import sys
 
 import numpy as np
@@ -84,6 +86,62 @@ def test_real_emulator_tables_and_cache_isolation(tmp_path):
     with pytest.raises(FileNotFoundError):
         cl.run_emulator(**POINT, data_dir=tmp_path)
     assert cl._current_requested_threads() == 4
+
+
+@pytest.mark.parametrize("damage,match", [
+    ("modified", "SHA-256 mismatch"),
+    ("lfs", "git lfs pull"),
+])
+def test_eighth_asset_is_verified_before_either_provider(
+    tmp_path, monkeypatch, damage, match,
+):
+    if not os.environ.get("COCOA_EMULATORS_DATA"):
+        pytest.skip("Set COCOA_EMULATORS_DATA for the real asset verification test")
+    pytest.importorskip("tensorflow")
+    pytest.importorskip("torch")
+    from cocoa_emulators.data import required_files, resolve_data_dir, verify_file
+
+    names = required_files()
+    assert len(names) == 8
+    eighth = "BAO_SN_RES/w0wa/z_lin_w0wa.npy"
+    assert names[-1] == eighth
+    source = resolve_data_dir()
+    # Verify the originals through the public checksum route. The first
+    # seven remain real approved assets in the temporary data directory.
+    approved = [verify_file(name, source) for name in names]
+    for name, path in zip(names[:-1], approved[:-1], strict=True):
+        destination = tmp_path / name
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.symlink_to(Path(path).resolve())
+
+    target = tmp_path / eighth
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if damage == "modified":
+        payload = approved[-1].read_bytes()
+        target.write_bytes(payload[:-1] + bytes([payload[-1] ^ 1]))
+    else:
+        target.write_bytes(
+            b"version https://git-lfs.github.com/spec/v1\n"
+            b"oid sha256:" + b"0" * 64 + b"\nsize 4936\n"
+        )
+
+    cl.run_emulator(**POINT, data_dir=source)
+    valid = em._models(source, "cpu")
+
+    def unexpected_provider(*args, **kwargs):
+        raise AssertionError("provider constructed before all eight checks")
+
+    monkeypatch.setattr(import_module("cocoa_emulators.emulmps.emulmps"),
+                        "emulmps", unexpected_provider)
+    monkeypatch.setattr(import_module("cocoa_emulators.emulbaosn.emulbaosn"),
+                        "emulbaosn", unexpected_provider)
+    before = em._models.cache_info()
+    with pytest.raises(ValueError, match=match):
+        cl.run_emulator(**POINT, data_dir=tmp_path)
+    after = em._models.cache_info()
+    assert after == before._replace(misses=before.misses + 1)
+    assert em._models(source, "cpu") is valid
+    assert em._models.cache_info() == after._replace(hits=after.hits + 1)
 
 
 def test_mock_emulator_prediction():
