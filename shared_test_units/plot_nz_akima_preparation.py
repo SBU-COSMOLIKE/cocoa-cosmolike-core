@@ -161,7 +161,7 @@ def check_gsl_akima(
         atol=2.e-14,
     )
     return {
-        'library': str(library),
+        'library': library.name,
         'max_value_difference': float(np.max(np.abs(curve(query)-native_values))),
         'max_derivative_difference': float(
             np.max(

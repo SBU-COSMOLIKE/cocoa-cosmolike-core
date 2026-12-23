@@ -97,17 +97,17 @@
   },
   "gsl_akima_checks": {
     "3": {
-      "library": "/Users/vivianmiranda/miniforge/envs/cocoapy311/lib/libgsl.dylib",
+      "library": "libgsl.dylib",
       "max_value_difference": 2.220446049250313e-16,
       "max_derivative_difference": 1.817990202823694e-15
     },
     "5": {
-      "library": "/Users/vivianmiranda/miniforge/envs/cocoapy311/lib/libgsl.dylib",
+      "library": "libgsl.dylib",
       "max_value_difference": 2.220446049250313e-16,
       "max_derivative_difference": 2.3592239273284576e-15
     },
     "7": {
-      "library": "/Users/vivianmiranda/miniforge/envs/cocoapy311/lib/libgsl.dylib",
+      "library": "libgsl.dylib",
       "max_value_difference": 3.3306690738754696e-16,
       "max_derivative_difference": 3.9968028886505635e-15
     }
