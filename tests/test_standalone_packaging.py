@@ -3,7 +3,8 @@
 Only the analytic samples shipped with the package are used. Exercise
 both the Python boundary and the underlying numerical implementations.
 """
-from importlib import metadata
+from importlib import import_module, metadata, util
+from pathlib import Path
 import os
 import subprocess
 import sys
@@ -15,12 +16,54 @@ from packaging.specifiers import SpecifierSet
 from scipy.integrate import trapezoid
 
 import cosmolike_core as cl
-from cosmolike_core.examples import lsst_y1_fourier_cl_and_fisher as y1
 
 raw = cl.raw
+EXAMPLES = Path(__file__).resolve().parents[1] / "python" / "examples"
+
+
+@pytest.fixture
+def y1_fourier(monkeypatch):
+    """Import the demonstration from the checkout and the library from the wheel."""
+    monkeypatch.syspath_prepend(str(EXAMPLES))
+    return import_module("lsst_y1_fourier_cl_and_fisher")
+
+
+@pytest.fixture
+def y1_3pcf(monkeypatch):
+    """The three-point demonstration imports its Fourier sibling by name."""
+    monkeypatch.syspath_prepend(str(EXAMPLES))
+    return import_module("lsst_y1_cfastpt_and_3pcf")
+
+
+@pytest.mark.parametrize("script", [
+    "lsst_y1_fourier_cl_and_fisher.py",
+    "lsst_y1_cfastpt_and_3pcf.py",
+])
+def test_example_script(
+    tmp_path,  # working directory outside the checkout
+    script,    # example to launch exactly as a user would
+):
+    """Check sibling imports without relying on the pytest process's search path."""
+    env = os.environ.copy()
+    env.pop("PYTHONPATH", None)
+    env.pop("ROOTDIR", None)
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(EXAMPLES / script),
+            "--help",
+        ],
+        env=env,
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert "--threads" in result.stdout
 
 
 def test_package_boundary():
+    assert util.find_spec("cosmolike_core.examples") is None
     for name in ("IP", "DataVectorLayout", "compute_chi2", "covariance",
                  "compute_baryon_pcas", "production"):
         assert not hasattr(raw, name)
@@ -206,58 +249,60 @@ def test_redshift_parameters_reject_boolean_and_text(key):
             cl.analytic_nz.smail_tomographic_nz(**{**inputs, key: value})
 
 
-def test_standalone_example_domains():
+def test_standalone_example_domains(
+    y1_fourier,  # analytic LSST Y1 setup
+    y1_3pcf,  # three-point example
+):
     """Reject ambiguous dark energy, overflowing bands and massive neutrinos."""
-    from cosmolike_core.examples.lsst_y1_cfastpt_and_3pcf import make_threepcf_model
 
     for value in (True, np.bool_(False), "0.0", np.inf,
                   np.timedelta64(1, "s"), 10**400):
         with pytest.raises(ValueError, match="wa"):
-            cl.get_camb_cosmology(**{**y1.FIDUCIAL_COSMOLOGY, "wa": value})
+            cl.get_camb_cosmology(**{**y1_fourier.FIDUCIAL_COSMOLOGY, "wa": value})
     for name in ("w", "w0pwa"):
         for value in (None, np.timedelta64(1, "s"), 10**400):
-            if name == "w0pwa" and value is None:
+            if "w0pwa" == name and value is None:
                 continue
             with pytest.raises(ValueError, match=name):
-                cl.get_camb_cosmology(**{**y1.FIDUCIAL_COSMOLOGY,
+                cl.get_camb_cosmology(**{**y1_fourier.FIDUCIAL_COSMOLOGY,
                                          name: value, "wa": 0.0})
     with pytest.raises(ValueError):
-        y1.make_log_fourier_bands(ell_max=2**31 - 1)
+        y1_fourier.make_log_fourier_bands(ell_max=2**31 - 1)
     with pytest.raises(ValueError, match="at least one multipole"):
-        y1.make_log_fourier_bands(2, 10, 10)
-    for integers, unsigned in zip(y1.make_log_fourier_bands(2, 100, 4),
-                                  y1.make_log_fourier_bands(2, 100, np.uint64(4)),
+        y1_fourier.make_log_fourier_bands(2, 10, 10)
+    for integers, unsigned in zip(y1_fourier.make_log_fourier_bands(2, 100, 4),
+                                  y1_fourier.make_log_fourier_bands(2, 100, np.uint64(4)),
                                   strict=True):
         np.testing.assert_array_equal(integers, unsigned)
     for name in ("ell_min", "ell_max", "n_bands"):
         with pytest.raises(ValueError):
-            y1.make_log_fourier_bands(**{name: np.timedelta64(4, "s")})
+            y1_fourier.make_log_fourier_bands(**{name: np.timedelta64(4, "s")})
     with pytest.raises(ValueError, match="n_equal_bins"):
         cl.analytic_nz.smail_tomographic_nz(
             [0., .4, .8, 1.], z0=.3, alpha=.8, sigma_z0=.1,
             n_equal_bins=np.timedelta64(2, "s"),
         )
     with pytest.raises(ValueError, match="mnu"):
-        make_threepcf_model(None, None, cosmology={"mnu": .06})
+        y1_3pcf.make_threepcf_model(None, None, cosmology={"mnu": .06})
     with pytest.raises(ValueError, match="omegan2"):
-        make_threepcf_model(None, {"omegan2": .001}, cosmology={})
+        y1_3pcf.make_threepcf_model(None, {"omegan2": .001}, cosmology={})
     with pytest.raises(ValueError, match="mnu"):
-        make_threepcf_model(None, None, cosmology={"mnu": False})
+        y1_3pcf.make_threepcf_model(None, None, cosmology={"mnu": False})
     with pytest.raises(ValueError, match="omegan2"):
-        make_threepcf_model(None, {"omegan2": np.bool_(False)}, cosmology={})
+        y1_3pcf.make_threepcf_model(None, {"omegan2": np.bool_(False)}, cosmology={})
 
 
-def test_threepcf_model_uses_nonfiducial_cosmology():
+def test_threepcf_model_uses_nonfiducial_cosmology(
+    y1_fourier,  # analytic LSST Y1 setup
+    y1_3pcf,  # three-point example
+):
     """The owning model uses the matter fraction of its nonfiducial inputs."""
-    from cosmolike_core.examples.lsst_y1_cfastpt_and_3pcf import (
-        C_OVER_H0, make_threepcf_model,
-    )
 
-    cosmology = {**y1.FIDUCIAL_COSMOLOGY, "omegam": .29, "ns": .99}
-    _, source_nz, camb_tables = y1.setup_lsst_y1_analytic(
+    cosmology = {**y1_fourier.FIDUCIAL_COSMOLOGY, "omegam": .29, "ns": .99}
+    _, source_nz, camb_tables = y1_fourier.setup_lsst_y1_analytic(
         cosmology, n_threads=1,
     )
-    model = make_threepcf_model(
+    model = y1_3pcf.make_threepcf_model(
         source_nz, camb_tables, n_threads=1, cosmology=cosmology,
     )
     triangles = np.array([[.1, .1, .1], [.5, .7, .8]])
@@ -269,14 +314,15 @@ def test_threepcf_model_uses_nonfiducial_cosmology():
     lens_distance = radial["chi"][20]
     source_z = source_nz[:, 0]
     source_density = source_nz[:, 1]
-    source_distance = np.asarray(raw.chi(1.0 / (1.0 + source_z))).ravel() * C_OVER_H0
+    chi = raw.chi(1.0 / (1.0 + source_z))
+    source_distance = np.asarray(chi).ravel() * y1_3pcf.C_OVER_H0
     efficiency = np.where(
         source_distance > lens_distance,
         source_density * (1.0 - lens_distance / source_distance),
         0.0,
     )
     expected_lens = (
-        1.5 * cosmology["omegam"] / C_OVER_H0**2
+        1.5 * cosmology["omegam"] / y1_3pcf.C_OVER_H0**2
         * trapezoid(efficiency, source_z) / trapezoid(source_density, source_z)
     )
     np.testing.assert_allclose(radial["lens"][0, 20], expected_lens, rtol=1e-2)
@@ -314,9 +360,13 @@ def test_covariance_refusal_then_success():
     assert np.isfinite(rule).all()
 
 
-def test_covariance_checks_only_the_requested_fastpt_tables():
+def test_covariance_checks_only_the_requested_fastpt_tables(y1_fourier):
     """The covariance switches determine which Python tables C will read."""
-    y1.setup_lsst_y1_analytic(y1.FIDUCIAL_COSMOLOGY, n_threads=1, power_refinement=1)
+    y1_fourier.setup_lsst_y1_analytic(
+        y1_fourier.FIDUCIAL_COSMOLOGY,
+        n_threads=1,
+        power_refinement=1,
+    )
     args = dict(ell=[30., 100.], a_edges=[.26, .4, .5, .7, .8, .99],
                 nquad=64, include_rsd=False)
     raw.init_IA(0, 3, 1)
@@ -340,12 +390,16 @@ def test_covariance_checks_only_the_requested_fastpt_tables():
         np.testing.assert_array_equal(recovered["spectra"], no_ia)
 
 
-def test_covariance_rejects_unsupported_bias_and_incomplete_samples():
+def test_covariance_rejects_unsupported_bias_and_incomplete_samples(y1_fourier):
     """Check the physical b3 at the sampled redshifts before entering C."""
-    y1.setup_lsst_y1_analytic(y1.FIDUCIAL_COSMOLOGY, n_threads=1, power_refinement=1)
+    y1_fourier.setup_lsst_y1_analytic(
+        y1_fourier.FIDUCIAL_COSMOLOGY,
+        n_threads=1,
+        power_refinement=1,
+    )
     args = dict(ell=[30., 100.], a_edges=[.26, .4, .5, .7, .8, .99],
                 nquad=64, include_rsd=False, include_ia=False, include_oneloop=True)
-    zero = np.zeros(y1.NLENS)
+    zero = np.zeros(y1_fourier.NLENS)
     for b3, bk in ((zero + .1, zero), (zero, zero + .1)):
         raw.set_nuisance_bias(zero + 1., zero + .1, zero, b3, bk)
         with pytest.raises(ValueError, match="b3 = bK = 0"):
@@ -360,11 +414,11 @@ def test_covariance_rejects_unsupported_bias_and_incomplete_samples():
     raw.init_bias([0, 0, 0, 1, 0, 0])
     assert np.isfinite(raw.covariance_spectra(**args)["spectra"]).all()
 
-    raw.init_lens_sample_size(y1.NLENS - 1)
+    raw.init_lens_sample_size(y1_fourier.NLENS - 1)
     with pytest.raises(RuntimeError, match="lens redshift sample"):
         raw.covariance_spectra(**args)
-    raw.init_lens_sample_size(y1.NLENS)
-    raw.init_source_sample_size(y1.NSOURCE - 1)
+    raw.init_lens_sample_size(y1_fourier.NLENS)
+    raw.init_source_sample_size(y1_fourier.NSOURCE - 1)
     with pytest.raises(RuntimeError, match="source redshift sample"):
         raw.covariance_spectra(**args)
 
@@ -481,11 +535,11 @@ def test_bias_requires_consistent_tidal_model():
         raw.set_nuisance_bias(b1, b2, zero, zero, zero)
 
 
-def test_power_law_bias_needs_both_parameters():
+def test_power_law_bias_needs_both_parameters(y1_fourier):
     """One B1 slot cannot hold both the normalization and the exponent."""
     power_law = [4, 0, 1, 0, 0, 0]
-    lens, _, _ = y1.setup_lsst_y1_analytic(
-        y1.FIDUCIAL_COSMOLOGY, n_threads=1, power_refinement=1,
+    lens, _, _ = y1_fourier.setup_lsst_y1_analytic(
+        y1_fourier.FIDUCIAL_COSMOLOGY, n_threads=1, power_refinement=1,
     )
     raw.init_lens_sample_size(1)
     raw.set_lens_sample(lens[:, :2])
@@ -515,11 +569,15 @@ def test_power_law_bias_needs_both_parameters():
         raw.init_bias(power_law)
 
 
-def test_model_changes_recheck_the_tidal_law():
+def test_model_changes_recheck_the_tidal_law(y1_fourier):
     """Changing the order of setup must preserve physical bias choices."""
-    y1.setup_lsst_y1_analytic(y1.FIDUCIAL_COSMOLOGY, n_threads=1, power_refinement=1)
+    y1_fourier.setup_lsst_y1_analytic(
+        y1_fourier.FIDUCIAL_COSMOLOGY,
+        n_threads=1,
+        power_refinement=1,
+    )
     ell = np.array([30., 100.])
-    b1 = np.array(y1.FIDUCIAL_BIAS)
+    b1 = np.array(y1_fourier.FIDUCIAL_BIAS)
     zero = np.zeros_like(b1)
     b2 = np.full_like(b1, .3)
 
@@ -622,10 +680,15 @@ def test_reader_change_requires_replacement_histogram(bins, sample):
     cl.initialize(1)
 
 
-def _setup_cluster_pair_model(pairs, *, install_mor=True):
+def _setup_cluster_pair_model(
+    y1_fourier,        # analytic LSST Y1 setup
+    pairs,             # lens bin paired with each cluster bin
+    *,
+    install_mor=True,  # provide the mass-observable relation
+):
     """Install real optical and cluster tables for the pair-map checks."""
-    lens, _, _ = y1.setup_lsst_y1_analytic(
-        y1.FIDUCIAL_COSMOLOGY, n_threads=1, power_refinement=1,
+    lens, _, _ = y1_fourier.setup_lsst_y1_analytic(
+        y1_fourier.FIDUCIAL_COSMOLOGY, n_threads=1, power_refinement=1,
     )
     raw.init_probes_cluster("cg")
     raw.init_binning(2, 2., 250.)
@@ -645,8 +708,8 @@ def _setup_cluster_pair_model(pairs, *, install_mor=True):
     return lens
 
 
-def test_reset_cache_preserves_survey_and_cluster_pairs():
-    _setup_cluster_pair_model([0, -1, 2])
+def test_reset_cache_preserves_survey_and_cluster_pairs(y1_fourier):
+    _setup_cluster_pair_model(y1_fourier, [0, -1, 2])
     pairs = raw.get_cg_redshift_bins()
     cluster_signal = raw.C_cg_tomo_limber([80.])
     shear_signal = raw.C_ss_tomo_limber([80.])[0]
@@ -662,8 +725,11 @@ def test_reset_cache_preserves_survey_and_cluster_pairs():
 
 
 @pytest.mark.parametrize("pairs", ([0, 3, 4], [2, 3, 4]))
-def test_cluster_galaxy_rejects_shrunk_lens_bins(pairs):
-    lens = _setup_cluster_pair_model(pairs)
+def test_cluster_galaxy_rejects_shrunk_lens_bins(
+    y1_fourier,  # analytic LSST Y1 setup
+    pairs,  # cluster to lens mapping
+):
+    lens = _setup_cluster_pair_model(y1_fourier, pairs)
     raw.init_lens_sample_size(2)
     raw.set_lens_sample(lens[:, :3])
     raw.init_ntomo_powerspectra()
@@ -673,9 +739,9 @@ def test_cluster_galaxy_rejects_shrunk_lens_bins(pairs):
             getattr(raw, name)(**options)
 
 
-def test_threepcf_shear_rows_checks_samples_and_ia():
-    _, sources, _ = y1.setup_lsst_y1_analytic(
-        y1.FIDUCIAL_COSMOLOGY, n_threads=1, power_refinement=1,
+def test_threepcf_shear_rows_checks_samples_and_ia(y1_fourier):
+    _, sources, _ = y1_fourier.setup_lsst_y1_analytic(
+        y1_fourier.FIDUCIAL_COSMOLOGY, n_threads=1, power_refinement=1,
     )
     ell = np.array([80.])
     pairs = np.array([[0, 0]], dtype=np.int32)
@@ -705,8 +771,8 @@ def test_threepcf_shear_rows_checks_samples_and_ia():
     np.testing.assert_array_equal(restored[0], raw.C_ss_tomo_limber(ell)[0][:, 0, 0])
 
 
-def test_cluster_covariance_requires_mass_observable_relation():
-    _setup_cluster_pair_model([0, 1, 2], install_mor=False)
+def test_cluster_covariance_requires_mass_observable_relation(y1_fourier):
+    _setup_cluster_pair_model(y1_fourier, [0, 1, 2], install_mor=False)
     with pytest.raises(RuntimeError, match="set_nuisance_cluster_mor"):
         raw.covariance_cluster_nonlimber(
             a_edges=[.5, .7, .99], nquad=64, nwindow=8,
@@ -730,9 +796,9 @@ def test_more_than_twenty_tomographic_bins():
     assert raw.gs_bins().shape == (24*24, 2)
 
 
-def test_native_spectra_and_reset():
-    _, _, tables = y1.setup_lsst_y1_analytic(
-        y1.FIDUCIAL_COSMOLOGY, ia_model="TATT", A2=0.4, B_TA=0.7,
+def test_native_spectra_and_reset(y1_fourier):
+    _, _, tables = y1_fourier.setup_lsst_y1_analytic(
+        y1_fourier.FIDUCIAL_COSMOLOGY, ia_model="TATT", A2=0.4, B_TA=0.7,
         n_threads=2, power_refinement=1,
     )
     ell = np.geomspace(20., 2000., 38)[::2]
@@ -767,7 +833,7 @@ def test_native_spectra_and_reset():
     cl.set_omp_threads(4)
     assert raw.threepcf.get_omp_threads() == 4
     np.testing.assert_array_equal(first, raw.C_ss_tomo_limber(ell)[0])
-    parameters = {k: y1.FIDUCIAL_COSMOLOGY[k] for k in ("omegam", "omegab", "H0")}
+    parameters = {k: y1_fourier.FIDUCIAL_COSMOLOGY[k] for k in ("omegam", "omegab", "H0")}
     with pytest.raises(ValueError):
         raw.set_cosmology(**parameters, **{**tables, "z_2D": tables["z_2D"][::-1]})
     np.testing.assert_array_equal(ee, raw.C_ss_tomo_limber(ell)[0])
@@ -777,10 +843,10 @@ def test_native_spectra_and_reset():
         raw.C_ss_tomo_limber(ell)
 
 
-def test_source_only_shear_and_scale_cut():
+def test_source_only_shear_and_scale_cut(y1_fourier):
     """Dropping every lens bin must leave the same shear calculation."""
-    c = y1.FIDUCIAL_COSMOLOGY
-    _, sources, tables = y1.setup_lsst_y1_analytic(
+    c = y1_fourier.FIDUCIAL_COSMOLOGY
+    _, sources, tables = y1_fourier.setup_lsst_y1_analytic(
         c, n_threads=1, power_refinement=1,
     )
     ell = [20., 100., 350.]
@@ -792,7 +858,7 @@ def test_source_only_shear_and_scale_cut():
     raw.init_cosmo_runmode(False)
     raw.init_binning_fourier_ells(ell, 1500)
     raw.init_photoz_conventions(1, 1)
-    raw.init_source_sample_size(y1.NSOURCE)
+    raw.init_source_sample_size(y1_fourier.NSOURCE)
     raw.set_source_sample(sources)
     raw.init_ntomo_powerspectra()
     raw.init_IA(0, 3, 0)
@@ -807,10 +873,13 @@ def test_source_only_shear_and_scale_cut():
 
 
 @pytest.mark.parametrize("connected", [False, True])
-def test_analytic_forecast(connected):
+def test_analytic_forecast(
+    y1_fourier,  # analytic LSST Y1 setup
+    connected,  # include the connected covariance
+):
     # Six bands suffice for a smoke test of all ten derivative directions.
     # The example's command line uses the full multipole range.
-    fisher, posterior, data = y1.run_lsst_y1_fisher(
+    fisher, posterior, data = y1_fourier.run_lsst_y1_fisher(
         connected, n_threads=2, ell_max=60, n_bands=6,
     )
     assert fisher.shape == posterior.shape == (10, 10)
@@ -821,10 +890,15 @@ def test_analytic_forecast(connected):
     np.testing.assert_allclose(fisher @ posterior, np.eye(10), atol=1.e-6)
 
 
-def test_bihalofit_and_threepcf():
-    from cosmolike_core.examples.lsst_y1_cfastpt_and_3pcf import run_lsst_y1_threepcf
-
-    diagnostics, matter, projected, real, imag, aperture = run_lsst_y1_threepcf(2)
+def test_bihalofit_and_threepcf(y1_3pcf):
+    (
+        diagnostics,
+        matter,
+        projected,
+        real,
+        imag,
+        aperture,
+    ) = y1_3pcf.run_lsst_y1_threepcf(n_threads=2)
     for name in ("ia_table", "bias_table"):
         table = diagnostics[name]
         assert np.all(np.diff(table["k"]) > 0)

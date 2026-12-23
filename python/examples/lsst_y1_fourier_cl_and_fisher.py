@@ -8,7 +8,7 @@ with zero IA and linear galaxy bias. The Gaussian signal includes IA and
 can use non-Limber corrections. No survey files or external priors are
 needed.
 
-Run with `python -m cosmolike_core.examples.lsst_y1_fourier_cl_and_fisher
+Run with `python python/examples/lsst_y1_fourier_cl_and_fisher.py
 --mode spectra` (or `--mode gaussian` or `--mode full`). Full covariance
 includes G, SSC and cNG and can be computationally expensive.
 """

@@ -1,6 +1,6 @@
 """C-FAST-PT, halo-model and lensing three-point demonstration.
 
-Run with python -m cosmolike_core.examples.lsst_y1_cfastpt_and_3pcf.
+Run with python python/examples/lsst_y1_cfastpt_and_3pcf.py.
 Requires the optional CAMB dependency and the native BiHalofit extension.
 The analytic LSST Y1 redshift samples are shared with the Fourier example.
 This example prepares a full native matter-bispectrum grid and evaluates
@@ -15,7 +15,7 @@ from cosmolike_core import raw
 from cosmolike_core.theory.bihalofit.model import (
     BiHalofitProducer, bispectrum_axes, fit_redshifts,
 )
-from cosmolike_core.examples.lsst_y1_fourier_cl_and_fisher import (
+from lsst_y1_fourier_cl_and_fisher import (
     FIDUCIAL_COSMOLOGY, setup_lsst_y1_analytic,
 )
 
