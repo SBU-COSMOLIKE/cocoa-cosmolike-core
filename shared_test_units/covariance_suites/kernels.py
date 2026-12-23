@@ -421,13 +421,14 @@ def build_halo(
             expected = api.covariance_tree_averages_logk(
                 **inputs, a=0.7, log10s=log10s, shift=0.0,
             )
+            assert np.all(expected != 0)
             for cached in (None, geometry):
                 actual = ratio_reader(
                     **inputs, a=0.7, log10s=relative, shift=0.0,
                     ratio_geometry=cached,
                 )
                 np.testing.assert_allclose(actual, expected,
-                                           rtol=1.e-10, atol=1.e-12)
+                                           rtol=1.e-10, atol=0.0)
 
         def test_ratio_tree_batch_is_bitwise_single_shell(self):
             """Distinct shell spectra, odd pair groups and partial batches."""
