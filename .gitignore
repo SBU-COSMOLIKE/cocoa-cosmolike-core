@@ -48,3 +48,8 @@ __pycache__/
 /dist/
 /wheelhouse/
 /.venv/
+
+# Sphinx output and the staged source and guide copies
+/docs/_build/
+/docs/_generated_src/
+/docs/_generated_guides/

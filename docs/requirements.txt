@@ -1,0 +1,12 @@
+# These packages belong to the documentation builder only.
+sphinx>=7.4,<9
+pydata-sphinx-theme>=0.16,<1
+hawkmoth>=0.19,<1
+# Match libclang-18-dev in both Ubuntu builds.
+clang==18.1.8
+myst-parser>=3,<5
+pybind11>=2.12,<3
+numpy>=1.26,<2
+scipy>=1.10,<1.18
+PyYAML>=6,<7
+beautifulsoup4>=4.12,<5

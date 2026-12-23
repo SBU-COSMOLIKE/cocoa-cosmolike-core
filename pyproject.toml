@@ -46,6 +46,7 @@ wheel.license-files = [
     "log.c/LICENSE",
 ]
 sdist.exclude = [
+    "docs", ".readthedocs.yaml",
     ".claude", "shared_test_units", "cocoa_hybrid_sampling.py", "cosmolike/figures",
     "wheelhouse", "dist", "build", "**/*.so", "**/*.o", "**/*.d", "**/__pycache__",
 ]

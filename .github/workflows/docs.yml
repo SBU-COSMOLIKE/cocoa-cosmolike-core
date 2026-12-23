@@ -1,0 +1,54 @@
+name: Documentation
+
+on:
+  pull_request:
+    paths:
+      - .readthedocs.yaml
+      - .github/workflows/docs.yml
+      - docs/**
+      - "**/*.md"
+      - cosmolike/**
+      - cfastpt/**
+      - log.c/**
+      - theory/**
+      - python/**
+      - cosmolike_notebook_utils/**
+      - cocoa_hybrid_sampling.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  html:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the same headers and Python packages as Read the Docs
+        run: |
+          python -m pip install -r docs/requirements.txt
+          sudo apt-get update
+          python - <<'PY'
+          import subprocess
+          from pathlib import Path
+          import yaml
+
+          config = yaml.safe_load(Path(".readthedocs.yaml").read_text())
+          packages = config["build"]["apt_packages"]
+          subprocess.run(["sudo", "apt-get", "install", "-y", *packages], check=True)
+          PY
+      - name: Build all guides and API pages
+        run: sphinx-build -b html -W --keep-going docs docs/_build/html
+      - name: Check the rendered pages and source tree
+        run: |
+          python docs/check_build.py
+          git status --porcelain
+          test -z "$(git status --porcelain)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: documentation-html
+          path: docs/_build/html
+          if-no-files-found: error
