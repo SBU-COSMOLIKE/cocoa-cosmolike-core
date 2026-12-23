@@ -10,14 +10,17 @@ zero magnification and no scale-dependent selection correction.
 See _clusters.py for the model limits.
 """
 
-from _common import run_example
+import cosmolike_core as cl
+
+from _common import covariance_camb_parameters, record_comparison, run_example
 from _clusters import (
-    analytic_catalogs, build_observable_layout, joint_covariance,
-    mean_prediction, package_archive, scale_mask,
+    CLUSTER_6X2PT, COVARIANCE_COSMOLOGY, analytic_catalogs, build_observable_layout,
+    covariance_observables, finish_catalogs, forecast_settings, mean_camb_parameters,
+    native_signal, package_archive, prepare_catalogs, scale_mask,
 )
 
 
-def compute(threads=4):
+def compute(threads=4, *, debug=None):
     """Calculate CL+3x2pt with the six two-point functions and counts."""
     (
         lens,
@@ -36,23 +39,35 @@ def compute(threads=4):
         source=source,
         cluster=cluster,
     )
-    signal = mean_prediction(
+    mean_settings = CLUSTER_6X2PT
+    prepare_catalogs(
         threads=threads,
         lens=lens,
         source=source,
-        cluster=cluster,
-        layout=layout,
         n_probes=6,
+        settings=mean_settings,
     )
-    joint, settings = joint_covariance(
+    run = cl.run_camb(**mean_camb_parameters(mean_settings))
+    run = cl.covariance.refine_power_tables(run, refinement=mean_settings.pk_k_refinement)
+    cl.set_cosmology(run)
+    record_comparison(debug, run, "mean")
+    finish_catalogs(cluster=cluster, settings=mean_settings)
+    signal = native_signal(layout=layout, n_probes=6)
+    prepare_catalogs(
         threads=threads,
         lens=lens,
         source=source,
-        cluster=cluster,
-        layout=layout,
-        mask=mask,
         n_probes=6,
+        settings=mean_settings,
+        covariance=True,
     )
+    settings = forecast_settings(cluster=cluster)
+    run = cl.run_camb(**covariance_camb_parameters(COVARIANCE_COSMOLOGY))
+    run = cl.covariance.refine_power_tables(run, refinement=settings["power_refinement"])
+    cl.set_cosmology(run)
+    record_comparison(debug, run, "covariance")
+    finish_catalogs(cluster=cluster, settings=mean_settings, covariance=True)
+    joint, settings = covariance_observables(layout=layout, mask=mask, settings=settings)
     return package_archive(
         lens=lens,
         source=source,
@@ -65,6 +80,7 @@ def compute(threads=4):
         theta=theta,
         bins=bins,
         n_probes=6,
+        mean_settings=mean_settings,
     )
 
 

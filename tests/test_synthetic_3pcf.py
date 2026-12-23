@@ -57,7 +57,13 @@ def prediction(tmp_path_factory):
     command = [sys.executable, str(EXAMPLES / "des_3pcf.py"), "--threads", "2"]
     environment = dict(os.environ, OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1",
                        VECLIB_MAXIMUM_THREADS="1", OMP_DYNAMIC="FALSE", OMP_NUM_THREADS="2")
-    subprocess.run(command + ["--output", str(path)], cwd=tmp_path, env=environment, check=True)
+    debug_path = tmp_path / "debug.npz"
+    subprocess.run(
+        command + ["--output", str(path), "--debug", str(debug_path)],
+        cwd=tmp_path,
+        env=environment,
+        check=True,
+    )
     with np.load(path, allow_pickle=False) as archive:
         return dict(archive), path, command, environment
 
@@ -91,6 +97,23 @@ def test_default_archive_contains_only_finite_sas_mean(prediction):
     assert not any(key.startswith("finite_sas_") for key in finite)
     cosmology = dict(zip(finite["cosmology_parameter"], finite["cosmology_value"]))
     assert cosmology["mnu"] == 0.06 and cosmology["tau"] == 0.0697186
+
+
+def test_des_distances_use_the_radial_nodes(prediction):
+    """Read the 125 CAMB nodes and the 129-point comparison separately."""
+    finite, path, _, _ = prediction
+    with np.load(path.with_name("debug.npz"), allow_pickle=False) as tables:
+        assert not set(finite).intersection(tables.files)
+        assert tables["mean_z_1D"].shape == (125,)
+        assert tables["mean_comparison_z"].shape == (129,)
+        assert tables["mean_D_camb"].shape == (129,)
+        assert np.isfinite(tables["mean_D_camb"]).all()
+        np.testing.assert_allclose(
+            tables["mean_chi_cosmolike"],
+            tables["mean_chi_camb"],
+            rtol=1.e-12,
+            atol=1.e-12,
+        )
 
 
 def test_redraw_aperture_prediction(prediction, tmp_path):

@@ -1,8 +1,12 @@
 """Roman-like Fourier 3x2pt with predictions at the MCMC multipole centers."""
 
-from _common import run_example
+import cosmolike_core as cl
+
+from _common import COSMOLOGY, covariance_camb_parameters, record_comparison, run_example
 from _optical import (
-    forecast_covariance, package_archive, prediction, roman_sample, roman_survey,
+    FOURIER, covariance_observables, package_archive, prediction_camb_parameters,
+    prediction_observables, prepare_covariance, prepare_prediction,
+    roman_sample, roman_survey,
 )
 
 
@@ -30,22 +34,32 @@ def survey_inputs():
     return survey, excluded
 
 
-def compute(threads=4):
+def compute(threads=4, *, debug=None):
     """Compute EE, galaxy-E and galaxy-galaxy spectra at 15 multipoles."""
     survey, excluded = survey_inputs()
     print("Computing the 3x2pt prediction at the MCMC settings", flush=True)
-    (
-        signal,
-        scale,
-        _,
-    ) = prediction(
+    settings = FOURIER
+    prepare_prediction(
         threads=threads,
         survey=survey,
         excluded=excluded,
+        settings=settings,
     )
-    covariance_result = forecast_covariance(
-        threads=threads,
+    run = cl.run_camb(**prediction_camb_parameters(settings))
+    run = cl.covariance.refine_power_tables(run, refinement=settings.pk_k_refinement)
+    cl.set_cosmology(run)
+    record_comparison(debug, run, "mean")
+    signal, scale = prediction_observables(
         survey=survey,
+    )
+    accuracy = prepare_covariance(threads=threads, survey=survey)
+    run = cl.run_camb(**covariance_camb_parameters(COSMOLOGY))
+    run = cl.covariance.refine_power_tables(run, refinement=accuracy["power_refinement"])
+    cl.set_cosmology(run)
+    record_comparison(debug, run, "covariance")
+    covariance_result = covariance_observables(
+        survey=survey,
+        accuracy=accuracy,
         excluded=excluded,
     )
     data = package_archive(
@@ -53,6 +67,7 @@ def compute(threads=4):
         signal=signal,
         scale=scale,
         covariance_result=covariance_result,
+        mean_settings=settings,
     )
 
     # Only probes containing galaxy positions have the ell < 2000 cut.

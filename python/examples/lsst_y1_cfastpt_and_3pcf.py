@@ -11,15 +11,25 @@ import argparse
 
 import numpy as np
 
+import cosmolike_core as cl
 from cosmolike_core import raw
 from cosmolike_core.theory.bihalofit.model import (
     BiHalofitProducer, bispectrum_axes, fit_redshifts,
+)
+from _common import (
+    add_debug_argument,
+    debug_archive,
+    record_comparison,
+    save_debug,
 )
 from lsst_y1_fourier_cl_and_fisher import (
     FIDUCIAL_A1,
     FIDUCIAL_COSMOLOGY,
     NLENS,
-    setup_lsst_y1_analytic,
+    FIDUCIAL_BIAS,
+    _set_bias_ia,
+    prepare_lsst_catalogs,
+    set_zero_offsets,
 )
 
 
@@ -230,7 +240,11 @@ def make_threepcf_model(
     return model
 
 
-def run_lsst_y1_threepcf(n_threads=4):
+def run_lsst_y1_threepcf(
+    n_threads=4,  # OpenMP workers
+    *,
+    debug=None,   # optional CAMB comparison
+):
     """Evaluate the fiducial projected bispectrum and two FFTLog observables.
 
     Arguments:
@@ -243,19 +257,20 @@ def run_lsst_y1_threepcf(n_threads=4):
     Side effects:
         Resets the native model, builds 3PCF tables, and prints samples.
     """
-    (
-        _,
-        source_nz,
-        camb_tables,
-    ) = setup_lsst_y1_analytic(
-        cosmo_params=FIDUCIAL_COSMOLOGY,
-        use_nonlimber_gg=False,
+    _, source_nz = prepare_lsst_catalogs(
         n_threads=n_threads,
-        # Use the standard CAMB sampling. The Fourier Fisher example
-        # inserts extra k nodes for its connected covariance cancellation.
-        # The 3PCF physics table already has its own boost of eight.
-        power_refinement=1,
+        accuracy_boost=1.0,
+        ia_model="NLA",
+        use_nonlimber_gg=False,
     )
+    # The bispectrum calculation uses the original CAMB grid. Its own
+    # projection table already has the required interpolation refinement.
+    run = cl.run_camb(**FIDUCIAL_COSMOLOGY, AccuracyBoost=1.0)
+    cl.set_cosmology(run)
+    record_comparison(debug, run, "fiducial")
+    _set_bias_ia(b1=FIDUCIAL_BIAS, A1=FIDUCIAL_A1)
+    set_zero_offsets()
+    camb_tables = run.tables
     diagnostics = cfastpt_and_halo()
     print(
         "C-FAST-PT IA table:",
@@ -380,5 +395,8 @@ if __name__ == "__main__":
         type=int,
         default=4,
     )
+    add_debug_argument(parser)
     arguments = parser.parse_args()
-    run_lsst_y1_threepcf(arguments.threads)
+    debug = debug_archive(parser, arguments)
+    run_lsst_y1_threepcf(n_threads=arguments.threads, debug=debug)
+    save_debug(arguments.debug, debug)

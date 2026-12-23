@@ -21,7 +21,7 @@ from cosmolike_core.theory.bihalofit.model import (
 from cosmolike_core.theory.bihalofit.variance import ReferenceVariance
 
 from _common import (
-    MCMC_COSMOLOGY, Y3_SIGMA_E, Y3_SOURCE_DENSITY, run_example,
+    MCMC_COSMOLOGY, Y3_SIGMA_E, Y3_SOURCE_DENSITY, record_comparison, run_example,
 )
 
 
@@ -87,15 +87,11 @@ PROJECTION_SETTINGS = dict(
 def make_des_model(
     source_nz,              # z and source densities by bin
     threads,                # OpenMP workers
+    *,
+    debug=None,             # optional CAMB and radial tables
 ):
     """Build the DES MCMC physics tables directly from a single CAMB run."""
-    import camb
-
-    # Match the DES likelihood's P(k,z) and background sampling before
-    # the model's internal table refinement. CAMB supplies the power
-    # rather than the MCMC emulator, including the massive neutrino.
     cosmology = DES_COSMOLOGY
-    h = cosmology["H0"] / 100.0
     z = np.linspace(
         0.0,
         ZMAX,
@@ -105,63 +101,39 @@ def make_des_model(
         1.0e-5,
         1.0e3,
         POWER_NK,
-    )  # h/Mpc
-    k_physical = k * h
-    omnuh2 = cosmology["mnu"] * (3.046 / 3.0)**0.75 / 94.0708
-    pars = camb.set_params(
-        H0=cosmology["H0"],
-        ombh2=cosmology["omegab"] * h**2,
-        omch2=(cosmology["omegam"] - cosmology["omegab"]) * h**2 - omnuh2,
-        mnu=cosmology["mnu"],
-        omk=0.0,
-        tau=cosmology["tau"],
-        As=cosmology["As_1e9"] * 1.0e-9,
-        ns=cosmology["ns"],
-        w=cosmology["w"],
-        wa=cosmology["wa"],
-        dark_energy_model="ppf",
-        halofit_version="mead2020",
-        AccuracyBoost=1.0,
-        num_massive_neutrinos=1,
-        nnu=3.046,
-        standard_neutrino_neff=3.046,
-        neutrino_hierarchy="degenerate",
-        accurate_massive_neutrino_transfers=False,
-        bbn_predictor="PRIMAT_Yp_DH_ErrorMC_2021.dat",
-        WantCls=False,
-        lAccuracyBoost=1.0,
-        lSampleBoost=1.0,
-        DoLateRadTruncation=True,
     )
-    pars.set_matter_power(
-        redshifts=z,
+    logk = np.linspace(
+        -5.0,
+        3.0,
+        POWER_NK,
+    )
+    grids = cl.TableGrids(
+        z_1D=z,
+        z_2D=z,
+        z_camb=z,
+        log10k_2D=logk,
+    )
+    # The DES model reads linear powers and D(z) directly. A round trip
+    # through ln(P) or the scaled growth table would change the last bits.
+    run = cl.run_camb(
+        **cosmology,
+        grids=grids,
+        explicit_accuracy=True,
+        CAMBAccuracyBoost=1.0,
+        lAccuracyBoost=1.0,
         kmax=5.0,
         k_per_logint=0,
-        silent=True,
+        want_cls=False,
+        halofit_version="mead2020",
+        _include_unlogged_power=True,
     )
-    pars.NonLinear = camb.model.NonLinear_both
-    results = camb.get_results(pars)
-    # Read total-matter power. The likelihood extrapolates the CAMB
-    # interpolator to 1.01 times the largest requested physical k.
-    options = dict(
-        var1="delta_tot",
-        var2="delta_tot",
-        hubble_units=False,
-        k_hunit=False,
-        extrap_kmax=1.01 * k_physical[-1],
-    )
-    linear = results.get_matter_power_interpolator(nonlinear=False, **options)
-    nonlinear = results.get_matter_power_interpolator(nonlinear=True, **options)
-    p_linear0 = linear.P(0.0, k_physical) * h**3
-    p_nonlinear = nonlinear.P(z, k_physical) * h**3
-    growth_power = linear.P(z, 0.05)  # growth_k, in 1/Mpc
-    growth = np.sqrt(growth_power / growth_power[0])
-    chi = results.comoving_radial_distance(z) * h  # Mpc/h
-    dz_dchi = results.hubble_parameter(z) / (299792.458 * h)
-    omega_m_z = np.zeros_like(z)
-    for species in ("baryon", "cdm", "nu"):
-        omega_m_z += results.get_Omega(species, z)
-    sigma8 = results.get_sigma8_0()
+    p_linear0 = run._unlogged_power["p_linear0"]
+    p_nonlinear = run._unlogged_power["p_nonlinear"]
+    growth = run._unlogged_power["growth"]
+    chi = run.tables["chi"]
+    dz_dchi = run.dz_dchi
+    omega_m_z = run.omega_m_z
+    sigma8 = run.sigma8
 
     # The project uses the local BiHalofit variance fit, including its
     # scalar normalization for the reference finite-k sigma8 integral.
@@ -227,6 +199,13 @@ def make_des_model(
         table_boost=8,
         source_readers=False,
     )
+    if debug is not None:
+        record_comparison(
+            debug=debug,
+            run=run,
+            label="mean",
+            radial=model.radial(),
+        )
     axes = ("z", "logk", "logu", "v")
     grid_shape = [baseline["native"][axis].size for axis in axes]
     return model, dict(
@@ -316,7 +295,11 @@ def finite_sas_mean(
     )
 
 
-def compute(threads=4):
+def compute(
+    threads=4,   # OpenMP workers
+    *,
+    debug=None,  # optional CAMB and radial tables
+):
     """Return the finite-SAS prediction using DES MCMC numerical settings."""
     source_nz = smail_tomographic_nz(
         z_grid=np.linspace(
@@ -330,7 +313,11 @@ def compute(threads=4):
         n_equal_bins=NSOURCE,
     )
     cl.initialize(n_threads=threads)
-    model, physics_grids = make_des_model(source_nz=source_nz, threads=threads)
+    model, physics_grids = make_des_model(
+        source_nz=source_nz,
+        threads=threads,
+        debug=debug,
+    )
     combinations = combinations_with_replacement(range(NSOURCE), 3)
     triplets = np.array(list(combinations), dtype=np.int32)
     bins = np.repeat(

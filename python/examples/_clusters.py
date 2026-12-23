@@ -1,5 +1,8 @@
 """Shared physics and scale cuts for the two synthetic DES Y6-like cluster examples."""
 
+from dataclasses import asdict, dataclass, replace
+from numbers import Integral, Real
+
 import numpy as np
 from scipy.integrate import cumulative_trapezoid
 from scipy.special import ndtr
@@ -11,7 +14,7 @@ from cosmolike_notebook_utils.covariance.forecast_cluster import (
     compute_forecast, observable_layout,
 )
 
-from _common import install_cosmology, install_mcmc_cosmology
+from _common import covariance_camb_parameters, mcmc_camb_parameters
 
 
 # DES cluster synthetic Y6-like likelihood fiducial and survey parameters.
@@ -211,55 +214,141 @@ def analytic_catalogs():
     return lens, source, cluster
 
 
-def _mean_quadrature(n_probes):
-    """Use the same integration settings for the calculation and its record."""
-    if 4 == n_probes:
-        return dict(
-            integration_accuracy=1,
-            integration_accuracy_ss=1.,
-            integration_accuracy_gs=1.,
+@dataclass(frozen=True, kw_only=True)
+class ClusterMeanSettings:
+    accuracy_boost: float = 1.
+    internal_accuracyboost: float = 1.
+    integration_accuracy: int = 1
+    integration_accuracy_ss: float = 1.
+    integration_accuracy_gs: float = 1.
+    lmax: int = 75000
+    nonlimber_lmax: int = 150
+    nonlimber_boost: float = 1.
+    nonlimber_zmax: float = 4.
+    gg_tolerance: float = 0.002
+    gs_tolerance: float = 0.01
+    cluster_magnification: float = -2.
+    pk_z_refinement: int = 1
+    pk_k_refinement: int = 1
+    kmax: float = 10.
+
+    def __post_init__(self):
+        bounds = {
+            "accuracy_boost": (1., 1024.),
+            "internal_accuracyboost": (0., np.inf),
+            "integration_accuracy_ss": (0., (2**31-1)/8192.),
+            "integration_accuracy_gs": (0., (2**31-1)/8192.),
+            "nonlimber_boost": (0., np.inf),
+            "nonlimber_zmax": (4., 40.),
+            "gg_tolerance": (0., np.inf),
+            "gs_tolerance": (0., np.inf),
+            "cluster_magnification": (-np.inf, np.inf),
+            "kmax": (0., np.inf),
+        }
+        for name, (lower, upper) in bounds.items():
+            value = getattr(self, name)
+            if (isinstance(value, (bool, np.bool_)) or not isinstance(value, Real)
+                    or not np.isfinite(value) or not lower <= value <= upper):
+                raise ValueError(
+                    f"{name}={value!r} is invalid. "
+                    f"Supply a finite real value in [{lower}, {upper}]."
+                )
+        for name in ("internal_accuracyboost", "integration_accuracy_ss",
+                     "integration_accuracy_gs", "kmax"):
+            value = getattr(self, name)
+            if not 0. < value:
+                raise ValueError(f"{name}={value!r} must be positive.")
+        integer_bounds = {
+            "integration_accuracy": (-126, 126),
+            "lmax": (32, 2**31-2),
+            "nonlimber_lmax": (32, self.lmax),
+            "pk_z_refinement": (1, 2**31-1),
+            "pk_k_refinement": (1, 2**31-1),
+        }
+        for name, (lower, upper) in integer_bounds.items():
+            value = getattr(self, name)
+            if (isinstance(value, (bool, np.bool_, np.timedelta64))
+                    or not isinstance(value, Integral) or not lower <= value <= upper):
+                raise ValueError(
+                    f"{name}={value!r} is invalid. "
+                    f"Supply an integer from {lower} to {upper}."
+                )
+        factor = self.nonlimber_boost*self.accuracy_boost
+        if not 32./512. <= factor <= 1024.:
+            raise ValueError(
+                f"nonlimber_boost * accuracy_boost = {factor} is out of range. "
+                "Choose a total non-Limber boost from 32/512 to 1024."
+            )
+
+
+CLUSTER_4X2PT = ClusterMeanSettings()
+CLUSTER_6X2PT = ClusterMeanSettings(
+    integration_accuracy=2,
+    integration_accuracy_ss=4.,
+    integration_accuracy_gs=2.,
+)
+
+
+def resolve_mean_settings(
+    n_probes,  # four or six two-point probes
+    settings=None,  # mean-model numerical settings
+    **overrides,  # explicit replacements for those settings
+):
+    if n_probes not in (4, 6):
+        raise ValueError(
+            f"n_probes={n_probes!r} is invalid. Select 4 or 6 for the cluster forecast."
         )
-    if 6 == n_probes:
-        return dict(
-            integration_accuracy=2,
-            integration_accuracy_ss=4.,
-            integration_accuracy_gs=2.,
+    if settings is None:
+        settings = CLUSTER_4X2PT if 4 == n_probes else CLUSTER_6X2PT
+    if not isinstance(settings, ClusterMeanSettings):
+        raise TypeError(
+            f"settings={settings!r} must be a ClusterMeanSettings instance."
         )
-    raise ValueError(
-        f"n_probes={n_probes!r} is invalid. Select 4 or 6 for the cluster forecast."
+    return replace(settings, **overrides)
+
+
+def mean_camb_parameters(settings):
+    return mcmc_camb_parameters(
+        cosmology=MEAN_COSMOLOGY,
+        accuracy_boost=settings.accuracy_boost,
+        pk_z_refinement=settings.pk_z_refinement,
+        kmax=settings.kmax,
     )
 
 
-def initialize_catalogs(
+def prepare_catalogs(
     threads,  # OpenMP worker count
     lens,  # lens redshift samples
     source,  # source redshift samples
-    cluster,  # cluster selection samples
     *,
     n_probes,  # four or six two-point probes
+    settings,  # mean-model numerical settings
     covariance=False,  # use the independent massless covariance model
 ):
-    """Install the chosen mean-model or halo-covariance physics and accuracy."""
-    quadrature = _mean_quadrature(n_probes)
     raw = cl.raw
     cl.initialize(n_threads=threads)
     if not covariance:
         # Production data-vector quadrature: CL+GC uses level 1, while
         # CL+3x2pt uses level 2 with finer shear and galaxy-shear integrals.
-        raw.init_ntable_lmax(lmax=75000)
+        raw.init_ntable_lmax(lmax=settings.lmax)
         raw.init_accuracy_boost(
-            accuracy_boost=1.,
-            internal_accuracyboost=1.,
-            **quadrature,
+            accuracy_boost=settings.accuracy_boost,
+            internal_accuracyboost=settings.internal_accuracyboost,
+            integration_accuracy=settings.integration_accuracy,
+            integration_accuracy_ss=settings.integration_accuracy_ss,
+            integration_accuracy_gs=settings.integration_accuracy_gs,
         )
-        raw.init_nonlimber_accuracy_boost(nonlimber_boost=1.)
-        raw.init_nonlimber_zmax(zmax=4.)
-        raw.init_lmax_nonlimber(lmax=150)
-        raw.init_nonlimber_tolerance(gg_tol=0.002, gs_tol=0.01)
+        raw.init_nonlimber_accuracy_boost(nonlimber_boost=settings.nonlimber_boost)
+        raw.init_nonlimber_zmax(zmax=settings.nonlimber_zmax)
+        raw.init_lmax_nonlimber(lmax=settings.nonlimber_lmax)
+        raw.init_nonlimber_tolerance(
+            gg_tol=settings.gg_tolerance,
+            gs_tol=settings.gs_tolerance,
+        )
         raw.init_lowrank_nonlimber_gg(
             flag=0,
             nrank=5,
-            lmax=150,
+            lmax=settings.nonlimber_lmax,
         )
     raw.init_cosmo_runmode(is_linear=False)
     raw.init_survey_parameters(
@@ -309,11 +398,15 @@ def initialize_catalogs(
         0,
     ])
 
-    if covariance:
-        install_cosmology(threads=threads, cosmology=COVARIANCE_COSMOLOGY)
-    else:
-        install_mcmc_cosmology(threads=threads, cosmology=MEAN_COSMOLOGY)
 
+
+def finish_catalogs(
+    cluster,  # cluster selection samples
+    *,
+    settings,  # mean-model numerical settings
+    covariance=False,  # use the independent massless covariance model
+):
+    raw = cl.raw
     zero = np.zeros_like(GALAXY_BIAS)
     if covariance:
         magnification = zero
@@ -352,7 +445,7 @@ def initialize_catalogs(
     else:
         selection_model = 2
         include_ia = 1
-        cluster_magnification = -2.
+        cluster_magnification = settings.cluster_magnification
     raw.init_cluster_model(
         mor_model=0,
         kernel_mode=int(covariance),
@@ -374,6 +467,41 @@ def initialize_catalogs(
     raw.set_nuisance_cluster_mor(MOR=MASS_OBSERVABLE)
     if not covariance:
         raw.set_nuisance_cluster_selection(SEL=SELECTION)
+
+
+def initialize_catalogs(
+    threads,  # OpenMP worker count
+    lens,  # lens redshift samples
+    source,  # source redshift samples
+    cluster,  # cluster selection samples
+    *,
+    n_probes,  # four or six two-point probes
+    covariance=False,  # use the independent massless covariance model
+    settings=None,  # mean-model numerical settings
+    covariance_power_refinement=None,  # covariance k-grid subdivisions
+    **overrides,  # explicit replacements for the mean settings
+):
+    """Install the chosen mean-model or halo-covariance physics and accuracy."""
+    settings = resolve_mean_settings(n_probes, settings, **overrides)
+    prepare_catalogs(
+        threads=threads,
+        lens=lens,
+        source=source,
+        n_probes=n_probes,
+        settings=settings,
+        covariance=covariance,
+    )
+    if covariance:
+        run = cl.run_camb(**covariance_camb_parameters(COVARIANCE_COSMOLOGY))
+        if covariance_power_refinement is None:
+            covariance_power_refinement = cov.covariance_accuracy()["power_refinement"]
+        refinement = covariance_power_refinement
+    else:
+        run = cl.run_camb(**mean_camb_parameters(settings))
+        refinement = settings.pk_k_refinement
+    run = cov.refine_power_tables(run, refinement=refinement)
+    cl.set_cosmology(run)
+    finish_catalogs(cluster=cluster, settings=settings, covariance=covariance)
 
 
 def native_signal(
@@ -666,6 +794,9 @@ def mean_prediction(
     cluster,  # cluster selection samples
     layout,  # common observable row order
     n_probes,  # four or six two-point probes
+    *,
+    settings=None,  # mean-model numerical settings
+    **overrides,  # explicit replacements for the selected settings
 ):
     """Calculate the cluster likelihood mean on the common row order."""
     initialize_catalogs(
@@ -674,6 +805,8 @@ def mean_prediction(
         source=source,
         cluster=cluster,
         n_probes=n_probes,
+        settings=settings,
+        **overrides,
     )
     return native_signal(layout=layout, n_probes=n_probes)
 
@@ -693,6 +826,7 @@ def joint_covariance(
     # angular observables, bin IDs and Y operator. Selection bias and
     # magnification of the mean have no matching joint halo covariance
     # implementation yet.
+    settings = forecast_settings(cluster=cluster)
     initialize_catalogs(
         threads=threads,
         lens=lens,
@@ -700,9 +834,16 @@ def joint_covariance(
         cluster=cluster,
         n_probes=n_probes,
         covariance=True,
+        covariance_power_refinement=settings["power_refinement"],
     )
-    settings = forecast_settings(cluster=cluster)
+    return covariance_observables(layout=layout, mask=mask, settings=settings)
 
+
+def covariance_observables(
+    layout,  # common observable row order
+    mask,  # scale cuts for the full row order
+    settings,  # independent covariance settings
+):
     def progress(
         stage,    # name of the covariance contribution
         elapsed,  # cumulative wall time in seconds
@@ -740,8 +881,11 @@ def package_archive(
     theta,  # angular coordinate for each full-layout entry
     bins,  # field-bin indices for each full-layout entry
     n_probes,  # four or six two-point probes
+    *,
+    mean_settings=None,  # numerical settings actually used for the mean
 ):
     """Apply the probe selection and package the saved analysis arrays."""
+    mean_settings = resolve_mean_settings(n_probes, mean_settings)
     lens_count = lens.shape[1]-1
     source_count = source.shape[1]-1
     richness_count = len(RICHNESS_EDGES)-1
@@ -762,11 +906,9 @@ def package_archive(
         selected |= ("w_gg" == probe) & np.isin(bins[:, 0], MATCHED_LENS)
         covariance_slice = np.ix_(selected, selected)
 
-    quadrature = _mean_quadrature(n_probes)
-
     # Save field numbering and physical categories so each entry of
     # the vector and matrices can be traced to its native bin indices.
-    return dict(
+    data = dict(
         signal=signal[selected],
         covariance=joint["total"][covariance_slice],
         gaussian=joint["gaussian"][covariance_slice],
@@ -786,7 +928,7 @@ def package_archive(
         cluster_mass_observable=MASS_OBSERVABLE,
         cluster_selection_parameters=SELECTION,
         galaxy_magnification=GALAXY_MAGNIFICATION,
-        cluster_magnification=-2.,
+        cluster_magnification=mean_settings.cluster_magnification,
         lens_photoz_shift=LENS_SHIFT,
         source_photoz_shift=SOURCE_SHIFT,
         cosmology_parameter=np.array(list(MEAN_COSMOLOGY)),
@@ -795,11 +937,11 @@ def package_archive(
         covariance_cosmology_value=np.array(list(COVARIANCE_COSMOLOGY.values())),
         covariance_cluster_kernel="abundance weighted",
         mean_cluster_kernel="volume only",
-        mean_integration_accuracy=quadrature["integration_accuracy"],
-        mean_integration_accuracy_ss=quadrature["integration_accuracy_ss"],
-        mean_integration_accuracy_gs=quadrature["integration_accuracy_gs"],
-        mean_lmax=75000,
-        mean_lmax_nonlimber=150,
+        mean_integration_accuracy=mean_settings.integration_accuracy,
+        mean_integration_accuracy_ss=mean_settings.integration_accuracy_ss,
+        mean_integration_accuracy_gs=mean_settings.integration_accuracy_gs,
+        mean_lmax=mean_settings.lmax,
+        mean_lmax_nonlimber=mean_settings.nonlimber_lmax,
         covariance_ell_max=settings["ell_max"],
         covariance_nonlimber_lmax=settings["nonlimber_lmax"],
         lens_density_arcmin2=LENS_DENSITY,
@@ -831,12 +973,24 @@ def package_archive(
         ]),
     )
 
+    for name, value in asdict(mean_settings).items():
+        key = f"mean_{name}"
+        if name in ("cluster_magnification", "nonlimber_lmax"):
+            continue
+        if key not in data:
+            data[key] = value
+    return data
+
 
 def joint_forecast(
     threads,  # OpenMP worker count
     n_probes,  # four or six two-point probes
+    *,
+    settings=None,  # mean-model numerical settings
+    **overrides,  # explicit replacements for the selected settings
 ):
     """Compose the catalog, mean, covariance and archive stages."""
+    mean_settings = resolve_mean_settings(n_probes, settings, **overrides)
     (
         lens,
         source,
@@ -861,6 +1015,7 @@ def joint_forecast(
         cluster=cluster,
         layout=layout,
         n_probes=n_probes,
+        settings=mean_settings,
     )
     joint, settings = joint_covariance(
         threads=threads,
@@ -883,4 +1038,5 @@ def joint_forecast(
         theta=theta,
         bins=bins,
         n_probes=n_probes,
+        mean_settings=mean_settings,
     )

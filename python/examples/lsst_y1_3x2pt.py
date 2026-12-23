@@ -1,10 +1,14 @@
 """LSST Y1-like real-space 3x2pt with separate lens and source samples."""
 
 import numpy as np
+import cosmolike_core as cl
 from cosmolike_core.analytic_nz import smail_tomographic_nz
 
-from _common import run_example
-from _optical import forecast_covariance, package_archive, prediction
+from _common import COSMOLOGY, covariance_camb_parameters, record_comparison, run_example
+from _optical import (
+    REAL_SPACE, covariance_observables, package_archive, prediction_camb_parameters,
+    prediction_observables, prepare_covariance, prepare_prediction,
+)
 
 
 def survey_inputs():
@@ -77,7 +81,7 @@ def survey_inputs():
     )
 
 
-def compute(threads=4):
+def compute(threads=4, *, debug=None):
     """Build the 1,560 entries, then apply the LSST Y1 M1 angular cuts."""
     survey = survey_inputs()
     edges = np.geomspace(
@@ -86,18 +90,29 @@ def compute(threads=4):
         27,
     )
     print("Computing the 3x2pt prediction at the MCMC settings", flush=True)
-    (
-        signal,
-        scale,
-        _,
-    ) = prediction(
+    settings = REAL_SPACE
+    prepare_prediction(
         threads=threads,
         survey=survey,
         theta_edges=edges,
+        settings=settings,
     )
-    covariance_result = forecast_covariance(
-        threads=threads,
+    run = cl.run_camb(**prediction_camb_parameters(settings))
+    run = cl.covariance.refine_power_tables(run, refinement=settings.pk_k_refinement)
+    cl.set_cosmology(run)
+    record_comparison(debug, run, "mean")
+    signal, scale = prediction_observables(
         survey=survey,
+        theta_edges=edges,
+    )
+    accuracy = prepare_covariance(threads=threads, survey=survey)
+    run = cl.run_camb(**covariance_camb_parameters(COSMOLOGY))
+    run = cl.covariance.refine_power_tables(run, refinement=accuracy["power_refinement"])
+    cl.set_cosmology(run)
+    record_comparison(debug, run, "covariance")
+    covariance_result = covariance_observables(
+        survey=survey,
+        accuracy=accuracy,
         theta_edges=edges,
     )
     data = package_archive(
@@ -106,6 +121,7 @@ def compute(threads=4):
         scale=scale,
         covariance_result=covariance_result,
         theta_edges=edges,
+        mean_settings=settings,
     )
     # Each pair has 26 angles, ordered from small to large. The M1
     # mask drops whole foreground source pairs as well as small angles.

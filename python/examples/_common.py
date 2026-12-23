@@ -60,39 +60,26 @@ Y3_SIGMA_E = np.array([
 ])  # per component
 
 
-def install_cosmology(
-    threads,                # OpenMP workers
-    power_refinement=8,     # intervals per input log-k step
-    *,
-    cosmology=COSMOLOGY,    # parameters for the covariance
-):
-    """Prepare the tables for the covariance calculation."""
-    return _install_tables(
-        threads=threads,
-        cosmology=cosmology,
-        refinement=power_refinement,
+def covariance_camb_parameters(cosmology):
+    """Use the power sampling of the independent halo covariance."""
+    return dict(
+        **cosmology,
         kmax=20.,
         k_per_logint=20,
     )
 
 
-def install_mcmc_cosmology(
-    threads,                # OpenMP workers
-    *,
+def mcmc_camb_parameters(
     cosmology,              # parameters for the likelihood mean
+    *,
     accuracy_boost=1.,      # native table resolution multiplier
     pk_z_refinement=1,      # redshift refinement of the power grid
-    pk_k_refinement=1,      # intervals per input log-k step
     kmax=10.,               # maximum CAMB wavenumber in 1/Mpc
 ):
-    """Use the two-point MCMC CAMB controls and the project's native grid."""
-    # Explicit mode separates the CAMB hierarchy from the CosmoLike
-    # table grid. Roman Fourier doubles the latter and needs kmax=20.
+    """Keep the CAMB hierarchy independent of the projection tables."""
     parameters = {"tau": TAU, **cosmology}
-    return _install_tables(
-        threads=threads,
-        cosmology=parameters,
-        refinement=pk_k_refinement,
+    return dict(
+        **parameters,
         explicit_accuracy=True,
         CAMBAccuracyBoost=1.05,
         lAccuracyBoost=1.,
@@ -105,39 +92,15 @@ def install_mcmc_cosmology(
     )
 
 
-def _install_tables(
-    threads,                # OpenMP workers
-    cosmology,              # background and primordial parameters
-    refinement,             # intervals per input log-k step
-    **controls,             # CAMB and native accuracy settings
-):
-    cl.set_omp_threads(threads)
-    tables = cl.get_camb_cosmology(**cosmology, **controls)
-    tables = cl.covariance.refine_power_tables(tables, refinement=refinement)
-    cl.set_omp_threads(threads)
-    cl.raw.set_cosmology(
-        omegam=cosmology["omegam"],
-        omegab=cosmology["omegab"],
-        H0=cosmology["H0"],
-        **tables,
-    )
-    return tables
-
-
-def setup_optical(
+def initialize_optical(
     threads,                # OpenMP workers
     name,                   # survey label
     area_deg2,              # observed area in square degrees
     sigma_e,                # shape dispersion per component
     lens_nz,                # z and lens densities by bin
     source_nz,              # z and source densities by bin
-    bias,                   # linear bias per lens bin
-    *,
-    ia_amplitude=0.5,       # NLA amplitude at the pivot
-    power_refinement=8,     # intervals per input log-k step
-    cosmology=COSMOLOGY,    # parameters for the covariance
 ):
-    """Install two galaxy catalogs, linear galaxy bias and the NLA model."""
+    """Set up both optical catalogs before installing their cosmology."""
     # Reset first. The native library has one active survey per process.
     cl.initialize(n_threads=threads)
     raw = cl.raw
@@ -173,11 +136,17 @@ def setup_optical(
     raw.init_bias(bias_model=np.zeros(5, dtype=np.int32))
     raw.init_adopt_limber_gg(adopt_limber_gg=1)
     raw.init_adopt_limber_gs(adopt_limber_gs=1)
-    tables = install_cosmology(
-        threads=threads,
-        power_refinement=power_refinement,
-        cosmology=cosmology,
-    )
+
+
+def set_optical_nuisance(
+    bias,                 # linear bias per lens bin
+    nsource,              # number of source bins
+    *,
+    ia_amplitude=0.5,     # NLA amplitude at the pivot
+):
+    """Set the bias and alignment terms for the installed optical sample."""
+    raw = cl.raw
+    nlens = len(bias)
     zero = np.zeros(nlens)
     raw.set_nuisance_bias(
         B1=np.asarray(bias, dtype=float),
@@ -196,7 +165,6 @@ def setup_optical(
     raw.set_nuisance_clustering_photoz(bias=zero)
     raw.set_nuisance_shear_photoz(bias=np.zeros(nsource))
     raw.set_nuisance_shear_calib(M=np.zeros(nsource))
-    return tables
 
 
 def apply_mask(
@@ -208,6 +176,119 @@ def apply_mask(
     # np.ix_ selects every pair of retained rows. Indexing C[mask, mask]
     # instead would pick only the diagonal and discard the correlations.
     return signal[mask], covariance[np.ix_(mask, mask)]
+
+
+def add_debug_argument(parser):
+    """With no filename, use a separate archive named after the example."""
+    parser.add_argument(
+        "--debug",
+        nargs="?",
+        type=Path,
+        const=Path(Path(sys.argv[0]).stem + "_debug.npz"),
+        metavar="FILE.npz",
+        help="Compare CAMB with CosmoLike and save the input tables separately.",
+    )
+
+
+def debug_archive(
+    parser,  # caller's command-line parser
+    args,    # parsed survey options
+):
+    """Validate the destination before running CAMB or changing the survey."""
+    path = args.debug
+    if path is None:
+        return None
+    if getattr(args, "from_npz", None) is not None:
+        parser.error("--debug requires a new CAMB calculation. Omit --from-npz.")
+    if ".npz" != path.suffix or path.exists() or path.is_symlink():
+        parser.error(f"--debug needs a new .npz file. Choose a path other than {path}.")
+    output = getattr(args, "output", None)
+    if output is not None and path.resolve() == output.resolve():
+        parser.error("--debug and --output need two different .npz files.")
+    return {}
+
+
+def save_debug(
+    path,   # requested .npz path, or None
+    debug,  # flat collection of arrays for each CAMB run
+):
+    if debug is None:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("xb") as stream:
+        np.savez(stream, **debug)
+    print(f"Saved CAMB comparison to {path}")
+
+
+def record_comparison(
+    debug,        # optional dictionary of arrays for the separate archive
+    run,          # one CAMB cosmology and its tabulated predictions
+    label,        # mean, covariance or fiducial
+    *,
+    radial=None,  # DES 3PCF reads distances on its own line-of-sight grid
+):
+    """Compare dimensionless growth and distance in Mpc/h at shared redshifts."""
+    if debug is None:
+        return
+    prefix = label + "_"
+    for key, value in run.tables.items():
+        debug[prefix + key] = value
+    for name in ("omegam", "omegab", "H0", "dz_dchi", "omega_m_z", "sigma8"):
+        debug[prefix + name] = getattr(run, name)
+
+    # G is proportional to D(z) * (1 + z). Normalize the growth at z = 0.
+    tables = run.tables
+    growth_z = tables["z_G"]
+    growth = tables["G"] / (tables["G"][0] * (1. + growth_z))
+    if radial is None:
+        z = growth_z
+        scale = 1. / (1. + z)
+        native_growth = np.asarray(cl.raw.growfac(scale)).ravel()
+        native_chi = np.asarray(cl.raw.chi(scale)).ravel() * 2997.92458
+        debug[prefix + "D_cosmolike"] = native_growth
+        camb_chi = np.interp(
+            z,
+            tables["z_1D"],
+            tables["chi"],
+        )
+    else:
+        # DES uses 129 quadrature nodes between the 125 CAMB redshifts.
+        # Evaluate the same natural boundary conditions independently in SciPy.
+        from scipy.interpolate import CubicSpline
+
+        z = np.asarray(radial["z"]).ravel()
+        native_chi = np.asarray(radial["chi"]).ravel()
+        distance_spline = CubicSpline(
+            tables["z_1D"],
+            tables["chi"],
+            bc_type="natural",
+            extrapolate=False,
+        )
+        growth_spline = CubicSpline(
+            growth_z,
+            growth,
+            bc_type="natural",
+            extrapolate=False,
+        )
+        camb_chi = distance_spline(z)
+        growth = growth_spline(z)
+    debug[prefix + "D_camb"] = growth
+    debug[prefix + "comparison_z"] = z
+    debug[prefix + "chi_camb"] = camb_chi
+    debug[prefix + "chi_cosmolike"] = native_chi
+    print(f"{label} distances in Mpc/h")
+    for redshift in (0.25, 0.5, 1.0):
+        index = np.argmin(np.abs(z - redshift))
+        if radial is None:
+            growth_pair = (
+                f"D(z) CAMB {growth[index]:.8g} CosmoLike {native_growth[index]:.8g}"
+            )
+        else:
+            growth_pair = f"D(z) CAMB {growth[index]:.8g}"
+        print(
+            f"z={z[index]:.5g}  {growth_pair}  chi(z) CAMB {camb_chi[index]:.8g} "
+            f"CosmoLike {native_chi[index]:.8g}"
+        )
 
 
 def run_example(
@@ -244,7 +325,9 @@ def run_example(
         choices=["png", "pdf"],
         default="png",
     )
+    add_debug_argument(parser)
     args = parser.parse_args()
+    debug = debug_archive(parser, args)
     if case is None:
         case = Path(sys.argv[0]).stem
     if 1 > args.threads:
@@ -302,7 +385,10 @@ def run_example(
         print(f"Redrawing {args.from_npz}", flush=True)
     else:
         print(description.splitlines()[0], flush=True)
-        result = compute(args.threads)
+        if debug is None:
+            result = compute(args.threads)
+        else:
+            result = compute(args.threads, debug=debug)
     signal = result["signal"]
     mask = result["mask"]
     probe = result["probe"]
@@ -356,6 +442,8 @@ def run_example(
         np.linalg.cholesky(cov_kept)
         print(f"First retained signal {kept[0]:.6g} +/- {np.sqrt(cov_kept[0, 0]):.6g}")
         print(f"Positive definite covariance {kept.size} x {kept.size}")
+
+    save_debug(args.debug, debug)
 
     # Save the uncut arrays. This lets a student try another selection
     # without recomputing CAMB or projecting the covariance a second time.

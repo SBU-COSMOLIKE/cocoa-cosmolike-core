@@ -38,7 +38,10 @@ from cosmolike_notebook_utils.covariance.kernels import (
 
 from _common import (
     MCMC_COSMOLOGY, Y3_LENS_DENSITY, Y3_SIGMA_E, Y3_SOURCE_DENSITY,
-    install_cosmology, install_mcmc_cosmology, run_example,
+    covariance_camb_parameters,
+    mcmc_camb_parameters,
+    record_comparison,
+    run_example,
 )
 
 
@@ -138,6 +141,8 @@ def initialize_model(
     threads,                # OpenMP workers
     lens_nz,                # z and lens densities by bin
     source_nz,              # z and source densities by bin
+    *,
+    debug=None,             # optional archive of CAMB inputs
 ):
     """Install the project's MCMC model on the analytic galaxy samples."""
     cl.initialize(
@@ -190,11 +195,9 @@ def initialize_model(
         1,
         0,
     ])
-    install_mcmc_cosmology(
-        threads=threads,
-        cosmology=MCMC_COSMOLOGY,
-        kmax=10.,
-    )
+    run = cl.run_camb(**mcmc_camb_parameters(MCMC_COSMOLOGY))
+    cl.set_cosmology(run)
+    record_comparison(debug, run, "mean")
     # A1 is the amplitude at the IA pivot and eta is its redshift slope.
     raw.set_nuisance_ia(
         A1=IA_A1,
@@ -518,13 +521,18 @@ def joint_covariance(
     return covariance
 
 
-def compute(threads=4):
+def compute(
+    threads=4,   # OpenMP workers
+    *,
+    debug=None,  # optional archive of CAMB inputs
+):
     """Project the mean and covariance with the same filters and bins."""
     lens_nz, source_nz = redshift_distributions()
     initialize_model(
         threads=threads,
         lens_nz=lens_nz,
         source_nz=source_nz,
+        debug=debug,
     )
 
     # 1. Measurement operators. The optical covariance integrates to a
@@ -570,11 +578,10 @@ def compute(threads=4):
     # multipole range, angular quadrature and CMB integration controls.
     # Preserve the covariance's higher-resolution P(k,z) tables at the
     # same cosmological parameter point.
-    install_cosmology(
-        threads=threads,
-        power_refinement=8,
-        cosmology=MCMC_COSMOLOGY,
-    )
+    run = cl.run_camb(**covariance_camb_parameters(MCMC_COSMOLOGY))
+    run = cl.covariance.refine_power_tables(run, refinement=8)
+    cl.set_cosmology(run)
+    record_comparison(debug, run, "covariance")
     raw.init_accuracy_boost_cmb(
         integration_accuracy_gk=2.,
         integration_accuracy_ks=2.,

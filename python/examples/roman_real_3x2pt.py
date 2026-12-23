@@ -1,11 +1,14 @@
 """Roman-like real-space 3x2pt with a physical scale cut for each lens bin."""
 
 import numpy as np
+import cosmolike_core as cl
 from scipy.integrate import trapezoid
 
-from _common import run_example
+from _common import COSMOLOGY, covariance_camb_parameters, record_comparison, run_example
 from _optical import (
-    forecast_covariance, package_archive, prediction, roman_sample, roman_survey,
+    REAL_SPACE, covariance_observables, package_archive, prediction_camb_parameters,
+    prediction_observables, prepare_covariance, prepare_prediction,
+    roman_sample, roman_survey,
 )
 
 
@@ -36,7 +39,7 @@ def survey_inputs():
     return survey, excluded
 
 
-def compute(threads=4):
+def compute(threads=4, *, debug=None):
     """Transform the spectra into 15 annuli from 2.5 to 250 arcmin."""
     survey, excluded = survey_inputs()
     edges = np.geomspace(
@@ -45,19 +48,31 @@ def compute(threads=4):
         16,
     )
     print("Computing the 3x2pt prediction at the MCMC settings", flush=True)
-    (
-        signal,
-        scale,
-        tables,
-    ) = prediction(
+    settings = REAL_SPACE
+    prepare_prediction(
         threads=threads,
         survey=survey,
         excluded=excluded,
         theta_edges=edges,
+        settings=settings,
     )
-    covariance_result = forecast_covariance(
-        threads=threads,
+    run = cl.run_camb(**prediction_camb_parameters(settings))
+    run = cl.covariance.refine_power_tables(run, refinement=settings.pk_k_refinement)
+    cl.set_cosmology(run)
+    record_comparison(debug, run, "mean")
+    tables = run.tables
+    signal, scale = prediction_observables(
         survey=survey,
+        theta_edges=edges,
+    )
+    accuracy = prepare_covariance(threads=threads, survey=survey)
+    run = cl.run_camb(**covariance_camb_parameters(COSMOLOGY))
+    run = cl.covariance.refine_power_tables(run, refinement=accuracy["power_refinement"])
+    cl.set_cosmology(run)
+    record_comparison(debug, run, "covariance")
+    covariance_result = covariance_observables(
+        survey=survey,
+        accuracy=accuracy,
         excluded=excluded,
         theta_edges=edges,
     )
@@ -67,6 +82,7 @@ def compute(threads=4):
         scale=scale,
         covariance_result=covariance_result,
         theta_edges=edges,
+        mean_settings=settings,
     )
 
     # Convert each angle to a proper separation using the angular diameter

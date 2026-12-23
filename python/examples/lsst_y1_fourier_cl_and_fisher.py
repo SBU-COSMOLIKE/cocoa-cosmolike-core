@@ -22,6 +22,13 @@ from cosmolike_core import covariance as cov, fisher as fsh
 from cosmolike_core.analytic_nz import smail_tomographic_nz
 from cosmolike_notebook_utils.covariance.kernels import limber_spectra
 
+from _common import (
+    add_debug_argument,
+    debug_archive,
+    record_comparison,
+    save_debug,
+)
+
 raw = cl.raw
 # H0 is km/s/Mpc, mnu is eV, and As_1e9 means 1e9 times A_s.
 FIDUCIAL_COSMOLOGY = {
@@ -47,6 +54,8 @@ def _set_cosmology(
     accuracy_boost,  # CAMB sampling multiplier
     power_refinement,  # subintervals per CAMB log-k interval
     n_threads,  # native OpenMP thread count
+    *,
+    debug=None,  # optional record of the fiducial cosmology
 ):
     """Install one CAMB cosmology and refined power tables in the core.
 
@@ -65,21 +74,11 @@ def _set_cosmology(
         before CAMB and after it, because CAMB can change OpenMP state.
     """
     cl.set_omp_threads(n_threads)
-    camb_tables = cl.get_camb_cosmology(
-        **cosmo_params, AccuracyBoost=accuracy_boost,
-    )
-    tables = cov.refine_power_tables(
-        camb_tables,
-        refinement=power_refinement,
-    )
-    cl.set_omp_threads(n_threads)
-    raw.set_cosmology(
-        omegam=cosmo_params["omegam"],
-        omegab=cosmo_params["omegab"],
-        H0=cosmo_params["H0"],
-        **tables,
-    )
-    return tables
+    run = cl.run_camb(**cosmo_params, AccuracyBoost=accuracy_boost)
+    run = cov.refine_power_tables(run, refinement=power_refinement)
+    cl.set_cosmology(run)
+    record_comparison(debug, run, "fiducial")
+    return run.tables
 
 
 def _set_bias_ia(
@@ -120,67 +119,13 @@ def _set_bias_ia(
     )
 
 
-def setup_lsst_y1_analytic(
-    cosmo_params,  # cosmology overrides relative to the fiducial model
-    b1=None,  # linear galaxy bias in each lens bin
-    A1=FIDUCIAL_A1,  # linear tidal-alignment amplitude
-    eta1=0.0,  # linear tidal-alignment redshift slope
-    use_nonlimber_gg=True,  # use FKEM for galaxy clustering
-    accuracy_boost=1.0,  # CAMB and native sampling multiplier
-    n_threads=4,  # native OpenMP thread count
-    *,
-    ia_model="NLA",  # NLA or TATT intrinsic alignments
-    A2=0.0,  # tidal-torque amplitude
-    eta2=0.0,  # tidal-torque redshift slope
-    B_TA=0.0,  # mixed tidal-alignment amplitude
-    power_refinement=8,  # subintervals per CAMB log-k interval
+def prepare_lsst_catalogs(
+    n_threads,          # OpenMP workers
+    accuracy_boost,     # native table resolution multiplier
+    ia_model,           # NLA or TATT
+    use_nonlimber_gg,   # use FKEM at low galaxy multipoles
 ):
-    """Install the analytic LSST Y1 model and return n(z) and CAMB tables.
-
-    Arguments:
-        cosmo_params: Mapping overriding fiducial cosmology keys.
-        b1: Five lens biases; None selects FIDUCIAL_BIAS.
-        A1, eta1: Tidal-alignment amplitude and redshift slope.
-        use_nonlimber_gg: Enable FKEM for direct galaxy spectra.
-        accuracy_boost: Native and CAMB sampling multiplier.
-        n_threads: Native OpenMP thread count.
-        ia_model: ``NLA`` or ``TATT`` alignment model.
-        A2, eta2, B_TA: Additional TATT amplitudes and slope.
-        power_refinement: Number of subintervals in each CAMB log-k cell.
-
-    Returns:
-        Lens and source n(z) arrays, each (700, 6) with redshift in
-        column 0, followed by the refined CAMB table mapping.
-
-    Side effects:
-        Resets and initializes all native survey, sample, power, bias,
-        and IA state for this process.
-    """
-    cosmo_params = {**FIDUCIAL_COSMOLOGY, **cosmo_params}
-    if ia_model not in ("NLA", "TATT"):
-        raise ValueError(
-            f"ia_model={ia_model!r} is unsupported. Choose NLA or TATT."
-        )
-    b1 = np.array(FIDUCIAL_BIAS if b1 is None else b1, dtype=np.float64)
-    nonfinite_bias = np.count_nonzero(~np.isfinite(b1))
-    if b1.shape != (NLENS,) or nonfinite_bias:
-        raise ValueError(
-            f"b1 has shape {b1.shape} and {nonfinite_bias} nonfinite values. "
-            f"Supply {NLENS} finite linear galaxy biases, one per lens bin."
-        )
-    ia_values = [
-        A1,
-        eta1,
-        A2,
-        eta2,
-        B_TA,
-    ]
-    nonfinite_ia = np.count_nonzero(~np.isfinite(ia_values))
-    if nonfinite_ia:
-        raise ValueError(
-            f"IA parameters contain {nonfinite_ia} nonfinite values. "
-            "Supply finite A1, eta1, A2, eta2, and B_TA values."
-        )
+    """Install the two analytic samples and select their projection models."""
     z = np.linspace(
         0.005,
         3.5,
@@ -247,11 +192,90 @@ def setup_lsst_y1_analytic(
     else:
         raw.init_adopt_limber_gg(adopt_limber_gg=1)
     raw.init_adopt_limber_gs(adopt_limber_gs=1)
+    return lens_nz, source_nz
+
+
+def set_zero_offsets():
+    """Leave the fiducial redshift samples and shear calibration unchanged."""
+    raw.set_nuisance_shear_photoz(bias=np.zeros(NSOURCE))
+    raw.set_nuisance_clustering_photoz(bias=np.zeros(NLENS))
+    raw.set_nuisance_shear_calib(M=np.zeros(NSOURCE))
+
+
+def setup_lsst_y1_analytic(
+    cosmo_params,  # cosmology overrides relative to the fiducial model
+    b1=None,  # linear galaxy bias in each lens bin
+    A1=FIDUCIAL_A1,  # linear tidal-alignment amplitude
+    eta1=0.0,  # linear tidal-alignment redshift slope
+    use_nonlimber_gg=True,  # use FKEM for galaxy clustering
+    accuracy_boost=1.0,  # CAMB and native sampling multiplier
+    n_threads=4,  # native OpenMP thread count
+    *,
+    ia_model="NLA",  # NLA or TATT intrinsic alignments
+    A2=0.0,  # tidal-torque amplitude
+    eta2=0.0,  # tidal-torque redshift slope
+    B_TA=0.0,  # mixed tidal-alignment amplitude
+    power_refinement=8,  # subintervals per CAMB log-k interval
+    debug=None,  # optional record of the fiducial cosmology
+):
+    """Install the analytic LSST Y1 model and return n(z) and CAMB tables.
+
+    Arguments:
+        cosmo_params: Mapping overriding fiducial cosmology keys.
+        b1: Five lens biases; None selects FIDUCIAL_BIAS.
+        A1, eta1: Tidal-alignment amplitude and redshift slope.
+        use_nonlimber_gg: Enable FKEM for direct galaxy spectra.
+        accuracy_boost: Native and CAMB sampling multiplier.
+        n_threads: Native OpenMP thread count.
+        ia_model: ``NLA`` or ``TATT`` alignment model.
+        A2, eta2, B_TA: Additional TATT amplitudes and slope.
+        power_refinement: Number of subintervals in each CAMB log-k cell.
+
+    Returns:
+        Lens and source n(z) arrays, each (700, 6) with redshift in
+        column 0, followed by the refined CAMB table mapping.
+
+    Side effects:
+        Resets and initializes all native survey, sample, power, bias,
+        and IA state for this process.
+    """
+    cosmo_params = {**FIDUCIAL_COSMOLOGY, **cosmo_params}
+    if ia_model not in ("NLA", "TATT"):
+        raise ValueError(
+            f"ia_model={ia_model!r} is unsupported. Choose NLA or TATT."
+        )
+    b1 = np.array(FIDUCIAL_BIAS if b1 is None else b1, dtype=np.float64)
+    nonfinite_bias = np.count_nonzero(~np.isfinite(b1))
+    if b1.shape != (NLENS,) or nonfinite_bias:
+        raise ValueError(
+            f"b1 has shape {b1.shape} and {nonfinite_bias} nonfinite values. "
+            f"Supply {NLENS} finite linear galaxy biases, one per lens bin."
+        )
+    ia_values = [
+        A1,
+        eta1,
+        A2,
+        eta2,
+        B_TA,
+    ]
+    nonfinite_ia = np.count_nonzero(~np.isfinite(ia_values))
+    if nonfinite_ia:
+        raise ValueError(
+            f"IA parameters contain {nonfinite_ia} nonfinite values. "
+            "Supply finite A1, eta1, A2, eta2, and B_TA values."
+        )
+    lens_nz, source_nz = prepare_lsst_catalogs(
+        n_threads=n_threads,
+        accuracy_boost=accuracy_boost,
+        ia_model=ia_model,
+        use_nonlimber_gg=use_nonlimber_gg,
+    )
     camb_tables = _set_cosmology(
         cosmo_params=cosmo_params,
         accuracy_boost=accuracy_boost,
         power_refinement=power_refinement,
         n_threads=n_threads,
+        debug=debug,
     )
     _set_bias_ia(
         b1=b1,
@@ -261,9 +285,7 @@ def setup_lsst_y1_analytic(
         eta2=eta2,
         B_TA=B_TA,
     )
-    raw.set_nuisance_shear_photoz(bias=np.zeros(NSOURCE))
-    raw.set_nuisance_clustering_photoz(bias=np.zeros(NLENS))
-    raw.set_nuisance_shear_calib(M=np.zeros(NSOURCE))
+    set_zero_offsets()
     return lens_nz, source_nz, camb_tables
 
 
@@ -272,6 +294,7 @@ def run_lsst_y1_spectra(
     *,
     ia_model="NLA",  # NLA or TATT intrinsic alignments
     use_nonlimber_gg=True,  # use FKEM for galaxy clustering
+    debug=None,  # optional record of the fiducial cosmology
 ):
     """Evaluate direct native angular spectra at 40 multipoles.
 
@@ -299,6 +322,7 @@ def run_lsst_y1_spectra(
         A2=tidal_torque_amplitude,
         B_TA=mixed_alignment_amplitude,
         use_nonlimber_gg=use_nonlimber_gg,
+        debug=debug,
     )
     ell = np.geomspace(
         20.0,
@@ -461,6 +485,7 @@ def run_lsst_y1_fisher(
     accuracy_boost=1,  # covariance and CAMB sampling multiplier
     h=0.01,  # five-point derivative step
     progress=None,  # callback for full-covariance stages
+    debug=None,  # optional record of the fiducial cosmology
 ):
     """Forecast ten parameters with a fixed Gaussian or G+SSC+cNG covariance.
 
@@ -553,6 +578,7 @@ def run_lsst_y1_fisher(
         use_nonlimber_gg=use_nonlimber,
         accuracy_boost=settings["core_accuracyboost"],
         power_refinement=settings["power_refinement"],
+        debug=debug,
     )
     operators = raw.covariance_bandpower_operator(
         first=first,
@@ -775,7 +801,9 @@ def main():
         default=20,
         help="forecast mode only",
     )
+    add_debug_argument(parser)
     args = parser.parse_args()
+    debug = debug_archive(parser, args)
     if "spectra" == args.mode:
         (
             ell,
@@ -785,6 +813,7 @@ def main():
             gg,
         ) = run_lsst_y1_spectra(
             n_threads=args.threads,
+            debug=debug,
             ia_model=args.ia,
             use_nonlimber_gg=not args.limber,
         )
@@ -803,11 +832,13 @@ def main():
         run_lsst_y1_fisher(
             include_ssc_cng="full" == args.mode,
             n_threads=args.threads,
+            debug=debug,
             ell_max=args.ell_max,
             n_bands=args.bands,
             use_nonlimber=not args.limber,
             progress=_print_progress,
         )
+    save_debug(args.debug, debug)
 
 
 def _print_progress(

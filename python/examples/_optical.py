@@ -5,11 +5,17 @@ separate calculation at a fixed fiducial model. They share the survey's
 redshift samples, measurement order and bin boundaries.
 """
 
+from dataclasses import asdict, dataclass, replace
+from numbers import Integral, Real
+
 import numpy as np
 import cosmolike_core as cl
 from cosmolike_notebook_utils.covariance.forecast import compute_forecast
 
-from _common import COSMOLOGY, install_mcmc_cosmology, setup_optical
+from _common import (
+    COSMOLOGY, covariance_camb_parameters, initialize_optical,
+    mcmc_camb_parameters, set_optical_nuisance,
+)
 
 
 # EXAMPLE_EVALUATE2 in all three projects gives a point at which to
@@ -24,6 +30,99 @@ POINT = dict(
     w=-1.,
     wa=0.,
 )
+
+
+@dataclass(frozen=True, kw_only=True)
+class PredictionSettings:
+    accuracy_boost: float = 1.
+    internal_accuracyboost: float = 1.
+    integration_accuracy: int = 0
+    nonlimber_boost: float = 1.
+    nonlimber_zmax: float = 4.5
+    nonlimber_lmax: int = 225
+    gg_tolerance: float = 0.001
+    gs_tolerance: float = 0.0002
+    pk_z_refinement: int = 1
+    pk_k_refinement: int = 1
+    kmax: float = 10.
+
+    def __post_init__(self):
+        bounds = {
+            "accuracy_boost": (1., 1024.),
+            "internal_accuracyboost": (0., np.inf),
+            "nonlimber_boost": (0., np.inf),
+            "nonlimber_zmax": (4., 40.),
+            "gg_tolerance": (0., np.inf),
+            "gs_tolerance": (0., np.inf),
+            "kmax": (0., np.inf),
+        }
+        for name, (lower, upper) in bounds.items():
+            value = getattr(self, name)
+            if (isinstance(value, (bool, np.bool_)) or not isinstance(value, Real)
+                    or not np.isfinite(value) or not lower <= value <= upper):
+                raise ValueError(
+                    f"{name}={value!r} is out of range. "
+                    f"Supply a finite real value in [{lower}, {upper}]."
+                )
+        integer_bounds = {
+            "integration_accuracy": (-126, 126),
+            "nonlimber_lmax": (32, 2**31-1),
+            "pk_z_refinement": (1, 2**31-1),
+            "pk_k_refinement": (1, 2**31-1),
+        }
+        for name, (lower, upper) in integer_bounds.items():
+            value = getattr(self, name)
+            if (isinstance(value, (bool, np.bool_, np.timedelta64))
+                    or not isinstance(value, Integral) or not lower <= value <= upper):
+                raise ValueError(
+                    f"{name}={value!r} is invalid. "
+                    f"Supply an integer from {lower} to {upper}."
+                )
+        factor = self.nonlimber_boost*self.accuracy_boost
+        if not 32./512. <= factor <= 1024.:
+            raise ValueError(
+                f"nonlimber_boost * accuracy_boost = {factor} is out of range. "
+                "Choose a total non-Limber boost from 32/512 to 1024."
+            )
+        for name in ("internal_accuracyboost", "kmax"):
+            value = getattr(self, name)
+            if not 0. < value:
+                raise ValueError(f"{name}={value!r} must be positive.")
+
+
+REAL_SPACE = PredictionSettings()
+FOURIER = PredictionSettings(
+    accuracy_boost=2.,
+    nonlimber_boost=4.,
+    nonlimber_zmax=5.,
+    gg_tolerance=0.002,
+    gs_tolerance=0.01,
+    pk_z_refinement=2,
+    kmax=20.,
+)
+
+
+def resolve_prediction_settings(
+    theta_edges,  # real-space bin edges, or None for Fourier space
+    settings=None,  # default selection by measurement space
+    **overrides,  # explicit replacements for the selected settings
+):
+    if settings is None:
+        settings = FOURIER if theta_edges is None else REAL_SPACE
+    if not isinstance(settings, PredictionSettings):
+        raise TypeError(
+            f"settings={settings!r} must be a PredictionSettings instance."
+        )
+    return replace(settings, **overrides)
+
+
+def prediction_camb_parameters(settings):
+    return mcmc_camb_parameters(
+        cosmology=POINT,
+        accuracy_boost=settings.accuracy_boost,
+        pk_z_refinement=settings.pk_z_refinement,
+        kmax=settings.kmax,
+    )
 
 
 def roman_sample(
@@ -63,34 +162,26 @@ def _left_edges(sample):
     return result
 
 
-def prediction(
+def prepare_prediction(
     threads,  # OpenMP worker count
     survey,  # redshift samples and survey parameters
     excluded=(),  # lens-source pairs absent from the measurement
     theta_edges=None,  # real-space bin edges, or None for Fourier space
+    *,
+    settings,  # mean-model numerical settings
 ):
-    """Evaluate the real- or Fourier-space model in the MCMC row order."""
     raw = cl.raw
     fourier = theta_edges is None
-    if fourier:
-        boost = 2.
-        nonlimber_boost = 4.
-        nonlimber_zmax = 5.
-        gg_tolerance, gs_tolerance = 0.002, 0.01
-        power_refinement = 2
-        kmax = 20.
-    else:
-        boost = 1.
-        nonlimber_boost = 1.
-        nonlimber_zmax = 4.5
-        gg_tolerance, gs_tolerance = 0.001, 0.0002
-        power_refinement = 1
-        kmax = 10.
+    if not fourier and settings.nonlimber_lmax > survey["lmax"]:
+        raise ValueError(
+            f"nonlimber_lmax={settings.nonlimber_lmax} exceeds the survey's "
+            f"lmax={survey['lmax']}. Lower the non-Limber cap."
+        )
     cl.initialize(
         n_threads=threads,
-        accuracy_boost=boost,
-        internal_accuracyboost=1.,
-        integration_accuracy=0,
+        accuracy_boost=settings.accuracy_boost,
+        internal_accuracyboost=settings.internal_accuracyboost,
+        integration_accuracy=settings.integration_accuracy,
     )
     raw.init_probes(possible_probes="3x2pt")
     raw.init_survey_parameters(
@@ -116,10 +207,13 @@ def prediction(
 
     # Both galaxy probes use FKEM at low multipoles. The denser Roman
     # Fourier grid extends to z=5 and has no early exit in ell.
-    raw.init_nonlimber_accuracy_boost(nonlimber_boost=nonlimber_boost)
-    raw.init_nonlimber_zmax(zmax=nonlimber_zmax)
-    raw.init_lmax_nonlimber(lmax=225)
-    raw.init_nonlimber_tolerance(gg_tol=gg_tolerance, gs_tol=gs_tolerance)
+    raw.init_nonlimber_accuracy_boost(nonlimber_boost=settings.nonlimber_boost)
+    raw.init_nonlimber_zmax(zmax=settings.nonlimber_zmax)
+    raw.init_lmax_nonlimber(lmax=settings.nonlimber_lmax)
+    raw.init_nonlimber_tolerance(
+        gg_tol=settings.gg_tolerance,
+        gs_tol=settings.gs_tolerance,
+    )
     raw.init_adopt_limber_gg(adopt_limber_gg=0)
     raw.init_adopt_limber_gs(adopt_limber_gs=0)
     raw.init_photoz_conventions(interpolation_type=0, zmid_convention=0)
@@ -145,13 +239,15 @@ def prediction(
         0,
         0,
     ])
-    tables = install_mcmc_cosmology(
-        threads=threads,
-        cosmology=POINT,
-        accuracy_boost=boost,
-        pk_z_refinement=power_refinement,
-        kmax=kmax,
-    )
+
+
+def prediction_observables(
+    survey,  # redshift samples and survey parameters
+    theta_edges=None,  # real-space bin edges, or None for Fourier space
+):
+    raw = cl.raw
+    fourier = theta_edges is None
+    bin_count = len(survey["bias"])
     zero = np.zeros(bin_count)
     raw.set_nuisance_bias(
         B1=survey["bias"],
@@ -194,7 +290,32 @@ def prediction(
     blocks.append((galaxy_shear[:, lens_bin, source_bin]
                    * (1+calibration[source_bin])).T)
     blocks.append(galaxy_clustering[:, galaxy_bin, galaxy_bin].T)
-    return np.concatenate(blocks), scale, tables
+    return np.concatenate(blocks), scale
+
+
+def prediction(
+    threads,  # OpenMP worker count
+    survey,  # redshift samples and survey parameters
+    excluded=(),  # lens-source pairs absent from the measurement
+    theta_edges=None,  # real-space bin edges, or None for Fourier space
+    *,
+    settings=None,  # real- or Fourier-space numerical settings
+    **overrides,  # explicit replacements for the selected settings
+):
+    """Evaluate the real- or Fourier-space model in the MCMC row order."""
+    settings = resolve_prediction_settings(theta_edges, settings, **overrides)
+    prepare_prediction(
+        threads=threads,
+        survey=survey,
+        excluded=excluded,
+        theta_edges=theta_edges,
+        settings=settings,
+    )
+    run = cl.run_camb(**prediction_camb_parameters(settings))
+    run = cl.covariance.refine_power_tables(run, refinement=settings.pk_k_refinement)
+    cl.set_cosmology(run)
+    signal, scale = prediction_observables(survey=survey, theta_edges=theta_edges)
+    return signal, scale, run.tables
 
 
 def _noise_inputs(survey):
@@ -206,33 +327,40 @@ def _noise_inputs(survey):
     return lens_density, source_density, sigma
 
 
-def forecast_covariance(
+def prepare_covariance(
     threads,  # OpenMP worker count
     survey,  # samples and noise settings for the fixed forecast
-    excluded=(),  # omitted galaxy-shear pairs
-    theta_edges=None,  # real-space bin edges, or None for Fourier space
 ):
-    """Calculate the fixed massless-neutrino covariance for one survey."""
-    fourier = theta_edges is None
     lens, sources = survey["lens"], survey["sources"]
-
     # Reset the native state before the independent massless-neutrino,
     # zero-IA covariance calculation. The survey fixes the noise levels.
     print("Computing Gaussian, SSC and connected covariance terms", flush=True)
     accuracy = cl.covariance.covariance_accuracy(
         nonlimber_accuracyboost=survey["cov_radial"],
     )
-    setup_optical(
+    initialize_optical(
         threads=threads,
         name=survey["name"],
         area_deg2=survey["area"],
         sigma_e=survey["sigma_e"],
         lens_nz=lens,
         source_nz=sources,
-        bias=survey["bias"],
-        ia_amplitude=0.,
-        power_refinement=accuracy["power_refinement"],
     )
+    return accuracy
+
+
+def covariance_observables(
+    survey,  # samples and noise settings for the fixed forecast
+    accuracy,  # covariance resolution used to prepare the power tables
+    excluded=(),  # omitted galaxy-shear pairs
+    theta_edges=None,  # real-space bin edges, or None for Fourier space
+):
+    set_optical_nuisance(
+        bias=survey["bias"],
+        nsource=survey["sources"].shape[1]-1,
+        ia_amplitude=0.,
+    )
+    fourier = theta_edges is None
     if fourier:
         # The likelihood evaluates C_ell at logarithmic centers. The
         # variance counts all integer modes within each associated band.
@@ -284,14 +412,36 @@ def forecast_covariance(
     return result
 
 
+def forecast_covariance(
+    threads,  # OpenMP worker count
+    survey,  # samples and noise settings for the fixed forecast
+    excluded=(),  # omitted galaxy-shear pairs
+    theta_edges=None,  # real-space bin edges, or None for Fourier space
+):
+    """Calculate the fixed massless-neutrino covariance for one survey."""
+    accuracy = prepare_covariance(threads=threads, survey=survey)
+    run = cl.run_camb(**covariance_camb_parameters(COSMOLOGY))
+    run = cl.covariance.refine_power_tables(run, refinement=accuracy["power_refinement"])
+    cl.set_cosmology(run)
+    return covariance_observables(
+        survey=survey,
+        accuracy=accuracy,
+        excluded=excluded,
+        theta_edges=theta_edges,
+    )
+
+
 def package_archive(
     survey,  # original samples and survey parameters
     signal,  # MCMC prediction in the forecast row order
     scale,  # multipole centers or real-space angular centers
     covariance_result,  # fixed forecast and row metadata
     theta_edges=None,  # real-space bin edges, or None for Fourier space
+    *,
+    mean_settings=None,  # numerical settings actually used for the mean
 ):
     """Combine the prediction and covariance in the saved archive schema."""
+    mean_settings = resolve_prediction_settings(theta_edges, mean_settings)
     result = covariance_result
     fourier = theta_edges is None
     bin_count = len(survey["bias"])
@@ -368,6 +518,8 @@ def package_archive(
             theta_arcmin=np.tile(scale, len(rows)),
             theta_edges_arcmin=theta_edges,
         )
+    for name, value in asdict(mean_settings).items():
+        data[f"mean_{name}"] = value
     return data
 
 
@@ -376,8 +528,12 @@ def three_probes(
     survey,  # samples and survey parameters
     excluded=(),  # omitted galaxy-shear pairs
     theta_edges=None,  # real-space bin edges, or None for Fourier space
+    *,
+    settings=None,  # mean-model numerical settings
+    **overrides,  # explicit replacements for the selected settings
 ):
     """Compose the prediction, covariance and archive for existing callers."""
+    mean_settings = resolve_prediction_settings(theta_edges, settings, **overrides)
     print("Computing the 3x2pt prediction at the MCMC settings", flush=True)
     (
         signal,
@@ -388,6 +544,7 @@ def three_probes(
         survey=survey,
         excluded=excluded,
         theta_edges=theta_edges,
+        settings=mean_settings,
     )
     covariance_result = forecast_covariance(
         threads=threads,
@@ -401,6 +558,7 @@ def three_probes(
         scale=scale,
         covariance_result=covariance_result,
         theta_edges=theta_edges,
+        mean_settings=mean_settings,
     )
     return data, tables
 
