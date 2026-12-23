@@ -2156,7 +2156,8 @@ def cache_ladder_suite(
                      test methods.
 
             Returns:
-              int array [n_data, 2]: row k = (i, j), the source bins
+              Pair of calibration indices and probe sizes. In the first
+              array [n_data, 2], row k = (i, j), the source bins
               whose factors multiply entry k; -1 marks "no factor"
               (for gamma_t the row is (-1, source bin); for
               clustering both are -1).
@@ -2220,7 +2221,7 @@ def cache_ladder_suite(
                     for t in range(nlen):
                         fac[k] = (-1, zs)
                         k += 1
-            return fac
+            return fac, sizes
 
         def _run_ladder(self, tatt):
             """Walk the forward and mirrored ladders; assert checks 1-5.
@@ -2313,7 +2314,29 @@ def cache_ladder_suite(
                 # vector of the state the last evaluation left in
                 # cosmolike
                 prev = np.array(masked_vector())
-                mfac = self._mpairs(model.likelihood[lk_name], np)
+                like = model.likelihood[lk_name]
+                mfac, sizes = self._mpairs(like, np)
+                spans = {}
+                offset = 0
+                for probe, size in zip(("ss", "gs", "gg", "gk", "ks", "kk"), sizes):
+                    width = int(size)
+                    spans[probe] = (offset, offset + width)
+                    offset += width
+                spans["ggx"] = (offset, offset + _ggx_len(ci))
+                mask = np.loadtxt(like.mask_file)[:, -1].astype(bool)
+                self.assertEqual(mask.size, prev.size)
+                self.assertEqual(spans["ggx"][1], prev.size)
+                needs = {
+                    "cosmo": ("ss", "gs", "gg", "gk", "ks", "kk", "ggx"),
+                    "ia": ("ss", "gs", "ks"),
+                    "dz_source": ("ss", "gs", "ks"),
+                    "dz_lens": ("gs", "gg", "gk", "ggx"),
+                    "nz_source_modes": ("ss", "gs", "ks"),
+                    "nz_lens_modes": ("gs", "gg", "gk", "ggx"),
+                    "m": ("ss", "gs", "ks"),
+                    "bias": ("gs", "gg", "gk", "ggx"),
+                    "fog": ("gg", "ggx"),
+                }
 
                 for sector in walk:
                     print(
@@ -2336,6 +2359,14 @@ def cache_ladder_suite(
                             "data vector unchanged (dead sector flag, "
                             "or a sector cache that did not rebuild)",
                         )
+                        for probe in needs.get(sector, ()):
+                            start, stop = spans.get(probe, (0, 0))
+                            if np.any(mask[start:stop]):
+                                self.assertFalse(
+                                    np.array_equal(dv[start:stop], prev[start:stop]),
+                                    f"{order}: {sector} step {r} left the "
+                                    f"unmasked {probe} block unchanged",
+                                )
                         if "m" == sector:
                             # check 2: the expected ratio dv/prev of
                             # every entry is the product of
@@ -2832,6 +2863,26 @@ def common_sequences(
                              "adopt_limber_gg": 0}),
             ("lens_bins", {"nbin": nlens - 1}),
         ]
+        for probe in ("gg", "gs"):
+            if "gs" == probe and (not lens_bins or 0 == nsource):
+                continue
+            setting = f"adopt_limber_{probe}"
+            operation = f"init_{setting}"
+            sequences.append(
+                {
+                    "name": f"S_limber_{probe}_round_trip",
+                    "base": lens_example,
+                    "overrides": {setting: 0},
+                    "steps": [
+                        [("call", {"name": operation, setting: 1})],
+                        [("call", {"name": operation, setting: 0})],
+                    ],
+                    "evaluate": "masked",
+                    "compare": [1, 2],
+                    "must_change": True,
+                    "expect": "bitwise",
+                },
+            )
     if lens_example is not None and lens_bins:
         sequences.append(
             {
@@ -3052,6 +3103,12 @@ def setting_sequence_suite(
                 f"{sequence['name']}: the in-process leg failed (exit code "
                 f"{code}):\n{output[-3000:]}",
             )
+            if sequence.get("must_change", False):
+                self.assertFalse(
+                    np.array_equal(inprocess["v0"], inprocess["v1"]),
+                    f"{sequence['name']}: the first setting change left "
+                    "the masked vector unchanged; check the probe mask",
+                )
             compare = sequence.get("compare", [len(sequence["steps"])])
 
             # Exact equality rules out a cached table left behind by an earlier setting.

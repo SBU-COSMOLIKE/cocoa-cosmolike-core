@@ -34,6 +34,7 @@ import tempfile
 
 import pytest
 import numpy as np
+from scipy.integrate import trapezoid
 from cobaya.yaml import yaml_load_file
 from cosmolike_notebook_utils.fisher import (
     get_FoM,
@@ -2265,6 +2266,16 @@ ELL = np.array([
 RTOL = 1e-10
 
 
+def _check_shear_normalization(response, k, label):
+    # Integrate the signed response. Taking its absolute value here would
+    # count cancellations between lensing and intrinsic alignments twice.
+    integral = trapezoid(response, x=np.log(k), axis=0)
+    for i, j in zip(*np.triu_indices_from(integral)):
+        assert np.isclose(integral[i, j], 1.0, rtol=0.0, atol=1e-2), (
+            f"{label} ({i}, {j}) signed response integral = {integral[i, j]:.6g}"
+        )
+
+
 def test_dlnC_ss_dlnk(shear_state):
     """dlnC_ss/dlnk is finite, and its scalar and array overloads agree.
 
@@ -2307,6 +2318,13 @@ def test_dlnC_ss_dlnk(shear_state):
     np.testing.assert_array_equal(BB, np.asarray(BB_again))
     assert ee == ee_again
     assert bb == bb_again
+
+    k_dense = np.geomspace(1e-5, 1e2, 512)
+    ee_dense, _ = ci.dlnC_ss_dlnk_tomo_limber(
+        k=k_dense,
+        l=np.array([100.0]),
+    )
+    _check_shear_normalization(np.asarray(ee_dense)[:, 0], k_dense, "EE")
 
 
 def test_rf_C_ss(shear_state):
@@ -2373,6 +2391,10 @@ def test_dlnxi_dlnk(shear_state):
         XM[1],
         rtol=RTOL,
     )
+
+    k_dense = np.geomspace(1e-5, 1e2, 512)
+    xp_dense, _ = ci.dlnxi_dlnk_pm_tomo_limber(k=k_dense)
+    _check_shear_normalization(np.asarray(xp_dense)[:, 5], k_dense, "xi+ bin 5")
 
 
 def build_rf_xi_test(check_xm_bounds):
