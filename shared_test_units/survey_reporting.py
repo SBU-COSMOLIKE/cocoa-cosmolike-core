@@ -1162,7 +1162,20 @@ def build_trials(
 
 
 def _check_current_controls(project, case, label, current, ordinary, selected):
-    """Check edited controls only for the case that owns the working YAML."""
+    """Check edited controls only for the case that owns the working YAML.
+
+    The current controls of a case must equal its saved ordinary or
+    selected controls. Two kinds of case are exempt:
+      - TATT variants and combo_2x2pt cases, whose controls follow
+        another case by design;
+      - a case whose likelihood is absent from its working YAML, such as a
+        3x2pt subset that reads the 6x2pt example; a finer selection for
+        the owning case may change the controls of that YAML.
+
+    Raises:
+      ValueError when a case that owns its working YAML has other controls;
+      the message asks to restore them or to rerun the scores.
+    """
     if (case.tatt or case.probe == "combo_2x2pt"
             or current in (ordinary, selected)):
         return

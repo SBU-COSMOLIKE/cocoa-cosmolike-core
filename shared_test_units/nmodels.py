@@ -52,7 +52,7 @@ def nmodels_current_info(
     u,  # the project's cocoa_test_utils module
     example,  # an EXAMPLES key whose provenance field gives the input YAML path
     high_accuracy=False,  # use all the numerical refinements together
-    *, require_baseline=False,
+    *, require_baseline=False,  # read only a baseline copy (see example_yaml_path)
 ):
     """Return the live evaluation of the current-prior N-models check.
 
@@ -67,9 +67,18 @@ def nmodels_current_info(
       u             = the project's cocoa_test_utils module.
       example       = an EXAMPLES key whose provenance names the evaluation YAML.
       high_accuracy = use all the numerical refinements together.
+      require_baseline = read only the baseline copy of the example, or its
+                         working copy inside a test run. Without it, the
+                         path that provenance names is read outside a run
+                         and whenever the example has no baseline copy
+                         (baseline_yamls.example_yaml_path).
 
     Returns:
       The fully resolved Cobaya input and the evaluation's fiducial overrides.
+
+    Raises:
+      FileNotFoundError, only with require_baseline, when no baseline or
+      working copy exists.
     """
     from cobaya.input import update_info
     from cobaya.yaml import yaml_load_file

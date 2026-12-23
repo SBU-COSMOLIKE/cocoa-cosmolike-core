@@ -98,6 +98,9 @@ The script:
 - copies the run's working yamls into `tests/baseline_yamls/`;
 - lists the changed files.
 
+The script copies nothing from the run's `incomplete/` folder, where a
+resume keeps the partial output of interrupted Fisher and FoM steps.
+
 **Step :two:**: Review the changed files.
 
 ```bash
@@ -362,4 +365,8 @@ Verify the list against the rendered files and inspect every image.
   `publish_run.sh` copies it.
 - `fisher_region.py publish --kind e5|fom --probe P --run RUN` (lsst_y1,
   roman_real, des_y3) replaces the published E5 or FoM folder;
-  `--published FOLDER` writes elsewhere.
+  `--published FOLDER` writes elsewhere. It stops when a file in that
+  folder changed after the run started. Its own `published_from.txt`,
+  and for FoM `receipt.json`, do not count when their bytes equal what
+  this run writes, so the command can be repeated after an interruption.
+  The same files from another run, or edited by hand, still stop it.

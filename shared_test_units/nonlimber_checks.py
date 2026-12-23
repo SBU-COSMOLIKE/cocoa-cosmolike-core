@@ -1722,7 +1722,10 @@ class JointRefinement:
 #
 # The functions of this block are the only place the study meets the
 # project's test harness (u, its tests/cocoa_test_utils.py). They read the
-# example as the N-models check and the non-Limber settings scan read it.
+# N-models example through baseline_yamls.example_yaml_path, as the N-models
+# check does, but require its baseline copy: inside a test run they read the
+# run's working copy, which holds the settings the earlier steps selected,
+# and outside a run the committed baseline copy. A missing copy is an error.
 
 
 def selected_split(native):

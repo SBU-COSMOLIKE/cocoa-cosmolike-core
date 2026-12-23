@@ -211,6 +211,18 @@ def check_replacement(
     Standalone studies have no parent run snapshot. For end-to-end runs
     check even the files absent from the new results, since the publisher
     replaces the whole directory.
+
+    A file passes when it equals the incoming copy or its state at the
+    start of the run. expected_files adds the files that the publisher
+    writes itself, such as published_from.txt and a FoM receipt.json: a
+    file whose bytes equal the expected bytes passes, so a publish that
+    stopped halfway can run again for the same run. The same file from
+    another run, or edited by hand, still raises.
+
+    Raises:
+      ValueError when a replaced file changed after the run started, when
+      the target or a file in it is a link or Python code, or when the
+      figure lies outside the project.
     """
     project = Path(project).resolve()
     source = Path(source).resolve()

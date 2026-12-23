@@ -443,9 +443,13 @@ The run writes only into its run folder,
 `chains/data_vector_tests/<run>/`. On a cluster `<run>` is the Slurm job
 number; on a laptop it is the start time, `MMDD-HHMM`. Table 3 lists the
 files of every run folder; the sections of the checks describe the
-others. The scripts read the yaml copies and records of the run folder,
-never those of the repository, so `git status` stays clean after the
-run. Never start two runs of the same project at the same time.
+others. The scripts read the yaml copies and records of the run folder
+and write nothing into the repository, so `git status` stays clean
+after the run. An example that has no baseline copy in
+`tests/baseline_yamls/` has no working copy either. Most steps then read
+it from the project folder; the joint refinement of the non-Limber
+checks needs a baseline copy and stops. Never start two runs of the same
+project at the same time.
 
 **Table 3.** The bookkeeping files of a run folder: each row names one
 file or folder and what it holds.
@@ -458,6 +462,7 @@ file or folder and what it holds.
 | `yamls/` | The working copies of the baseline yamls. |
 | `tests/` | The run's copy of the committed records. |
 | `recommended_settings.tsv` | The settings in which the working copies end up differing from the baseline copies. |
+| `incomplete/` | Only after a resume: the folder that an unfinished Fisher or FoM step left, moved here as `<step>_<YYYYMMDD>T<HHMMSS>` before the step ran again ([FAQ: How do I resume a run or repeat a step?](#dv_resume)). No publish step reads this folder. |
 
 A failed test is recorded in `summary.txt` and the run goes on. A failed
 setup step, one whose output later steps read (such as the run's yaml
@@ -1016,6 +1021,11 @@ which FKEM computes only in Limber, change the fit. It frees $`b_2`$
 independently in every lens bin, keeps the linear-bias priors and
 amplitude cuts, and compares FKEM with two SVD ranks at the MCMC
 integration level of the working example.
+
+The study runs only on cases without cluster–galaxy clustering (`cg`).
+The cluster code gives the galaxy side of `cg` its linear bias $`b_1`$
+only and stops on a nonzero $`b_2`$, so the study refuses a case with
+`cg` with an error that names it.
 
 Both early exits are off, so the distance measures the engines and not
 where the early exits switch. Only clustering changes, and the distance
@@ -4196,6 +4206,7 @@ modules that implement the checks and handle their saved outputs.
 | [survey_points_and_blocks.py](survey_points_and_blocks.py) | Joint survey points drawn from a saved Fisher forecast, the data-vector block each setting changes, and the live projection-grid checks. |
 | [survey_reporting.py](survey_reporting.py) | Selected settings written into the run folder's working yaml copies, and the accuracy and cost reports of a survey run. |
 | [verify_survey_draws.sh](verify_survey_draws.sh) | The sourced check that stops a resumed run when its saved survey points no longer match the current joint Fisher matrix. |
+| [archive_incomplete_step.sh](archive_incomplete_step.sh) | The sourced resume helpers: one moves the output folder of an unfinished Fisher or FoM step into the run's `incomplete/` folder, the other marks a finished install or plot step to run again when one of its input steps is unfinished. |
 | [w0wa_accuracy.py](w0wa_accuracy.py) | The w0wa checks: the candidate settings, the evaluation at fixed w0wa points and the records of their inputs. |
 | [w0wa_scoring.py](w0wa_scoring.py) | Distributing and scoring the w0wa calculations over MPI ranks, with CAMB shared within compatible integration trials. |
 | [plot_nz_akima_preparation.py](plot_nz_akima_preparation.py) | Figure 1 of the n(z) study: the original cubic and the Akima preparations of a toy histogram, checked against the GSL Akima interpolation. |
@@ -4211,7 +4222,7 @@ modules that implement the checks and handle their saved outputs.
 | [figures.py](figures.py) | The shared figures of the data-vector checks: photo-z and accuracy comparisons, test points and shear responses. |
 | [plot_accuracy_and_points.py](plot_accuracy_and_points.py) | Saved accuracy results drawn over the sampled parameter planes, and the CFASTPT versus FAST-PT distances. |
 | [plot_style.py](plot_style.py) | The matplotlib defaults of the test figures. |
-| [baseline_yamls.py](baseline_yamls.py) | Checks baseline yamls against examples and likelihood defaults, including optional CAMB nonlinear solver tolerances. |
+| [baseline_yamls.py](baseline_yamls.py) | Checks baseline yamls against examples and likelihood defaults, including optional CAMB nonlinear solver tolerances and a CAMB build that has them. Finds the file a step reads for an example: the run's working copy, the baseline copy or the project's own yaml. |
 | [freeze.py](freeze.py) | Frozen survey inputs and their consistency checks. |
 | [readme_tables_dv.py](readme_tables_dv.py) | Non-Limber study tables built from saved records and study settings. |
 | [update_shared_readme.py](update_shared_readme.py) | Refresh the generated tables in this guide from committed records. |
@@ -4266,7 +4277,7 @@ python -m pytest shared_test_units/tests/test_*.py
 | [test_reference_and_output.py](tests/test_reference_and_output.py) | Sections 1–9 cover reference identity and reuse, saved settings, terminal output, diagnostic records and setting tables. Section 10 checks redshift figure bars and labels. Section 11 checks notebook cache comparability and plotting. Section 12 checks publication output and `run_options.sh` resume. |
 | [test_emulator_and_native.py](tests/test_emulator_and_native.py) | Hybrid-theory selection, sampler outputs and checkpoint handling. Eligibility of sampled cosmologies and the accuracy settings used to evaluate them. Check MPI assignment, common warm-ups and ordering with one, two and 18 ranks. Native integration trials assigned across MPI ranks. The focused native selection summary from selected score arrays. The integration imports used by existing survey test scripts. Allocation sizes for the Limber, FKEM and SVD paths. |
 | [test_workers_and_distribution.py](tests/test_workers_and_distribution.py) | No test driver or script launches the Conda interpreter (`$CONDA_PREFIX/bin/python`) instead of the `.local` virtual environment's `python`. Thread settings in fresh Python processes and serial access to independent utilities. Complete timing records and collective root failures without model builds. Rank-sized EE2 timing labels and records without running the emulator. MPI job boundaries without constructing cosmological models. Order, completeness and setup ownership in the MPI accuracy checks. Per-node budgets, lens parameters, band centers and simultaneous allocations. Wrong worker placement, separate probe files on resume and failed builds. Worker launches preserving rank affinity and subprocess behavior. Subprocess creation kept in one place so new tests inherit rank affinity. |
-| [test_fisher_and_nonlimber.py](tests/test_fisher_and_nonlimber.py) | Bias-study MPI placement with small, deterministic model stand-ins. FAST-PT MPI assembly and record ownership with synthetic sweeps. Work distribution and numerical order of the MPI Fisher refinements. Fisher window handling under pytest and under `mpirun`. Joint settings, boundary points and split scores without a model. Reject incomplete or mismatched joint records before publication. Check that the final settings reach the joint step before Stage 4. |
+| [test_fisher_and_nonlimber.py](tests/test_fisher_and_nonlimber.py) | Bias-study MPI placement with small, deterministic model stand-ins. FAST-PT MPI assembly and record ownership with synthetic sweeps. Work distribution and numerical order of the MPI Fisher refinements. Fisher window handling under pytest and under `mpirun`. Joint settings, boundary points and split scores without a model. Reject incomplete or mismatched joint records before publication. Check that the final settings reach the joint step before Stage 4. The file each example resolves to inside and outside a run, and, in a fresh process per two-point project, that the joint refinement reads the run's working yamls. |
 | [test_covariance_and_fourier.py](tests/test_covariance_and_fourier.py) | Covariance convergence records without evaluating a cosmological model. Profile selection, shared derivative inputs and saved forecast reports. Applied CAMB controls and transfer ranges. Paired noise and component substitutions with small covariances. Covariance forecasts with small analytic Gaussian models. |
 | [test_notebook_fisher_cache.py](tests/test_notebook_fisher_cache.py) | The Fisher and cache helpers of the notebooks, `cosmolike_notebook_utils/fisher.py` and `caches.py`. Inverse covariances with roundoff-level asymmetry, while a covariance still needs strict symmetry, and invalid symmetry tolerances. Ordered parameter names given as lists, NumPy arrays or iterators in the named Fisher and plot helpers. Numeric result keys of a saved cache, invalid or nonfinite keys that never write a cache, and key collisions that keep the earlier archive. |
 | [test_survey_pipeline.py](tests/test_survey_pipeline.py) | Independent project settings and missing declarations. Native block checks with small deterministic masked vectors. Live projection trials with a deterministic in-memory survey. Paired survey table arithmetic and score reconciliation without models. Survey accuracy decisions with fixed synthetic records and no model runs. Diagnostic control coverage and fixed-point scoring without model runs. The saved survey accuracy figure rendered from synthetic point records. Joint Fisher and prior draws without a likelihood evaluation. Independent grid decisions and fixed-CAMB native postprocessing trials. |
@@ -4668,6 +4679,11 @@ order the run calls them.
 In projects whose accuracy steps run through
 `tests/data_vector/accuracy_run.py`, stage 6 runs before stage 5.
 
+The baseline-yaml check of stage 0 opens CAMB only when a baseline yaml
+sets a CAMB Halofit tolerance, `halofit_tol` or `HMCode_sigma_tol`. It
+then fails when the CAMB build that the yaml selects lacks that field,
+and asks for a CAMB rebuild with `PATCH_CAMB_HALOFIT_TOLERANCE=1`.
+
 Before the run, `check_end_to_end.sh` checks that the scripts parse and
 answer `--help`, runs the steps that have a mode without a model and
 redraws the committed figures. The header of `run_end_to_end.sh`
@@ -4749,9 +4765,10 @@ integration points. Run one of these alternatives.
 
 **Step :one:**: Allocate one node with the layout of the project's
 `run_uofa.sbatch`. The command shows the LSST Y1 layout: copy the
-`--ntasks`, `--ntasks-per-node`, `--ntasks-per-socket` and
-`--cpus-per-task` values of the project's file, and add `--mem=0` (all
-the memory of the node) when the file sets it.
+`--ntasks`, `--ntasks-per-node`, `--ntasks-per-socket`,
+`--cpus-per-task` and `--time` values of the project's file, and add
+`--mem=0` (all the memory of the node) when the file sets it. The time
+limits differ between projects: DES Y6, for example, asks for 30 hours.
 
 ```bash
 salloc --nodes=1 --ntasks=18 --ntasks-per-node=18 --ntasks-per-socket=9 \
@@ -4920,10 +4937,38 @@ allocation.
 To repeat a finished step:
 
 1. Set its `1` to `0` in `progress.txt`, or delete its lines.
-2. If the step crashed, delete the output folder it left.
-3. Source `run_end_to_end.sh --resume RUN_FOLDER` again, with the
+2. Source `run_end_to_end.sh --resume RUN_FOLDER` again, with the
    threads and the project of
    [Running the end-to-end tests](#dv_end_to_end).
+
+**A step that crashed or was stopped** is unfinished, and the next
+resume runs it again. Some Fisher and FoM steps refuse an output folder
+that already exists:
+
+- the Fisher summaries of stage 1 in lsst_y1, roman_real and des_y3;
+- the Fisher summaries of stage 1 and the FoM screens of stage 8 in
+  des_y6.
+
+Before such a step runs again, the run moves the folder it left into
+`incomplete/` inside the run folder, as `<step>_<YYYYMMDD>T<HHMMSS>`
+(Table 3). The partial output stays there for inspection, and no
+publish step reads it. The same happens to the folder of a finished
+step of this list that you set back to `0`. For any other step that
+crashed, delete the output folder it left before the resume.
+
+**Steps that use the results of a repeated step.** In lsst_y1,
+roman_real and des_y3,
+a resume also repeats a finished step that installs or plots results
+when one of the steps it reads was unfinished at the start of that
+resume:
+
+- the install and plot steps of stage 2, which read the native
+  integration scan, the non-Limber scans (the transition to Limber
+  included), the quadratic-bias study and the grid checks;
+- the HMCode2020 against EE2 figure of stage 3, which reads the tables
+  of the fiducial pytest step.
+
+Without this, such a step would keep the result of an earlier attempt.
 
 Exception: an `apply_*` step writes the selected settings into the yaml
 copies of the run. An `accuracy_*` step that runs again after it would start

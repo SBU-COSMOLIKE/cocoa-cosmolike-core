@@ -51,6 +51,12 @@ their choices into the working copies, so a later step computes with
 the settings an earlier step chose, and nothing in the repository is
 written.
 
+Some projects name an example in their EXAMPLES table by its file at
+the project root (EXAMPLE_EVALUATE1.yaml) instead of its baseline copy.
+example_yaml_path() maps such a name, and a baseline path, to the
+working copy inside a run, so these projects also compute with the
+selected settings. An example with no baseline copy keeps its own path.
+
 Published files of a test run. The same run names its folder in the
 environment variable COCOA_TEST_RUN and, before its first stage, copies
 every published file a step writes into RUN/tests/ (the layout of
@@ -66,8 +72,9 @@ into tests/ is a separate developer command (fisher_region.py publish
 committed name, for the labels of records and receipts.
 
 The check and the report. check_baseline_yamls() fails on a missing
-copy, a class option a copy leaves out, or a CAMB block without the
-pinned keys. report_differences() lists, for every copy, the CosmoLike
+copy, a class option a copy leaves out, a CAMB block without the
+pinned keys, or a CAMB Halofit tolerance that the selected CAMB build
+does not have. report_differences() lists, for every copy, the CosmoLike
 and CAMB settings in which the user's example differs from it; it only
 prints, since a user may run an example at other settings than the
 tests start from.
@@ -203,7 +210,37 @@ def yaml_path(
 
 
 def example_yaml_path(u, relative, *, require_baseline=False):
-    """Find this run's copy while retaining separate frozen examples."""
+    """Return the yaml file that a step reads for one example.
+
+    A project's EXAMPLES table names an example either by its file at the
+    project root (EXAMPLE_EVALUATE1.yaml) or by its baseline copy
+    (tests/baseline_yamls/EXAMPLE_EVALUATE1.yaml). Both names give the
+    same key, the path below tests/baseline_yamls/.
+
+    Inside a test run (COCOA_TEST_YAMLS set), a path that is already in
+    the run's working folder is returned as it is, and an example with a
+    baseline copy returns its working copy when the run has one. Outside
+    a run, require_baseline returns the committed baseline copy.
+
+    In every other case the function returns the named path itself. An
+    example without a baseline copy, such as one kept only for a frozen
+    check, therefore keeps its own yaml.
+
+    Arguments:
+      u                = the project's cocoa_test_utils module.
+      relative         = the example's yaml as EXAMPLES names it, relative
+                         to the project folder or absolute.
+      require_baseline = accept only a baseline copy, or its working copy
+                         inside a run; never fall back to the named path.
+
+    Returns:
+      the absolute path (str).
+
+    Raises:
+      FileNotFoundError, only with require_baseline, when the path is
+      outside the project, the example has no baseline copy, or the run
+      has no working copy of it.
+    """
     tests = Path(u.TESTS_DIR).resolve()
     project = tests.parent
     baseline = tests / BASELINE_SUBFOLDER
@@ -778,7 +815,24 @@ def write_baseline_yamls(
 
 
 def _check_halofit(camb, project_dir):
-    """Verify only explicitly requested extensions against the selected CAMB."""
+    """Check that the selected CAMB build has the Halofit tolerances a yaml sets.
+
+    The tolerances halofit_tol and HMCode_sigma_tol exist only in a CAMB
+    built with PATCH_CAMB_HALOFIT_TOLERANCE=1. For a yaml that sets
+    neither, the function returns at once and never imports CAMB.
+    Otherwise it loads camb.nonlinear, from the yaml's CAMB path when it
+    sets one (relative to the Cocoa folder), and looks for each requested
+    field on a Halofit object.
+
+    Arguments:
+      camb        = the yaml's theory block of CAMB (its path and extra_args).
+      project_dir = the project folder, two levels below the Cocoa folder.
+
+    Raises:
+      ValueError when a tolerance lies outside (0, 1), when CAMB cannot be
+      loaded, or when its Halofit lacks a requested field; the last two
+      messages ask for the CAMB rebuild.
+    """
     from .common import nonlinear_tolerances
 
     requested = nonlinear_tolerances(options=camb.get("extra_args") or {})
@@ -814,7 +868,10 @@ def check_baseline_yamls(
     REQUIRED_CAMB_KEYS. A survey case can declare its analysis physics
     separately from the standard HMCode2020 and N_eff = 3.046 settings.
     The angular accuracy multiplier lAccuracyBoost must
-    also be a finite positive number. No model is built.
+    also be a finite positive number. A copy that sets a CAMB Halofit
+    tolerance (halofit_tol, HMCode_sigma_tol) also needs a CAMB build with
+    that field (_check_halofit); only such a copy imports CAMB. No model
+    is built.
 
     Arguments:
       u = the project's cocoa_test_utils module.
