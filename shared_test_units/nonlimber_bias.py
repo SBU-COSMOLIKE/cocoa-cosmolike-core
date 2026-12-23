@@ -321,17 +321,39 @@ def _check_seed_settings(
     if current == previous:
         return
 
-    # The old LSST Y1 and Roman Real likelihoods always supplied P_cb.
-    # Recognize that exact configuration only with the switch set to
-    # false. Every other line, including the Fisher resolution, must match.
     from cobaya.yaml import yaml_load
 
-    resolved = yaml_load(current)
-    settings, = resolved["model"]["likelihood"].values()
-    if settings.get("skip_unused_cb_power") is False:
-        del settings["skip_unused_cb_power"]
-        if yaml_dump(resolved) == previous:
-            return
+    likelihood_accuracy = {
+        "accuracyboost", "internal_accuracyboost", "nonlimber_accuracyboost",
+        "nonlimber_zmax", "integration_accuracy", "integration_accuracy_ss",
+        "integration_accuracy_gs", "integration_accuracy_gg",
+        "pk_z_refinement", "pk_k_refinement", "fastpt_refinement",
+        "lensing_efficiency_refinement", "lmax_nonlimber",
+        "nonlimber_tolerance_gg", "nonlimber_tolerance_gs",
+    }
+    camb_accuracy = {
+        "AccuracyBoost", "k_per_logint", "kmax", "lSampleBoost",
+        "lAccuracyBoost", "lens_potential_accuracy", "lens_margin",
+        "k_eta_fac", "lens_k_eta_reference",
+    }
+
+    def physics_only(text):
+        """Remove declared numerical controls, keeping every physics field."""
+        result = yaml_load(text)
+        model = result.get("model", {})
+        for settings in model.get("likelihood", {}).values():
+            for key in likelihood_accuracy:
+                settings.pop(key, None)
+            # Historical P_cb behavior is equivalent only for explicit False.
+            if settings.get("skip_unused_cb_power") is False:
+                settings.pop("skip_unused_cb_power")
+        extra = model.get("theory", {}).get("camb", {}).get("extra_args", {})
+        for key in camb_accuracy:
+            extra.pop(key, None)
+        return result
+
+    if physics_only(current) == physics_only(previous):
+        return
     raise ValueError(
         f"{saved} uses different Fisher settings. Start a new run with --with-fisher."
     )
@@ -388,9 +410,7 @@ def seed_study(
     output.mkdir(parents=True, exist_ok=True)
     for name, path in inputs.items():
         target = output / name
-        if name == "fisher_config.yaml" and fisher_settings is not None:
-            target.write_text(fisher_settings)
-        elif name != "fisher.npz" or not target.exists():
+        if name != "fisher.npz" or not target.exists():
             shutil.copyfile(path, target)
     print(f"Seeded {output} from {published}", flush=True)
 
@@ -1598,10 +1618,7 @@ class BiasStudy:
             _,
         ) = self.configuration(u, "fisher")
         definition = describe(info, center)
-        if definition != (output / "fisher_config.yaml").read_text():
-            raise ValueError(
-                "Fisher configuration changed before selecting the model points.",
-            )
+        _check_seed_settings(saved=output / "fisher_config.yaml", current=definition)
         prior = Prior(Parameterization(info["params"]), info_prior=info["prior"])
         with np.load(output / "fisher.npz") as saved:
             names = saved["names"].tolist()
@@ -2994,14 +3011,23 @@ class BiasStudy:
                 for mode in modes:
                     info, center, _ = study.configuration(u, mode)
                     digest = describe(info, center)
-                    if mode == "fisher" and cap == self.cap:
-                        fisher_details = (info, hashlib.sha256(digest.encode()).hexdigest())
                     tag = mode if cap == self.cap else f"{mode}_cap{cap}"
                     path = output / (tag + "_config.yaml")
                     if not rank:
-                        if path.exists() and path.read_text() != digest:
-                            raise ValueError(f"The supplied model definition has changed: {path}")
-                        path.write_text(digest)
+                        if path.exists():
+                            if mode == "fisher" and cap == self.cap:
+                                _check_seed_settings(saved=path, current=digest)
+                            elif path.read_text() != digest:
+                                raise ValueError(f"The supplied model definition has changed: {path}")
+                        else:
+                            path.write_text(digest)
+                        if mode == "fisher" and cap == self.cap:
+                            from cobaya.yaml import yaml_load
+                            saved_text = path.read_text()
+                            fisher_details = (
+                                yaml_load(saved_text)["model"],
+                                hashlib.sha256(saved_text.encode()).hexdigest(),
+                            )
             if rank == 0 and fisher_details is not None:
                 fisher_info, fisher_hash = fisher_details
                 like = fisher_info["likelihood"][self.likelihood]
@@ -3013,8 +3039,8 @@ class BiasStudy:
                         "nonlimber_accuracyboost", "nonlimber_lowrank_gg",
                         "nonlimber_lowrank_lmax", "nonlimber_lowrank_rank",
                         "nonlimber_tolerance_gg", "nonlimber_tolerance_gs",
-                        "IA_model", "bias_model",
-                    )},
+                        "IA_model", "bias_model", "lmax", "skip_unused_cb_power",
+                    ) if key in like},
                     "camb": fisher_info["theory"]["camb"]["extra_args"],
                     "purpose": "Point selection only; the separate forecast Fisher uses its own documented ladder.",
                 }

@@ -44,6 +44,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from cobaya.yaml import yaml_dump
 
 from shared_test_units.tests.test_workers_and_distribution import launch_projects
 from shared_test_units.worker_process import run_worker
@@ -2325,8 +2326,116 @@ def test_bias_seed_checks_fisher_before_creating_output(tmp_path):
         published=published,
         fisher_settings=current,
     )
-    assert (output / "fisher_config.yaml").read_text() == current
+    assert (output / "fisher_config.yaml").read_text() == saved
     assert (published / "fisher_config.yaml").read_text() == saved
+
+
+def test_seed_accepts_declared_accuracy_changes_but_preserves_physics(tmp_path):
+    """The copied Fisher YAML is the provenance of the selected points."""
+    base = {
+        "center": {"omegam": 0.31},
+        "model": {
+            "params": {"omegam": {"prior": {"min": 0.2, "max": 0.4}}},
+            "prior": {},
+            "likelihood": {"survey": {
+                "data_file": "survey.dataset", "mask_file": "survey.mask",
+                "IA_model": 1, "bias_model": [0, 0, 0, 1, 0, 0],
+                "lmax": 2000,
+            }},
+            "theory": {"camb": {"extra_args": {
+                "halofit_version": "mead2020", "nnu": 3.046,
+            }}},
+        },
+    }
+    saved = yaml_dump(base)
+    published = tmp_path / "published"
+    published.mkdir()
+    (published / "fisher_config.yaml").write_text(saved)
+
+    accuracy = deepcopy(base)
+    accuracy["model"]["likelihood"]["survey"].update({
+        "accuracyboost": 4, "internal_accuracyboost": 3,
+        "nonlimber_accuracyboost": 2, "nonlimber_zmax": 4.0,
+        "integration_accuracy": 2, "integration_accuracy_ss": 2,
+        "integration_accuracy_gs": 2, "integration_accuracy_gg": 2,
+        "pk_z_refinement": 2, "pk_k_refinement": 2,
+        "fastpt_refinement": 2, "lensing_efficiency_refinement": 2,
+        "lmax_nonlimber": 350, "nonlimber_tolerance_gg": 0.01,
+        "nonlimber_tolerance_gs": 0.01,
+        "skip_unused_cb_power": False,
+    })
+    accuracy["model"]["theory"]["camb"]["extra_args"].update({
+        "AccuracyBoost": 2, "k_per_logint": 40, "kmax": 30,
+        "lSampleBoost": 2, "lAccuracyBoost": 2,
+        "lens_potential_accuracy": 2, "lens_margin": 200,
+        "k_eta_fac": 2, "lens_k_eta_reference": 200,
+    })
+    output = tmp_path / "accepted"
+    seed_study(output, published, fisher_settings=yaml_dump(accuracy))
+    assert (output / "fisher_config.yaml").read_text() == saved
+
+    for key, value in (("lmax", 2001), ("skip_unused_cb_power", True),
+                       ("IA_model", 0), ("data_file", "other.dataset")):
+        altered = deepcopy(accuracy)
+        altered["model"]["likelihood"]["survey"][key] = value
+        refused = tmp_path / f"refused_{key}"
+        with pytest.raises(ValueError, match="--with-fisher"):
+            seed_study(refused, published, fisher_settings=yaml_dump(altered))
+        assert not refused.exists()
+
+
+def test_bias_preflight_reports_saved_fisher_numerics(tmp_path, monkeypatch):
+    """A seed's Fisher file and diagnostic hash stay tied to its origin."""
+    import shared_test_units.nonlimber_bias as bias_module
+
+    lmax = {"value": 2000}
+
+    @dataclass(frozen=True)
+    class PreflightStudy(BiasStudy):
+        def configuration(self, u, mode):
+            info = {
+                "params": {"omegam": {"prior": {"min": 0.2, "max": 0.4}}},
+                "prior": {},
+                "likelihood": {"survey": {
+                    "data_file": "survey.dataset", "lmax": lmax["value"],
+                    "accuracyboost": 4, "IA_model": 0,
+                    "bias_model": [0, 0, 0, 1, 0, 0],
+                }},
+                "theory": {"camb": {"extra_args": {
+                    "halofit_version": "mead2020", "AccuracyBoost": 2,
+                }}},
+            }
+            return info, {"omegam": 0.31}, {}
+
+    monkeypatch.setattr(
+        bias_module, "describe",
+        lambda info, center: yaml_dump({"center": center, "model": info}),
+    )
+    study = PreflightStudy(
+        likelihood="survey", linear_names=(), bias_names=(), dimension=1,
+        amplitude=1.0, cap=225, radial=1, fisher_integration=1,
+        sizes_getter="",
+    )
+    saved_info, center, _ = study.configuration(None, "fisher")
+    saved_info["likelihood"]["survey"]["accuracyboost"] = 2
+    saved_info["theory"]["camb"]["extra_args"]["AccuracyBoost"] = 1
+    saved = yaml_dump({"center": center, "model": saved_info})
+    output = tmp_path / "run"
+    output.mkdir()
+    (output / "fisher_config.yaml").write_text(saved)
+    args = ["--bias-study", "preflight", "--output", str(output)]
+    study.main(u=None, ci=None, argv=args)
+    assert (output / "fisher_config.yaml").read_text() == saved
+    reported = json.loads((output / "numerical_settings.txt").read_text())
+    assert reported["fisher_config_sha256"] == hashlib.sha256(saved.encode()).hexdigest()
+    assert reported["likelihood"]["accuracyboost"] == 2
+    assert reported["likelihood"]["lmax"] == 2000
+    assert reported["camb"]["AccuracyBoost"] == 1
+
+    lmax["value"] = 2001
+    with pytest.raises(ValueError, match="--with-fisher"):
+        study.main(u=None, ci=None, argv=args)
+    assert (output / "fisher_config.yaml").read_text() == saved
 
 
 def test_reseed_resumes_only_the_interrupted_points_stage(tmp_path):
