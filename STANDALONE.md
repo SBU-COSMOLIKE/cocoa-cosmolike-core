@@ -142,6 +142,10 @@ another probe raises `TypeError`, for example `A1` in `w_theta`.
 - **CAMB by default.** `theory="camb"` computes the power spectra,
   growth and distances with CAMB. `settings` names the accuracy setting
   of the mean (see "Named accuracy settings" below).
+- **Emulators on request.** `theory="emulator"` computes the same
+  tables with the EMUL2 emulators instead (see "Compute the tables with
+  the EMUL2 emulators" below). `covariance` and `fisher` take no
+  `theory` argument and always use CAMB.
 - **Import without the extension.**
   `from cosmolike_notebook_utils import mock` works without the
   standalone extension, for example in Cocoa. Only a call that computes
@@ -193,6 +197,9 @@ python -m pip check
 The base installation accepts user-supplied cosmology tables. The `camb`
 extra adds CAMB 1.x from 1.5 onward. The `plot` extra adds Matplotlib and
 GetDist. The `dev` extra includes CAMB, h5py and pytest for the example tests.
+The separate `cocoa-emulators` wheel computes the cosmology tables with
+emulators instead of CAMB (see "Compute the tables with the EMUL2
+emulators" below).
 Python 3.13, NumPy 2 and CAMB 2 are outside the supported ranges.
 `pyproject.toml` in the source repository lists the pip dependencies and
 version bounds. The CMake guide, `python/cmake/README.md`, lists the
@@ -258,8 +265,9 @@ thread settings.
 Before the first request, CosmoLike takes the first level of
 `OMP_NUM_THREADS` at import. When that variable is unset or invalid, it
 leaves the OpenMP runtime as it is. `cl.run_camb` and
-`cl.get_camb_cosmology` apply the request again after CAMB, so no extra
-`set_omp_threads` call is needed.
+`cl.get_camb_cosmology` apply the request again after CAMB, and
+`cl.run_emulator` and `cl.get_emulator_cosmology` after the emulators,
+so no extra `set_omp_threads` call is needed.
 
 A setup function that calls `initialize` itself, such as
 `setup_lsst_y1_analytic` of the LSST Y1 Fourier demonstration, starts a
@@ -555,6 +563,265 @@ cold-matter plus baryon spectrum `lnP_linear_cb`.
 In the Cocoa notebooks, `get_camb_cosmology` of
 `cosmolike_notebook_utils.camb_cosmology` returns the same ten tables as a
 tuple.
+
+## Compute the tables with the EMUL2 emulators
+
+The Cocoa projects call their hybrid emulator EMUL2. It replaces CAMB
+with three neural networks:
+
+- one for the linear matter power spectrum;
+- one for the boost B = P_nonlinear/P_linear of HMCode2020 (CAMB's
+  `mead2020`) without baryonic feedback;
+- one for the expansion rate H(z), from which the distances follow.
+
+The `cocoa-emulators` package holds the code of these networks. The
+trained networks are eight data files, kept apart from both wheels. The
+emulator route does not import CAMB, so it needs no `camb` extra.
+
+The emulators replace only the CAMB step: they compute the ten tables
+that `cl.set_cosmology` installs. The survey likelihoods, data and
+samplers of an EMUL2 analysis stay in the Cocoa projects. The Cocoa
+projects measure the EMUL2 accuracy against CAMB for their own data in
+their tests guides.
+
+### Install the emulators and their data
+
+Start in a fresh environment, as in Steps :one: and :two: of "Install a
+local wheel" above. Put the two local wheels, `cosmolike-core` and
+`cocoa-emulators`, in one folder, `./wheelhouse` below. The README of
+the emulator code repository, `emulators_code` (in a Cocoa installation,
+`external_modules/code/emulators/emultrf`), describes how to build the
+`cocoa-emulators` wheel and lists its dependencies.
+
+**Step :one:** Install both local wheels, with the plotting libraries.
+
+```bash
+python -m pip install --find-links ./wheelhouse 'cosmolike-core[plot]==0.1.0' 'cocoa-emulators==0.1.0'
+```
+
+**Step :two:** Copy the eight data files of Table 2 from a local data
+folder, SOURCE, into the folder DESTINATION. Replace both words with
+folder paths.
+
+```bash
+python -m cocoa_emulators download --source-folder SOURCE --folder DESTINATION
+```
+
+**Step :three:** Point the emulators to DESTINATION.
+
+```bash
+export COCOA_EMULATORS_DATA=DESTINATION
+```
+
+**Step :four:** Check the data folder. Without `--source-folder` the
+command copies nothing: it prints one `verified` line per file and stops
+with an error at the first missing or damaged file.
+
+```bash
+python -m cocoa_emulators download
+```
+
+The options of Step :two::
+
+- `--source-folder SOURCE`: give a local folder that holds the files at
+  the paths of Table 2, such as `external_modules/data/emultrf` of a
+  Cocoa installation with its Git LFS files pulled. No release URL
+  exists: the files come from a local folder.
+- `--folder DESTINATION`: give the folder that receives the copies.
+  Without it, the copies go to `COCOA_EMULATORS_DATA` when it is set,
+  otherwise to the default folder:
+  `~/Library/Application Support/cocoa-emulators` on macOS and
+  `~/.local/share/cocoa-emulators` on Linux, or
+  `$XDG_DATA_HOME/cocoa-emulators` when `XDG_DATA_HOME` is set.
+- `--with-rdrag`: also copy the two files of the emulator of the sound
+  horizon at the drag epoch, `BAO_SN_RES/emul_lcdm_rdrag_GP.joblib` and
+  `BAO_SN_RES/extra_lcdm_rdrag.npy`. The functions below do not read
+  them.
+
+`cocoa-emulators` brings TensorFlow and PyTorch into the environment.
+PyTorch has its own OpenMP runtime (see "OpenMP in Python" above).
+
+> [!NOTE]
+> The emulator route has been checked on macOS (Apple Silicon) with
+> Python 3.11 and 3.12. These checks used a `cosmolike-core` wheel built
+> on the same machine, without the repair steps of "Build from source"
+> below. An unrepaired wheel still needs its native SDK, so keep the SDK
+> in place. The repaired macOS wheel and Linux are outside these checks.
+
+> [!NOTE]
+> At the first call, scikit-learn prints `InconsistentVersionWarning`
+> while it loads the network metadata: parts of it were saved with
+> scikit-learn 1.9.0, and `cocoa-emulators` requires scikit-learn 1.6.
+> The macOS checks ran with this warning.
+
+### The data files and their checksums
+
+**Table 2.** The eight data files that the emulators read, relative to
+the data folder.
+
+| File | Contents |
+| --- | --- |
+| `emulmps/npce_emul/emulator_npce.keras` | linear power network |
+| `emulmps/npce_emul/metadata.joblib` | metadata of the linear power network |
+| `emulmps/w0wa_mead2020/emulator_mead2020.keras` | HMCode2020 boost network |
+| `emulmps/w0wa_mead2020/metadata.joblib` | metadata of the boost network |
+| `BAO_SN_RES/w0wa/emul_w0wa_H.pt` | H(z) network |
+| `BAO_SN_RES/w0wa/PCA_w0wa_H.npy` | principal-component matrix of the H(z) network |
+| `BAO_SN_RES/w0wa/extra_w0wa_H.npy` | normalization factors of the H(z) network |
+| `BAO_SN_RES/w0wa/z_lin_w0wa.npy` | redshift grid of the H(z) network |
+
+The download command copies each file into a temporary file in
+DESTINATION and compares its SHA-256 checksum with the approved values
+that the package carries. Only a file that matches replaces the file of
+the same name. A destination file that already matches stays as it is.
+A source file with another checksum stops the command and leaves the
+destination unchanged.
+
+An existing data folder works without a copy: set
+`COCOA_EMULATORS_DATA` to it, or pass `data_dir=` to the functions
+below. The functions look for the data in `data_dir=` first, then in
+`COCOA_EMULATORS_DATA`, then in the default folder of `--folder` above.
+
+Before reading a data file, the emulators check its SHA-256 checksum
+again. A missing file, an unpulled Git LFS pointer (a small text file in
+place of the data) and a file with another checksum each raise an error
+that names the file.
+
+### Compute the tables
+
+`cl.run_emulator` takes the cosmology arguments of `cl.run_camb` and
+returns the same read-only `CambRun`, so `cl.set_cosmology(run)`
+installs its tables. In the script of "Calculate a shear spectrum",
+replace the `cl.run_camb(...)` call with this one:
+
+```python
+run = cl.run_emulator(
+    omegam=0.3156,
+    omegab=0.0492,
+    H0=67.27,
+    ns=0.9645,
+    As_1e9=2.1,
+    settings="mcmc",
+)
+```
+
+The neutrino mass keeps its default, `mnu=0.06` eV, the only mass the
+networks accept. The CAMB script uses massless neutrinos instead. The
+data come from `COCOA_EMULATORS_DATA`; add `data_dir="..."` to read
+another folder.
+
+`cl.get_emulator_cosmology` takes the same arguments and returns the ten
+tables as a dictionary with the keys of `cl.get_camb_cosmology`, for the
+manual path of "Install tables by hand". Its arrays are read-only.
+
+```python
+params = dict(omegam=0.3156, omegab=0.0492, H0=67.27)
+tables = cl.get_emulator_cosmology(**params, ns=0.9645, As_1e9=2.1)
+cl.raw.set_cosmology(**params, **tables)
+```
+
+For code that unpacks ten values, as the Cocoa notebooks do with the
+CAMB tuple, `get_emulator_cosmology` of
+`cosmolike_notebook_utils.emulator_cosmology` returns the same tables as
+a tuple in the CAMB order: `log10k_2D`, `z_2D`, `lnP_linear`,
+`lnP_nonlinear`, `G`, `z_G`, `z_1D`, `chi`, `omegan2` and
+`lnP_linear_cb`. `omegan2` is a float; the other nine entries are
+arrays.
+
+The networks supply the tables and the background values of the run:
+
+- `lnP_linear` comes from the linear power network, and `lnP_nonlinear`
+  is that linear power times the boost;
+- `lnP_linear_cb`, the linear power of cold dark matter and baryons, is
+  the linear power times a ratio of Eisenstein-Hu transfer functions;
+- `G` comes from the linear power at `growth_k`, as with CAMB;
+- `chi` and `run.dz_dchi` = H(z)/(c h) come from the H(z) network;
+- `run.omega_m_z` follows from the flat background with CPL dark
+  energy, radiation and the massive neutrino;
+- `run.sigma8` comes from the emulated linear power;
+- `omegan2` = Ω_ν h² = 0.06 (3.046/3)^(3/4)/94.0708, the density of one
+  massive neutrino of 0.06 eV.
+
+The named settings, `cl.CambSettings` and `cl.TableGrids` select the
+same redshift and wavenumber grids as with `cl.run_camb`. The emulators
+read only the table controls of `cl.CambSettings`: `AccuracyBoost`,
+`CAMBAccuracyBoost`, `CLAccuracyBoost`, `explicit_accuracy`,
+`pk_z_refinement`, `growth_k` and `extrap_kmax`. CAMB's own controls,
+such as `kmax` and `k_per_logint`, have no effect, and there is no user
+`boost`.
+
+### The emulator domain
+
+`cl.run_emulator` checks every input before it loads a network. A value
+outside Table 3 raises `ValueError`, and the message names the
+parameter and the accepted values.
+
+**Table 3.** The inputs that the EMUL2 emulators accept, with
+h = H0/(100 km/s/Mpc).
+
+| Input | Accepted values |
+| --- | --- |
+| `omegam` | 0.20 ≤ Ω_m ≤ 0.475 |
+| `omegab` | 0.03 ≤ Ω_b ≤ 0.07 |
+| `omegab` and `H0` | Ω_b h² < 0.035 |
+| `omegam`, `omegab` and `H0` | (Ω_m − Ω_b) h² > Ω_ν h², a positive cold dark matter density |
+| `H0` | 55 ≤ H0 ≤ 85, in km/s/Mpc |
+| `ns` | 0.89 ≤ n_s ≤ 1.0625 |
+| `As_1e9` | 1.0 ≤ 10⁹ A_s ≤ 3.5 |
+| `w` | −1.35 ≤ w0 ≤ −0.01 |
+| `w0pwa`, or `w` plus `wa` | −3.0 ≤ w0 + wa ≤ −0.7 |
+| `mnu` | 0.06 eV exactly |
+
+- `w0pwa` is the sum w0 + wa. Pass `wa` instead, or both when they
+  agree. With constant w (neither `wa` nor `w0pwa`), the sum is w
+  itself, so the last two dark energy rows together require
+  −1.35 ≤ w ≤ −0.7.
+- Ω_ν h² is the `omegan2` of the list above.
+- The networks assume one massive neutrino of 0.06 eV and N_eff = 3.046.
+  The `cl.CambSettings` defaults match them: `halofit_version="mead2020"`,
+  `non_linear_emul=2`, `n_eff=3.046` and `num_massive_neutrinos=1`.
+  Another value of these four fields raises `ValueError`.
+- Grids of your own end at z ≤ 1200 for `z_1D` and at z ≤ 50 for
+  `z_2D`. `extrap_kmax` must reach the last k node and `growth_k`.
+
+### Threads and repeated calls
+
+- The networks load at the first call and stay in memory. A call with
+  another data folder loads the networks of that folder in their place.
+- The networks run on the CPU. When the emulators first import
+  TensorFlow, they set its two thread pools to one thread each; a
+  TensorFlow that the process started earlier keeps its own setting.
+- During each call, PyTorch and the OpenMP and BLAS libraries that
+  threadpoolctl finds use one thread. PyTorch gets its previous thread
+  count back afterward.
+- `cl.run_emulator` and `cl.get_emulator_cosmology` then apply
+  CosmoLike's thread request again, so the native calls keep their
+  requested threads.
+- Calls from several Python threads run one after another.
+- `cl.run_emulator` changes no native state: the current cosmology
+  stays until `cl.set_cosmology(run)` installs the new one.
+
+The tests of the package check that a cosmology computed again, after
+another one, gives identical tables, and that CosmoLike's thread request
+is the same after the call as before.
+
+### Short predictions with the emulators
+
+The seven prediction functions of Table 1 take `theory="emulator"`. For
+example, the shear correlation functions of the default survey:
+
+```python
+from cosmolike_notebook_utils import mock as nw
+
+theta, xi_plus, xi_minus = nw.xi(theory="emulator")
+```
+
+The default cosmology of `mock` lies inside Table 3. The call computes
+the tables before it resets the native model. A point outside Table 3,
+another `mnu`, `non_linear_emul=1` or a missing data file therefore
+raises an error and leaves your current model in place. `covariance` and
+`fisher` take no `theory` argument and always use CAMB, so they need the
+`camb` extra.
 
 ## Worked examples
 
