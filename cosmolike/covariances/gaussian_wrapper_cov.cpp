@@ -529,9 +529,11 @@ arma::Col<double> covariance_mask_pair_area_cpp(
     const double hi = edges_rad(bin+1);
     const double width = 2.0 * std::sin((hi+lo)/2.0) * std::sin((hi-lo)/2.0);
     const double area = 8.0 * M_PI * M_PI * width * sum;
-    if (!(area > 0.0) || !std::isfinite(area)) {
-      fail_interactive("Mask bin {} needs positive finite pair area. "
-          "Check the footprint, angular edges and mask resolution.", bin);
+    const double unmasked = 2.0 * M_PI * area_sr * width;
+    if (!std::isfinite(area) || !(area > 1.e-10 * unmasked)) {
+      fail_interactive("Mask bin {} needs positive finite pair area above "
+          "1e-10 of the unmasked annulus. Check the footprint, angular "
+          "edges and mask resolution.", bin);
     }
   }
 #endif

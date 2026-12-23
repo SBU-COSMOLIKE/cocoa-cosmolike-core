@@ -74,6 +74,8 @@ class physics_owner_3pcf {
   void validate_projection(const int* bins, size_t count,
     const physics_ia_3pcf& parameters) const;
   void validate_feedback(double amplitude) const;
+  void validate_nla_power(const double* ell, size_t nell, const int* bins,
+    size_t count, const physics_ia_3pcf& parameters) const;
 #endif
 
  private:

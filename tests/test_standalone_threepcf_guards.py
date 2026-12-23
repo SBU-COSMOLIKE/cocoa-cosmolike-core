@@ -286,3 +286,40 @@ def test_grid_without_multipoles(model, settings, notebook):
             plan=plan, grid=grid, weights_real=np.ones((1, 4, 4)),
             weights_imag=np.zeros((1, 4, 4)),
         )
+
+
+def test_nla_power_rows_reject_invalid_sources_and_keep_the_model(model):
+    """The many-pair path must check even the last pair before calling C."""
+    args = dict(
+        model=model,
+        ell=np.array([10., 20.]),
+        bins=np.zeros((2, 2), dtype=np.int32),
+        ia={},
+    )
+    power = cl.raw.threepcf.nla_power_rows
+    expected = power(**args).copy()
+    np.testing.assert_array_equal(expected[0], expected[1])
+    for index in (-1, 1):
+        pairs = args["bins"].copy()
+        pairs[-1, -1] = index
+        with pytest.raises(ValueError, match="source bin"):
+            power(**{**args, "bins": pairs})
+    for value in (0., -1., np.inf, np.nan):
+        with pytest.raises(ValueError, match="finite|positive"):
+            power(**{**args, "ell": np.array([10., value])})
+    with pytest.raises(ValueError, match="feedback"):
+        power(**{**args, "ia": {"feedback_amplitude": 1.0}})
+    np.testing.assert_array_equal(power(**args), expected)
+
+
+def test_common_shape_ia_rejects_changed_ratios(model):
+    """A common scale factor preserves the shape, a change to one leg does not."""
+    sides = np.array([[1., 1., 1.], [2., 2., 2.]])
+    parameters = dict(sides=sides, redshifts=[0.2, 0.6])
+    expected = model.ia_same_shape_notebook(**parameters).copy()
+    for leg in (1, 2):
+        different = sides.copy()
+        different[1, leg] = 1.5
+        with pytest.raises(ValueError, match="side ratios"):
+            model.ia_same_shape_notebook(**{**parameters, "sides": different})
+    np.testing.assert_array_equal(model.ia_same_shape_notebook(**parameters), expected)

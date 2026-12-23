@@ -2306,9 +2306,16 @@ void mask_pair_area_cov(
     }
   }
   for (int bin=0; bin<nbin; bin++) {
-    if (!isfinite(pair_area[bin]) || !(pair_area[bin] > 0.0)) {
-      log_fatal("mask_pair_area_cov: bin %d has no positive pair area; "
-                "check footprint, bins and mask resolution", bin);
+    // Nearly cancelling mask multipoles can leave a tiny positive area
+    // even when the footprint contains no pairs at this separation.
+    const double lower = edges_rad[bin];
+    const double upper = edges_rad[bin+1];
+    const double width = 2.0*sin((upper+lower)/2.0)*sin((upper-lower)/2.0);
+    const double unmasked = 2.0*M_PI*area_sr*width;
+    if (!isfinite(pair_area[bin]) || !(pair_area[bin] > 1.e-10*unmasked)) {
+      log_fatal("mask_pair_area_cov: bin %d needs finite pair area above "
+                "1e-10 of the unmasked annulus. Check the footprint, "
+                "bins and mask resolution.", bin);
       exit(1);
     }
   }

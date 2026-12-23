@@ -69,6 +69,33 @@ void physics_owner_3pcf::validate_projection(const int* bins,
   }
 }
 
+// The single-pair and many-pair notebook paths share the same C kernel.
+// Check every pair before starting the first line-of-sight integral.
+void physics_owner_3pcf::validate_nla_power(
+    const double* ell,                 // angular multipoles
+    const size_t nell,                 // length of ell
+    const int* bins,                   // flattened source-bin pairs
+    const size_t count,                // length of bins
+    const physics_ia_3pcf& parameters  // alignment and feedback choices
+  ) const
+{
+  validate_projection(bins, count, parameters);
+  if (0.0 != parameters.a2 || 0.0 != parameters.bta ||
+      0.0 != parameters.ct || 0.0 != parameters.fb) {
+    fail_interactive("3pcf NLA power needs zero TATT and legacy fb parameters");
+  }
+  if (0 == nell || nell > INT_MAX || 0 == count ||
+      static_cast<size_t>(physics_radial_count_3pcf(get()))*
+          std::min<size_t>(nell, 256) > INT_MAX) {
+    fail_interactive("3pcf NLA power needs nonempty, representable tables");
+  }
+  for (size_t i=0; i<nell; ++i) {
+    if (!(ell[i] > 0.0) || !std::isfinite(ell[i])) {
+      fail_interactive("3pcf NLA power needs positive finite ell");
+    }
+  }
+}
+
 static void increasing_axis(const arma::Col<double>& axis,
   const char* name)
 {
@@ -869,6 +896,19 @@ arma::Mat<double> physics_points_cpp_3pcf(
   }
   for (arma::uword i=0; i<sides.n_rows; i++) {
     validate_triangle(sides(i,0), sides(i,1), sides(i,2));
+    if (3 == operation) {
+      // Match the common-shape tolerance in physics_ia_same_shape_3pcf.
+      for (int leg=1; leg<3; ++leg) {
+        const double ratio = sides(i,leg)/sides(i,0);
+        const double reference = sides(0,leg)/sides(0,0);
+        const double scale = std::max(std::fabs(reference), std::fabs(ratio));
+        if (!std::isfinite(ratio) ||
+            std::fabs(ratio - reference) > 64.0*DBL_EPSILON*scale) {
+          fail_interactive("3pcf common-shape IA needs identical triangle "
+            "side ratios. Check triangle {}.", i);
+        }
+      }
+    }
     if (operation != 2 &&
         !(redshifts(i) >= 0.0 && redshifts(i) <= physics_model_zmax_3pcf(owner.get()))) {
       fail_interactive("3pcf redshifts must lie in [0,zmax]");
@@ -1419,16 +1459,8 @@ arma::Col<double> physics_nla_power_cpp_3pcf(
   }
 
 #ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
-  owner.validate_projection(bins.memptr(), bins.n_elem, parameters);
-  if (!(ell.min() > 0.0 && parameters.a2 == 0.0 && parameters.bta == 0.0
-        && parameters.ct == 0.0 && parameters.fb == 0.0)) {
-    fail_interactive("3pcf NLA power needs positive ell and zero TATT "
-      "and legacy fb parameters");
-  }
-  if (static_cast<size_t>(physics_radial_count_3pcf(owner.get()))*
-      std::min<size_t>(ell.n_elem, 256) > INT_MAX) {
-    fail_interactive("3pcf NLA power table exceeds INT_MAX elements");
-  }
+  owner.validate_nla_power(ell.memptr(), ell.n_elem, bins.memptr(),
+    bins.n_elem, parameters);
 #endif
   arma::Col<double> result(ell.n_elem);
   physics_nla_power_batch_3pcf(owner.get(), &parameters, bins[0], bins[1],

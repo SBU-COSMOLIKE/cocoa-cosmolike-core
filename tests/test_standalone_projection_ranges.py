@@ -369,3 +369,30 @@ def test_cluster_cross_spectra_check_the_optical_sample_separately():
         raw.C_cg_tomo_limber(l=[20.])
     raw.set_nuisance_clustering_photoz(bias=[0.], stretch=[1.])
     np.testing.assert_array_equal(raw.C_cg_tomo_limber(l=[20.]), lens_reference)
+
+
+def test_pair_area_floor_uses_the_supplied_annulus():
+    """A positive cancellation residual can be too small to count any pairs."""
+    cl.initialize(n_threads=1)
+    edges = np.array([0.01, 0.04, 0.041, 0.3])
+    area = 4.*np.pi
+    # A monopole-only mask makes the pair fraction exactly area * kernel.
+    # Put the tiny residual in a narrow bin on an irregular grid.
+    kernel = np.full((3, 1), 1./area)
+    args = dict(
+        edges_rad=edges,
+        mask_cl=[area],
+        area_sr=area,
+        scalar_kernel=kernel,
+    )
+    kernel[1, 0] = 9.e-13/area
+    with pytest.raises(ValueError, match="Mask bin 1.*1e-10"):
+        raw.covariance_mask_pair_area(**args)
+    kernel[1, 0] = 2.e-10/area
+    actual = raw.covariance_mask_pair_area(**args).ravel()
+    unmasked = 2.*np.pi*area*(np.cos(edges[:-1]) - np.cos(edges[1:]))
+    np.testing.assert_allclose(
+        actual / unmasked,
+        [1., 2.e-10, 1.],
+        rtol=1.e-10,
+    )

@@ -2393,7 +2393,14 @@ static py::array_t<double> nla_power_rows_3pcf(
 
   // previous maps each computed (min, max) pair to its first row, so a
   // repeated pair copies that row instead of recomputing it.
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  const auto& owner = py::cast<const physics_owner_3pcf&>(model);
+  owner.validate_nla_power(nodes.data(), nodes.size(), bins.data(),
+      bins.size(), parameters);
+  const physics_model_3pcf* physical = owner.get();
+#else
   const physics_model_3pcf* physical = borrow_physics_model_3pcf(model);
+#endif
   const int nrow=bins.shape(0), nell=nodes.size();
   py::array_t<double> result({nrow,nell});
   std::map<std::pair<int,int>, int> previous;
