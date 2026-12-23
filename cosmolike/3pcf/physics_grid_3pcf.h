@@ -156,6 +156,29 @@ typedef struct {
 typedef struct physics_grid_3pcf physics_grid_3pcf;
 typedef struct physics_grid_query_3pcf physics_grid_query_3pcf;
 
+enum physics_grid_status_3pcf {
+  PHYSICS_GRID_SUCCESS_3PCF = 0,
+  PHYSICS_GRID_NONPOSITIVE_BASELINE_3PCF,
+  PHYSICS_GRID_FAILED_3PCF,
+  PHYSICS_GRID_MISSING_INPUTS_3PCF,
+  PHYSICS_GRID_MISSING_SETTINGS_3PCF,
+  PHYSICS_GRID_COMPONENT_REQUIRES_SIGNED_3PCF,
+  PHYSICS_GRID_APERTURE_REQUIRES_MULTIPOLES_3PCF,
+  PHYSICS_GRID_ALLOCATION_LIMIT_3PCF
+};
+
+int physics_grid_try_create_many_3pcf(
+  const physics_model_3pcf* model,
+  const physics_ia_3pcf* parameters,
+  int ntriplet,
+  const int* bins,
+  const physics_grid_settings_3pcf* settings,
+  physics_grid_3pcf** out,
+  int aperture_only
+);
+
+const char* physics_grid_status_message_3pcf(int status);
+
 // Fill the settings with the fastnc reference resolution, so a default
 // grid reproduces the pinned source's sampling.
 void physics_grid_defaults_3pcf(

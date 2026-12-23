@@ -258,7 +258,13 @@ static physics_grid_3pcf* create_validated_grid(
   }
   model->validate_projection(bins, 3, parameters);
   validate_grid_settings(settings, parameters);
-  return physics_grid_create_3pcf(model->get(), &parameters, bins, &settings);
+  physics_grid_3pcf* grid = nullptr;
+  const int status = physics_grid_try_create_many_3pcf(
+    model->get(), &parameters, 1, bins, &settings, &grid, 0);
+  if (status != PHYSICS_GRID_SUCCESS_3PCF) {
+    fail_interactive(physics_grid_status_message_3pcf(status));
+  }
+  return grid;
 }
 #endif
 
@@ -1347,9 +1353,18 @@ physics_grids_cpp_3pcf(
     // Reserve owners first: later reset cannot allocate or leak.
     owned.emplace_back(nullptr, physics_grid_destroy_3pcf);
   }
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  const int status = physics_grid_try_create_many_3pcf(owner.get(), &parameters,
+    static_cast<int>(bins.n_rows), ordered.memptr(), &settings,
+    prepared.data(), 0);
+  if (status != PHYSICS_GRID_SUCCESS_3PCF) {
+    fail_interactive(physics_grid_status_message_3pcf(status));
+  }
+#else
   physics_grid_create_many_3pcf(owner.get(), &parameters,
     static_cast<int>(bins.n_rows), ordered.memptr(), &settings,
     prepared.data());
+#endif
   for (size_t index=0; index<prepared.size(); index++) {
     owned[index].reset(prepared[index]);
   }

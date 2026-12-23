@@ -2593,11 +2593,13 @@ void aperture_weights_3pcf(
   int failed = 0;
 
   for (int filter=0; filter<nfilter; filter++) {
-    if (!(isfinite(filters[3*(size_t)filter])
-          && filters[3*(size_t)filter] > 0.0)) {
-      log_fatal(
-          "aperture_weights_3pcf: first aperture radius must be positive and finite");
-      exit(1);
+    for (int leg=0; leg<3; leg++) {
+      const double radius = filters[3*(size_t)filter + leg];
+      if (!(isfinite(radius) && radius > 0.0)) {
+        log_fatal("aperture_weights_3pcf: all three aperture radii must be "
+                  "positive and finite (filter %d, radius %d)", filter, leg+1);
+        exit(1);
+      }
     }
   }
 

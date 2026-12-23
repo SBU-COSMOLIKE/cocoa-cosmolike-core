@@ -1613,6 +1613,7 @@ static physics_grid_3pcf* allocate_grid(
         && isfinite(settings->ell_max)
         && settings->epmu > 0.0
         && settings->epmu < 0.05
+        && 1.0 - settings->epmu < 1.0
         && settings->psi_scale >= 0.0
         && isfinite(settings->psi_scale)
         && (0.0 == settings->psi_scale
@@ -1673,7 +1674,8 @@ static physics_grid_3pcf* allocate_grid(
   const double rmin = magnitude_min*fmin(1.0/sqrt(5.0),
     sqrt(1.0 - mu_max*2.0/5.0));
   const double rmax = magnitude_max*fmax(1.0/sqrt(2.0), cos(psi_min));
-  const double umin = fmin(sqrt(2.0*settings->epmu), tan(psi_min));
+  const double umin = fmin(
+      sqrt(2.0*fmin(settings->epmu, 1.0 - mu_max)), tan(psi_min));
   grid->log_r = linear_axis(log(rmin), log(rmax), settings->nr);
   grid->log_u = linear_axis(log(umin), 0.0, settings->nu);
   grid->v = linear_axis(0.0, 1.0, settings->nv);
@@ -1941,7 +1943,7 @@ static void finish_grid(
 // Returns:
 //   Nothing; the caller owns the ntriplet grids in out.
 // ---------------------------------------------------------------------------
-static void create_many_grids(
+int physics_grid_try_create_many_3pcf(
   const physics_model_3pcf* model, // immutable physical model, borrowed
   const physics_ia_3pcf* parameters, // IA coefficients shared by every triplet
   const int ntriplet, // number of ordered source triplets
@@ -1951,28 +1953,26 @@ static void create_many_grids(
   const int aperture_only // release projected tables after each b_L fill
 )
 {
-  if (!(model
-        && parameters
-        && bins
-        && out
-        && ntriplet > 0)) {
-    log_fatal("physics_grid_3pcf: missing batch grid inputs");
-    exit(1);
+  if (!(out && ntriplet > 0)) {
+    return PHYSICS_GRID_MISSING_INPUTS_3PCF;
+  }
+  for (int triplet=0; triplet<ntriplet; triplet++) {
+    out[triplet] = NULL;
+  }
+  if (!(model && parameters && bins)) {
+    return PHYSICS_GRID_MISSING_INPUTS_3PCF;
   }
   if (!(NULL != settings)) {
-    log_fatal("physics_grid_3pcf: missing batch grid settings");
-    exit(1);
+    return PHYSICS_GRID_MISSING_SETTINGS_3PCF;
+  }
+  if (aperture_only && !settings->prepare_multipoles) {
+    return PHYSICS_GRID_APERTURE_REQUIRES_MULTIPOLES_3PCF;
   }
   if (!((0 == parameters->operator_component
          && -1 == parameters->intrinsic_legs)
         || settings->signed_baseline)) {
-    log_fatal("physics_grid_3pcf: component grids require signed_baseline=1 "
-      "for common GGG scaling");
-    exit(1);
+    return PHYSICS_GRID_COMPONENT_REQUIRES_SIGNED_3PCF;
   }
-
-  physics_projection_3pcf** projections = calloc1d_generic(
-    (size_t)ntriplet, sizeof(*projections));
 
   // Pure NLA omits the residual entirely, including any scale table.
   const int has_residual = 0.0 != parameters->a2
@@ -1980,6 +1980,13 @@ static void create_many_grids(
   const int scaled_residual = settings->residual_scaling && has_residual;
   const int needs_gravity = settings->signed_baseline || scaled_residual;
 
+  if (scaled_residual && settings->np > 0 &&
+      ntriplet > INT_MAX/settings->np) {
+    return PHYSICS_GRID_ALLOCATION_LIMIT_3PCF;
+  }
+
+  physics_projection_3pcf** projections = calloc1d_generic(
+    (size_t)ntriplet, sizeof(*projections));
   physics_projection_3pcf** gravity_projections = NULL;
   if (needs_gravity) {
     gravity_projections = calloc1d_generic((size_t)ntriplet,
@@ -2054,12 +2061,6 @@ static void create_many_grids(
   // Keep the original positive values only during coarse preparation.
   // All shape nodes at one perimeter divide by the same value, without
   // repeating an exponential or a line-of-sight integral for each shape.
-  if (!(!scaled_residual
-        || grid_product(nscale, ntriplet, 1) <= INT_MAX)) {
-    log_fatal("physics_grid_3pcf: residual scale table exceeds the core "
-      "allocator count");
-    exit(1);
-  }
   double* scales = scaled_residual
     ? calloc1d((int)grid_product(nscale, ntriplet, 1)) : NULL;
 
@@ -2078,6 +2079,7 @@ static void create_many_grids(
     ? worker_storage(grid_product(first->npu, nlos, 1),
       &leg_stride) : NULL;
   int failed = 0;
+  int nonpositive_baseline = 0;
 
   #pragma omp parallel if(!omp_in_parallel())
   {
@@ -2138,10 +2140,14 @@ static void create_many_grids(
         }
       } else {
         for (int triplet=0; triplet<ntriplet; triplet++) {
-          if (!(values[triplet] > 0.0
-                && isfinite(values[triplet]))) {
+          if (!isfinite(values[triplet])) {
             #pragma omp atomic write
             failed = 1;
+            continue;
+          }
+          if (values[triplet] <= 0.0) {
+            #pragma omp atomic write
+            nonpositive_baseline = 1;
             continue;
           }
           out[triplet]->log_baseline[index] = log(values[triplet]);
@@ -2222,11 +2228,9 @@ static void create_many_grids(
     }
   }
 
-  if (failed) {
-    log_fatal(
-        "physics_grid_3pcf: projected baseline or residual is not representable");
-    exit(1);
-  }
+  const int status = failed ? PHYSICS_GRID_FAILED_3PCF
+    : nonpositive_baseline ? PHYSICS_GRID_NONPOSITIVE_BASELINE_3PCF
+    : PHYSICS_GRID_SUCCESS_3PCF;
 
   free(leg_storage);
   free(scratch);
@@ -2241,6 +2245,11 @@ static void create_many_grids(
     physics_projector_destroy_3pcf(projections[triplet]);
     if (needs_gravity) {
       physics_projector_destroy_3pcf(gravity_projections[triplet]);
+    }
+    if (status != PHYSICS_GRID_SUCCESS_3PCF) {
+      physics_grid_destroy_3pcf(out[triplet]);
+      out[triplet] = NULL;
+      continue;
     }
     finish_grid(out[triplet]);
     if (aperture_only) {
@@ -2260,6 +2269,32 @@ static void create_many_grids(
 
   free(projections);
   free(gravity_projections);
+  return status;
+}
+
+const char* physics_grid_status_message_3pcf(const int status)
+{
+  switch (status) {
+    case PHYSICS_GRID_SUCCESS_3PCF:
+      return "";
+    case PHYSICS_GRID_NONPOSITIVE_BASELINE_3PCF:
+      return "physics_grid_3pcf: non-positive projected baseline; "
+        "set signed_baseline=1";
+    case PHYSICS_GRID_MISSING_INPUTS_3PCF:
+      return "physics_grid_3pcf: missing batch grid inputs";
+    case PHYSICS_GRID_MISSING_SETTINGS_3PCF:
+      return "physics_grid_3pcf: missing batch grid settings";
+    case PHYSICS_GRID_COMPONENT_REQUIRES_SIGNED_3PCF:
+      return "physics_grid_3pcf: component grids require signed_baseline=1 "
+        "for common GGG scaling";
+    case PHYSICS_GRID_APERTURE_REQUIRES_MULTIPOLES_3PCF:
+      return "physics_grid_3pcf: aperture-only grids require b_L";
+    case PHYSICS_GRID_ALLOCATION_LIMIT_3PCF:
+      return "physics_grid_3pcf: residual scale table exceeds the core "
+        "allocator count";
+    default:
+      return "physics_grid_3pcf: projected baseline or residual is not representable";
+  }
 }
 
 
@@ -2274,7 +2309,12 @@ void physics_grid_create_many_3pcf(
     physics_grid_3pcf** out                      // caller owns ntriplet returned objects
   )
 {
-  create_many_grids(model, parameters, ntriplet, bins, settings, out, 0);
+  const int status = physics_grid_try_create_many_3pcf(
+    model, parameters, ntriplet, bins, settings, out, 0);
+  if (status != PHYSICS_GRID_SUCCESS_3PCF) {
+    log_fatal("%s", physics_grid_status_message_3pcf(status));
+    exit(1);
+  }
 }
 
 
@@ -2290,11 +2330,12 @@ void physics_grid_create_many_aperture_3pcf(
     physics_grid_3pcf** out                      // caller owns ntriplet returned objects
   )
 {
-  if (!(NULL != settings && settings->prepare_multipoles)) {
-    log_fatal("physics_grid_3pcf: aperture-only grids require b_L");
+  const int status = physics_grid_try_create_many_3pcf(
+    model, parameters, ntriplet, bins, settings, out, 1);
+  if (status != PHYSICS_GRID_SUCCESS_3PCF) {
+    log_fatal("%s", physics_grid_status_message_3pcf(status));
     exit(1);
   }
-  create_many_grids(model, parameters, ntriplet, bins, settings, out, 1);
 }
 
 

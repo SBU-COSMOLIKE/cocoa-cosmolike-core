@@ -224,7 +224,7 @@ def test_legendre_coupling_refusals(notebook, psi, npsi):
 @pytest.mark.parametrize("method", ["projection_grid_notebook",
                                     "projection_grids_notebook"])
 @pytest.mark.parametrize("changes", [
-    {"ell_min": 0.0}, {"epmu": 0.1}, {"npsi": 1},
+    {"ell_min": 0.0}, {"epmu": 0.1}, {"epmu": 1e-20}, {"npsi": 1},
     {"lmax": -1}, {"table_boost": 0}, {"prepare_multipoles": 2},
 ])
 def test_grid_settings(model, settings, method, changes):
@@ -286,6 +286,74 @@ def test_grid_without_multipoles(model, settings, notebook):
             plan=plan, grid=grid, weights_real=np.ones((1, 4, 4)),
             weights_imag=np.zeros((1, 4, 4)),
         )
+
+
+@pytest.mark.parametrize("batch", [False, True])
+@pytest.mark.parametrize("residual", [False, True])
+def test_nonpositive_baseline_raises_and_preserves_model(model, settings,
+                                                        batch, residual):
+    configuration = {**settings, "residual_scaling": int(residual)}
+    parameters = {"a2": 0.2} if residual else {}
+    negative = {**parameters, "a1": 10.0}
+    sides = [[20., 20., 20.]]
+    direct = model.projected_notebook(sides=sides, bins=[0, 0, 0],
+                                      parameters=negative, component=1)
+    assert np.isfinite(direct).all() and (direct < 0).all()
+
+    def create(ia, configuration):
+        if batch:
+            return model.projection_grids_notebook(
+                bins=[[0, 0, 0], [0, 0, 0]],
+                parameters=ia, settings=configuration,
+            )
+        return [model.projection_grid_notebook(
+            bins=[0, 0, 0], parameters=ia, settings=configuration,
+        )]
+
+    prior = create(parameters, configuration)
+    expected = [grid.multipoles_notebook(ell=[10., 100.]).copy()
+                for grid in prior]
+    for _ in range(2):
+        with pytest.raises(ValueError, match="signed_baseline=1"):
+            create(negative, configuration)
+
+    # Existing grids and the model remain usable after a failed batch.
+    for grid, reference in zip(prior, expected):
+        np.testing.assert_array_equal(
+            grid.multipoles_notebook(ell=[10., 100.]), reference,
+        )
+    for grid, reference in zip(create(parameters, configuration), expected):
+        np.testing.assert_array_equal(
+            grid.multipoles_notebook(ell=[10., 100.]), reference,
+        )
+    np.testing.assert_array_equal(
+        model.projected_notebook(sides=sides, bins=[0, 0, 0],
+                                 parameters=negative, component=1),
+        direct,
+    )
+
+    signed = create(negative, {**configuration, "signed_baseline": 1})
+    for grid in signed:
+        projected = grid.projected_notebook(sides=sides, component=1)
+        assert np.isfinite(projected).all() and (projected < 0).all()
+        assert np.isfinite(
+            grid.multipoles_notebook(ell=[10., 100.])).all()
+
+
+@pytest.mark.parametrize("ell_min, ell_max, epmu", [
+    (10.0, 5000.0, 1e-7),
+    (10.0, 5000.0, 1e-6),
+    (30.0, 3000.0, 1e-5),
+    (10.0, 100.0, 1e-3),
+])
+@pytest.mark.parametrize("reference_mode", [0, 1])
+def test_prepared_grid_multipole_lower_edge(model, settings, ell_min, ell_max,
+                                             epmu, reference_mode):
+    configuration = {**settings, "ell_min": ell_min, "ell_max": ell_max,
+                     "epmu": epmu, "reference_mode": reference_mode}
+    grid = model.projection_grid_notebook(bins=[0, 0, 0], settings=configuration)
+    multipoles = grid.multipoles_notebook(ell=[ell_min, ell_max])
+    assert np.isfinite(multipoles).all()
 
 
 def test_nla_power_rows_reject_invalid_sources_and_keep_the_model(model):

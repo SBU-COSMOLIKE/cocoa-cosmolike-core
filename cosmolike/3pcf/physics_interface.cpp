@@ -2661,8 +2661,16 @@ static void bind_threepcf_physics_impl(py::module_& module, const bool include_p
       const int batch_count = static_cast<int>(bins.shape(0));
       const int* bin_values = bins.data();
       physics_grid_3pcf** prepared_values = prepared.data();
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+      const int status = physics_grid_try_create_many_3pcf(owner.get(), &ia,
+        batch_count, bin_values, &configuration, prepared_values, 0);
+      if (status != PHYSICS_GRID_SUCCESS_3PCF) {
+        fail_interactive(physics_grid_status_message_3pcf(status));
+      }
+#else
       physics_grid_create_many_3pcf(owner.get(), &ia,
         batch_count, bin_values, &configuration, prepared_values);
+#endif
       for (size_t index=0; index<prepared.size(); index++) {
         owned[index].reset(prepared[index]);
       }
