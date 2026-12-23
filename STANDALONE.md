@@ -727,10 +727,28 @@ An existing data folder works without a copy: set
 below. The functions look for the data in `data_dir=` first, then in
 `COCOA_EMULATORS_DATA`, then in the default folder of `--folder` above.
 
-Before reading a data file, the emulators check its SHA-256 checksum
-again. A missing file, an unpulled Git LFS pointer (a small text file in
-place of the data) and a file with another checksum each raise an error
-that names the file.
+`cl.run_emulator` and `cl.get_emulator_cosmology` check the checksums
+again when they load the networks. What they check depends on the call:
+
+- Cold load: the first call, or a call with a data folder other than
+  the folder of the networks in memory. The functions verify all eight
+  files of Table 2 against the approved SHA-256 values before they
+  construct either emulator, `emulmps` for the power spectra or
+  `emulbaosn` for H(z). The first file that fails stops the call with
+  an error that names the file: a missing file, an unpulled Git LFS
+  pointer (a small text file in place of the data) or a file with
+  another checksum. The networks already in memory stay there.
+- Cache hit: a call with the data folder of the networks in memory. The
+  functions reuse these networks and read none of the eight files again.
+
+There is no checksum pass for each new parameter point: a loop over
+many cosmologies hashes the files only at the cold load.
+
+Inside Cocoa, the Cobaya theory blocks of a YAML file check less: each
+file must exist and must not be an unpulled Git LFS pointer, so custom
+or retrained networks load there. The README of `emulators_code`,
+section "How the package finds and checks the data", describes both
+kinds of check.
 
 ### Compute the tables
 
