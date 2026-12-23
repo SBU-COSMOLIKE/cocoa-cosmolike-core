@@ -588,6 +588,10 @@ def _smoothing_rule(linear, window, logk_min, count, tail):
     Gaussian of Takahashi et al. (B1). Multiplying the Gaussian by kR
     before squaring (window 2) gives -0.5 d(sigma_G^2)/d ln R.
     """
+    if window not in (0, 1, 2):
+        raise ValueError("BiHalofit smoothing window must be 0, 1 or 2.")
+    if tail and 0 == window:
+        raise ValueError("The Gaussian tail requires window 1 or 2.")
     coordinates = np.linspace(logk_min, np.log(100.0), count)
     spacing = (coordinates[-1] - coordinates[0]) / (count - 1)
     wave = np.exp(coordinates)
@@ -605,6 +609,8 @@ def _smoothing_rule(linear, window, logk_min, count, tail):
     def integrate(radius, growth_squared):
         # Each radius gives one row, with the k samples on the last axis.
         radius = np.asarray(radius, dtype=np.float64)
+        if tail and np.any(0.0 >= radius):
+            raise ValueError("The Gaussian tail requires a positive radius.")
         x = radius[..., None] * wave
         if 0 == window:
             # sin(x) - x*cos(x) loses significant digits for small kR.
@@ -628,7 +634,8 @@ def _smoothing_rule(linear, window, logk_min, count, tail):
         if tail:
             # With t=(kR)^2 the remaining Gaussian integral is an upper
             # incomplete gamma function with lower limit (100 R)^2.
-            gamma = _upper_gamma(shape=0.5*slope, lower=(100.0*radius)**2)
+            shape = 0.5 * slope + (1.0 if 2 == window else 0.0)
+            gamma = _upper_gamma(shape=shape, lower=(100.0*radius)**2)
             result += (amplitude * radius**(-slope) * gamma
                        * INVERSE_TWO_PI_SQUARED * growth_squared)
         if np.any(~np.isfinite(result)) or np.any(0.0 >= result):
@@ -782,7 +789,7 @@ class BiHalofit:
                 window=2,
                 logk_min=np.log(1.0e-4),
                 count=self.slope_nodes,
-                tail=False,
+                tail=True,
             )
             sigma8z = np.sqrt(
                 self._variance(
