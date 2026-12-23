@@ -24,6 +24,15 @@ void C_gg_cross_tomo_ells(
 #include <complex.h>
 #include <fftw3.h>
 
+int nonlimber_ell_runs(
+    const double* ells,
+    const int nell,
+    const int first,
+    const int cap,
+    const int block,
+    int* runs
+  );
+
 // ---------------------------------------------------------------------------
 // Configuration for one radial component in the FFTLog non-Limber calculation.
 //

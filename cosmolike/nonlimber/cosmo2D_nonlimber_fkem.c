@@ -793,35 +793,9 @@ void C_gg_tomo_ells(
     log_fatal("invalid non-Limber multipole cap = %d", LNL);
     exit(1);
   }
-  int* need = (int*) malloc1d_int(LNL);
-  for (int l=0; l<LNL; l++) {
-    need[l] = 0;
-  }
-  for (int i=0; i<nell; i++) {
-    if (ells[i] >= 1.0 && ells[i] < LNL - 1.0) {
-      const int l0 = (int) floor(ells[i]);
-      need[l0] = 1;
-      need[l0 + 1] = 1;
-    }
-  }
   int* runs = (int*) malloc1d_int(2*LNL);
-  int nruns = 0;
-  for (int l=0; l<LNL; l++) {
-    if (!need[l]) {
-      continue;
-    }
-    if (nruns > 0 && runs[2*nruns-1] == l &&
-        runs[2*nruns-1] - runs[2*nruns-2] < BLOCK) {
-      runs[2*nruns-1] = l + 1;  // extends the open run
-    }
-    else {
-      runs[2*nruns]   = l;
-      runs[2*nruns+1] = l + 1;
-      nruns++;
-    }
-  }
+  const int nruns = nonlimber_ell_runs(ells, nell, 1, LNL, BLOCK, runs);
   if (0 == nruns) {
-    free(need);
     free(runs);
     return;
   }
@@ -838,14 +812,18 @@ void C_gg_tomo_ells(
         // (tol = 0: no bin freezes, LMAX[nz] = LMAX_NOLIMBER)
         const double d0 = (l0 < LMAX[nz]) ?
           Cnl[nz][l0] - CLnl[nz][l0] : 0.0;
-        const double d1 = (l0 + 1 < LMAX[nz]) ?
-          Cnl[nz][l0 + 1] - CLnl[nz][l0 + 1] : 0.0;
-        out[nz][i] += (1.0 - t)*d0 + t*d1;
+        if (t > 0.0) {
+          const double d1 = (l0 + 1 < LMAX[nz]) ?
+            Cnl[nz][l0 + 1] - CLnl[nz][l0 + 1] : 0.0;
+          out[nz][i] += (1.0 - t)*d0 + t*d1;
+        }
+        else {
+          out[nz][i] += d0;
+        }
       }
     }
   }
   free((void*) Cnl);
-  free(need);
   free(runs);
 }
 
@@ -1606,35 +1584,9 @@ void C_gs_tomo_ells(
     log_fatal("invalid non-Limber multipole cap = %d", LNL);
     exit(1);
   }
-  int* need = (int*) malloc1d_int(LNL);
-  for (int l=0; l<LNL; l++) {
-    need[l] = 0;
-  }
-  for (int i=0; i<nell; i++) {
-    if (ells[i] >= 2.0 && ells[i] < LNL - 1.0) {
-      const int l0 = (int) floor(ells[i]);
-      need[l0] = 1;
-      need[l0 + 1] = 1;
-    }
-  }
   int* runs = (int*) malloc1d_int(2*LNL);
-  int nruns = 0;
-  for (int l=0; l<LNL; l++) {
-    if (!need[l]) {
-      continue;
-    }
-    if (nruns > 0 && runs[2*nruns-1] == l &&
-        runs[2*nruns-1] - runs[2*nruns-2] < BLOCK) {
-      runs[2*nruns-1] = l + 1;  // extends the open run
-    }
-    else {
-      runs[2*nruns]   = l;
-      runs[2*nruns+1] = l + 1;
-      nruns++;
-    }
-  }
+  const int nruns = nonlimber_ell_runs(ells, nell, 2, LNL, BLOCK, runs);
   if (0 == nruns) {
-    free(need);
     free(runs);
     return;
   }
@@ -1651,14 +1603,18 @@ void C_gs_tomo_ells(
         // (tol = 0: no pair freezes, LMAX[nz] = LMAX_NOLIMBER)
         const double d0 = (l0 < LMAX[nz]) ?
           Cnl[nz][l0] - CLnl[nz][l0] : 0.0;
-        const double d1 = (l0 + 1 < LMAX[nz]) ?
-          Cnl[nz][l0 + 1] - CLnl[nz][l0 + 1] : 0.0;
-        out[nz][i] += (1.0 - t)*d0 + t*d1;
+        if (t > 0.0) {
+          const double d1 = (l0 + 1 < LMAX[nz]) ?
+            Cnl[nz][l0 + 1] - CLnl[nz][l0 + 1] : 0.0;
+          out[nz][i] += (1.0 - t)*d0 + t*d1;
+        }
+        else {
+          out[nz][i] += d0;
+        }
       }
     }
   }
   free((void*) Cnl);
-  free(need);
   free(runs);
 }
 
@@ -2295,39 +2251,12 @@ static void C_gg_tomo_fkem_pairs_ells(
     log_fatal("invalid non-Limber multipole cap = %d", LNL);
     exit(1);
   }
-  int* need = (int*) malloc1d_int(LNL);
-  for (int l=0; l<LNL; l++) {
-    need[l] = 0;
-  }
-  for (int i=0; i<nell; i++) {
-    if (ells[i] >= 1.0 && ells[i] < LNL - 1.0) {
-      const int l0 = (int) floor(ells[i]);
-      need[l0] = 1;
-      need[l0 + 1] = 1;
-    }
-  }
   int* runs = (int*) malloc1d_int(2*LNL);
-  int nruns = 0;
-  for (int l=0; l<LNL; l++) {
-    if (!need[l]) {
-      continue;
-    }
-    if (nruns > 0 &&
-        runs[2*nruns-1] == l &&
-        runs[2*nruns-1] - runs[2*nruns-2] < BLOCK) {
-      runs[2*nruns-1] = l + 1;  // extends the open run
-    }
-    else {
-      runs[2*nruns]   = l;
-      runs[2*nruns+1] = l + 1;
-      nruns++;
-    }
-  }
+  const int nruns = nonlimber_ell_runs(ells, nell, 1, LNL, BLOCK, runs);
   if (0 == nruns) {
     // no band center below the cap: everything stays Limber, and the
     // pairs get zero corrections
     ggx_stash_store(ells, nell, LNL, npairs, NULL);
-    free(need);
     free(runs);
     return;
   }
@@ -2344,8 +2273,13 @@ static void C_gg_tomo_fkem_pairs_ells(
         const int l0 = (int) floor(ells[i]);
         const double t = ells[i] - l0;
         const double d0 = Cnl[nz][l0] - CLnl[nz][l0];
-        const double d1 = Cnl[nz][l0 + 1] - CLnl[nz][l0 + 1];
-        out[nz][i] += (1.0 - t)*d0 + t*d1;
+        if (t > 0.0) {
+          const double d1 = Cnl[nz][l0 + 1] - CLnl[nz][l0 + 1];
+          out[nz][i] += (1.0 - t)*d0 + t*d1;
+        }
+        else {
+          out[nz][i] += d0;
+        }
       }
     }
   }
@@ -2353,6 +2287,5 @@ static void C_gg_tomo_fkem_pairs_ells(
   ggx_stash_store(ells, nell, LNL, npairs, Clx);
   free((void*) Clx);
   free((void*) Cnl);
-  free(need);
   free(runs);
 }

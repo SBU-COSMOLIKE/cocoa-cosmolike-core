@@ -673,6 +673,32 @@ def test_gg_rsd_toggle_matches_fresh_process(mode, tmp_path):
     assert np.any(cross_on != cross_off)
 
 
+@pytest.mark.parametrize("mode", ["fkem", "svd"])
+def test_integer_multipoles_preserve_recurrence(mode):
+    _rsd_samples(mode)
+    raw.init_adopt_limber_gs(adopt_limber_gs=0)
+    raw.set_nuisance_bias(B1=[1.4, 1.6], B2=[1.2, .9],
+                          B_MAG=[0., 0.], B3nl=[0., 0.], BK=[0., 0.])
+
+    def sample(ell):
+        raw.init_binning_fourier_ells(ells=ell)
+        gg = np.array(raw.C_gg_tomo(l=ell))
+        cross = np.array(raw.C_gg_cross_tomo(l=ell))
+        gs = np.array(raw.C_gs_tomo(l=ell))
+        white, pairs = raw.C_gg_kwindow_white_noise(kmax=.04)
+        if mode == "svd":
+            assert np.any(white != 0.)
+        return gg, cross, gs, white.T.copy(), pairs.T.copy()
+
+    # At cap 32, 30 is the last integer below the interpolation boundary.
+    dense = np.arange(2., 35.)
+    full = sample(dense)
+    sparse = sample(dense[::2])
+    for every, even in zip(full, sparse, strict=True):
+        assert np.isfinite(every).all()
+        np.testing.assert_array_equal(even, every[::2])
+
+
 def test_gg_rsd_validation_and_initial_setup_reset():
     """A value other than 0 or 1 raises ValueError and keeps the switch.
 

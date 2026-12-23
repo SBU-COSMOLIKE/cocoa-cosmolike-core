@@ -2079,9 +2079,7 @@ void C_gg_tomo_lowrank_ells(
   const int BLOCK = 16; // C_cl_tomo_lowrank_core's per-block arrays
   C_gg_tomo_limber_nointerp_ells(ells, nell, NSIZE, out);
 
-  // Step 2: need[l] = 1 exactly where the splice will read dC - the
-  // two integers around each band center. Everything else stays 0 and
-  // is never computed.
+  // Steps 2 and 3: find the required multipoles and group them into runs.
   // Validation: a cap of two or more multipoles, with 2*LNL (the runs
   // array) in int range. need and runs are heap arrays: their size
   // follows the cap.
@@ -2089,49 +2087,14 @@ void C_gg_tomo_lowrank_ells(
     log_fatal("invalid non-Limber multipole cap = %d", LNL);
     exit(1);
   }
-  int* need = (int*) malloc1d_int(LNL);
-  for (int l=0; l<LNL; l++) {
-    need[l] = 0;
-  }
-  for (int i=0; i<nell; i++) {
-    if (ells[i] >= 1.0 && ells[i] < LNL - 1.0) {
-      const int l0 = (int) floor(ells[i]);
-      need[l0] = 1;
-      need[l0 + 1] = 1;
-    }
-  }
-  // Step 3: pack the marked integers into runs - half-open intervals
-  // [runs[2r], runs[2r+1]) of consecutive multipoles, each at most
-  // BLOCK long, the unit the core's convergence blocks process.
-  //
-  // Walking l upward: when l is marked and the last run ends exactly
-  // at l with room to spare, extend that run by one; otherwise open a
-  // new run [l, l+1). Band centers usually sit far apart, so most
-  // runs hold just the two integers of one band center.
   int* runs = (int*) malloc1d_int(2*LNL);
-  int nruns = 0;
-  for (int l=0; l<LNL; l++) {
-    if (!need[l]) {
-      continue;
-    }
-    if (nruns > 0 &&
-        runs[2*nruns-1] == l &&
-        runs[2*nruns-1] - runs[2*nruns-2] < BLOCK) {
-      runs[2*nruns-1] = l + 1;  // extend the open run
-    }
-    else {
-      runs[2*nruns]   = l;
-      runs[2*nruns+1] = l + 1;
-      nruns++;
-    }
-  }
+  const int nruns = nonlimber_ell_runs(ells, nell, 1, LNL, BLOCK, runs);
   if (0 == nruns) {
     // no band center below the cap: everything stays Limber, and the
     // pairs get zero corrections
     if (get_gg_cross_npairs() > 0) {
       ggx_stash_store(ells, nell, LNL, get_gg_cross_npairs(), NULL);
     }
-    free(need);
     free(runs);
     return;
   }
@@ -2158,9 +2121,14 @@ void C_gg_tomo_lowrank_ells(
         // (tol = 0: no bin freezes, LMAX[nz] = lowrank_DD_GG_lmax)
         const double d0 = (l0 < LMAX[nz]) ?
           Cnl[nz][l0] - CLnl[nz][l0] : 0.0;
-        const double d1 = (l0 + 1 < LMAX[nz]) ?
-          Cnl[nz][l0 + 1] - CLnl[nz][l0 + 1] : 0.0;
-        out[nz][i] += (1.0 - t)*d0 + t*d1;
+        if (t > 0.0) {
+          const double d1 = (l0 + 1 < LMAX[nz]) ?
+            Cnl[nz][l0 + 1] - CLnl[nz][l0 + 1] : 0.0;
+          out[nz][i] += (1.0 - t)*d0 + t*d1;
+        }
+        else {
+          out[nz][i] += d0;
+        }
       }
     }
   }
@@ -2172,7 +2140,6 @@ void C_gg_tomo_lowrank_ells(
     free((void*) Clx);
   }
   free((void*) Cnl);
-  free(need);
   free(runs);
 }
 
@@ -2326,13 +2293,21 @@ void C_gg_kwindow_white_noise_ells(
     exit(1);
   }
   int lmax_need = 0;
+  int lmax_lower = 0;
   for (int i=0; i<nell; i++) {
     if (ells[i] >= 1.0 && ells[i] < LNL - 1.0) {
       const int l0 = (int) floor(ells[i]);
       need[l0] = 1;
-      need[l0 + 1] = 1;
-      if (l0 + 1 > lmax_need) {
-        lmax_need = l0 + 1;
+      const double t = ells[i] - (double) l0;
+      const int last = (t > 0.0) ? l0 + 1 : l0;
+      if (t > 0.0) {
+        need[l0 + 1] = 1;
+      }
+      if (l0 > lmax_lower) {
+        lmax_lower = l0;
+      }
+      if (last > lmax_need) {
+        lmax_need = last;
       }
     }
   }
@@ -2363,8 +2338,9 @@ void C_gg_kwindow_white_noise_ells(
   free(need);
   // Bessel orders 0 .. JROWS - 1 are tabulated: the closed form reads
   // j_{l-1}, and on the diagonal a = b also j_{l+1}, so the table goes
-  // one order above the largest multipole needed
-  const int JROWS = lmax_need + 2;
+  // one order above the upper interpolation endpoint. Keep this seed
+  // order even for an integer center, without adding it to the output.
+  const int JROWS = lmax_lower + 3;
 
   // The FPT one-loop tables supply sigma4 and the k range they cover.
   // The Limber sums zero every one-loop entry outside that range,
@@ -2739,7 +2715,13 @@ void C_gg_kwindow_white_noise_ells(
       const int bj = (s < nbins) ? s : gg_cross_j[s - nbins];
       const int l0 = (int) floor(ells[i]);
       const double t = ells[i] - l0;
-      const double NK = (1.0 - t)*dN[s][lidx[l0]] + t*dN[s][lidx[l0 + 1]];
+      double NK;
+      if (t > 0.0) {
+        NK = (1.0 - t)*dN[s][lidx[l0]] + t*dN[s][lidx[l0 + 1]];
+      }
+      else {
+        NK = dN[s][lidx[l0]];
+      }
       // the Limber integrand f_i f_j / chi^2 lives on the overlap of
       // the two trimmed supports, in shared-grid indices
       const int qlo = (q0[bi] > q0[bj]) ? q0[bi] : q0[bj];

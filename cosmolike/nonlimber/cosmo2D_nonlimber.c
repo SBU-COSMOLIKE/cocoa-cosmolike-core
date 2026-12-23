@@ -1451,6 +1451,57 @@ void cfftlog_ells_p2_lowrank(
   return;
 }
 
+// Return half-open runs of multipoles for the FKEM and SVD projections.
+// Each run starts a new two-step gamma recurrence. Keep the integer
+// between two requested orders two apart so their starting values do
+// not change. An isolated integer needs no extra projection.
+int nonlimber_ell_runs(
+    const double* ells,
+    const int nell,
+    const int first,
+    const int cap,
+    const int block,
+    int* runs
+  )
+{
+  enum { unused, upper_endpoint, lower_endpoint };
+  int* need = (int*) malloc1d_int(cap);
+  for (int l=0; l<cap; l++) {
+    need[l] = unused;
+  }
+  for (int i=0; i<nell; i++) {
+    if (ells[i] >= first && ells[i] < cap - 1.0) {
+      const int l0 = (int) floor(ells[i]);
+      const double t = ells[i] - (double) l0;
+      need[l0] = lower_endpoint;
+      if (t > 0.0 && unused == need[l0 + 1]) {
+        need[l0 + 1] = upper_endpoint;
+      }
+    }
+  }
+
+  int nruns = 0;
+  for (int l=first; l<cap; l++) {
+    if (unused == need[l]) {
+      if (l == first || l+1 == cap || lower_endpoint != need[l-1] ||
+          unused == need[l+1]) {
+        continue;
+      }
+    }
+    if (nruns > 0 && runs[2*nruns-1] == l &&
+        runs[2*nruns-1] - runs[2*nruns-2] < block) {
+      runs[2*nruns-1] = l + 1;
+    }
+    else {
+      runs[2*nruns]   = l;
+      runs[2*nruns+1] = l + 1;
+      nruns++;
+    }
+  }
+  free(need);
+  return nruns;
+}
+
 // The cross-pair corrections of one evaluation, stashed between the
 // two Fourier entry points.
 //
@@ -1518,8 +1569,13 @@ void ggx_stash_store(
         const int l0 = (int) floor(ells[i]);
         const double t = ells[i] - l0;
         const double d0 = Clx[n][l0];
-        const double d1 = (l0 + 1 < LNL) ? Clx[n][l0 + 1] : 0.0;
-        ggx_stash[n][i] = (1.0 - t)*d0 + t*d1;
+        if (t > 0.0) {
+          const double d1 = (l0 + 1 < LNL) ? Clx[n][l0 + 1] : 0.0;
+          ggx_stash[n][i] = (1.0 - t)*d0 + t*d1;
+        }
+        else {
+          ggx_stash[n][i] = d0;
+        }
       }
     }
   }
