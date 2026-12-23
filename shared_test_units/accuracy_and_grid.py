@@ -936,12 +936,16 @@ class GridScan:
         if "broad" == bank:
             label = "postprocessing"
             lower_bound, bound_source = mcmc_lower_bound(effect=effect, record=context["record"])
-        selected = select_setting(
-            deltas=deltas,
-            settings=settings,
-            candidates=candidates,
-            lower_bound=lower_bound,
-        )
+        column = deltas[:, settings.index(finer)]
+        stable = np.all(np.isfinite(column) & (column >= 0) & (column < DELTA_CHI2_LIMIT))
+        selected = None
+        if stable:
+            selected = select_setting(
+                deltas=deltas,
+                settings=settings,
+                candidates=candidates,
+                lower_bound=lower_bound,
+            )
         status = 0
         selected_text = NO_SELECTION
         if selected is not None:
@@ -982,7 +986,7 @@ class GridScan:
             if reference == setting:
                 role = "reference"
             if finer == setting:
-                role = "finer reference: the reference's own error, no limit"
+                role = "finer reference: stability check"
             milliseconds = 1000.0 * seconds[:, position]
             time_text = "not timed"
             if np.isfinite(milliseconds).all():
@@ -1000,8 +1004,10 @@ class GridScan:
         column = deltas[:, settings.index(finer)]
         lines.append(f"# reference to finer: {row_name(reference)} against {row_name(finer)}: "
                      f"maximum delta chi2 {column.max():.4g}, median "
-                     f"{np.median(column):.4g}; reported, no limit")
-        if "focused" == bank:
+                     f"{np.median(column):.4g}; require 0 <= delta chi2 < {DELTA_CHI2_LIMIT:g}")
+        if not stable:
+            lines.append("# Unconverged reference. No grid selection is valid.")
+        elif "focused" == bank:
             lines.append(f"{MCMC_PREFIX}{selected_text}")
         else:
             lines.append(f"# selected postprocessing setting: {selected_text}")
@@ -1015,7 +1021,7 @@ class GridScan:
             print(f"      Selected {bank} grid: {len(column)} checked, "
                   f"{len(column) - failed} passed, {failed} failed · maximum "
                   f"Δχ² {maximum_text} (limit {DELTA_CHI2_LIMIT:g})", flush=True)
-        else:
+        elif stable:
             # nothing passes: report the allowed candidate with the smallest
             # largest delta chi2, and the point where that largest value sits
             allowed = candidates[candidates.index(lower_bound):]
@@ -1050,6 +1056,8 @@ class GridScan:
                 [results[index][0][setting] for index in range(len(points))])
         np.savez(Path(record).with_suffix(".npz"), **arrays)
         print(f"record written: {record}", flush=True)
+        if not stable:
+            raise RuntimeError(f"Unconverged reference in {record}. Refine the grid before selection.")
         return status
 
     def install(

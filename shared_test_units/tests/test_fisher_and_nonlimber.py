@@ -3112,5 +3112,69 @@ def test_joint_uses_working_yaml(tmp_path, name, pytestconfig):
     assert child.returncode == 0, child.stdout + child.stderr
 
 
+@pytest.mark.parametrize("method", ["grid", "boost"])
+@pytest.mark.parametrize("difference", [0.10, 0.5, 1., np.nan, np.inf])
+def test_reference_drift_saved_before_selection(tmp_path, method, difference):
+    """A candidate matching the reference cannot rescue an unstable reference."""
+    from functools import partial
+    from types import SimpleNamespace
+
+    from shared_test_units import accuracy_and_grid as grid
+    from shared_test_units import nonlimber_checks as checks
+    from shared_test_units import nonlimber_scans as scans
+
+    record = tmp_path / "scan.txt"
+    inputs = dict(points=[(1, {}), (2, {})], archive="bank", archive_sha256="abc",
+                  bank="focused", held=np.array([False, False]), likelihood="example",
+                  example="example", configuration="case")
+    context = dict(record=str(record), recorded={}, threads=2, size=1)
+    if method == "grid":
+        effect = grid.EFFECTS["pk_z"]
+        settings = [*effect["candidates"], effect["reference"], effect["finer"]]
+    else:
+        settings = [*scans.CANDIDATES, scans.REFERENCE, scans.FINER]
+    results = {}
+    for i in range(2):
+        values = {level: np.zeros(1) for level in settings}
+        if i == 1:
+            values[settings[-1]][0] = difference
+        results[i] = values, dict.fromkeys(settings, 0.)
+
+    precision = np.array([[0.2 if difference == 1. else 1.]])
+
+    def run():
+        if method == "grid":
+            project = SimpleNamespace(TESTS_DIR=str(tmp_path), test_output=str)
+            driver = grid.GridScan(project, {}, "reference check")
+            return driver.summarize(
+                [(results, None, "A/B/A", 3.046)],
+                dict(context, effect="pk_z", settings=settings, bank="focused",
+                     precision=precision, inputs=inputs, family="shear_nla",
+                     camb={}, null_line=None),
+            )
+        scan = SimpleNamespace(
+            DELTA_CHI2_LIMIT=0.2, format_number=checks.format_number,
+            group_statistics=partial(checks.group_statistics, DELTA_CHI2_LIMIT=0.2),
+        )
+        driver = scans.BoostScan(scan, "survey", "unused.py", "reference check")
+        return driver.summarize(
+            [(results, None, "A/B/A", {})], inputs, settings, precision,
+            ({"used": []}, {}, {}), dict(context, camb_physics={}, space="real",
+                                       tolerance_line="tolerance"),
+        )
+
+    if difference == 0.10:
+        assert run() == 0
+        assert "selected MCMC" in record.read_text()
+    else:
+        with pytest.raises(RuntimeError, match="Unconverged reference"):
+            run()
+        assert "Unconverged reference" in record.read_text()
+        assert "selected MCMC" not in record.read_text()
+    if "grid" == method:
+        with np.load(record.with_suffix(".npz")) as measured:
+            np.testing.assert_equal(measured["deltas"][1, -1], difference**2 * precision[0, 0])
+
+
 if "__main__" == __name__:
     raise SystemExit(pytest.main([__file__, *sys.argv[1:]]))

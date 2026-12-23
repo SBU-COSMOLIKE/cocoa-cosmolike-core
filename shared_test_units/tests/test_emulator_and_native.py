@@ -4551,5 +4551,27 @@ def test_invalid_postprocessing_boost(boost):
     assert 1. == controls["accuracyboost"]
 
 
+def test_broad_fallback_preserves_mcmc_floor_and_refuses_unstable_reference():
+    from shared_test_units.native_integration import _native_postprocessing_choice
+
+    # The most accurate candidate is below the required resolution.
+    args = dict(
+        distances=[np.array([[0.21, 0.22], [0.3, 0.6], [0.4, 0.2]])],
+        finer_passes=np.zeros(3, dtype=bool), tolerance=0.2,
+        candidates=[(0, 1., 1., 1.), (0, 2., 1., 1.), (0, 4., 1., 1.)],
+        floor=(0, 2., 1., 1.), families=["joint"], seeds=[17, 45],
+    )
+    order, passed, eligible, chosen, warnings = _native_postprocessing_choice(
+        **args, reference_stable=True,
+    )
+    assert not passed.any()
+    assert eligible.tolist() == [False, True, True]
+    assert chosen == 2
+    assert warnings[0].startswith("WARNING")
+    assert any("17" in line and "45" in line for line in warnings)
+    with pytest.raises(RuntimeError, match="reference quadrature"):
+        _native_postprocessing_choice(**args, reference_stable=False)
+
+
 if "__main__" == __name__:
     raise SystemExit(pytest.main([__file__, *sys.argv[1:]]))

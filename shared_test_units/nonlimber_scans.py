@@ -2895,7 +2895,7 @@ class ReferenceConvergence:
 CANDIDATES = (1.0, 2.0, 4.0)
 # The reference: twice the grid density of the largest candidate.
 REFERENCE = 8.0
-# The finer reference: reports the error of the reference (no limit).
+# Every bank that evaluates this finer grid checks reference stability.
 FINER = 16.0
 # The samples that evaluate FINER at every point. One boost-16 evaluation
 # costs about 1.8x a boost-8 one (dry run, 5 threads), below the 5x at
@@ -3295,7 +3295,7 @@ class BoostScan:
             if REFERENCE == boost:
                 role = "reference"
             if FINER == boost:
-                role = "finer reference, no limit"
+                role = "finer reference, stability check"
 
             # Each point group contributes a separate max, median, and failure count.
             cells = []
@@ -3425,7 +3425,16 @@ class BoostScan:
                 output_dir=os.path.dirname(context["record"]),
                 example_value=context["production"],
             )
-        selected = self.select_boost(deltas=deltas, boosts=boosts, lower_bound=lower_bound)
+        stable = True
+        if FINER in boosts:
+            column = deltas[:, boosts.index(FINER)]
+            stable = np.all(np.isfinite(column) & (column >= 0)
+                            & (column < self.scan.DELTA_CHI2_LIMIT))
+        selected = None
+        if stable:
+            selected = self.select_boost(
+                deltas=deltas, boosts=boosts, lower_bound=lower_bound,
+            )
         status = 0
         selected_text = "none (no candidate passes at every point)"
         if selected is not None:
@@ -3479,8 +3488,12 @@ class BoostScan:
             column = deltas[:, boosts.index(FINER)]
             footer.append(f"reference to finer: boost {REFERENCE:g} against {FINER:g}: "
                           f"maximum delta chi2 {column.max():.4g}, median "
-                          f"{np.median(column):.4g}; reported, no limit")
-        footer.append(f"selected {label} setting: nonlimber_accuracyboost {selected_text}")
+                          f"{np.median(column):.4g}; require 0 <= delta chi2 "
+                          f"< {self.scan.DELTA_CHI2_LIMIT:g}")
+        if stable:
+            footer.append(f"selected {label} setting: nonlimber_accuracyboost {selected_text}")
+        else:
+            footer.append("Unconverged reference. No boost selection is valid.")
         footer.extend(reference_store.usage_lines(context=store))
         self.write_record(
             header=header,
@@ -3492,6 +3505,10 @@ class BoostScan:
             footer=footer,
             record=context["record"],
         )
+        if not stable:
+            raise RuntimeError(
+                f"Unconverged reference in {context['record']}. Refine the radial grid."
+            )
         return status
 
 

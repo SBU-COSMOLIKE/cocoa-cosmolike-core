@@ -1608,14 +1608,13 @@ def _native_postprocessing_choice(
     of _native_selection_order; timings never enter, so the same table
     always gives the same choice.
 
-      1. A candidate is eligible when it passes the check against the
-         finer reference (finer_passes) and is at least as strict as the
-         floor: no control below the MCMC setting of any tested
+      1. A candidate is eligible when no control falls below the
+         MCMC setting of any tested
          configuration (_native_mcmc_floor). When the reference itself
          moves under refinement, or no candidate is eligible, the
          function stops.
-      2. An eligible candidate passes when Delta chi^2 < tolerance at every eligible
-         point of every family.
+      2. An eligible candidate passes when Delta chi^2 < tolerance against
+         both references at every eligible point of every family.
       3. The choice is the first passing candidate in the cost order.
       4. When no candidate passes, postprocessing must bring down the
          largest error: each eligible candidate gets the score (largest Delta chi^2
@@ -1689,19 +1688,17 @@ def _native_postprocessing_choice(
                 f"Native setting {setting} has {len(setting)} values but the "
                 f"floor {floor} has {len(floor)}: both follow the same keys.")
 
-    # step 1: eligible = passes against the finer reference and reaches
-    # the floor in every control
+    # Step 1 keeps the MCMC floor even if every broad-point test fails.
     eligible = np.zeros(n_candidates, dtype=bool)
     for row in range(n_candidates):
         at_least_floor = _native_at_least_floor(
             setting=candidates[row],
             floor=floor,
         )
-        eligible[row] = bool(finer_passes[row]) and at_least_floor
+        eligible[row] = at_least_floor
     if not np.any(eligible):
         raise RuntimeError(
-            "No candidate both passes the check against the finer reference "
-            f"and reaches the MCMC floor {_native_setting_text(setting=floor)}: "
+            f"No candidate reaches the MCMC floor {_native_setting_text(setting=floor)}: "
             "the measured errors cannot choose a setting. Add stricter "
             "candidates and rerun the check.")
 
@@ -1713,7 +1710,7 @@ def _native_postprocessing_choice(
     for row in range(n_candidates):
         if not eligible[row]:
             continue
-        row_passes = True
+        row_passes = bool(finer_passes[row])
         for family_distances in distances:
             if not np.all(family_distances[row] < tolerance):
                 row_passes = False
@@ -2705,14 +2702,15 @@ def native_integration_suite(
                     seconds[:, column] = times[1:n_candidates + 1]
                     predictions = np.stack(means[1:n_candidates + 1])
                     distances = _native_distances(predictions, means[0], precision)
-                    largest[:, column] = distances[:, eligible].max(axis=1)
-                    eligible_distances.append(distances[:, eligible])
+                    selection_distances = distances[:, eligible]
                     if finer_setting is not None:
                         finer_distances = _native_distances(predictions, means[-1], precision)
                         drift = _native_distances(means[0], means[-1], precision)
-                        # a candidate is eligible only when it also passes
-                        # against the finer reference at every eligible point
-                        finer_passes &= np.all(finer_distances[:, eligible] < u.CHI2_TOLERANCE, axis=1)
+                        # Keep both original tables. The fallback must also
+                        # account for failures seen only against the finer grid.
+                        finer = finer_distances[:, eligible]
+                        finer_passes &= np.all(finer < u.CHI2_TOLERANCE, axis=1)
+                        selection_distances = np.maximum(selection_distances, finer)
                         # the reference must not move under refinement, or no
                         # distance to it measures a numerical error
                         if not np.all(drift[eligible] < u.CHI2_TOLERANCE):
@@ -2732,6 +2730,8 @@ def native_integration_suite(
                             finer_delta_chi2=finer_distances,
                             reference_delta_chi2=drift,
                         )
+                    largest[:, column] = selection_distances.max(axis=1)
+                    eligible_distances.append(selection_distances)
                     # save every measured distance before the pass rule, so a
                     # failed run keeps its numbers
                     _write_family_table(
@@ -2758,7 +2758,7 @@ def native_integration_suite(
             # family, or, when none passes, the eligible candidate with the
             # smallest largest Delta chi^2 (ties: the smaller largest-per-family
             # median, then the earlier candidate), with a warning. Eligible =
-            # passes against the finer reference and reaches mcmc_floor. It
+            # reaches mcmc_floor. Both references enter the pass rule. It
             # stops when the reference is unstable or no candidate is
             # eligible.
             (
@@ -2847,9 +2847,9 @@ def native_integration_suite(
                 "mean CosmoLike time per evaluation after one warm-up, "
                 f"{_native_time_note(u)}",
                 "reference time per evaluation [s]: " + " ".join(reference_text),
-                "postprocessing choice: the first eligible candidate (finer check "
-                "passed, no control below the MCMC floor) of the "
-                f"selection order with delta chi2 < {u.CHI2_TOLERANCE:g} at every "
+                "postprocessing choice: the first candidate at or above the "
+                "MCMC floor in the selection order with "
+                f"delta chi2 < {u.CHI2_TOLERANCE:g} against each reference at every "
                 "eligible point of every likelihood; if none passes, the eligible "
                 "candidate with the smallest largest delta chi2 over every "
                 "likelihood (ties: the smaller largest-per-likelihood median, then "
