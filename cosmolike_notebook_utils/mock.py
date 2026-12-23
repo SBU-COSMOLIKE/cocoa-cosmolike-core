@@ -142,10 +142,6 @@ def _validate_controls(survey, theory, settings, threads, mnu, non_linear_emul,
         from pathlib import Path
         if baryon_sims is None or not Path(allsims).is_file():
             raise ValueError("An external allsims file requires a simulation label and an existing file.")
-    if theory == "emulator":
-        raise NotImplementedError(
-            "theory='emulator' requires the companion cocoa-emulators implementation."
-        )
     return int(limber)
 
 
@@ -202,6 +198,16 @@ def _predict(kind, *, survey, theory, settings, threads, mnu, non_linear_emul,
                                  (galaxy_bias_b3nl is not None and np.any(b3 != 0))):
         raise ValueError("Nonzero galaxy_bias_bk or galaxy_bias_b3nl requires nonzero galaxy_bias_b2.")
     resolved = opt.resolve_settings(settings)
+    cosmology = opt.prediction_camb_parameters(resolved)
+    cosmology.pop("wa", None)
+    cosmology.update(omegam=omegam, omegab=omegab, H0=H0, ns=ns,
+                As_1e9=As_1e9, w=w, w0pwa=w0pwa, mnu=mnu,
+                settings=settings, non_linear_emul=non_linear_emul)
+    if theory == "emulator":
+        # Reject out-of-domain points or missing networks before clearing
+        # a native survey. A successful call starts from a fresh survey.
+        run = cl.run_emulator(**cosmology)
+
     opt.prepare_prediction(threads, sample, excluded, edges, settings=resolved)
     raw = cl.raw
     raw.init_adopt_limber_gg(adopt_limber_gg=limber if kind == "C_gg_tomo" else 0)
@@ -214,12 +220,8 @@ def _predict(kind, *, survey, theory, settings, threads, mnu, non_linear_emul,
         raw.init_bias(bias_model=[0, 0, 0, 0, 0, 0])
     if baryon_sims is not None:
         raw.init_baryons_contamination(baryon_sims, allsims)
-    camb = opt.prediction_camb_parameters(resolved)
-    camb.pop("wa", None)
-    camb.update(omegam=omegam, omegab=omegab, H0=H0, ns=ns,
-                As_1e9=As_1e9, w=w, w0pwa=w0pwa, mnu=mnu,
-                settings=settings, non_linear_emul=non_linear_emul)
-    run = cl.run_camb(**camb)
+    if theory == "camb":
+        run = cl.run_camb(**cosmology)
     run = cl.covariance.refine_power_tables(run, refinement=resolved.pk_k_refinement)
     cl.set_cosmology(run)
     raw.set_nuisance_bias(B1=b1, B2=b2, B_MAG=bmag, B3nl=b3, BK=bk)

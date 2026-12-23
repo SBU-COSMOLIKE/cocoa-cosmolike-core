@@ -1448,6 +1448,69 @@ def _build_redshift_grids(
     return z_1D, z_2D, z_camb, z_growth
 
 
+def _power_grid(grids, h, CLAccuracyBoost, AccuracyBoost, len_z_interp_2D):
+    """Return the exact log10 k coordinate and both physical k conventions."""
+    # Preserve the physical-k grid for the default evaluation and shift only
+    # its output coordinate. An explicit grid already uses h/Mpc.
+    #   default : log10_k [1/Mpc] uniform from log10k_min_mpc to
+    #             log10k_max_mpc (-4.99 to 2), with k_base_nodes +
+    #             k_boost_nodes x CLAccuracyBoost x AccuracyBoost nodes
+    #             (1500 at unit boost). CAMB is evaluated at these k, and
+    #             the returned axis is log10_k - log10(h), in h/Mpc.
+    #   explicit: log10k_2D is log10(k [h/Mpc]). CAMB is evaluated at
+    #             k x h in 1/Mpc, and the axis comes back unchanged.
+    log10h = np.log10(h)
+    if grids.log10k_2D is None:
+        node_count = (
+            grids.k_base_nodes + grids.k_boost_nodes*CLAccuracyBoost*AccuracyBoost
+        )
+        if not np.isfinite(node_count) or not 5 <= node_count <= 2**31 - 1:
+            raise ValueError(
+                f"k grid node count {node_count}. Reduce the boost or counts."
+            )
+        if int(node_count) * len_z_interp_2D > 2**31 - 1:
+            raise ValueError(
+                "Power-table size exceeds the native int. Reduce the counts."
+            )
+        log10k_mpc = np.linspace(
+            grids.log10k_min_mpc,
+            grids.log10k_max_mpc,
+            int(node_count),
+        )
+        log10k_interp_2D = log10k_mpc - log10h
+        with np.errstate(over="ignore", under="ignore"):
+            k_grid = np.power(10.0, log10k_mpc)
+    else:
+        log10k_interp_2D = grids.log10k_2D.copy()
+        with np.errstate(over="ignore", under="ignore"):
+            k_grid = np.power(10.0, log10k_interp_2D) * h
+    with np.errstate(over="ignore", under="ignore"):
+        k_grid_hmpc = 10**log10k_interp_2D
+    len_log10k_interp_2D = len(log10k_interp_2D)
+    if len_z_interp_2D * len_log10k_interp_2D > 2**31 - 1:
+        raise ValueError("Power-table size exceeds the native int. Reduce the counts.")
+    for axis in (k_grid, k_grid_hmpc):
+        if (not np.all(np.isfinite(axis)) or np.any(axis <= 0.0)
+                or np.any(np.diff(axis) <= 0.0)):
+            raise ValueError(
+                "log10k_2D produces nonfinite, nonpositive or repeated k nodes. "
+                "Correct the range or spacing."
+            )
+    # Unless a narrow grid is allowed, the axis must cover the default
+    # physical range, 10^-4.99 to 100 1/Mpc, written in h/Mpc for this H0.
+    # The 1e-12 margin absorbs the roundoff of the shift by log10(h).
+    if not grids.allow_narrow_k_range and (
+        log10k_interp_2D[0] > -4.99 - log10h + 1.e-12
+        or log10k_interp_2D[-1] < 2.0 - log10h - 1.e-12
+    ):
+        raise ValueError(
+            f"log10k_2D spans [{log10k_interp_2D[0]}, {log10k_interp_2D[-1]}]. "
+            "Require the default physical-k range from 10^-4.99 to 100 1/Mpc. "
+            "Supply log10(k [h/Mpc]) or set allow_narrow_k_range=True."
+        )
+    return log10k_interp_2D, k_grid, k_grid_hmpc
+
+
 def _compute_camb_cosmology(
     *,
     omegam,
@@ -1694,64 +1757,10 @@ def _compute_camb_cosmology(
     )
     len_z_interp_2D = len(z_interp_2D)
 
-    # Preserve the physical-k grid for the default evaluation and shift only
-    # its output coordinate. An explicit grid already uses h/Mpc.
-    #   default : log10_k [1/Mpc] uniform from log10k_min_mpc to
-    #             log10k_max_mpc (-4.99 to 2), with k_base_nodes +
-    #             k_boost_nodes x CLAccuracyBoost x AccuracyBoost nodes
-    #             (1500 at unit boost). CAMB is evaluated at these k, and
-    #             the returned axis is log10_k - log10(h), in h/Mpc.
-    #   explicit: log10k_2D is log10(k [h/Mpc]). CAMB is evaluated at
-    #             k x h in 1/Mpc, and the axis comes back unchanged.
-    log10h = np.log10(H0/100.)
-    if grids.log10k_2D is None:
-        node_count = (
-            grids.k_base_nodes + grids.k_boost_nodes*CLAccuracyBoost*AccuracyBoost
-        )
-        if not np.isfinite(node_count) or not 5 <= node_count <= 2**31 - 1:
-            raise ValueError(
-                f"k grid node count {node_count}. Reduce the boost or counts."
-            )
-        if int(node_count) * len_z_interp_2D > 2**31 - 1:
-            raise ValueError(
-                "Power-table size exceeds the native int. Reduce the counts."
-            )
-        log10k_mpc = np.linspace(
-            grids.log10k_min_mpc,
-            grids.log10k_max_mpc,
-            int(node_count),
-        )
-        log10k_interp_2D = log10k_mpc - log10h
-        with np.errstate(over="ignore", under="ignore"):
-            k_grid = np.power(10.0, log10k_mpc)
-    else:
-        log10k_interp_2D = grids.log10k_2D.copy()
-        with np.errstate(over="ignore", under="ignore"):
-            k_grid = np.power(10.0, log10k_interp_2D) * h
-    with np.errstate(over="ignore", under="ignore"):
-        k_grid_hmpc = 10**log10k_interp_2D
+    log10k_interp_2D, k_grid, k_grid_hmpc = _power_grid(
+        grids, h, CLAccuracyBoost, AccuracyBoost, len_z_interp_2D,
+    )
     len_log10k_interp_2D = len(log10k_interp_2D)
-    if len_z_interp_2D * len_log10k_interp_2D > 2**31 - 1:
-        raise ValueError("Power-table size exceeds the native int. Reduce the counts.")
-    for axis in (k_grid, k_grid_hmpc):
-        if (not np.all(np.isfinite(axis)) or np.any(axis <= 0.0)
-                or np.any(np.diff(axis) <= 0.0)):
-            raise ValueError(
-                "log10k_2D produces nonfinite, nonpositive or repeated k nodes. "
-                "Correct the range or spacing."
-            )
-    # Unless a narrow grid is allowed, the axis must cover the default
-    # physical range, 10^-4.99 to 100 1/Mpc, written in h/Mpc for this H0.
-    # The 1e-12 margin absorbs the roundoff of the shift by log10(h).
-    if not grids.allow_narrow_k_range and (
-        log10k_interp_2D[0] > -4.99 - log10h + 1.e-12
-        or log10k_interp_2D[-1] < 2.0 - log10h - 1.e-12
-    ):
-        raise ValueError(
-            f"log10k_2D spans [{log10k_interp_2D[0]}, {log10k_interp_2D[-1]}]. "
-            "Require the default physical-k range from 10^-4.99 to 100 1/Mpc. "
-            "Supply log10(k [h/Mpc]) or set allow_narrow_k_range=True."
-        )
     # CAMB extrapolates P(k) beyond its computed range up to extrap_kmax in
     # 1/Mpc. It must cover the last physical k node and growth_k.
     if settings.extrap_kmax is None:

@@ -153,6 +153,8 @@ __all__ = [
     "set_omp_threads",
     "get_camb_cosmology",
     "run_camb",
+    "run_emulator",
+    "get_emulator_cosmology",
     "set_cosmology",
     "CambRun",
     "CambSettings",
@@ -395,6 +397,32 @@ def run_camb(
         _include_unlogged_power=_include_unlogged_power,
         **overrides,
     )
+
+
+def run_emulator(
+    omegam, omegab, H0, ns, As_1e9, w=-1.0, w0pwa=None, mnu=0.06,
+    *, wa=None, settings=None, grids=None, data_dir=None, **overrides,
+):
+    """Compute the ten EMUL2 tables and background values for set_cosmology."""
+    from cosmolike_notebook_utils.emulator_cosmology import run_emulator as compute
+
+    return _call_camb(
+        compute, omegam=omegam, omegab=omegab, H0=H0, ns=ns, As_1e9=As_1e9,
+        w=w, w0pwa=w0pwa, mnu=mnu, wa=wa, settings=_named_camb_settings(settings),
+        grids=grids, data_dir=data_dir, **overrides,
+    )
+
+
+def get_emulator_cosmology(
+    omegam, omegab, H0, ns, As_1e9, w=-1.0, w0pwa=None, mnu=0.06,
+    *, wa=None, settings=None, grids=None, data_dir=None, **overrides,
+):
+    """Return a dictionary of EMUL2 tables for the native cosmology setter."""
+    run = run_emulator(
+        omegam, omegab, H0, ns, As_1e9, w, w0pwa, mnu, wa=wa, settings=settings,
+        grids=grids, data_dir=data_dir, **overrides,
+    )
+    return dict(run.tables)
 
 
 def set_cosmology(run):

@@ -57,8 +57,8 @@ def test_validation_keeps_native_model(call, error):
 def test_emulator_dispatch_slot_preserves_native_model():
     cl.initialize(n_threads=1)
     cl.raw.init_nonlimber_zmax(5.5)
-    with pytest.raises(NotImplementedError, match="cocoa-emulators"):
-        mock.xi(theory="emulator")
+    with pytest.raises(ValueError, match="mnu"):
+        mock.xi(theory="emulator", mnu=0.)
     assert cl.raw.get_nonlimber_zmax() == 5.5
 
 
