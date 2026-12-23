@@ -6,7 +6,7 @@ leave the previous survey, cosmology and thread count available for use.
 How to read this module:
   initialize       = check every setting, then reset the native model
                      (raw.initial_setup) and install the accuracy settings
-                     (raw.init_accuracy_boost).
+                     and projection limits.
   set_omp_threads  = change the OpenMP thread count without a reset.
   _current_requested_threads = read the thread request back from the
       native module, for run_camb and get_camb_cosmology.
@@ -46,6 +46,16 @@ _PROBE_FACTORS = frozenset((
 ))
 # The largest 32-bit C int: the native type of thread and node counts.
 _INT_MAX = 2**31 - 1
+_UNSET = object()
+_NATIVE_FIELDS = frozenset((
+    "internal_accuracyboost", "lmax", "lmax_nonlimber",
+    "nonlimber_accuracyboost", "nonlimber_zmax",
+    "nonlimber_tolerance_gg", "nonlimber_tolerance_gs",
+    "fastpt_refinement",
+)) | _PROBE_FACTORS
+_ACCURACY_KWARGS = frozenset((
+    "accuracy_boost", "integration_accuracy", "internal_accuracyboost",
+)) | _PROBE_FACTORS
 # The last thread request seen from Python, or None without a request.
 # _current_requested_threads refreshes it from the native module, which
 # setters of raw can change directly.
@@ -128,6 +138,31 @@ def _positive_factor(
     return factor
 
 
+def _integer_setting(value, name, minimum, maximum):
+    if isinstance(value, (bool, np.bool_, np.timedelta64)) or not isinstance(
+        value, Integral,
+    ):
+        raise ValueError(f"{name}={value!r} must be an integer in [{minimum}, {maximum}].")
+    result = int(value)
+    if not minimum <= result <= maximum:
+        raise ValueError(f"{name}={result} must be in [{minimum}, {maximum}].")
+    return result
+
+
+def _nonnegative_factor(value, name):
+    if isinstance(value, (bool, np.bool_, np.timedelta64)) or not isinstance(
+        value, Real,
+    ):
+        raise ValueError(f"{name}={value!r} must be finite and nonnegative.")
+    try:
+        result = float(value)
+    except OverflowError as exc:
+        raise ValueError(f"{name}={value!r} must be finite and nonnegative.") from exc
+    if not isfinite(result) or result < 0.0:
+        raise ValueError(f"{name}={result!r} must be finite and nonnegative.")
+    return result
+
+
 def set_omp_threads(n_threads):
     """Set the OpenMP workers for subsequent native calculations in this process.
 
@@ -183,9 +218,10 @@ def _current_requested_threads():
 def initialize(
     n_threads=None,  # OpenMP workers, or keep the current count
     *,
-    accuracy_boost=1.0,  # global sampling factor
-    integration_accuracy=0,  # signed quadrature level
-    **accuracy,  # optional per-probe factors and internal_accuracyboost
+    settings="mcmc",
+    accuracy_boost=_UNSET,
+    integration_accuracy=_UNSET,
+    **accuracy,
 ):
     """Start a new native model after checking the requested resolution.
 
@@ -197,102 +233,103 @@ def initialize(
     Every check below runs before raw.initial_setup, so a request refused
     here leaves the previous model, cosmology and thread count in place.
 
-    Arguments:
-      n_threads            = positive integer, or None to leave the team size
-                             unchanged.
-      accuracy_boost       = global grid multiplier between 1 and 1024, the
-                             range that raw.init_accuracy_boost accepts.
-      integration_accuracy = integer quadrature level from -126 to 126. The
-                             native quadratures read its absolute value, so
-                             -1 and 1 select the same rules. Most rules reach
-                             their 8192-node cap at level 7. The galaxy
-                             cross-bin pair rule grows by 64 nodes per level
-                             and reaches it at 126.
-      accuracy             = optional keywords, each checked before use.
-                             integration_accuracy_<probe> multiplies the
-                             node count of one probe: ss, gs, gg, cg, cc, cs,
-                             n, gk, ks or kk (see _PROBE_FACTORS). The factor
-                             times 8192, the largest unscaled rule, must fit
-                             in a C int. internal_accuracyboost sets the
-                             internal FAST-PT grid fraction before global
-                             scaling. None preserves the native default.
+    ``settings`` selects the Roman real-space ``mcmc``, ``post`` or ``fisher``
+    native controls. Every native control can be overridden by keyword,
+    including per-probe quadrature factors for clusters and CMB. The preset
+    does not select CAMB settings; pass those to run_camb explicitly.
 
-    Raises:
-      TypeError for an unknown setting or ValueError for an invalid size.
+    The global boost lies in [1, 1024] and the signed quadrature level in
+    [-126, 126]. Per-probe factors must keep the largest 8192-node rule in
+    a native signed int. ``internal_accuracyboost=None`` retains the native
+    FAST-PT fraction of a fresh setup. The multipole cap, non-Limber grid,
+    tolerances and FAST-PT refinement are checked against the native guards.
 
-    Side effects:
-      Resets the native model, sets the thread count when n_threads is
-      given, and installs the accuracy settings.
+    ``n_threads`` is a positive integer or None to retain the current count.
+    Unknown controls raise TypeError. Invalid values raise ValueError.
     """
+    from .accuracy import accuracy_settings
+
+    preset = accuracy_settings(settings)
     if n_threads is not None:
         n_threads = _thread_count(n_threads)
-    accuracy_boost = _positive_factor(accuracy_boost, "accuracy_boost")
-    # Refuse bool and np.timedelta64 for the reasons given in _thread_count.
-    invalid_type = isinstance(
-        integration_accuracy, (bool, np.bool_, np.timedelta64),
+    unknown = accuracy.keys() - _NATIVE_FIELDS
+    if unknown:
+        raise TypeError(f"Unknown accuracy control {sorted(unknown)[0]!r}.")
+    if accuracy_boost is not _UNSET:
+        accuracy["accuracy_boost"] = accuracy_boost
+    if integration_accuracy is not _UNSET:
+        accuracy["integration_accuracy"] = integration_accuracy
+    native = {name: getattr(preset, name) for name in (
+        "accuracy_boost", "integration_accuracy", "internal_accuracyboost",
+        "lmax", "lmax_nonlimber", "nonlimber_accuracyboost", "nonlimber_zmax",
+        "nonlimber_tolerance_gg", "nonlimber_tolerance_gs", "fastpt_refinement",
+        "integration_accuracy_ss", "integration_accuracy_gs", "integration_accuracy_gg",
+    )}
+    native.update({name: 1.0 for name in _PROBE_FACTORS - native.keys()})
+    native.update(accuracy)
+
+    native["accuracy_boost"] = _positive_factor(native["accuracy_boost"], "accuracy_boost")
+    if not 1.0 <= native["accuracy_boost"] <= 1024.0:
+        raise ValueError("accuracy_boost must be in [1, 1024].")
+    native["integration_accuracy"] = _integer_setting(
+        native["integration_accuracy"], "integration_accuracy", -126, 126,
     )
-    if invalid_type or not isinstance(integration_accuracy, Integral):
-        raise ValueError(
-            f"integration_accuracy={integration_accuracy!r} is not an integer. "
-            "Supply a signed quadrature level from -126 to 126."
-        )
-    integration_accuracy = int(integration_accuracy)
-    # The bounds of raw.init_accuracy_boost, checked before the reset below.
-    if not 1.0 <= accuracy_boost <= 1024.0 or not -126 <= integration_accuracy <= 126:
-        raise ValueError(
-            f"accuracy_boost={accuracy_boost} or integration_accuracy="
-            f"{integration_accuracy} is out of range. Choose accuracy_boost "
-            "in [1,1024] and integration_accuracy in [-126,126]."
-        )
-    validated_accuracy = {}
-    for name, value in accuracy.items():
-        if name in _PROBE_FACTORS:
-            # The largest unscaled rule has 8192 nodes. Even the scaled
-            # count must fit in the signed integer passed to C.
-            factor = _positive_factor(value, name)
-            if factor > _INT_MAX / 8192.0:
-                raise ValueError(
-                    f"{name}={factor} exceeds {_INT_MAX / 8192.0} per-probe "
-                    "factor. Lower it so the 8192-node rule fits the native int."
-                )
-            validated_accuracy[name] = factor
-        elif "internal_accuracyboost" == name:
-            # raw.init_accuracy_boost reads None as "keep the native default".
-            if value is None:
-                validated_accuracy[name] = None
-                continue
-            factor = _positive_factor(value, name)
-            # Reuse the native size checks, including FFT padding. A fresh
-            # setup has refinement one, regardless of the model being replaced.
-            # The FAST-PT output grid has 1100 + 200 boost nodes, with boost
-            # the whole units of accuracy_boost above one. int() truncates
-            # toward zero like the C cast in raw.init_accuracy_boost, and the
-            # fraction is scaled by accuracy_boost there too.
-            if not raw._valid_fpt_grid(
-                fraction=factor * accuracy_boost,
-                boost=int(accuracy_boost - 1.0),
-                refinement=1,
-            ):
-                raise ValueError(
-                    f"Invalid FAST-PT grid for internal_accuracyboost={value} "
-                    f"and accuracy_boost={accuracy_boost}. Choose a fraction "
-                    "that gives at least three internal nodes and fits the padded FFT."
-                )
-            validated_accuracy[name] = factor
-        else:
-            # Python raises TypeError for an unexpected keyword argument too.
-            raise TypeError(
-                f"Unknown accuracy control {name!r}. Use a supported "
-                "integration_accuracy_<probe> or internal_accuracyboost name."
+    for name in _PROBE_FACTORS:
+        factor = _positive_factor(native[name], name)
+        if factor > _INT_MAX / 8192.0:
+            raise ValueError(f"{name} exceeds the native quadrature node limit.")
+        native[name] = factor
+    internal = native["internal_accuracyboost"]
+    if internal is not None:
+        internal = _positive_factor(internal, "internal_accuracyboost")
+        native["internal_accuracyboost"] = internal
+
+    native["lmax"] = _integer_setting(native["lmax"], "lmax", 32, _INT_MAX - 1)
+    native["lmax_nonlimber"] = _integer_setting(
+        native["lmax_nonlimber"], "lmax_nonlimber", 32, native["lmax"],
+    )
+    native["nonlimber_accuracyboost"] = _positive_factor(
+        native["nonlimber_accuracyboost"], "nonlimber_accuracyboost",
+    )
+    radial_factor = native["nonlimber_accuracyboost"] * native["accuracy_boost"]
+    if not 32.0 / 512.0 <= radial_factor <= 1024.0:
+        raise ValueError("nonlimber_accuracyboost * accuracy_boost gives an invalid grid size.")
+    native["nonlimber_zmax"] = _positive_factor(native["nonlimber_zmax"], "nonlimber_zmax")
+    if not 4.0 <= native["nonlimber_zmax"] <= 40.0:
+        raise ValueError("nonlimber_zmax must be in [4, 40].")
+    for name in ("nonlimber_tolerance_gg", "nonlimber_tolerance_gs"):
+        native[name] = _nonnegative_factor(native[name], name)
+    native["fastpt_refinement"] = _integer_setting(
+        native["fastpt_refinement"], "fastpt_refinement", 1, 16,
+    )
+    fraction = (0.5 if internal is None else internal) * native["accuracy_boost"]
+    # The global boost installs the unrefined grid first. Validate that
+    # intermediate state too, before clearing the caller's active model.
+    for refinement in {1, native["fastpt_refinement"]}:
+        if not raw._valid_fpt_grid(
+            fraction=fraction,
+            boost=int(native["accuracy_boost"] - 1.0),
+            refinement=refinement,
+        ):
+            raise ValueError(
+                f"Invalid FAST-PT grid at refinement {refinement}. "
+                "Check the global boost and internal fraction."
             )
 
-    # Every check has passed. From here on the previous model is replaced.
     raw.initial_setup()
+    raw.init_accuracy_boost(
+        **{name: native[name] for name in _ACCURACY_KWARGS},
+    )
+    # A fresh setup has a cap of 150; lower it first for a smaller lmax.
+    if native["lmax"] < 150:
+        raw.init_lmax_nonlimber(native["lmax_nonlimber"])
+    raw.init_ntable_lmax(native["lmax"])
+    raw.init_lmax_nonlimber(native["lmax_nonlimber"])
+    raw.init_nonlimber_accuracy_boost(native["nonlimber_accuracyboost"])
+    raw.init_nonlimber_zmax(native["nonlimber_zmax"])
+    raw.init_nonlimber_tolerance(
+        native["nonlimber_tolerance_gg"], native["nonlimber_tolerance_gs"],
+    )
+    raw.init_fastpt_refinement(native["fastpt_refinement"])
     if n_threads is not None:
         set_omp_threads(n_threads)
-    # ** passes each validated entry as a keyword argument.
-    raw.init_accuracy_boost(
-        accuracy_boost=accuracy_boost,
-        integration_accuracy=integration_accuracy,
-        **validated_accuracy,
-    )

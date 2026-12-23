@@ -60,6 +60,9 @@ Plots:
                       Fisher 1 and 2 sigma contours against the walls of
                       a flat prior (boxes and linear walls such as
                       w0 + wa), the excluded region shaded
+  sample_truncated_fisher
+                      full-space Fisher draws inside boxes and other cuts,
+                      with selected or derived columns for GetDist
 
 Dictionary-based forecasts (parameters by name; their section comment
 introduces them):
@@ -68,6 +71,8 @@ introduces them):
   shear_calibration_derivatives
                       exact derivatives with respect to the shear
                       calibrations m_i, with no new prediction
+  shear_calibration_derivatives_3x2pt
+                      exact calibration derivatives on labeled optical rows
   differentiate       five-point derivatives at the steps h and h/2
   hartlap_factor      debias the inverse of a simulated covariance
   fisher_matrix       F from derivatives and a covariance or precision
@@ -1349,6 +1354,7 @@ def _draws_inside_boxes(
     mean,  # fiducial values in the retained coordinates
     boxes,  # retained column -> (lower, upper)
     wanted=10000,  # minimum number of independent samples
+    max_batches=2000,  # bound proposal work for callers with extra cuts
 ):
     """Draw independent Fisher Gaussian samples inside every selected box.
 
@@ -1411,7 +1417,7 @@ def _draws_inside_boxes(
     max_log = 0.125 * np.sum(extra * widths**2)
     kept = []
     count = 0
-    for _ in range(2000):
+    for _ in range(max_batches):
         draws = proposal_mean + rng.normal(size=(40000, len(indices))) @ factor.T
         inside = np.ones(len(draws), dtype=bool)
         for column, (low, high) in boxes.items():
@@ -1430,6 +1436,191 @@ def _draws_inside_boxes(
         f"plot_Fisher accepted only {count} of {wanted} required draws. "
         "Check the fiducial point and its prior bounds."
     )
+
+
+def sample_truncated_fisher(
+    fisher,  # full Fisher matrix [nparameter, nparameter]
+    center,  # fiducial parameters [nparameter]
+    names,  # full parameter names in Fisher order
+    boxes,  # name -> (lower, upper) hard prior
+    *,
+    constraints=(),  # functions of named sample columns -> Boolean row mask
+    derived=None,  # derived name -> function of named sample columns
+    show=None,  # original or derived names to retain for plotting
+    seed=0,  # NumPy random seed
+    min_kept=10000,  # required number of independent retained points
+    as_getdist=False,  # also construct a GetDist MCSamples object
+):
+    """Sample a Fisher Gaussian after cuts on its full parameter space.
+
+    The exact tilted proposal in _draws_inside_boxes imposes every box
+    before any coordinates are hidden. Further constraints reject rows of
+    that same joint sample. Derived columns are evaluated after the cuts,
+    so a triangle of shown parameters includes the effect of nuisance
+    priors even when nuisance columns are absent from the plot.
+
+    Arguments:
+      fisher = positive definite full precision matrix [nparameter, nparameter].
+      center = finite fiducial parameter vector [nparameter].
+      names = unique full parameter names in Fisher column order.
+      boxes = mapping of full names to finite increasing (lower, upper) bounds.
+      constraints = callables receiving {name: sample column}; each returns a
+          Boolean mask [nsample], such as an emulator support cut.
+      derived = mapping of new names to callables receiving the same columns;
+          each returns a finite numerical column [nsample].
+      show = ordered original or derived names; None selects all columns.
+      seed = seed for an independent NumPy random generator.
+      min_kept = required count, from 1 to 20000, returned without weights.
+      as_getdist = include a GetDist MCSamples object under "getdist" when True.
+
+    Returns:
+      Dictionary with "samples" [min_kept, nparameter], "shown_samples"
+      [min_kept, nshow], "shown_names", and "ranges". The ranges mapping
+      uses GetDist's names and passes hard bounds to its KDE when requested.
+
+    Raises:
+      ValueError for malformed inputs or fewer than min_kept surviving
+      the bounded proposal work; TypeError for a non-callable cut.
+    """
+    fisher = symmetric_matrix(fisher, name="forecast Fisher", positive=True)
+    center = np.asarray(center, dtype=float)
+    names = _name_list(names, "names")
+    if (1 != center.ndim or center.shape != (len(fisher),)
+            or not np.all(np.isfinite(center))):
+        raise ValueError(
+            f"Forecast center has shape {center.shape}; supply one finite "
+            "value per Fisher parameter."
+        )
+    if (len(names) != len(fisher)
+            or any(not isinstance(name, str) or not name for name in names)
+            or len(set(names)) != len(names)):
+        raise ValueError(
+            "Forecast names must be unique nonempty strings, one per "
+            "Fisher parameter; supply them in Fisher order."
+        )
+    if (isinstance(min_kept, (bool, np.bool_))
+            or not isinstance(min_kept, (int, np.integer))
+            or not 1 <= min_kept <= 20000):
+        raise ValueError(
+            f"min_kept={min_kept!r}; choose an integer from 1 to 20000 "
+            "to bound forecast sample storage."
+        )
+    if boxes is None:
+        boxes = {}
+    if not hasattr(boxes, "items"):
+        raise ValueError("Forecast boxes must map parameter names to bounds.")
+    box_indices = {}
+    ranges = {}
+    for name, bounds in boxes.items():
+        if name not in names:
+            raise ValueError(
+                f"Forecast box name {name!r} is absent from names; "
+                "use a full Fisher parameter name."
+            )
+        values = np.asarray(bounds, dtype=float)
+        if (values.shape != (2,) or not np.all(np.isfinite(values))
+                or not values[0] < values[1]):
+            raise ValueError(
+                f"Forecast box {name!r}={bounds!r} must have two finite "
+                "increasing bounds; correct the prior."
+            )
+        box_indices[names.index(name)] = (float(values[0]), float(values[1]))
+    if derived is None:
+        derived = {}
+    if not hasattr(derived, "items"):
+        raise ValueError("Forecast derived must map new names to functions.")
+    for name, function in derived.items():
+        if name in names or not isinstance(name, str) or not name:
+            raise ValueError(
+                f"Derived name {name!r} must be a new nonempty name; "
+                "rename the derived column."
+            )
+        if not callable(function):
+            raise TypeError(f"Derived column {name!r} needs a callable function.")
+    constraints = tuple(constraints)
+    for function in constraints:
+        if not callable(function):
+            raise TypeError("Every forecast constraint must be callable.")
+    all_names = names + list(derived)
+    if show is None:
+        show = all_names
+    else:
+        show = _name_list(show, "show")
+    if (not show or any(not isinstance(name, str) for name in show)
+            or len(set(show)) != len(show)):
+        raise ValueError("Forecast show must contain distinct column names.")
+    for name in show:
+        if name not in all_names:
+            raise ValueError(
+                f"Shown column {name!r} is absent; choose a Fisher or "
+                "derived parameter name."
+            )
+        if name in boxes:
+            ranges[name] = list(box_indices[names.index(name)])
+
+    rng = np.random.default_rng(seed)
+    kept = []
+    count = 0
+    # Ten batches cap work when a nonlinear cut has almost no support.
+    for _ in range(10):
+        trial = _draws_inside_boxes(
+            rng=rng,
+            fisher=fisher,
+            indices=list(range(len(names))),
+            mean=center,
+            boxes=box_indices,
+            wanted=min_kept,
+            max_batches=10,
+        )
+        columns = {}
+        for index, name in enumerate(names):
+            columns[name] = trial[:, index]
+        accepted = np.ones(len(trial), dtype=bool)
+        for function in constraints:
+            result = np.asarray(function(columns))
+            if result.shape != (len(trial),) or result.dtype != np.dtype(bool):
+                raise ValueError(
+                    f"Forecast constraint returned shape {result.shape} and "
+                    f"dtype {result.dtype}; return one Boolean per sample."
+                )
+            accepted &= result
+        if np.any(accepted):
+            kept.append(trial[accepted])
+            count += int(np.count_nonzero(accepted))
+        if count >= min_kept:
+            break
+    if count < min_kept:
+        raise ValueError(
+            f"Only {count} forecast samples survived the full-space prior "
+            f"cuts; min_kept={min_kept}. Check the bounds and constraints."
+        )
+    samples = np.concatenate(kept, axis=0)[:min_kept]
+    columns = {}
+    for index, name in enumerate(names):
+        columns[name] = samples[:, index]
+    for name, function in derived.items():
+        values = np.asarray(function(columns), dtype=float)
+        if values.shape != (len(samples),) or not np.all(np.isfinite(values)):
+            raise ValueError(
+                f"Derived column {name!r} has shape {values.shape}; "
+                "return one finite value per sample."
+            )
+        columns[name] = values
+    shown_samples = np.column_stack([columns[name] for name in show])
+    output = {
+        "samples": samples,
+        "shown_samples": shown_samples,
+        "shown_names": list(show),
+        "ranges": ranges,
+    }
+    if as_getdist:
+        from getdist.mcsamples import MCSamples
+        output["getdist"] = MCSamples(
+            samples=shown_samples,
+            names=list(show),
+            ranges=ranges,
+        )
+    return output
 
 
 def _name_list(
@@ -2735,6 +2926,104 @@ def shear_calibration_derivatives(
             # Adding both legs also gives the factor two for an auto-pair.
             derivatives[rows, first] += vector[rows] / (1.0 + calibration[first])
             derivatives[rows, second] += vector[rows] / (1.0 + calibration[second])
+    return derivatives
+
+
+def shear_calibration_derivatives_3x2pt(
+    vector,  # calibrated and masked data vector [ndata]
+    calibration,  # fiducial source-bin m_i [nsource]
+    probe,  # observable name for each data-vector entry [ndata]
+    bins,  # two local bins or global field IDs per entry [ndata, 2]
+    *,
+    source_offset=0,  # first source field ID in bins
+):
+    """Differentiate optical 3x2pt shear calibration without model calls.
+
+    Each cosmic-shear row has two calibrated source legs and each
+    galaxy-shear or kappa-shear row has one. Differentiating an already
+    calibrated row divides by its own (1+m_i) factor per matching leg.
+    Clustering, galaxy-kappa, kappa-kappa, cluster and count rows have
+    zero derivatives here. Cluster-shear Y rows need their own operator
+    treatment and are outside this optical subset.
+
+    Arguments:
+      vector = finite calibrated data vector [ndata], masked rows set to zero.
+      calibration = finite m_i [nsource], with every 1+m_i nonzero.
+      probe = one label per entry: xi_plus, xi_minus or EE for shear;
+          gamma_t, gamma_t_gs or gE for galaxy-shear; ks for kappa-shear.
+          All other labels give zero derivatives.
+      bins = pair of field/bin IDs per entry [ndata, 2]. The source is
+          both IDs for shear and the second ID for galaxy/kappa-shear.
+      source_offset = global field ID of the first source bin. Use zero
+          for optical archives with local bins, and lens-plus-cluster count
+          for cluster layouts with global field IDs.
+
+    Returns:
+      float64 [ndata, nsource], where column i is d(vector)/dm_i.
+
+    Raises:
+      ValueError for mismatched shapes, nonfinite values, zero 1+m_i,
+      or a shear row whose source bin is outside calibration.
+    """
+    vector = np.asarray(vector, dtype=float)
+    calibration = np.asarray(calibration, dtype=float)
+    probe = np.asarray(probe)
+    bins = np.asarray(bins)
+    if (1 != vector.ndim or 1 != calibration.ndim or not len(calibration)
+            or not np.all(np.isfinite(vector))
+            or not np.all(np.isfinite(calibration))
+            or np.any(0.0 == 1.0 + calibration)):
+        raise ValueError(
+            "3x2pt shear derivatives need finite 1D vectors and nonzero 1+m_i."
+        )
+    if probe.shape != vector.shape or bins.shape != (len(vector), 2):
+        raise ValueError(
+            f"3x2pt probe shape {probe.shape} and bins shape {bins.shape} "
+            f"must match vector length {len(vector)}; supply one row label "
+            "and two bin IDs per entry."
+        )
+    if (isinstance(source_offset, (bool, np.bool_))
+            or not isinstance(source_offset, (int, np.integer))
+            or 0 > source_offset):
+        raise ValueError(
+            f"source_offset={source_offset!r} must be a nonnegative "
+            "integer first source field ID."
+        )
+    shear = np.isin(probe, ("xi_plus", "xi_minus", "EE"))
+    single = np.isin(probe, ("gamma_t", "gamma_t_gs", "gE", "ks"))
+    active = shear | single
+    active_bins = bins[active]
+    try:
+        active_bins = np.asarray(active_bins, dtype=float)
+    except (TypeError, ValueError) as error:
+        raise ValueError("Shear row bin IDs must be finite integers.") from error
+    if (not np.all(np.isfinite(active_bins))
+            or not np.all(active_bins == np.floor(active_bins))):
+        raise ValueError("Shear row bin IDs must be finite integers.")
+    local_bins = active_bins.astype(int) - source_offset
+    shear_rows = shear[active]
+    if (np.any(local_bins[:, 1] < 0)
+            or np.any(local_bins[:, 1] >= len(calibration))
+            or np.any(local_bins[shear_rows, 0] < 0)
+            or np.any(local_bins[shear_rows, 0] >= len(calibration))):
+        raise ValueError(
+            f"Shear row source bins must lie from {source_offset} to "
+            f"{source_offset + len(calibration) - 1}; correct bins or "
+            "source_offset."
+        )
+    derivatives = np.zeros((len(vector), len(calibration)))
+    active_rows = np.flatnonzero(active)
+    # Each matching source leg contributes calibrated value/(1+m_i),
+    # including both legs of an auto-pair.
+    second = local_bins[:, 1]
+    derivatives[active_rows, second] += (
+        vector[active_rows] / (1.0 + calibration[second])
+    )
+    first = local_bins[shear_rows, 0]
+    first_rows = active_rows[shear_rows]
+    derivatives[first_rows, first] += (
+        vector[first_rows] / (1.0 + calibration[first])
+    )
     return derivatives
 
 

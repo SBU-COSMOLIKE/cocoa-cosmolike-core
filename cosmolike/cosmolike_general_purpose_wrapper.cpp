@@ -243,6 +243,14 @@ PYBIND11_MODULE(_cosmolike_core, target)
     }
     ci::init_nonlimber_accuracy_boost(x);
   }, py::arg("nonlimber_boost"));
+  m.mutate("init_fastpt_refinement", [](int refinement) {
+    if (refinement < 1 || refinement > 16 ||
+        !ci::valid_fpt_grid(Ntable.FPT_internal_accuracy_boost,
+                            Ntable.FPTboost, refinement)) {
+      throw py::value_error("Invalid FAST-PT refinement or grid size");
+    }
+    ci::init_fastpt_refinement(refinement);
+  }, py::arg("refinement"));
   m.mutate("init_cosmo_runmode", &ci::init_cosmo_runmode, py::arg("is_linear"));
   m.mutate("set_cosmology", &set_cosmology,
         "Install flat-universe CAMB tables. Use log10(k in h/Mpc), ln(P in (Mpc/h)^3), "

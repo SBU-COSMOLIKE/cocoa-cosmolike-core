@@ -93,6 +93,7 @@ from cosmolike_notebook_utils.camb_cosmology import (
     get_camb_cosmology as _get_camb_tables,
     run_camb as _run_camb,
 )
+from .accuracy import ACCURACY_SETTINGS, AccuracySettings, accuracy_settings, camb_settings
 
 
 def _load_extension():
@@ -155,8 +156,24 @@ __all__ = [
     "set_cosmology",
     "CambRun",
     "CambSettings",
+    "AccuracySettings",
+    "ACCURACY_SETTINGS",
+    "accuracy_settings",
+    "camb_settings",
     "TableGrids",
 ]
+
+
+def _named_camb_settings(settings):
+    """Resolve a named setting while retaining CAMB's ordinary default path."""
+    if isinstance(settings, str):
+        return camb_settings(settings)
+    if settings is None or isinstance(settings, CambSettings):
+        return settings
+    raise TypeError(
+        f"settings={settings!r}. Supply None, a CambSettings instance, "
+        f"or one of {tuple(ACCURACY_SETTINGS)}."
+    )
 
 
 def _call_camb(
@@ -238,7 +255,8 @@ def get_camb_cosmology(
                         nor w0pwa selects constant w. Giving both requires
                         w0pwa = w + wa within 1e-12.
 
-      settings        = CambSettings, or None for its defaults.
+      settings        = CambSettings, a named accuracy setting, or None for
+                        the ordinary CambSettings defaults.
       grids           = TableGrids, or None for its defaults.
       overrides       = any CambSettings or TableGrids field by name, such
                         as AccuracyBoost=1.3. It replaces that field.
@@ -283,7 +301,7 @@ def get_camb_cosmology(
         w0pwa=w0pwa,
         mnu=mnu,
         wa=wa,
-        settings=settings,
+        settings=_named_camb_settings(settings),
         grids=grids,
         accuracy_record=accuracy_record,
         boost=boost,
@@ -367,7 +385,7 @@ def run_camb(
         w0pwa=w0pwa,
         mnu=mnu,
         wa=wa,
-        settings=settings,
+        settings=_named_camb_settings(settings),
         grids=grids,
         accuracy_record=accuracy_record,
         boost=boost,
