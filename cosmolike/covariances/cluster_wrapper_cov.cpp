@@ -479,6 +479,9 @@ py::dict covariance_cluster_nonlimber_cpp(
   // Declaring the number of bins need not install the matching n(z).
   standalone::source();
   standalone::lens();
+  if (!(cluster.mor[2] > 0.0)) {
+    throw std::runtime_error("Call set_nuisance_cluster_mor with positive scatter first");
+  }
 #endif
 
   // The separable field D(a) delta(k,1) excludes massive neutrinos, and

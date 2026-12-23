@@ -622,6 +622,114 @@ def test_reader_change_requires_replacement_histogram(bins, sample):
     cl.initialize(1)
 
 
+def _setup_cluster_pair_model(pairs, *, install_mor=True):
+    """Install real optical and cluster tables for the pair-map checks."""
+    lens, _, _ = y1.setup_lsst_y1_analytic(
+        y1.FIDUCIAL_COSMOLOGY, n_threads=1, power_refinement=1,
+    )
+    raw.init_probes_cluster("cg")
+    raw.init_binning(2, 2., 250.)
+    raw.init_cluster_model(
+        mor_model=0, kernel_mode=1, selection_model=0, ytransform=0,
+        include_ia=0, magnification=0.,
+    )
+    raw.init_cluster_richness_bins(lambda_min=[20.], lambda_max=[30.])
+    cluster_nz = np.column_stack((lens[:, 0], lens[:, 1:4]))
+    raw.set_cluster_zdist(
+        nofz=cluster_nz, zbin_min=[.2, .4, .6],
+        zbin_max=[.4, .6, .8], zmid_convention=1,
+    )
+    raw.init_cluster_pairs(cg_lens_bin=pairs)
+    if install_mor:
+        raw.set_nuisance_cluster_mor(MOR=[4.26, .943, .15, .207])
+    return lens
+
+
+def test_reset_cache_preserves_survey_and_cluster_pairs():
+    _setup_cluster_pair_model([0, -1, 2])
+    pairs = raw.get_cg_redshift_bins()
+    cluster_signal = raw.C_cg_tomo_limber([80.])
+    shear_signal = raw.C_ss_tomo_limber([80.])[0]
+    assert np.any(cluster_signal > 0.)
+
+    raw.reset_cache()
+    np.testing.assert_array_equal(raw.get_cg_redshift_bins(), pairs)
+    np.testing.assert_array_equal(raw.C_cg_tomo_limber([80.]), cluster_signal)
+    np.testing.assert_array_equal(raw.C_ss_tomo_limber([80.])[0], shear_signal)
+    raw.init_cluster_pairs([-1, -1, -1])
+    with pytest.raises(RuntimeError, match="init_cluster_pairs"):
+        raw.C_cg_tomo_limber([80.])
+
+
+@pytest.mark.parametrize("pairs", ([0, 3, 4], [2, 3, 4]))
+def test_cluster_galaxy_rejects_shrunk_lens_bins(pairs):
+    lens = _setup_cluster_pair_model(pairs)
+    raw.init_lens_sample_size(2)
+    raw.set_lens_sample(lens[:, :3])
+    raw.init_ntomo_powerspectra()
+    for name, options in (("C_cg_tomo_limber", {"l": [80.]}),
+                          ("w_cg_tomo", {"limber": 1})):
+        with pytest.raises(RuntimeError, match="init_cluster_pairs"):
+            getattr(raw, name)(**options)
+
+
+def test_threepcf_shear_rows_checks_samples_and_ia():
+    _, sources, _ = y1.setup_lsst_y1_analytic(
+        y1.FIDUCIAL_COSMOLOGY, n_threads=1, power_refinement=1,
+    )
+    ell = np.array([80.])
+    pairs = np.array([[0, 0]], dtype=np.int32)
+    raw.init_source_sample_size(4)
+    with pytest.raises(RuntimeError, match="source redshift sample"):
+        raw.C_gg_tomo_limber(ell)
+    with pytest.raises(RuntimeError, match="source redshift sample"):
+        raw.threepcf.shear_power_rows(ell, pairs)
+    raw.set_source_sample(sources[:, :5])
+    with pytest.raises(RuntimeError, match="Initialize tomographic power spectra"):
+        raw.threepcf.shear_power_rows(ell, pairs)
+    raw.init_ntomo_powerspectra()
+
+    raw.init_IA(ia_model=1, ia_redshift_evolution=0, ia_code=1)
+    with pytest.raises(RuntimeError, match="IA FAST-PT"):
+        raw.threepcf.shear_power_rows(ell, pairs)
+    raw.init_IA(ia_model=0, ia_redshift_evolution=3, ia_code=0)
+    raw.init_include_halo_IA(1)
+    with pytest.raises(RuntimeError, match="halo-model IA"):
+        raw.threepcf.shear_power_rows(ell, pairs)
+    raw.init_IA(ia_model=1, ia_redshift_evolution=0, ia_code=0)
+    with pytest.raises(ValueError, match="requires NLA"):
+        raw.threepcf.shear_power_rows(ell, pairs)
+    raw.init_include_halo_IA(0)
+    raw.init_IA(ia_model=0, ia_redshift_evolution=3, ia_code=0)
+    restored = raw.threepcf.shear_power_rows(ell, pairs)[0]
+    np.testing.assert_array_equal(restored[0], raw.C_ss_tomo_limber(ell)[0][:, 0, 0])
+
+
+def test_cluster_covariance_requires_mass_observable_relation():
+    _setup_cluster_pair_model([0, 1, 2], install_mor=False)
+    with pytest.raises(RuntimeError, match="set_nuisance_cluster_mor"):
+        raw.covariance_cluster_nonlimber(
+            a_edges=[.5, .7, .99], nquad=64, nwindow=8,
+            include_rsd=False, nonlimber_lmax=3, nonlimber_nchi=65,
+            nonlimber_chi_min=1.e-6,
+        )
+
+
+def test_more_than_twenty_tomographic_bins():
+    cl.initialize(1)
+    raw.init_probes("3x2pt")
+    raw.init_photoz_conventions(1, 1)
+    z = np.linspace(.01, 2., 300)
+    density = z**2 * np.exp(-z/.4)
+    sample = np.column_stack([z] + [density]*24)
+    raw.init_lens_sample_size(24)
+    raw.init_source_sample_size(24)
+    raw.set_lens_sample(sample)
+    raw.set_source_sample(sample)
+    raw.init_ntomo_powerspectra()
+    assert raw.gs_bins().shape == (24*24, 2)
+
+
 def test_native_spectra_and_reset():
     _, _, tables = y1.setup_lsst_y1_analytic(
         y1.FIDUCIAL_COSMOLOGY, ia_model="TATT", A2=0.4, B_TA=0.7,
@@ -735,7 +843,8 @@ def test_baryons_reject_malformed_library_without_changing_power(tmp_path):
         group = library.create_group("owls_AGN")
         group.create_dataset("zBins", data=[1., 0.]).attrs["Na_bins"] = 2
         group.create_dataset("logkBins", data=[-2., 0.]).attrs["Nk_bins"] = 2
-        group.create_dataset("logPkR/sim2", data=np.full((2, 2), np.log10(0.8)))
+        group.create_dataset("logPkR/sim2", data=np.full((2, 2), np.log10(0.8)),
+                             compression="gzip")
         group.create_dataset("logPkR/sim3", data=np.ones((2, 3)))
     raw.init_baryons_contamination("owls_AGN_T85", str(path))
     k = 2997.92458 * 0.1

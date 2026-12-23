@@ -15,6 +15,9 @@
 #include "threepcf_interface.hpp"
 #include "cosmolike/basics.h"
 #include "cosmolike/cosmo2D_wrapper.hpp"
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+#include "cosmolike/standalone_checks.hpp"
+#endif
 #include "physics_interface.hpp"
 #include <map>
 #include "threepcf_wrapper.hpp"
@@ -2301,6 +2304,9 @@ static py::tuple shear_power_rows_3pcf(
       throw py::value_error("Shear multipoles must be finite and positive.");
     }
   }
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  standalone::shear_projection();
+#endif
 
   // One batch call fills every tomographic spectrum; the copies are C
   // order over the axes [ell, bin, bin].

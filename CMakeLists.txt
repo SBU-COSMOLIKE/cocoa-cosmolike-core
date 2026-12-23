@@ -65,7 +65,8 @@ pybind11_add_module(_cosmolike_core MODULE NO_EXTRAS ${core_sources}
   cosmolike/pk_1loop/rept_interface.cpp cosmolike/pk_1loop/rept_wrapper.cpp)
 target_include_directories(_cosmolike_core SYSTEM BEFORE PRIVATE "${carma_build}")
 target_link_libraries(_cosmolike_core PRIVATE core_options cosmolike_dependencies)
-target_compile_definitions(_cosmolike_core PRIVATE COSMOLIKE_STANDALONE_EXCEPTIONS)
+target_compile_definitions(_cosmolike_core PRIVATE COSMOLIKE_STANDALONE_EXCEPTIONS
+  MAX_SIZE_ARRAYS=128)
 
 pybind11_add_module(_native MODULE NO_EXTRAS
   theory/bihalofit/bihalofit_table.c theory/bihalofit/interface.cpp)

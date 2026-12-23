@@ -190,6 +190,12 @@ PYBIND11_MODULE(_cosmolike_core, m)
 {
   m.doc() = "CosmoLike notebook kernels for a single flat cosmology per process.";
   ci::set_blas_single_threaded();
+  m.def("reset_cache", []() {
+    Ntable.random = cosmolike_next_tag();
+    tomo.random_ggl = cosmolike_next_tag();
+    cluster.random_pairs = cosmolike_next_tag();
+  }, "Recompute every cached table at its next use. Keep the model, the "
+     "settings and the FAST-PT tables supplied from Python.");
   m.def("initial_setup", &reset_model, "Reset all cosmology, projection and survey tables.");
   m.def("set_omp_threads", [](int n) {
     if (n <= 0) throw py::value_error("Thread count must be positive");

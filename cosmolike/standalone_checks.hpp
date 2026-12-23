@@ -128,6 +128,10 @@ inline void lens()
     positive(nuisance.photoz[PHOTOZ_LENS][PHOTOZ_STRETCH][i],
              "lens photo-z stretch");
   }
+  // The lens kernels also read the support of a loaded source sample.
+  if (redshift.shear_zdist_table) {
+    source();
+  }
 }
 
 inline void bin(int ni, int nbin)
@@ -186,6 +190,8 @@ inline void hod()
     }
   }
 }
+
+void shear_projection();
 
 inline void projection()
 {

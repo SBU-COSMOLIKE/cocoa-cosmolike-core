@@ -175,6 +175,12 @@ void cluster_galaxy(bool realspace = false)
       throw py::value_error("Cluster-galaxy clustering has no selection term");
     }
   }
+  const int* paired = cluster.cg_lens_bin;
+  const int* end = paired + cluster.zdist_nbin;
+  if (std::any_of(paired, end, [](int lens) { return lens >= redshift.clustering_nbin; }) ||
+      std::all_of(paired, end, [](int lens) { return lens < 0; })) {
+    throw std::runtime_error("Call init_cluster_pairs after the cluster and lens samples");
+  }
   if (realspace) {
     check_theta();
   }

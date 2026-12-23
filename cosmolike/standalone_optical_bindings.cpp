@@ -11,6 +11,8 @@
 namespace py = pybind11;
 namespace cosmolike_interface
 {
+using standalone::shear_projection;
+
 namespace
 {
 void angular_binning()
@@ -77,19 +79,6 @@ void check_limber(bool limber)
 {
   if (!limber && (Ntable.LMAX_NOLIMBER < 2 || Ntable.LMAX_NOLIMBER > INT_MAX/2)) {
     throw py::value_error("Invalid non-Limber multipole cap");
-  }
-}
-
-void shear_projection()
-{
-  standalone::projection();
-  source_pairs();
-  standalone::ia_tables();
-  if (include_halo_IA) {
-    if (nuisance.IA_MODEL != IA_MODEL_NLA) {
-      throw py::value_error("Halo-model IA requires NLA");
-    }
-    check_ia_halo();
   }
 }
 
@@ -202,6 +191,19 @@ py::object positive_scalar_or_vector(py::handle value, const char* name,
   }
   return vector_result(vector(positive_grid(input, name)));
 }
+}
+
+void standalone::shear_projection()
+{
+  standalone::projection();
+  source_pairs();
+  standalone::ia_tables();
+  if (include_halo_IA) {
+    if (nuisance.IA_MODEL != IA_MODEL_NLA) {
+      throw py::value_error("Halo-model IA requires NLA");
+    }
+    check_ia_halo();
+  }
 }
 
 void bind_standalone_optical(py::module_& m)
