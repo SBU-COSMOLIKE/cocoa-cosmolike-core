@@ -2,8 +2,9 @@
 
 CosmoLike Core computes spectra, real-space correlation functions, analytic
 covariances and three-point statistics. The Python package uses the same
-native kernels as Cocoa. Its examples generate analytic redshift distributions
-and run without a survey checkout, data files, Cobaya or `start_cocoa.sh`.
+native kernels as Cocoa. Its examples are scripts in a checkout of the source
+repository. They generate analytic redshift distributions and run without a
+Cocoa project, data files, Cobaya or `start_cocoa.sh`.
 
 ## Install a local wheel
 
@@ -77,16 +78,17 @@ export OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 OMP_DYN
 ```
 
 **Step :two:** Choose how many threads one calculation may use. For
-example, run the installed LSST Y1 spectra calculation with eight
-threads on a machine with eight available cores.
+example, from the root of the source repository, run the LSST Y1
+spectra demonstration with eight threads on a machine with eight
+available cores.
 
 ```bash
-python -m cosmolike_core.examples.lsst_y1_fourier_cl_and_fisher --mode spectra --ia TATT --threads 8
+python python/examples/lsst_y1_fourier_cl_and_fisher.py --mode spectra --ia TATT --threads 8
 ```
 
-The installed examples and the seven survey scripts default to four
-threads. Their `--threads` argument sets the CosmoLike thread count
-even when the shell has a different `OMP_NUM_THREADS` value.
+All nine example scripts default to four threads. Their `--threads`
+argument sets the CosmoLike thread count even when the shell has a
+different `OMP_NUM_THREADS` value.
 
 **In a script or notebook**, start a new model with the desired thread
 count before loading the survey and cosmology.
@@ -104,30 +106,70 @@ model.
 cl.set_omp_threads(4)
 ```
 
-If you use a setup helper such as `setup_lsst_y1_analytic` below,
-pass `n_threads` to the helper because it initializes the model itself.
-When running several processes at once, divide the available cores
-among them. Some operations are serial even with multiple workers.
+A setup function that calls `initialize` itself, such as
+`setup_lsst_y1_analytic` of the LSST Y1 Fourier demonstration, starts a
+new model: pass the thread count to that function. When running
+several processes at once, divide the available cores among them. Some
+operations are serial even with multiple workers.
 
 ## Calculate a shear spectrum
+
+The script below needs only the installed wheel with its `camb` extra.
+It builds five source bins from an analytic redshift distribution,
+computes the matter power spectrum with CAMB and evaluates the Limber
+shear spectra at 40 multipoles. Save it as a file and run it with
+`python`, or paste it into a notebook cell.
 
 ```python
 import numpy as np
 import cosmolike_core as cl
-from cosmolike_core.examples.lsst_y1_fourier_cl_and_fisher import (
-    FIDUCIAL_COSMOLOGY, setup_lsst_y1_analytic,
-)
 
-lens, sources, tables = setup_lsst_y1_analytic(FIDUCIAL_COSMOLOGY, n_threads=4)
+# Start a new native model with four OpenMP threads.
+cl.initialize(n_threads=4)
+raw = cl.raw
+# Cosmic shear alone ("xi") needs only a source sample. Use nonlinear power.
+raw.init_probes(possible_probes="xi")
+raw.init_cosmo_runmode(is_linear=False)
+# Read column zero of each n(z) matrix as sample points (zmid_convention=1)
+# and interpolate linearly between them (interpolation_type=1).
+raw.init_photoz_conventions(interpolation_type=1, zmid_convention=1)
+# Five equal-count source bins of a Smail population, at 700 redshifts.
+sources = cl.analytic_nz.smail_tomographic_nz(
+    z_grid=np.linspace(0.005, 3.5, 700),
+    z0=0.13,
+    alpha=0.78,
+    sigma_z0=0.05,
+    n_equal_bins=5,
+)
+# Declare the number of bins, then pass the matrix [z, n_1(z), ..., n_5(z)].
+raw.init_source_sample_size(5)
+raw.set_source_sample(sources)
+# Set up the bin pairs of the spectra from the source sample above.
+raw.init_ntomo_powerspectra()
+# Flat LCDM (w = -1) with massless neutrinos. H0 is in km/s/Mpc.
+params = dict(omegam=0.3156, omegab=0.0492, H0=67.27)
+tables = cl.get_camb_cosmology(
+    **params,
+    ns=0.9645,
+    As_1e9=2.1,
+    mnu=0.0,
+)
+# CAMB can change the OpenMP state: set the thread count again.
+cl.set_omp_threads(4)
+raw.set_cosmology(**params, **tables)
+# 40 multipoles evenly spaced in log(ell) from 20 to 3000.
 ell = np.geomspace(20, 3000, 40)
-ee, bb = cl.raw.C_ss_tomo_limber(ell)
+ee, bb = raw.C_ss_tomo_limber(ell)
+assert np.isfinite(ee).all() and ee[0, 4, 4] > 0
 print(ell[0], ee[0, 4, 4])
 ```
 
-The entries of `ee` and `bb` have indices `[multipole, source bin, source bin]`.
-Bin indices start at zero. The example uses five bins per sample. Its Smail
-catalogs, density and scale cuts define an illustrative Y1 forecast. They
-do not reproduce a released survey likelihood.
+The script prints the first multipole, 20, and the positive E-mode
+spectrum of the fifth source bin. The entries of `ee` and `bb` have
+indices `[multipole, source bin, source bin]`. Bin indices start at zero.
+The Smail parameters and the cosmology follow the LSST Y1 Fourier
+demonstration. They are illustrative and do not reproduce a released
+survey likelihood.
 
 ### State and units
 
@@ -142,8 +184,9 @@ do not reproduce a released survey likelihood.
    subsequent column. Shear-only signals, shear scale cuts, CMB-shear and
    cluster-shear need only the source sample: skip the lens one. Galaxy
    probes and `raw.covariance_spectra` need both samples. Then call
-   `init_ntomo_powerspectra()`. The spectrum example shows the order for
-   bias, intrinsic alignments and photo-z shifts.
+   `init_ntomo_powerspectra()`. The function `setup_lsst_y1_analytic` in
+   `python/examples/lsst_y1_fourier_cl_and_fisher.py` shows the order for
+   a lens sample, bias, intrinsic alignments and photo-z shifts.
 3. `cl.get_camb_cosmology(**params)` returns a dictionary for
    `cl.raw.set_cosmology(omegam=om, omegab=ob, H0=H0, **tables)`. The
    calculation assumes a flat universe. Supply `H0` in km/s/Mpc, comoving
@@ -181,14 +224,24 @@ An invalid input of a `raw.covariance_*` or `raw.threepcf` function raises
 functions keep their own checks: in rare cases one of them can still stop
 the Python process.
 
-### Worked examples
+## Worked examples
 
-The seven synthetic survey scripts live in `python/examples/` of the
-source repository. They compute analytic redshift samples,
+The nine worked examples are scripts in `python/examples/` of the source
+repository. The wheel does not install them. Run each command from the
+root of a checkout, in the environment with the installed wheel. Python
+puts the folder of a script on its module search path: the script finds
+its sibling files there and `cosmolike_core` in the installed wheel.
+Install the `camb,plot` extras to draw the figures.
+
+The seven synthetic survey scripts compute analytic redshift samples,
 signals and scale cuts. Six calculate a covariance too. The DES 3PCF
 example predicts the 80 aperture moments selected by the likelihood.
-Install the `camb,plot` extras
-to draw the figures. With the checkout as the working directory, try
+`--output` saves the results in a new `.npz` archive, and `--from-npz`
+with `--plots` redraws the figures from that archive without CAMB.
+`python/examples/README.md` describes each survey.
+
+**Step :one:** Compute the Roman-like Fourier spectra and covariance,
+save them and draw the figures.
 
 ```bash
 python python/examples/roman_fourier_3x2pt.py --plots figures --output roman_fourier.npz
@@ -199,47 +252,50 @@ a five-bin example. It sets `raw.init_ntable_lmax(65000)` for the
 prediction. This limit is independent of the non-Limber transition
 at multipole 225 and the covariance calculation's upper limit of 100000.
 
+**Step :two:** Compute the LSST Y1 real-space example with eight threads.
+
 ```bash
 python python/examples/lsst_y1_3x2pt.py --threads 8 --output lsst_y1.npz --plots figures
 ```
 
-The following LSST demonstrations are installed directly with the package.
-They illustrate Fourier spectra, Fisher forecasts and a three-point transform.
-Use the real-space script above for the project's MCMC observable.
+Two LSST demonstrations complete the set. They illustrate Fourier
+spectra, Fisher forecasts, C-FAST-PT and a three-point transform, and
+they print their results instead of saving an archive. Use the
+real-space script above for the project's MCMC observable.
 
-**Step :one:** Evaluate shear spectra with tidal alignment and tidal torquing (TATT).
+**Step :three:** Evaluate shear spectra with tidal alignment and tidal torquing (TATT).
 
 ```bash
-python -m cosmolike_core.examples.lsst_y1_fourier_cl_and_fisher --mode spectra --ia TATT
+python python/examples/lsst_y1_fourier_cl_and_fisher.py --mode spectra --ia TATT
 ```
 
-**Step :two:** Compute a Fisher forecast using Gaussian covariance.
+**Step :four:** Compute a Fisher forecast using Gaussian covariance.
 
 ```bash
-python -m cosmolike_core.examples.lsst_y1_fourier_cl_and_fisher --mode gaussian
+python python/examples/lsst_y1_fourier_cl_and_fisher.py --mode gaussian
 ```
 
-**Step :three:** Repeat the forecast with all three covariance terms.
+**Step :five:** Repeat the forecast with all three covariance terms.
 
 ```bash
-python -m cosmolike_core.examples.lsst_y1_fourier_cl_and_fisher --mode full
+python python/examples/lsst_y1_fourier_cl_and_fisher.py --mode full
 ```
 
-**Step :four:** Compute the three-point shear example.
+**Step :six:** Compute the three-point shear example.
 
 ```bash
-python -m cosmolike_core.examples.lsst_y1_cfastpt_and_3pcf
+python python/examples/lsst_y1_cfastpt_and_3pcf.py
 ```
 
 The two forecasts use identical finite differences, measurement operators
 and a fixed fiducial covariance. Full mode includes super-sample and connected
 non-Gaussian terms. Its halo terms use matter with linear galaxy bias and
 zero intrinsic alignment. The Gaussian signal includes intrinsic alignments.
-The 3PCF example computes a native BiHalofit table and evaluates the four
-natural shear components and a finite-bin aperture moment. Its single
-triplet makes this a demonstration of the transform. Its `--threads`
-argument applies to both the projection and the native BiHalofit table
-builder. When constructing a `BiHalofitProducer` directly, set
+The LSST three-point demonstration computes a native BiHalofit table and
+evaluates the four natural shear components and a finite-bin aperture
+moment. Its single triplet makes this a demonstration of the transform.
+Its `--threads` argument applies to both the projection and the native
+BiHalofit table builder. When constructing a `BiHalofitProducer` directly, set
 `omp_threads` or let the producer read the first `OMP_NUM_THREADS` level
 at construction. An unset variable selects one worker.
 
@@ -298,7 +354,8 @@ and auditwheel on Linux. Verify third-party licenses before redistribution.
 
 ### Check a repaired wheel
 
-**Step :one:** From the checkout root, install the repaired wheel with its test and plotting dependencies.
+**Step :one:** From the checkout root, install the repaired wheel with its
+test and plotting dependencies.
 
 ```bash
 python -m pip install --find-links ./wheelhouse 'cosmolike-core[dev,plot]==0.1.0'

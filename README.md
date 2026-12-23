@@ -42,7 +42,7 @@ cosmolike_core/
 ├── log.c/                     small C logging library
 ├── python/                    the pip package
 │   ├── cosmolike_core/        the Python package that pip installs
-│   ├── examples/              synthetic survey scripts
+│   ├── examples/              survey scripts and two LSST demonstrations
 │   └── cmake/                 how the pip build finds the native libraries
 ├── shared_test_units/         shared code of the Cocoa project tests
 ├── tests/                     tests of the pip package and its survey scripts
@@ -64,7 +64,7 @@ The folders form four groups:
    `theory/`. The wheel includes both. Only Cocoa uses
    `cocoa_hybrid_sampling.py`.
 3. **The pip package:** [python/](python/README.md), with its
-   [survey scripts](python/examples/README.md) and
+   [example scripts](python/examples/README.md) and
    [CMake guide](python/cmake/README.md), and its tests in `tests/`.
    `pyproject.toml` and `CMakeLists.txt` configure the wheel, and
    [STANDALONE.md](STANDALONE.md) explains the installation.
@@ -212,11 +212,13 @@ galaxy bin survive the multipole cut.
 
 The [examples guide](python/examples/README.md#plots) shows how to redraw the
 figures from a saved archive and explains the seven synthetic surveys.
+It also covers the [two LSST demonstrations](python/examples/README.md#lsst_demos),
+of Fourier spectra with a Fisher forecast and of the three-point
+function. All nine scripts run from the checkout root.
 For calculations alone, omit `--plots plots` and install only the
 `camb` extra. [CosmoLike Core for Python](STANDALONE.md) is the
 detailed reference: building wheels, dependency bounds, the CAMB
-adapter, units and state rules, and the examples installed inside the
-package.
+adapter, and units and state rules.
 
 # Running a likelihood example <a name="likelihood"></a>
 
@@ -349,7 +351,7 @@ each responsibility lives.
 
 | Folder or file | Responsibility |
 | --- | --- |
-| [python/](python/README.md) | Python entry points, CAMB tables and worked examples installed with the wheel, plus the survey scripts and build files that stay outside it. |
+| [python/](python/README.md) | Python entry points and CAMB tables installed with the wheel, plus the nine example scripts and the build files that stay outside it. |
 | [tests/](tests/) | Checks of the installed package and the standalone example scripts. |
 | [python/cmake/](python/cmake/README.md) | Native libraries and header discovery for building the standalone Python package with pip. |
 | [cosmolike/](cosmolike/README.md) | Source guide to data-vector physics, halo statistics, cluster extensions and C++ interfaces. |

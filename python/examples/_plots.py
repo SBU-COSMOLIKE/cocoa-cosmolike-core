@@ -3,6 +3,20 @@
 Start with figures() at the bottom. Every plot reads the same arrays that
 the script can save, so a redraw never needs cosmological calculations.
 The notebook functions return Matplotlib figures when given show=None.
+
+How to read this module
+-----------------------
+  - SURVEYS: the figure title and probe sequence of each survey script;
+  - save_figures: render every figure in a temporary folder, then copy
+    the complete set as <case>_<name>.<png or pdf>;
+  - figures: choose the figures of one archive and yield them one by one;
+  - matrix_figures, optical_figures, cluster_figures, cmb_figure and
+    aperture_figure: one family of figures each;
+  - _pack and _optical_pairs: turn the flat archive vectors into the
+    tomographic arrays that the notebook plotters expect.
+run_example (_common.py) imports this module only when --plots is given.
+The module imports no other example file, so it can also be loaded on
+its own.
 """
 
 from importlib import import_module
@@ -20,8 +34,8 @@ from cosmolike_notebook_utils import plot_datavectors as plots
 from cosmolike_notebook_utils import plot_datavectors_cluster as pdc
 
 
-# EXAMPLE_EVALUATE1 uses this palette for Roman Fourier. We give the
-# notebook plotters one model, so they use just its first color.
+# The Roman Fourier evaluation notebook uses this palette. The plotters
+# receive one model here, so they use its first color only.
 FOURIER_CMAP = LinearSegmentedColormap.from_list(
     "okabe_ito_sweep",
     [
@@ -31,7 +45,9 @@ FOURIER_CMAP = LinearSegmentedColormap.from_list(
     ],
 )
 
-# The probe sequence also identifies older .npz files without a survey tag.
+# Each entry holds the figure title and the probe sequence of a survey.
+# run_example compares the sequence with a reloaded archive, which also
+# identifies an archive that has no survey_script key.
 SURVEYS = {
     "lsst_y1_3x2pt": ("LSST Y1 real space", "xi_plus xi_minus gamma_t w"),
     "roman_real_3x2pt": ("Roman real space", "xi_plus xi_minus gamma_t w"),
@@ -48,6 +64,7 @@ SURVEYS = {
     "des_3pcf": ("Aperture mass", "Map3"),
 }
 
+# LaTeX label of each probe in the blocks of the correlation matrix.
 LABELS = {
     "xi_plus": r"$\xi_+$",
     "xi_minus": r"$\xi_-$",
@@ -73,7 +90,19 @@ def matrix_figures(
     data,  # survey arrays, including the covariance and fit mask
     survey,  # survey title printed above the matrix
 ):
-    """Build the correlation matrix in the exact order used by the fit."""
+    """Build the correlation matrix in the exact order used by the fit.
+
+    Arguments:
+      data   = survey archive with covariance, mask, probe and bins.
+      survey = survey title printed above the matrix.
+
+    Yields:
+      ("correlation", figure), then ("components", figure) when the
+      archive holds the gaussian, ssc and cng terms.
+
+    Raises:
+      ValueError when the mask keeps no measurement.
+    """
     # Select both axes before dividing by the standard deviations. In
     # particular, the outer Y bins have zero variance by construction.
     mask = data["mask"]
@@ -89,6 +118,8 @@ def matrix_figures(
         # Triplets are sorted, so their first source index partitions
         # the matrix without changing the order of any measurements.
         groups = [f"i = {i+1}" for i in data["bins"][mask, 0]]
+    # groupby yields each run of equal consecutive names once, so the
+    # blocks follow the order of the data vector.
     labels = []
     sizes = []
     for key, rows in groupby(groups):
@@ -124,7 +155,20 @@ def matrix_figures(
 
 
 def aperture_figure(data):
-    """Match each source triplet to its retained aperture radii."""
+    """Match each source triplet to its retained aperture radii.
+
+    Arguments:
+      data = des_3pcf archive with signal, mask, bins and theta_arcmin.
+
+    Returns:
+      The figure of the third aperture moments, one panel per triplet.
+
+    Raises:
+      ValueError when the mask removes every radius, or when the triplets
+      do not share the same ordered radii.
+    """
+    # The module name 3pcf starts with a digit, which an import statement
+    # cannot spell; import_module takes it as a string.
     threepcf = import_module("cosmolike_notebook_utils.3pcf")
     keep = data["mask"]
     radius = np.unique(data["theta_arcmin"][keep])
@@ -167,7 +211,15 @@ def aperture_figure(data):
 
 
 def cmb_figure(data):
-    """Show the two signed CMB cross-correlations and the kappa bandpowers."""
+    """Show the two signed CMB cross-correlations and the kappa bandpowers.
+
+    Arguments:
+      data = des_y3_6x2pt_cmb archive.
+
+    Returns:
+      One figure with three panels: theta w_gk, theta w_kgamma and the
+      retained kappa bandpowers with their 1-sigma bars.
+    """
     # The CMB vector mixes angular and harmonic coordinates. A linear
     # vertical scale preserves the sign changes of the galaxy cross.
     fig, axes = plt.subplots(
@@ -255,7 +307,17 @@ def _optical_pairs(
     data,  # archive with field IDs and local redshift bins
     rows,  # boolean selection of optical measurements
 ):
-    """Convert a joint catalog's field IDs to the notebook's local bin numbers."""
+    """Convert a joint catalog's field IDs to the notebook's local bin numbers.
+
+    Arguments:
+      data = survey archive.
+      rows = boolean selection of the entries.
+
+    Returns:
+      Array [n_selected, 2] of local bins. The cluster archives store
+      global field IDs and field_redshift_bin maps them to bins; the other
+      archives store local bins already.
+    """
     pair = data["bins"][rows]
     if "field_type" in data:
         return data["field_redshift_bin"][pair]
@@ -269,7 +331,24 @@ def _pack(
     shape,  # two tomographic bin counts
     symmetric=False,  # mirror pairs across the diagonal
 ):
-    """Pack measured pairs on a shared scale grid, independently of row order."""
+    """Pack measured pairs on a shared scale grid, independently of row order.
+
+    Arguments:
+      data       = survey archive.
+      name       = probe name to select.
+      coordinate = archive key of the horizontal scale: theta_arcmin or ell.
+      shape      = (n_first_bin, n_second_bin) of the panel grid.
+      symmetric  = True mirrors each pair (i, j) to (j, i).
+
+    Returns:
+      (grid, values, present): the sorted common scales [n_scale], the
+      signal [n_scale, n_first_bin, n_second_bin] with zero for a pair
+      that is not measured, and the boolean map of measured pairs.
+
+    Raises:
+      ValueError when the probe is absent, a pair lacks some scales of
+      the common grid, a value is nonfinite or a scale is not positive.
+    """
     select = data["probe"] == name
     if not np.any(select):
         raise ValueError(
@@ -323,7 +402,20 @@ def _pack(
 
 
 def optical_figures(data):
-    """Reproduce the notebook panels for one cosmology, without a sweep bar."""
+    """Reproduce the notebook panels for one cosmology, without a sweep bar.
+
+    Arguments:
+      data = survey archive with lens_nz and source_nz.
+
+    Yields:
+      (name, figure) for the shear (EE, or xi_plus and xi_minus), the
+      galaxy-shear and the clustering figures.
+
+    Raises:
+      ValueError when a probe misses source pairs, the two shear
+      correlations use different angles, or the clustering has no auto
+      pair per lens bin.
+    """
     names = set(data["probe"])
     nlens = data["lens_nz"].shape[1] - 1
     nsource = data["source_nz"].shape[1] - 1
@@ -537,7 +629,15 @@ def optical_figures(data):
 
 
 def cluster_figures(data):
-    """Yield counts, clustering and localized cluster lensing figures."""
+    """Yield counts, clustering and localized cluster lensing figures.
+
+    Arguments:
+      data = cluster archive with the field_* arrays and the bin edges.
+
+    Yields:
+      ("counts", figure), ("w_cc", figure), ("w_cg", figure) and
+      ("Y_cs", figure).
+    """
     probe, bins = data["probe"], data["bins"]
     signal, mask = data["signal"], data["mask"]
     redshift, richness = data["field_redshift_bin"], data["field_richness_bin"]
@@ -599,6 +699,18 @@ def cluster_figures(data):
         shape,  # richness, redshift and companion-bin dimensions
         cluster_pair=False,  # whether the second field is a cluster
     ):
+        """Fill the notebook arrays of one cluster observable.
+
+        Returns:
+          ([(theta, values)], (theta, kept, errors)): the curves with zero
+          for absent pairs, and the data points with NaN outside the mask.
+          The index tuple writes each entry at (angle, richness, cluster
+          redshift, companion bin), or (angle, richness, richness, cluster
+          redshift) for cluster pairs.
+
+        Raises:
+          ValueError when a w_cc pair crosses cluster redshift bins.
+        """
         rows = probe == name
         first_field, second_field = bins[rows].T
         indices = (
@@ -711,7 +823,20 @@ def figures(
     data,  # survey archive with predictions and covariance
     case,  # key in SURVEYS selecting the figure set
 ):
-    """Yield one figure at a time to bound memory for large survey matrices."""
+    """Yield one figure at a time to bound memory for large survey matrices.
+
+    Arguments:
+      data = survey archive.
+      case = key of SURVEYS.
+
+    Yields:
+      (name, figure) pairs: only the aperture figure for des_3pcf;
+      otherwise the matrices, the optical figures, then the cluster or
+      CMB figures when the archive has them.
+
+    Raises:
+      ValueError for an unknown case.
+    """
     if case not in SURVEYS:
         raise ValueError(
             f"Unknown survey {case!r}. Choose the matching survey from "
@@ -736,7 +861,23 @@ def save_figures(
     directory,  # output directory for rendered figures
     extension,  # image filename extension
 ):
-    """Render in a temporary folder, then publish the complete set together."""
+    """Render in a temporary folder, then publish the complete set together.
+
+    Arguments:
+      data      = survey archive.
+      case      = key of SURVEYS; it starts every file name.
+      directory = output folder, created when missing.
+      extension = "png" or "pdf".
+
+    Raises:
+      ValueError for an unknown case; FileExistsError when a file of the
+      same name exists, because each copy opens its target with mode "xb".
+
+    Side effects:
+      Writes <case>_<name>.<extension> files and prints each path. A failed
+      figure leaves no partial set: the copy starts after every figure is
+      rendered.
+    """
     if case not in SURVEYS:
         raise ValueError(
             f"Unknown survey {case!r}. Choose the matching survey from "

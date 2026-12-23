@@ -5,7 +5,7 @@
 1. [Choosing an entry point](#entry)
 2. [From a Python request to a spectrum](#state)
 3. [Source files and the wheel](#files)
-4. [Running the installed examples](#examples)
+4. [Running the examples from a checkout](#examples)
 
 ## 1. Choosing an entry point <a name="entry"></a>
 
@@ -15,9 +15,11 @@ redshift distributions, follow the [pip instructions](../STANDALONE.md).
 The distribution is named `cosmolike-core`. Import it as `cosmolike_core`.
 
 A Python **wheel** is a package that pip can install directly. The wheel
-contains two worked examples. The [survey examples](examples/README.md)
-are separate scripts in `python/examples/`. They use synthetic measurements
-and demonstrate survey layouts, masks and plotting.
+contains the library only. The nine worked examples are scripts in
+`python/examples/` and run from a checkout of this repository: seven
+synthetic survey scripts and two LSST demonstrations. The
+[survey examples](examples/README.md) use synthetic measurements and
+demonstrate survey layouts, masks and plotting.
 
 ## 2. From a Python request to a spectrum <a name="state"></a>
 
@@ -43,45 +45,67 @@ shows the full sequence.
 
 ## 3. Source files and the wheel <a name="files"></a>
 
-**Table 1.** The eight Python files in this directory that ship with the wheel.
+**Table 1.** The five Python files in this directory that ship with the wheel.
 
 | Source | Responsibility |
 | --- | --- |
 | [`__init__.py`](cosmolike_core/__init__.py) | Exposes the compiled module and names each table returned by CAMB. |
 | [_state.py](cosmolike_core/_state.py) | Checks numerical settings and sets the number of OpenMP workers. |
 | [analytic_nz.py](cosmolike_core/analytic_nz.py) | Integrates Gaussian photo-z probabilities over bins of a Smail population. |
-| [examples package](cosmolike_core/examples/__init__.py) | Groups the two installed calculations. |
-| [Fourier example](cosmolike_core/examples/lsst_y1_fourier_cl_and_fisher.py) | Computes spectra and illustrates a fixed-covariance Fisher forecast. |
-| [Three-point example](cosmolike_core/examples/lsst_y1_cfastpt_and_3pcf.py) | Projects a BiHalofit bispectrum and computes an aperture moment. |
-| [theory package](cosmolike_core/theory/__init__.py) | Collects theory modules shared with Cocoa. |
+| [theory package](cosmolike_core/theory/__init__.py) | Collects theory modules shared with Cocoa: BiHalofit and the BACCO bispectrum responses. |
 | [BiHalofit initializer](cosmolike_core/theory/bihalofit/__init__.py) | Imports as a package without changing the module search path. |
 
 [pyproject.toml](../pyproject.toml) tells the build backend to package
 `python/cosmolike_core/`. The scripts in `examples/` and the build files
 in `cmake/` stay in the repository and are not part of the wheel.
-[CMakeLists.txt](../CMakeLists.txt) adds
-`_cosmolike_core`, the BiHalofit `_native` extension, shared theory code
-and [notebook utilities](../cosmolike_notebook_utils/). The
-[CMake guide](cmake/README.md) explains how the compiler finds the
-libraries. The installed BiHalofit initializer takes the place of the
-checkout version, which adjusts `sys.path` for a Cocoa project.
+[CMakeLists.txt](../CMakeLists.txt) adds the rest of the wheel:
 
-## 4. Running the installed examples <a name="examples"></a>
+- the compiled `_cosmolike_core` module and the BiHalofit `_native` extension;
+- the Python modules of `theory/bihalofit/` and `theory/bacco_bispectrum/`;
+- the [notebook utilities](../cosmolike_notebook_utils/), without their tests.
+
+A repaired wheel also bundles the shared libraries, including the OpenMP
+runtime. The [CMake guide](cmake/README.md) explains how the compiler
+finds the libraries. The installed BiHalofit initializer takes the place
+of the checkout version, which adjusts `sys.path` for a Cocoa project.
+
+## 4. Running the examples from a checkout <a name="examples"></a>
+
+The nine examples are files of this repository, not of the wheel.
+
+- Seven synthetic survey scripts compute the prediction and scale cuts
+  of an analytic survey, and six of them a covariance. They save the
+  results in a new `.npz` archive with `--output` and draw the figures
+  with `--plots`. The [survey guide](examples/README.md) describes each
+  of them.
+- Two LSST demonstrations print their results.
+  `lsst_y1_fourier_cl_and_fisher.py` computes Fourier spectra and Fisher
+  forecasts. `lsst_y1_cfastpt_and_3pcf.py` computes C-FAST-PT, halo-model
+  and three-point quantities.
 
 Install the CAMB extra as described in the [installation guide](../STANDALONE.md).
 Follow its [thread setup](../STANDALONE.md#openmp-in-python) before starting Python.
-The `-m` option looks up an installed module by name and executes it.
+Run the commands from the root of the repository. Python puts the folder
+of the script on its module search path: the script finds its sibling
+files there and `cosmolike_core` in the installed wheel.
 
 **Step :one:** Compute Fourier-space shear, galaxy–shear and clustering spectra.
 
 ```bash
-python -m cosmolike_core.examples.lsst_y1_fourier_cl_and_fisher --mode spectra
+python python/examples/lsst_y1_fourier_cl_and_fisher.py --mode spectra
 ```
 
 **Step :two:** Compute the three-point example with massless neutrinos.
 
 ```bash
-python -m cosmolike_core.examples.lsst_y1_cfastpt_and_3pcf
+python python/examples/lsst_y1_cfastpt_and_3pcf.py
+```
+
+**Step :three:** Compute a Roman-like Fourier forecast, save it and draw
+its figures. The figures need the `plot` extra.
+
+```bash
+python python/examples/roman_fourier_3x2pt.py --output roman_fourier.npz --plots figures
 ```
 
 When passing a different cosmology to `make_threepcf_model`, use the same

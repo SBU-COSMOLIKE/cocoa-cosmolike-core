@@ -16,6 +16,7 @@
    5. [DES clusters, 6x2pt + N](#des_6x2pt)
    6. [DES Y3-like optical and CMB lensing](#des_cmb)
    7. [DES-like third-order aperture mass](#des_3pcf)
+7. [Two LSST demonstrations](#lsst_demos)
 
 # What the examples compute <a name="overview"></a>
 
@@ -37,10 +38,11 @@ point. It does not establish convergence throughout a posterior. The
 [data-vector guide](../../cosmolike/README.md) explains the calculations
 behind the predictions.
 
-The package also installs separate modules under
-`python/cosmolike_core/examples/`. Those run with `python -m` and are
-documented in [CosmoLike Core for Python](../../STANDALONE.md). The scripts
-on this page are files of the repository and run from the checkout root.
+All nine scripts on this page are files of the repository and run from
+the checkout root; the installed package contains none of them. Seven
+synthetic survey scripts write archives (Table 1). The other two are
+[LSST demonstrations](#lsst_demos): Fourier spectra with a Fisher
+forecast, and C-FAST-PT with the three-point function.
 
 # Install the package and run one script <a name="install"></a>
 
@@ -98,7 +100,7 @@ requests four threads.
 python python/examples/roman_fourier_3x2pt.py --threads 4 --output roman_fourier.npz --plots plots
 ```
 
-All seven scripts default to four threads. For eight cores, replace
+All nine scripts default to four threads. For eight cores, replace
 `--threads 4` with `--threads 8`. Setting `OMP_NUM_THREADS` alone
 leaves the script's default at four. For the aperture example the same
 option controls the native BiHalofit table and the projection. Some
@@ -128,6 +130,12 @@ format. `_optical.py` and `_clusters.py` hold the survey inputs, the
 native predictions and covariance calculation for the optical and
 cluster analyses. [`_plots.py`](_plots.py) converts the flat data vectors to the
 tomographic arrays used by [the notebook plotters](../../cosmolike_notebook_utils/README.md).
+
+Each survey script shows its stages in `compute`: the synthetic inputs,
+the prediction, the covariance, the archive and the scale cuts. The
+helpers also keep one-call entry points that run the same stages,
+`three_probes` in `_optical.py` and `joint_forecast` in `_clusters.py`.
+The two [LSST demonstrations](#lsst_demos) use no helper module.
 
 # A complete walk-through <a name="walkthrough"></a>
 
@@ -458,7 +466,7 @@ inverting. See
 `des_y3_4x2pt_n.py` selects the measured rows and both covariance axes
 before saving the archive. The archive includes localized cluster
 lensing and keeps the three lens bins matched to the cluster sample.
-The filenames retain the historical `des_y3` prefix. Both scripts
+The filenames use the `des_y3` prefix. Both scripts
 follow the `des_cluster` project's Y6-like synthetic catalog model.
 
 The predicted signals include volume-weighted cluster kernels,
@@ -574,3 +582,57 @@ python python/examples/des_3pcf.py --threads 8 --output aperture.npz --plots plo
 
 Each panel has its own vertical range. Read the power of ten above
 the panel before comparing amplitudes.
+
+# Two LSST demonstrations <a name="lsst_demos"></a>
+
+Two more scripts use the analytic LSST Y1 samples to illustrate
+calculations outside the survey archives. They print their results and
+write no archive or figure, so `--output`, `--from-npz` and `--plots` do
+not apply. Use [`lsst_y1_3x2pt.py`](#lsst_y1) for the observable of the
+project's MCMC likelihood.
+
+`lsst_y1_fourier_cl_and_fisher.py` evaluates Fourier spectra and a
+Fisher forecast of ten parameters with a fixed covariance.
+`lsst_y1_cfastpt_and_3pcf.py` imports its survey setup from that file,
+prints C-FAST-PT and halo-model diagnostics, and projects a BiHalofit
+bispectrum for one source triplet. Both need the `camb` extra. The
+three-point script also needs the native BiHalofit extension. Run the
+commands from the checkout root.
+
+**Step :one:** Evaluate the spectra with tidal alignment and tidal
+torquing (TATT).
+
+```bash
+python python/examples/lsst_y1_fourier_cl_and_fisher.py --mode spectra --ia TATT
+```
+
+**Step :two:** Compute a Fisher forecast with the Gaussian covariance.
+
+```bash
+python python/examples/lsst_y1_fourier_cl_and_fisher.py --mode gaussian
+```
+
+**Step :three:** Repeat the forecast with the super-sample and connected
+non-Gaussian terms. This mode takes the longest.
+
+```bash
+python python/examples/lsst_y1_fourier_cl_and_fisher.py --mode full
+```
+
+**Step :four:** Compute the C-FAST-PT, halo-model and three-point
+example.
+
+```bash
+python python/examples/lsst_y1_cfastpt_and_3pcf.py --threads 4
+```
+
+The two forecasts use the same five-point derivatives, band operators
+and fixed fiducial covariance. They keep every shear band and the
+galaxy bands that end by multipole 300. If a derivative fails, the
+script installs the fiducial cosmology, bias and alignment amplitudes
+again before it stops with the error. `--limber` switches off the
+non-Limber correction, and `--ell-max` and `--bands` change the bands.
+
+The three-point script builds a full native bispectrum table, so it can
+take time and memory. Its `--threads` option sets the workers of both
+the projection and the table.
