@@ -45,6 +45,18 @@ FIGURES = (
     "python/examples/figures/lsst_y1_3x2pt_xi_plus.png",
     "python/examples/figures/roman_fourier_3x2pt_clustering.png",
     "python/examples/figures/roman_real_3x2pt_correlation.png",
+    "python/examples/figures/des_y3_4x2pt_n_correlation.png",
+    "python/examples/figures/des_y3_6x2pt_cmb_correlation.png",
+    "python/examples/figures/des_y3_6x2pt_cmb_fisher.png",
+    "python/examples/figures/des_y3_6x2pt_n_correlation.png",
+    "python/examples/figures/des_y3_6x2pt_n_fisher.png",
+    "python/examples/figures/lsst_y1_3x2pt_correlation.png",
+    "python/examples/figures/lsst_y1_3x2pt_fisher.png",
+    "python/examples/figures/roman_fourier_3x2pt_correlation.png",
+    "python/examples/figures/roman_fourier_3x2pt_fisher.png",
+    "python/examples/figures/roman_real_3x2pt_fisher.png",
+    "python/examples/figures/short_C_ss.png",
+    "python/examples/figures/short_xi.png",
 )
 
 # These guides start with a manual contents list instead of a page title.
