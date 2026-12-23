@@ -4,6 +4,7 @@
 #include <carma.h>
 #include "notebook_bindings_cov.hpp"
 #include <armadillo>
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <memory>
@@ -307,7 +308,12 @@ py::dict covariance_limber_spectra_cpp(
 
 #ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
   standalone::covariance_zero_redshift();
+  standalone::covariance_far_edge(a_edges(0));
 #endif
+  if (get_include_HOD_GX()) {
+    fail_interactive("include_HOD_GX = 1 is not implemented in the covariance spectra: "
+                     "set include_HOD_GX = 0");
+  }
 
   // --- 1. ALLOCATE ONE SPECTRUM PER UNORDERED FIELD PAIR ---
 
@@ -332,10 +338,6 @@ py::dict covariance_limber_spectra_cpp(
     b_spectra.set_size(nell, nfield, nfield);
   }
 
-  // triangular is that C workspace, one malloc2d block [npair,nell]: the
-  // row pointers and the values together, so a single free releases it.
-  double** triangular = (double**) malloc2d(npair, nell);
-
   // --- 2. BUILD THE RADIAL SNAPSHOT AND INTEGRATE ALL SPECTRA ---
 
   // unique_ptr is the sole owner of this temporary C snapshot. Its
@@ -347,6 +349,18 @@ py::dict covariance_limber_spectra_cpp(
                         nwindow, include_ia), &free_radial_cov);
 
 #ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  if (include_rsd) {
+    const double chi_max = cosmology.chi[1][Ntable.chi_nz-1] / cosmology.coverH0;
+    const double min_ell = nonlimber_lmax > 0 ? std::min(ell.min(), 2.0) : ell.min();
+    const double ell_shift = min_ell + 0.5;
+    for (int node = 0; node < radial->nnode; node++) {
+      const double chi_shift = radial->geometry[1][node]*(ell_shift+1.0)/ell_shift;
+      if (chi_shift > chi_max) {
+        fail_interactive("Covariance RSD shifts a radial node beyond the distance table "
+                         "(ell={}, chi_shift={}, chi_max={})", min_ell, chi_shift, chi_max);
+      }
+    }
+  }
   // The one-loop covariance models only b2 and bs2. For b3 = b1(z) - 1,
   // test the actual quadrature nodes. Unit bias gives a valid zero b3.
   if (include_oneloop) {
@@ -356,13 +370,16 @@ py::dict covariance_limber_spectra_cpp(
       for (int i = 0; i < nodes; ++i) {
         const double z = 1.0 / radial->geometry[0][i] - 1.0;
         if (0.0 != gb3(z, lens) || 0.0 != gbK(z, lens)) {
-          free(triangular);
           fail_interactive("One-loop covariance requires b3 = bK = 0 in lens bin {}", lens);
         }
       }
     }
   }
 #endif
+
+  // triangular is that C workspace, one malloc2d block [npair,nell]: the
+  // row pointers and the values together, so a single free releases it.
+  double** triangular = (double**) malloc2d(npair, nell);
 
   // radial_inputs_cov samples a, chi, f_K, the dchi weight and every field
   // window on npanel*nquad Gauss-Legendre nodes. limber_spectra_cov then

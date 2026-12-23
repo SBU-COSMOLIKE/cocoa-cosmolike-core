@@ -374,7 +374,7 @@ def test_covariance_checks_only_the_requested_fastpt_tables(y1_fourier):
         n_threads=1,
         power_refinement=1,
     )
-    args = dict(ell=[30., 100.], a_edges=[.26, .4, .5, .7, .8, .99],
+    args = dict(ell=[30., 100.], a_edges=[.22, .4, .5, .7, .8, .99],
                 nquad=64, include_rsd=False)
     raw.init_IA(0, 3, 1)
     # NLA alone needs no Python IA table. Switching on the galaxy loops
@@ -404,7 +404,7 @@ def test_covariance_rejects_unsupported_bias_and_incomplete_samples(y1_fourier):
         n_threads=1,
         power_refinement=1,
     )
-    args = dict(ell=[30., 100.], a_edges=[.26, .4, .5, .7, .8, .99],
+    args = dict(ell=[30., 100.], a_edges=[.22, .4, .5, .7, .8, .99],
                 nquad=64, include_rsd=False, include_ia=False, include_oneloop=True)
     zero = np.zeros(y1_fourier.NLENS)
     for b3, bk in ((zero + .1, zero), (zero, zero + .1)):
@@ -669,7 +669,7 @@ def test_model_changes_recheck_the_tidal_law(y1_fourier):
     def covariance_signal():
         """The optional covariance loop also needs a consistent tidal model."""
         return raw.covariance_spectra(
-            ell=ell, a_edges=[.26, .4, .5, .7, .8, .99], nquad=64,
+            ell=ell, a_edges=[.22, .4, .5, .7, .8, .99], nquad=64,
             include_rsd=False, include_ia=False, include_oneloop=True,
         )["spectra"]
 
@@ -914,7 +914,7 @@ def test_covariance_zero_redshift_and_recovery(y1_fourier):
     raw.set_source_sample(nofz=sources)
     args = dict(
         ell=[30., 100.],
-        a_edges=[.26, .4, .5, .7, .8, .99],
+        a_edges=[.22, .4, .5, .7, .8, .99],
         nquad=64,
         include_rsd=False,
     )
@@ -952,7 +952,7 @@ def test_cluster_zero_redshift_and_recovery(y1_fourier):
     """The cluster correction also integrates the sources down to the observer."""
     _setup_cluster_pair_model(y1_fourier, [0, 1, 2])
     args = dict(
-        a_edges=[.5, .7, .99],
+        a_edges=[.22, .7, .99],
         nquad=64,
         nwindow=8,
         include_rsd=False,
@@ -970,6 +970,116 @@ def test_cluster_zero_redshift_and_recovery(y1_fourier):
     raw.set_nuisance_shear_photoz(bias=np.zeros_like(shifts))
     restored = raw.covariance_cluster_nonlimber(**args)
     np.testing.assert_array_equal(restored["correction"], reference)
+
+
+def test_covariance_far_edge_rejects_uncovered_sources(y1_fourier):
+    y1_fourier.setup_lsst_y1_analytic(
+        y1_fourier.FIDUCIAL_COSMOLOGY, n_threads=1, power_refinement=1,
+    )
+    options = dict(ell=[30., 100.], nquad=64, include_rsd=False)
+    a_edges = [.22, .4, .5, .7, .8, .99]
+    reference = raw.covariance_spectra(**options, a_edges=a_edges)["spectra"]
+    with pytest.raises(ValueError, match=r"Covariance far edge: source bin .*z_far=.*zmax="):
+        raw.covariance_spectra(**options, a_edges=[.26, .4, .5, .7, .8, .99])
+    np.testing.assert_array_equal(
+        raw.covariance_spectra(**options, a_edges=a_edges)["spectra"], reference,
+    )
+
+
+def test_covariance_far_edge_narrow_and_shifted_bins(y1_fourier):
+    lens, source, _ = y1_fourier.setup_lsst_y1_analytic(
+        y1_fourier.FIDUCIAL_COSMOLOGY, n_threads=1, power_refinement=1,
+    )
+    z = lens[:, 0]
+    low = np.where((z > .2) & (z < .4), 1.0, 0.0)
+    narrow = np.where((z > 1.01) & (z < 1.03), 1.0, 0.0)
+    lens[:, 1:] = low[:, None]
+    lens[:, 1] = narrow
+    source[:, 1:] = low[:, None]
+    source[:, 1] = low + .02*narrow
+    raw.init_photoz_histogram_akima(1, 3)
+    raw.set_lens_sample(lens)
+    raw.set_source_sample(source)
+    options = dict(ell=[30., 100.], nquad=64, nwindow=8193, include_rsd=False)
+    a_edges = [1/2.04, .6, .8, .99]
+    reference = raw.covariance_spectra(**options, a_edges=a_edges)["spectra"]
+    assert np.isfinite(reference).all()
+    with pytest.raises(ValueError, match="Covariance far edge: lens bin 0"):
+        raw.covariance_spectra(**options, a_edges=[1/1.5, .8, .99])
+
+    lens_shift = np.zeros(y1_fourier.NLENS)
+    lens_stretch = np.ones(y1_fourier.NLENS)
+    lens_shift[0] = .05
+    raw.set_nuisance_clustering_photoz(bias=lens_shift, stretch=lens_stretch)
+    with pytest.raises(ValueError, match="Covariance far edge: lens bin 0"):
+        raw.covariance_spectra(**options, a_edges=a_edges)
+    lens_shift[0] = 0.0
+    lens_stretch[0] = 4.0
+    raw.set_nuisance_clustering_photoz(bias=lens_shift, stretch=lens_stretch)
+    with pytest.raises(ValueError, match="Covariance far edge: lens bin 0"):
+        raw.covariance_spectra(**options, a_edges=a_edges)
+    raw.set_nuisance_clustering_photoz(bias=lens_shift, stretch=np.ones_like(lens_stretch))
+
+    source_shift = np.zeros(y1_fourier.NSOURCE)
+    source_shift[0] = .05
+    raw.set_nuisance_shear_photoz(bias=source_shift)
+    with pytest.raises(ValueError, match="Covariance far edge: source bin 0"):
+        raw.covariance_spectra(**options, a_edges=a_edges)
+    raw.set_nuisance_shear_photoz(bias=np.zeros_like(source_shift))
+    np.testing.assert_array_equal(
+        raw.covariance_spectra(**options, a_edges=a_edges)["spectra"], reference,
+    )
+    source[:, 1] = low + .004*narrow
+    raw.set_source_sample(source)
+    raw.set_nuisance_shear_photoz(bias=source_shift)
+    assert np.isfinite(raw.covariance_spectra(**options, a_edges=a_edges)["spectra"]).all()
+    raw.set_nuisance_shear_photoz(bias=np.zeros_like(source_shift))
+
+
+def test_covariance_cluster_far_edge_and_hod_refusal(y1_fourier):
+    _setup_cluster_pair_model(y1_fourier, [0, 1, 2])
+    options = dict(nquad=64, nwindow=8, include_rsd=False)
+    hybrid = dict(nonlimber_lmax=3, nonlimber_nchi=65, nonlimber_chi_min=1.e-6)
+    a_edges = [.22, .7, .99]
+    reference = raw.covariance_cluster_nonlimber(
+        **options, **hybrid, a_edges=a_edges,
+    )["correction"]
+    with pytest.raises(ValueError, match="Covariance far edge: source bin"):
+        raw.covariance_cluster_nonlimber(**options, **hybrid, a_edges=[.26, .7, .99])
+
+    spectra = raw.covariance_spectra(**options, a_edges=a_edges, ell=[30.])["spectra"]
+    raw.init_include_HOD_GX(1)
+    try:
+        with pytest.raises(ValueError, match="include_HOD_GX"):
+            raw.covariance_spectra(**options, a_edges=a_edges, ell=[30.])
+        with pytest.raises(ValueError, match="include_HOD_GX"):
+            raw.covariance_cluster_nonlimber(**options, **hybrid, a_edges=a_edges)
+    finally:
+        raw.init_include_HOD_GX(0)
+    np.testing.assert_array_equal(
+        raw.covariance_spectra(**options, a_edges=a_edges, ell=[30.])["spectra"], spectra,
+    )
+    np.testing.assert_array_equal(
+        raw.covariance_cluster_nonlimber(**options, **hybrid, a_edges=a_edges)["correction"],
+        reference,
+    )
+
+
+def test_covariance_rsd_checks_the_hybrid_lowest_multipole(y1_fourier):
+    y1_fourier.setup_lsst_y1_analytic(
+        y1_fourier.FIDUCIAL_COSMOLOGY, n_threads=1, power_refinement=1,
+    )
+    options = dict(a_edges=[1/13, .25, .5, .9999], nquad=64, nwindow=2049,
+                   include_rsd=True, include_ia=False)
+    with pytest.raises(ValueError, match=r"RSD.*distance table.*ell=2"):
+        raw.covariance_spectra(**options, ell=[2., 10.])
+    reference = raw.covariance_spectra(**options, ell=[100., 200.])["spectra"]
+    assert np.isfinite(reference).all()
+    with pytest.raises(ValueError, match=r"RSD.*distance table.*ell=2"):
+        raw.covariance_spectra(**options, ell=[100., 200.], nonlimber_lmax=3)
+    np.testing.assert_array_equal(
+        raw.covariance_spectra(**options, ell=[100., 200.])["spectra"], reference,
+    )
 
 
 def test_more_than_twenty_tomographic_bins():

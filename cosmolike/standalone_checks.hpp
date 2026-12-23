@@ -14,6 +14,7 @@
 
 #ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
 #include "cosmolike/cosmo3D.h"
+#include "cosmolike/covariances/spectra_cov.h"
 #include "cosmolike/redshift_spline.h"
 #include <sstream>
 #endif
@@ -45,6 +46,22 @@ inline void covariance_zero_redshift()
           << ")";
       throw std::invalid_argument(out.str());
     }
+  }
+}
+
+inline void covariance_far_edge(double amin)
+{
+  covariance_tail_error tail;
+  const int status = covariance_far_edge_cov(amin, &tail);
+  if (status < 0) {
+    throw std::invalid_argument("Covariance far scale factor amin must be finite and inside (0,1)");
+  }
+  if (status > 0) {
+    std::ostringstream out;
+    out << "Covariance far edge: " << tail.sample << " bin " << tail.bin
+        << " drops fraction " << tail.dropped << " beyond z_far=" << 1.0/amin-1.0
+        << "; extend the radial integration to zmax=" << tail.zmax;
+    throw std::invalid_argument(out.str());
   }
 }
 #endif

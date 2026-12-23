@@ -32,6 +32,16 @@ struct radial_cov {
   double*** window;    // [5][field][node]: the five roles listed above
 };
 
+struct covariance_tail_error {
+  const char* sample;
+  int bin;
+  double dropped;
+  double zmax;
+};
+
+// 0 if the tail is acceptable, 1 with details in error, -1 for invalid amin.
+int covariance_far_edge_cov(double amin, struct covariance_tail_error* error);
+
 // Construct a snapshot from the current core cosmology and nuisance state.
 // Recreate it after changing that state. Edges ascend in a, strictly inside
 // (0,1); each interval gets a tabulated Gauss-Legendre rule. The caller

@@ -1198,6 +1198,64 @@ void tree_averages_ratio_batch_cov(
 // [SECTION] RADIAL SNAPSHOT: LENSING EFFICIENCY AND FIELD WINDOWS
 // ============================================================================
 
+int covariance_far_edge_cov(double amin, struct covariance_tail_error* error)
+{
+  if (!isfinite(amin) || amin <= 0.0 || amin >= 1.0 || !isfinite(1.0/amin)) {
+    return -1;
+  }
+  const double z_far = 1.0 / amin - 1.0;
+  const int samples[] = {PHOTOZ_LENS, PHOTOZ_SOURCE};
+  for (int index = 0; index < 2; index++) {
+    const int sample = samples[index];
+    const int lens = sample == PHOTOZ_LENS;
+    const int nbin = lens ? redshift.clustering_nbin : redshift.shear_nbin;
+    if (0 == nbin) continue;
+    const double zmax = lens ? zmax_lens_photoz() : zmax_source_photoz();
+    if (isfinite(zmax) && z_far >= zmax) continue;
+
+    // The individual RANGE_MIN/MAX values trim small tails and can refer
+    // to sample centers rather than the edges of the reconstructed curve.
+    // Use the conservative full table bounds transformed for each bin.
+    const double* bounds = lens ? redshift.clustering_zdist_zall
+                                : redshift.shear_zdist_zall;
+    double (*density)(double, int) = lens ? nz_lens_photoz : nz_source_photoz;
+    for (int bin = 0; bin < nbin; bin++) {
+      const double shift = nuisance.photoz[sample][PHOTOZ_SHIFT][bin];
+      const double stretch = lens ? nuisance.photoz[sample][PHOTOZ_STRETCH][bin] : 1.0;
+      const double mean = lens ? redshift.clustering_zdist_z[ZDIST_MEAN][bin] : 0.0;
+      const double lower = mean + stretch*(bounds[RANGE_MIN]-mean) + shift;
+      const double upper = mean + stretch*(bounds[RANGE_MAX]-mean) + shift;
+      const double z_hi = fmin(zmax, upper);
+      double dropped = NAN;
+      if (isfinite(lower) && isfinite(upper) && isfinite(zmax)) {
+        const double z_lo = fmax(z_far, lower);
+        if (z_lo >= z_hi) continue;
+        const double width = z_hi - z_lo;
+        const double intervals = fmax(128.0, ceil(width / 0.002));
+        if (intervals < INT_MAX) {
+          const int nstep = (int) intervals;
+          const double dz = width / nstep;
+          dropped = 0.5*(density(z_lo, bin) + density(z_hi, bin));
+          for (int step = 1; step < nstep; step++) {
+            dropped += density(z_lo + step*dz, bin);
+          }
+          dropped *= dz;
+        }
+      }
+      if (!isfinite(dropped) || dropped > 1.e-3) {
+        *error = (struct covariance_tail_error) {
+          .sample = lens ? "lens" : "source",
+          .bin = bin,
+          .dropped = dropped,
+          .zmax = z_hi,
+        };
+        return 1;
+      }
+    }
+  }
+  return 0;
+}
+
 
 // ---------------------------------------------------------------------------
 // Integrate each catalog's lensing efficiency on a covariance-owned grid.
@@ -1482,6 +1540,23 @@ static void fill_radial_cov(
 
   // the lens windows carry b1 and no selection term (gsel, bias.c)
   selection_unsupported("the covariance spectra (fill_radial_cov)");
+  if (get_include_HOD_GX()) {
+    log_fatal("include_HOD_GX = 1 is not implemented in the covariance spectra "
+              "(fill_radial_cov): set include_HOD_GX = 0");
+    exit(1);
+  }
+  struct covariance_tail_error tail;
+  const int far_edge_status = covariance_far_edge_cov(amin, &tail);
+  if (far_edge_status < 0) {
+    log_fatal("fill_radial_cov: invalid far scale factor amin=%g", amin);
+    exit(1);
+  }
+  if (far_edge_status > 0) {
+    log_fatal("Covariance far edge: %s bin %d drops fraction %g beyond "
+              "z_far=%g; extend the radial integration to zmax=%g",
+              tail.sample, tail.bin, tail.dropped, 1.0/amin-1.0, tail.zmax);
+    exit(1);
+  }
 
   // --- 1. WARM THE CORE READERS BEFORE PARALLEL SAMPLING ---
 

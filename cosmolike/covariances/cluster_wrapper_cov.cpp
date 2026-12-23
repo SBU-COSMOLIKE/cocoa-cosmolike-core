@@ -498,7 +498,12 @@ py::dict covariance_cluster_nonlimber_cpp(
 #ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
   standalone::nonlimber_distance(a_edges(0), nonlimber_chi_min, nonlimber_lmax);
   standalone::covariance_zero_redshift();
+  standalone::covariance_far_edge(a_edges(0));
 #endif
+  if (get_include_HOD_GX()) {
+    fail_interactive("include_HOD_GX = 1 is not implemented in the covariance spectra: "
+                     "set include_HOD_GX = 0");
+  }
 
   // unique_ptr owns the temporary snapshot. Its deleter, of type
   // decltype(&free_radial_cov), points at that C function, which
