@@ -1,8 +1,9 @@
 """Exercise projection boundaries with small, smooth input tables.
 
 The last tests check the redshift-space distortion (RSD) switch of galaxy
-clustering. Run as a script, this file is the child process of the first
-of them (the block at the end).
+clustering and the non-Limber projection at integer band centers. Run as a
+script, this file is the child process of the first of them (the block at
+the end).
 """
 
 from pathlib import Path
@@ -675,6 +676,34 @@ def test_gg_rsd_toggle_matches_fresh_process(mode, tmp_path):
 
 @pytest.mark.parametrize("mode", ["fkem", "svd"])
 def test_integer_multipoles_preserve_recurrence(mode):
+    """Integer band centers give the same spectra on dense and step-two grids.
+
+    Below the non-Limber cap, an integer band center reads its own multipole
+    alone. The run builder (nonlimber_ell_runs in cosmo2D_nonlimber.c) still
+    projects the integer between two centers two apart, so that the run does
+    not split. The dense grid ell = 2, 3, ..., 34 and its even entries then
+    project the same runs, and every output at an even ell must agree bit
+    for bit:
+
+    - C_gg_tomo, through the FKEM cross-pair twin ("fkem"; the model has a
+      cross pair) or the low-rank entry ("svd");
+    - C_gg_cross_tomo, the autos and the pair (0, 1);
+    - C_gs_tomo with its non-Limber correction, which starts at l = 2;
+    - the white-noise correction of the k window, nonzero on the low-rank
+      path with the quadratic biases b2 = 1.2 and 0.9 (checked below) and
+      zero on the FKEM path.
+
+    Every dense output must also be finite: a read at an integer that no run
+    projected could bring in a NaN, even with weight zero. With cap 32 the
+    corrected centers end at 30, the last integer below cap - 1 = 31; the
+    centers 31 to 34 keep their Limber values on both grids.
+
+    A skip that drops the integer between two centers fails this test. On the
+    even grid every center would then start its own run. The gamma kernel
+    rows of most centers would come from a direct evaluation there, but from
+    the two-step recurrence on the dense grid. The two values agree only to
+    rounding, so the exact comparison fails.
+    """
     _rsd_samples(mode)
     raw.init_adopt_limber_gs(adopt_limber_gs=0)
     raw.set_nuisance_bias(B1=[1.4, 1.6], B2=[1.2, .9],

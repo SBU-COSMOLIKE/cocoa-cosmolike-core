@@ -2035,9 +2035,8 @@ void C_cl_tomo_lowrank(
 // ---------------------------------------------------------------------------
 // C_gg_tomo_lowrank_ells: the low-rank twin of C_gg_tomo_ells, the
 // Fourier band-center entry. The mechanics - Limber base everywhere,
-// the non-Limber difference dC computed at the two integers around
-// each band center and interpolated between them - are documented
-// there.
+// the non-Limber difference dC computed at the integers around each
+// band center and interpolated between them - are documented there.
 //
 // What differs: dC comes from C_cl_tomo_lowrank_core, under the
 // path's own cap lowrank_DD_GG_lmax, and with tol = 0 - the early
@@ -2049,13 +2048,15 @@ void C_cl_tomo_lowrank(
 //   1. the Limber base, evaluated exactly at every band center
 //      (C_gg_tomo_limber_nointerp_ells - no table interpolation on a
 //      measured ell);
-//   2. mark the integer multipoles the splice needs: dC is computed
-//      at the two integers around each band center, floor(ell) and
-//      floor(ell) + 1, and interpolated linearly between them;
-//   3. pack the marked integers into runs (below), call the core once
-//      for all bins and runs;
+//   2. find the integer multipoles the splice needs: l0 = floor(ell)
+//      for every band center from l = 1, and l0 + 1 only when ell is
+//      not an integer;
+//   3. group them into runs with nonlimber_ell_runs, which also keeps
+//      an unneeded integer where a run would otherwise split, and call
+//      the core once for all bins and runs;
 //   4. splice: out += (1 - t) dC(l0) + t dC(l0 + 1), t the fractional
-//      part of the band center;
+//      part of the band center; an integer center (t = 0) adds dC(l0)
+//      alone;
 //   5. with cross pairs installed, stash their band-center
 //      corrections for C_gg_cross_tomo_ells (same evaluation).
 // ---------------------------------------------------------------------------
@@ -2081,8 +2082,7 @@ void C_gg_tomo_lowrank_ells(
 
   // Steps 2 and 3: find the required multipoles and group them into runs.
   // Validation: a cap of two or more multipoles, with 2*LNL (the runs
-  // array) in int range. need and runs are heap arrays: their size
-  // follows the cap.
+  // array) in int range. runs is a heap array: its size follows the cap.
   if (LNL < 2 || LNL > INT_MAX/2) {
     log_fatal("invalid non-Limber multipole cap = %d", LNL);
     exit(1);
@@ -2121,6 +2121,8 @@ void C_gg_tomo_lowrank_ells(
         // (tol = 0: no bin freezes, LMAX[nz] = lowrank_DD_GG_lmax)
         const double d0 = (l0 < LMAX[nz]) ?
           Cnl[nz][l0] - CLnl[nz][l0] : 0.0;
+        // l0 + 1 only for a non-integral center: at an integer center
+        // its weight is zero, and it may lie outside every run
         if (t > 0.0) {
           const double d1 = (l0 + 1 < LMAX[nz]) ?
             Cnl[nz][l0 + 1] - CLnl[nz][l0 + 1] : 0.0;
@@ -2233,10 +2235,11 @@ static inline double white_noise_cutoff(const int s, const int nbins)
 //
 // The correction touches exactly the band centers the low-rank splice
 // corrects, 1 <= ell < lowrank_DD_GG_lmax - 1, with N_K interpolated
-// linearly between the two integers around each band center, as the
-// splice interpolates its non-Limber difference. Above the cap the
-// spectrum is Limber throughout, plateau and constant through the same
-// node step, which is already consistent.
+// linearly between l0 = floor(ell) and l0 + 1, as the splice
+// interpolates its non-Limber difference. An integer center reads N_K
+// at l0 alone and adds no l0 + 1 to the integers that are computed.
+// Above the cap the spectrum is Limber throughout, plateau and constant
+// through the same node step, which is already consistent.
 //
 // One exception: a spectrum whose cutoff reaches the Nyquist frequency
 // of the chi grid, K h >= pi with h the grid step, keeps its IR part
@@ -2283,10 +2286,17 @@ void C_gg_kwindow_white_noise_ells(
   }
   const int LNL = lowrank_DD_GG_lmax;
 
-  // Collect the integer multipoles N_K must be computed at: the splice
-  // interpolates between l0 = floor(ell) and l0 + 1 around every band
-  // center in [1, LNL - 1), so only those integers are needed. ls packs
-  // them in ascending order; lidx maps an integer back to its slot.
+  // Collect the integer multipoles N_K must be computed at, for the band
+  // centers in [1, LNL - 1): l0 = floor(ell) always, and l0 + 1 only when
+  // ell is not an integer, as in the splice. N_K at one integer does not
+  // depend on which other integers are listed, so no integer is kept here
+  // to join runs (nonlimber_ell_runs does that for the gamma recurrence).
+  // ls packs them in ascending order; lidx maps an integer back to its
+  // slot, and is -1 at an integer that is not needed.
+  //
+  // Two maxima: lmax_need, the largest needed integer, where lidx ends;
+  // lmax_lower, the largest floor l0, which sets the Bessel table height
+  // (JROWS below).
   int* need = (int*) calloc(LNL + 2, sizeof(int));
   if (NULL == need) {
     log_fatal("array allocation failed");
@@ -2299,6 +2309,7 @@ void C_gg_kwindow_white_noise_ells(
       const int l0 = (int) floor(ells[i]);
       need[l0] = 1;
       const double t = ells[i] - (double) l0;
+      // last: the largest integer this center reads
       const int last = (t > 0.0) ? l0 + 1 : l0;
       if (t > 0.0) {
         need[l0 + 1] = 1;
@@ -2336,10 +2347,21 @@ void C_gg_kwindow_white_noise_ells(
     }
   }
   free(need);
-  // Bessel orders 0 .. JROWS - 1 are tabulated: the closed form reads
-  // j_{l-1}, and on the diagonal a = b also j_{l+1}, so the table goes
-  // one order above the upper interpolation endpoint. Keep this seed
-  // order even for an integer center, without adding it to the output.
+  // Bessel orders 0 .. JROWS - 1 are tabulated. The closed form at an
+  // integer l reads j_{l-1} and j_l, and on the diagonal a = b also
+  // j_{l+1}. If a non-integral center has the largest floor, N_K is
+  // needed at lmax_lower + 1, so the table must reach order
+  // lmax_lower + 2: that is JROWS = lmax_lower + 3 rows, counting order
+  // zero.
+  //
+  // The height stays the same when every center with that floor is an
+  // integer, although then the closed form reads at most order
+  // lmax_lower + 1. The height caps leff in the loop below: the top
+  // order of the downward recurrence, where its two GSL seeds sit, and
+  // the order in the test that picks upward or downward recurrence. A
+  // lower table would move those seeds, and the tabulated orders could
+  // change in their last bits. The extra row adds no N_K: ls and dN
+  // hold only the needed integers.
   const int JROWS = lmax_lower + 3;
 
   // The FPT one-loop tables supply sigma4 and the k range they cover.
@@ -2694,7 +2716,7 @@ void C_gg_kwindow_white_noise_ells(
 
   // Apply the correction. One iteration finishes one (spectrum, band
   // center) pair: N_K at the band center, interpolated linearly between
-  // the two integers exactly as the splice interpolates its non-Limber
+  // l0 and l0 + 1 exactly as the splice interpolates its non-Limber
   // difference, minus L_K - the Limber-step projection the IR spectra
   // already carry, so what the splice put in is what comes out. L_K is
   // rebuilt here rather than read from the engine: it is a plain 1D
@@ -2715,6 +2737,9 @@ void C_gg_kwindow_white_noise_ells(
       const int bj = (s < nbins) ? s : gg_cross_j[s - nbins];
       const int l0 = (int) floor(ells[i]);
       const double t = ells[i] - l0;
+      // Read lidx[l0 + 1] only for a non-integral center. For an integer
+      // center l0 + 1 may be unlisted: lidx is -1 there, or l0 + 1 lies
+      // past lmax_need, the last entry of lidx.
       double NK;
       if (t > 0.0) {
         NK = (1.0 - t)*dN[s][lidx[l0]] + t*dN[s][lidx[l0 + 1]];

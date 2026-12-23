@@ -726,21 +726,30 @@ static void C_gg_tomo_fkem_pairs_ells(
 // WITH CROSS PAIRS section below) - and the twins document
 // only their differences. The protocol all three share: at a band center
 // l the result is the exact Limber value at l plus the non-Limber
-// correction interpolated linearly between the two integers around l,
+// correction interpolated linearly between the integers l0 and l0 + 1
+// around l,
 //
 //   C(l)  = C^limber(l) + (1 - t)*dC(l0) + t*dC(l0 + 1)
 //   dC(n) = C^nonlimber(n) - C^limber(n),   l0 = floor(l),  t = l - l0.
 //
+// At an integer center t = 0, and the formula reduces to
+// C^limber(l) + dC(l0). The code then reads dC(l0) alone, so l0 + 1 is
+// not needed for that center.
+//
 // Everything is computed at the multipoles it is needed, never tabulated:
 // C^limber at the band centers (C_gg_tomo_limber_nointerp_ells), and
-// C^nonlimber and C^limber at the integers l0, l0 + 1 only, through the
-// non-Limber core (its Limber P_delta values there are exact too).
+// C^nonlimber and C^limber at the integers the splice reads, through the
+// non-Limber core (its Limber P_delta values there are exact too). Those
+// integers are l0 for every center and l0 + 1 only for a non-integral
+// one. nonlimber_ell_runs groups them into runs, and it can keep one
+// unneeded integer between two of them so that a run does not split.
 //
 // No early exit: the core runs with tol = 0, so every bin gets its exact
 // dC at every needed integer. The real-space early exit (freeze a bin once
 // |dC/C^limber| < tol, then take Limber) is a truncation error of that size,
-// and the band centers see it in chi2, most for narrow lens bins. With
-// ~2 integers per band center below the cap, computing them all costs little.
+// and the band centers see it in chi2, most for narrow lens bins. With at
+// most two integers per band center below the cap, computing them all
+// costs little.
 //
 // Band centers with l < 1 or l >= cap - 1 keep the Limber value (the cap:
 // Ntable.LMAX_NOLIMBER here, lowrank_DD_GG_lmax in the low-rank twin).
@@ -784,11 +793,11 @@ void C_gg_tomo_ells(
   const int BLOCK = 16; // C_cl_tomo_core's per-block arrays
   C_gg_tomo_limber_nointerp_ells(ells, nell, NSIZE, out);
 
-  // the integers next to every corrected band center, as runs of
-  // consecutive multipoles no longer than a block
+  // the integers the splice reads, as runs of consecutive multipoles no
+  // longer than a block (nonlimber_ell_runs); the clustering corrections
+  // start at l = 1
   // Validation: a cap of two or more multipoles, with 2*LNL (the runs
-  // array) in int range. need and runs are heap arrays: their size
-  // follows the cap.
+  // array) in int range. runs is a heap array: its size follows the cap.
   if (LNL < 2 || LNL > INT_MAX/2) {
     log_fatal("invalid non-Limber multipole cap = %d", LNL);
     exit(1);
@@ -812,6 +821,9 @@ void C_gg_tomo_ells(
         // (tol = 0: no bin freezes, LMAX[nz] = LMAX_NOLIMBER)
         const double d0 = (l0 < LMAX[nz]) ?
           Cnl[nz][l0] - CLnl[nz][l0] : 0.0;
+        // Read l0 + 1 only for a non-integral center. At an integer
+        // center its weight is zero, and this call fills Cnl and CLnl
+        // there only if a run includes l0 + 1.
         if (t > 0.0) {
           const double d1 = (l0 + 1 < LMAX[nz]) ?
             Cnl[nz][l0 + 1] - CLnl[nz][l0 + 1] : 0.0;
@@ -1527,15 +1539,19 @@ void C_gs_tomo(
 // multipoles like.ell are band centers, not integers.
 //
 // At a band center l: the exact Limber value at l plus the non-Limber
-// correction interpolated linearly between the two integers around l:
+// correction interpolated linearly between the integers l0 and l0 + 1
+// around l:
 //
 //   C(l)  = C^limber(l) + (1 - t)*dC(l0) + t*dC(l0 + 1)
 //   dC(n) = C^nonlimber(n) - C^limber(n),   l0 = floor(l),  t = l - l0
 //
 // Everything is computed at the multipoles it is needed, never tabulated:
 // C^limber at the band centers (C_gs_tomo_limber_nointerp_ells), and
-// C^nonlimber and C^limber at the integers l0, l0 + 1 only, through
-// C_gs_tomo_core (its Limber P_delta values there are exact too).
+// C^nonlimber and C^limber at the integers the splice reads, through
+// C_gs_tomo_core (its Limber P_delta values there are exact too). Those
+// integers are l0 for every center and l0 + 1 only for a non-integral
+// one, grouped into runs by nonlimber_ell_runs (C_gg_tomo_ells's
+// protocol header).
 //
 // No early exit: the core runs with tol = 0, so every pair gets its exact
 // dC at every needed integer (the real-space early exit is a truncation
@@ -1543,6 +1559,9 @@ void C_gs_tomo(
 //
 // Example: l = 35.4 gives l0 = 35, t = 0.4 and
 //   C(35.4) = C^limber(35.4) + 0.6*dC(35) + 0.4*dC(36).
+// An integer center l = 36 gives t = 0 and
+//   C(36) = C^limber(36) + dC(36),
+// and dC(37) is not read.
 //
 // Band centers with l < 2 (C^gs vanishes at l = 0, 1 for a spin-2 field)
 // or l >= LMAX_NOLIMBER - 1 keep the Limber value.
@@ -1575,11 +1594,11 @@ void C_gs_tomo_ells(
   const int BLOCK = 16; // C_gs_tomo_core's per-block arrays
   C_gs_tomo_limber_nointerp_ells(ells, nell, NSIZE, out);
 
-  // the integers next to every corrected band center, as runs of
-  // consecutive multipoles no longer than a block
+  // the integers the splice reads, as runs of consecutive multipoles no
+  // longer than a block (nonlimber_ell_runs); the galaxy-shear
+  // corrections start at l = 2
   // Validation: a cap of two or more multipoles, with 2*LNL (the runs
-  // array) in int range. need and runs are heap arrays: their size
-  // follows the cap.
+  // array) in int range. runs is a heap array: its size follows the cap.
   if (LNL < 2 || LNL > INT_MAX/2) {
     log_fatal("invalid non-Limber multipole cap = %d", LNL);
     exit(1);
@@ -1603,6 +1622,7 @@ void C_gs_tomo_ells(
         // (tol = 0: no pair freezes, LMAX[nz] = LMAX_NOLIMBER)
         const double d0 = (l0 < LMAX[nz]) ?
           Cnl[nz][l0] - CLnl[nz][l0] : 0.0;
+        // l0 + 1 only for a non-integral center (as in C_gg_tomo_ells)
         if (t > 0.0) {
           const double d1 = (l0 + 1 < LMAX[nz]) ?
             Cnl[nz][l0 + 1] - CLnl[nz][l0 + 1] : 0.0;
@@ -2219,8 +2239,9 @@ static double** C_cl_tomo_fkem_pairs_core(
 // ---------------------------------------------------------------------------
 // C_gg_tomo_fkem_pairs_ells: C_gg_tomo_ells with a pair list installed
 // (it dispatches here). The mechanics - the Limber base at every band
-// center, the non-Limber difference at the two integers around each
-// center, the linear splice - are C_gg_tomo_ells's. What differs: the
+// center, the non-Limber difference at l0 = floor(ell) and, for a
+// non-integral center, also at l0 + 1, the linear splice - are
+// C_gg_tomo_ells's. What differs: the
 // core is the twin above, and the pairs' band-center corrections go to
 // the stash for C_gg_cross_tomo_ells (the contract at ggx_stash).
 // ---------------------------------------------------------------------------
@@ -2242,11 +2263,11 @@ static void C_gg_tomo_fkem_pairs_ells(
   }
   C_gg_tomo_limber_nointerp_ells(ells, nell, NSIZE, out);
 
-  // the integers next to every corrected band center, as runs of at most a
-  // block of consecutive multipoles (C_gg_tomo_ells's packing)
+  // the integers the splice reads, as runs of at most a block of
+  // consecutive multipoles (nonlimber_ell_runs from l = 1, as in
+  // C_gg_tomo_ells)
   // Validation: a cap of two or more multipoles, with 2*LNL (the runs
-  // array) in int range. need and runs are heap arrays: their size
-  // follows the cap.
+  // array) in int range. runs is a heap array: its size follows the cap.
   if (LNL < 2 || LNL > INT_MAX/2) {
     log_fatal("invalid non-Limber multipole cap = %d", LNL);
     exit(1);
@@ -2273,6 +2294,7 @@ static void C_gg_tomo_fkem_pairs_ells(
         const int l0 = (int) floor(ells[i]);
         const double t = ells[i] - l0;
         const double d0 = Cnl[nz][l0] - CLnl[nz][l0];
+        // l0 + 1 only for a non-integral center (as in C_gg_tomo_ells)
         if (t > 0.0) {
           const double d1 = Cnl[nz][l0 + 1] - CLnl[nz][l0 + 1];
           out[nz][i] += (1.0 - t)*d0 + t*d1;

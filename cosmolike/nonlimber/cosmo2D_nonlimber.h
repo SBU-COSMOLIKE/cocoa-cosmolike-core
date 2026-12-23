@@ -24,13 +24,26 @@ void C_gg_cross_tomo_ells(
 #include <complex.h>
 #include <fftw3.h>
 
+// Group the integer multipoles that a Fourier splice reads into runs of
+// consecutive multipoles, the unit the FKEM and low-rank cores project.
+//
+// A band center ell needs l0 = floor(ell), and also l0 + 1 when ell is
+// not an integer. Centers outside first <= ell < cap - 1 need nothing.
+// The integer between a floor and a needed integer two above it is also
+// kept, so the run does not split there: each new run seeds the
+// gamma-function recurrence again (cosmo2D_nonlimber.c explains why).
+//
+// Side effects: writes runs[0 .. 2*nruns).
+//
+// Returns:
+//   nruns, the number of runs, in ascending order
 int nonlimber_ell_runs(
-    const double* ells,
-    const int nell,
-    const int first,
-    const int cap,
-    const int block,
-    int* runs
+    const double* ells,  // band centers (length nell); need not be sorted
+    const int nell,      // number of band centers
+    const int first,     // lowest corrected multipole: 1 gg, 2 gs
+    const int cap,       // the engine's multipole cap
+    const int block,     // longest run allowed
+    int* runs            // out: run r is [runs[2r], runs[2r+1])
   );
 
 // ---------------------------------------------------------------------------

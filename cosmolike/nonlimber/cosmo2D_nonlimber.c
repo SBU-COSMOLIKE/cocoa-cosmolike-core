@@ -330,8 +330,10 @@ void cfftlog_ells_p1(
 }
 
 // ---------------------------------------------------------------------------
-// A Fourier band usually needs just its two neighboring integer multipoles.
-// Store those rows together. A real-space caller can store a longer run.
+// A Fourier band center needs only a few integer multipoles: its floor,
+// and also the next integer when the center is not an integer
+// (nonlimber_ell_runs). Store the rows of one run together. A real-space
+// caller can store a longer run.
 // Keeping both ends of the interval preserves the two Lanczos seeds and
 // the order of every recurrence, even when intervals overlap.
 // ---------------------------------------------------------------------------
@@ -1451,10 +1453,68 @@ void cfftlog_ells_p2_lowrank(
   return;
 }
 
-// Return half-open runs of multipoles for the FKEM and SVD projections.
-// Each run starts a new two-step gamma recurrence. Keep the integer
-// between two requested orders two apart so their starting values do
-// not change. An isolated integer needs no extra projection.
+// ---------------------------------------------------------------------------
+// Group the integer multipoles that a Fourier splice reads into runs.
+// The FKEM entries (C_gg_tomo_ells, C_gs_tomo_ells and the cross-pair
+// twin C_gg_tomo_fkem_pairs_ells) and the low-rank entry
+// C_gg_tomo_lowrank_ells call it.
+//
+// What a run is: a half-open interval [runs[2r], runs[2r+1]) of
+// consecutive integer multipoles, at most block long. The cores pass one
+// run at a time to cfftlog_ells_p2 or cfftlog_ells_p2_lowrank.
+//
+// Why runs matter: the gamma-function kernel gl (FFTLog's transform of
+// the spherical Bessel function, a ratio of two Gamma functions) is
+// seeded once per run. fill_gamma_kernel evaluates the first two
+// multipoles of a run directly, with the Lanczos formula. Every later
+// row comes from the row two multipoles below it, through
+// Gamma(a+1) = a*Gamma(a). A direct value and a recurrence value of the
+// same row agree only to rounding. So the first integer of a run fixes
+// the last bits of every row in it, and a run that starts at a
+// different integer gives slightly different numbers.
+//
+// Which integers a band center needs. Write the center as ell, its floor
+// as l0 = floor(ell) and its fraction as t = ell - l0. The splice reads
+//   - l0 always: the lower endpoint;
+//   - l0 + 1 only when t > 0: the upper endpoint. At an integer center
+//     t = 0, the weight of l0 + 1 is zero, and the splice skips the read.
+// Only centers with first <= ell < cap - 1 are corrected. The limit
+// keeps l0 + 1 below the cap, and it applies to integer centers too, so
+// cap - 2 is the last corrected integer.
+//
+// first is 1 for galaxy clustering and 2 for galaxy-shear: the spin-2
+// galaxy-shear spectrum is zero at l = 0 and l = 1.
+//
+// One unneeded integer can still be projected: the integer l between a
+// lower endpoint l - 1 and a needed integer l + 1. Without it the run
+// would break at l, and a new run at l + 1 would seed the gamma
+// recurrence again. Example: the integer centers 10 and 12 need only 10
+// and 12. The loop keeps 11, so the row at 12 still follows from the row
+// at 10. An integer center with no needed integer two above it needs no
+// extra projection.
+//
+// The result: every run starts where it would start if each center
+// projected both l0 and l0 + 1. A run can only end one integer earlier,
+// or disappear when it held only that integer. So every projected row
+// keeps the gamma seeds it would have under that rule.
+//
+// The labels of need: unused (not read), upper_endpoint (only some l0 + 1)
+// and lower_endpoint (the floor of some center). A lower endpoint is
+// never relabeled as an upper one, so the labels do not depend on the
+// order of ells.
+//
+// Parameters:
+//   ells  - band centers (length nell); need not be integers or sorted
+//   nell  - number of band centers
+//   first - lowest corrected multipole: 1 for clustering, 2 for
+//           galaxy-shear
+//   cap   - the engine's multipole cap; every run stays below it
+//   block - longest run allowed (the block of the core's arrays)
+//   runs  - out: run r is [runs[2r], runs[2r+1]), in ascending order
+//
+// Returns:
+//   nruns, the number of runs written to runs[0 .. 2*nruns)
+// ---------------------------------------------------------------------------
 int nonlimber_ell_runs(
     const double* ells,
     const int nell,
@@ -1469,6 +1529,7 @@ int nonlimber_ell_runs(
   for (int l=0; l<cap; l++) {
     need[l] = unused;
   }
+  // Label the integers that each corrected center reads.
   for (int i=0; i<nell; i++) {
     if (ells[i] >= first && ells[i] < cap - 1.0) {
       const int l0 = (int) floor(ells[i]);
@@ -1480,6 +1541,10 @@ int nonlimber_ell_runs(
     }
   }
 
+  // Walk l upward. An unused l is skipped, except the single gap after a
+  // lower endpoint when l + 1 is needed. The tests l == first and
+  // l + 1 == cap skip the reads of need[l - 1] and need[l + 1] at the two
+  // ends of the range.
   int nruns = 0;
   for (int l=first; l<cap; l++) {
     if (unused == need[l]) {
@@ -1488,6 +1553,8 @@ int nonlimber_ell_runs(
         continue;
       }
     }
+    // Extend the open run when it ends at l and is shorter than block.
+    // Otherwise open a new run [l, l + 1).
     if (nruns > 0 && runs[2*nruns-1] == l &&
         runs[2*nruns-1] - runs[2*nruns-2] < block) {
       runs[2*nruns-1] = l + 1;
@@ -1539,6 +1606,10 @@ static int ggx_stash_fresh = 0;     // 1 = filled and not yet consumed
 // at the integer multipoles below the engine's cap LNL: the same
 // band-center interpolation as the auto splice, then the keys that tie
 // the stash to this evaluation.
+//
+// Clx holds values only at the integers of the runs (nonlimber_ell_runs).
+// So an integer band center reads Clx[n][l0] alone: its upper neighbor
+// has weight zero and may not have been projected.
 //
 // Clx = NULL stores zeros: no band center fell below the cap, so every
 // pair stays Limber.
