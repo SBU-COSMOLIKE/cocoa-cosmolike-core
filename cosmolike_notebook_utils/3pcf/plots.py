@@ -50,7 +50,7 @@ from matplotlib.collections import LineCollection
 from matplotlib.path import Path
 from matplotlib.transforms import Bbox
 
-from ..plot_datavectors import _hide_glued_edge_ticklabels
+from ..plot_datavectors import _hide_glued_edge_ticklabels, _parse_toggle
 
 
 def _frames(
@@ -794,7 +794,7 @@ def _line_panels(
                     axis="x",
                     log="log" == xscale,
                 )
-        if show is not None:
+        if show:
             plt.show()
             return None
         return figure, axes
@@ -890,6 +890,10 @@ def plot_Map3(
     replaced by a floor. Absolute or sigma residuals retain those points.
     Diagonal error bars do not show cross correlations or a Fisher constraint.
     """
+    show = _parse_toggle(show)
+    if show is None:
+        print("Bad Input (show: use None, a Boolean or integer 0/1)")
+        return 0
     try:
         # Validate here only to count the panels for the triplet labels;
         # _line_panels validates the same curves again before drawing.
@@ -1029,6 +1033,10 @@ def plot_ia_components(
     different decompositions; summing overlapping contributions here would
     double count physics, so no Total curve is manufactured by the plotter.
     """
+    show = _parse_toggle(show)
+    if show is None:
+        print("Bad Input (show: use None, a Boolean or integer 0/1)")
+        return 0
     try:
         return _line_panels(
             curves=components,
@@ -1160,6 +1168,10 @@ def plot_natural_components(
     convention. Imaginary zeros are valid signals, not excluded panels.
     The default absolute residual remains defined at those zeros.
     """
+    show = _parse_toggle(show)
+    if show is None:
+        print("Bad Input (show: use None, a Boolean or integer 0/1)")
+        return 0
     figure = None
     try:
         coordinate, values = _frames(
@@ -1235,7 +1247,7 @@ def plot_natural_components(
             coordinate_label + "\n" + slice_label + "; " + projection,
             fontsize=xaxislabelsize,
         )
-        if show is not None:
+        if show:
             plt.show()
             return None
         return figure, axes
@@ -1328,6 +1340,10 @@ def plot_Gamma(
     Gray cells mark an undefined percent ratio, and the colorbar states
     their count. No percentile clipping is applied.
     """
+    show = _parse_toggle(show)
+    if show is None:
+        print("Bad Input (show: use None, a Boolean or integer 0/1)")
+        return 0
     try:
         if param is not None or part not in ("real", "imag"):
             raise ValueError("param must be None and part must be real or imag")
@@ -1490,7 +1506,7 @@ def plot_Gamma(
             fontsize=xaxislabelsize,
         )
         figure.supylabel(r"$\theta_2$ [arcmin]", fontsize=yaxislabelsize)
-        if show is not None:
+        if show:
             plt.show()
             return None
         return figure, axes
@@ -1590,6 +1606,10 @@ def plot_code_comparison(
     pointwise percent difference or statistical significance. For exactly
     zero reference rows choose absolute mode or supply a physical scale.
     """
+    show = _parse_toggle(show)
+    if show is None:
+        print("Bad Input (show: use None, a Boolean or integer 0/1)")
+        return 0
     # Without labels the rows are named Series 1, Series 2, ...; the
     # reference sets their count. plot_options pass through unchanged.
     if labels is None:
@@ -1655,6 +1675,10 @@ def plot_parameter_errors(
     against the whole axes rectangle after layout, which also excludes all
     clipped data and reference lines from its bounding rectangle.
     """
+    show = _parse_toggle(show)
+    if show is None:
+        print("Bad Input (show: use None, a Boolean or integer 0/1)")
+        return 0
     figure = None
     try:
         if (not isinstance(names, (list, tuple)) or not names
@@ -1770,7 +1794,7 @@ def plot_parameter_errors(
             or key_box.y1 > figure.bbox.y1):
         plt.close(fig=figure)
         raise ValueError("Increase figsize to contain the outside legend.")
-    if show is not None:
+    if show:
         plt.show()
         return None
     return figure, axis
@@ -2001,6 +2025,10 @@ def plot_ia_operator_placement(
     Side effects:
       Creates a Matplotlib figure; no rcParams or physical state is changed.
     """
+    show = _parse_toggle(show)
+    if show is None:
+        print("Bad Input (show: use None, a Boolean or integer 0/1)")
+        return 0
     try:
         angles = np.asarray(radius, dtype=float)
         components = np.asarray(values, dtype=float)
@@ -2168,7 +2196,7 @@ def plot_ia_operator_placement(
                     "An IA legend overlaps an axis label. Reduce rcParams "
                     "axes.labelsize and xtick.labelsize."
                 )
-    if show is not None:
+    if show:
         plt.show()
         return None
     return figure, axes

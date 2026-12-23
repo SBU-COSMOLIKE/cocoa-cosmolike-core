@@ -20,6 +20,8 @@ before a figure is created, where the plot_datavectors functions print
 import numpy as np
 from matplotlib import pyplot as plt
 
+from .plot_datavectors import _parse_toggle
+
 
 # Distinct colors and line patterns identify covariance terms without red
 # and green appearing together.
@@ -160,7 +162,7 @@ def _finish(
         show         = None returns (figure, axes); any other value, 0 and
                        False included, calls plt.show() and returns None.
     """
-    if show is not None:
+    if show:
         plt.show()
         return None
     return figure, axes
@@ -199,6 +201,9 @@ def plot_trispectrum_terms(
     crossings visible; no absolute value, clipping or normalization is
     applied to make the terms look positive.
     """
+    show = _parse_toggle(show)
+    if show is None:
+        raise ValueError("show must be None, a Boolean or integer 0/1")
     wave = np.asarray(a=k_hmpc, dtype=float)
     if 1 != wave.ndim or 0 == len(wave) or not np.all(np.isfinite(wave)):
         raise ValueError("k_hmpc must be nonempty, finite and 1D")
@@ -331,6 +336,9 @@ def plot_correlation(
     alone does not establish positive definiteness: inspect the
     eigenvalues too.
     """
+    show = _parse_toggle(show)
+    if show is None:
+        raise ValueError("show must be None, a Boolean or integer 0/1")
     values = _matrix(values=covariance, name="covariance")
     blocks = _blocks(
         size=len(values),
@@ -432,6 +440,9 @@ def plot_covariance_components(
     entries nearly cancel; they do not measure the effect on
     cosmological parameter constraints.
     """
+    show = _parse_toggle(show)
+    if show is None:
+        raise ValueError("show must be None, a Boolean or integer 0/1")
     values = _matrix(values=total, name="total")
     if np.any(0 >= np.diag(values)):
         raise ValueError("total needs positive diagonal variances")
@@ -597,6 +608,9 @@ def plot_covariance_diagonal(
     sharpens what a difference-mode response (entries move apart)
     measures.
     """
+    show = _parse_toggle(show)
+    if show is None:
+        raise ValueError("show must be None, a Boolean or integer 0/1")
     theta = np.asarray(a=theta_arcmin, dtype=float)
     if 1 != theta.ndim or 0 == len(theta) or not np.all(np.isfinite(theta)):
         raise ValueError("theta_arcmin must be nonempty, finite and 1D")

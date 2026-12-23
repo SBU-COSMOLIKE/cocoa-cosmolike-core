@@ -120,6 +120,7 @@ curve colors, glued-axis labels and the input checks.
 """
 
 import warnings
+from collections.abc import Sequence
 
 import numpy as np
 import matplotlib
@@ -134,18 +135,52 @@ from .plot_datavectors import (
 )
 
 
+def _nonempty_entries(value):
+    return (isinstance(value, Sequence)
+            and not isinstance(value, (str, bytes, np.ndarray))
+            and len(value) > 0)
+
+
+def _strict_integer(value):
+    return (isinstance(value, (int, np.integer))
+            and not isinstance(value, (bool, np.bool_, np.timedelta64)))
+
+
+def _selected_pairs(pairs):
+    if isinstance(pairs, np.ndarray):
+        if pairs.ndim != 2 or pairs.shape[1] != 2 or pairs.dtype.kind not in "iu":
+            return None
+        selected = pairs.tolist()
+    elif isinstance(pairs, Sequence) and not isinstance(pairs, (str, bytes)):
+        selected = []
+        for pair in pairs:
+            if isinstance(pair, np.ndarray):
+                if pair.ndim != 1 or pair.shape != (2,) or pair.dtype.kind not in "iu":
+                    return None
+            elif (not isinstance(pair, Sequence) or isinstance(pair, (str, bytes))
+                  or len(pair) != 2 or not all(_strict_integer(x) for x in pair)):
+                return None
+            selected.append(pair)
+    else:
+        return None
+    if not selected:
+        return None
+    return [(int(pair[0]), int(pair[1])) for pair in selected]
+
+
 def _check_unsliced_shapes(
     entries,  # all forecast curves before selecting the requested bins
     reference=None,  # optional common denominator
     data=None,  # optional measurements with their errors
 ):
     """Check source arrays before a richness or bin selection slices them."""
-    if not entries:
-        print("Bad Input (curves: no arrays supplied; provide at least one)")
+    if not _nonempty_entries(entries):
+        print("Bad Input (curves: supply a nonempty sequence of arrays)")
         return False
     shape = np.shape(entries[0])
-    if 4 != len(shape) or any(
-        4 != np.ndim(entry) or np.shape(entry)[1:] != shape[1:] for entry in entries
+    if 4 != len(shape) or 0 in shape or any(
+        4 != np.ndim(entry) or 0 in np.shape(entry)
+        or np.shape(entry)[1:] != shape[1:] for entry in entries
     ):
         print("Bad Input (curves need matching 4D bin axes)")
         return False
@@ -191,10 +226,19 @@ def _select_bins(
     """
     if which is None:
         return list(range(nbins))
-    # np.atleast_1d turns a bare index into a one-element array, so
-    # one index and a list of indices take the same path
-    sel = [int(x) for x in np.atleast_1d(which)]
-    if 0 == len(sel) or 0 > min(sel) or max(sel) >= nbins:
+    if _strict_integer(which):
+        sel = [int(which)]
+    elif isinstance(which, np.ndarray):
+        if which.ndim != 1 or which.dtype.kind not in "iu":
+            return None
+        sel = [int(x) for x in which]
+    elif isinstance(which, Sequence) and not isinstance(which, (str, bytes)):
+        if not all(_strict_integer(x) for x in which):
+            return None
+        sel = [int(x) for x in which]
+    else:
+        return None
+    if not sel or min(sel) < 0 or max(sel) >= nbins:
         return None
     return sel
 
@@ -970,7 +1014,7 @@ def _plot_cluster_panels(
         warnings.warn(f"Plot limits clipped {clipped} measured data points.",
                       UserWarning, stacklevel=2)
     if show:
-        fig.show(warn=False)
+        plt.show()
     else:
         return (fig, axes)
 
@@ -1092,10 +1136,13 @@ def plot_N_cluster(
     if bintextpos is None:
         bintextpos = [0.8, 0.85]
 
-    if not N:
-        print("Bad Input (N: no count arrays supplied; provide at least one)")
+    if not _nonempty_entries(N):
+        print("Bad Input (N: supply a nonempty sequence of count arrays)")
         return 0
     N = [np.asarray(n) for n in N]
+    if 2 != N[0].ndim or 0 in N[0].shape:
+        print("Bad Input (N: count arrays need nonempty 2D richness and cluster axes)")
+        return 0
     nrichness, ncluster = N[0].shape
     nentry = len(N)
 
@@ -1105,9 +1152,7 @@ def plot_N_cluster(
     if not (N_ref is None):
         N_ref = np.asarray(N_ref)
         if N_ref.shape != N[0].shape:
-            print("Bad Input")
-            print(f"Nrichness = {nrichness}, Nrichness_REF = {N_ref.shape[0]}")
-            print(f"Ncluster = {ncluster}, Ncluster_REF = {N_ref.shape[-1]}")
+            print(f"Bad Input (N_ref: shape {N_ref.shape}; expected {N[0].shape})")
             return 0
     if richness_edges is not None:
         try:
@@ -1418,7 +1463,7 @@ def plot_N_cluster(
         warnings.warn(f"Plot limits clipped {clipped} measured data points.",
                       UserWarning, stacklevel=2)
     if show:
-        fig.show(warn=False)
+        plt.show()
     else:
         return (fig, axes)
 
@@ -1458,8 +1503,8 @@ def _lensing_panels(
       problem), otherwise what _plot_cluster_panels returns.
     """
 
-    if not theta_y:
-        print("Bad Input (curves: no arrays supplied; provide at least one)")
+    if not _nonempty_entries(theta_y):
+        print("Bad Input (curves: supply a nonempty sequence of arrays)")
         return 0
     if not _angular_curves_match(
         curves=theta_y,
@@ -1485,7 +1530,7 @@ def _lensing_panels(
         return 0
     sel = _select_bins(nrichness, richness)
     if sel is None:
-        print("Bad Input (richness bin outside the array)")
+        print("Bad Input (richness: use integer bin indices inside the array)")
         return 0
     if richnesslabel is not None and (not _label_sequence(richnesslabel)
                                       or len(richnesslabel) != nrichness):
@@ -1886,7 +1931,7 @@ def plot_sigma_cluster_tomo(
         alphatextpos = [0.05, 0.12]
 
     # The outermost Y row is constructed zero and is not a measurement.
-    if not theta_sigma or not _angular_curves_match(
+    if not _nonempty_entries(theta_sigma) or not _angular_curves_match(
         curves=theta_sigma,
         reference=sigma_ref,
         ndim=4,
@@ -1975,11 +2020,9 @@ def _richness_pairs(
     """
     if pairs is None:
         return [(nl, nl) for nl in range(nrichness)]
-    sel = [(int(p[0]), int(p[1])) for p in pairs]
-    if (
-        0 == len(sel) or 0 > min(min(p) for p in sel)
-            or max(max(p) for p in sel) >= nrichness
-    ):
+    sel = _selected_pairs(pairs)
+    if sel is None or any(i < 0 or j < 0 or i >= nrichness or j >= nrichness
+                          for i, j in sel):
         return None
     return sel
 
@@ -2031,7 +2074,7 @@ def _cc_panels(
         return 0
     sel = _richness_pairs(nrichness, pairs)
     if sel is None:
-        print("Bad Input (richness pair outside the array)")
+        print("Bad Input (pairs: use integer richness pairs inside the array)")
         return 0
     if richnesslabel is not None and (not _label_sequence(richnesslabel)
                                       or len(richnesslabel) != len(sel)):
@@ -2205,7 +2248,7 @@ def plot_wcc_tomo(
         bintextpos = [0.85, 0.85]
     if alphatextpos is None:
         alphatextpos = [0.05, 0.12]
-    if not theta_wcc:
+    if not _nonempty_entries(theta_wcc):
         print("Bad Input (theta_wcc: supply at least one curve)")
         return 0
 
@@ -2293,8 +2336,9 @@ def _cg_pairs(
             if any(np.any(np.asarray(a)[:,:,i,g]) for a in y)
         ]
     else:
-        sel = [(int(p[0]), int(p[1])) for p in pairs]
-        if any(0 > i or i >= ncluster or 0 > g or g >= nlens for (i, g) in sel):
+        sel = _selected_pairs(pairs)
+        if sel is None or any(i < 0 or i >= ncluster or g < 0 or g >= nlens
+                              for i, g in sel):
             return None
     return sel if 0 < len(sel) else None
 
@@ -2343,7 +2387,7 @@ def _cg_panels(
     ) = np.shape(y[0])
     sel = _select_bins(nrichness, richness)
     if sel is None:
-        print("Bad Input (richness bin outside the array)")
+        print("Bad Input (richness: use integer bin indices inside the array)")
         return 0
     if richnesslabel is not None and (not _label_sequence(richnesslabel)
                                       or len(richnesslabel) != nrichness):
@@ -2351,7 +2395,7 @@ def _cg_panels(
         return 0
     cg = _cg_pairs(y, pairs)
     if cg is None:
-        print("Bad Input (no (cluster z bin, lens bin) pair to draw)")
+        print("Bad Input (pairs: use integer (cluster z bin, lens bin) pairs inside the array)")
         return 0
 
     def panels(a):
@@ -2530,8 +2574,8 @@ def plot_wcg_tomo(
         bintextpos = [0.85, 0.85]
     if alphatextpos is None:
         alphatextpos = [0.05, 0.12]
-    if not theta_wcg:
-        print("Bad Input (theta_wcg: supply at least one curve)")
+    if not _nonempty_entries(theta_wcg):
+        print("Bad Input (theta_wcg: supply a nonempty sequence of curves)")
         return 0
 
     if not _angular_curves_match(
@@ -2722,7 +2766,7 @@ def plot_C_cs_tomo_limber(
         return 0
     sel = _select_bins(nrichness, richness)
     if sel is None:
-        print("Bad Input (richness bin outside the array)")
+        print("Bad Input (richness: use integer bin indices inside the array)")
         return 0
     if richnesslabel is not None and (not _label_sequence(richnesslabel)
                                       or len(richnesslabel) != nrichness):
@@ -2901,7 +2945,7 @@ def plot_C_cc_tomo_limber(
         bintextpos = [0.85, 0.85]
     if alphatextpos is None:
         alphatextpos = [0.05, 0.12]
-    if not C_cc:
+    if not _nonempty_entries(C_cc):
         print("Bad Input (C_cc: supply at least one curve)")
         return 0
 
@@ -3078,7 +3122,7 @@ def plot_C_cg_tomo_limber(
         bintextpos = [0.85, 0.85]
     if alphatextpos is None:
         alphatextpos = [0.05, 0.12]
-    if not C_cg:
+    if not _nonempty_entries(C_cg):
         print("Bad Input (C_cg: supply at least one curve)")
         return 0
 

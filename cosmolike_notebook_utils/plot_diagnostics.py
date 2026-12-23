@@ -39,6 +39,8 @@ import numpy as np
 from matplotlib import pyplot as plt
 import matplotlib.ticker as mticker
 
+from .plot_datavectors import _parse_toggle
+
 
 # Per-bin scale cuts against k_max, for the EXAMPLE_EVALUATE notebooks.
 #
@@ -350,6 +352,10 @@ def plot_scale_cuts(
       RuntimeError when a requested legendloc touches a curve; the
       message names the location and the automatic alternative.
     """
+    show = _parse_toggle(show)
+    if show is None:
+        print("Bad Input (show: use None, a Boolean or integer 0/1)")
+        return 0
     # --- validation, before any figure exists ---------------------------
     kmax = np.asarray(kmax, dtype=float)
     cut = np.asarray(cut, dtype=float)
@@ -586,10 +592,10 @@ def plot_scale_cuts(
                     **legend_options,
                 )
 
-    if not (show is None):
-        fig.show(warn=False)
-    else:
-        return (fig, ax)
+    if show:
+        plt.show()
+        return None
+    return (fig, ax)
 
 
 # Response-function plots shared by the EXAMPLE_EVALUATE notebooks.
@@ -806,6 +812,10 @@ def plot_response_function(
       0 on malformed input (a printed message names the problem),
       (fig, ax) when show is None, otherwise None.
     """
+    show = _parse_toggle(show)
+    if show is None:
+        print("Bad Input (show: use None, a Boolean or integer 0/1)")
+        return 0
     k = np.asarray(k, dtype=float)
     resp = np.asarray(resp, dtype=float)
     if (1 != k.ndim or 0 == len(k) or not np.all(np.isfinite(k))
@@ -902,12 +912,10 @@ def plot_response_function(
     ax.set_xlim(k[0], k[-1])
     ax.set_ylabel(ylabel, fontsize=yaxislabelsize)
     ax.legend(fontsize=legendfontsize, frameon=False)
-    if show is None:
-        return fig, ax
     if show:
         plt.show()
-    else:
-        plt.close(fig)
+        return None
+    return fig, ax
 
 
 # Display supplied thread-scaling measurements without performing any timing.
@@ -1079,6 +1087,9 @@ def plot_thread_scaling(
     warmup. The interpretation of the spread of the ten points belongs to
     the timing guide that accompanies the records.
     """
+    show = _parse_toggle(show)
+    if show is None:
+        raise ValueError("show must be None, a Boolean or integer 0/1")
     names, seconds = _timing_arrays(records=records)
     if title is not None and not isinstance(title, str):
         raise ValueError("title must be a string or None")
@@ -1211,7 +1222,7 @@ def plot_thread_scaling(
         fontsize=18,
         title=title,
     )
-    if show is not None:
-        figure.show(warn=False)
+    if show:
+        plt.show()
         return None
     return figure, axes

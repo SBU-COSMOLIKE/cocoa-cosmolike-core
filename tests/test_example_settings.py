@@ -61,6 +61,14 @@ def test_optical_refuses_settings(examples, changes):
         replace(optical.resolve_settings("mcmc"), **changes)
 
 
+@pytest.mark.parametrize("field", ["accuracy_boost", "cluster_magnification"])
+def test_real_mean_bounds_refuse_timedelta(examples, field):
+    optical, cluster = examples
+    for settings in (optical.resolve_settings("mcmc"), cluster.CLUSTER_4X2PT):
+        with pytest.raises(ValueError, match=field):
+            replace(settings, **{field: np.timedelta64(1, "s")})
+
+
 def test_cluster_settings_and_overrides(examples):
     _, cluster = examples
     four = cluster.CLUSTER_4X2PT

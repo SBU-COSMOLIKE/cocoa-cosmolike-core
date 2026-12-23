@@ -161,6 +161,7 @@ import warnings
 
 import numpy as np
 
+
 # The symmetry bound of symmetric_matrix for inverse-covariance (precision)
 # inputs. np.linalg.inv(cov) ignores the symmetry of cov, so the two triangles
 # of its result differ by round-off that grows with the condition number of
@@ -1395,7 +1396,7 @@ def _draws_inside_boxes(
         normalized = np.eye(len(tilted)) + roots[:, None] * block * roots[None, :]
         sign, log_det = np.linalg.slogdet(normalized)
         if sign <= 0:
-            raise ValueError("plot_Fisher tilt covariance is not positive definite")
+            raise ValueError("Fisher sampling tilt covariance is not positive definite")
         shifted = np.linalg.solve(block + np.diag(1.0 / extra), offsets)
         gain = (-0.125 * alpha**2 * len(tilted) + 0.5 * log_det
                 + 0.5 * offsets @ shifted)
@@ -1433,7 +1434,7 @@ def _draws_inside_boxes(
         if wanted <= count:
             return np.concatenate(kept)[:wanted]
     raise ValueError(
-        f"plot_Fisher accepted only {count} of {wanted} required draws. "
+        f"Fisher sampling accepted only {count} of {wanted} required draws. "
         "Check the fiducial point and its prior bounds."
     )
 
@@ -2071,6 +2072,11 @@ def plot_Fisher_amplitude_cut(
       parameter is missing from a matrix's names, from fiducial or from
       boxes, or when cut is not positive.
     """
+    from .plot_datavectors import _parse_toggle
+
+    show = _parse_toggle(show)
+    if show is None:
+        raise ValueError("show must be None, a Boolean or integer 0/1")
     import matplotlib.pyplot as plt
     from matplotlib.colors import ListedColormap
     from matplotlib.lines import Line2D
@@ -2310,7 +2316,7 @@ def plot_Fisher_amplitude_cut(
         frameon=False,
         fontsize=11,
     )
-    if isinstance(show, (int, np.integer)) and not isinstance(show, bool) and 1 == show:
+    if show:
         plt.show()
         return None
     return fig, axes
@@ -2394,6 +2400,11 @@ def plot_Fisher_prior_walls(
     Warns:
       UserWarning once for each wall that is not on exactly two parameters.
     """
+    from .plot_datavectors import _parse_toggle
+
+    show = _parse_toggle(show)
+    if show is None:
+        raise ValueError("show must be None, a Boolean or integer 0/1")
     import matplotlib.pyplot as plt
     from matplotlib.colors import ListedColormap
     from matplotlib.lines import Line2D
@@ -2640,7 +2651,7 @@ def plot_Fisher_prior_walls(
         frameon=False,
         fontsize=11,
     )
-    if isinstance(show, (int, np.integer)) and not isinstance(show, bool) and 1 == show:
+    if show:
         plt.show()
         return None
     return fig, axes
@@ -3896,6 +3907,8 @@ def fisher_bias(
             raise ValueError("Bias block must be a finite vector matching names")
         rows = []
         for name in block_names:
+            if name not in index:
+                raise ValueError(f"Unknown bias parameter {name!r}; known parameters: {names}")
             rows.append(index[name])
         B[rows] += values
     # Solve with the symmetric part of F, which removes round-off asymmetry.

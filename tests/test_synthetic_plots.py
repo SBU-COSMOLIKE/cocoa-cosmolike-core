@@ -146,6 +146,96 @@ def test_all_plot_toggles_are_strictly_boolean(capsys):
                 assert plt.get_fignums() == initial
 
 
+@pytest.mark.parametrize(
+    "show, displays",
+    [(1, True), (True, True), (np.bool_(True), True),
+     (0, False), (False, False), (None, False),
+     (np.int64(0), False), (np.bool_(False), False)],
+)
+def test_data_vector_plotters_share_display_contract(show, displays, monkeypatch):
+    from matplotlib.figure import Figure
+
+    calls = []
+    monkeypatch.setattr(plt, "show", lambda: calls.append(True))
+    monkeypatch.setattr(
+        Figure, "show", lambda self, **kwargs: pytest.fail("Figure.show was called"),
+    )
+    before = set(plt.get_fignums())
+    try:
+        for draw, args in _plot_cases():
+            old = len(calls)
+            result = draw(show=show, **args)
+            assert len(calls) == old + int(displays), draw.__name__
+            if displays:
+                assert result is None, draw.__name__
+            else:
+                fig, axes = result
+                assert fig.number in plt.get_fignums(), draw.__name__
+                assert axes is not None
+                plt.close(fig)
+    finally:
+        for number in set(plt.get_fignums()) - before:
+            plt.close(number)
+
+
+def test_cluster_selector_types_are_checked_before_numpy_promotion():
+    from cosmolike_notebook_utils import plot_datavectors_cluster as cluster
+
+    for value in ([True, False, True, False], [0, True], 1.7,
+                  "2", "abc", np.bool_(True), np.timedelta64(1, "s"),
+                  np.array(2), np.array([[0, 1]])):
+        assert cluster._select_bins(4, value) is None, repr(value)
+    assert cluster._select_bins(4, [0, np.int64(2)]) == [0, 2]
+    assert cluster._select_bins(4, np.array([0, 2])) == [0, 2]
+
+    for value in (["01", "10"], [(0, 1, 2)], [(True, False)],
+                  [(0.9, 1.7)], 1, np.array([0, 1]),
+                  np.array([[0, 1], [1, 2]], dtype=float)):
+        assert cluster._richness_pairs(4, value) is None, repr(value)
+    assert cluster._richness_pairs(4, [(0, np.int64(1))]) == [(0, 1)]
+
+    y = [np.ones((3, 2, 2, 2))]
+    for value in (["01"], [(0, 1, 2)], [(True, False)],
+                  [(0.9, 1.7)], 1, np.array([0, 1]),
+                  np.array([[0, 1]], dtype=float)):
+        assert cluster._cg_pairs(y, value) is None, repr(value)
+    assert cluster._cg_pairs(y, [(np.int64(0), 1)]) == [(0, 1)]
+
+
+def test_cluster_count_array_guards_leave_no_figures(capsys):
+    from cosmolike_notebook_utils import plot_datavectors_cluster as cluster
+
+    before = plt.get_fignums()
+    for counts in ([np.ones(4)], [np.empty((2, 0))], np.ones((2, 3))):
+        assert 0 == cluster.plot_N_cluster(N=counts, show=False)
+        assert "Bad Input" in capsys.readouterr().out
+        assert plt.get_fignums() == before
+    assert 0 == cluster.plot_N_cluster(
+        N=[np.ones((2, 1))], N_ref=np.array(5.0), show=False,
+    )
+    assert "Bad Input" in capsys.readouterr().out
+    assert plt.get_fignums() == before
+
+
+def test_cluster_public_selectors_reject_mixed_indices(capsys):
+    from cosmolike_notebook_utils import plot_datavectors_cluster as cluster
+
+    x = np.array([1., 2., 4.])
+    before = plt.get_fignums()
+    cases = [
+        (cluster.plot_gammat_cluster_tomo,
+         dict(theta_gammat=[(x, np.ones((3, 2, 1, 1)))], richness=[0, True])),
+        (cluster.plot_wcc_tomo,
+         dict(theta_wcc=[(x, np.ones((3, 2, 2, 1)))], pairs=[(True, False)])),
+        (cluster.plot_wcg_tomo,
+         dict(theta_wcg=[(x, np.ones((3, 2, 1, 1)))], pairs=[(0.9, 1.7)])),
+    ]
+    for draw, kwargs in cases:
+        assert 0 == draw(show=False, **kwargs)
+        assert "Bad Input" in capsys.readouterr().out
+        assert plt.get_fignums() == before
+
+
 def test_false_toggles_and_scalar_styles_preserve_curves():
     from cosmolike_notebook_utils import plot_datavectors as optical
     from cosmolike_notebook_utils import plot_datavectors_cluster as cluster

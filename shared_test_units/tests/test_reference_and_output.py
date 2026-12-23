@@ -5496,7 +5496,10 @@ def test_invalid_curve_styles_leave_no_figures():
     assert 0 == plots.plot_response_function(
         k=x, resp=y, labels=["one"], ylabel="test", ntomo=2.5, show=False,
     )
-    plots.plot_response_function(k=x, resp=y, labels=["one"], ylabel="test", show=False)
+    fig, _ = plots.plot_response_function(
+        k=x, resp=y, labels=["one"], ylabel="test", show=False,
+    )
+    plt.close(fig)
     assert figures == plt.get_fignums()
 
 

@@ -32,6 +32,8 @@ import numpy as np
 from matplotlib import pyplot as plt
 from matplotlib import ticker
 
+from ..plot_datavectors import _parse_toggle
+
 
 def compare_templates(
     target,  # target derivative template
@@ -214,6 +216,10 @@ def plot_derivative_templates(
       Creates a Matplotlib figure. No files are written, no rcParams are
       changed, and no cosmology is calculated.
     """
+    show = _parse_toggle(show)
+    if show is None:
+        print("Bad Input (show: use None, a Boolean or integer 0/1)")
+        return 0
     try:
         if not panels or 2 != len(parameter_labels):
             raise ValueError("supply panels and two parameter labels")
@@ -398,7 +404,7 @@ def _finish(
                 raise ValueError(
                     "The outside legend overlaps an axis or title; enlarge figsize."
                 )
-    if show is not None:
+    if show:
         plt.show()
         return None
     return fig, axes
@@ -460,6 +466,10 @@ def plot_noise_contributions(
       ValueError when the outside legend leaves the figure or overlaps the
       axes.
     """
+    show = _parse_toggle(show)
+    if show is None:
+        print("Bad Input (show: use None, a Boolean or integer 0/1)")
+        return 0
     try:
         values = np.asarray(contributions, dtype=float)
         keep = np.asarray(selected)
@@ -674,6 +684,10 @@ def plot_accuracy_screen(
       ValueError when the outside legend leaves the figure or overlaps the
       axes.
     """
+    show = _parse_toggle(show)
+    if show is None:
+        print("Bad Input (show: use None, a Boolean or integer 0/1)")
+        return 0
     return _ratio_panel(
         ratios=ratios,
         labels=labels,
@@ -712,6 +726,10 @@ def plot_full_checks(
       ValueError when the outside legend leaves the figure or overlaps the
       axes.
     """
+    show = _parse_toggle(show)
+    if show is None:
+        print("Bad Input (show: use None, a Boolean or integer 0/1)")
+        return 0
     return _ratio_panel(
         ratios=ratios,
         labels=labels,
@@ -744,6 +762,10 @@ def plot_xi_preflight(
     Returns:
       0 for bad input, None after showing, or (fig, axes) for show=None.
     """
+    show = _parse_toggle(show)
+    if show is None:
+        print("Bad Input (show: use None, a Boolean or integer 0/1)")
+        return 0
     try:
         values = np.asarray(distances, dtype=float)
         if (1 != values.ndim or 0 == values.size or len(labels) != values.size

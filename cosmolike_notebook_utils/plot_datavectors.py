@@ -1149,7 +1149,7 @@ def plot_C_ss_tomo_limber(
     if not _curve_warning(fig, skipped):
         return 0
     if show:
-        fig.show(warn=False)
+        plt.show()
     else:
         return (fig, axes)
 
@@ -1736,7 +1736,7 @@ def plot_xi(
         return 0
     if not show:
         return (fig, axes)
-    fig.show(warn=False)
+    plt.show()
 
 
 def plot_C_gs_tomo_limber(
@@ -2181,7 +2181,7 @@ def plot_C_gs_tomo_limber(
     if not _curve_warning(fig, skipped):
         return 0
     if show:
-        fig.show(warn=False)
+        plt.show()
     else:
         return (fig, axes)
 
@@ -2614,7 +2614,7 @@ def plot_C_gg_tomo(
     if not _curve_warning(fig, skipped):
         return 0
     if show:
-        fig.show(warn=False)
+        plt.show()
     else:
         return (fig, axes)
 
@@ -3086,7 +3086,7 @@ def plot_gammat_tomo_limber(
     if not _curve_warning(fig, skipped):
         return 0
     if show:
-        fig.show(warn=False)
+        plt.show()
     else:
         return (fig, axes)
 
@@ -3509,7 +3509,7 @@ def plot_wtheta_tomo(
     if not _curve_warning(fig, skipped):
         return 0
     if show:
-        fig.show(warn=False)
+        plt.show()
     else:
         return (fig, axes)
 
@@ -3730,6 +3730,6 @@ def plot_baryon_suppression(
     if not _curve_warning(fig, skipped):
         return 0
     if show:
-        fig.show(warn=False)
+        plt.show()
     else:
         return (fig, ax)

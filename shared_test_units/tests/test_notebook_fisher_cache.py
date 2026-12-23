@@ -241,6 +241,7 @@ def test_named_fisher_helpers_accept_numpy_names_and_iterators():
     assert combined_names == ["a", "b", "c"]
     assert type(combined_names[-1]) is str
 
+
     first = fisher.compare_information(
         derivatives,
         names=iter(names),
@@ -269,6 +270,34 @@ def test_named_fisher_helpers_accept_numpy_names_and_iterators():
         names=names,
     )
     np.testing.assert_array_equal(evaluate([0.5, -0.5]), [1.5, 1.5])
+
+
+def test_fisher_bias_names_unknown_block_parameter():
+    with pytest.raises(ValueError, match="missing") as error:
+        fisher.fisher_bias(
+            np.eye(2), ["a", "b"], (np.array([1.]), ["missing"]),
+        )
+    assert "a" in str(error.value) and "b" in str(error.value)
+
+
+def test_truncated_draw_errors_use_both_callers(monkeypatch):
+    class OutsideRng:
+        def multivariate_normal(self, mean, covariance, size):
+            return np.zeros((size, len(mean)))
+
+    request = dict(
+        rng=OutsideRng(), fisher=np.eye(1), indices=np.array([0]),
+        mean=np.array([0.]), boxes={0: (1., 2.)},
+        wanted=1, max_batches=0,
+    )
+    with pytest.raises(ValueError, match="accepted only") as error:
+        fisher._draws_inside_boxes(**request)
+    assert "plot_Fisher" not in str(error.value)
+
+    monkeypatch.setattr(np.linalg, "slogdet", lambda matrix: (-1., 0.))
+    with pytest.raises(ValueError, match="tilt covariance") as error:
+        fisher._draws_inside_boxes(**request)
+    assert "plot_Fisher" not in str(error.value)
 
 
 @pytest.mark.parametrize(
