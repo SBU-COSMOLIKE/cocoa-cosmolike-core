@@ -212,6 +212,14 @@ def selected_settings(
         prefix=prefix,
         path=path,
     )
+    # A failed broad radial scan still provides a valid table row. Keep
+    # parse_settings strict for every other record and every other field.
+    if (str(path).endswith(BOOST_BROAD)
+            and prefix == "selected postprocessing setting: "
+            and (text == "nonlimber_accuracyboost none"
+                 or (text.startswith("nonlimber_accuracyboost none (")
+                     and text.endswith(")")))):
+        return {"nonlimber_accuracyboost": "none"}
     return parse_settings(
         text=text,
         path=path,
@@ -1830,8 +1838,8 @@ def boost_label(
     if "candidate" != role:
         raise ValueError(f"{path}: the boost {boost} has the role {role!r}; "
                          "expected candidate, reference or finer reference")
-    is_mcmc = float(mcmc) == float(boost)
-    is_post = float(post) == float(boost)
+    is_mcmc = mcmc != "none" and float(mcmc) == float(boost)
+    is_post = post != "none" and float(post) == float(boost)
     if is_mcmc and is_post:
         return f"{boost} (MCMC and post)"
     if is_mcmc:

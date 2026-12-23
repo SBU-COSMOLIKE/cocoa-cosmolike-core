@@ -3351,10 +3351,10 @@ class NativeAccuracy:
             points=common["points"],
             inputs=common.get("inputs"),
         )
-        entry = reference_store.lookup(context=store, key=key)
+        entry = reference_store.lookup(context=store, key=key, check=True)
         if entry is None:
-            print(f"reference store agreement: no entry for {key['name']} "
-                  f"({key['reason']}); nothing to compare", flush=True)
+            print(f"WARNING: reference store agreement NOT TESTED for {key['name']} "
+                  f"({key['reason']}; nothing to compare)", flush=True)
             return 0
         # the same trial at the first focused point only
         first = dict(common)

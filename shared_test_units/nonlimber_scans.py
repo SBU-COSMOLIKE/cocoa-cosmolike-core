@@ -3179,24 +3179,29 @@ class BoostScan:
         """Return (lower bound, its source) of the postprocessing selection.
 
         The bound is the MCMC setting of the focused record in output_dir.
-        Without that record, or when it selected nothing, the bound is the
-        example's own value, and the returned text says so.
+        Only an absent file falls back to the example's own value. An existing
+        record must name exactly one recognized candidate.
 
         Arguments:
           output_dir    = folder of the records.
           example_value = float, the example's nonlimber_accuracyboost.
         """
         path = os.path.join(output_dir, BOOST_RECORD_NAMES["focused"])
-        if os.path.isfile(path):
-            with open(path) as f:
-                for line in f:
-                    if not line.startswith(MCMC_PREFIX):
-                        continue
-                    value = line[len(MCMC_PREFIX):].split()[0]
-                    if "none" != value:
-                        return float(value), f"the MCMC setting of {BOOST_RECORD_NAMES['focused']}"
-        return example_value, (f"the example's value: {BOOST_RECORD_NAMES['focused']} is "
-                               "absent or selects nothing")
+        if not os.path.isfile(path):
+            return example_value, (f"the example's value: {BOOST_RECORD_NAMES['focused']} "
+                                   "is absent")
+        with open(path) as source:
+            choices = [line[len(MCMC_PREFIX):].strip() for line in source
+                       if line.startswith(MCMC_PREFIX)]
+        if len(choices) == 1:
+            try:
+                chosen = float(choices[0])
+            except ValueError:
+                chosen = None
+            if chosen in CANDIDATES:
+                return chosen, f"the MCMC setting of {BOOST_RECORD_NAMES['focused']}"
+        raise ValueError(f"{path} has focused choices {choices!r}. Expected one "
+                         "recognized MCMC boost. Repeat the focused scan.")
 
 
     def reference_key(self,

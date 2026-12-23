@@ -2148,7 +2148,7 @@ def selected_post(
     path = records(relative)
     text = one_text_after(texts=comment_lines(path),
                           prefix="selected postprocessing setting:", path=path)
-    if text.startswith("none") or text.startswith("nonlimber_accuracyboost none "):
+    if text.startswith("none") or text == "nonlimber_accuracyboost none" or text.startswith("nonlimber_accuracyboost none "):
         if allow_none:
             return None
         raise ValueError(f"{path}: no postprocessing setting passed")

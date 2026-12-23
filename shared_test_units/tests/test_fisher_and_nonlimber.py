@@ -3189,3 +3189,49 @@ def test_reference_drift_saved_before_selection(tmp_path, method, difference, ba
 
 if "__main__" == __name__:
     raise SystemExit(pytest.main([__file__, *sys.argv[1:]]))
+
+
+@pytest.mark.parametrize("contents", (
+    "# Unconverged reference.\n",
+    "# selected MCMC setting: nonlimber_accuracyboost none\n",
+    "# selected MCMC setting: nonlimber_accuracyboost 2\n"
+    "# selected MCMC setting: nonlimber_accuracyboost 4\n",
+    "# selected MCMC setting: nonlimber_accuracyboost 3\n",
+    "# selected MCMC setting: nonlimber_accuracyboost broken\n",
+))
+def test_boost_focused_record_requires_one_known_choice(tmp_path, contents):
+    """An existing focused record cannot silently lower the broad scan floor."""
+    from shared_test_units import nonlimber_scans as scans
+
+    driver = scans.BoostScan(SimpleNamespace(), "survey", "unused.py", "unused")
+    record = tmp_path / scans.BOOST_RECORD_NAMES["focused"]
+    assert driver.mcmc_lower_bound(tmp_path, 1.)[0] == 1.
+    record.write_text(contents)
+    with pytest.raises(ValueError, match="focused choices"):
+        driver.mcmc_lower_bound(tmp_path, 1.)
+    record.write_text("# selected MCMC setting: nonlimber_accuracyboost 2\n")
+    assert driver.mcmc_lower_bound(tmp_path, 1.)[0] == 2.
+
+
+def test_unconverged_focused_grid_and_boost_refuse_application(tmp_path, monkeypatch):
+    """No focused choice may be installed into working YAML copies."""
+    from shared_test_units import accuracy_and_grid as grid
+    from shared_test_units import nonlimber_scans as scans
+    from types import ModuleType
+
+    grid_record = tmp_path / "pk_z_shear_focused.txt"
+    grid_record.write_text("# Unconverged reference. No grid selection is valid.\n")
+    project = SimpleNamespace(TESTS_DIR=str(tmp_path), test_output=str)
+    grid_driver = grid.GridScan(project, {"shear": ()}, "unused")
+    with pytest.raises(ValueError, match="focused choices"):
+        grid_driver.apply_selection(grid_record, tmp_path, None)
+
+    boost_record = tmp_path / scans.BOOST_RECORD_NAMES["focused"]
+    boost_record.write_text("# Unconverged reference. No boost selection is valid.\n")
+    # apply_selection imports the project's writer before parsing the record.
+    writer = ModuleType("apply_selected_settings")
+    writer.apply_working = lambda **kwargs: pytest.fail("no choice may be applied")
+    monkeypatch.setitem(sys.modules, writer.__name__, writer)
+    boost_driver = scans.BoostScan(SimpleNamespace(), "survey", "unused.py", "unused")
+    with pytest.raises(ValueError, match="names no selected MCMC setting"):
+        boost_driver.apply_selection(boost_record, tmp_path, None)
