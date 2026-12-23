@@ -1007,6 +1007,8 @@ class GridScan:
                      f"{np.median(column):.4g}; require 0 <= delta chi2 < {DELTA_CHI2_LIMIT:g}")
         if not stable:
             lines.append("# Unconverged reference. No grid selection is valid.")
+            if bank == "broad":
+                lines.append("# selected postprocessing setting: none (unconverged reference)")
         elif "focused" == bank:
             lines.append(f"{MCMC_PREFIX}{selected_text}")
         else:

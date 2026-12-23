@@ -3112,9 +3112,10 @@ def test_joint_uses_working_yaml(tmp_path, name, pytestconfig):
     assert child.returncode == 0, child.stdout + child.stderr
 
 
+@pytest.mark.parametrize("bank", ["focused", "broad"])
 @pytest.mark.parametrize("method", ["grid", "boost"])
 @pytest.mark.parametrize("difference", [0.10, 0.5, 1., np.nan, np.inf])
-def test_reference_drift_saved_before_selection(tmp_path, method, difference):
+def test_reference_drift_saved_before_selection(tmp_path, method, difference, bank):
     """A candidate matching the reference cannot rescue an unstable reference."""
     from functools import partial
     from types import SimpleNamespace
@@ -3123,11 +3124,11 @@ def test_reference_drift_saved_before_selection(tmp_path, method, difference):
     from shared_test_units import nonlimber_checks as checks
     from shared_test_units import nonlimber_scans as scans
 
-    record = tmp_path / "scan.txt"
+    record = tmp_path / f"scan_{bank}.txt"
     inputs = dict(points=[(1, {}), (2, {})], archive="bank", archive_sha256="abc",
-                  bank="focused", held=np.array([False, False]), likelihood="example",
+                  bank=bank, held=np.array([False, False]), likelihood="example",
                   example="example", configuration="case")
-    context = dict(record=str(record), recorded={}, threads=2, size=1)
+    context = dict(record=str(record), recorded={}, threads=2, size=1, production=1.)
     if method == "grid":
         effect = grid.EFFECTS["pk_z"]
         settings = [*effect["candidates"], effect["reference"], effect["finer"]]
@@ -3148,7 +3149,7 @@ def test_reference_drift_saved_before_selection(tmp_path, method, difference):
             driver = grid.GridScan(project, {}, "reference check")
             return driver.summarize(
                 [(results, None, "A/B/A", 3.046)],
-                dict(context, effect="pk_z", settings=settings, bank="focused",
+                dict(context, effect="pk_z", settings=settings, bank=bank,
                      precision=precision, inputs=inputs, family="shear_nla",
                      camb={}, null_line=None),
             )
@@ -3165,12 +3166,22 @@ def test_reference_drift_saved_before_selection(tmp_path, method, difference):
 
     if difference == 0.10:
         assert run() == 0
-        assert "selected MCMC" in record.read_text()
+        label = "MCMC" if bank == "focused" else "postprocessing"
+        assert f"selected {label}" in record.read_text()
     else:
         with pytest.raises(RuntimeError, match="Unconverged reference"):
             run()
         assert "Unconverged reference" in record.read_text()
         assert "selected MCMC" not in record.read_text()
+        if bank == "broad":
+            from shared_test_units.readme_tables_w0wa_native import selected_post
+
+            def records(relative):
+                return tmp_path / relative
+
+            assert selected_post(records, record.name, allow_none=True) is None
+            with pytest.raises(ValueError, match="no postprocessing setting passed"):
+                selected_post(records, record.name)
     if "grid" == method:
         with np.load(record.with_suffix(".npz")) as measured:
             np.testing.assert_equal(measured["deltas"][1, -1], difference**2 * precision[0, 0])

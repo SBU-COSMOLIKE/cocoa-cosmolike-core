@@ -2148,7 +2148,7 @@ def selected_post(
     path = records(relative)
     text = one_text_after(texts=comment_lines(path),
                           prefix="selected postprocessing setting:", path=path)
-    if text.startswith("none"):
+    if text.startswith("none") or text.startswith("nonlimber_accuracyboost none "):
         if allow_none:
             return None
         raise ValueError(f"{path}: no postprocessing setting passed")
@@ -3215,7 +3215,14 @@ def lcdm_post_setting(
         setting["likelihood"].update(selected)
     if "3x2pt" == probe:
         for relative in (NONLIMBER_SCAN, NONLIMBER_BOOST, NONLIMBER_LIMBER):
-            setting["likelihood"].update(selected_post(records=records, relative=relative))
+            selected = selected_post(
+                records=records, relative=relative,
+                allow_none=allow_empty_grid and relative == NONLIMBER_BOOST,
+            )
+            if selected is None:
+                unselected.append("nonlimber_accuracyboost")
+            else:
+                setting["likelihood"].update(selected)
     if not allow_raised:
         return setting, case, unselected
     overrides = native_field(data=data, keys=("case_overrides", case), path=cost_path)

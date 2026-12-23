@@ -3494,6 +3494,9 @@ class BoostScan:
             footer.append(f"selected {label} setting: nonlimber_accuracyboost {selected_text}")
         else:
             footer.append("Unconverged reference. No boost selection is valid.")
+            if bank == "broad":
+                footer.append("selected postprocessing setting: "
+                              "nonlimber_accuracyboost none (unconverged reference)")
         footer.extend(reference_store.usage_lines(context=store))
         self.write_record(
             header=header,
