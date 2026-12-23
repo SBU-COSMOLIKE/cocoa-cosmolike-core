@@ -24,6 +24,8 @@ extern "C" {
 #include "log.c/src/log.h"
 }
 
+#include "cosmolike/standalone_threads.hpp"
+
 namespace py = pybind11;
 namespace ci = cosmolike_interface;
 namespace check = ci::standalone;
@@ -84,9 +86,9 @@ void set_accuracy(double boost, int level, double ss, double gs, double gg,
 // axis before a setter replaces any part of the previous cosmology.
 void check_grid(const arma::vec& x, const char* name, bool logk = false)
 {
-  if (x.n_elem < 5 || x.n_elem > INT_MAX || (!logk && x[0] < 0.0)) {
+  if (x.n_elem < 5 || x.n_elem > INT_MAX || (!logk && 0.0 != x[0])) {
     throw py::value_error(std::string(name) +
-        (logk ? " needs at least five nodes" : " needs at least five nodes and z >= 0"));
+        (logk ? " needs at least five nodes" : " needs at least five nodes starting at z = 0"));
   }
   double step = x[1] - x[0];
   int pieces = 1;
@@ -141,7 +143,7 @@ arma::vec power_table(py::handle value, const char* name,
 void set_cosmology(double om, double h0, py::handle k, py::handle z,
                    py::handle linear, py::handle nonlinear, py::handle G,
                    py::handle zd, py::handle chi, double ob, py::handle zg,
-                   double onu, py::handle cb)
+                   double onu, py::handle cb, bool allow_narrow_k_range)
 {
   check::positive(om, "omegam");
   check::positive(h0, "H0");
@@ -154,6 +156,18 @@ void set_cosmology(double om, double h0, py::handle k, py::handle z,
   const auto zpower = ci::owned_column(z, "z_2D");
   check_grid(logk, "log10k_2D", true);
   check_grid(zpower, "z_2D");
+  const double logh = std::log10(h0/100.);
+  if (!allow_narrow_k_range &&
+      (logk.front() > -4.99-logh+1.e-12 || logk.back() < 2.0-logh-1.e-12)) {
+    std::ostringstream error;
+    error << "log10k_2D spans [" << logk.front() << ", " << logk.back()
+          << "]. Supply log10(k in h/Mpc) covering [" << -4.99-logh
+          << ", " << 2.0-logh << "] or set allow_narrow_k_range=True.";
+    if (logk.front() >= 0.0) {
+      error << " Did you supply linear k instead of log10(k)?";
+    }
+    throw py::value_error(error.str());
+  }
   auto table = [&](py::handle x, const char* name) {
     return power_table(x, name, logk.n_elem, zpower.n_elem);
   };
@@ -186,21 +200,18 @@ void set_cosmology(double om, double h0, py::handle k, py::handle z,
 }
 } // namespace
 
-PYBIND11_MODULE(_cosmolike_core, m)
+PYBIND11_MODULE(_cosmolike_core, target)
 {
-  m.doc() = "CosmoLike notebook kernels for a single flat cosmology per process.";
+  check::requested_threads.store(check::environment_threads(), std::memory_order_relaxed);
+  check::guarded_scope m{target};
+  target.doc() = "CosmoLike notebook kernels for a single flat cosmology per process.";
   ci::set_blas_single_threaded();
-  m.def("reset_cache", []() {
-    Ntable.random = cosmolike_next_tag();
-    tomo.random_ggl = cosmolike_next_tag();
-    cluster.random_pairs = cosmolike_next_tag();
-  }, "Recompute every cached table at its next use. Keep the model, the "
-     "settings and the FAST-PT tables supplied from Python.");
+  m.def("reset_cache", &check::invalidate_tables,
+        "Recompute cached values for the current model and survey. "
+        "Keep the FAST-PT tables supplied from Python.");
   m.def("initial_setup", &reset_model, "Reset all cosmology, projection and survey tables.");
-  m.def("set_omp_threads", [](int n) {
-    if (n <= 0) throw py::value_error("Thread count must be positive");
-    omp_set_num_threads(n);
-  }, py::arg("n"));
+  target.def("set_omp_threads", &check::request_threads, py::arg("n"));
+  target.def("_requested_omp_threads", &check::thread_request);
   m.def("set_log_level_info", []() {
     spdlog::set_level(spdlog::level::info);
     log_set_level(LOG_INFO);
@@ -213,16 +224,17 @@ PYBIND11_MODULE(_cosmolike_core, m)
   // survey. A fresh setup always starts with refinement one.
   m.def("_valid_fpt_grid", &ci::valid_fpt_grid, py::arg("fraction"),
         py::arg("boost"), py::arg("refinement"));
-  m.def("init_accuracy_boost", &set_accuracy,
+  m.mutate("init_accuracy_boost", &set_accuracy,
         "Apply the common grid boost and per-probe quadrature factors.",
+        py::kw_only(),
         py::arg("accuracy_boost") = 1., py::arg("integration_accuracy") = 0,
         py::arg("integration_accuracy_ss") = 1., py::arg("integration_accuracy_gs") = 1.,
-        py::arg("integration_accuracy_gg") = 1., py::kw_only(),
+        py::arg("integration_accuracy_gg") = 1.,
         py::arg("integration_accuracy_cg") = 1., py::arg("integration_accuracy_cc") = 1.,
         py::arg("integration_accuracy_cs") = 1., py::arg("integration_accuracy_n") = 1.,
         py::arg("integration_accuracy_gk") = 1., py::arg("integration_accuracy_ks") = 1.,
         py::arg("integration_accuracy_kk") = 1., py::arg("internal_accuracyboost") = py::none());
-  m.def("init_nonlimber_accuracy_boost", [](double x) {
+  m.mutate("init_nonlimber_accuracy_boost", [](double x) {
     check::accuracy();
     check::positive(x, "nonlimber_boost");
     const double factor = x*Ntable.accuracy_boost;
@@ -231,31 +243,33 @@ PYBIND11_MODULE(_cosmolike_core, m)
     }
     ci::init_nonlimber_accuracy_boost(x);
   }, py::arg("nonlimber_boost"));
-  m.def("init_cosmo_runmode", &ci::init_cosmo_runmode, py::arg("is_linear"));
-  m.def("set_cosmology", &set_cosmology,
+  m.mutate("init_cosmo_runmode", &ci::init_cosmo_runmode, py::arg("is_linear"));
+  m.mutate("set_cosmology", &set_cosmology,
         "Install flat-universe CAMB tables. Use log10(k in h/Mpc), ln(P in (Mpc/h)^3), "
         "and comoving distances in Mpc/h. Power tables have shape (nk, nz) or C-order flat.",
+        py::kw_only(),
         py::arg("omegam"), py::arg("H0"), py::arg("log10k_2D"), py::arg("z_2D"),
         py::arg("lnP_linear"), py::arg("lnP_nonlinear"), py::arg("G"), py::arg("z_1D"),
         py::arg("chi"), py::arg("omegab") = 0., py::arg("z_G") = py::none(),
-        py::arg("omegan2") = 0., py::arg("lnP_linear_cb") = py::none());
-  m.def("set_distances", [](py::handle z, py::handle chi) {
+        py::arg("omegan2") = 0., py::arg("lnP_linear_cb") = py::none(),
+        py::arg("allow_narrow_k_range") = false);
+  m.mutate("set_distances", [](py::handle z, py::handle chi) {
     const auto x = ci::owned_column(z, "z");
     const auto y = ci::owned_column(chi, "chi");
     check_distances(x, y);
     ci::set_distances(view(x), view(y));
   }, py::arg("z"), py::arg("chi"));
 
-  ci::bind_standalone_samples(m);
-  ci::bind_standalone_optical(m);
-  ci::bind_standalone_physics(m);
-  ci::bind_standalone_surveys(m);
-  ci::bind_pt_cfastpt(m, true);
-  ci::bind_covariance_spectra_notebook(m);
-  ci::bind_covariance_gaussian_notebook(m);
-  ci::bind_covariance_nongaussian_notebook(m);
-  ci::bind_covariance_cluster_notebook(m);
-  auto three = m.def_submodule("threepcf");
+  ci::bind_standalone_samples(target);
+  ci::bind_standalone_optical(target);
+  ci::bind_standalone_physics(target);
+  ci::bind_standalone_surveys(target);
+  ci::bind_pt_cfastpt(target, true);
+  ci::bind_covariance_spectra_notebook(target);
+  ci::bind_covariance_gaussian_notebook(target);
+  ci::bind_covariance_nongaussian_notebook(target);
+  ci::bind_covariance_cluster_notebook(target);
+  auto three = target.def_submodule("threepcf");
   ci::bind_threepcf_notebook(three);
   ci::bind_threepcf_physics_notebook(three);
   ci::bind_threepcf_transform_notebook(three);

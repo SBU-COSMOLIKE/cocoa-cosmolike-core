@@ -12,6 +12,8 @@
 #include "cosmolike/standalone_checks.hpp"
 #include "cosmolike/redshift_spline_interface.hpp"
 
+#include "cosmolike/standalone_threads.hpp"
+
 namespace cosmolike_interface {
 namespace py = pybind11;
 using py::arg;
@@ -107,15 +109,16 @@ arma::Col<int> pairs(py::handle input, bool cross)
   return result;
 }
 
-void bind_sampling(py::module_& m)
+void bind_sampling(py::module_& target)
 {
-  m.def("init_survey_parameters", [](std::string name, double area, double sigma) {
+  standalone::guarded_scope m{target};
+  m.mutate("init_survey_parameters", [](std::string name, double area, double sigma) {
     require(!name.empty() && name.size() < CHAR_MAX_SIZE, "Invalid survey name");
     standalone::positive(area, "area in square degrees");
     require(std::isfinite(sigma) && sigma >= 0., "Invalid ellipticity dispersion");
     init_survey(name, area, sigma);
   }, arg("surveyname"), arg("area"), arg("sigma_e"));
-  m.def("init_probes", [](std::string probes) {
+  m.mutate("init_probes", [](std::string probes) {
     boost::trim(probes);
     boost::to_lower(probes);
     static const std::set<std::string> choices = {"xi", "gammat", "wtheta",
@@ -123,17 +126,18 @@ void bind_sampling(py::module_& m)
     require(choices.contains(probes), "Unrecognized optical probe combination");
     init_probes(probes);
   }, arg("possible_probes"));
-  m.def("init_binning", [](int count, double lo, double hi) {
+  m.mutate("init_binning", [](int count, double lo, double hi) {
     require(count > 0 && lo > 0 && hi > lo && std::isfinite(hi),
             "Angular bins require positive count and 0 < min < max in arcmin");
     init_binning_real_space(count, lo, hi);
   }, arg("ntheta_bins"), arg("theta_min_arcmin"), arg("theta_max_arcmin"));
-  m.def("init_binning_fourier", [](int count, int lo, int hi, int cut) {
+  m.mutate("init_binning_fourier", [](int count, int lo, int hi, int cut) {
     require(count > 0 && lo > 0 && hi > lo && (cut == -1 || cut > 0),
             "Invalid multipole binning or shear cut");
     init_binning_fourier(count, lo, hi, cut);
-  }, arg("nells"), arg("lmin"), arg("lmax"), arg("lmax_shear") = -1);
-  m.def("init_binning_fourier_ells", [](py::handle ells, int cut) {
+  }, py::kw_only(),
+      arg("nells"), arg("lmin"), arg("lmax"), arg("lmax_shear") = -1);
+  m.mutate("init_binning_fourier_ells", [](py::handle ells, int cut) {
     auto x = owned_column(ells, "ells");
     standalone::multipoles(x);
     require(x.is_sorted("strictascend") && x.max() <= INT_MAX &&
@@ -141,11 +145,11 @@ void bind_sampling(py::module_& m)
     init_binning_fourier_ells(std::move(x), cut);
   }, arg("ells"), arg("lmax_shear") = -1);
 
-  m.def("init_adopt_limber_gg", [](int x) { init_adopt_limber_gg(toggle(x)); },
+  m.mutate("init_adopt_limber_gg", [](int x) { init_adopt_limber_gg(toggle(x)); },
         arg("adopt_limber_gg"));
-  m.def("init_adopt_limber_gs", [](int x) { init_adopt_limber_gs(toggle(x)); },
+  m.mutate("init_adopt_limber_gs", [](int x) { init_adopt_limber_gs(toggle(x)); },
         arg("adopt_limber_gs"));
-  m.def("init_nonlimber_zmax", [](double z) {
+  m.mutate("init_nonlimber_zmax", [](double z) {
     require(z >= 4 && std::isfinite(z) && 1./(1.+z) >= limits.a_min,
             "Non-Limber zmax must lie between 4 and the distance grid limit");
     init_nonlimber_zmax(z);
@@ -153,31 +157,32 @@ void bind_sampling(py::module_& m)
   m.def("get_nonlimber_zmax", []() { return Ntable.NL_zmax; });
   // Real-space transforms need the project's full multipole range.
   // Reject an incompatible cutoff before the native setter can exit.
-  m.def("init_ntable_lmax", [](int lmax) {
+  m.mutate("init_ntable_lmax", [](int lmax) {
     require(lmax > Ntable.LMIN_tab && lmax >= Ntable.LMAX_NOLIMBER &&
             (!get_use_lowrank_DD_GG() || lmax >= get_lowrank_DD_GG_lmax()) &&
             lmax < INT_MAX, "Invalid real-space multipole limit");
     init_ntable_lmax(lmax);
   }, arg("lmax"), "Set the highest multipole for real-space projections.");
-  m.def("init_lmax_nonlimber", [](int lmax) {
+  m.mutate("init_lmax_nonlimber", [](int lmax) {
     require(lmax >= 32 && lmax <= Ntable.LMAX, "Invalid non-Limber cap");
     init_lmax_nonlimber(lmax);
   }, arg("lmax"));
-  m.def("init_nonlimber_tolerance", [](double gg, double gs) {
+  m.mutate("init_nonlimber_tolerance", [](double gg, double gs) {
     require(std::isfinite(gg) && gg >= 0 && std::isfinite(gs) && gs >= 0,
             "Tolerances must be finite and nonnegative");
     init_nonlimber_tolerance(gg, gs);
   }, arg("gg_tol") = 0.002, arg("gs_tol") = 0.01);
-  m.def("init_lowrank_nonlimber_gg", [](int flag, int rank, int cap) {
+  m.mutate("init_lowrank_nonlimber_gg", [](int flag, int rank, int cap) {
     require(rank >= 1 && rank <= 16 && cap >= 32 && cap <= Ntable.LMAX &&
             !(flag && get_include_HOD_GX()), "Invalid low-rank or HOD configuration");
     init_lowrank_nonlimber_gg(toggle(flag), rank, cap);
   }, arg("flag") = 0, arg("nrank") = 5, arg("lmax") = 150);
 }
 
-void bind_samples(py::module_& m)
+void bind_samples(py::module_& target)
 {
-  m.def("init_photoz_conventions", [](int interpolation, int zmid) {
+  standalone::guarded_scope m{target};
+  m.mutate("init_photoz_conventions", [](int interpolation, int zmid) {
     require(interpolation >= 0, "Invalid photo-z interpolation type");
     zmid = toggle(zmid);
     // As for the reader below: a changed choice reloads the stored n(z).
@@ -189,7 +194,7 @@ void bind_samples(py::module_& m)
       init_photoz_conventions(interpolation, zmid);
     }
   }, arg("interpolation_type"), arg("zmid_convention"));
-  m.def("init_photoz_histogram_akima", [](int flag, int factor) {
+  m.mutate("init_photoz_histogram_akima", [](int flag, int factor) {
     require(factor == 3 || factor == 5 || factor == 7, "Expected factor 3, 5 or 7");
     flag = toggle(flag);
     // Repeating the current choice reloads nothing. In particular a
@@ -202,9 +207,9 @@ void bind_samples(py::module_& m)
       init_photoz_histogram_akima(flag, factor);
     }
   }, arg("enabled"), arg("preparation_factor") = 3);
-  m.def("init_source_sample_size", [](int n) { set_source_sample_size(sample_size(n)); },
+  m.mutate("init_source_sample_size", [](int n) { set_source_sample_size(sample_size(n)); },
         arg("Ntomo"));
-  m.def("init_lens_sample_size", [](int n) {
+  m.mutate("init_lens_sample_size", [](int n) {
     n = sample_size(n);
     for (int pair = 0; pair < gg_cross_npairs; ++pair) {
       require(gg_cross_j[pair] < n,
@@ -212,31 +217,31 @@ void bind_samples(py::module_& m)
     }
     set_lens_sample_size(n);
   }, arg("Ntomo"));
-  m.def("set_source_sample", [](py::handle x) {
+  m.mutate("set_source_sample", [](py::handle x) {
     standalone::accuracy();
     install_source_sample(histogram(x, true));
   }, arg("nofz"));
-  m.def("set_lens_sample", [](py::handle x) {
+  m.mutate("set_lens_sample", [](py::handle x) {
     standalone::accuracy();
     install_lens_sample(histogram(x, false));
   }, arg("nofz"));
-  m.def("init_ntomo_powerspectra", []() {
+  m.mutate("init_ntomo_powerspectra", []() {
     require(redshift.shear_nbin > 0, "Declare the source sample first");
     require(redshift.clustering_nbin > 0 || !(like.probe[1] || like.probe[2]),
             "Galaxy probes require a lens sample");
     init_ntomo_powerspectra();
   });
-  m.def("init_ggl_exclude", [](py::handle x) { init_ggl_exclude(pairs(x, false)); },
+  m.mutate("init_ggl_exclude", [](py::handle x) { init_ggl_exclude(pairs(x, false)); },
         arg("ggl_exclude"));
-  m.def("init_gg_cross_pairs", [](py::handle x) { init_gg_cross_pairs(pairs(x, true)); },
+  m.mutate("init_gg_cross_pairs", [](py::handle x) { init_gg_cross_pairs(pairs(x, true)); },
         arg("pairs_flat"));
-  m.def("set_nuisance_shear_photoz", [](py::handle x) {
+  m.mutate("set_nuisance_shear_photoz", [](py::handle x) {
     set_nuisance_shear_photoz(per_bin(x, "bias", redshift.shear_nbin));
   }, arg("bias"));
-  m.def("set_nuisance_shear_calib", [](py::handle x) {
+  m.mutate("set_nuisance_shear_calib", [](py::handle x) {
     set_nuisance_shear_calib(per_bin(x, "M", redshift.shear_nbin));
   }, arg("M"));
-  m.def("set_nuisance_clustering_photoz", [](py::handle bias, py::handle stretch) {
+  m.mutate("set_nuisance_clustering_photoz", [](py::handle bias, py::handle stretch) {
     auto b = lens_values(bias, "bias");
     if (!stretch.is_none()) {
       auto s = lens_values(stretch, "stretch");
@@ -250,16 +255,17 @@ void bind_samples(py::module_& m)
      "initial_setup).");
 }
 
-void bind_nuisance(py::module_& m)
+void bind_nuisance(py::module_& target)
 {
-  m.def("init_include_HOD_GX", [](int x) {
+  standalone::guarded_scope m{target};
+  m.mutate("init_include_HOD_GX", [](int x) {
     require(!x || !get_use_lowrank_DD_GG(), "Disable low-rank gg before HOD");
     init_include_HOD_GX(toggle(x));
   }, arg("include_HOD_GX"));
-  m.def("init_include_halo_IA", [](int x) {
+  m.mutate("init_include_halo_IA", [](int x) {
     init_include_halo_IA(toggle(x));
   }, arg("include_halo_IA"));
-  m.def("init_IA", [](int model, int evolution, int code) {
+  m.mutate("init_IA", [](int model, int evolution, int code) {
     require(evolution == NO_IA || evolution == IA_REDSHIFT_BINNING ||
             evolution == IA_REDSHIFT_EVOLUTION,
             "ia_redshift_evolution must be 0 (none), 2 (per source bin) or "
@@ -267,7 +273,7 @@ void bind_nuisance(py::module_& m)
             "module cannot load");
     init_IA_fastpt(toggle(model), evolution, toggle(code));
   }, arg("ia_model"), arg("ia_redshift_evolution"), arg("ia_code"));
-  m.def("set_nuisance_ia", [](py::handle a1, py::handle a2, py::handle bta) {
+  m.mutate("set_nuisance_ia", [](py::handle a1, py::handle a2, py::handle bta) {
     auto x = owned_column(a1, "A1");
     auto y = owned_column(a2, "A2");
     auto b = owned_column(bta, "B_TA");
@@ -277,7 +283,7 @@ void bind_nuisance(py::module_& m)
             b.n_elem >= (power ? 1 : n), "Incomplete IA amplitudes for the selected model");
     set_nuisance_IA(x, y, b);
   }, arg("A1"), arg("A2"), arg("B_TA"));
-  m.def("init_bias", [](py::handle model) {
+  m.mutate("init_bias", [](py::handle model) {
     const int last[] = {B1_POWER_LAW, B2_FROM_B1, BS2_FROM_B1, B3_FROM_B1,
                         BMAG_PER_BIN, BK_PER_BIN};
     auto x = owned_column(model, "bias_model");
@@ -288,7 +294,7 @@ void bind_nuisance(py::module_& m)
     }
     init_bias(std::move(x));
   }, arg("bias_model"));
-  m.def("set_nuisance_bias", [](py::handle b1, py::handle b2, py::handle mag,
+  m.mutate("set_nuisance_bias", [](py::handle b1, py::handle b2, py::handle mag,
                                py::handle b3, py::handle k) {
     const auto linear = lens_values(b1, "B1");
     const auto quadratic = lens_values(b2, "B2");
@@ -299,7 +305,8 @@ void bind_nuisance(py::module_& m)
       throw py::value_error(reason);
     }
     set_nuisance_bias_fastpt(linear, quadratic, magnification, third, nonlocal);
-  }, arg("B1"), arg("B2"), arg("B_MAG"), arg("B3nl"), arg("BK"),
+  }, py::kw_only(),
+      arg("B1"), arg("B2"), arg("B_MAG"), arg("B3nl"), arg("BK"),
      "Per-bin galaxy bias with the tidal bias bs2 derived from entry i of "
      "B1 as bs2 = -(4/7)(b1 - 1). b1 codes 3 (growth) and 4 (power law) "
      "have no b1 per bin, so with the one-loop terms active (b2 from b1, "
@@ -308,7 +315,7 @@ void bind_nuisance(py::module_& m)
      "set_nuisance_bias_tidal. With the one-loop terms off, nothing reads "
      "bs2. Code 4 requires at least two lens bins. B1[0] sets the "
      "amplitude and B1[1] the exponent.");
-  m.def("set_nuisance_bias_tidal", [](py::handle b1, py::handle b2, py::handle s2,
+  m.mutate("set_nuisance_bias_tidal", [](py::handle b1, py::handle b2, py::handle s2,
                                      py::handle mag, py::handle b3, py::handle k) {
     const auto linear = lens_values(b1, "B1");
     const auto quadratic = lens_values(b2, "B2");
@@ -329,7 +336,8 @@ void bind_nuisance(py::module_& m)
             "BS2 needs nonzero B2 in some bin or b2 from b1");
     set_nuisance_bias_fastpt_tidal(linear, quadratic, tidal,
                                   magnification, third, nonlocal);
-  }, arg("B1"), arg("B2"), arg("BS2"), arg("B_MAG"), arg("B3nl"), arg("BK"),
+  }, py::kw_only(),
+      arg("B1"), arg("B2"), arg("BS2"), arg("B_MAG"), arg("B3nl"), arg("BK"),
      "Per-bin galaxy bias with a free tidal bias BS2, valid with every b1 "
      "code, 3 and 4 included. It needs the bs2 code 0 (one bs2 per bin): "
      "with code 1 the prediction derives bs2 from b1 and would ignore "
@@ -534,23 +542,26 @@ void initialize_baryon_scenario(std::string sim, py::object path)
 }
 } // namespace
 
-void bind_standalone_samples(py::module_& m)
+void bind_standalone_samples(py::module_& target)
 {
-  bind_sampling(m);
-  bind_samples(m);
-  bind_nuisance(m);
-  m.def("set_IA_PS", [](py::handle ps, double lo, double hi, double cutoff, int n) {
+  standalone::guarded_scope m{target};
+  bind_sampling(target);
+  bind_samples(target);
+  bind_nuisance(target);
+  m.mutate("set_IA_PS", [](py::handle ps, double lo, double hi, double cutoff, int n) {
     set_IA_PS(spectra(ps, 12, n, lo, hi, cutoff), lo, hi, cutoff, n);
-  }, arg("PS"), arg("kmin"), arg("kmax"), arg("cutoff"), arg("N"));
-  m.def("set_bias_PS", [](py::handle ps, double lo, double hi, double cutoff,
+  }, py::kw_only(),
+      arg("PS"), arg("kmin"), arg("kmax"), arg("cutoff"), arg("N"));
+  m.mutate("set_bias_PS", [](py::handle ps, double lo, double hi, double cutoff,
                           double sigma4, int n) {
     standalone::finite(sigma4, "sigma4");
     set_bias_PS(spectra(ps, 8, n, lo, hi, cutoff), lo, hi, cutoff, sigma4, n);
-  }, arg("PS"), arg("kmin"), arg("kmax"), arg("cutoff"), arg("sigma4"), arg("N"));
-  m.def("init_baryons_contamination", &initialize_baryon_scenario,
+  }, py::kw_only(),
+      arg("PS"), arg("kmin"), arg("kmax"), arg("cutoff"), arg("sigma4"), arg("N"));
+  m.mutate("init_baryons_contamination", &initialize_baryon_scenario,
       arg("sim"), arg("allsims") = py::none(),
       "Install a built-in or HDF5 baryonic power-ratio scenario.");
-  m.def("reset_bary_struct", []() {
+  m.mutate("reset_bary_struct", []() {
     reset_bary_struct();
     cosmology.random = RandomNumber::get_instance().get();
   });

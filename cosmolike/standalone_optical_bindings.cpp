@@ -8,6 +8,8 @@
 #include "cosmolike/IA.h"
 #include <algorithm>
 
+#include "cosmolike/standalone_threads.hpp"
+
 namespace py = pybind11;
 namespace cosmolike_interface
 {
@@ -86,8 +88,12 @@ void galaxy_projection(bool limber)
 {
   standalone::projection();
   lens_pairs();
+  standalone::projection_redshift(zmax_lens_photoz());
   standalone::bias_terms();
   check_limber(limber);
+  if (!limber) {
+    standalone::projection_redshift(Ntable.NL_zmax);
+  }
   if (include_HOD_GX) {
     if (!limber) {
       throw py::value_error("HOD clustering requires Limber projection");
@@ -197,6 +203,7 @@ void standalone::shear_projection()
 {
   standalone::projection();
   source_pairs();
+  standalone::projection_redshift(zmax_source_photoz());
   standalone::ia_tables();
   if (include_halo_IA) {
     if (nuisance.IA_MODEL != IA_MODEL_NLA) {
@@ -206,8 +213,9 @@ void standalone::shear_projection()
   }
 }
 
-void bind_standalone_optical(py::module_& m)
+void bind_standalone_optical(py::module_& target)
 {
+  standalone::guarded_scope m{target};
   m.def("get_binning_real_space", []() {
     angular_binning();
     return vector_result(get_binning_real_space());
@@ -300,7 +308,8 @@ void bind_standalone_optical(py::module_& m)
     standalone::bin(ni, redshift.shear_nbin);
     standalone::bin(nj, redshift.shear_nbin);
     return RF_xi_tomo_limber_cpp(k, nt, ni, nj);
-  }, py::arg("k"), py::arg("nt").noconvert(), py::arg("ni").noconvert(),
+  }, py::kw_only(),
+      py::arg("k"), py::arg("nt").noconvert(), py::arg("ni").noconvert(),
      py::arg("nj").noconvert(), "Cumulative absolute xi response up to k [h/Mpc].");
   m.def("rf_xi_tomo_limber", [](py::handle k) {
     shear_response(true);
@@ -314,7 +323,8 @@ void bind_standalone_optical(py::module_& m)
     standalone::bin(ni, redshift.shear_nbin);
     standalone::bin(nj, redshift.shear_nbin);
     return dlnC_ss_dlnk_tomo_limber_cpp(k, l, ni, nj);
-  }, py::arg("k"), py::arg("l"), py::arg("ni").noconvert(), py::arg("nj").noconvert());
+  }, py::kw_only(),
+      py::arg("k"), py::arg("l"), py::arg("ni").noconvert(), py::arg("nj").noconvert());
   m.def("dlnC_ss_dlnk_tomo_limber", [](py::handle k, py::handle l) {
     shear_response();
     return dlnC_ss_dlnk_tomo_limber_cpp(positive_grid(k,"k [h/Mpc]"), multipoles(l));
@@ -326,7 +336,8 @@ void bind_standalone_optical(py::module_& m)
     standalone::bin(ni, redshift.shear_nbin);
     standalone::bin(nj, redshift.shear_nbin);
     return RF_C_ss_tomo_limber_cpp(k, l, ni, nj);
-  }, py::arg("k"), py::arg("l"), py::arg("ni").noconvert(), py::arg("nj").noconvert());
+  }, py::kw_only(),
+      py::arg("k"), py::arg("l"), py::arg("ni").noconvert(), py::arg("nj").noconvert());
   m.def("rf_C_ss_tomo_limber", [](py::handle k, py::handle l) {
     shear_response();
     return RF_C_ss_tomo_limber_cpp(positive_grid(k,"k [h/Mpc]"), multipoles(l));
@@ -406,7 +417,7 @@ void bind_standalone_optical(py::module_& m)
     return w_gg_scale_cuts_tomo_cpp(scale_cut_grid(kmax, alpha), alpha);
   }, py::arg("kmax"), py::arg("alpha")=0.05);
 
-  m.def("set_HOD", [](int ni) {
+  m.mutate("set_HOD", [](int ni) {
     standalone::lens();
     standalone::bin(ni, redshift.clustering_nbin);
     standalone::bin(ni, 5);
@@ -416,7 +427,7 @@ void bind_standalone_optical(py::module_& m)
      "Install the built-in Coupon et al. 2012 HOD for lens bins 0-4. This "
      "also sets the concentration factor of the bin to 1 and replaces its "
      "linear bias b1 with the mean bias of the HOD.");
-  m.def("set_nuisance_hod", [](int ni, py::handle hod, double gc) {
+  m.mutate("set_nuisance_hod", [](int ni, py::handle hod, double gc) {
     standalone::bin(ni, redshift.clustering_nbin);
     auto params = owned_column(hod,"hod");
     check_hod_parameters(params);
@@ -447,10 +458,11 @@ void bind_standalone_optical(py::module_& m)
     return positive_scalar_or_vector(k, "k",
         [=](double x) { return p_gg_cpp(x,a,ni,nj); },
         [=](const arma::Col<double>& x) { return p_gg_cpp(x,a,ni,nj); });
-  }, py::arg("k"), py::arg("a"), py::arg("ni").noconvert(), py::arg("nj").noconvert(),
+  }, py::kw_only(),
+      py::arg("k"), py::arg("a"), py::arg("ni").noconvert(), py::arg("nj").noconvert(),
      "Halo galaxy auto-power. k in (c/H0)^-1 and P in (c/H0)^3.");
 
-  m.def("set_nuisance_ia_halo", [](py::handle halo, py::handle red, py::handle hod) {
+  m.mutate("set_nuisance_ia_halo", [](py::handle halo, py::handle red, py::handle hod) {
     auto h = owned_column(halo,"ia_halo");
     auto r = owned_column(red,"ia_red");
     auto o = owned_column(hod,"ia_hod");
@@ -497,7 +509,8 @@ void bind_standalone_optical(py::module_& m)
       output[py::str(name)] = carma::mat_to_arr(values);
     }
     return output;
-  }, py::arg("redshifts"), py::arg("k_velocity_h"), py::arg("p_velocity"),
+  }, py::kw_only(),
+      py::arg("redshifts"), py::arg("k_velocity_h"), py::arg("p_velocity"),
      py::arg("k_observed_h"), py::arg("spectral_index"), py::arg("rdrag_mpc"),
      "Prepare named REPT notebook spectra and loop moments. k in h/Mpc, power in (Mpc/h)^3.");
 }

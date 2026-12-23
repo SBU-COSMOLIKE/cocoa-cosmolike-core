@@ -1,0 +1,371 @@
+"""Exercise projection boundaries with small, smooth input tables."""
+
+import numpy as np
+import pytest
+
+import cosmolike_core as cl
+
+
+raw = cl.raw
+
+
+def cosmology_tables(
+    power_end=45.,  # last power redshift
+    distance_end=1100.,  # last background distance redshift
+    growth_end=45.,  # last growth redshift
+    *,
+    H0=70.,  # Hubble parameter in km/s/Mpc
+    logk=None,  # log10(k in h/Mpc)
+):
+    # These smooth analytic tables isolate input-domain checks. Their
+    # predictions are used for exact repeatability checks within this test.
+    z_power = np.linspace(0., power_end, 65)
+    if logk is None:
+        logk = np.linspace(-5., 3., 129)
+    k = 10.**logk
+    power0 = 1.e5*k**0.96/(1.+(k/.2)**2)**2
+    log_power = np.log(power0[:, None]/(1.+z_power[None, :])**2)
+
+    if 5. < distance_end:
+        z_distance = np.concatenate((
+            np.linspace(0., 5., 129),
+            np.linspace(5., distance_end, 129)[1:],
+        ))
+    else:
+        z_distance = np.linspace(0., distance_end, 129)
+    chi = 2.*2997.92458*(1.-1./np.sqrt(1.+z_distance))
+    z_growth = np.linspace(0., growth_end, 65)
+    return dict(
+        omegam=.3,
+        omegab=.05,
+        H0=H0,
+        log10k_2D=logk,
+        z_2D=z_power,
+        lnP_linear=log_power,
+        lnP_nonlinear=log_power,
+        lnP_linear_cb=log_power,
+        G=np.ones_like(z_growth),
+        z_G=z_growth,
+        z_1D=z_distance,
+        chi=chi,
+    )
+
+
+def optical_samples():
+    cl.initialize(n_threads=1)
+    raw.init_probes(possible_probes="3x2pt")
+    raw.init_photoz_conventions(interpolation_type=1, zmid_convention=1)
+    z = np.linspace(.025, 1.975, 40)
+    lens = np.maximum(0., 1.-np.abs(z-.5)/.3)
+    source = np.maximum(0., 1.-np.abs(z-1.)/.4)
+    raw.init_lens_sample_size(Ntomo=1)
+    raw.init_source_sample_size(Ntomo=1)
+    raw.set_lens_sample(nofz=np.column_stack((z, lens)))
+    raw.set_source_sample(nofz=np.column_stack((z, source)))
+    raw.init_ntomo_powerspectra()
+    raw.init_IA(ia_model=0, ia_redshift_evolution=3, ia_code=0)
+    raw.init_bias(bias_model=[0]*5)
+    raw.set_nuisance_bias(B1=[1.4], B2=[0.], B_MAG=[0.], B3nl=[0.], BK=[0.])
+    raw.set_nuisance_ia(A1=[0., 0.], A2=[0., 0.], B_TA=[0.])
+    raw.init_lmax_nonlimber(lmax=32)
+    raw.init_adopt_limber_gg(adopt_limber_gg=1)
+    raw.init_adopt_limber_gs(adopt_limber_gs=1)
+    return z, lens
+
+
+def cluster_samples():
+    z, lens = optical_samples()
+    raw.init_probes_cluster(possible_probes="cg")
+    raw.init_cluster_model(
+        mor_model=0,
+        kernel_mode=1,
+        selection_model=0,
+        ytransform=0,
+        include_ia=0,
+        magnification=0.,
+    )
+    raw.init_cluster_richness_bins(lambda_min=[20.], lambda_max=[30.])
+    raw.set_cluster_zdist(
+        nofz=np.column_stack((z, lens)),
+        zbin_min=[.2],
+        zbin_max=[.8],
+        zmid_convention=1,
+    )
+    raw.init_cluster_pairs(cg_lens_bin=[0])
+    raw.set_nuisance_cluster_mor(MOR=[4.26, .943, .15, .207])
+
+
+@pytest.mark.parametrize("cluster", [False, True])
+def test_nonlimber_chi_min_bounds(cluster):
+    if cluster:
+        cluster_samples()
+        evaluate = raw.covariance_cluster_nonlimber
+        name = "correction"
+        extra = {}
+    else:
+        optical_samples()
+        evaluate = raw.covariance_spectra
+        name = "spectra"
+        extra = dict(ell=[2., 3.], include_ia=False)
+
+    raw.set_cosmology(**cosmology_tables())
+    settings = dict(
+        a_edges=[.3, .5, .8, .999],
+        nquad=64,
+        nwindow=32,
+        include_rsd=False,
+        nonlimber_lmax=3,
+        nonlimber_nchi=65,
+        **extra,
+    )
+    far_chi = raw.chi(settings["a_edges"][0])
+    reference = evaluate(nonlimber_chi_min=1.e-3, **settings)[name]
+    assert np.isfinite(reference).all()
+    assert np.any(reference != 0.)
+    # The lower distance must resolve a scale factor below one; a
+    # positive subnormal distance alone does not meet that condition.
+    for near_chi in (1.e-16, 1.e-300, far_chi, 2.*far_chi):
+        with pytest.raises(ValueError, match="nonlimber_chi_min"):
+            evaluate(nonlimber_chi_min=near_chi, **settings)
+    np.testing.assert_array_equal(
+        evaluate(nonlimber_chi_min=1.e-3, **settings)[name],
+        reference,
+    )
+    if not cluster:
+        # Limber-only spectra never use this near-distance coordinate.
+        settings["nonlimber_lmax"] = 0
+        reference_limber = evaluate(nonlimber_chi_min=1.e-3, **settings)[name]
+        np.testing.assert_array_equal(
+            evaluate(nonlimber_chi_min=2.*far_chi, **settings)[name],
+            reference_limber,
+        )
+
+
+def test_tree_ratio_angle_domain_and_recovery():
+    cl.initialize(n_threads=1)
+    corner = np.array([.5, 1.5])
+    # Equal Fourier legs K=Q give |K+Q|/K = sqrt(2*(1+cos(theta))).
+    args = dict(
+        k=np.array([[300.], [300.]]),
+        pk=np.ones((2, 1)),
+        corner=corner,
+        weight=[.5, .5],
+        a=.5,
+        log10s=np.log10(np.sqrt(2.*corner))[None, :],
+        shift=0.,
+    )
+    with pytest.raises(ValueError, match="initialize power tables"):
+        raw.covariance_tree_averages_ratio(**args)
+    raw.set_cosmology(**cosmology_tables())
+    args["pk"] = np.full((2, 1), raw.p_lin(k=300., a=.5))
+    reference = raw.covariance_tree_averages_ratio(**args)
+    assert np.isfinite(reference).all()
+    for name, value in (
+        ("corner", [0., 1.5]),
+        ("corner", [-.1, 1.5]),
+        ("corner", [.5, 2.1]),
+        ("weight", [0., 1.]),
+        ("weight", [-.1, 1.1]),
+    ):
+        with pytest.raises(ValueError, match="corner.*positive weights"):
+            raw.covariance_tree_averages_ratio(**{**args, name: value})
+    with pytest.raises(ValueError, match="weights must sum to one"):
+        raw.covariance_tree_averages_ratio(**{**args, "weight": [.4, .5]})
+
+    huge = np.finfo(float).max
+    with pytest.raises(ValueError, match="shifted log wavenumbers"):
+        raw.covariance_tree_averages_ratio(
+            **{**args, "log10s": np.full((1, 2), huge), "shift": huge},
+        )
+    np.testing.assert_array_equal(raw.covariance_tree_averages_ratio(**args), reference)
+
+
+def test_mask_pair_area_requires_positive_finite_area():
+    cl.initialize(n_threads=1)
+    # A full-sky mask has only a monopole. The kernel's monopole term
+    # makes the sum equal one for each correctly normalized angular bin.
+    edges = np.array([.01, .02, .04])
+    area_sr = 4.*np.pi
+    kernel = np.full((2, 1), 1./area_sr)
+    args = dict(
+        edges_rad=edges,
+        mask_cl=[area_sr],
+        area_sr=area_sr,
+        scalar_kernel=kernel,
+    )
+    expected = 8.*np.pi**2*(np.cos(edges[:-1])-np.cos(edges[1:]))
+    reference = raw.covariance_mask_pair_area(**args)
+    np.testing.assert_allclose(reference, expected, rtol=1.e-10)
+    for bad_value in (0., -1., np.finfo(float).max):
+        invalid = kernel.copy()
+        invalid[-1, 0] = bad_value
+        with pytest.raises(ValueError, match="Mask bin 1.*positive finite pair area"):
+            raw.covariance_mask_pair_area(**{**args, "scalar_kernel": invalid})
+    np.testing.assert_array_equal(raw.covariance_mask_pair_area(**args), reference)
+
+
+def test_redshift_samples_do_not_require_cosmology():
+    optical_samples()
+    np.testing.assert_allclose(raw.zmean_lens(), [.5], atol=1.e-4)
+    np.testing.assert_allclose(raw.zmean_source(), [1.], atol=1.e-4)
+
+
+@pytest.mark.parametrize("axis", ["z_1D", "z_2D", "z_G"])
+def test_cosmology_redshift_axes_start_at_zero(axis):
+    cl.initialize(n_threads=1)
+    tables = cosmology_tables()
+    raw.set_cosmology(**tables)
+    reference = raw.chi(a=.5)
+    malformed = {**tables, axis: tables[axis]+.01}
+    with pytest.raises(ValueError, match="starting at z = 0"):
+        raw.set_cosmology(**malformed)
+    assert raw.chi(a=.5) == reference
+
+
+def test_cosmology_power_range_units_and_opt_in():
+    cl.initialize(n_threads=1)
+    # The default coverage is specified in Mpc^-1 before converting to h/Mpc.
+    # H0 > 100 tests the nontrivial sign of the conversion.
+    h = 1.1
+    logk = np.linspace(-4.99-np.log10(h), 2.-np.log10(h), 129)
+    raw.set_cosmology(**cosmology_tables(H0=110., logk=logk))
+    narrow = cosmology_tables(H0=110., logk=np.linspace(-2., 1., 129))
+    with pytest.raises(ValueError, match="log10k_2D"):
+        raw.set_cosmology(**narrow)
+    raw.set_cosmology(**narrow, allow_narrow_k_range=True)
+    assert np.isfinite(raw.p_lin(k=300., a=.5))
+    positive = cosmology_tables(H0=110., logk=np.linspace(.01, 1., 129))
+    with pytest.raises(ValueError, match="linear k instead of log10"):
+        raw.set_cosmology(**positive)
+
+
+@pytest.mark.parametrize(
+    "short_axis, match",
+    [
+        ("power_end", "power grid z_2D"),
+        ("distance_end", "Distance z_1D"),
+        ("growth_end", "growth z_G"),
+    ],
+)
+def test_optical_projection_redshift_coverage(short_axis, match):
+    optical_samples()
+    methods = [raw.C_ss_tomo_limber, raw.C_gs_tomo_limber, raw.C_gg_tomo_limber]
+    raw.set_cosmology(**cosmology_tables(**{short_axis: .5}))
+    for evaluate in methods:
+        with pytest.raises(ValueError, match=match):
+            evaluate(l=[20.])
+    raw.set_cosmology(**cosmology_tables())
+    for evaluate in methods:
+        assert np.isfinite(evaluate(l=[20.])).all()
+
+
+@pytest.mark.parametrize(
+    "short_axis, match",
+    [
+        ("power_end", "power grid z_2D"),
+        ("distance_end", "Distance z_1D"),
+        ("growth_end", "growth z_G"),
+    ],
+)
+def test_nonlimber_needs_grid_beyond_the_galaxy_sample(short_axis, match):
+    optical_samples()
+    raw.set_cosmology(**cosmology_tables(**{short_axis: 3.}))
+    for evaluate in (raw.C_gg_tomo_limber, raw.C_gs_tomo_limber):
+        assert np.isfinite(evaluate(l=[20.])).all()
+    raw.init_adopt_limber_gg(adopt_limber_gg=0)
+    raw.init_adopt_limber_gs(adopt_limber_gs=0)
+    for evaluate in (raw.C_gg_tomo, raw.C_gs_tomo):
+        with pytest.raises(ValueError, match=match):
+            evaluate(l=[20.])
+    raw.set_cosmology(**cosmology_tables())
+    for evaluate in (raw.C_gg_tomo, raw.C_gs_tomo):
+        assert np.isfinite(evaluate(l=[20.])).all()
+
+
+def test_photoz_shift_and_stretch_extend_projection_support():
+    optical_samples()
+    raw.set_cosmology(**cosmology_tables(power_end=2.1))
+    source_reference = raw.C_ss_tomo_limber(l=[20.])
+    lens_reference = raw.C_gg_tomo_limber(l=[20.])
+    raw.set_nuisance_shear_photoz(bias=[.3])
+    with pytest.raises(ValueError, match="power grid z_2D"):
+        raw.C_ss_tomo_limber(l=[20.])
+    raw.set_nuisance_shear_photoz(bias=[0.])
+    np.testing.assert_array_equal(raw.C_ss_tomo_limber(l=[20.]), source_reference)
+    raw.set_nuisance_clustering_photoz(bias=[0.], stretch=[1.3])
+    with pytest.raises(ValueError, match="power grid z_2D"):
+        raw.C_gg_tomo_limber(l=[20.])
+    raw.set_nuisance_clustering_photoz(bias=[0.], stretch=[1.])
+    np.testing.assert_array_equal(raw.C_gg_tomo_limber(l=[20.]), lens_reference)
+
+
+def test_cmb_power_and_distance_support():
+    optical_samples()
+    raw.set_cosmology(**cosmology_tables(distance_end=5.))
+    with pytest.raises(RuntimeError, match="through z=1090"):
+        raw.C_kk_limber(l=20.)
+    raw.set_cosmology(**cosmology_tables(power_end=39.9))
+    for evaluate, ell in (
+        (raw.C_kk_limber, 20.),
+        (raw.C_kk_limber, [20.]),
+        (raw.C_kk_limber_table, [20.]),
+    ):
+        with pytest.raises(ValueError, match="power grid z_2D"):
+            evaluate(l=ell)
+    raw.set_cosmology(**cosmology_tables())
+    assert np.isfinite(raw.C_kk_limber(l=20.))
+    assert np.isfinite(raw.C_kk_limber_table(l=[20.])).all()
+
+
+@pytest.mark.parametrize("short_axis", ["power_end", "growth_end"])
+def test_cmb_cross_spectra_need_lens_and_source_support(short_axis):
+    optical_samples()
+    raw.set_cosmology(**cosmology_tables(**{short_axis: .5}))
+    for evaluate in (raw.C_gk_tomo_limber, raw.C_ks_tomo_limber):
+        with pytest.raises(ValueError, match="power grid z_2D|growth z_G"):
+            evaluate(l=[20.])
+    raw.set_cosmology(**cosmology_tables())
+    for evaluate in (raw.C_gk_tomo_limber, raw.C_ks_tomo_limber):
+        assert np.isfinite(evaluate(l=[20.])).all()
+
+
+def test_halo_variance_needs_the_full_power_redshift_range():
+    cl.initialize(n_threads=1)
+    raw.set_cosmology(**cosmology_tables(power_end=39.9))
+    with pytest.raises(ValueError, match="power grid z_2D"):
+        raw.sigma2(M=1.e13, a=.8)
+    with pytest.raises(ValueError, match="power grid z_2D"):
+        raw.sigma2_gauss(R=8., a=.8)
+    raw.set_cosmology(**cosmology_tables())
+    assert 0. < raw.sigma2(M=1.e13, a=.8) < np.inf
+    assert 0. < raw.sigma2_gauss(R=8., a=.8) < np.inf
+
+
+@pytest.mark.parametrize("short_axis", ["distance_end", "growth_end"])
+def test_cluster_projection_redshift_support(short_axis):
+    cluster_samples()
+    raw.set_cosmology(**cosmology_tables(**{short_axis: .5}))
+    for evaluate in (raw.C_cc_tomo_limber, raw.C_cg_tomo_limber, raw.C_cs_tomo_limber):
+        with pytest.raises(ValueError, match="Distance z_1D|growth z_G"):
+            evaluate(l=[20.])
+    raw.set_cosmology(**cosmology_tables())
+    assert np.isfinite(raw.C_cc_tomo_limber(l=[20.])).all()
+
+
+def test_cluster_cross_spectra_check_the_optical_sample_separately():
+    cluster_samples()
+    # The short distance grid still covers the cluster selection. Only
+    # the shifted optical sample extends past its last redshift.
+    raw.set_cosmology(**cosmology_tables(distance_end=2.1))
+    source_reference = raw.C_cs_tomo_limber(l=[20.])
+    lens_reference = raw.C_cg_tomo_limber(l=[20.])
+    raw.set_nuisance_shear_photoz(bias=[.3])
+    with pytest.raises(ValueError, match="Distance z_1D"):
+        raw.C_cs_tomo_limber(l=[20.])
+    raw.set_nuisance_shear_photoz(bias=[0.])
+    np.testing.assert_array_equal(raw.C_cs_tomo_limber(l=[20.]), source_reference)
+    raw.set_nuisance_clustering_photoz(bias=[0.], stretch=[1.3])
+    with pytest.raises(ValueError, match="Distance z_1D"):
+        raw.C_cg_tomo_limber(l=[20.])
+    raw.set_nuisance_clustering_photoz(bias=[0.], stretch=[1.])
+    np.testing.assert_array_equal(raw.C_cg_tomo_limber(l=[20.]), lens_reference)

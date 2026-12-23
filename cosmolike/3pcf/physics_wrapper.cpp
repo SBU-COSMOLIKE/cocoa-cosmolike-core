@@ -1,5 +1,9 @@
 #include "../interactive_failure.hpp"
 #include "physics_grid_3pcf.h"
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+#include <algorithm>
+#include <cfloat>
+#endif
 #include <climits>
 #include <cmath>
 #include <cstdlib>
@@ -29,6 +33,9 @@ physics_owner_3pcf::physics_owner_3pcf(
   const physics_input_3pcf& input  // validated arrays and scalars copied into this owner
 )
   : model(physics_create_3pcf(&input), physics_destroy_3pcf)
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  , nbin_(input.nbin), has_feedback_(input.feedback != nullptr)
+#endif
 {
 }
 
@@ -40,6 +47,194 @@ const physics_model_3pcf* physics_owner_3pcf::get() const
 }
 
 
+
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+void physics_owner_3pcf::validate_feedback(const double amplitude) const
+{
+  if (!std::isfinite(amplitude) || (!has_feedback_ && amplitude != 0.0)) {
+    fail_interactive("3pcf feedback_amplitude must be finite; nonzero "
+      "amplitudes require paired feedback response tables");
+  }
+}
+
+void physics_owner_3pcf::validate_projection(const int* bins,
+  const size_t count, const physics_ia_3pcf& parameters) const
+{
+  validate_feedback(parameters.feedback_amplitude);
+  for (size_t i=0; i<count; i++) {
+    if (bins[i] < 0 || bins[i] >= nbin_) {
+      fail_interactive("3pcf projection source bin {} must be in [0, {})",
+        bins[i], nbin_);
+    }
+  }
+}
+
+static void increasing_axis(const arma::Col<double>& axis,
+  const char* name)
+{
+  if (axis.n_elem < 2 || !axis.is_finite()) {
+    fail_interactive("3pcf {} axis needs at least two finite nodes", name);
+  }
+  for (arma::uword i=1; i<axis.n_elem; i++) {
+    if (!(axis(i) > axis(i-1))) {
+      fail_interactive("3pcf {} axis must strictly increase", name);
+    }
+  }
+}
+
+static void uniform_segments(const arma::Col<double>& axis,
+  const int maximum, const char* name)
+{
+  increasing_axis(axis, name);
+  double step = axis(1) - axis(0);
+  int count = 1;
+  for (arma::uword i=1; i<axis.n_elem; i++) {
+    const double delta = axis(i) - axis(i-1);
+    if (!std::isfinite(delta)) {
+      fail_interactive("3pcf {} axis has unrepresentable spacing", name);
+    }
+    if (std::fabs(delta - step) > 1.0e-9*std::fabs(step)) {
+      step = delta;
+      ++count;
+    }
+  }
+  if (count > maximum) {
+    fail_interactive("3pcf {} axis permits at most {} uniform segments",
+      name, maximum);
+  }
+}
+
+static void validate_log_table(const arma::Col<double>& z,
+  const arma::Col<double>& logk, const arma::Col<double>& logu,
+  const arma::Col<double>& v, const int boost, const int clamp)
+{
+  if (boost < 1 || (clamp != 0 && clamp != 1)) {
+    fail_interactive("3pcf baseline and feedback need boost >= 1 and clamp 0 or 1");
+  }
+  const arma::Col<double>* axes[] = {&z, &logk, &logu, &v};
+  size_t dense_size = 1;
+  for (const auto* axis : axes) {
+    increasing_axis(*axis, "baseline/feedback");
+    if (axis->n_elem < 4 || axis->n_elem - 1 >
+        static_cast<size_t>((INT_MAX - 1)/boost)) {
+      fail_interactive("3pcf baseline/feedback axis needs four nodes and a "
+        "representable dense size");
+    }
+    const double low = axis->front();
+    const double high = axis->back();
+    const double step = (high - low)/(axis->n_elem - 1);
+    const double tolerance = 64.0*DBL_EPSILON*
+      std::max(1.0, std::max(std::fabs(low), std::fabs(high)));
+    const size_t dense_count = boost*(axis->n_elem - 1) + 1;
+    if (!(std::isfinite(step) && step > 0.0
+          && std::isfinite((dense_count - 1)/(high - low))
+          && dense_count <= INT_MAX/dense_size)) {
+      fail_interactive("3pcf baseline/feedback grid spacing or dense size is invalid");
+    }
+    dense_size *= dense_count;
+    for (arma::uword i=0; i<axis->n_elem; i++) {
+      if (!(std::fabs((*axis)(i) - (low + i*step)) <= tolerance)) {
+        fail_interactive("3pcf baseline/feedback axes must be uniform");
+      }
+    }
+  }
+  if (!(z.front() >= 0.0 && logu.back() <= 0.0
+        && v.front() >= 0.0 && v.back() <= 1.0)) {
+    fail_interactive("3pcf baseline/feedback axes need z >= 0, logu <= 0, "
+      "and v in [0,1]");
+  }
+}
+
+static void validate_triangle(const double first, const double second,
+  const double third)
+{
+  const double perimeter = first + second + third;
+  const double largest = std::max(first, std::max(second, third));
+  if (!(first > 0.0 && second > 0.0 && third > 0.0
+        && std::isfinite(perimeter)
+        && largest <= 0.5*perimeter*(1.0 + 32.0*DBL_EPSILON))) {
+    fail_interactive("3pcf sides must form a finite triangle");
+  }
+}
+
+static void validate_grid_settings(const physics_grid_settings_3pcf& s,
+  const physics_ia_3pcf& parameters)
+{
+  if (!(s.ell_min > 0.0 && s.ell_max > s.ell_min
+        && std::isfinite(s.ell_max) && std::isfinite(std::sqrt(2.0)*s.ell_max)
+        && s.epmu > 0.0 && s.epmu < 0.05 && 1.0-s.epmu < 1.0
+        && s.psi_scale >= 0.0 && std::isfinite(s.psi_scale)
+        && (s.psi_scale == 0.0 || std::isfinite(M_PI_4/s.psi_scale))
+        && s.shape_stretch > 0.0 && std::isfinite(s.shape_stretch)
+        && std::tanh(s.shape_stretch) < 1.0
+        && s.nr >= 2 && s.nu >= 2 && s.nv >= 2 && s.np >= 2
+        && s.npu_log >= 2 && s.npu_linear >= 2
+        && s.nell >= 2 && s.npsi_log >= 0 && s.npsi_linear >= 2
+        && s.nmu_log >= 1 && s.nmu_linear >= 2
+        && s.lmax >= 0 && s.lmax < INT_MAX/4-1
+        && s.reference_mode >= 0 && s.reference_mode <= 1
+        && s.table_boost >= 1 && s.multipole_boost >= 1
+        && s.npsi >= 2 && s.nshape >= 2
+        && s.prepare_multipoles >= 0 && s.prepare_multipoles <= 1
+        && s.signed_baseline >= 0 && s.signed_baseline <= 1
+        && s.residual_scaling >= 0 && s.residual_scaling <= 1
+        && s.npu_log <= (INT_MAX-s.npu_linear-2)/2
+        && s.npsi_log <= INT_MAX-s.npsi_linear
+        && s.nmu_log <= INT_MAX-s.nmu_linear
+        && std::atan2(s.ell_min, s.ell_max) > 0.0)) {
+    fail_interactive("3pcf invalid interpolation settings: check ell bounds, "
+      "epmu, psi_scale, shape_stretch, axis counts, lmax, boosts and switches");
+  }
+  if (!(s.signed_baseline ||
+        (parameters.operator_component == 0 && parameters.intrinsic_legs == -1))) {
+    fail_interactive("3pcf component grids require signed_baseline=1");
+  }
+  const int boost = s.reference_mode ? 1 : s.table_boost;
+  const int shape = s.reference_mode
+    ? 2*s.npu_log + s.npu_linear + 2 : s.nshape;
+  const auto dense = [boost](int count) {
+    return static_cast<size_t>(boost)*(count-1) + 1;
+  };
+  const size_t r = dense(s.nr), u = dense(s.nu), v = dense(s.nv);
+  const bool has_residual = parameters.a2 != 0.0 ||
+    parameters.bta != 0.0 || parameters.ct != 0.0;
+  const size_t perimeter = has_residual ? dense(s.np) : s.np;
+  const size_t pu = has_residual ? dense(shape) : shape;
+  if (r > INT_MAX/u || r*u > INT_MAX/v ||
+      perimeter > INT_MAX/pu || perimeter*pu > INT_MAX/pu) {
+    fail_interactive("3pcf projected grid exceeds INT_MAX table elements");
+  }
+  if (s.prepare_multipoles) {
+    const double psi_min = std::atan2(s.ell_min, s.ell_max);
+    const size_t npsi = s.reference_mode
+      ? (psi_min < 1.0e-3 ? s.npsi_log : 0) + s.npsi_linear : s.npsi;
+    const size_t nmu = s.nmu_log + s.nmu_linear;
+    const size_t orders = static_cast<size_t>(s.lmax)+1;
+    const size_t planes = has_residual ? 3 : 1;
+    const size_t multipole_boost = s.reference_mode ? 1 : s.multipole_boost;
+    const size_t nell = multipole_boost*(s.nell-1)+1;
+    const size_t psi = multipole_boost*(npsi-1)+1;
+    if ((orders+2) > INT_MAX/nmu || planes*orders > INT_MAX/nell ||
+        planes*orders*nell > INT_MAX/psi) {
+      fail_interactive("3pcf prepared multipole grid exceeds INT_MAX table elements");
+    }
+  }
+}
+
+static physics_grid_3pcf* create_validated_grid(
+  const std::shared_ptr<physics_owner_3pcf>& model,
+  const physics_ia_3pcf& parameters, const int* bins,
+  const physics_grid_settings_3pcf& settings)
+{
+  if (!model || !model->get() || !bins) {
+    fail_interactive("3pcf physics wrapper: invalid grid model or bins");
+  }
+  model->validate_projection(bins, 3, parameters);
+  validate_grid_settings(settings, parameters);
+  return physics_grid_create_3pcf(model->get(), &parameters, bins, &settings);
+}
+#endif
+
 // Build the table of one ordered source triplet through
 // physics_grid_create_3pcf (physics_grid_3pcf.h); maximum_order keeps
 // settings.lmax for the multipole readers. A missing model or bins
@@ -50,10 +245,17 @@ physics_grid_owner_3pcf::physics_grid_owner_3pcf(
   const physics_ia_3pcf& parameters,  // intrinsic-alignment and feedback parameters
   const int* bins, // ordered source-bin labels for the requested correlation
   const physics_grid_settings_3pcf& settings  // grid bounds, sizes and cutoffs
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+) : grid(create_validated_grid(model, parameters, bins, settings),
+    physics_grid_destroy_3pcf), maximum_order(settings.lmax),
+  settings_(settings), has_residual_(parameters.a2 != 0.0 ||
+    parameters.bta != 0.0 || parameters.ct != 0.0)
+#else
 ) : grid(model && model->get() && bins
       ? physics_grid_create_3pcf(model->get(), &parameters, bins, &settings)
       : nullptr,
       physics_grid_destroy_3pcf), maximum_order(settings.lmax)
+#endif
 {
   if (!this->grid) {
     fail_interactive("3pcf physics wrapper: invalid grid model or bins");
@@ -67,8 +269,16 @@ physics_grid_owner_3pcf::physics_grid_owner_3pcf(
 // explains why lmax travels alongside it.
 physics_grid_owner_3pcf::physics_grid_owner_3pcf(
   physics_grid_3pcf* prepared,  // prepared C grid whose ownership is transferred here
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  const physics_grid_settings_3pcf& settings,
+  const physics_ia_3pcf& parameters
+) : grid(prepared, physics_grid_destroy_3pcf), maximum_order(settings.lmax),
+  settings_(settings), has_residual_(parameters.a2 != 0.0 ||
+    parameters.bta != 0.0 || parameters.ct != 0.0)
+#else
   const int lmax // largest retained Legendre degree L
 ) : grid(prepared, physics_grid_destroy_3pcf), maximum_order(lmax)
+#endif
 {
 }
 
@@ -86,6 +296,146 @@ int physics_grid_owner_3pcf::lmax() const
   return this->maximum_order;
 }
 
+
+
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+static void validate_coordinate(const double x, const double lower,
+  const double upper, const bool reference)
+{
+  const auto tolerance = [reference](double bound) {
+    return reference ? 1.0e-5 + 1.0e-8*std::fabs(bound)
+      : 64.0*DBL_EPSILON*(1.0 + std::fabs(bound));
+  };
+  if (!(std::isfinite(x) &&
+        (x >= lower || lower-x <= tolerance(lower)) &&
+        (x <= upper || x-upper <= tolerance(upper)))) {
+    fail_interactive("3pcf query lies outside prepared grid support");
+  }
+}
+
+static void validate_axis_coordinate(const physics_grid_3pcf* grid,
+  int axis, double x, bool reference)
+{
+  int count;
+  const double* values;
+  physics_grid_axis_3pcf(grid, axis, &count, &values);
+  validate_coordinate(x, values[0], values[count-1], reference);
+}
+
+void physics_grid_owner_3pcf::validate_multipole_support(
+  const double* ell, const size_t count) const
+{
+  if (!settings_.prepare_multipoles) {
+    fail_interactive("3pcf grid omitted b_L; set prepare_multipoles=1");
+  }
+  if (!count || count > INT_MAX/count/4) {
+    fail_interactive("3pcf multipole query weight count exceeds INT_MAX");
+  }
+  for (size_t i=0; i<count; i++) {
+    if (!(std::isfinite(ell[i]) && ell[i] > 0.0)) {
+      fail_interactive("3pcf multipole query ell must be positive and finite");
+    }
+  }
+  const auto bounds = std::minmax_element(ell, ell+count);
+  const double minimum = *bounds.first;
+  const double maximum = *bounds.second;
+  const bool reference = settings_.reference_mode != 0;
+  validate_axis_coordinate(get(), 5, std::log(std::hypot(minimum, minimum)),
+    reference);
+  validate_axis_coordinate(get(), 5, std::log(std::hypot(maximum, maximum)),
+    reference);
+
+  int npsi;
+  const double* log_psi;
+  physics_grid_axis_3pcf(get(), 6, &npsi, &log_psi);
+  const double psi = std::atan2(minimum, maximum);
+  double coordinate = std::log(psi);
+  double lower = log_psi[0];
+  double upper = log_psi[npsi-1];
+  if (!reference && settings_.psi_scale > 0.0) {
+    // The exposed axis is log(PSI); its interpolation chart adds PSI/scale.
+    const double scale = settings_.psi_scale;
+    coordinate += psi/scale;
+    lower += std::atan2(settings_.ell_min, settings_.ell_max)/scale;
+    upper += M_PI_4/scale;
+  }
+  validate_coordinate(coordinate, lower, upper, reference);
+}
+
+void physics_grid_owner_3pcf::validate_triangle_support(
+  const double first, const double second, const double third,
+  const int component) const
+{
+  validate_triangle(first, second, third);
+  if (component < 0 || component > 2) {
+    fail_interactive("3pcf projected-grid component must be 0, 1 or 2");
+  }
+  const bool reference = settings_.reference_mode != 0;
+  const double smallest = std::min(first, std::min(second, third));
+  const double middle = std::max(std::min(first, second),
+    std::min(std::max(first, second), third));
+  if (component != 2) {
+    validate_axis_coordinate(get(), 0, std::log(middle), reference);
+    validate_axis_coordinate(get(), 1, std::log(smallest/middle), reference);
+  }
+  if (component != 1 && has_residual_) {
+    const double perimeter = first+second+third;
+    const double minimum = reference ? 1.0e-6
+      : std::min(1.0e-6, 0.25*settings_.ell_min/settings_.ell_max);
+    validate_axis_coordinate(get(), 3, std::log(perimeter), reference);
+    validate_coordinate(first/perimeter, minimum, 0.5, reference);
+    validate_coordinate(second/perimeter, minimum, 0.5, reference);
+  }
+}
+
+static void validate_aperture(const arma::Col<double>& ell,
+  const arma::Col<double>& dell, const arma::Col<double>& phi,
+  const arma::Col<double>& dphi, const arma::Mat<double>& filters,
+  const physics_grid_owner_3pcf* grid)
+{
+  if (!(ell.is_finite() && ell.min() > 0.0 && dell.is_finite()
+        && dell.min() > 0.0 && phi.is_finite() && phi.min() >= 0.0
+        && phi.max() <= 2.0*M_PI && dphi.is_finite() && dphi.min() > 0.0
+        && filters.is_finite() && filters.min() > 0.0
+        && filters.n_rows <= INT_MAX/2/ell.n_elem)) {
+    fail_interactive("3pcf full aperture needs positive finite ell, weights "
+      "and radii and phi in [0,2pi]");
+  }
+  if (ell.n_elem > 1) {
+    increasing_axis(ell, "full-aperture ell");
+  }
+  if (phi.n_elem > 1) {
+    increasing_axis(phi, "full-aperture phi");
+  }
+  double angle_norm = 0.0;
+  for (const double weight : dphi) {
+    angle_norm += weight;
+  }
+  if (!(std::fabs(angle_norm-2.0*M_PI) < 1.0e-10)) {
+    fail_interactive("3pcf full-aperture angular weights must sum to 2pi");
+  }
+  if (ell.n_elem > SIZE_MAX/ell.n_elem/phi.n_elem) {
+    fail_interactive("3pcf aperture triangle count overflows");
+  }
+  for (arma::uword first=0; first<ell.n_elem; first++) {
+    for (arma::uword second=0; second<ell.n_elem; second++) {
+      for (const double angle : phi) {
+        const double third = std::hypot(ell(first)+ell(second)*std::cos(angle),
+          ell(second)*std::sin(angle));
+        if (third == 0.0 || (first == second &&
+            std::fabs(angle-M_PI) <= 4.0*DBL_EPSILON*M_PI)) {
+          continue;
+        }
+        if (grid) {
+          grid->validate_triangle_support(ell(first), ell(second), third, 0);
+        } else {
+          validate_triangle(ell(first), ell(second), third);
+        }
+      }
+    }
+  }
+}
+#endif
 
 // ---------------------------------------------------------------------------
 // Notebook model factory. It validates the Armadillo tables, repacks
@@ -157,6 +507,68 @@ std::shared_ptr<physics_owner_3pcf> physics_model_cpp_3pcf(
         && growth.n_elem == z.n_elem && sources.n_cols == nsource)) {
     fail_interactive("3pcf physics wrapper: model table shapes disagree");
   }
+
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  const double zmax = z.back();
+  const auto& source_axis = source_z.n_elem ? source_z : z;
+  const auto positive = [](const auto& values) {
+    return values.is_finite() && values.min() > 0.0;
+  };
+  if (!(z.front() == 0.0 && chi.front() == 0.0)) {
+    fail_interactive("3pcf background z and chi must start at zero");
+  }
+  uniform_segments(z, 10, "z");
+  increasing_axis(chi, "chi");
+  uniform_segments(source_axis, 10, "source_z");
+  if (!(source_axis.front() >= 0.0 && source_axis.back() <= zmax)) {
+    fail_interactive("3pcf source_z must lie in [0,zmax]");
+  }
+  if (!positive(k)) {
+    fail_interactive("3pcf k must be finite and positive");
+  }
+  uniform_segments(arma::log(k), 1, "log k");
+  if (!(kernel_nz >= 4 && table_boost >= 0
+        && los_zmin > 0.0 && los_zmin < zmax
+        && std::fabs(growth.front()-1.0) <= 1.0e-10
+        && std::isfinite(omega_m) && omega_m > 0.0
+        && positive(growth) && positive(dz_dchi)
+        && positive(p_linear0) && positive(p_nonlinear))) {
+    fail_interactive("3pcf model requires kernel_nz >= 4, table_boost >= 0, "
+      "0 < los_zmin < zmax, growth(0)=1 and positive finite omega_m, "
+      "growth, dz_dchi and power");
+  }
+  if (!source_readers) {
+    const int boost = table_boost == 0 ? 8 : table_boost;
+    const size_t max_intervals = (INT_MAX-1)/boost;
+    if (k.n_elem-1 > max_intervals || z.n_elem-1 > max_intervals ||
+        (omega_m_redshift && omega_m_redshift->n_elem > max_intervals+1)) {
+      fail_interactive("3pcf table_boost produces a dense axis exceeding INT_MAX");
+    }
+  }
+  if (sources.n_rows > INT_MAX/nsource
+      || sources.n_rows > INT_MAX/static_cast<size_t>(kernel_nz)
+      || sources.n_rows > INT_MAX/static_cast<size_t>(nlos)
+      || nlos > INT_MAX/8) {
+    fail_interactive("3pcf source or radial table exceeds INT_MAX elements");
+  }
+  if (!sources.is_finite() || sources.min() < 0.0) {
+    fail_interactive("3pcf source densities must be finite and nonnegative");
+  }
+  for (arma::uword bin=0; bin<sources.n_rows; bin++) {
+    if (source_axis.front() == 0.0 && sources(bin, 0) != 0.0) {
+      fail_interactive("3pcf source density must vanish at z=0");
+    }
+    double integral = 0.0;
+    for (arma::uword i=1; i<nsource; i++) {
+      integral += 0.5*(source_axis(i)-source_axis(i-1))*
+        (sources(bin,i)+sources(bin,i-1));
+    }
+    if (!(std::isfinite(integral) && integral > 0.0)) {
+      fail_interactive("3pcf source bin {} needs a positive finite trapezoid integral",
+        bin);
+    }
+  }
+#endif
 
   // Repack both matrices for C. Armadillo stores them column-major
   // (row index fastest); the C model reads row-major tables (last
@@ -259,6 +671,14 @@ std::shared_ptr<physics_owner_3pcf> physics_model_cpp_3pcf(
         "arrays disagree with their axes");
     }
 
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+    validate_log_table(feedback->z, feedback->logk, feedback->logu,
+      feedback->v, feedback->boost, feedback->clamp);
+    if (!feedback->log_power.is_finite() ||
+        !feedback->log_bispectrum.is_finite()) {
+      fail_interactive("3pcf feedback tables must be finite");
+    }
+#endif
     response.nz = static_cast<int>(nz);
     response.nk = static_cast<int>(nk);
     response.nu = static_cast<int>(nu);
@@ -282,6 +702,11 @@ std::shared_ptr<physics_owner_3pcf> physics_model_cpp_3pcf(
       fail_interactive("3pcf physics wrapper: pixel window requires a "
         "finite vector with at least two samples");
     }
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+    if (pixel_window->min() < 0.0) {
+      fail_interactive("3pcf pixel window must be nonnegative");
+    }
+#endif
     input.nwindow = static_cast<int>(pixel_window->n_elem);
     input.window = pixel_window->memptr();
   }
@@ -298,6 +723,15 @@ std::shared_ptr<physics_owner_3pcf> physics_model_cpp_3pcf(
     if (count != omega_m_z->n_elem || INT_MAX < count) {
       throw std::invalid_argument("Omega_m(z) must match its redshift axis");
     }
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+    const auto& axis = omega_m_redshift ? *omega_m_redshift : z;
+    uniform_segments(axis, 10, "omega_m_redshift");
+    if (!(count >= 4 && axis.front() == 0.0 && axis.back() >= z.back()
+          && positive(*omega_m_z))) {
+      fail_interactive("3pcf omega_m_z must be positive on at least four "
+        "redshift nodes covering [0,zmax]");
+    }
+#endif
     input.omega_m_z = omega_m_z->memptr();
     if (nullptr != omega_m_redshift) {
       input.nomega = static_cast<int>(count);
@@ -339,6 +773,13 @@ std::shared_ptr<physics_owner_3pcf> physics_model_cpp_3pcf(
         "3pcf: B table size disagrees with axes");
     }
 
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+    validate_log_table(baseline->z, baseline->logk, baseline->logu,
+      baseline->v, baseline->boost, baseline->clamp);
+    if (!baseline->log_bispectrum.is_finite()) {
+      fail_interactive("3pcf baseline table must be finite");
+    }
+#endif
     // Lend the Armadillo storage to the C input; physics_create_3pcf copies it.
     supplied.nz = static_cast<int>(counts[0]);
     supplied.nk = static_cast<int>(counts[1]);
@@ -354,6 +795,11 @@ std::shared_ptr<physics_owner_3pcf> physics_model_cpp_3pcf(
     input.baseline = &supplied;
   }
 
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  if (!baseline || !omega_m_z) {
+    fail_interactive("3pcf model needs baseline and omega_m_z tables");
+  }
+#endif
   return std::make_shared<physics_owner_3pcf>(input);
 }
 
@@ -408,6 +854,27 @@ arma::Mat<double> physics_points_cpp_3pcf(
         : redshifts.n_elem == sides.n_rows)) {
     fail_interactive("3pcf physics wrapper: point query shapes disagree");
   }
+
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  if ((operation == 0 && (component < 0 || component > 1)) ||
+      (operation == 2 && (component < 0 || component > 2))) {
+    fail_interactive("3pcf invalid point-query component");
+  }
+  if (!std::isfinite(parameters.fb)) {
+    fail_interactive("3pcf matter feedback amplitude fb must be finite");
+  }
+  owner.validate_feedback(parameters.feedback_amplitude);
+  if (operation == 2) {
+    owner.validate_projection(bins.memptr(), bins.n_elem, parameters);
+  }
+  for (arma::uword i=0; i<sides.n_rows; i++) {
+    validate_triangle(sides(i,0), sides(i,1), sides(i,2));
+    if (operation != 2 &&
+        !(redshifts(i) >= 0.0 && redshifts(i) <= physics_model_zmax_3pcf(owner.get()))) {
+      fail_interactive("3pcf redshifts must lie in [0,zmax]");
+    }
+  }
+#endif
 
   // Operations 1 and 3 fill nineteen columns, the density/E/B leg
   // order of physics_ia_bispectra_3pcf (physics_3pcf.h); the others
@@ -521,6 +988,12 @@ arma::Col<double> physics_feedback_power_cpp_3pcf(
     fail_interactive("3pcf physics wrapper: power response axes disagree");
   }
 
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  owner.validate_feedback(amplitude);
+  if (k.min() <= 0.0 || z.min() < 0.0) {
+    fail_interactive("3pcf power response needs positive k and nonnegative z");
+  }
+#endif
   arma::Col<double> result(k.n_elem);
   for (arma::uword index=0; index<k.n_elem; index++) {
     result[index] = physics_feedback_power_3pcf(owner.get(), k[index],
@@ -561,6 +1034,15 @@ arma::Cube<double> physics_multipoles_cpp_3pcf(
     fail_interactive("3pcf physics wrapper: invalid multipole dimensions");
   }
 
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  owner.validate_projection(bins.memptr(), bins.n_elem, parameters);
+  if (!(ell.is_finite() && ell.min() > 0.0 && nmu >= 2 && nmu > lmax
+        && component >= 0 && component <= 2
+        && static_cast<size_t>(lmax+1)*nmu <= INT_MAX)) {
+    fail_interactive("3pcf multipoles need positive finite ell, nmu >= 2 "
+      "and nmu > lmax, and component in [0,2]");
+  }
+#endif
   const size_t nell = ell.n_elem;
 
   // Guard each product before the [lmax+1,nell,nell] allocation:
@@ -636,6 +1118,11 @@ arma::Col<double> physics_aperture_full_cpp_3pcf(
       "disagree");
   }
 
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  owner.validate_projection(bins.memptr(), bins.n_elem, parameters);
+  validate_aperture(ell, dell, phi, dphi, filters, nullptr);
+#endif
+
   // pack the radii: Armadillo [nfilter,3] column-major to the C
   // row-major layout, where the leg index runs fastest
   arma::Col<double> radii(filters.n_elem);
@@ -682,6 +1169,12 @@ arma::Col<double> physics_grid_projected_cpp_3pcf(
     fail_interactive("3pcf physics wrapper: invalid grid-query sides");
   }
 
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  for (arma::uword row=0; row<sides.n_rows; row++) {
+    owner.validate_triangle_support(sides(row,0), sides(row,1), sides(row,2),
+      component);
+  }
+#endif
   arma::Col<double> result(sides.n_rows);
   for (arma::uword row=0; row<sides.n_rows; row++) {
     result(row) = physics_grid_projected_3pcf(owner.get(), sides(row, 0),
@@ -718,6 +1211,12 @@ arma::Cube<double> physics_grid_multipoles_cpp_3pcf(
       "dimensions");
   }
 
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  owner.validate_multipole_support(ell.memptr(), ell.n_elem);
+  if (component < 0 || component > 2) {
+    fail_interactive("3pcf multipole component must be 0, 1 or 2");
+  }
+#endif
   const size_t count = ell.n_elem;
   const size_t norder = static_cast<size_t>(owner.lmax() + 1);
 
@@ -780,6 +1279,14 @@ physics_grids_cpp_3pcf(
       "[ntriplet,3]");
   }
 
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  owner.validate_projection(bins.memptr(), bins.n_elem, parameters);
+  validate_grid_settings(settings, parameters);
+  if (bins.n_rows > INT_MAX/8/static_cast<size_t>(physics_radial_count_3pcf(owner.get()))) {
+    fail_interactive("3pcf batch projection weights exceed INT_MAX elements");
+  }
+#endif
+
   // pack the triplets: Armadillo [ntriplet,3] column-major to the C
   // row-major layout, where the leg index runs fastest
   arma::Col<int> ordered(bins.n_elem);
@@ -814,7 +1321,11 @@ physics_grids_cpp_3pcf(
   for (auto& table : owned) {
     std::shared_ptr<physics_grid_owner_3pcf> table_owner =
         std::make_shared<physics_grid_owner_3pcf>(table.get(),
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+      settings, parameters);
+#else
       settings.lmax);
+#endif
     table.release();
     result.push_back(table_owner);
   }
@@ -855,6 +1366,10 @@ arma::Col<double> physics_grid_aperture_cpp_3pcf(
     fail_interactive("3pcf physics wrapper: grid aperture input shapes "
       "disagree");
   }
+
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  validate_aperture(ell, dell, phi, dphi, filters, &owner);
+#endif
 
   // pack the radii: Armadillo [nfilter,3] column-major to the C
   // row-major layout, where the leg index runs fastest
@@ -903,6 +1418,18 @@ arma::Col<double> physics_nla_power_cpp_3pcf(
     fail_interactive("3pcf physics wrapper: invalid NLA power arrays");
   }
 
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  owner.validate_projection(bins.memptr(), bins.n_elem, parameters);
+  if (!(ell.min() > 0.0 && parameters.a2 == 0.0 && parameters.bta == 0.0
+        && parameters.ct == 0.0 && parameters.fb == 0.0)) {
+    fail_interactive("3pcf NLA power needs positive ell and zero TATT "
+      "and legacy fb parameters");
+  }
+  if (static_cast<size_t>(physics_radial_count_3pcf(owner.get()))*
+      std::min<size_t>(ell.n_elem, 256) > INT_MAX) {
+    fail_interactive("3pcf NLA power table exceeds INT_MAX elements");
+  }
+#endif
   arma::Col<double> result(ell.n_elem);
   physics_nla_power_batch_3pcf(owner.get(), &parameters, bins[0], bins[1],
     static_cast<int>(ell.n_elem), ell.memptr(), result.memptr());

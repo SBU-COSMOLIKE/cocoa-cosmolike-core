@@ -23,6 +23,8 @@
 #include "physics_wrapper.hpp"
 #include "cosmolike/basics.h"
 
+#include "cosmolike/standalone_threads.hpp"
+
 namespace py = pybind11;
 namespace cosmolike_interface {
 
@@ -499,6 +501,10 @@ class bessel_owner_3pcf {
       const double window_width // tapered frequency fraction
     )
   {
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+    validate_fftlog_3pcf(nell, ell, max_order, nu1, nu2, xy, dlnt, padding,
+      window_width);
+#endif
     this->work_.reset(fftlog_create_3pcf(nell, ell, max_order, 1,
         nu1, nu2, xy, dlnt, padding, window, window_width));
     this->nell_ = nell;
@@ -631,6 +637,40 @@ class transform_owner_3pcf {
         "more than INT_MAX triangles", indices.size(), phi.size());
     }
 
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+    if (!(ell.size() <= (INT_MAX-1)/2 && mmax >= 0
+          && mmax < (INT_MAX-1)/2 && lmax <= INT_MAX-1-mmax
+          && npsi >= 0 && npsi != 1
+          && std::isfinite(dphi) && dphi >= 0.0 && dphi <= M_PI)) {
+      fail_interactive("3pcf transform needs valid nell, lmax, mmax, "
+        "npsi = 0 or npsi >= 2 and dphi in [0,pi]");
+    }
+    validate_fftlog_3pcf(ell.size(), ell.data(), mmax+3, nu1, nu2, xy,
+      dlnt, padding, window_width);
+    const size_t orders = static_cast<size_t>(lmax)+1;
+    const size_t modes = ordered_legs ? 2*static_cast<size_t>(mmax)+1
+      : static_cast<size_t>(mmax)+1;
+    const size_t ratios = 2*static_cast<size_t>(ell.size())-1;
+    if (pair_count > max_rows/8 || orders > INT_MAX/orders ||
+        static_cast<size_t>(mmax+1) > INT_MAX/orders/ratios ||
+        modes > INT_MAX/4/pair_count ||
+        static_cast<size_t>(mmax+1) > INT_MAX/2/static_cast<size_t>(phi.size())) {
+      fail_interactive("3pcf transform geometry exceeds INT_MAX elements");
+    }
+    for (py::ssize_t i=0; i<phi.size(); i++) {
+      if (!(phi.data()[i] > 0.0 && phi.data()[i] < M_PI)) {
+        fail_interactive("3pcf transform phi must lie in (0,pi)");
+      }
+    }
+    for (py::ssize_t i=0; i<indices.size(); i++) {
+      if (indices.data()[i] < 0 || indices.data()[i] >= ell.size() ||
+          (i > 0 && indices.data()[i] <= indices.data()[i-1])) {
+        fail_interactive("3pcf transform indices must strictly increase "
+          "within [0,nell)");
+      }
+    }
+    this->projection_ = projection_transform(projection);
+#endif
     this->ell_.assign(ell.data(), ell.data()+ell.size());
     this->nell_ = static_cast<int>(ell.size());
     this->ntheta_ = static_cast<int>(indices.size());
@@ -843,6 +883,20 @@ class transform_owner_3pcf {
     const arma::Cube<double> imag_copy =
         notebook_transform_input<arma::Cube<double>>(imag, 3);
 
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+    const auto& grid_owner = py::cast<const physics_grid_owner_3pcf&>(grid);
+    if (grid_owner.lmax() != this->lmax_) {
+      fail_interactive("3pcf prepared grid lmax must match TransformPlan lmax");
+    }
+    if (this->projection_ == 0) {
+      fail_interactive("3pcf aperture contraction requires centroid projection");
+    }
+    grid_owner.validate_multipole_support(this->ell_.data(), this->ell_.size());
+    const size_t count = this->ell_.size();
+    if (static_cast<size_t>(this->lmax_+1) > INT_MAX/count/count) {
+      fail_interactive("3pcf prepared-grid multipole size exceeds INT_MAX");
+    }
+#endif
     const physics_grid_3pcf* physical = borrow_physics_grid_3pcf(grid);
     py::object output =
         carma::col_to_arr(aperture_grid_cpp_3pcf(this->plan_.get(),
@@ -1529,6 +1583,9 @@ class transform_owner_3pcf {
   int ntheta_ = 0; // radial bins the indices pick
   int nphi_ = 0; // opening-angle samples
   int lmax_ = 0; // highest Legendre degree in b_L
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  int projection_ = 0;
+#endif
   transform_array theta_; // lower edges of the kept radial bins, radians
   transform_array theta_full_; // full reversed grid xy/ell, radians
 };
@@ -1836,8 +1893,10 @@ static void bind_transform_notebook_3pcf(
   }, "Notebook twin of production.legendre_coupling: copy the opening "
       "angles psi through Armadillo, then evaluate the same C coupling "
       "table G[M, L, psi].",
+      COSMOLIKE_PIP_KW_ONLY
       py::arg("psi"), py::arg("lmax"), py::arg("mmax"),
-      py::arg("npsi")=200);
+      py::arg("npsi")=200
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   notebook.def("two_bessel", [](
       const py::object& ell, // logarithmic Fourier grid
@@ -1862,10 +1921,12 @@ static void bind_transform_notebook_3pcf(
   }, "Notebook twin of production.two_bessel: copy the grid and the "
       "integrand through Armadillo, then run the same C double-Bessel "
       "transform.",
+      COSMOLIKE_PIP_KW_ONLY
       py::arg("ell"), py::arg("integrand"), py::arg("order1"),
       py::arg("order2"), py::arg("nu1")=1.01, py::arg("nu2")=1.01,
       py::arg("xy")=1.0, py::arg("dlnt")=0.0, py::arg("padding")=0,
-      py::arg("window")=false, py::arg("window_width")=0.25);
+      py::arg("window")=false, py::arg("window_width")=0.25
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   // Retained TwoBesselPlan: a factory that copies ell, then adapters
   // that copy each integrand and return independently owned outputs.
@@ -1874,10 +1935,12 @@ static void bind_transform_notebook_3pcf(
       "Armadillo. Use the notebook.two_bessel_forward, "
       "two_bessel_inverse and two_bessel_evaluate adapters for copied "
       "integrands and independently owned outputs.",
+      COSMOLIKE_PIP_KW_ONLY
       py::arg("ell"), py::arg("max_order"), py::arg("nu1")=1.01,
       py::arg("nu2")=1.01, py::arg("xy")=1.0, py::arg("dlnt")=0.0,
       py::arg("padding")=0, py::arg("window")=false,
-      py::arg("window_width")=0.25);
+      py::arg("window_width")=0.25
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   notebook.def("two_bessel_forward", [](
       bessel_owner_3pcf& plan, // retained geometry and coefficients
@@ -1887,7 +1950,8 @@ static void bind_transform_notebook_3pcf(
   },
       "Copy a new [nell,nell] integrand and replace the retained "
       "forward coefficients. Later inverse calls use this input.",
-      py::arg("plan"), py::arg("integrand"));
+      py::arg("plan"), py::arg("integrand")
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   notebook.def("two_bessel_inverse", [](
       bessel_owner_3pcf& plan, // owner with prepared coefficients
@@ -1899,7 +1963,8 @@ static void bind_transform_notebook_3pcf(
       "Transform the latest forward coefficients for an order pair. "
       "Return an independent [nell,nell] array through Armadillo; "
       "forward must have run first.",
-      py::arg("plan"), py::arg("order1"), py::arg("order2"));
+      py::arg("plan"), py::arg("order1"), py::arg("order2")
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   notebook.def("two_bessel_evaluate", [](
       bessel_owner_3pcf& plan, // retained geometry and scratch
@@ -1911,8 +1976,10 @@ static void bind_transform_notebook_3pcf(
   },
       "Copy a new integrand, recompute its forward coefficients and "
       "return one independent double-Bessel transform.",
+      COSMOLIKE_PIP_KW_ONLY
       py::arg("plan"), py::arg("integrand"), py::arg("order1"),
-      py::arg("order2"));
+      py::arg("order2")
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   // TransformPlan twins: the same prepared C plan, copied inputs.
   notebook.def("natural_components", [](
@@ -1923,7 +1990,8 @@ static void bind_transform_notebook_3pcf(
   }, "Notebook twin of TransformPlan.natural_components: copy the "
       "bispectrum Legendre coefficients b_l through Armadillo, then "
       "run the same prepared C plan.",
-      py::arg("plan"), py::arg("b_l"));
+      py::arg("plan"), py::arg("b_l")
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   notebook.def("aperture_from_grid", [](
       transform_owner_3pcf& plan, // already prepared geometry
@@ -1935,8 +2003,10 @@ static void bind_transform_notebook_3pcf(
   }, "Notebook twin of TransformPlan.aperture_from_grid: copy the "
       "weights through Armadillo, then reuse the plan's prepared C "
       "interpolation map.",
+      COSMOLIKE_PIP_KW_ONLY
       py::arg("plan"), py::arg("grid"), py::arg("weights_real"),
-      py::arg("weights_imag"));
+      py::arg("weights_imag")
+      COSMOLIKE_PIP_TEAM_GUARD);
 }
 
 
@@ -2301,22 +2371,28 @@ void bind_threepcf_transform_notebook(py::module_& module)
 {
   py::module_ notebook = module.attr("notebook").cast<py::module_>();
   notebook.def("next_fft_size", &next_even_fft_size, py::arg("minimum"),
-      "Smallest even FFT length >= minimum with factors 2, 3 and 5.");
+      "Smallest even FFT length >= minimum with factors 2, 3 and 5."
+      COSMOLIKE_PIP_TEAM_GUARD);
   py::class_<bessel_owner_3pcf>(notebook, "TwoBesselPlan", py::module_local(),
       "Double-Bessel FFTLog plan on one logarithmic grid ell. forward "
       "stores an integrand [nell, nell], inverse returns its transform for "
       "one pair of Bessel orders, and evaluate does both steps. theta is in "
       "radians. ell needs an even number of values.")
       .def(py::init(&bessel_owner_3pcf::notebook),
+          COSMOLIKE_PIP_KW_ONLY
           py::arg("ell"), py::arg("max_order"),
           py::arg("nu1")=1.01, py::arg("nu2")=1.01, py::arg("xy")=1.0,
           py::arg("dlnt")=0.0, py::arg("padding")=0,
-          py::arg("window")=false, py::arg("window_width")=0.25)
-      .def("forward", &bessel_owner_3pcf::forward_notebook, py::arg("integrand"))
+          py::arg("window")=false, py::arg("window_width")=0.25
+          COSMOLIKE_PIP_TEAM_GUARD)
+      .def("forward", &bessel_owner_3pcf::forward_notebook, py::arg("integrand")
+          COSMOLIKE_PIP_TEAM_GUARD)
       .def("inverse", &bessel_owner_3pcf::inverse_notebook,
-          py::arg("order1"), py::arg("order2"))
+          py::arg("order1"), py::arg("order2")
+          COSMOLIKE_PIP_TEAM_GUARD)
       .def("evaluate", &bessel_owner_3pcf::evaluate_notebook,
-          py::arg("integrand"), py::arg("order1"), py::arg("order2"))
+          py::arg("integrand"), py::arg("order1"), py::arg("order2")
+          COSMOLIKE_PIP_TEAM_GUARD)
       .def_property_readonly("theta", &bessel_owner_3pcf::theta);
 
   py::class_<transform_owner_3pcf>(notebook, "TransformPlan",
@@ -2348,17 +2424,21 @@ void bind_threepcf_transform_notebook(py::module_& module)
             ell_array, phi_array, index_copy, lmax, mmax, nu1, nu2, xy,
             dlnt, padding, window, window_width, npsi, dphi, projection,
             convention, ordered_legs);
-      }), py::arg("ell"), py::arg("phi"), py::arg("indices"),
+      }), COSMOLIKE_PIP_KW_ONLY
+      py::arg("ell"), py::arg("phi"), py::arg("indices"),
           py::arg("lmax"), py::arg("mmax"), py::arg("nu1")=1.01,
           py::arg("nu2")=1.01, py::arg("xy")=1.0, py::arg("dlnt")=0.0,
           py::arg("padding")=0, py::arg("window")=false,
           py::arg("window_width")=0.25, py::arg("npsi")=200,
           py::arg("dphi")=0.0, py::arg("projection")="centroid",
-          py::arg("convention")="fastnc", py::arg("ordered_legs")=true)
+          py::arg("convention")="fastnc", py::arg("ordered_legs")=true
+          COSMOLIKE_PIP_TEAM_GUARD)
       .def("natural_components", &transform_owner_3pcf::natural_notebook,
-          py::arg("b_l"))
+          py::arg("b_l")
+          COSMOLIKE_PIP_TEAM_GUARD)
       .def("aperture_from_grid", &transform_owner_3pcf::aperture_grid_notebook,
-          py::arg("grid"), py::arg("weights_real"), py::arg("weights_imag"))
+          py::arg("grid"), py::arg("weights_real"), py::arg("weights_imag")
+          COSMOLIKE_PIP_TEAM_GUARD)
       .def_property_readonly("ell", &transform_owner_3pcf::ell)
       .def_property_readonly("theta", &transform_owner_3pcf::theta)
       .def_property_readonly("theta_full", &transform_owner_3pcf::theta_full);
@@ -2366,11 +2446,13 @@ void bind_threepcf_transform_notebook(py::module_& module)
   // The grid helper of for_aperture, registered on the top-level module
   // rather than on production.
   module.def("aligned_fft_grid", &aligned_fft_grid_3pcf,
+    COSMOLIKE_PIP_KW_ONLY
     py::arg("theta_lower"), py::arg("dlnt"), py::arg("ell_min"),
     py::arg("ell_max"), py::arg("minimum_size"),
     "Return (ell, indices). ell is a logarithmic multipole grid that covers "
     "[ell_min, ell_max]. The list 1/ell in increasing order contains every "
-    "theta_lower [radians]; indices holds their positions in that list.");
+    "theta_lower [radians]; indices holds their positions in that list."
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   bind_transform_notebook_3pcf(module);
 }

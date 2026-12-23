@@ -21,6 +21,8 @@
 #include <omp.h>
 #endif
 
+#include "cosmolike/standalone_threads.hpp"
+
 namespace py = pybind11;
 namespace cosmolike_interface {
 
@@ -2187,7 +2189,8 @@ static void bind_threepcf_physics_impl(py::module_& module, const bool include_p
     return output;
   }, py::arg("sides"), py::arg("component") = 0,
     "Interpolated projected bispectrum B[point] without pixel "
-    "smoothing, copied through the notebook adapter.");
+    "smoothing, copied through the notebook adapter."
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   grid.def("multipoles_notebook", [](
     const physics_grid_owner_3pcf& owner,  // owner of the immutable projected-bispectrum grid
@@ -2203,7 +2206,8 @@ static void bind_threepcf_physics_impl(py::module_& module, const bool include_p
     return output;
   }, py::arg("ell"), py::arg("component") = 0,
     "Legendre multipoles b_L[L,ell1,ell2] through the copying notebook "
-    "adapter; the model's pixel window multiplies all three legs.");
+    "adapter; the model's pixel window multiplies all three legs."
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   if (include_production) {
     grid.def("aperture_full", &aperture_grid_physics,
@@ -2233,10 +2237,12 @@ static void bind_threepcf_physics_impl(py::module_& module, const bool include_p
     output = output.reshape({output.size()});
     finite_physics(output);
     return output;
-  }, py::arg("ell"), py::arg("dell"), py::arg("phi"), py::arg("dphi"),
+  }, COSMOLIKE_PIP_KW_ONLY
+      py::arg("ell"), py::arg("dell"), py::arg("phi"), py::arg("dphi"),
     py::arg("filters"),
     "Full-filter aperture mean through the copying notebook adapter; "
-    "the model's pixel window multiplies all three legs.");
+    "the model's pixel window multiplies all three legs."
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   grid.def("axes", [](
     const physics_grid_owner_3pcf& owner  // owner of the immutable projected-bispectrum grid
@@ -2261,7 +2267,8 @@ static void bind_threepcf_physics_impl(py::module_& module, const bool include_p
     return result;
   }, "Owned copies of the actual interpolation coordinates, with the keys "
     "log_r, log_u, v, log_p, pu, log_ell, log_psi and mu; the mu axis "
-    "includes its endpoint nodes.");
+    "includes its endpoint nodes."
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   // --- 2. MODEL CONSTRUCTION ---------------------------------------------
   // PhysicsModel owns one immutable C model: the supplied matter
@@ -2325,6 +2332,7 @@ static void bind_threepcf_physics_impl(py::module_& module, const bool include_p
   // without .noconvert(), because this route copies every input.
   module.def("physics_model_notebook", &model_notebook_physics,
     // required tables
+    COSMOLIKE_PIP_KW_ONLY
     py::arg("k"),
     py::arg("p_linear0"),
     py::arg("z"),
@@ -2356,7 +2364,8 @@ static void bind_threepcf_physics_impl(py::module_& module, const bool include_p
     py::arg("baseline") = py::dict(),
     "Build the same model through the copying notebook adapter, "
     "which accepts sliced or Fortran-order arrays. baseline and omega_m_z "
-    "are required here too.");
+    "are required here too."
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   // The explicit supplied-bispectrum factories, production then
   // notebook. Their keyword order puts the required baseline and
@@ -2402,6 +2411,7 @@ static void bind_threepcf_physics_impl(py::module_& module, const bool include_p
   module.def("physics_model_notebook_with_bispectrum",
     &model_notebook_physics_with_bispectrum,
     // required tables, copied
+    COSMOLIKE_PIP_KW_ONLY
     py::arg("k"),
     py::arg("p_linear0"),
     py::arg("z"),
@@ -2430,7 +2440,8 @@ static void bind_threepcf_physics_impl(py::module_& module, const bool include_p
     py::arg("omega_m_redshift") = py::none(),
     "Build the same supplied-bispectrum model through the copying "
     "notebook adapter; physics_model_production_with_bispectrum "
-    "documents the contract.");
+    "documents the contract."
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   // Compare against the model's independent copy in C. A true result
   // proves byte identity for the flat ln B table at boost = 1; a boosted
@@ -2523,10 +2534,12 @@ static void bind_threepcf_physics_impl(py::module_& module, const bool include_p
     return points_notebook_physics(owner, sides, redshifts,
       physics_notebook_int(), parameters_physics(parameters), 3, 0,
       remove_alignment);
-  }, py::arg("sides"), py::arg("redshifts"),
+  }, COSMOLIKE_PIP_KW_ONLY
+      py::arg("sides"), py::arg("redshifts"),
     py::arg("parameters") = py::dict(), py::arg("remove_alignment") = false,
     "Return nineteen IA terms for same-shape triangles copied from notebook "
-    "arrays.");
+    "arrays."
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   if (include_production) {
     model.def("projected", [](
@@ -2555,10 +2568,12 @@ static void bind_threepcf_physics_impl(py::module_& module, const bool include_p
   }
 
   model.def("multipoles_notebook", &multipoles_notebook_physics,
+    COSMOLIKE_PIP_KW_ONLY
     py::arg("ell"), py::arg("bins"), py::arg("parameters"),
     py::arg("lmax"), py::arg("nmu"), py::arg("component") = 0,
     "Direct b_L through the copying notebook adapter; the model's "
-    "pixel window multiplies all three legs.");
+    "pixel window multiplies all three legs."
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   if (include_production) {
     model.def("aperture_full", &aperture_full_physics,
@@ -2571,10 +2586,12 @@ static void bind_threepcf_physics_impl(py::module_& module, const bool include_p
   }
 
   model.def("aperture_full_notebook", &aperture_full_notebook_physics,
+    COSMOLIKE_PIP_KW_ONLY
     py::arg("ell"), py::arg("dell"), py::arg("phi"), py::arg("dphi"),
     py::arg("filters"), py::arg("bins"), py::arg("parameters") = py::dict(),
     "Full-filter third-order aperture mean through the copying "
-    "notebook adapter; phi and the aperture radii are in radians.");
+    "notebook adapter; phi and the aperture radii are in radians."
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   // --- 4. PROJECTION-GRID FACTORIES --------------------------------------
   // These methods build ProjectionGrid tables from the model: one table
@@ -2657,7 +2674,11 @@ static void bind_threepcf_physics_impl(py::module_& module, const bool include_p
       for (auto& table : owned) {
         std::shared_ptr<physics_grid_owner_3pcf> table_owner =
             std::make_shared<physics_grid_owner_3pcf>(table.get(),
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+          configuration, ia);
+#else
           configuration.lmax);
+#endif
         table.release();
         result.append(table_owner);
       }
@@ -2685,7 +2706,8 @@ static void bind_threepcf_physics_impl(py::module_& module, const bool include_p
     return result;
   }, py::arg("bins"), py::arg("parameters") = py::dict(),
     py::arg("settings") = py::dict(),
-    "Build ordered-triplet projection grids from copied notebook arrays.");
+    "Build ordered-triplet projection grids from copied notebook arrays."
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   model.def("projection_grid_notebook", [](
       const std::shared_ptr<physics_owner_3pcf>& owner,  // owner of the immutable physical model
@@ -2705,7 +2727,8 @@ static void bind_threepcf_physics_impl(py::module_& module, const bool include_p
       configuration);
   }, py::arg("bins"), py::arg("parameters") = py::dict(),
     py::arg("settings") = py::dict(),
-    "Build one projection grid from copied notebook inputs.");
+    "Build one projection grid from copied notebook inputs."
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   // --- 5. NOTEBOOK POINT QUERIES -----------------------------------------
   // The copying twins of the stage 3 point queries: same physics, same
@@ -2726,11 +2749,13 @@ static void bind_threepcf_physics_impl(py::module_& module, const bool include_p
     parameters.fb = fb;
     return points_notebook_physics(owner, sides, redshifts,
       physics_notebook_int(), parameters, 0, component, false);
-  }, py::arg("sides"), py::arg("redshifts"), py::arg("component") = 0,
+  }, COSMOLIKE_PIP_KW_ONLY
+      py::arg("sides"), py::arg("redshifts"), py::arg("component") = 0,
     py::arg("fb") = 0.0,
     "Return matter bispectra at copied triangle and redshift nodes. "
     "component 0 = the supplied full B, 1 = tree level; any other value "
-    "ends the process.");
+    "ends the process."
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   model.def("ia_notebook", [](
     const physics_owner_3pcf& owner, // owner of the immutable physical model
@@ -2745,9 +2770,11 @@ static void bind_threepcf_physics_impl(py::module_& module, const bool include_p
     return points_notebook_physics(owner, sides, redshifts,
       physics_notebook_int(), parameters_physics(parameters), 1, 0,
       remove_alignment);
-  }, py::arg("sides"), py::arg("redshifts"),
+  }, COSMOLIKE_PIP_KW_ONLY
+      py::arg("sides"), py::arg("redshifts"),
     py::arg("parameters") = py::dict(), py::arg("remove_alignment") = false,
-    "Return nineteen IA bispectra for copied triangle and redshift nodes.");
+    "Return nineteen IA bispectra for copied triangle and redshift nodes."
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   model.def("projected_notebook", [](
     const physics_owner_3pcf& owner, // owner of the immutable physical model
@@ -2760,10 +2787,12 @@ static void bind_threepcf_physics_impl(py::module_& module, const bool include_p
     const physics_notebook_int bins = notebook_physics_int(raw_bins);
     return points_notebook_physics(owner, sides, physics_notebook_array(),
       bins, parameters_physics(parameters), 2, component, false);
-  }, py::arg("sides"), py::arg("bins"),
+  }, COSMOLIKE_PIP_KW_ONLY
+      py::arg("sides"), py::arg("bins"),
     py::arg("parameters") = py::dict(), py::arg("component") = 0,
     "Projected E-mode bispectrum without pixel smoothing, copied "
-    "through the notebook adapter.");
+    "through the notebook adapter."
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   // --- 6. POWER DIAGNOSTICS ----------------------------------------------
   // Scalar power-spectrum readers and response diagnostics: cheap
@@ -2851,7 +2880,8 @@ static void bind_threepcf_physics_impl(py::module_& module, const bool include_p
     finite_physics(result);
     return result;
   }, py::arg("k"), py::arg("z"), py::arg("amplitude"),
-    "Return the feedback power response for copied notebook inputs.");
+    "Return the feedback power response for copied notebook inputs."
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   if (include_production) {
     model.def("bispectrum_response", [](
@@ -2891,7 +2921,8 @@ static void bind_threepcf_physics_impl(py::module_& module, const bool include_p
   }, py::arg("sides"), py::arg("redshifts"), py::arg("amplitude"),
     "Return the feedback response R_B^amplitude for copied triangles, with "
     "R_B the supplied ratio of the bispectra with and without baryons. "
-    "amplitude = 0 gives 1, and amplitude = 1 gives R_B.");
+    "amplitude = 0 gives 1, and amplitude = 1 gives R_B."
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   if (include_production) {
     model.def("nla_power", [](
@@ -2946,7 +2977,8 @@ static void bind_threepcf_physics_impl(py::module_& module, const bool include_p
     finite_physics(result);
     return result;
   }, py::arg("ell"), py::arg("bins"), py::arg("parameters") = py::dict(),
-    "Return the NLA shear angular power for copied notebook inputs.");
+    "Return the NLA shear angular power for copied notebook inputs."
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   if (include_production) {
     model.def("background_matter_fraction", [](
@@ -3004,7 +3036,8 @@ static void bind_threepcf_physics_impl(py::module_& module, const bool include_p
     "lens[nbin,nlos] the lensing efficiency kernel (fastnc's g), and "
     "shape[nbin,nlos] the radial weight of the intrinsic shapes "
     "(fastnc's W_g). Both kernels are stored divided by chi (1 + z), "
-    "in (h/Mpc)^2; multiply by chi (1 + z) for the physical kernel.");
+    "in (h/Mpc)^2; multiply by chi (1 + z) for the physical kernel."
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   // --- 7. SUBMODULE ALIASES ----------------------------------------------
   // threepcf_interface.cpp creates the production and notebook

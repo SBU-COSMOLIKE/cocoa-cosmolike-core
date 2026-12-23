@@ -6,6 +6,14 @@
 
 namespace cosmolike_interface {
 
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+void validate_fftlog_3pcf(size_t nell, const double* ell, int max_order,
+  double nu1, double nu2, double xy, double dlnt, int padding,
+  double window_width);
+void validate_coupling_3pcf(size_t nquery, const double* psi,
+  int lmax, int mmax, int npsi);
+#endif
+
 // Register the copying notebook API without the production submodule.
 void bind_threepcf_transform_notebook(pybind11::module_& module);
 

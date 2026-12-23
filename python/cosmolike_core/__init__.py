@@ -16,6 +16,7 @@ inputs change. Reusable transform plans own their FFT scratch.
 
 import math
 from numbers import Real
+import os
 import sys
 
 import numpy as np
@@ -23,8 +24,29 @@ import numpy as np
 from cosmolike_notebook_utils import covariance, fisher
 from cosmolike_notebook_utils.camb_cosmology import get_camb_cosmology as _get_camb_tables
 
-# _state imports raw from this package, so bind the extension first.
-from . import _cosmolike_core as raw
+
+def _load_extension():
+    # OpenBLAS can initialize OpenMP while the dynamic loader resolves the
+    # extension, before the C++ module can validate OMP_NUM_THREADS. An
+    # overflowing count can terminate Python during that initialization.
+    setting = os.environ.get("OMP_NUM_THREADS")
+    if setting is not None:
+        for token in setting.split(","):
+            digits = token.strip().lstrip("0")
+            if (not digits.isascii() or not digits.isdecimal()
+                    or 10 < len(digits) or 2**31 - 1 < int(digits)):
+                del os.environ["OMP_NUM_THREADS"]
+                try:
+                    from . import _cosmolike_core
+                    return _cosmolike_core
+                finally:
+                    os.environ["OMP_NUM_THREADS"] = setting
+    from . import _cosmolike_core
+    return _cosmolike_core
+
+
+# _state reads raw when it is imported.
+raw = _load_extension()
 from . import analytic_nz
 from ._state import initialize, set_omp_threads
 

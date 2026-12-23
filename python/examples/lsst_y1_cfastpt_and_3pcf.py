@@ -83,10 +83,10 @@ def cfastpt_and_halo():
         "fnu": np.asarray(raw.fnu(nu, a)).ravel(),
         "halo_bias": np.asarray(raw.hb1nu(nu, a)).ravel(),
         "nfw": np.asarray(raw.u_nfw_c(
-            concentration,
-            k,
-            mass,
-            a,
+            c=concentration,
+            k=k,
+            m=mass,
+            a=a,
         )).ravel(),
         "p_gm": np.asarray(raw.p_gm(
             k,
@@ -94,10 +94,10 @@ def cfastpt_and_halo():
             0,
         )).ravel() * C_OVER_H0**3,
         "p_gg": np.asarray(raw.p_gg(
-            k,
-            a,
-            0,
-            0,
+            k=k,
+            a=a,
+            ni=0,
+            nj=0,
         )).ravel() * C_OVER_H0**3,
         # The example is dark-matter-only (DMO), so this ratio is 1.
         "baryon_ratio": np.asarray(raw.baryon_ratio(k, a)).ravel(),
@@ -342,18 +342,18 @@ def run_lsst_y1_threepcf(n_threads=4):
     # geometric center for the finite-bin aperture weights.
     theta_representative = plan.theta * np.exp(0.5 * dlnt)
     weights_real, weights_imag = notebook.aperture_weights(
-        theta_representative,
-        theta_representative,
-        phi,
-        dlnt,
-        dphi,
-        filters,
+        d2=theta_representative,
+        d3=theta_representative,
+        phi=phi,
+        dlnd=dlnt,
+        dphi=dphi,
+        filters=filters,
     )
     aperture = notebook.aperture_from_grid(
-        plan,
-        grid,
-        weights_real,
-        weights_imag,
+        plan=plan,
+        grid=grid,
+        weights_real=weights_real,
+        weights_imag=weights_imag,
     )
     for name, value in (
         ("BiHalofit B_m [redshift 0.5, k=0.1 h/Mpc, (Mpc/h)^6]", matter),

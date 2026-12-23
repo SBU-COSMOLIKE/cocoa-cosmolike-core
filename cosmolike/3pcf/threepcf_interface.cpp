@@ -32,6 +32,8 @@ extern "C" void openblas_set_num_threads(
   int nthreads // BLAS worker count; this module always requests one
 );
 
+#include "cosmolike/standalone_threads.hpp"
+
 namespace py = pybind11;
 namespace cosmolike_interface {
 
@@ -274,6 +276,9 @@ static void set_threads_3pcf(
     const int nthreads // positive requested OpenMP team size
   )
 {
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  standalone::request_threads(nthreads);
+#else
   if (!(0 < nthreads)) {
     fail_interactive("3pcf interface: nthreads must be positive");
   }
@@ -289,6 +294,7 @@ static void set_threads_3pcf(
 #ifdef _OPENMP
   omp_set_dynamic(0);
   omp_set_num_threads(nthreads);
+#endif
 #endif
 }
 
@@ -2429,19 +2435,26 @@ static void bind_threepcf_impl(py::module_& module, const bool include_productio
   // Shared integration rules and spectrum selectors. Each function's
   // header above documents its contract.
   module.def("quadrature", &quadrature_3pcf,
+    COSMOLIKE_PIP_KW_ONLY
     py::arg("lower"), py::arg("upper"), py::arg("count"),
     py::arg("logarithmic")=false,
-    "Return quadrature nodes and weights between the requested bounds.");
+    "Return quadrature nodes and weights between the requested bounds."
+      COSMOLIKE_PIP_TEAM_GUARD);
   module.def("xi_bin_weights", &xi_bin_weights_3pcf,
+    COSMOLIKE_PIP_KW_ONLY
     py::arg("kind"), py::arg("angles"), py::arg("count"),
     py::arg("pair_weight"),
-    "Separation nodes in radians and normalized pair weights per xi bin.");
+    "Separation nodes in radians and normalized pair weights per xi bin."
+      COSMOLIKE_PIP_TEAM_GUARD);
   module.def("shear_power_rows", &shear_power_rows_3pcf,
     py::arg("ell"), py::arg("bins"),
-    "Return E and B shear power [pair, multipole] for integer source pairs.");
+    "Return E and B shear power [pair, multipole] for integer source pairs."
+      COSMOLIKE_PIP_TEAM_GUARD);
   module.def("nla_power_rows", &nla_power_rows_3pcf,
+    COSMOLIKE_PIP_KW_ONLY
     py::arg("model"), py::arg("ell"), py::arg("bins"), py::arg("ia"),
-    "Return isolated NLA shear power [pair, multipole] for the model.");
+    "Return isolated NLA shear power [pair, multipole] for the model."
+      COSMOLIKE_PIP_TEAM_GUARD);
 
 
   if (include_production) {
@@ -2543,29 +2556,37 @@ static void bind_threepcf_impl(py::module_& module, const bool include_productio
   // Python passes on to the native setters during initialization.
   module.def("init_3pcf_accuracy", &init_accuracy_3pcf,
     py::arg("value") = py::none(),
-    "Resolve and validate the requested three-point accuracy controls.");
+    "Resolve and validate the requested three-point accuracy controls."
+      COSMOLIKE_PIP_TEAM_GUARD);
   module.def("accuracy_count", &accuracy_count_3pcf,
+    COSMOLIKE_PIP_KW_ONLY
     py::arg("accuracy"), py::arg("baseline"), py::arg("stage"),
     py::arg("integration") = false, py::arg("endpoints") = false,
-    "Scale a baseline node count for the requested integration stage.");
+    "Scale a baseline node count for the requested integration stage."
+      COSMOLIKE_PIP_TEAM_GUARD);
   module.def("accuracy_los_count", &accuracy_los_3pcf,
     py::arg("accuracy"), py::arg("count"),
-    "Resolve the line-of-sight node count from the accuracy controls.");
+    "Resolve the line-of-sight node count from the accuracy controls."
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   // Stage resolvers: each returns the settings dictionary of one native stage.
   module.def("accuracy_model_settings", &accuracy_model_3pcf,
     py::arg("accuracy"), py::arg("kernel_nz") = 101,
     py::arg("table_boost") = 8,
-    "Return resolved model-grid node counts and table boost.");
+    "Return resolved model-grid node counts and table boost."
+      COSMOLIKE_PIP_TEAM_GUARD);
   module.def("accuracy_variance_settings", &accuracy_variance_3pcf,
     py::arg("accuracy"), py::arg("baseline"),
-    "Return resolved variance-integration settings.");
+    "Return resolved variance-integration settings."
+      COSMOLIKE_PIP_TEAM_GUARD);
   module.def("accuracy_projection_settings", &accuracy_projection_3pcf,
     py::arg("accuracy"), py::arg("baseline"),
-    "Return resolved projected-bispectrum settings.");
+    "Return resolved projected-bispectrum settings."
+      COSMOLIKE_PIP_TEAM_GUARD);
   module.def("accuracy_quadrature_settings", &accuracy_quadrature_3pcf,
     py::arg("accuracy"), py::arg("baseline"), py::arg("stage"),
-    "Return resolved quadrature settings for the stage.");
+    "Return resolved quadrature settings for the stage."
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   // Triplet labels cross the Python/C boundary as 32-bit C int.
   static_assert(4 == sizeof(int), "triplets require 32-bit C int");
@@ -2584,6 +2605,12 @@ static void bind_threepcf_impl(py::module_& module, const bool include_productio
       py::arg("nthreads"));
 
   module.def("get_omp_threads", []() {
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+    const int requested = standalone::thread_request();
+    if (requested > 0) {
+      return requested;
+    }
+#endif
 #ifdef _OPENMP
     return omp_get_max_threads();
 #else
@@ -2679,7 +2706,8 @@ static void bind_threepcf_impl(py::module_& module, const bool include_productio
           finite_3pcf(result, "calibrated xi");
         }
         return result;
-      }, py::arg("ell"), py::arg("dell"), py::arg("theta"),
+      }, COSMOLIKE_PIP_KW_ONLY
+      py::arg("ell"), py::arg("dell"), py::arg("theta"),
       py::arg("theta_weight"), py::arg("spectra_e"), py::arg("spectra_b"),
       py::arg("sign"), py::arg("bins")=py::none(),
       py::arg("calibration")=py::none(),
@@ -2687,7 +2715,8 @@ static void bind_threepcf_impl(py::module_& module, const bool include_productio
       "spectra C_ell^E and C_ell^B: sign +1 returns xi+, the J0 "
       "transform of C_ell^E + C_ell^B; sign -1 returns xi-, the J4 "
       "transform of C_ell^E - C_ell^B. J0 and J4 are Bessel functions "
-      "of the first kind.");
+      "of the first kind."
+        COSMOLIKE_PIP_TEAM_GUARD);
   }
 
 
@@ -2718,8 +2747,10 @@ static void bind_threepcf_impl(py::module_& module, const bool include_productio
   }, "Notebook twin of production.aperture_weights: copy the inputs "
       "through Armadillo, then return the same weights on the "
       "production axes.",
+      COSMOLIKE_PIP_KW_ONLY
       py::arg("d2"), py::arg("d3"), py::arg("phi"), py::arg("dlnd"),
-      py::arg("dphi"), py::arg("filters"));
+      py::arg("dphi"), py::arg("filters")
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   notebook.def("aperture_apply", [](
       const py::object& wr, // [filter,4,triangle], real weights
@@ -2743,7 +2774,9 @@ static void bind_threepcf_impl(py::module_& module, const bool include_productio
       "the integration weights, and gr/gi, the real and imaginary "
       "parts of the natural-component grid - through Armadillo, then "
       "return the real moments [sample, filter].",
-      py::arg("wr"), py::arg("wi"), py::arg("gr"), py::arg("gi"));
+      COSMOLIKE_PIP_KW_ONLY
+      py::arg("wr"), py::arg("wi"), py::arg("gr"), py::arg("gi")
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   // The core-struct bridge registers last: its factory returns the
   // PhysicsModel owner type that bind_threepcf_physics registers at

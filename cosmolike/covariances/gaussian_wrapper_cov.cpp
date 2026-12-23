@@ -24,6 +24,8 @@
 // their own fatal checks, which stop the process in both builds.
 using spdlog::critical;
 using std::exit;
+#include "cosmolike/standalone_threads.hpp"
+
 namespace py = pybind11;
 
 namespace cosmolike_interface {
@@ -517,6 +519,23 @@ arma::Col<double> covariance_mask_pair_area_cpp(
   checked_count_cov(edges_rad.n_elem-1, "angular bins");
   checked_count_cov(mask_cl.n_elem, "mask multipoles");
 
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  for (arma::uword bin = 0; bin < scalar_kernel.n_rows; ++bin) {
+    double sum = 0.0;
+    for (arma::uword ell = 0; ell < mask_cl.n_elem; ++ell) {
+      sum = std::fma(scalar_kernel(bin, ell), mask_cl(ell), sum);
+    }
+    const double lo = edges_rad(bin);
+    const double hi = edges_rad(bin+1);
+    const double width = 2.0 * std::sin((hi+lo)/2.0) * std::sin((hi-lo)/2.0);
+    const double area = 8.0 * M_PI * M_PI * width * sum;
+    if (!(area > 0.0) || !std::isfinite(area)) {
+      fail_interactive("Mask bin {} needs positive finite pair area. "
+          "Check the footprint, angular edges and mask resolution.", bin);
+    }
+  }
+#endif
+
   // C reads one contiguous row of mask multipoles per angular bin.
   arma::Col<double> output(edges_rad.n_elem-1);
   double** kernels = (double**) malloc2d(output.n_elem, mask_cl.n_elem);
@@ -831,7 +850,8 @@ void bind_covariance_gaussian_notebook(py::module_& module)
       "GSL Gauss-Legendre nodes and weights [2,nquad] on [-1,1]. "
       "nquad is 64, 96, 128, 256, 512, 1024, 2048, 4096 or 8192; see "
       "cosmolike_notebook_utils.covariance.covariance_accuracy.",
-      py::arg("nquad"));
+      py::arg("nquad")
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   // edges_rad [nbin+1] in radians, mask_cl [nmask] (raw C_L^W from L=0),
   // scalar_kernel [nbin,nmask] (w operator rows) -> [nbin] in sr^2.
@@ -853,8 +873,10 @@ void bind_covariance_gaussian_notebook(py::module_& module)
         return arr.attr("reshape")(-1);
       },
       "Ordered-pair area [nbin] in sr^2 from a raw mask and bin kernel.",
+      COSMOLIKE_PIP_KW_ONLY
       py::arg("edges_rad"), py::arg("mask_cl"),
-      py::arg("area_sr"), py::arg("scalar_kernel"));
+      py::arg("area_sr"), py::arg("scalar_kernel")
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   // left [nleft,nnode], right [nright,nnode], weight [nnode]
   // -> [nleft,nright].
@@ -874,7 +896,8 @@ void bind_covariance_gaussian_notebook(py::module_& module)
       },
       "Contract rows through common weights into a new [nleft,nright] array.",
       py::arg("left"), py::arg("right"),
-      py::arg("weight"));
+      py::arg("weight")
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   // cross_spectra [4,nell], cross_noise [4] in steradians -> [nell], one
   // value per multipole ell_min, ell_min+1, ... .
@@ -899,9 +922,11 @@ void bind_covariance_gaussian_notebook(py::module_& module)
       "0 for two different fields, else 1/n (galaxies) or "
       "sigma_component^2/n (sources), with sigma_component the rms of one "
       "ellipticity component.",
+      COSMOLIKE_PIP_KW_ONLY
       py::arg("cross_spectra"), py::arg("cross_noise"),
       py::arg("ell_min"), py::arg("fsky"),
-      py::arg("include_noise_noise") = false);
+      py::arg("include_noise_noise") = false
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   // edges_rad [nbin+1] in radians -> operators [4,nbin,ell_max+1].
   module.def("covariance_realspace_operator", [](
@@ -915,7 +940,8 @@ void bind_covariance_gaussian_notebook(py::module_& module)
             ell_max, nquad);
       },
       "Return [4,nbin,ell_max+1] full-sky xi+,xi-,gamma_t,w operators.",
-      py::arg("edges_rad"), py::arg("ell_max"), py::arg("nquad"));
+      py::arg("edges_rad"), py::arg("ell_max"), py::arg("nquad")
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   // first and last [nband], int32 -> weights [nband,nell].
   module.def("covariance_bandpower_operator", [](
@@ -932,8 +958,10 @@ void bind_covariance_gaussian_notebook(py::module_& module)
             last_input, ell_min, nell);
       },
       "Return normalized integer-mode weights [nband,nell]; bounds inclusive.",
+      COSMOLIKE_PIP_KW_ONLY
       py::arg("first"), py::arg("last"),
-      py::arg("ell_min"), py::arg("nell"));
+      py::arg("ell_min"), py::arg("nell")
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   // fields [4] int32, noise_ab [2] in steradians, pair_area_sr2 in sr^2
   // -> one dimensionless covariance entry (a Python float).
@@ -955,9 +983,11 @@ void bind_covariance_gaussian_notebook(py::module_& module)
       "noise_ab holds N_A and N_B in sr: 1/n for a galaxy catalog, "
       "sigma_component^2/n for a source catalog, with sigma_component the "
       "rms of one ellipticity component.",
+      COSMOLIKE_PIP_KW_ONLY
       py::arg("probe_left"), py::arg("probe_right"),
       py::arg("fields"), py::arg("noise_ab"),
-      py::arg("pair_area_sr2"));
+      py::arg("pair_area_sr2")
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   // spectra [ell,field,field], noise [field], rows [observable,3],
   // operators [4,bin,ell] and pair_area_sr2 [bin]. The optional B modes
@@ -1036,10 +1066,12 @@ changed and no input is modified. This Gaussian calculation scales with
 the observed sky fraction fsky; it omits exact cut-sky mode coupling and
 non-Gaussian covariance.
 )doc",
+      COSMOLIKE_PIP_KW_ONLY
       py::arg("spectra"), py::arg("noise"),
       py::arg("rows"), py::arg("operators"),
       py::arg("ell_min"), py::arg("area_sr"),
-      py::arg("pair_area_sr2"), py::arg("b_spectra") = py::none());
+      py::arg("pair_area_sr2"), py::arg("b_spectra") = py::none()
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   // spectra [nell,nfield,nfield], noise [nfield] in steradians, pairs
   // [nobs,2] int32, operators [nband,nell] -> [nobs*nband,nobs*nband].
@@ -1089,9 +1121,11 @@ the observed sky fraction fsky; it omits super-sample covariance (SSC),
 the connected non-Gaussian covariance (cNG, from the matter trispectrum)
 and exact cut-sky mode coupling.
 )doc",
+      COSMOLIKE_PIP_KW_ONLY
       py::arg("spectra"), py::arg("noise"),
       py::arg("pairs"), py::arg("operators"),
-      py::arg("ell_min"), py::arg("area_sr"));
+      py::arg("ell_min"), py::arg("area_sr")
+      COSMOLIKE_PIP_TEAM_GUARD);
 }
 
 } // namespace cosmolike_interface

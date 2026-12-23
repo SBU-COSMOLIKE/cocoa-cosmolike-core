@@ -18,6 +18,8 @@
 #include "covariance_3pcf.h"
 #include "covariance_wrapper.hpp"
 
+#include "cosmolike/standalone_threads.hpp"
+
 namespace py = pybind11;
 namespace cosmolike_interface {
 
@@ -1571,14 +1573,17 @@ static void bind_threepcf_covariance_impl(py::module_& module, const bool includ
   module.def("shape_noise", &shape_noise_3pcf,
     py::arg("number_density"), py::arg("sigma_component"),
     "Diagonal white shape noise from galaxy counts per arcmin^2 and "
-    "the rms of one ellipticity component in each source bin.");
+    "the rms of one ellipticity component in each source bin."
+      COSMOLIKE_PIP_TEAM_GUARD);
   module.def("covariance_inputs", &covariance_inputs_3pcf,
+    COSMOLIKE_PIP_KW_ONLY
     py::arg("kind"), py::arg("bins"), py::arg("angles"),
     py::arg("noise"), py::arg("grids"), py::arg("physical"),
     py::arg("theta_count"), py::arg("pair_weight"),
     py::arg("accuracy")=py::none(),
     "Resolve the angular, mass and distance quadratures for the requested "
-    "xi and aperture rows. Angles are in radians and area is in sr.");
+    "xi and aperture rows. Angles are in radians and area is in sr."
+      COSMOLIKE_PIP_TEAM_GUARD);
   py::module_ production;
   py::module_ notebook = module.attr("notebook").cast<py::module_>();
 
@@ -1641,8 +1646,10 @@ static void bind_threepcf_covariance_impl(py::module_& module, const bool includ
   }, "Notebook twin of production.filtered_pair: copy the inputs "
       "through Armadillo, then return the filtered pair correlations "
       "[field, field, r].",
+      COSMOLIKE_PIP_KW_ONLY
       py::arg("ell"), py::arg("ell_weights"), py::arg("r"),
-      py::arg("filters"), py::arg("power"));
+      py::arg("filters"), py::arg("power")
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   notebook.def("connected_gram", [](
       const py::object& responses, // [row,node], caller's responses
@@ -1658,7 +1665,8 @@ static void bind_threepcf_covariance_impl(py::module_& module, const bool includ
   }, "Notebook twin of production.connected_gram: copy the responses "
       "and weights through Armadillo, then return the covariance "
       "[row, row].",
-      py::arg("responses"), py::arg("weights"));
+      py::arg("responses"), py::arg("weights")
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   notebook.def("gaussian_aperture_covariance", [](
       const py::object& triplets, // [row,3], integer field labels
@@ -1681,8 +1689,10 @@ static void bind_threepcf_covariance_impl(py::module_& module, const bool includ
       "the inputs through Armadillo and keep all fifteen Wick "
       "pairings. Pair correlations must be symmetric to 64 machine "
       "epsilons.",
+      COSMOLIKE_PIP_KW_ONLY
       py::arg("triplets"), py::arg("pair"), py::arg("pair_zero"),
-      py::arg("radial_weights"));
+      py::arg("radial_weights")
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   // One pass per input convention: false registers into production
   // (borrowing), true into notebook (copying).
@@ -1705,7 +1715,8 @@ static void bind_threepcf_covariance_impl(py::module_& module, const bool includ
       "the gravitational map products. The six terms are, in order: "
       "Gaussian, bispectrum-squared (BB), power times one-halo "
       "trispectrum, power times bispectrum, connected one-halo, and the "
-      "selected halo-abundance response.");
+      "selected halo-abundance response."
+        COSMOLIKE_PIP_TEAM_GUARD);
 
     target.def("halo_tables",
       [copying](
@@ -1715,7 +1726,8 @@ static void bind_threepcf_covariance_impl(py::module_& module, const bool includ
         py::handle k_profile // profile wavenumbers in h/Mpc
       ) {
         return halos_binding(model, inputs, z, k_profile, copying);
-      }, py::arg("model"), py::arg("inputs"), py::arg("z"),
+      }, COSMOLIKE_PIP_KW_ONLY
+      py::arg("model"), py::arg("inputs"), py::arg("z"),
       py::arg("k_profile"),
       "Halo tables on the (z, M) grid, M in Msun/h: sigma2 is the mass "
       "variance sigma^2(M,z), dndm the halo abundance dn/dM in "
@@ -1723,7 +1735,8 @@ static void bind_threepcf_covariance_impl(py::module_& module, const bool includ
       "concentration the Duffy et al. c(M,z), each with shape [z,M]; the "
       "fifth output is the normalized NFW Fourier profile u(k|M,z) with "
       "shape [z,M,k], k_profile in h/Mpc. All except dndm are "
-      "dimensionless.");
+      "dimensionless."
+        COSMOLIKE_PIP_TEAM_GUARD);
   }
 }
 

@@ -311,7 +311,10 @@ def test_threepcf_model_uses_nonfiducial_cosmology(
     )
     triangles = np.array([[.1, .1, .1], [.5, .7, .8]])
     redshifts = np.array([.5, .5])
-    bispectrum = model.matter_notebook(triangles, redshifts)
+    bispectrum = model.matter_notebook(
+        sides=triangles,
+        redshifts=redshifts,
+    )
     assert np.all(np.isfinite(bispectrum)) and np.all(bispectrum > 0)
 
     radial = model.radial()
@@ -405,13 +408,25 @@ def test_covariance_rejects_unsupported_bias_and_incomplete_samples(y1_fourier):
                 nquad=64, include_rsd=False, include_ia=False, include_oneloop=True)
     zero = np.zeros(y1_fourier.NLENS)
     for b3, bk in ((zero + .1, zero), (zero, zero + .1)):
-        raw.set_nuisance_bias(zero + 1., zero + .1, zero, b3, bk)
+        raw.set_nuisance_bias(
+            B1=zero + 1.,
+            B2=zero + .1,
+            B_MAG=zero,
+            B3nl=b3,
+            BK=bk,
+        )
         with pytest.raises(ValueError, match="b3 = bK = 0"):
             raw.covariance_spectra(**args)
 
     # With b3 derived from b1, unit bias is allowed only if it remains
     # unity at every node. Switch on evolution without changing its pivot.
-    raw.set_nuisance_bias(zero + 1., zero + .1, zero, zero, zero)
+    raw.set_nuisance_bias(
+        B1=zero + 1.,
+        B2=zero + .1,
+        B_MAG=zero,
+        B3nl=zero,
+        BK=zero,
+    )
     raw.init_bias([1, 0, 0, 1, 0, 0])
     with pytest.raises(ValueError, match="b3 = bK = 0"):
         raw.covariance_spectra(**args)
@@ -430,8 +445,18 @@ def test_covariance_rejects_unsupported_bias_and_incomplete_samples(y1_fourier):
 def test_threepcf_refusal_then_success():
     coupling = raw.threepcf.notebook.legendre_coupling
     with pytest.raises(ValueError, match="rank"):
-        coupling(np.array([[0.1, 0.2]]), lmax=2, mmax=2, npsi=0)
-    result = coupling(np.array([0.1, 0.2]), lmax=2, mmax=2, npsi=0)
+        coupling(
+            psi=np.array([[0.1, 0.2]]),
+            lmax=2,
+            mmax=2,
+            npsi=0,
+        )
+    result = coupling(
+        psi=np.array([0.1, 0.2]),
+        lmax=2,
+        mmax=2,
+        npsi=0,
+    )
     assert result.size > 0
     assert np.isfinite(result).all()
 
@@ -526,17 +551,55 @@ def test_bias_requires_consistent_tidal_model():
     b1, b2, zero = [1.2, .8], [.5, .5], [0., 0.]
     for model in (3, 4):
         raw.init_bias([model, 0, 0, 1, 0, 0])
-        raw.set_nuisance_bias(b1, zero, zero, zero, zero)
+        raw.set_nuisance_bias(
+            B1=b1,
+            B2=zero,
+            B_MAG=zero,
+            B3nl=zero,
+            BK=zero,
+        )
         with pytest.raises(ValueError, match="bs2 code"):
-            raw.set_nuisance_bias(b1, b2, zero, zero, zero)
-        raw.set_nuisance_bias_tidal(b1, b2, zero, zero, zero, zero)
+            raw.set_nuisance_bias(
+                B1=b1,
+                B2=b2,
+                B_MAG=zero,
+                B3nl=zero,
+                BK=zero,
+            )
+        raw.set_nuisance_bias_tidal(
+            B1=b1,
+            B2=b2,
+            BS2=zero,
+            B_MAG=zero,
+            B3nl=zero,
+            BK=zero,
+        )
         raw.init_bias([model, 1, 0, 1, 0, 0])
         with pytest.raises(ValueError, match="bs2 code"):
-            raw.set_nuisance_bias(b1, zero, zero, zero, zero)
+            raw.set_nuisance_bias(
+                B1=b1,
+                B2=zero,
+                B_MAG=zero,
+                B3nl=zero,
+                BK=zero,
+            )
         raw.init_bias([model, 0, 1, 1, 0, 0])
         with pytest.raises(ValueError, match="per-bin tidal"):
-            raw.set_nuisance_bias_tidal(b1, b2, zero, zero, zero, zero)
-        raw.set_nuisance_bias(b1, b2, zero, zero, zero)
+            raw.set_nuisance_bias_tidal(
+                B1=b1,
+                B2=b2,
+                BS2=zero,
+                B_MAG=zero,
+                B3nl=zero,
+                BK=zero,
+            )
+        raw.set_nuisance_bias(
+            B1=b1,
+            B2=b2,
+            B_MAG=zero,
+            B3nl=zero,
+            BK=zero,
+        )
 
 
 def test_power_law_bias_needs_both_parameters(y1_fourier):
@@ -548,7 +611,13 @@ def test_power_law_bias_needs_both_parameters(y1_fourier):
     raw.init_lens_sample_size(1)
     raw.set_lens_sample(lens[:, :2])
     raw.init_ntomo_powerspectra()
-    raw.set_nuisance_bias([1.5], [0.], [0.], [0.], [0.])
+    raw.set_nuisance_bias(
+        B1=[1.5],
+        B2=[0.],
+        B_MAG=[0.],
+        B3nl=[0.],
+        BK=[0.],
+    )
     ell = [50., 100.]
     expected = raw.C_gg_tomo_limber(ell)
     with pytest.raises(ValueError, match="amplitude and exponent"):
@@ -563,10 +632,22 @@ def test_power_law_bias_needs_both_parameters(y1_fourier):
     # A previous second bin must never supply the exponent implicitly.
     raw.init_lens_sample_size(2)
     zeros = [0., 0.]
-    raw.set_nuisance_bias([1.5, 1.8], zeros, zeros, zeros, zeros)
+    raw.set_nuisance_bias(
+        B1=[1.5, 1.8],
+        B2=zeros,
+        B_MAG=zeros,
+        B3nl=zeros,
+        BK=zeros,
+    )
     with pytest.raises(ValueError, match="amplitude and exponent"):
         raw.init_lens_sample_size(1)
-    raw.set_nuisance_bias([1.5, 1.2], zeros, zeros, zeros, zeros)
+    raw.set_nuisance_bias(
+        B1=[1.5, 1.2],
+        B2=zeros,
+        B_MAG=zeros,
+        B3nl=zeros,
+        BK=zeros,
+    )
     raw.init_bias([0] * 6)
     raw.init_lens_sample_size(1)
     with pytest.raises(ValueError, match="amplitude and exponent"):
@@ -604,16 +685,34 @@ def test_model_changes_recheck_the_tidal_law(y1_fourier):
 
     for code in (3, 4):
         raw.init_bias([code, 0, 0, 0, 0, 0])
-        raw.set_nuisance_bias(b1, zero, zero, zero, zero)
+        raw.set_nuisance_bias(
+            B1=b1,
+            B2=zero,
+            B_MAG=zero,
+            B3nl=zero,
+            BK=zero,
+        )
         raw.C_gg_tomo_limber(ell)
         with pytest.raises(ValueError, match="bs2 code"):
             covariance_signal()
 
         raw.init_bias([code, 0, 1, 0, 0, 0])
-        raw.set_nuisance_bias(b1, b2, zero, zero, zero)
+        raw.set_nuisance_bias(
+            B1=b1,
+            B2=b2,
+            B_MAG=zero,
+            B3nl=zero,
+            BK=zero,
+        )
         raw.init_bias([0] * 6)
         restored = raw.C_gg_tomo_limber(ell)
-        raw.set_nuisance_bias(b1, b2, zero, zero, zero)
+        raw.set_nuisance_bias(
+            B1=b1,
+            B2=b2,
+            B_MAG=zero,
+            B3nl=zero,
+            BK=zero,
+        )
         np.testing.assert_array_equal(restored, raw.C_gg_tomo_limber(ell))
 
         raw.init_bias([code, 0, 0, 0, 0, 0])
@@ -623,7 +722,14 @@ def test_model_changes_recheck_the_tidal_law(y1_fourier):
             covariance_signal()
         # Deliberately supply the same amplitudes as the preceding per-bin
         # calculation. The free choice is meaningful even if the values match.
-        raw.set_nuisance_bias_tidal(b1, b2, -4./7.*(b1-1.), zero, zero, zero)
+        raw.set_nuisance_bias_tidal(
+            B1=b1,
+            B2=b2,
+            BS2=-4./7.*(b1-1.),
+            B_MAG=zero,
+            B3nl=zero,
+            BK=zero,
+        )
         free = raw.C_gg_tomo_limber(ell)
         assert np.isfinite(covariance_signal()).all()
         raw.init_bias([0] * 6)
@@ -631,7 +737,14 @@ def test_model_changes_recheck_the_tidal_law(y1_fourier):
         np.testing.assert_array_equal(free, raw.C_gg_tomo_limber(ell))
 
     raw.init_bias([0, 1, 0, 0, 0, 0])
-    raw.set_nuisance_bias_tidal(b1, zero, b2, zero, zero, zero)
+    raw.set_nuisance_bias_tidal(
+        B1=b1,
+        B2=zero,
+        BS2=b2,
+        B_MAG=zero,
+        B3nl=zero,
+        BK=zero,
+    )
     raw.init_bias([0] * 6)
     with pytest.raises(ValueError, match="free bs2"):
         raw.C_gg_tomo_limber(ell)

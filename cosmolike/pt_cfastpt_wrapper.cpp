@@ -17,6 +17,8 @@
 #include "cosmolike/standalone_inputs.hpp"
 #include "cosmolike/standalone_checks.hpp"
 
+#include "cosmolike/standalone_threads.hpp"
+
 namespace py = pybind11;
 namespace cosmolike_interface
 {
@@ -251,25 +253,25 @@ void bind_pt_cfastpt(py::module_& module, bool interactive)
       py::arg("internal_boost").none(false),
       py::arg("refinement").none(false).noconvert(),
       py::arg("fpt_boost").none(false).noconvert() = 0
-    );
+    COSMOLIKE_PIP_MUTATOR);
   module.def("get_cfastpt_IA_table",
       snapshot(&get_cfastpt_IA_table_cpp),
       "Native IA output table at a = 1, in h/Mpc and (Mpc/h)^3. "
       "Copies all ten spectra, k, P_lin and grid metadata. "
       "May replace an installed Python IA table; resend with set_IA_PS "
       "before using IA_code = 1 again."
-    );
+    COSMOLIKE_PIP_TEAM_GUARD);
   module.def("get_cfastpt_bias_table",
       snapshot(&get_cfastpt_bias_table_cpp),
       "Native galaxy-bias output table at a = 1, in h/Mpc and (Mpc/h)^3. "
       "Copies all six raw templates, sigma4, k, P_lin and grid metadata. "
       "P_d1p3 is a fixed precomputed spectrum. May replace an installed "
       "Python bias table; resend with set_bias_PS before IA_code = 1."
-    );
+    COSMOLIKE_PIP_TEAM_GUARD);
   module.def("get_cfastpt_kaiser_table",
       snapshot(&get_cfastpt_kaiser_table_cpp),
       "Native Kaiser output table at a = 1, in h/Mpc and (Mpc/h)^3."
-    );
+    COSMOLIKE_PIP_TEAM_GUARD);
   module.def("get_cfastpt_IA_kernels",
       [interactive](int n, double dx) {
         if (interactive && (n < 2 || n > INT_MAX/3 || !(dx > 0.0) ||
@@ -282,10 +284,11 @@ void bind_pt_cfastpt(py::module_& module, bool interactive)
       "on 2*Nk-1 offsets k_ratio = q/k.",
       py::arg("Nk").none(false).noconvert(),
       py::arg("dlnk").none(false)
-    );
+    COSMOLIKE_PIP_TEAM_GUARD);
   const auto bind_templates = [&](const char* name, auto read, auto installed, const char* doc) {
     if (!interactive) {
-      module.def(name, read, doc, py::arg("k").none(false), py::arg("a").none(false));
+      module.def(name, read, doc, py::arg("k").none(false), py::arg("a").none(false)
+          COSMOLIKE_PIP_TEAM_GUARD);
       return;
     }
     module.def(name, [read, installed](py::handle k, double a) {
@@ -298,7 +301,8 @@ void bind_pt_cfastpt(py::module_& module, bool interactive)
         throw std::runtime_error("Install growth and the selected FAST-PT inputs first");
       }
       return read(std::move(x), a);
-    }, doc, py::arg("k"), py::arg("a"));
+    }, doc, py::arg("k"), py::arg("a")
+        COSMOLIKE_PIP_TEAM_GUARD);
   };
   bind_templates("FPT_IA_templates", &FPT_IA_templates_cpp,
       &is_FPT_IA_from_python,

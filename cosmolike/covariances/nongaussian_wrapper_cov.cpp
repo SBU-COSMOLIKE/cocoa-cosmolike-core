@@ -16,6 +16,9 @@
 #include "gaussian_wrapper_cov.hpp"
 #include "nongaussian_cov.h"
 #include "spectra_cov.h"
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+#include "cosmolike/standalone_checks.hpp"
+#endif
 
 // Invalid input goes through fail_interactive (interactive_failure.hpp):
 // a project module logs the message and exits with status 1, and the pip
@@ -23,6 +26,8 @@
 // their own fatal checks, which stop the process in both builds.
 using spdlog::critical;
 using std::exit;
+#include "cosmolike/standalone_threads.hpp"
+
 namespace py = pybind11;
 
 namespace cosmolike_interface {
@@ -619,6 +624,22 @@ arma::Mat<double> covariance_tree_averages_ratio_cpp(
     }
   }
 
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  standalone::linear_power();
+  standalone::positive(cosmology.coverH0, "c/H0");
+  double normalization = 0.0;
+  for (arma::uword node = 0; node < corner.n_elem; ++node) {
+    if (!(corner(node) > 0.0 && corner(node) <= 2.0 && weight(node) > 0.0)) {
+      fail_interactive("{}: need 0<corner<=2 and positive weights", caller);
+    }
+    normalization += weight(node);
+  }
+  if (std::fabs(normalization - 1.0) > 1.e-10) {
+    fail_interactive("{}: angular weights must sum to one", caller);
+  }
+  require_finite_shift_cov(log10s.memptr(), log10s.n_elem, shift, caller);
+#endif
+
   // Each column of these transposes holds one original row.
   const arma::Mat<double> k_storage = k.t();
   const arma::Mat<double> pk_storage = pk.t();
@@ -1078,8 +1099,10 @@ void bind_covariance_nongaussian_notebook(py::module_& module)
         return arr.attr("reshape")(-1);
       },
       "Long-mode Limber background strength [nnode], in c/H0 length units.",
+      COSMOLIKE_PIP_KW_ONLY
       py::arg("mask_cl"), py::arg("area_sr"),
-      py::arg("distance"), py::arg("power"));
+      py::arg("distance"), py::arg("power")
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   // distance [nnode], signal [nrow], and pair_window, mean_window and
   // power_response [nrow,nnode] -> response [nrow,nnode].
@@ -1106,9 +1129,11 @@ void bind_covariance_nongaussian_notebook(py::module_& module)
             power_response_input);
       },
       "Observable response [nrow,nnode], including projected mean subtraction.",
+      COSMOLIKE_PIP_KW_ONLY
       py::arg("distance"), py::arg("signal"),
       py::arg("pair_window"), py::arg("mean_window"),
-      py::arg("power_response"));
+      py::arg("power_response")
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   // Halo-model mass moments, read by the trispectrum and halo response below.
   //
@@ -1134,9 +1159,11 @@ void bind_covariance_nongaussian_notebook(py::module_& module)
       "Return I11 [na,nk] and moments [5,na,nk*(nk+1)/2]. "
       "pair_moments=False omits pair sums and returns (I11, None). "
       "Both use the cb halo convention.",
+      COSMOLIKE_PIP_KW_ONLY
       py::arg("a"), py::arg("k"),
       py::arg("lnm_edges"), py::arg("nquad"),
-      py::arg("pair_moments") = true);
+      py::arg("pair_moments") = true
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   // Power readers at one scale factor.
   //
@@ -1166,7 +1193,8 @@ void bind_covariance_nongaussian_notebook(py::module_& module)
         return py::cast(covariance_power_cpp(a, grid, linear));
       },
       "Read a k vector or matrix at one a; preserve its physical axes.",
-      py::arg("a"), py::arg("k"), py::arg("linear") = true);
+      py::arg("a"), py::arg("k"), py::arg("linear") = true
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   // log10k [nrow,ncol] -> linear power [nrow,ncol]; the scalar shift
   // carries the per-shell factor: k = 10^(log10k+shift). Same contract as
@@ -1179,7 +1207,8 @@ void bind_covariance_nongaussian_notebook(py::module_& module)
         return py::cast(covariance_power_logk_cpp(a, grid, shift));
       },
       "Linear power for a base-10 log-wavenumber matrix plus one shift.",
-      py::arg("a"), py::arg("log10k"), py::arg("shift"));
+      py::arg("a"), py::arg("log10k"), py::arg("shift")
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   // Connected (cNG) ingredients: tree-level angular averages, halo trispectrum.
   //
@@ -1203,8 +1232,10 @@ void bind_covariance_nongaussian_notebook(py::module_& module)
             shift));
       },
       "Planar P/B/T averages [3,npair] from the log table plus one shift.",
+      COSMOLIKE_PIP_KW_ONLY
       py::arg("k"), py::arg("pk"), py::arg("corner"), py::arg("weight"),
-      py::arg("a"), py::arg("log10s"), py::arg("shift"));
+      py::arg("a"), py::arg("log10s"), py::arg("shift")
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   // Compressed relative momenta use the identical grouped tree kernel
   // as the production binding, through owning Armadillo inputs.
@@ -1244,9 +1275,11 @@ void bind_covariance_nongaussian_notebook(py::module_& module)
       "by 10^shift. Optional ratio_geometry=(ratio, A, A+B): ratio=Q/K, "
       "A=F2(k+q,-q) and B=F2(k+q,-k), with k and q the vectors of length K "
       "and Q and F2 the second-order perturbation-theory kernel.",
+      COSMOLIKE_PIP_KW_ONLY
       py::arg("k"), py::arg("pk"), py::arg("corner"), py::arg("weight"),
       py::arg("a"), py::arg("log10s"), py::arg("shift"),
-      py::arg("ratio_geometry") = py::none());
+      py::arg("ratio_geometry") = py::none()
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   // k and pk [2,npair], corner and weight [nangle], ps [npair,nangle]
   // -> averages [3,npair]: <P>, <B_tree>, <T_tree>.
@@ -1272,9 +1305,11 @@ void bind_covariance_nongaussian_notebook(py::module_& module)
             corner_input, weight_input, ps_input);
       },
       "Planar P/B/T averages [3,npair] from supplied linear-power inputs.",
+      COSMOLIKE_PIP_KW_ONLY
       py::arg("k"), py::arg("pk"),
       py::arg("corner"), py::arg("weight"),
-      py::arg("ps"));
+      py::arg("ps")
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   // pk and i11 [2,npoint], moments [5,npoint], tree [3,npoint]
   // -> terms [5,npoint].
@@ -1297,8 +1332,10 @@ void bind_covariance_nongaussian_notebook(py::module_& module)
             i11_input, moments_input, tree_input);
       },
       "Return five halo terms [5,npoint]: 1h,2h(13),2h(22),3h,4h.",
+      COSMOLIKE_PIP_KW_ONLY
       py::arg("pk"), py::arg("i11"),
-      py::arg("moments"), py::arg("tree"));
+      py::arg("moments"), py::arg("tree")
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   // Halo power and its response to the background mode, for SSC.
   //
@@ -1315,8 +1352,10 @@ void bind_covariance_nongaussian_notebook(py::module_& module)
             growth_coefficient, dilation_coefficient, fractional);
       },
       "Return halo power and dimensional response [2,npoint].",
+      COSMOLIKE_PIP_KW_ONLY
       py::arg("inputs"), py::arg("growth_coefficient"),
-      py::arg("dilation_coefficient"), py::arg("fractional") = true);
+      py::arg("dilation_coefficient"), py::arg("fractional") = true
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   // Connected matrix assembly through the catalog windows.
   //
@@ -1359,8 +1398,10 @@ inside observable, as a new, self-contained NumPy array whose memory stays
 valid across later calls. Every entry retains increasing radial-node sum
 order. No input or cosmology/likelihood state is changed.
 )doc",
+      COSMOLIKE_PIP_KW_ONLY
       py::arg("probes"), py::arg("pair_window"),
-      py::arg("projected"), py::arg("measure"));
+      py::arg("projected"), py::arg("measure")
+      COSMOLIKE_PIP_TEAM_GUARD);
 }
 
 } // namespace cosmolike_interface

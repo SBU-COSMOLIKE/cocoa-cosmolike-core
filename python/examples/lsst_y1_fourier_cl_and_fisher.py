@@ -640,6 +640,7 @@ def run_lsst_y1_fisher(
         # nonlocal lets the nested function update the enclosing cache.
         # Without it, assignment would create a new local last_cosmo.
         nonlocal last_cosmo
+        raw.reset_cache()
         key = tuple(param[:4])
         if key != last_cosmo:
             parameters = {

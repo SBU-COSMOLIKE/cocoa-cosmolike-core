@@ -26,6 +26,8 @@
 // their own fatal checks, which stop the process in both builds.
 using spdlog::critical;
 using std::exit;
+#include "cosmolike/standalone_threads.hpp"
+
 namespace py = pybind11;
 
 namespace cosmolike_interface {
@@ -494,6 +496,7 @@ py::dict covariance_cluster_nonlimber_cpp(
   }
 
 #ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  standalone::nonlimber_distance(a_edges(0), nonlimber_chi_min, nonlimber_lmax);
   standalone::covariance_zero_redshift();
 #endif
 
@@ -917,8 +920,10 @@ Scope:
     catalog normalization or environmental response is added.
     Core reader tables are warmed serially; model settings are not changed.
 )doc",
+      COSMOLIKE_PIP_KW_ONLY
       py::arg("a"), py::arg("k"),
-      py::arg("lnm"), py::arg("dlnm"));
+      py::arg("lnm"), py::arg("dlnm")
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   module.def("covariance_cluster_moments", [](
           const py::object& weight,
@@ -963,7 +968,8 @@ Scope:
     super-sample correlations must still be computed.
 )doc",
       py::arg("weight"), py::arg("bias"),
-      py::arg("profile"));
+      py::arg("profile")
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   // Angular spectra: Limber cluster spectra, then their non-Limber correction.
   module.def("covariance_cluster_spectra", [](
@@ -1031,11 +1037,13 @@ Model:
     Validate field positivity with catalog noise before Gaussian assembly.
 )doc",
       // Argument names, as in the production binding.
+      COSMOLIKE_PIP_KW_ONLY
       py::arg("ell"), py::arg("distance"),
       py::arg("dchi"), py::arg("base"),
       py::arg("window"), py::arg("bias"),
       py::arg("power"), py::arg("profile"),
-      py::arg("richness"), py::arg("nlens"));
+      py::arg("richness"), py::arg("nlens")
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   module.def("covariance_cluster_nonlimber", [](
           const py::object& a_edges,
@@ -1052,10 +1060,12 @@ Model:
             nonlimber_nchi, nonlimber_chi_min);
       },
       CLUSTER_NONLIMBER_DOC,
+      COSMOLIKE_PIP_KW_ONLY
       py::arg("a_edges"), py::arg("nquad"), py::arg("nwindow"),
       py::arg("include_rsd"), py::arg("nonlimber_lmax"),
       py::arg("nonlimber_nchi") = 4097,
-      py::arg("nonlimber_chi_min") = 1.0e-6);
+      py::arg("nonlimber_chi_min") = 1.0e-6
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   // Number-count ingredients of the super-sample covariance (SSC).
   module.def("covariance_counts_shell", [](
@@ -1096,10 +1106,12 @@ Scope:
     No mass-selection model, Poisson noise, non-SSC cross term or radial
     integration is added. No global interface state is changed.
 )doc",
+      COSMOLIKE_PIP_KW_ONLY
       py::arg("distance"),
       py::arg("density"),
       py::arg("derivative"),
-      py::arg("area_sr"));
+      py::arg("area_sr")
+      COSMOLIKE_PIP_TEAM_GUARD);
 }
 
 } // namespace cosmolike_interface

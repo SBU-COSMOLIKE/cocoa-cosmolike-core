@@ -1,5 +1,8 @@
 #include "../interactive_failure.hpp"
 #include <algorithm>
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+#include <cmath>
+#endif
 #include <climits>
 #include <memory>
 #include <cstdlib>
@@ -9,6 +12,71 @@
 #include "threepcf_interface.hpp"
 
 namespace cosmolike_interface {
+
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+void validate_fftlog_3pcf(const size_t nell, const double* ell,
+  const int max_order, const double nu1, const double nu2, const double xy,
+  const double dlnt, const int padding, const double window_width)
+{
+  if (!(nell >= 2 && nell <= INT_MAX && nell%2 == 0
+        && max_order >= 0 && max_order < INT_MAX-1
+        && padding >= 0 && padding <= (INT_MAX-static_cast<int>(nell))/2)) {
+    fail_interactive("3pcf FFTLog requires even nell >= 2, valid max_order "
+      "and nonnegative padding within INT_MAX");
+  }
+  if (!(std::isfinite(nu1) && nu1 > 0.5 && nu1 < 2.5
+        && std::isfinite(nu2) && nu2 > 0.5 && nu2 < 2.5
+        && std::isfinite(xy) && xy > 0.0
+        && std::isfinite(dlnt) && dlnt >= 0.0
+        && std::isfinite(window_width) && window_width >= 0.0
+        && window_width <= 1.0)) {
+    fail_interactive("3pcf FFTLog needs 0.5 < nu1,nu2 < 2.5, xy > 0, "
+      "dlnt >= 0 and window_width in [0,1], all finite");
+  }
+  for (size_t i=0; i<nell; i++) {
+    if (!(std::isfinite(ell[i]) && ell[i] > 0.0
+          && std::isfinite(ell[i]*ell[i]) && std::isfinite(xy/ell[i]))) {
+      fail_interactive("3pcf FFTLog ell must be positive and finite with "
+        "representable ell squared and xy/ell");
+    }
+  }
+  const double step = std::log(ell[1]/ell[0]);
+  if (!(std::isfinite(step) && step > 0.0)) {
+    fail_interactive("3pcf FFTLog ell must increase");
+  }
+  for (size_t i=1; i<nell; i++) {
+    const double actual = std::log(ell[i]/ell[i-1]);
+    if (!(std::fabs(actual-step) <= 1.0e-10*step)) {
+      fail_interactive("3pcf FFTLog ell must be uniformly spaced in logarithm");
+    }
+  }
+  const size_t padded = nell + 2*static_cast<size_t>(padding);
+  const size_t frequency = padded/2+1;
+  if (padded > SIZE_MAX/padded/sizeof(double) ||
+      static_cast<size_t>(max_order+1) > SIZE_MAX/16/(padded+frequency)) {
+    fail_interactive("3pcf FFTLog padded FFT or kernel size overflows");
+  }
+}
+
+void validate_coupling_3pcf(const size_t nquery, const double* psi,
+  const int lmax, const int mmax, const int npsi)
+{
+  if (!(nquery >= 1 && nquery <= INT_MAX && lmax >= 0 && mmax >= 0
+        && lmax <= INT_MAX-1-mmax && npsi >= 0 && npsi != 1)) {
+    fail_interactive("3pcf Legendre coupling needs valid lmax and mmax "
+      "and npsi = 0 or npsi >= 2");
+  }
+  const size_t degree = static_cast<size_t>(lmax)+1;
+  if (degree > INT_MAX/degree) {
+    fail_interactive("3pcf Legendre coupling polynomial table exceeds INT_MAX");
+  }
+  for (size_t i=0; i<nquery; i++) {
+    if (!(std::isfinite(psi[i]) && psi[i] >= 0.0 && psi[i] <= M_PI*0.5)) {
+      fail_interactive("3pcf Legendre coupling psi must lie in [0,pi/2]");
+    }
+  }
+}
+#endif
 
 // ---------------------------------------------------------------------------
 // transform_wrapper.cpp: notebook adapters for the transform stage of the
@@ -71,6 +139,9 @@ arma::Cube<double> coupling_cpp_3pcf(
     fail_interactive("3pcf transform wrapper: invalid coupling input");
   }
 
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  validate_coupling_3pcf(psi.n_elem, psi.memptr(), lmax, mmax, npsi);
+#endif
   const size_t mode_count = static_cast<size_t>(mmax)+1;
   const size_t degree_count = static_cast<size_t>(lmax)+1;
   const arma::uword count = checked_product_3pcf(
@@ -140,6 +211,10 @@ arma::Mat<double> bessel_cpp_3pcf(
     fail_interactive("3pcf transform wrapper: invalid two-Bessel input");
   }
 
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  validate_fftlog_3pcf(ell.n_elem, ell.memptr(), std::max(order1, order2),
+    nu1, nu2, xy, dlnt, padding, window_width);
+#endif
   const int nell = static_cast<int>(ell.n_elem);
 
   // Create a one-shot workspace. The literal 1 is the worker count: one

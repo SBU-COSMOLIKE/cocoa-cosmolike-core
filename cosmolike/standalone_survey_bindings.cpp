@@ -18,6 +18,8 @@
 #include <cctype>
 #include <initializer_list>
 
+#include "cosmolike/standalone_threads.hpp"
+
 namespace py = pybind11;
 namespace cosmolike_interface
 {
@@ -69,6 +71,7 @@ void cmb_galaxy()
 {
   cmb_projection();
   standalone::lens();
+  standalone::projection_redshift(zmax_lens_photoz());
   if (get_include_HOD_GX()) {
     throw py::value_error("Galaxy-CMB convergence needs perturbative bias");
   }
@@ -79,6 +82,7 @@ void cmb_shear(bool realspace = false)
 {
   cmb_projection();
   standalone::source();
+  standalone::projection_redshift(zmax_source_photoz());
   if (get_include_halo_IA()) {
     throw py::value_error("CMB shear does not support halo-model IA");
   }
@@ -136,6 +140,7 @@ void cluster_projection()
   cluster_zdist();
   cluster_mor();
   standalone::projection();
+  standalone::projection_redshift(cluster.zdist_zall[RANGE_MAX]);
   standalone::variance(1.0, 1);
 }
 
@@ -143,6 +148,7 @@ void cluster_shear(bool realspace = false, bool ytransform = false)
 {
   cluster_projection();
   standalone::source();
+  standalone::projection_redshift(zmax_source_photoz());
   if (CLUSTER_IA_MATCH == cluster.include_ia) {
     if (get_include_halo_IA()) {
       throw py::value_error("Cluster shear does not support halo-model IA");
@@ -167,6 +173,7 @@ void cluster_galaxy(bool realspace = false)
 {
   cluster_projection();
   standalone::lens();
+  standalone::projection_redshift(zmax_lens_photoz());
   if (get_include_HOD_GX()) {
     throw py::value_error("Cluster-galaxy clustering needs perturbative bias");
   }
@@ -249,23 +256,25 @@ void set_cmb_filters(int lmin, int lmax, double fwhm, py::object window)
 }
 }
 
-void bind_standalone_surveys(py::module_& m)
+void bind_standalone_surveys(py::module_& target)
 {
-  m.def("reset_cmb", &reset_cmb_struct, "Reset CMB settings and their cached filters.");
-  m.def("init_accuracy_boost_cmb", [](double gk, double ks, double kk) {
+  standalone::guarded_scope m{target};
+  m.mutate("reset_cmb", &reset_cmb_struct, "Reset CMB settings and their cached filters.");
+  m.mutate("init_accuracy_boost_cmb", [](double gk, double ks, double kk) {
     standalone::positive(gk, "integration_accuracy_gk");
     standalone::positive(ks, "integration_accuracy_ks");
     standalone::positive(kk, "integration_accuracy_kk");
     init_accuracy_boost_cmb(gk, ks, kk);
   }, py::arg("integration_accuracy_gk")=1.0, py::arg("integration_accuracy_ks")=1.0,
      py::arg("integration_accuracy_kk")=1.0);
-  m.def("init_probes_cmb", [](const std::string& probes) {
+  m.mutate("init_probes_cmb", [](const std::string& probes) {
     check_probe(probes, {"5x2pt", "6x2pt", "3x2pt_ks_gk_kk", "3x2pt_ss_sk_sk",
       "2x2pt_ss_sk", "2x2pt_ss_gk", "2x2pt_ss_kk", "xi", "gammat", "wtheta",
       "2x2pt", "3x2pt", "xi_ggl", "xi_gg", "2x2pt_ss_sg", "2x2pt_ss_gg"});
     init_probes_cmb(probes);
   }, py::arg("possible_probes"));
-  m.def("init_cmb_cross_correlation", &set_cmb_filters,
+  m.mutate("init_cmb_cross_correlation", &set_cmb_filters,
+    py::kw_only(),
     py::arg("lmin"), py::arg("lmax"), py::arg("fwhm")=0.0,
     py::arg("pixel_window")=py::none(),
     "Set cross-correlation multipole cuts, beam FWHM [arcmin] and optional "
@@ -293,17 +302,20 @@ void bind_standalone_surveys(py::module_& m)
   }, py::arg("l"), "CMB convergence-shear angular power [ell, source bin].");
   m.def("C_kk_limber", [](double l) {
     cmb_projection();
+    standalone::power_redshift(1.0 / limits.a_min - 1.0);
     cmb_multipole(l);
     return C_kk_limber_cpp(l);
   }, py::arg("l"), "CMB convergence angular auto-power.");
   m.def("C_kk_limber", [](py::object l) {
     cmb_projection();
+    standalone::power_redshift(1.0 / limits.a_min - 1.0);
     return C_kk_limber_cpp(cmb_multipoles(l));
   }, py::arg("l"));
   // Keep the same direct-to-interpolated transition as the measured
   // convergence bandpowers. C_kk_limber remains the direct quadrature.
   m.def("C_kk_limber_table", [](py::object l) {
     cmb_projection();
+    standalone::power_redshift(1.0 / limits.a_min - 1.0);
     const auto ell = cmb_multipoles(l);
     if (ell.max() > Ntable.LMAX) {
       throw py::value_error("Requested multipole exceeds the configured table");
@@ -375,44 +387,47 @@ void bind_standalone_surveys(py::module_& m)
   }, py::arg("k"));
 
   // Cluster configuration and array-valued selection functions.
-  m.def("reset_cluster", &reset_cluster_struct, "Reset cluster model and caches.");
-  m.def("init_accuracy_boost_cluster", [](double cg, double cc, double cs, double n) {
+  m.mutate("reset_cluster", &reset_cluster_struct, "Reset cluster model and caches.");
+  m.mutate("init_accuracy_boost_cluster", [](double cg, double cc, double cs, double n) {
     standalone::positive(cg, "integration_accuracy_cg");
     standalone::positive(cc, "integration_accuracy_cc");
     standalone::positive(cs, "integration_accuracy_cs");
     standalone::positive(n, "integration_accuracy_n");
     init_accuracy_boost_cluster(cg, cc, cs, n);
-  }, py::arg("integration_accuracy_cg")=1.0, py::arg("integration_accuracy_cc")=1.0,
+  }, py::kw_only(),
+      py::arg("integration_accuracy_cg")=1.0, py::arg("integration_accuracy_cc")=1.0,
      py::arg("integration_accuracy_cs")=1.0, py::arg("integration_accuracy_n")=1.0);
-  m.def("init_probes_cluster", [](const std::string& probes) {
+  m.mutate("init_probes_cluster", [](const std::string& probes) {
     check_probe(probes, {"4x2pt_n", "6x2pt_n", "n", "n_cc", "n_cs",
       "cs", "cc", "cg", "3x2pt"});
     init_probes_cluster(probes);
   }, py::arg("possible_probes"));
-  m.def("init_cluster_probes", [](int n, int cs, int cc, int cg) {
+  m.mutate("init_cluster_probes", [](int n, int cs, int cc, int cg) {
     choice(n,0,1,"N"); choice(cs,0,1,"cs");
     choice(cc,0,1,"cc"); choice(cg,0,1,"cg");
     init_cluster_probes(n,cs,cc,cg);
-  }, py::arg("N"), py::arg("cs"), py::arg("cc"), py::arg("cg"));
-  m.def("init_cluster_model", [](int mor, int kernel, int selection,
+  }, py::kw_only(),
+      py::arg("N"), py::arg("cs"), py::arg("cc"), py::arg("cg"));
+  m.mutate("init_cluster_model", [](int mor, int kernel, int selection,
       int ytransform, int include_ia, double magnification) {
     choice(mor,0,0,"mor_model"); choice(kernel,0,1,"kernel_mode");
     choice(selection,0,2,"selection_model"); choice(ytransform,0,1,"ytransform");
     choice(include_ia,0,2,"include_ia"); standalone::finite(magnification, "magnification");
     init_cluster_model(mor,kernel,selection,ytransform,include_ia,magnification);
-  }, py::arg("mor_model"), py::arg("kernel_mode"), py::arg("selection_model"),
+  }, py::kw_only(),
+      py::arg("mor_model"), py::arg("kernel_mode"), py::arg("selection_model"),
      py::arg("ytransform"), py::arg("include_ia"), py::arg("magnification"));
-  m.def("init_cluster_hmf_alpha_mode", [](int mode) {
+  m.mutate("init_cluster_hmf_alpha_mode", [](int mode) {
     choice(mode,0,1,"hmf_alpha_mode");
     init_cluster_hmf_alpha_mode(mode);
   }, py::arg("hmf_alpha_mode"));
-  m.def("init_cluster_adopt_limber", [](int cc, int cg) {
+  m.mutate("init_cluster_adopt_limber", [](int cc, int cg) {
     choice(cc,0,1,"adopt_limber_cc"); choice(cg,0,1,"adopt_limber_cg");
     init_cluster_adopt_limber(cc,cg);
   }, py::arg("adopt_limber_cc"), py::arg("adopt_limber_cg"),
      "No effect in this module, which has no cluster data vector: pass "
      "limber to w_cc_tomo and w_cg_tomo.");
-  m.def("init_cluster_richness_bins", [](py::object lower, py::object upper) {
+  m.mutate("init_cluster_richness_bins", [](py::object lower, py::object upper) {
     auto lo = owned_column(lower,"lambda_min");
     auto hi = owned_column(upper,"lambda_max");
     if (lo.n_elem != hi.n_elem || lo.n_elem > MAX_SIZE_ARRAYS ||
@@ -421,7 +436,7 @@ void bind_standalone_surveys(py::module_& m)
     }
     init_cluster_richness_bins(lo,hi);
   }, py::arg("lambda_min"), py::arg("lambda_max"));
-  m.def("set_cluster_zdist", [](py::object nofz, py::object lower,
+  m.mutate("set_cluster_zdist", [](py::object nofz, py::object lower,
       py::object upper, int convention) {
     standalone::accuracy();
     if (Ntable.nz_fine_sampling_factor < 1) {
@@ -454,10 +469,11 @@ void bind_standalone_surveys(py::module_& m)
       }
     }
     set_cluster_zdist(table,lo,hi,convention);
-  }, py::arg("nofz"), py::arg("zbin_min"), py::arg("zbin_max"),
+  }, py::kw_only(),
+      py::arg("nofz"), py::arg("zbin_min"), py::arg("zbin_max"),
      py::arg("zmid_convention")=1,
      "Install selection probabilities versus redshift; columns are z followed by each cluster bin.");
-  m.def("set_cluster_area", [](py::object area) {
+  m.mutate("set_cluster_area", [](py::object area) {
     if (area.is_none()) {
       set_cluster_area(arma::Mat<double>());
       return;
@@ -475,7 +491,7 @@ void bind_standalone_surveys(py::module_& m)
     }
     set_cluster_area(values);
   }, py::arg("area")=py::none());
-  m.def("init_cluster_pairs", [](py::object cg) {
+  m.mutate("init_cluster_pairs", [](py::object cg) {
     cluster_zdist();
     if (cluster.richness_nbin <= 0) {
       throw std::runtime_error("Initialize richness bins first");
@@ -488,7 +504,7 @@ void bind_standalone_surveys(py::module_& m)
     }
     init_cluster_pairs(arma::conv_to<arma::Col<int>>::from(values));
   }, py::arg("cg_lens_bin"));
-  m.def("set_nuisance_cluster_mor", [](py::object mor) {
+  m.mutate("set_nuisance_cluster_mor", [](py::object mor) {
     const auto values = owned_column(mor,"MOR");
     if (values.n_elem != cluster_nmor_lognormal ||
         !(values(2)>0.0 && values(2)*values(2)>0.0 && std::isfinite(values(2)*values(2)))) {
@@ -496,7 +512,7 @@ void bind_standalone_surveys(py::module_& m)
     }
     set_nuisance_cluster_mor(values);
   }, py::arg("MOR"));
-  m.def("set_nuisance_cluster_selection", [](py::object sel) {
+  m.mutate("set_nuisance_cluster_selection", [](py::object sel) {
     const auto values = owned_column(sel,"SEL");
     if (values.n_elem != cluster_nselection ||
         (cluster.selection_model == CLUSTER_SELECTION_Y6 && !(values(2)>0.0))) {
@@ -701,7 +717,8 @@ void bind_standalone_surveys(py::module_& m)
     standalone::positive(l,"l");
     cluster_bin(ni,nl); standalone::bin(ns,redshift.shear_nbin);
     return C_cs_tomo_limber_cpp(l,nl,ni,ns);
-  }, py::arg("l"), py::arg("nl"), py::arg("ni"), py::arg("ns"));
+  }, py::kw_only(),
+      py::arg("l"), py::arg("nl"), py::arg("ni"), py::arg("ns"));
   m.def("C_cs_tomo_limber", [](py::object l) {
     cluster_shear();
     auto ell = owned_column(l,"l");
@@ -713,7 +730,8 @@ void bind_standalone_surveys(py::module_& m)
     standalone::positive(l,"l");
     cluster_bin(ni,nl1); standalone::bin(nl2,cluster.richness_nbin);
     return C_cc_tomo_limber_cpp(l,nl1,nl2,ni);
-  }, py::arg("l"), py::arg("nl1"), py::arg("nl2"), py::arg("ni"));
+  }, py::kw_only(),
+      py::arg("l"), py::arg("nl1"), py::arg("nl2"), py::arg("ni"));
   m.def("C_cc_tomo_limber", [](py::object l) {
     cluster_projection();
     auto ell = owned_column(l,"l");
@@ -725,7 +743,8 @@ void bind_standalone_surveys(py::module_& m)
     standalone::positive(l,"l");
     cluster_bin(ni,nl); standalone::bin(ng,redshift.clustering_nbin);
     return C_cg_tomo_limber_cpp(l,nl,ni,ng);
-  }, py::arg("l"), py::arg("nl"), py::arg("ni"), py::arg("ng"));
+  }, py::kw_only(),
+      py::arg("l"), py::arg("nl"), py::arg("ni"), py::arg("ng"));
   m.def("C_cg_tomo_limber", [](py::object l) {
     cluster_galaxy();
     auto ell = owned_column(l,"l");

@@ -650,6 +650,11 @@ arma::Cube<double> C_gs_tomo_cpp(const arma::Col<double>& l)
   standalone::source();
   standalone::lens();
   standalone::ia_tables();
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  standalone::projection_redshift(zmax_source_photoz());
+  standalone::projection_redshift(zmax_lens_photoz());
+  standalone::projection_redshift(Ntable.NL_zmax);
+#endif
   standalone::bias_terms();
   if (tomo.clustering_Npowerspectra != redshift.clustering_nbin ||
       tomo.shear_Npowerspectra != redshift.shear_nbin*(redshift.shear_nbin+1)/2 ||
@@ -688,6 +693,12 @@ arma::Cube<double> C_gg_cross_tomo_cpp(const arma::Col<double>& l)
   standalone::multipoles(l);
   standalone::projection();
   standalone::lens();
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  standalone::projection_redshift(zmax_lens_photoz());
+  if (!like.adopt_limber[0]) {
+    standalone::projection_redshift(Ntable.NL_zmax);
+  }
+#endif
   standalone::bias_terms();
   if (tomo.clustering_Npowerspectra != redshift.clustering_nbin) {
     throw std::runtime_error("Initialize tomographic power spectra first");

@@ -70,11 +70,20 @@ class physics_owner_3pcf {
     const physics_input_3pcf& input
   );
   const physics_model_3pcf* get() const;
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  void validate_projection(const int* bins, size_t count,
+    const physics_ia_3pcf& parameters) const;
+  void validate_feedback(double amplitude) const;
+#endif
 
  private:
   // the owned C model; the deleter physics_destroy_3pcf releases it
   // (decltype(&physics_destroy_3pcf) is that function's pointer type)
   std::unique_ptr<physics_model_3pcf, decltype(&physics_destroy_3pcf)> model;
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  int nbin_;
+  bool has_feedback_;
+#endif
 };
 
 // Owner of one prepared projection-grid table (physics_grid_3pcf.h).
@@ -97,15 +106,29 @@ class physics_grid_owner_3pcf {
   physics_grid_owner_3pcf(
     // prepared C grid whose ownership is transferred here
     physics_grid_3pcf* prepared,
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+    const physics_grid_settings_3pcf& settings,
+    const physics_ia_3pcf& parameters
+#else
     int lmax // largest retained Legendre degree L
+#endif
   );
   const physics_grid_3pcf* get() const;
   int lmax() const;
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  void validate_multipole_support(const double* ell, size_t count) const;
+  void validate_triangle_support(double first, double second, double third,
+    int component) const;
+#endif
 
  private:
   // the owned C table; the deleter physics_grid_destroy_3pcf releases it
   std::unique_ptr<physics_grid_3pcf, decltype(&physics_grid_destroy_3pcf)> grid;
   int maximum_order; // largest Legendre degree L stored in the table
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  physics_grid_settings_3pcf settings_;
+  bool has_residual_;
+#endif
 };
 
 std::shared_ptr<physics_owner_3pcf> physics_model_cpp_3pcf(

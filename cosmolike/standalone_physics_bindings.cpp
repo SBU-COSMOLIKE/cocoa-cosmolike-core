@@ -8,6 +8,8 @@
 #include "cosmolike/baryons_wrapper.hpp"
 #include <algorithm>
 
+#include "cosmolike/standalone_threads.hpp"
+
 namespace py = pybind11;
 
 namespace cosmolike_interface
@@ -51,8 +53,8 @@ py::object scalar_or_vector(py::handle input, const char* name,
   return array_result(vector_function(owned_column(input, name)));
 }
 
-template<class ScalarFunction, class VectorFunction>
-void bind_one(py::module_& m, const char* name, const char* axis,
+template<class Module, class ScalarFunction, class VectorFunction>
+void bind_one(Module& m, const char* name, const char* axis,
               const char* description, ScalarFunction sf, VectorFunction vf)
 {
   m.def(name, [axis, sf, vf](py::handle x) {
@@ -60,8 +62,8 @@ void bind_one(py::module_& m, const char* name, const char* axis,
   }, py::arg(axis).none(false), description);
 }
 
-template<class ScalarFunction, class VectorFunction>
-void bind_at_a(py::module_& m, const char* name, const char* axis,
+template<class Module, class ScalarFunction, class VectorFunction>
+void bind_at_a(Module& m, const char* name, const char* axis,
                const char* description, ScalarFunction sf, VectorFunction vf)
 {
   m.def(name, [axis, sf, vf](py::handle x, py::handle a_input) {
@@ -71,8 +73,8 @@ void bind_at_a(py::module_& m, const char* name, const char* axis,
   }, py::arg(axis).none(false), py::arg("a"), description);
 }
 
-template<class ScalarFunction, class VectorFunction>
-void bind_at_bin(py::module_& m, const char* name, const char* axis,
+template<class Module, class ScalarFunction, class VectorFunction>
+void bind_at_bin(Module& m, const char* name, const char* axis,
                  const char* description, ScalarFunction sf, VectorFunction vf)
 {
   m.def(name, [axis, sf, vf](py::handle x, int ni) {
@@ -82,8 +84,9 @@ void bind_at_bin(py::module_& m, const char* name, const char* axis,
 }
 }
 
-void bind_standalone_physics(py::module_& m)
+void bind_standalone_physics(py::module_& target)
 {
+  standalone::guarded_scope m{target};
   using Column = const arma::Col<double>&;
 
   bind_one(m, "growfac", "a", "Linear growth factor D(a), dimensionless.",
@@ -174,7 +177,8 @@ void bind_standalone_physics(py::module_& m)
     }
     const double wave = scalar(k, "k");
     return array_result(u_nfw_c_cpp(c, wave, owned_column(mass, "m"), a));
-  }, py::arg("c"), py::arg("k"), py::arg("m"), py::arg("a"),
+  }, py::kw_only(),
+      py::arg("c"), py::arg("k"), py::arg("m"), py::arg("a"),
       "NFW Fourier transform, k in (c/H0)^-1 and m in M_sun/h. Vectorize over k or m.");
   m.def("ngal", [](int ni, py::handle a) {
     return scalar_or_vector(a, "a", [=](double x) { return ngal_cpp(ni, x); },

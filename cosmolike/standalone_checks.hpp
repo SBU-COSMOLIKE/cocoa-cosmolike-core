@@ -13,6 +13,7 @@
 #include <string>
 
 #ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+#include "cosmolike/cosmo3D.h"
 #include "cosmolike/redshift_spline.h"
 #include <sstream>
 #endif
@@ -121,6 +122,61 @@ inline void matter_density()
   }
 }
 
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+inline void power_redshift(double required)
+{
+  linear_power();
+  const double last = cosmology.lnPL[Ntable.lnPL_nk][Ntable.lnPL_nz-1];
+  if (!(last >= required)) {
+    std::ostringstream message;
+    message << "The power grid z_2D ends at " << last
+            << ". Extend it through z=" << required << " for this calculation.";
+    throw std::invalid_argument(message.str());
+  }
+}
+
+// Call after projection() has checked all three table pointers.
+inline void projection_redshift(double required)
+{
+  power_redshift(required);
+  const double last_chi = cosmology.chi[0][Ntable.chi_nz-1];
+  const double last_growth = cosmology.G[0][Ntable.G_nz-1];
+  if (!(last_chi >= required && last_growth >= required)) {
+    std::ostringstream message;
+    message << "Distance z_1D ends at " << last_chi
+            << " and growth z_G at " << last_growth
+            << ". Extend both through z=" << required << " for this projection.";
+    throw std::invalid_argument(message.str());
+  }
+}
+
+inline void nonlimber_distance(double first_a, double near_chi, int lmax)
+{
+  distance();
+  const double far_chi = chi(first_a);
+  if (!(0.0 < near_chi && near_chi < far_chi)
+      || !std::isfinite(far_chi / near_chi)
+      || !std::isfinite((lmax + 1.0) / near_chi)) {
+    throw std::invalid_argument(
+        "Choose nonlimber_chi_min strictly between zero and chi(a_edges[0]) "
+        "in c/H0 units, with finite distance and wavenumber ratios.");
+  }
+  // A tiny positive distance can still round to a = 1 in the inverse table.
+  const double a = a_chi(near_chi);
+  if (!(a > 0.0 && a < 1.0)) {
+    throw std::invalid_argument(
+        "nonlimber_chi_min maps outside 0 < a < 1. Choose a resolved distance.");
+  }
+  const auto point = chi_all(a);
+  if (!(f_K(point.chi) > 0.0 && point.dchida > 0.0)
+      || !std::isfinite(point.chi) || !std::isfinite(point.dchida)) {
+    throw std::invalid_argument(
+        "nonlimber_chi_min needs a positive radial distance and slope. "
+        "Check the distance table and its lower endpoint.");
+  }
+}
+#endif
+
 inline void variance(double a, int field)
 {
   accuracy();
@@ -132,6 +188,9 @@ inline void variance(double a, int field)
     throw std::invalid_argument("field must be 0 (total matter) or 1 (cold matter)");
   }
   linear_power();
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  power_redshift(1.0 / limits.a_min - 1.0);
+#endif
   matter_density();
   if (field == 1 && !cosmology.lnPL_cb) {
     throw std::runtime_error("Install the linear cold-matter (cb) power table first");

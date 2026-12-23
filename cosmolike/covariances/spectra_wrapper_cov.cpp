@@ -28,6 +28,8 @@
 // their own fatal checks, which stop the process in both builds.
 using spdlog::critical;
 using std::exit;
+#include "cosmolike/standalone_threads.hpp"
+
 namespace py = pybind11;
 
 namespace cosmolike_interface {
@@ -218,6 +220,9 @@ py::dict covariance_limber_spectra_cpp(
       "nchi=2^n+1 >=65, chi_min>0", "covariance_limber_spectra_cpp");
   }
   if (nonlimber_lmax > 0) {
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+    standalone::nonlimber_distance(a_edges(0), nonlimber_chi_min, nonlimber_lmax);
+#endif
     // The separable field D(a) delta(k,1) does not describe the
     // scale-dependent growth that massive neutrinos introduce.
     if (0.0 != cosmology.Omega_nu) {
@@ -565,6 +570,7 @@ function; covariance_spectra is preferred. This function does not compute
 the super-sample (SSC) or connected non-Gaussian (cNG) covariance.
 )doc",
       // Argument names and defaults, as in the production binding.
+      COSMOLIKE_PIP_KW_ONLY
       py::arg("ell"),
       py::arg("a_edges"),
       py::arg("nquad"),
@@ -576,7 +582,8 @@ the super-sample (SSC) or connected non-Gaussian (cNG) covariance.
       py::arg("nonlimber_nchi") = 4097,
       py::arg("nonlimber_chi_min") = 1.e-6,
       py::arg("include_oneloop") = false,
-      py::arg("nonlimber_lowrank_rank") = 0);
+      py::arg("nonlimber_lowrank_rank") = 0
+      COSMOLIKE_PIP_TEAM_GUARD);
 
   // A second name for the same Python function object.
   module.attr("covariance_spectra") = module.attr("covariance_limber_spectra");
