@@ -140,12 +140,13 @@ typedef struct {
 
 // The model switches this file reads are declared in structs.h and
 // defined, with their resets, in structs.c: include_HOD_GX,
-// include_halo_IA, use_lowrank_DD_GG (with lowrank_DD_GG_nrank and
-// lowrank_DD_GG_lmax) and use_nonlinear_kaiser_GG. The compile-time RSD
-// gates include_RSD_GS and include_RSD_GG are an enum in cosmo2D.h.
+// include_RSD_GG, include_halo_IA, use_lowrank_DD_GG (with
+// lowrank_DD_GG_nrank and lowrank_DD_GG_lmax) and
+// use_nonlinear_kaiser_GG. Only the galaxy-shear RSD gate
+// include_RSD_GS is fixed at compile time, an enum in cosmo2D.h.
 //
-// - include_HOD_GX, include_halo_IA: the setters below, whose headers
-//   say what each gate changes.
+// - include_HOD_GX, include_RSD_GG, include_halo_IA: the setters below,
+//   whose headers say what each gate changes.
 //
 // - use_lowrank_DD_GG: the low-rank non-Limber gg engine (default off:
 //   the FKEM path, bit for bit). Method and setter are in
@@ -212,12 +213,52 @@ void set_include_HOD_GX(const int flag)
   }
 }
 
+// ---------------------------------------------------------------------------
+// Runtime switch of include_RSD_GG (cosmo2D_interface.cpp
+// init_include_RSD_GG; the standalone Python package binds it under the
+// same name), 0 or 1, 1 by default.
+//
+// RSD (redshift-space distortion) is the shift of the inferred radial
+// positions by peculiar velocities. With 1, galaxy clustering carries
+// its linear (Kaiser) term, proportional to the growth rate f: the
+// W_RSD kernel of the Limber C_l^gg and the RSD row of the non-Limber
+// FKEM and low-rank engines, for the autos and the cross pairs, and so
+// also in w(theta). With 0 those terms are zero. HOD galaxies never
+// carry them.
+//
+// Galaxy-galaxy lensing is not changed: its gate include_RSD_GS stays
+// the compile-time 0 of cosmo2D.h.
+//
+// Cache keys: w_gg_tomo and C_gg_tomo_limber store the flag in their
+// keys, so a flip rebuilds them on the next read. The cross-pair stash
+// of nonlimber/cosmo2D_nonlimber.c stores it too, and
+// C_gg_cross_tomo_ells refuses corrections made under the other value.
+// Ntable.random is not changed, so the shear and galaxy-shear tables
+// stay valid.
+//
+// Side effects: sets the global include_RSD_GG. An invalid flag, or
+// flag = 0 with use_nonlinear_kaiser_GG on (the one-loop velocity rows
+// need the RSD row), ends the process with exit(1).
+//
+// The reverse order is refused too: set_nonlinear_kaiser_GG
+// (nonlimber/cosmo2D_nonlimber.c) refuses flag = 1 while this gate is
+// 0. A nonzero alpha_2 or A_sel needs the gate at 1 as well:
+// has_alpha2_galaxies and has_selection_galaxies (below) stop the
+// process otherwise.
+// Thread safety: call outside parallel regions.
+//
+// Parameters:
+//   flag - 1 (clustering with RSD) or 0 (clustering without RSD)
+// ---------------------------------------------------------------------------
 void set_include_RSD_GG(const int flag)
 {
   if (0 != flag && 1 != flag) {
     log_fatal("invalid include_RSD_GG = %d (0 or 1)", flag);
     exit(1);
   }
+  // the reverse order of the include_RSD_GG = 1 check in
+  // set_nonlinear_kaiser_GG (nonlimber/cosmo2D_nonlimber.c): the
+  // incompatibility is refused whichever flag arrives second
   if (0 == flag && 1 == use_nonlinear_kaiser_GG) {
     log_fatal("include_RSD_GG = 0 requires use_nonlinear_kaiser_GG = 0");
     exit(1);
@@ -435,8 +476,9 @@ int has_b2_galaxies(void) {
 // separable one again, so the split still cancels at high l.
 //
 // The term multiplies the RSD row, so it exists only where that row
-// does. With HOD galaxies (no RSD row), or the RSD gate off, a nonzero
-// alpha_2 would vanish without a trace: that combination is fatal.
+// does. With HOD galaxies (no RSD row), or the RSD gate include_RSD_GG
+// at 0 (set_include_RSD_GG), a nonzero alpha_2 would vanish without a
+// trace: that combination is fatal.
 //
 // Returns:
 //   1 if at least one bin has alpha_2 != 0, 0 otherwise
@@ -480,11 +522,12 @@ int has_alpha2_galaxies(void) {
 // linear-bias term of the factorized P_g and the DD references), the
 // one-loop terms on b1.
 //
-// The term needs the RSD row: with HOD galaxies or the RSD gate off it
-// would vanish without a trace, so that combination is fatal. The
-// one-loop velocity rows (use_nonlinear_kaiser_GG) and the alpha_2
-// counterterm read the same two rows; carrying A_sel into them is not
-// part of this model, so a nonzero A_sel with either is fatal too.
+// The term needs the RSD row: with HOD galaxies or the RSD gate
+// include_RSD_GG at 0 it would vanish without a trace, so that
+// combination is fatal. The one-loop velocity rows
+// (use_nonlinear_kaiser_GG) and the alpha_2 counterterm read the same
+// two rows; carrying A_sel into them is not part of this model, so a
+// nonzero A_sel with either is fatal too.
 //
 // Returns:
 //   1 if at least one bin has A_sel != 0, 0 otherwise
@@ -1772,9 +1815,10 @@ double w_gammat_tomo(
 //     Ntable.random, nuisance.random_galaxy_bias, redshift.random_shear
 //     (with magnification the source n(z), capped at z = 0.01, sets the
 //     lens range), NSIZE,
-//     include_HOD_GX, the limber flag, the packed low-rank DD and
-//     nonlinear Kaiser settings (flag, nrank, lmax; Kaiser flag) and the
-//     early-exit tolerance nonlimber_tolerance_gg().
+//     include_HOD_GX, the limber flag, the packed low-rank DD,
+//     nonlinear Kaiser and clustering RSD settings (flag, nrank, lmax;
+//     Kaiser flag; include_RSD_GG) and the early-exit tolerance
+//     nonlimber_tolerance_gg().
 //
 // The flags and the tolerance are part of the key so that one process
 // can switch between the paths and get each bitwise back (the projects'
@@ -1807,8 +1851,9 @@ double w_gg_tomo(
   static int cache_limber = -1; // limber flag the cached w_vec was built with
   static uint64_t cache_ggdd = UINT64_MAX; // low-rank DD settings the cached
                                 // w_vec was built with, packed flag/nrank/
-                                // lmax (see below); the all-ones sentinel
-                                // never equals a packed value
+                                // lmax with the Kaiser and RSD flags (see
+                                // below); the all-ones sentinel never
+                                // equals a packed value
   static double cache_tol = -1.0; // early-exit tolerance the cached w_vec
                                   // was built with (-1 = none yet; a valid
                                   // tolerance is >= 0)
@@ -1956,7 +2001,9 @@ double w_gg_tomo(
   // packing would alias settings - (nrank 9, lmax 1000) and (nrank 8,
   // lmax 2000) pack identically - and silently serve an out-of-date data
   // vector. lmax < 2^24 and nrank < 2^16 can never cross their fields;
-  // the nonlinear Kaiser flag takes its own bit above them.
+  // the nonlinear Kaiser flag (bit 48) and the clustering RSD gate
+  // include_RSD_GG (bit 56) take their own bits above them, so a flip of
+  // either also rebuilds w_vec.
   const uint64_t ggdd = ((uint64_t) include_RSD_GG << 56) |
                         ((uint64_t) use_nonlinear_kaiser_GG << 48) |
                         ((uint64_t) use_lowrank_DD_GG << 40) |
@@ -6907,9 +6954,13 @@ static struct {
 //     the lens bin count redshift.clustering_nbin changes;
 //   - values: cosmology.random, nuisance.random_photoz_clustering,
 //     redshift.random_clustering, Ntable.random,
-//     nuisance.random_galaxy_bias, include_HOD_GX, redshift.random_shear
-//     (with magnification the source n(z), capped at z = 0.01, sets the
-//     lens range) and redshift.clustering_nbin.
+//     nuisance.random_galaxy_bias, include_HOD_GX, include_RSD_GG,
+//     redshift.random_shear (with magnification the source n(z), capped
+//     at z = 0.01, sets the lens range) and redshift.clustering_nbin.
+//
+// The RSD gate is a key by value, not through Ntable.random: a flip
+// rebuilds this table (and so the gg_ view of C_gg_tomo_limber_fill)
+// while the shear and galaxy-shear tables stay valid.
 //
 // Parameters:
 //   l  - multipole moment (continuous; outside the grid the lookup warns
@@ -6930,7 +6981,7 @@ double C_gg_tomo_limber(
   static uint64_t cache[MAX_SIZE_ARRAYS];
   static int cached_hm[4] = {-1, -1, -1, -1};
   static double** table = NULL;
-  static int cache_rsd = -1;
+  static int cache_rsd = -1; // include_RSD_GG of the table (-1 = none yet)
   static int nell;
   static int NSIZE;
   static cosmo2d_log_grid grid;

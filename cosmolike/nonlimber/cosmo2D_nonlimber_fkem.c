@@ -89,7 +89,9 @@ static void halo_IA_unsupported(const char* where)
 //        fx[i][2] = (W_mag / fK / real_coverH0^2) * D   (magnification)
 //      Magnification is skipped when |bmag| <= 1e-12 in every bin.
 //      The RSD component is zero unless include_RSD_GG = 1 and the HOD is
-//      off, the gate of the Limber terms it is paired with.
+//      off, the gate of the Limber terms it is paired with. The runtime
+//      switch is set by set_include_RSD_GG (cosmo2D.c); with the
+//      component zero its transforms are skipped (the activity mask).
 //      A nonzero selection coefficient turns b1 into b1 - A_sel/3 and f
 //      into f + A_sel (has_selection_galaxies).
 //      All three are nonzero on the Limber integration range of the lens
@@ -487,6 +489,11 @@ static double** C_cl_tomo_core(
 
   // The loop rows have no magnification slot. Inactive slot 2 must also
   // be marked for ordinary rows, since SIZE2 always includes it.
+  //
+  // The RSD slot 1 follows the rsd gate above. With it off, the kernel
+  // fx[i][1] is zero, so p1 and p2 skip its transforms and store zeros
+  // in place of the FFTs of a zero kernel. The loop rows exist only
+  // with rsd on (nlk), so their slot 1 stays active.
   int** active = (int**) malloc2d_int(SIZE1, SIZE2);
   for (int i=0; i<SIZE1; i++) {
     active[i][0] = 1;
@@ -2055,6 +2062,8 @@ static double** C_cl_tomo_fkem_pairs_core(
 
   // The loop rows have no magnification slot. Ordinary rows skip it when
   // the existing bmag threshold declares the contribution inactive.
+  // The RSD slot 1 follows rsd, as in C_cl_tomo_core: with the gate off
+  // its kernel is zero and the transforms store zeros without an FFT.
   int** active = (int**) malloc2d_int(SIZE1, SIZE2);
   for (int i=0; i<SIZE1; i++) {
     active[i][0] = 1;

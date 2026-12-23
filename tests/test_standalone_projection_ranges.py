@@ -1,4 +1,9 @@
-"""Exercise projection boundaries with small, smooth input tables."""
+"""Exercise projection boundaries with small, smooth input tables.
+
+The last tests check the redshift-space distortion (RSD) switch of galaxy
+clustering. Run as a script, this file is the child process of the first
+of them (the block at the end).
+"""
 
 from pathlib import Path
 import subprocess
@@ -552,6 +557,23 @@ def test_fftlog_padding_follows_the_convolution_grid():
 
 
 def _rsd_samples(mode):
+    """Set up a small clustering model on the path that mode names.
+
+    The model has two overlapping lens bins with the cross pair (0, 1),
+    one source bin, linear bias (b1 = 1.4 and 1.6), no magnification and
+    the analytic tables of cosmology_tables. The non-Limber cap is 32.
+    mode selects the clustering path:
+
+    - "limber": init_adopt_limber_gg(1), so w_gg_tomo and C_gg_cross_tomo
+      use Limber at every multipole;
+    - "fkem": init_adopt_limber_gg(0) with the FKEM split below the cap;
+    - "svd": init_adopt_limber_gg(0) with the low-rank engine (rank 5,
+      its own cap 32).
+
+    C_gg_tomo does not read init_adopt_limber_gg: it adds its non-Limber
+    correction below the cap in every mode. cl.initialize restores the
+    RSD switch to 1, which the first assert checks.
+    """
     cl.initialize(n_threads=1)
     assert raw.get_include_RSD_GG() == 1
     raw.init_probes(possible_probes="3x2pt")
@@ -582,6 +604,14 @@ def _rsd_samples(mode):
 
 
 def _rsd_predictions():
+    """Return the four clustering outputs that read the RSD switch.
+
+    real is w_gg_tomo [theta, lens, lens]; limber, fourier and cross are
+    [ell, lens, lens] cubes of C_gg_tomo_limber (autos), C_gg_tomo (autos
+    with the non-Limber correction) and C_gg_cross_tomo (autos and the
+    pair). Four of the five multipoles lie below the non-Limber cap 32,
+    the last one above it.
+    """
     ell = np.array([5., 9., 17., 27., 40.])
     return dict(
         real=np.array(raw.w_gg_tomo()),
@@ -593,6 +623,21 @@ def _rsd_predictions():
 
 @pytest.mark.parametrize("mode", ["limber", "fkem", "svd"])
 def test_gg_rsd_toggle_matches_fresh_process(mode, tmp_path):
+    """Each value of the RSD switch, set in one process, matches a new process.
+
+    This process sets 1, then 0, then 1 again and records the outputs
+    after each call. A child interpreter, which runs this file as a
+    script (the block at the end), sets the same model up with one value
+    from the start. Each recorded output must equal the child's output
+    bit for bit, so no table built for the other value can survive a
+    flip. The two values must also give different outputs, the cross
+    pair included, so the switch reaches every output.
+
+    In this package init_include_RSD_GG is a mutator: a call that succeeds
+    also marks every cached table out of date. The test therefore checks
+    the switch together with that invalidation, not the C cache keys
+    alone.
+    """
     _rsd_samples(mode)
     observed = {0: [], 1: []}
     for flag in (1, 0, 1):
@@ -602,11 +647,16 @@ def test_gg_rsd_toggle_matches_fresh_process(mode, tmp_path):
 
     for flag in (0, 1):
         output = tmp_path / f"{mode}_{flag}.npz"
+        # -I (isolated mode): the child ignores PYTHONPATH and does not
+        # add the folder of this file to sys.path, so it imports the
+        # installed package
         subprocess.run(
             [sys.executable, "-I", str(Path(__file__).resolve()),
              mode, str(flag), str(output)],
             check=True, cwd=tmp_path, timeout=180,
         )
+        # Each child output is nonempty and finite; each in-process output
+        # of the same value equals it bit for bit; the two values differ.
         with np.load(output, allow_pickle=False) as reference:
             for key, value in reference.items():
                 assert value.size and np.isfinite(value).all()
@@ -614,6 +664,9 @@ def test_gg_rsd_toggle_matches_fresh_process(mode, tmp_path):
                     np.testing.assert_array_equal(result[key], value)
                 assert not np.array_equal(observed[0][0][key], observed[1][0][key])
 
+    # The cross cube also holds the autos on its diagonal, so check the
+    # pair entry (0, 1) alone: nonzero for both values and changed by the
+    # switch.
     cross_on = observed[1][0]["cross"][:, 0, 1]
     cross_off = observed[0][0]["cross"][:, 0, 1]
     assert np.any(cross_on != 0.) and np.any(cross_off != 0.)
@@ -621,6 +674,11 @@ def test_gg_rsd_toggle_matches_fresh_process(mode, tmp_path):
 
 
 def test_gg_rsd_validation_and_initial_setup_reset():
+    """A value other than 0 or 1 raises ValueError and keeps the switch.
+
+    The refused calls leave the switch at 0, the value of the last call
+    that succeeded. initial_setup then restores the default 1.
+    """
     cl.initialize(n_threads=1)
     assert raw.get_include_RSD_GG() == 1
     raw.init_include_RSD_GG(include_RSD_GG=0)
@@ -634,6 +692,9 @@ def test_gg_rsd_validation_and_initial_setup_reset():
 
 
 if __name__ == "__main__":
+    # The child process of test_gg_rsd_toggle_matches_fresh_process: set
+    # the model up for one mode, set the RSD switch once and save the four
+    # outputs of _rsd_predictions in an .npz archive.
     mode, flag, output = sys.argv[1:]
     _rsd_samples(mode)
     raw.init_include_RSD_GG(include_RSD_GG=int(flag))

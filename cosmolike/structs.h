@@ -200,7 +200,12 @@ void reset_gg_kwin_struct(void);
 extern int include_HOD_GX;          // 1 = galaxy C_l from the HOD spectra
                                     // of halo.c (Limber only); 0 =
                                     // perturbative bias (default)
-extern int include_RSD_GG;
+extern int include_RSD_GG;          // 1 = redshift-space distortion term
+                                    // in galaxy clustering, autos and
+                                    // cross pairs (default); 0 = off.
+                                    // Galaxy-shear RSD is the separate
+                                    // compile-time include_RSD_GS = 0
+                                    // of cosmo2D.h
 
 extern int include_halo_IA;         // 1 = halo-model IA (Fortuna et al.
                                     // 2021, halo_ia.c) in the Limber ss
@@ -223,6 +228,10 @@ extern int use_nonlinear_kaiser_GG; // 1 = one-loop velocity spectra in the
 // Galaxy spectra: 1 selects halo occupation distribution (HOD) spectra,
 // 0 selects perturbative galaxy bias. Set by init_include_HOD_GX.
 int get_include_HOD_GX(void);
+
+// Galaxy clustering: 1 includes the redshift-space distortion term, 0
+// leaves it out. Set by set_include_RSD_GG (cosmo2D.c), which the C++
+// init_include_RSD_GG calls; reset_cosmo2D_switches restores 1.
 int get_include_RSD_GG(void);
 
 // Intrinsic alignments: 1 includes the halo-model term in shear and
@@ -259,11 +268,12 @@ const int* get_gg_cross_bins_i(void);
 // belong to the core and remain valid as long as the selection is unchanged.
 const int* get_gg_cross_bins_j(void);
 
-// Restore perturbative galaxy bias, disable halo intrinsic alignments,
-// select FKEM and linear Kaiser, and restore the optional low-rank
-// rank and multipole cap. This reset changes only projection settings;
-// the enclosing setup refreshes the cache keys. Call serially outside
-// OpenMP regions.
+// Restore perturbative galaxy bias, the redshift-space distortion term
+// of galaxy clustering (include_RSD_GG = 1), disable halo intrinsic
+// alignments, select FKEM and linear Kaiser, and restore the optional
+// low-rank rank and multipole cap. This reset changes only projection
+// settings; the enclosing setup refreshes the cache keys. Call serially
+// outside OpenMP regions.
 void reset_cosmo2D_switches(void);
 
 // Slots of every [min, max] range array (limits.halo_m[], limits.k_cH0[],

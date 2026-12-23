@@ -222,6 +222,38 @@ void init_adopt_limber_gg(const int adopt_limber_gg)
   return;
 }
 
+// ---------------------------------------------------------------------------
+// Switch the redshift-space distortion (RSD) term of galaxy clustering,
+// writing the C global include_RSD_GG through set_include_RSD_GG
+// (cosmo2D.c):
+//   - 1 = the linear Kaiser term, proportional to the growth rate f, in
+//     every clustering spectrum (Limber and non-Limber, autos and cross
+//     pairs) and in w(theta) (w_gg_tomo); the initial_setup default;
+//   - 0 = galaxy clustering without RSD.
+//
+// Galaxy-galaxy lensing keeps its own gate, include_RSD_GS, the
+// compile-time 0 of cosmo2D.h: this switch never adds RSD to C_l^gs.
+//
+// No cache key is bumped here, and Ntable.random is kept: w_gg_tomo,
+// C_gg_tomo_limber and the Fourier cross-pair stash key on the flag
+// itself, so the shear and galaxy-shear tables are not rebuilt.
+//
+// Validation: the value must be 0 or 1, and 0 needs
+// use_nonlinear_kaiser_GG = 0, because the one-loop velocity rows sit on
+// the RSD row; otherwise critical() + exit(1). set_nonlinear_kaiser_GG
+// refuses the opposite order. A nonzero alpha_2 or A_sel with the switch
+// at 0 also stays fatal (has_alpha2_galaxies, has_selection_galaxies in
+// cosmo2D.c).
+//
+// The parameter has the name of the C global: inside the body the name
+// means the parameter, and set_include_RSD_GG writes the global.
+//
+// Parameters:
+//   include_RSD_GG - 1 = clustering with RSD, 0 = without
+//
+// Returns:
+//   void
+// ---------------------------------------------------------------------------
 void init_include_RSD_GG(const int include_RSD_GG)
 {
   static constexpr std::string_view fname = "init_include_RSD_GG"sv;

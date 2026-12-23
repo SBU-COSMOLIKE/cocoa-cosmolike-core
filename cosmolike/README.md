@@ -204,6 +204,25 @@ counts because lensing changes apparent flux and area. Redshift-space
 distortions describe the effect of peculiar velocities on inferred radial
 positions. Their weights and inclusion depend on the observable and model.
 
+Galaxy clustering includes the linear redshift-space term (the Kaiser
+term, proportional to the growth rate $`f`$) by default, in the Limber
+and non-Limber spectra, for the auto spectra and the cross pairs, and in
+$`w(\theta)`$. Halo-occupation galaxies have no such term. The switch
+`include_RSD_GG` of [structs.c](structs.c) turns it off (0) or on (1):
+
+- the C setter is `set_include_RSD_GG` in [cosmo2D.c](cosmo2D.c), the
+  C++ setter `init_include_RSD_GG` in
+  [cosmo2D_interface.cpp](cosmo2D_interface.cpp);
+- the [standalone Python package](../STANDALONE.md) binds
+  `init_include_RSD_GG` and `get_include_RSD_GG`;
+- `initial_setup` restores 1.
+
+The switch never adds the term to galaxy–galaxy lensing: its gate
+`include_RSD_GS` is fixed at 0 when the code is compiled
+([cosmo2D.h](cosmo2D.h)). The C and C++ setters keep the shear and
+galaxy–shear tables: the clustering caches store the switch in their
+keys and rebuild after a change.
+
 ### Reconstructing n(z) from histograms
 
 **Akima interpolation** is a local cubic interpolation: the slope at each
@@ -647,7 +666,8 @@ returns that value. The term enters the clustering spectra only
 only data-vector spectra with a redshift-space row.
 
 A nonzero $`\alpha_2`$ stops the run with an error where that row is
-missing (halo-occupation galaxies). The covariance code in
+missing (halo-occupation galaxies, or the clustering switch
+`include_RSD_GG` at 0). The covariance code in
 [covariances/](covariances/README.md) also stops when $`\alpha_2\neq0`$
 and its redshift-space term is on, because its spectra omit the
 counterterm.
@@ -672,8 +692,8 @@ cross pairs, in every engine.
 A nonzero $`A_{\rm sel}`$ stops the run with an error in the paths that
 do not model it (the galaxy–galaxy-lensing, CMB-lensing–galaxy and
 cluster–galaxy spectra and the covariance), with halo-occupation
-galaxies, with the nonlinear Kaiser terms below and with a nonzero
-$`\alpha_2`$.
+galaxies, with the clustering switch `include_RSD_GG` at 0, with the
+nonlinear Kaiser terms below and with a nonzero $`\alpha_2`$.
 
 **Non-Limber engines for thin bins.** The standard non-Limber split of
 [Fang et al.](https://arxiv.org/abs/1911.11947) (FKEM, after its authors
@@ -777,6 +797,11 @@ Both engines refuse halo-occupation galaxies: the thin-bin machinery
 models perturbative galaxies only. The nonlinear Kaiser flag refuses
 them too, for the same reason.
 
+The loop rows correct the redshift-space rows, so the flag also needs
+the clustering switch `include_RSD_GG` at 1. The refusal works in both
+orders: `set_nonlinear_kaiser_GG(1)` stops while the switch is 0, and
+`set_include_RSD_GG(0)` stops while the flag is 1.
+
 ## Shared numerical support
 
 Table 6 lists the shared numerical sources.
@@ -826,7 +851,7 @@ so the C tables that depend on it rebuild ([cache ownership](#ownership)).
 | [generic_interface.cpp](generic_interface.cpp), [header](generic_interface.hpp) | The model setup (`initial_setup`, `validate_accuracy_boost`, the angular binning, the probe choice and the survey), the shear-calibration setter, the point-mass term, and the measurement side: the data-vector layout, the 3x2pt blocks, the supplied mask, data and text or packed `.npy` covariance (`IP`), $`\chi^2`$ and the baryon principal components. Its header includes every physics interface below. |
 | [basics_interface.cpp](basics_interface.cpp), [header](basics_interface.hpp) | Helpers shared by every interface source: the table reader `read_table`, the cache-key generator `RandomNumber`, the guard that runs linear algebra on one thread, floating-point comparison and the shared log messages. |
 | [cosmo3D_interface.cpp](cosmo3D_interface.cpp), [header](cosmo3D_interface.hpp) | Cosmological parameters, distances, growth, the linear, cold-matter (cb) and nonlinear power spectra, and the linear run mode. |
-| [cosmo2D_interface.cpp](cosmo2D_interface.cpp), [header](cosmo2D_interface.hpp) | The Limber or non-Limber choice of clustering and galaxy–galaxy lensing (`init_adopt_limber_gg`, `init_adopt_limber_gs`) and the multipole and projection grids. |
+| [cosmo2D_interface.cpp](cosmo2D_interface.cpp), [header](cosmo2D_interface.hpp) | The Limber or non-Limber choice of clustering and galaxy–galaxy lensing (`init_adopt_limber_gg`, `init_adopt_limber_gs`), the redshift-space switch of clustering (`init_include_RSD_GG`) and the multipole and projection grids. |
 | [pt_cfastpt_interface.cpp](pt_cfastpt_interface.cpp), [header](pt_cfastpt_interface.hpp) | The C-FAST-PT grids and their refinement, and the Python FAST-PT tables (`set_IA_PS`, `set_bias_PS`). |
 | [bias_interface.cpp](bias_interface.cpp), [header](bias_interface.hpp) | The galaxy-bias model (`init_bias`), the halo-occupation switch (`init_include_HOD_GX`) and the bias nuisance setters, including magnification, the counterterm $`\alpha_2`$ and the selection $`A_\mathrm{sel}`$. |
 | [IA_interface.cpp](IA_interface.cpp), [header](IA_interface.hpp) | The intrinsic-alignment model and its FAST-PT route (`init_IA_fastpt`, Python name `init_IA`), the alignment amplitudes (`set_nuisance_IA`), and the halo-model alignment switch. |

@@ -841,9 +841,10 @@ void reset_Ntable_struct(void)
 // the current FKEM multipole cap and the measured cross-bin pair list,
 // without depending on the core struct layout.
 // ---------------------------------------------------------------------------
-// Galaxy bias and the optional halo intrinsic-alignment model.
+// Galaxy bias, the redshift-space distortion (RSD) term of galaxy
+// clustering and the optional halo intrinsic-alignment model.
 int include_HOD_GX = 0; // 0 or 1
-int include_RSD_GG = 1;
+int include_RSD_GG = 1; // 0 or 1; set_include_RSD_GG (cosmo2D.c)
 int include_halo_IA = 0; // 0 or 1
 
 // Non-Limber clustering engine, rank and multipole cap.
@@ -867,6 +868,7 @@ int get_include_HOD_GX(void)
   return include_HOD_GX;
 }
 
+// Report the galaxy clustering RSD switch installed by set_include_RSD_GG.
 int get_include_RSD_GG(void)
 {
   return include_RSD_GG;
@@ -958,8 +960,9 @@ void reset_gg_cross_pairs(void)
 
 // ---------------------------------------------------------------------------
 // Restore the default two-point projection switches: perturbative
-// galaxy bias, no halo-model IA, the standard FKEM non-Limber engine
-// and linear Kaiser redshift-space distortions. Also restore the
+// galaxy bias, the redshift-space distortion term in galaxy clustering
+// (include_RSD_GG = 1), no halo-model IA, the standard FKEM non-Limber
+// engine and linear Kaiser redshift-space distortions. Also restore the
 // rank and multipole cap for the optional low-rank GG path.
 // Call serially outside OpenMP.
 // ---------------------------------------------------------------------------

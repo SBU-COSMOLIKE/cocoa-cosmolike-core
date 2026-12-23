@@ -1076,7 +1076,13 @@ void cfftlog_ells_p2(
 // Runtime switch of the nonlinear Kaiser terms (Python name
 // init_nonlinear_kaiser_gg; yaml key nonlinear_kaiser). w_gg_tomo keys
 // its cache on the flag, so one process can flip it and get each vector
-// back bitwise. flag = 1 refuses include_HOD_GX = 1 (no RSD rows there).
+// back bitwise. flag = 1 refuses include_HOD_GX = 1 (no RSD rows there)
+// and include_RSD_GG = 0 (the RSD row is switched off); each refusal
+// ends the process with exit(1).
+//
+// The loop rows correct the RSD row, so they need it. set_include_RSD_GG
+// (cosmo2D.c) refuses the reverse order: include_RSD_GG = 0 while this
+// flag is 1.
 // ---------------------------------------------------------------------------
 void set_nonlinear_kaiser_GG(const int flag)
 {
@@ -1461,7 +1467,8 @@ void cfftlog_ells_p2_lowrank(
 // the stash consumed once. The keys (nonces, sizes, flags) plus the
 // fresh flag reject the mismatches they record - a changed cosmology,
 // table set, pair count, band count, window setting, Kaiser flag,
-// galaxy bias, lens photo-z, lens or source n(z), or low-rank setting.
+// galaxy bias, lens photo-z, lens or source n(z), low-rank setting, or
+// clustering RSD gate.
 // With magnification, the source lower edge enters amax_lens. Store the
 // band centers too, since the corrections are interpolated at those ells.
 //
@@ -1472,7 +1479,7 @@ void cfftlog_ells_p2_lowrank(
 //   [3]  nell                        [10] lowrank_DD_GG_lmax
 //   [4]  gg_kwin.nonce (window)      [11] lowrank_DD_GG_nrank
 //   [5]  use_nonlinear_kaiser_GG      [12] redshift.random_shear
-//   [6]  nuisance.random_galaxy_bias
+//   [6]  nuisance.random_galaxy_bias  [13] include_RSD_GG
 static double** ggx_stash = NULL;   // npairs rows of corrections, then ells
 static uint64_t ggx_stash_key[14];   // the keys above
 static int ggx_stash_fresh = 0;     // 1 = filled and not yet consumed

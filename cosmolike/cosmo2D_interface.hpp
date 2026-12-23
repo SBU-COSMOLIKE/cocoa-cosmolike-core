@@ -3,9 +3,10 @@
 // ---------------------------------------------------------------------------
 // cosmo2D_interface: the setters of the angular projections (cosmo2D.c)
 // ---------------------------------------------------------------------------
-// Multipole grids, the Limber or non-Limber choice of gs and gg, and the
-// cosmo2D step of the accuracy boost. generic_interface.hpp includes this
-// header; the bodies, with full headers, are in cosmo2D_interface.cpp.
+// Multipole grids, the Limber or non-Limber choice of gs and gg, the RSD
+// switch of gg and the cosmo2D step of the accuracy boost.
+// generic_interface.hpp includes this header; the bodies, with full
+// headers, are in cosmo2D_interface.cpp.
 // ---------------------------------------------------------------------------
 
 namespace cosmolike_interface
@@ -34,6 +35,11 @@ void init_adopt_limber_gs(
 void init_adopt_limber_gg(
     const int adopt_limber_gg
   );
+
+// include_RSD_GG (structs.h): 1 = the redshift-space distortion term in
+// galaxy clustering, autos and cross pairs (default); 0 = without it.
+// Galaxy-shear RSD stays off either way. Ends the process for any other
+// value, or for 0 while the nonlinear Kaiser rows are on.
 void init_include_RSD_GG(const int include_RSD_GG);
 
 // Step 2 of the init_accuracy_boost binding: check the boost and the

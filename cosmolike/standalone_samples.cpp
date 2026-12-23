@@ -147,13 +147,29 @@ void bind_sampling(py::module_& target)
 
   m.mutate("init_adopt_limber_gg", [](int x) { init_adopt_limber_gg(toggle(x)); },
         arg("adopt_limber_gg"));
+  // The redshift-space distortion (RSD) term of galaxy clustering, in
+  // every clustering spectrum, autos and cross pairs: 1 keeps it (the
+  // value initial_setup restores), 0 removes it. Galaxy-shear spectra
+  // never carry it.
+  //
+  // toggle and require raise ValueError before the native setter could
+  // end the process: for a value other than 0 or 1, and for 0 while the
+  // nonlinear Kaiser rows are on. The standalone wheel binds no nonlinear
+  // Kaiser setter, so that flag keeps its initial_setup value 0 here.
+  //
+  // As a mutator, a call that succeeds also marks every cached table out
+  // of date (invalidate_tables). The C setter alone keeps Ntable.random:
+  // there, only the three clustering caches that store the switch in
+  // their keys rebuild.
   m.mutate("init_include_RSD_GG", [](int x) {
     x = toggle(x);
     require(x || !get_use_nonlinear_kaiser_GG(),
             "Disable nonlinear Kaiser gg before disabling gg RSD");
     init_include_RSD_GG(x);
-  }, arg("include_RSD_GG"));
-  m.def("get_include_RSD_GG", &get_include_RSD_GG);
+  }, arg("include_RSD_GG"),
+     "Galaxy clustering RSD (autos and cross pairs): 1 (default) or 0.");
+  m.def("get_include_RSD_GG", &get_include_RSD_GG,
+        "Return the galaxy clustering RSD switch, 1 (default) or 0.");
   m.mutate("init_adopt_limber_gs", [](int x) { init_adopt_limber_gs(toggle(x)); },
         arg("adopt_limber_gs"));
   m.mutate("init_nonlimber_zmax", [](double z) {

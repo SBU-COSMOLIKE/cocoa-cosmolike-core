@@ -428,6 +428,22 @@ linear bias only: they raise `ValueError` if a lens bin carries a
 nonzero b2, bK or alpha2, b2 derived from b1, a nonzero free bs2 or a
 nonzero per-bin b3.
 
+Galaxy clustering includes redshift-space distortions (RSD) by default.
+This is the linear Kaiser term: galaxies fall toward overdense regions,
+and this motion shifts their observed redshifts. The term enters
+`raw.w_gg_tomo`, `raw.C_gg_tomo_limber`, `raw.C_gg_tomo` and
+`raw.C_gg_cross_tomo`, for the auto spectra and the cross pairs.
+
+- `raw.init_include_RSD_GG(include_RSD_GG=0)` removes the term, and
+  `include_RSD_GG=1` puts it back. Another value raises `ValueError`
+  and keeps the switch.
+- `raw.get_include_RSD_GG()` returns the current value.
+- `cl.initialize` restores 1.
+
+The switch never adds RSD to the galaxy–shear functions, which have
+none. The covariance functions do not read the switch: their Gaussian
+spectra take their own `include_rsd` argument.
+
 One Python process has one active two-point configuration. Keep setters
 and calculations sequential within a process. Use OpenMP inside a calculation
 and separate processes for concurrent cosmologies. Returned notebook arrays
@@ -1023,6 +1039,7 @@ env -u ROOTDIR -u PYTHONPATH python -I -m pytest --import-mode=importlib -q "$su
 ```
 
 The suite checks both native import orders in separate interpreters, invalid
-inputs, sample ownership, non-Limber clustering, TATT, halo and 3PCF
-diagnostics, and positive-definite Gaussian and full Fisher forecasts. The
-smaller multipole interval in the smoke tests is confined to this suite.
+inputs, sample ownership, non-Limber clustering and its RSD switch, TATT,
+halo and 3PCF diagnostics, and positive-definite Gaussian and full Fisher
+forecasts. The smaller multipole interval in the smoke tests is confined
+to this suite.

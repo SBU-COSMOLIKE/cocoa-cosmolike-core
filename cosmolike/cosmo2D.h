@@ -157,6 +157,10 @@ double C_gg_tomo_limber(
 
 // Set the HOD gate. Its reader lives in structs.c.
 void set_include_HOD_GX(const int flag);
+
+// Set the redshift-space distortion gate of galaxy clustering, 0 or 1
+// (1 by default). Its reader lives in structs.c. Ends the process for
+// any other value, or for 0 while use_nonlinear_kaiser_GG = 1.
 void set_include_RSD_GG(const int flag);
 
 // Set the halo-model IA gate. Its reader lives in structs.c.
@@ -408,13 +412,16 @@ void C_gg_tomo_limber_nointerp_batch(
 // Projection helpers shared by the C engines.
 #ifndef __cplusplus
 #include "cosmolike/structs.h"
-// Compile-time RSD gates (0 or 1) of the galaxy engines:
-// - include_RSD_GS adds the W_RSD (redshift-space distortion) kernel to
-//   the Limber gs integrand and gates the RSD row of the non-Limber
-//   C_gs_tomo (nonlimber/cosmo2D_nonlimber_fkem.c).
-// - include_RSD_GG is the same gate for the Limber C_gg and the RSD row
-//   of the non-Limber C_cl_tomo; the FKEM pair cancels at high l only
-//   when both carry the term.
+// The RSD (redshift-space distortion) gates of the galaxy engines, 0
+// or 1:
+// - include_RSD_GS, fixed at compile time by the enum below, adds the
+//   W_RSD kernel to the Limber gs integrand and gates the RSD row of
+//   the non-Limber C_gs_tomo (nonlimber/cosmo2D_nonlimber_fkem.c).
+// - include_RSD_GG is the runtime gate of galaxy clustering (structs.h,
+//   set_include_RSD_GG). It gates the Limber C_gg and the RSD row of
+//   the non-Limber clustering engines together; the FKEM pair cancels
+//   at high l only when both carry the term. It never changes
+//   include_RSD_GS.
 enum { include_RSD_GS = 0 };
 // 1.0 when a mode passes the window, 0.0 when the step removes it.
 // The engines measure k in units of H0/c (k times c/H0); the thresholds
@@ -429,12 +436,13 @@ static inline double gg_kwin_pass(
 }
 
 // 1 if any lens bin has a nonzero redshift-space counterterm alpha_2,
-// 0 otherwise; fatal without the RSD row of the galaxy kernel.
+// 0 otherwise; fatal without the RSD row of the galaxy kernel
+// (include_RSD_GG = 0 or HOD galaxies).
 int has_alpha2_galaxies(void);
 
 // 1 if any lens bin has a nonzero selection coefficient A_sel, 0
-// otherwise; fatal without the RSD row, or with the nonlinear Kaiser
-// rows or alpha_2.
+// otherwise; fatal without the RSD row (include_RSD_GG = 0 or HOD
+// galaxies), or with the nonlinear Kaiser rows or alpha_2.
 int has_selection_galaxies(void);
 
 // The cached Gauss-Legendre rule of every gg pair panel. Call outside
