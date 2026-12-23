@@ -1,25 +1,33 @@
-"""Shared physics setup and the last step of each synthetic survey.
+"""Command line, final checks and archive of each synthetic survey script.
 
 How to read this module
 -----------------------
 Read the survey script first. Each script builds its forecast in a
-function compute(threads, *, debug=None) and passes that function to
-run_example, which owns the command line, the final checks, the archive
-and the figures. Come here to see:
+function compute(threads, *, debug=None, settings="mcmc") and passes
+that function to run_example, which owns the command line, the final
+checks, the archive and the figures; des_3pcf.py takes no settings.
+The three optical scripts (lsst_y1_3x2pt.py, roman_real_3x2pt.py and
+roman_fourier_3x2pt.py) keep a short compute(): it calls covariance of
+cosmolike_notebook_utils/_synthetic_optical.py, which holds their survey
+inputs, the mean, the covariance, the scale cuts and the optical Fisher
+forecast. This module imports the first three items below from
+_synthetic_optical.py, and the DES scripts import them from here. Come
+here to see:
   - COSMOLOGY, MCMC_COSMOLOGY and TAU: the fiducial parameters of the
     covariance and of the likelihood mean;
-  - covariance_camb_parameters and mcmc_camb_parameters: the keywords
-    that a script passes to cl.run_camb for the covariance and for the
-    mean;
-  - initialize_optical and set_optical_nuisance: the native survey and
-    the nuisance values of the optical covariance;
+  - MeanSettings, resolve_settings, initialize_mean, mean_parameters and
+    mean_metadata: the named setting of the mean, its native controls,
+    its cl.run_camb keywords and its flat mean_* archive fields;
+  - covariance_camb_parameters: the cl.run_camb keywords of the
+    covariance;
   - Y3_LENS_DENSITY, Y3_SOURCE_DENSITY and Y3_SIGMA_E: the shared noise
     inputs of the two DES Y3-like scripts (CMB lensing and aperture mass);
   - apply_mask: one scale cut applied to the vector and both matrix axes;
   - add_debug_argument, debug_archive, record_comparison and save_debug:
     the optional --debug archive of CAMB tables and comparisons;
-  - run_example: parse the options, compute or reload a forecast, check
-    it, then save the archive and draw the figures.
+  - run_example: parse the options, compute or reload a forecast, add
+    the optional Fisher forecast of _forecast.py, check the result,
+    then save the archive and draw the figures.
 
 Two model installations. In the six survey scripts with a covariance, the
 mean and the covariance are separate calculations, each with its own
@@ -35,7 +43,9 @@ cosmology and CAMB sampling. Each installation takes the same short path:
   5. set the nuisance parameters and read the observables.
 The second installation replaces the first one, so a script reads all
 the observables of the mean before it starts the covariance. The CMB
-script keeps the survey of the mean and repeats steps 2 to 4 only.
+script also installs its survey again for the covariance, with the
+covariance's own native controls; both of its CAMB runs use the same
+cosmology.
 des_3pcf.py has no covariance: it hands its one CAMB run to a native
 three-point model that owns its tables.
 
@@ -326,10 +336,16 @@ def run_example(
     Command-line options: --threads N (default 4), --output FILE.npz for
     a new archive or --from-npz FILE.npz to redraw a saved one (not
     both), --plots DIRECTORY with --plot-format png or pdf, and --debug
-    [FILE.npz] (add_debug_argument). Every option is checked before the
-    calculation. Then the steps are:
-      1. compute(threads), or compute(threads, debug=dictionary) with
-         --debug, or the arrays of --from-npz;
+    [FILE.npz] (add_debug_argument). Every script but DES 3PCF also
+    takes --settings mcmc, post or fisher, the named setting of the
+    mean; every script but DES 3PCF and DES 4x2pt + N also takes
+    --fisher. --from-npz refuses both. Every option is checked before
+    the calculation. Then the steps are:
+      1. compute(threads, debug=debug, settings=name), with debug None
+         unless --debug is given and name "mcmc" unless --settings is
+         given (DES 3PCF: compute(threads, debug=debug)); with --fisher,
+         the dictionary of _forecast.forecast is added to the result.
+         --from-npz reads the saved arrays instead;
       2. checks of the result: one signal, mask and probe entry per
          measurement, a mask keeping at least one entry, finite signals
          and, except for DES 3PCF, a finite symmetric covariance whose

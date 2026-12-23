@@ -1,19 +1,21 @@
 """LSST Y1-like real-space 3x2pt with separate lens and source samples.
 
-compute() shows the stages in order:
-  1. survey_inputs: five lens and five source bins and the values of
-     the project's evaluation point; 26 angular bins from 2.5 to 900
-     arcminutes;
-  2. the mean at the MCMC settings (_optical.REAL_SPACE): reset the
-     native model, run CAMB, install the run with cl.set_cosmology and
-     read xi+, xi-, gamma_t and w;
+compute() calls covariance("lssty1", ...) of
+cosmolike_notebook_utils/_synthetic_optical.py, which runs these stages:
+  1. lssty1_inputs (imported here as survey_inputs): five lens and five
+     source bins and the values of the project's evaluation point; 26
+     angular bins from 2.5 to 900 arcminutes;
+  2. the mean at the named setting of --settings (mcmc by default):
+     reset the native model, run CAMB, install the run with
+     cl.set_cosmology and read xi+, xi-, gamma_t and w;
   3. the fixed covariance: a second native setup and CAMB run at the
      massless-neutrino covariance cosmology, then the Gaussian, SSC and
      cNG terms;
   4. the archive, with the mean's settings as flat mean_* scalars, and
      the LSST Y1 M1 scale cuts in mask.
---debug [FILE.npz] saves the CAMB tables of both runs (labels mean and
-covariance) in a separate archive.
+--fisher adds the optical 3x2pt Fisher forecast of _forecast.py to the
+archive. --debug [FILE.npz] saves the CAMB tables of both runs (labels
+mean and covariance) in a separate archive.
 
 Run from the repository root:
 

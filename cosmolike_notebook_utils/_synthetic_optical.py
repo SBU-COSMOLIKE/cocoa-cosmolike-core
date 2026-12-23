@@ -1,9 +1,65 @@
 """Synthetic optical samples, predictions and Fisher forecasts for standalone use.
 
+This private module serves the short functions of mock.py and the three
+optical example scripts in python/examples/ (lsst_y1_3x2pt.py,
+roman_real_3x2pt.py and roman_fourier_3x2pt.py): the survey inputs, the
+mean, the fixed covariance, the scale cuts and the optical 3x2pt Fisher
+forecast. It imports cosmolike_core only inside its functions.
+
 Start with inputs() to find the galaxy populations and angular bins.
 three_probes() evaluates the mean and covariance with separate native
 setups. covariance() applies the survey cuts. forecast() uses the same
 row order for the derivatives and both axes of the covariance.
+
+A survey is a dictionary built by lssty1_inputs or roman_survey. Its
+keys:
+  name, area      = survey label and area in square degrees;
+  sigma_e         = shape dispersion per ellipticity component;
+  lens, sources   = n(z) tables [n_z, n_bin + 1] with cell-center
+                    redshifts in column 0;
+  bias            = linear galaxy bias b1 per lens bin;
+  A1              = NLA [amplitude, redshift slope];
+  lens_density,
+  source_density  = total densities per square arcminute;
+  cov_radial      = non-Limber radial boost of the covariance;
+  zmax            = largest redshift of the covariance integrals;
+  dz_lens,
+  dz_source,
+  calibration     = optional photo-z shifts and shear calibration m per
+                    bin (zero when absent).
+theta_edges selects the space: angular bin edges in arcminutes for real
+space, or None for the Fourier bands.
+
+How to read this module
+-----------------------
+covariance(survey, settings, threads) runs three stages:
+  1. the mean, at POINT with the MeanSettings of the named setting:
+     prepare_prediction resets the native model,
+     cl.run_camb(**prediction_camb_parameters(settings)) runs CAMB,
+     cl.covariance.refine_power_tables adds pk_k_refinement log-k
+     nodes, cl.set_cosmology installs the run, and
+     prediction_observables reads the spectra or correlations;
+  2. the covariance, at COSMOLOGY: prepare_covariance resets the native
+     model, cl.run_camb with the keywords of covariance_camb_parameters
+     runs CAMB at the covariance sampling, refine_power_tables adds the
+     covariance's power_refinement, cl.set_cosmology installs the run,
+     and covariance_observables projects the Gaussian, SSC and cNG
+     terms;
+  3. package_archive joins both into the archive, and _cut_lssty1,
+     _cut_romanreal or _cut_romanfourier adds its mask.
+prediction and forecast_covariance run stage 1 or 2 in one call, and
+three_probes runs stages 1 to 3 without the mask. The record argument
+lets the example scripts save each CAMB run for --debug, between
+cl.set_cosmology and the observables.
+
+mock.py runs stage 1 alone: prepare_prediction, then its own CAMB run
+with the cosmology and nuisance values of the call.
+
+fisher(survey, settings, threads) adds forecast() to covariance():
+parameters lists the varied parameters, predictor evaluates the kept
+optical rows at the fisher setting, and the derivatives use the fixed
+covariance. The DES scripts reuse forecast() through the readers in
+python/examples/_forecast.py.
 """
 
 from dataclasses import asdict, dataclass, replace
@@ -235,8 +291,8 @@ def initialize_optical(
 ):
     """Reset the native model and install the optical survey of the covariance.
 
-    _optical.prepare_covariance calls this before the covariance CAMB
-    run. The samples are read as sample points (zmid_convention 1) with
+    prepare_covariance calls this before the covariance CAMB run. The
+    samples are read as sample points (zmid_convention 1) with
     linear interpolation (interpolation_type 1). The model is NLA with
     one power law in redshift and per-bin bias values. Both native
     Limber flags are on; the covariance helper chooses its own Gaussian
@@ -264,7 +320,7 @@ def initialize_optical(
     cl.initialize(n_threads=threads)
     raw = cl.raw
     # The survey header accepts a single rms. The covariance calculations
-    # use the per-bin dispersions and densities in the individual scripts.
+    # use the per-bin dispersions and densities of _noise_inputs.
     rms = float(np.sqrt(np.mean(np.square(sigma_e))))
     raw.init_survey_parameters(
         surveyname=name,
@@ -724,8 +780,8 @@ def prepare_covariance(
       The dictionary of cl.covariance.covariance_accuracy.
 
     Side effects:
-      Prints one progress line and calls _common.initialize_optical,
-      which clears the native model.
+      Prints one progress line and calls initialize_optical, which
+      clears the native model.
     """
     import cosmolike_core as cl
 
@@ -1014,8 +1070,9 @@ def three_probes(
 ):
     """Compose the prediction, covariance and archive in one call.
 
-    The survey scripts write these stages out in compute(); this entry
-    point runs prediction, forecast_covariance and package_archive.
+    This entry point runs prediction, forecast_covariance and
+    package_archive. covariance() calls it and then adds the survey's
+    scale-cut mask.
 
     Arguments:
       threads, survey, excluded and theta_edges as in prepare_prediction;
@@ -1208,9 +1265,9 @@ def romanreal_inputs():
     """Define the analytic sample, bias and measured lens-source pairs.
 
     Returns:
-      (survey, excluded): the Roman survey dictionary of roman_survey
-      (_optical.py), with eight linear biases, and the (lens, source) pairs,
-      counted from 0, left out of the measured gamma_t rows because their
+      (survey, excluded): the Roman survey dictionary of roman_survey,
+      with eight linear biases, and the (lens, source) pairs, counted
+      from 0, left out of the measured gamma_t rows because their
       sources sit mostly in front of the lenses.
     """
     nz = roman_sample(
@@ -1272,9 +1329,9 @@ def romanfourier_inputs():
     """Define the analytic sample, bias and measured lens-source pairs.
 
     Returns:
-      (survey, excluded): the Roman survey dictionary of roman_survey
-      (_optical.py), with eight linear biases, and the (lens, source) pairs,
-      counted from 0, left out of the measured gE rows.
+      (survey, excluded): the Roman survey dictionary of roman_survey,
+      with eight linear biases, and the (lens, source) pairs, counted
+      from 0, left out of the measured gE rows.
     """
     nz = roman_sample(
         z0=0.144,
@@ -1322,6 +1379,24 @@ def inputs(survey):
 
 
 def covariance(survey, settings, threads, *, record=None):
+    """Return the archive of one optical survey with its scale-cut mask.
+
+    Arguments:
+      survey   = "lssty1", "romanreal" or "romanfourier".
+      settings = name of the setting of the mean; the covariance keeps
+                 its own settings.
+      threads  = positive OpenMP worker count.
+      record   = optional observer that the example scripts use for
+                 --debug, or None.
+
+    Returns:
+      The dictionary of package_archive with the boolean array mask,
+      True for every measurement the survey keeps.
+
+    Side effects:
+      Resets the native model twice and leaves the covariance model
+      installed.
+    """
     sample, excluded, edges = inputs(survey)
     data, tables = three_probes(
         threads, sample, excluded, edges, settings=settings, record=record,
@@ -1332,6 +1407,12 @@ def covariance(survey, settings, threads, *, record=None):
 
 
 def fisher(survey, settings, threads):
+    """Compute the archive of covariance(), then its optical 3x2pt forecast.
+
+    Returns:
+      The fisher_* dictionary of forecast(). The archive itself is not
+      returned.
+    """
     data = covariance(survey, settings, threads)
     return forecast(_CASES[survey], data, threads)
 

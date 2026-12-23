@@ -1,9 +1,13 @@
-"""Shared physics and scale cuts for the two synthetic DES Y6-like cluster examples.
+"""Shared physics and scale cuts for the two synthetic DES Y3-like cluster examples.
+
+Both scripts model DES Y3-like data, with the fiducial and survey
+parameters of the des_cluster project's synthetic likelihood.
 
 The mean and the covariance are separate models:
   - the mean uses massive neutrinos (mnu = 0.06 eV), volume-only cluster
-    kernels, the DES Y6 scale-dependent selection correction, and galaxy
-    and cluster magnification;
+    kernels, the scale-dependent selection correction that the native
+    code names Y6 (selection_model 2), and galaxy and cluster
+    magnification;
   - the joint halo covariance uses massless neutrinos, cluster kernels
     weighted by the halo abundance, no selection correction and no
     magnification. The archive lists these omissions in
@@ -20,17 +24,20 @@ The two cluster scripts write the stages out in compute(); the
 functions here are the stages:
   1. analytic_catalogs, build_observable_layout and scale_mask: the
      samples, the common row order and the physical scale cuts;
-  2. the mean, with ClusterMeanSettings (CLUSTER_4X2PT or CLUSTER_6X2PT)
-     at MEAN_COSMOLOGY: prepare_catalogs resets the native model,
-     cl.run_camb(**mean_camb_parameters(settings)) runs CAMB at the
-     MCMC accuracy, refine_power_tables adds pk_k_refinement log-k
-     nodes, cl.set_cosmology installs the run, finish_catalogs installs
-     the cluster model and native_signal reads the mean;
+  2. the mean, at MEAN_COSMOLOGY with the ClusterMeanSettings of the
+     named setting (resolve_settings; CLUSTER_4X2PT and CLUSTER_6X2PT
+     hold the mcmc setting): prepare_catalogs resets the native model,
+     cl.run_camb(**mean_camb_parameters(settings)) runs CAMB at that
+     setting, refine_power_tables adds pk_k_refinement log-k nodes,
+     cl.set_cosmology installs the run, finish_catalogs installs the
+     cluster model and native_signal reads the mean;
   3. the covariance, at COVARIANCE_COSMOLOGY: prepare_catalogs and
      finish_catalogs with covariance=True around a second CAMB run at
-     the covariance sampling (_common.covariance_camb_parameters),
-     refined with the power_refinement of forecast_settings; then
-     covariance_observables projects the joint matrix;
+     the covariance sampling (covariance_camb_parameters of
+     cosmolike_notebook_utils/_synthetic_optical.py, imported through
+     _common.py), refined with the power_refinement of
+     forecast_settings; then covariance_observables projects the joint
+     matrix;
   4. package_archive selects the probes and collects the archive.
 initialize_catalogs runs one model installation in one call,
 mean_prediction and joint_covariance run stages 2 and 3, and
@@ -58,8 +65,8 @@ from _common import (
 )
 
 
-# DES cluster synthetic Y6-like likelihood fiducial and survey parameters
-# (H0 in km/s/Mpc, mnu in eV, As_1e9 = 10^9 A_s).
+# DES Y3-like fiducial and survey parameters of the des_cluster project's
+# synthetic likelihood (H0 in km/s/Mpc, mnu in eV, As_1e9 = 10^9 A_s).
 MEAN_COSMOLOGY = dict(
     omegam=0.3,
     omegab=0.048,
@@ -169,7 +176,7 @@ SOURCE_SHIFT = np.array([
 # The mean richness of a halo of mass M at redshift z is
 #   <ln lambda> = ln(lambda0) + slope ln(M/M_piv) + z_slope ln((1+z)/1.45)
 # with the native pivot M_piv = 5e14 Msun/h; the scatter adds to the
-# Poisson term in quadrature. The DES Y6 selection correction multiplies
+# Poisson term in quadrature. The native Y6 selection correction multiplies
 # each cluster leg of the w_cg and w_cc mean by
 #   b_s1 + b_s2 exp(-theta chi(zbar)/r0),
 # and b_sz, the power of (1+zbar)/1.45, is zero here.
@@ -186,7 +193,7 @@ SELECTION = np.array([
     0.,
 ])
 
-# DES Y6 angular cuts in arcminutes, per unordered source pair
+# DES angular cuts in arcminutes, per unordered source pair
 # (0,0), (0,1), ... (3,3), from the cut table of the des_cluster project.
 XIP_MIN = np.array([
     2.9697,
@@ -298,6 +305,8 @@ def analytic_catalogs():
     return lens, source, cluster
 
 
+# The mcmc setting of both cluster layouts. The scripts resolve the name
+# given to --settings with resolve_settings instead.
 CLUSTER_4X2PT = CLUSTER_6X2PT = resolve_settings("mcmc")
 
 
@@ -351,7 +360,7 @@ def prepare_catalogs(
         raw.init_lowrank_nonlimber_gg(flag=0, nrank=5, lmax=settings.nonlimber_lmax)
     raw.init_cosmo_runmode(is_linear=False)
     raw.init_survey_parameters(
-        surveyname="Synthetic DES Y6-like clusters",
+        surveyname="Synthetic DES Y3-like clusters",
         area=AREA_DEG2,
         sigma_e=float(SIGMA_E[0]),
     )
@@ -464,7 +473,7 @@ def finish_catalogs(
     # Native codes of init_cluster_model:
     #   - mor_model 0: the lognormal mass-observable relation;
     #   - kernel_mode 0 volume only, 1 abundance weighted (int(True) = 1);
-    #   - selection_model 0 none, 2 the DES Y6 correction of SELECTION;
+    #   - selection_model 0 none, 2 the native Y6 correction of SELECTION;
     #   - ytransform 1: cluster lensing as the localized Y statistic;
     #   - include_ia 1: intrinsic shapes in the two-halo cluster lensing,
     #     with the optical NLA amplitude A1 (0 leaves them out);
@@ -522,7 +531,7 @@ def initialize_catalogs(
     refine_power_tables, cl.set_cosmology and finish_catalogs. The mean
     runs CAMB at MEAN_COSMOLOGY with mean_camb_parameters and refines
     the k tables by settings.pk_k_refinement. The covariance runs it at
-    COVARIANCE_COSMOLOGY with _common.covariance_camb_parameters and
+    COVARIANCE_COSMOLOGY with covariance_camb_parameters and
     refines them by covariance_power_refinement.
 
     Arguments:
@@ -812,7 +821,7 @@ def scale_mask(
     source,  # source redshift samples
     cluster,  # cluster selection samples
 ):
-    """Label all entries and apply the Y6 likelihood's physical scale cuts.
+    """Label all entries and apply the des_cluster likelihood's physical scale cuts.
 
     Most cuts convert an angle to a comoving separation, chi(zbar) theta,
     at the mean redshift zbar of the sample. An entry is kept when

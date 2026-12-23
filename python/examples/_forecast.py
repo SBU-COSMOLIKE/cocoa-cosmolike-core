@@ -1,4 +1,13 @@
-"""Differentiate the optical 3x2pt part of a synthetic survey.
+"""Differentiate the optical 3x2pt part of a synthetic survey (--fisher).
+
+The shared forecast calculation is in
+cosmolike_notebook_utils/_synthetic_optical.py: parameters() lists the
+varied parameters with their steps, prior boxes and Gaussian prior
+widths, predictor() evaluates the kept optical rows, and forecast()
+takes the derivatives at fixed covariance and applies the priors. This
+file keeps the adapters of the two DES scripts with optical rows,
+des_y3_6x2pt_n.py and des_y3_6x2pt_cmb.py: each prepares the DES survey
+of its script and reads the optical rows.
 
 The full parameter order is cosmology, bias, intrinsic alignment, shifts
 of the redshift distributions, and shear calibration. The prior boxes and
@@ -13,6 +22,17 @@ from cosmolike_notebook_utils._synthetic_optical import (
 
 
 def forecast(case, data, threads):
+    """Return the fisher_* arrays that --fisher adds to a survey archive.
+
+    Arguments:
+      case    = survey script name without .py.
+      data    = archive dictionary returned by the script's compute().
+      threads = positive OpenMP worker count.
+
+    The two DES cases read their optical rows through _des_reader; the
+    three optical surveys use the default reader of
+    _synthetic_optical.forecast.
+    """
     if case in (CLUSTER, CMB):
         return optical_forecast(case, data, threads, setup=_des_reader)
     return optical_forecast(case, data, threads)

@@ -1,9 +1,10 @@
-"""Synthetic DES Y6-like 4x2pt + N cluster analysis.
+"""Synthetic DES Y3-like 4x2pt + N cluster analysis.
 
 Combine galaxy clustering of three matched lens bins, cluster-galaxy and
 cluster-cluster correlations, localized cluster lensing and richness counts.
-The mean uses the native des_cluster likelihood physics and accuracy, with
-analytic redshift distributions. An independent halo covariance calculation
+The mean uses the physics of the native des_cluster likelihood at the
+named setting of --settings (mcmc by default), with analytic redshift
+distributions. An independent halo covariance calculation
 provides Gaussian, super-sample and connected non-Gaussian contributions in
 the same observable layout, using its massless-neutrino model with
 abundance-weighted cluster kernels, zero magnification and no
@@ -12,14 +13,15 @@ scale-dependent selection correction. See _clusters.py for the model limits.
 compute() shows the stages in order:
   1. analytic_catalogs, build_observable_layout and scale_mask: the
      samples, the common row order and the physical scale cuts;
-  2. the mean with _clusters.CLUSTER_4X2PT: reset the native model, run
-     CAMB at the MCMC accuracy, install the run with cl.set_cosmology,
+  2. the mean at the named setting, resolved by resolve_settings: reset
+     the native model, run CAMB, install the run with cl.set_cosmology,
      install the cluster model and read the mean;
   3. the covariance: a second native setup and CAMB run at the
      massless-neutrino covariance cosmology, then the joint G, SSC and
      cNG matrices;
   4. package_archive keeps the CL+GC rows and saves the mean's settings
      as flat mean_* scalars.
+This script has no --fisher option: its data vector has no shear.
 --debug [FILE.npz] saves the CAMB tables of both runs (labels mean and
 covariance) in a separate archive.
 
@@ -44,8 +46,10 @@ def compute(threads=4, *, debug=None, settings="mcmc"):
     """Calculate CL+GC with the four two-point functions and counts.
 
     Arguments:
-      threads = positive OpenMP worker count.
-      debug   = dictionary of _common.debug_archive, or None.
+      threads  = positive OpenMP worker count.
+      debug    = dictionary of _common.debug_archive, or None.
+      settings = name of the setting of the mean: "mcmc", "post" or
+                 "fisher". The covariance keeps its own settings.
 
     Returns:
       The archive dictionary of _clusters.package_archive.
@@ -72,7 +76,7 @@ def compute(threads=4, *, debug=None, settings="mcmc"):
         source=source,
         cluster=cluster,
     )
-    # Stage 2: the mean at the likelihood's physics and accuracy.
+    # Stage 2: the mean with the likelihood's physics at the named setting.
     mean_settings = resolve_settings(settings)
     prepare_catalogs(
         threads=threads,

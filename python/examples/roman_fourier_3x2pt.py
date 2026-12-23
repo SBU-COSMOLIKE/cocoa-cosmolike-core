@@ -1,18 +1,22 @@
 """Roman-like Fourier 3x2pt with predictions at the MCMC multipole centers.
 
-compute() shows the stages in order:
-  1. survey_inputs: eight lens and eight source bins from one analytic
-     population, and the omitted (lens, source) pairs;
-  2. the mean at the MCMC settings (_optical.FOURIER): reset the native
-     model, run CAMB, install the run with cl.set_cosmology and read EE,
-     gE and gg at 15 band centers from 30 to 4000;
+compute() calls covariance("romanfourier", ...) of
+cosmolike_notebook_utils/_synthetic_optical.py, which runs these stages:
+  1. romanfourier_inputs (imported here as survey_inputs): eight lens
+     and eight source bins from one analytic population, and the
+     omitted (lens, source) pairs;
+  2. the mean at the named setting of --settings (mcmc by default):
+     reset the native model, run CAMB, install the run with
+     cl.set_cosmology and read EE, gE and gg at 15 band centers from 30
+     to 4000;
   3. the fixed covariance: a second native setup and CAMB run at the
      massless-neutrino covariance cosmology, then the Gaussian, SSC and
      cNG terms in the integer bands around those centers;
   4. the archive, with the mean's settings as flat mean_* scalars, and
      the ell < 2000 cut of the galaxy probes in mask.
---debug [FILE.npz] saves the CAMB tables of both runs (labels mean and
-covariance) in a separate archive.
+--fisher adds the optical 3x2pt Fisher forecast of _forecast.py to the
+archive. --debug [FILE.npz] saves the CAMB tables of both runs (labels
+mean and covariance) in a separate archive.
 
 Run from the repository root:
 

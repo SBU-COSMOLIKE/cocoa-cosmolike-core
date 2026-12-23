@@ -20,9 +20,12 @@ colored reconstruction noise and its two cross probes use a filtered
 map. The example omits connected non-Gaussian and super-sample covariance.
 The native CMB auto projection integrates matter fluctuations to z=40
 and adds a closed form for the rest, up to the last-scattering surface.
-The MCMC angular mean uses the native LMAX=75000 tables. The covariance
-uses integer multipoles from 2 through 100000 and independent CMB factors
-(2, 2, 4). The synthetic CMB noise uses no measured map or covariance.
+The mean takes its largest multipole from the named setting of
+--settings: 100000 for mcmc and fisher, 200000 for post. The covariance
+installation keeps its own native controls, with lmax 75000. The
+covariance sums the integer multipoles from 2 through 100000 and uses
+independent CMB factors (2, 2, 4). The synthetic CMB noise uses no
+measured map or covariance.
 The scale-cut covariance is the matrix intended for inversion.
 
 compute() runs redshift_distributions and initialize_model, then the four
@@ -39,12 +42,16 @@ scale_cuts then labels each entry and applies the cuts. Field IDs count
 the 6 lens bins, then the 4 source bins, then the CMB convergence kappa
 (CMB_FIELD = 10).
 
-The script installs two cosmologies in one native setup, both at
-MCMC_COSMOLOGY. initialize_model installs the mean's CAMB run, at the
-MCMC accuracy of _common.mcmc_camb_parameters. Stage 3 replaces it with
-a second run at the covariance sampling (covariance_camb_parameters),
-with 8 log-k intervals per CAMB interval. --debug [FILE.npz] saves both
-runs (labels mean and covariance) in a separate archive.
+The script installs two models, both at MCMC_COSMOLOGY. First,
+initialize_model resets the native model, installs the survey and runs
+CAMB for the mean at the named setting (mean_parameters). Stage 3 calls
+initialize_model again with covariance=True: it resets the native model,
+installs the survey with the covariance's own native controls and runs
+CAMB at the covariance sampling (covariance_camb_parameters), with 8
+log-k intervals per CAMB interval. --fisher adds a Fisher forecast from
+the optical 3x2pt rows of lens bins 1 to 4 (_forecast.py) to the
+archive. --debug [FILE.npz] saves both runs (labels mean and covariance)
+in a separate archive.
 
 Run from the repository root:
 
@@ -77,7 +84,8 @@ raw = cl.raw
 # bias and magnification-bias coefficient per lens bin, NLA [amplitude,
 # redshift slope], and 30 logarithmic angular bins from 0.25 to 250
 # arcminutes.
-#   - SIGNAL_LMAX: largest multipole of the native tables of the mean;
+#   - the mean takes the largest multipole of its native tables from the
+#     named setting; the archive keeps it as signal_lmax;
 #   - COVARIANCE_ELL_MAX: the covariance sums the integer multipoles from
 #     2 to this value;
 #   - COVARIANCE_NQUAD: quadrature nodes of the bin average of each
@@ -198,19 +206,26 @@ def initialize_model(
     covariance=False,
     cosmology=None,
 ):
-    """Install the project's MCMC model on the analytic galaxy samples.
+    """Install the model of the mean or of the covariance on the analytic samples.
 
     Arguments:
-      threads   = positive OpenMP worker count.
-      lens_nz   = array [700, 7] of redshift_distributions.
-      source_nz = array [700, 5] of redshift_distributions.
-      debug     = dictionary of _common.debug_archive, or None.
+      threads    = positive OpenMP worker count.
+      lens_nz    = array [700, 7] of redshift_distributions.
+      source_nz  = array [700, 5] of redshift_distributions.
+      debug      = dictionary of _common.debug_archive, or None.
+      settings   = name or MeanSettings of the mean (default "mcmc").
+      covariance = False for the mean; True for the covariance, with its
+                   own native controls and CAMB sampling.
+      cosmology  = cl.run_camb cosmology keywords of the mean, or None
+                   for MCMC_COSMOLOGY; the covariance always uses
+                   MCMC_COSMOLOGY.
 
     Side effects:
       Clears the native model, installs the survey, the 6x2pt probes,
-      the samples and the models, runs CAMB at the MCMC accuracy,
-      installs the run with cl.set_cosmology and sets the nuisance
-      values. With debug, records the run under the label mean.
+      the samples and the models, runs CAMB at the setting of the mean
+      or at the covariance sampling, installs the run with
+      cl.set_cosmology and sets the nuisance values. With debug,
+      records the run under the label mean or covariance.
     """
     mean = resolve_settings(settings)
     if covariance:
@@ -623,8 +638,9 @@ def signal_prediction(
         fwhm=CMB_FWHM_ARCMIN,
         pixel_window=np.r_[np.ones(CMB_ELL_MIN), pixel_window],
     )
-    # Native real-space calls use the MCMC Legendre sums, interpolation
-    # tables and gg's per-bin non-Limber early-exit tolerance.
+    # Native real-space calls use the Legendre sums, interpolation tables
+    # and gg's per-bin non-Limber early-exit tolerance of the named
+    # setting of the mean.
     xi_plus, xi_minus = raw.xi_pm_tomo()
     gamma_t = raw.w_gammat_tomo()
     w_theta = raw.w_gg_tomo()
@@ -743,17 +759,19 @@ def compute(
     """Project the mean and covariance with the same filters and bins.
 
     Arguments:
-      threads = positive OpenMP worker count.
-      debug   = dictionary of _common.debug_archive, or None.
+      threads  = positive OpenMP worker count.
+      debug    = dictionary of _common.debug_archive, or None.
+      settings = name of the setting of the mean: "mcmc", "post" or
+                 "fisher". The covariance keeps its own settings.
 
     Returns:
       The archive dictionary: signal and covariance, the entries of
       scale_cuts, the CMB windows and noise, the catalogs, the noise
-      inputs and the parameter point. The CMB example saves no mean_*
-      settings.
+      inputs, the parameter point and the mean's settings as flat
+      mean_* scalars.
 
     Side effects:
-      Resets the native model once, installs two cosmologies and, with
+      Resets the native model twice, installs two CAMB runs and, with
       debug, adds the arrays of both CAMB runs to it.
     """
     mean = resolve_settings(settings)
@@ -766,9 +784,10 @@ def compute(
         debug=debug,
     )
 
-    # 1. Measurement operators. The optical covariance integrates to a
-    # higher multipole than the MCMC mean. CMB cross-correlations are
-    # limited to ell=8..2048, while the auto-band operator spans 2..2500.
+    # 1. Measurement operators. The optical covariance sums the integer
+    # multipoles up to COVARIANCE_ELL_MAX, independent of the lmax of the
+    # mean. CMB cross-correlations are limited to ell=8..2048, while the
+    # auto-band operator spans 2..2500.
     ell = np.arange(
         2,
         COVARIANCE_ELL_MAX+1,
@@ -798,7 +817,7 @@ def compute(
     )
     optical_rows, rows = measured_pairs()
 
-    # 2. Compute the mean with the MCMC integration accuracy settings.
+    # 2. Compute the mean at the named setting of --settings.
     signal = signal_prediction(
         rows=rows,
         bands=bands,

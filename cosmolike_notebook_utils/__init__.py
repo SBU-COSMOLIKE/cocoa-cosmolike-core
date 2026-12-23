@@ -17,7 +17,11 @@ Design rule for this package: it never imports a project's compiled
 interface (cosmolike_<project>_interface). Each project compiles its
 own interface module, so a function that needs cosmolike receives the
 notebook's interface-bound callable as an argument instead (the `dv`
-and `ddv` parameters of the Fisher helpers).
+and `ddv` parameters of the Fisher helpers). mock and its private
+helper _synthetic_optical call the standalone extension cosmolike_core
+directly. They import it only inside their functions and never import
+a Cocoa project's compiled interface, so the package still imports
+where that extension is not installed, as in Cocoa.
 
 The import above binds the functions named at the end of this file
 (cnu.plot_xi, cnu.get_Fisher, ...). They come from these modules:
@@ -56,6 +60,7 @@ file, so `import cosmolike_notebook_utils as cnu` does not bind them.
 Notebooks, project wrappers and tests import them explicitly:
 
     from cosmolike_notebook_utils import caches
+    from cosmolike_notebook_utils import mock as nw
     from cosmolike_notebook_utils import covariance as cov
     from cosmolike_notebook_utils import plot_covariances as pcov
     from cosmolike_notebook_utils import plot_datavectors_cluster as pdc
@@ -74,6 +79,19 @@ Notebooks, project wrappers and tests import them explicitly:
                      batch holds both bins of a cross pair, and the
                      fixed job-to-rank assignment and loop, with the
                      MPI communicator passed in.
+  mock               short predictions for plotting with the standalone
+                     wheel (STANDALONE.md): xi, gamma_t, w_theta and
+                     the C_ss, C_gs and C_gg spectra of three synthetic
+                     optical surveys, in the positional argument order
+                     of the Cocoa notebook wrappers, plus covariance and
+                     fisher.
+                     Every call starts a fresh native model. Without
+                     the standalone extension, as in Cocoa, a call
+                     raises ImportError: use the project's
+                     cosmolike_<project>_notebook_wrappers there.
+                     _synthetic_optical, a private module, holds the
+                     survey inputs, masks and forecast it shares with
+                     the example scripts in python/examples/.
   covariance         subpackage: component preparation, Gaussian
                      blocks, real-space and Fourier survey matrices,
                      dense-linear lookup tables and covariance

@@ -13,6 +13,142 @@ which also evaluate a likelihood faster inside a chain (see "State and
 units" below). Use Cocoa for chains and this package for calculations in
 Python scripts and notebooks.
 
+## Plot a prediction in a few lines
+
+The module `cosmolike_notebook_utils.mock` computes the observables of
+three built-in synthetic surveys, one function call each, in the array
+layout of the notebook plotters. Install the wheel with its `camb` and
+`plot` extras first (see "Install a local wheel" below). Paste each box
+into a notebook cell, or save it as a script and run it with `python`.
+
+The source and lens redshift distributions of these surveys are
+synthetic. They give signals and errors of the right size for the
+examples, but they are not official survey releases. Each prediction
+starts a fresh native model, so it clears any model that you set up by
+hand on `cl.raw`.
+
+**Step :one:** Predict the shear correlation function ξ+ at two values
+of Ω_m and plot both curves for every pair of source bins.
+
+```python
+from cosmolike_notebook_utils import mock as nw
+from cosmolike_notebook_utils import plot_xi
+
+omegam = [0.29, 0.31]
+curves = [nw.xi(omegam=value) for value in omegam]
+plot_xi(pm=1, xi=curves, param=omegam, colorbarlabel=r"$\Omega_m$",
+        figsize=(13, 10), thetashow=[2.5, 250], wspace=0.3)
+```
+
+Each `nw.xi` call returns `(theta, xi_plus, xi_minus)` for the default
+survey, `"lssty1"`: `theta` holds the 26 angular bin centers in
+arcminutes, and each ξ array has the indices
+`[angle, source bin, source bin]`, counted from zero.
+`plot_xi(pm=1, ...)` draws θ ξ+ × 10⁴ in one panel per pair of source
+bins, colored by Ω_m. In a script, pass `show=None` to receive
+`(fig, axes)` and save the figure.
+
+**Step :two:** Compute the survey covariance and plot the correlation
+matrix of the measurements that the scale cuts keep.
+
+```python
+import numpy as np
+from cosmolike_notebook_utils import mock as nw
+from cosmolike_notebook_utils.plot_covariances import plot_correlation
+
+data = nw.covariance(survey="lssty1")
+plot_correlation(data["covariance"][np.ix_(data["mask"], data["mask"])])
+```
+
+`nw.covariance` returns the archive of the example scripts: the mean
+`signal`, the `covariance` with its Gaussian, super-sample and connected
+non-Gaussian terms, and `mask`, True for each measurement that the
+scale cuts keep. `np.ix_(mask, mask)` selects the kept rows and the
+same columns. The call computes the mean and the whole covariance, so
+it takes much longer than one prediction.
+
+### The short functions and their arguments
+
+**Table 1.** The functions of `mock` and their first arguments.
+
+| Function | First arguments | Returns |
+| --- | --- | --- |
+| `xi` | `ntheta`, `theta_min_arcmin`, `theta_max_arcmin` | `(theta, xi_plus, xi_minus)` |
+| `gamma_t` | the same | `(theta, gamma_t)` |
+| `w_theta` | the same | `(theta, w)` |
+| `C_ss_tomo_limber` | `ell` | `(C_EE, C_BB)` |
+| `C_gs_tomo_limber` | `ell` | `C_gs` |
+| `C_gs_tomo` | `ell`, `limber=0` | `C_gs` |
+| `C_gg_tomo` | `ell`, `limber=0` | `C_gg` |
+| `covariance` | keywords only: `survey`, `settings`, `threads` | the archive dictionary |
+| `fisher` | keywords only: `survey`, `settings`, `threads` | the `fisher_*` arrays of the scripts' `--fisher` option |
+
+The binning arguments default to the survey's own bins: 26 angular
+bins from 2.5 to 900 arcminutes for `"lssty1"`, 15 bins from 2.5 to 250
+arcminutes for `"romanreal"`. The positional order follows the Cocoa
+notebook wrappers, so `nw.xi(26, 2.5, 900.0)` works as in a project
+notebook. The other arguments come next, in this order:
+
+- the cosmology, in every prediction: `omegam=0.30`, `omegab=0.04`,
+  `H0=67.32` in km/s/Mpc, `ns=0.96605`, `As_1e9=2.1` (10⁹ times the
+  primordial amplitude A_s), `w=-1.` and `w0pwa=None`;
+- the shear terms, in `xi`, `gamma_t` and the C_ss and C_gs spectra:
+  `A1`, `A2`, `BTA`, `shear_photoz_bias` and `M`;
+- the lens terms, in `gamma_t`, `w_theta` and the C_gs and C_gg
+  spectra: `lens_photoz_bias`, `galaxy_bias_b1`, `galaxy_bias_b2`,
+  `galaxy_bias_bmag`, `galaxy_bias_b3nl` and `galaxy_bias_bk`;
+- `baryon_sims=None`, or the name of a built-in hydrodynamical
+  simulation, such as `"TNG100-1"`.
+
+After them, every prediction takes these keywords only: `survey="lssty1"`,
+`theory="camb"`, `settings="mcmc"`, `threads=4`, `mnu=0.06` in eV,
+`non_linear_emul=2` and `allsims=None`. `nw.surveys()` returns the three
+survey names, `("lssty1", "romanreal", "romanfourier")`.
+
+A nuisance argument left at `None` takes the survey's own value, or
+zero when the survey has none. `galaxy_bias_b3nl=None` instead derives
+b3 = b1 - 1 in each lens bin. A nonzero `galaxy_bias_bk` or
+`galaxy_bias_b3nl` needs a nonzero `galaxy_bias_b2`. An argument of
+another probe raises `TypeError`, for example `A1` in `w_theta`.
+
+### What the short functions assume
+
+- **A fresh model per call.** Every prediction, `covariance` and
+  `fisher` call resets the native model and installs its survey again.
+  An invalid argument raises `ValueError` or `TypeError` before the
+  reset, so it leaves your current model in place.
+- **Constant w by default.** `w0pwa` is the sum w0 + wa of the dark
+  energy equation of state w(a) = w0 + wa (1 - a), with w0 = `w`. The
+  default `w0pwa=None` keeps w constant (wa = 0) for any `w`. The
+  Cocoa notebook wrappers default to `w0pwa=-1.0` instead, so there a
+  change of `w` alone also changes wa.
+- **Shear calibration included.** The returned shear predictions
+  already include the shear calibration `M`, with m_i the entry of
+  source bin i: ξ± and C_ss carry (1 + m_i)(1 + m_j), and γ_t and C_gs
+  carry (1 + m_j) of their source bin j, as in the likelihood data
+  vectors. Do not multiply by (1 + M) again. The native `cl.raw`
+  functions return shear before this calibration.
+- **Low multipoles without Limber.** `C_gs_tomo` and `C_gg_tomo` use
+  the non-Limber calculation by default (`limber=0`) at low multipoles,
+  up to the non-Limber transition: multipole 225 for `mcmc` and
+  `fisher`, 800 for `post`. `limber=1` selects the Limber
+  approximation. `C_ss_tomo_limber` and `C_gs_tomo_limber`
+  use Limber at every multipole.
+- **Real and Fourier space.** `xi`, `gamma_t` and `w_theta` need a
+  real-space survey, `"lssty1"` or `"romanreal"`; with `"romanfourier"`
+  they raise `ValueError`. The spectra need `ell` with the two
+  real-space surveys. With `"romanfourier"`, `ell=None` selects its 15
+  band centers from 30 to 4000.
+- **CAMB by default.** `theory="camb"` computes the power spectra,
+  growth and distances with CAMB. `settings` names the accuracy setting
+  of the mean (see "Named accuracy settings" below).
+- **Import without the extension.**
+  `from cosmolike_notebook_utils import mock` works without the
+  standalone extension, for example in Cocoa. Only a call that computes
+  something (a prediction, `covariance` or `fisher`) needs it. Without
+  it, the call raises `ImportError` and points to the project's
+  `cosmolike_<project>_notebook_wrappers`.
+
 ## Install a local wheel
 
 Install the distribution as `cosmolike-core` and import it in Python with

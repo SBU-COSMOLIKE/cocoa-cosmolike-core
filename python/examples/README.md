@@ -149,21 +149,30 @@ to set the worker count from a notebook.
 | `des_y3_6x2pt_cmb.py` | DES Y3-like galaxy and shear samples joined with CMB lensing convergence. |
 | `des_3pcf.py` | DES third-order aperture moments from selected triangles, with all four aperture radii. |
 
-Five helper modules hold what the scripts share. `_common.py` defines
-the cosmology, the named settings of the mean (`resolve_settings`), the
-CAMB settings of the mean and of the covariance, the command line, the
-`--debug` archive, the final checks and the archive format.
-`_optical.py` and `_clusters.py` hold the survey inputs, the native
-predictions and covariance calculation for the optical and cluster
-analyses. [`_forecast.py`](_forecast.py) computes the optional Fisher
-forecast of `--fisher`. [`_plots.py`](_plots.py) converts the flat data
-vectors to the tomographic arrays used by
+Four helper modules here and one module of the notebook package hold
+what the scripts share.
+[`_synthetic_optical.py`](../../cosmolike_notebook_utils/_synthetic_optical.py)
+in `cosmolike_notebook_utils` holds the cosmology, the named settings of
+the mean (`resolve_settings`), the CAMB settings of the mean and of the
+covariance, and the optical survey inputs, predictions, covariance,
+scale cuts and Fisher forecast. The short plotting functions of
+`cosmolike_notebook_utils/mock.py` use the same module.
+[`_common.py`](_common.py) imports those names for the DES scripts
+and holds the command line, the `--debug` archive, the final checks
+and the archive format. [`_clusters.py`](_clusters.py) holds the survey
+inputs, the native predictions and the covariance calculation of the
+cluster analyses. [`_forecast.py`](_forecast.py) computes the optional
+Fisher forecast of `--fisher` and keeps the DES adapters.
+[`_plots.py`](_plots.py) converts the flat data vectors to the
+tomographic arrays used by
 [the notebook plotters](../../cosmolike_notebook_utils/README.md).
 
-Each survey script shows its stages in `compute`: the synthetic inputs,
-the prediction, the covariance, the archive and the scale cuts. The
-helpers also keep one-call entry points that run the same stages,
-`three_probes` in `_optical.py` and `joint_forecast` in `_clusters.py`.
+The cluster and CMB scripts show their stages in `compute`: the
+synthetic inputs, the prediction, the covariance, the archive and the
+scale cuts. The three optical scripts call `covariance` of
+`_synthetic_optical.py`, which runs the same stages. The helpers also
+keep one-call entry points that run them, `three_probes` in
+`_synthetic_optical.py` and `joint_forecast` in `_clusters.py`.
 The two [LSST demonstrations](#lsst_demos) import only the `--debug`
 helpers of `_common.py`.
 
@@ -203,7 +212,7 @@ without `cl.set_cosmology`.
 **Table 2.** The numerical settings of the mean, one column per name of
 `--settings`. The values come from `cl.ACCURACY_SETTINGS`
 ([accuracy.py](../cosmolike_core/accuracy.py)); `resolve_settings` in
-`_common.py` copies them into a `MeanSettings` record.
+`_synthetic_optical.py` copies them into a `MeanSettings` record.
 
 | Setting | `mcmc` | `post` | `fisher` |
 | --- | ---: | ---: | ---: |
@@ -550,7 +559,7 @@ is an earlier estimate from the Roman tests.
 The predictions use flat $`\Lambda`$CDM with a neutrino mass of
 0.06 eV. `cosmology_parameter` and `cosmology_value` record the point.
 The two-point means use the CAMB controls of the named setting
-(Table 2): `mean_parameters` in `_common.py` passes its name as
+(Table 2): `mean_parameters` in `_synthetic_optical.py` passes its name as
 `settings=` to `cl.run_camb`, with its effective `kmax`. At `mcmc` these
 are `explicit_accuracy=True` with CAMB's own boost
 `CAMBAccuracyBoost=1.05`, `lAccuracyBoost=1`, `k_per_logint=10` and
