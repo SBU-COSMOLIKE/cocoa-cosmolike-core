@@ -17,7 +17,7 @@ import sys
 import numpy as np
 sys.path.insert(0, sys.argv[1])
 import lsst_y1_3x2pt, roman_fourier_3x2pt, roman_real_3x2pt
-from _optical import prediction
+from cosmolike_notebook_utils._synthetic_optical import prediction
 surveys = {
     "lsst": (lsst_y1_3x2pt.survey_inputs(), (), np.geomspace(2.5, 900., 27)),
     "real": (*roman_real_3x2pt.survey_inputs(), np.geomspace(2.5, 250., 16)),

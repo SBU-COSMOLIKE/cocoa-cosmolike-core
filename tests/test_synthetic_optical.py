@@ -27,7 +27,7 @@ def test_three_probe_mcmc_projection(monkeypatch, survey_name):
     """Check sampling, bin order and calibration before building a covariance."""
     pytest.importorskip("camb")
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "python" / "examples"))
-    from _optical import prediction
+    from cosmolike_notebook_utils._synthetic_optical import prediction
     from lsst_y1_3x2pt import survey_inputs
     import roman_fourier_3x2pt
     import roman_real_3x2pt

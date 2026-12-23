@@ -11,15 +11,15 @@ def examples(monkeypatch):
         str(Path(__file__).resolve().parents[1] / "python" / "examples"),
     )
     import _clusters
-    import _optical
+    from cosmolike_notebook_utils import _synthetic_optical as _optical
 
     return _optical, _clusters
 
 
 def test_optical_settings_and_overrides(examples):
     optical, _ = examples
-    real = optical.REAL_SPACE
-    fourier = optical.FOURIER
+    real = optical.resolve_settings("mcmc")
+    fourier = optical.resolve_settings("mcmc")
     assert real.accuracy_boost == real.pk_z_refinement == 1
     assert fourier.accuracy_boost == fourier.pk_z_refinement == 1
     assert real.nonlimber_zmax == 4.5
@@ -58,7 +58,7 @@ def test_optical_settings_and_overrides(examples):
 def test_optical_refuses_settings(examples, changes):
     optical, _ = examples
     with pytest.raises(ValueError):
-        replace(optical.REAL_SPACE, **changes)
+        replace(optical.resolve_settings("mcmc"), **changes)
 
 
 def test_cluster_settings_and_overrides(examples):
