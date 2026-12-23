@@ -12,6 +12,7 @@
 #include "cosmolike/cluster_data_vector/generic_interface_cluster.hpp"
 #include "cosmolike/cluster_data_vector/halo_wrapper_cluster.hpp"
 #include "cosmolike/cluster_data_vector/cosmo2D_wrapper_cluster.hpp"
+#include "cosmolike/cluster_data_vector/cosmo2D_cluster.h"
 #include "cosmolike/cluster_data_vector/halo_cluster.h"
 #include "cosmolike/cluster_data_vector/redshift_spline_cluster.h"
 #include <algorithm>
@@ -178,6 +179,11 @@ void cluster_galaxy(bool realspace = false)
     throw py::value_error("Cluster-galaxy clustering needs perturbative bias");
   }
   for (int i = 0; i < redshift.clustering_nbin; ++i) {
+    const char* unsupported = unsupported_cg_bias(i);
+    if (nullptr != unsupported) {
+      throw py::value_error("Cluster-galaxy clustering does not support " +
+          std::string(unsupported) + " in lens bin " + std::to_string(i));
+    }
     if (0.0 != nuisance.gb[GB_ASEL][i]) {
       throw py::value_error("Cluster-galaxy clustering has no selection term");
     }

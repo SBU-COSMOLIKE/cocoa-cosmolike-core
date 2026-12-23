@@ -1,6 +1,7 @@
 #include "cosmolike/cosmo3D_wrapper.hpp"
 #include "cosmolike/standalone_checks.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -151,10 +152,77 @@ arma::Col<double> Pdelta_vec_cpp(const arma::Col<double>& k, double a)
   });
 }
 
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+namespace
+{
+bool distance_gap(int segment)
+{
+  if (Ntable.chi_z_seg_len[segment] != 2) {
+    return false;
+  }
+  const double *inv_dx = cosmology.chi_z_seg_inv_dx;
+  const double dx = 1.0 / inv_dx[segment];
+  return dx > 10.0 * std::max(1.0 / inv_dx[segment-1],
+                              1.0 / inv_dx[segment+1]);
+}
+
+double scale_at_distance_node(int node)
+{
+  return 1.0 / (1.0 + cosmology.chi[0][node]);
+}
+
+void validate_distance_scale(double a, bool derivative)
+{
+  // Compare in scale-factor units to keep tabulated endpoints valid
+  // when converting from redshift and back rounds by a few bits.
+  if (a > scale_at_distance_node(0) ||
+      a < scale_at_distance_node(Ntable.chi_nz-1)) {
+    throw std::invalid_argument("Scale factor is outside the distance z_1D table");
+  }
+  for (int segment=1; segment<Ntable.chi_z_nseg-1; ++segment) {
+    if (!distance_gap(segment)) {
+      continue;
+    }
+    const int k = Ntable.chi_z_seg_start[segment];
+    const int lower = derivative ? std::max(0, k-1) : k;
+    const int upper = derivative ? std::min(Ntable.chi_nz-1, k+2) : k+1;
+    if (a < scale_at_distance_node(lower) &&
+        a > scale_at_distance_node(upper)) {
+      throw std::invalid_argument(derivative
+          ? "hoverh0 derivative stencil crosses a gap in the distance z_1D table"
+          : "chi cannot interpolate across a gap in the distance z_1D table");
+    }
+  }
+}
+
+void validate_inverse_distance(double distance)
+{
+  const double* chi = cosmology.chi[1];
+  if (distance < chi[0]/cosmology.coverH0 ||
+      distance > chi[Ntable.chi_nz-1]/cosmology.coverH0) {
+    throw std::invalid_argument("chi is outside the distance z_1D table");
+  }
+  for (int segment=1; segment<Ntable.chi_z_nseg-1; ++segment) {
+    if (!distance_gap(segment)) {
+      continue;
+    }
+    const int k = Ntable.chi_z_seg_start[segment];
+    if (distance > chi[k]/cosmology.coverH0 &&
+        distance < chi[k+1]/cosmology.coverH0) {
+      throw std::invalid_argument("a_chi cannot interpolate across a gap in the distance z_1D table");
+    }
+  }
+}
+}
+#endif
+
 double chi_cpp(double a)
 {
   standalone::scale(a);
   standalone::distance();
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  validate_distance_scale(a, false);
+#endif
   return chi(a);
 }
 
@@ -165,6 +233,9 @@ double a_chi_cpp(double distance)
   if (distance < 0.0 || !std::isfinite(distance*cosmology.coverH0)) {
     throw std::invalid_argument("chi must be a nonnegative finite distance");
   }
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  validate_inverse_distance(distance);
+#endif
   return a_chi(distance);
 }
 
@@ -179,6 +250,9 @@ double hoverh0_cpp(double a)
 {
   standalone::scale(a);
   standalone::distance();
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  validate_distance_scale(a, true);
+#endif
   return hoverh0(a);
 }
 

@@ -52,6 +52,9 @@ void C_cc_tomo_limber_nointerp_ells(
     double*** out        // out: cluster-clustering C_cc(ells[i])
   );
 
+// Return NULL if the lens bias can be used for cluster-galaxy clustering.
+const char* unsupported_cg_bias(const int i);
+
 void C_cg_tomo_limber_nointerp_ells(
     const double* ells,  // multipoles (length nell)
     const int nell,      // number of multipoles

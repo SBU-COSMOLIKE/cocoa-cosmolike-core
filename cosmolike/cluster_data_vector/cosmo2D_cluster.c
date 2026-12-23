@@ -1428,6 +1428,27 @@ static void validate_cc_state(void)
   }
 }
 
+// The galaxy leg of C_cg uses linear bias only. Report the first
+// unsupported term without entering the fatal one-loop validators.
+// Derived bs2 and b3 can be stored even when the one-loop terms are off.
+const char* unsupported_cg_bias(const int i)
+{
+  if (i < 0 || i >= redshift.clustering_nbin) return "invalid lens index";
+  if (B2_FROM_B1 == like.galaxy_bias_model[GB_B2]) return "b2 derived from b1";
+  if (0.0 != nuisance.gb[GB_B2][i]) return "nonzero b2";
+  if (0.0 != nuisance.gb[GB_BK][i]) return "nonzero bK";
+  if (0.0 != nuisance.gb[GB_ALPHA2][i]) return "nonzero alpha2";
+  if (nuisance.bs2_is_free && BS2_PER_BIN == like.galaxy_bias_model[GB_BS2] &&
+      0.0 != nuisance.gb[GB_BS2][i]) {
+    return "nonzero free bs2";
+  }
+  if (B3_PER_BIN == like.galaxy_bias_model[GB_B3NL] &&
+      0.0 != nuisance.gb[GB_B3NL][i]) {
+    return "nonzero per-bin b3nl";
+  }
+  return NULL;
+}
+
 static void validate_cg_state(void)
 {
   validate_cluster_bins();
@@ -1444,6 +1465,14 @@ static void validate_cg_state(void)
   if (get_include_HOD_GX()) {
     log_fatal("cluster-galaxy clustering requires perturbative galaxy bias");
     exit(1);
+  }
+  for (int i=0; i<redshift.clustering_nbin; i++) {
+    const char* unsupported = unsupported_cg_bias(i);
+    if (NULL != unsupported) {
+      log_fatal("cluster-galaxy clustering does not support %s in lens bin %d",
+                unsupported, i);
+      exit(1);
+    }
   }
   // The galaxy leg carries b1 and no selection term.
   selection_unsupported("the cluster-galaxy spectra");

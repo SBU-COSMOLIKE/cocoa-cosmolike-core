@@ -222,6 +222,74 @@ def test_cosmology_redshift_axes_start_at_zero(axis):
     assert raw.chi(a=.5) == reference
 
 
+def install_distance_grid(z):
+    cl.initialize(n_threads=1)
+    tables = cosmology_tables()
+    chi = 2.*2997.92458*(1.-1./np.sqrt(1.+z))
+    raw.set_cosmology(**{**tables, "z_1D": z, "chi": chi})
+    return chi / 2997.92458
+
+
+def test_distance_readers_reject_gap_and_extrapolation():
+    near = np.linspace(0., 50.01, 501)
+    z = np.concatenate((near, [1070., 1080., 1090., 1100.]))
+    distance = install_distance_grid(z)
+    a = 1. / (1. + z)
+    last_low = near.size - 1
+    first_high = near.size
+
+    for i in (last_low, first_high, first_high + 2):
+        np.testing.assert_allclose(raw.chi(a=a[i]), distance[i], rtol=1.e-14)
+        np.testing.assert_allclose(raw.a_chi(chi=distance[i]), a[i], rtol=1.e-12)
+    np.testing.assert_allclose(raw.a_chi(chi=distance[-1]), a[-1], rtol=1.e-12)
+    assert np.isfinite(raw.chi(a=a[-1]))
+
+    for redshift in (100., 500.):
+        scale = 1. / (1. + redshift)
+        for query in (scale, [a[0], scale]):
+            with pytest.raises(ValueError, match="gap"):
+                raw.chi(a=query)
+    gap_distance = .5 * (distance[last_low] + distance[first_high])
+    for query in (gap_distance, [distance[0], gap_distance]):
+        with pytest.raises(ValueError, match="gap"):
+            raw.a_chi(chi=query)
+
+    # The derivative uses a four-point stencil, including the two
+    # samples immediately outside the gap.
+    for redshift in (50., z[last_low], 100., z[first_high], 1075.):
+        scale = 1. / (1. + redshift)
+        for query in (scale, [a[0], scale]):
+            with pytest.raises(ValueError, match="gap"):
+                raw.hoverh0(a=query)
+    for index in (last_low-1, first_high+1, first_high+2):
+        assert np.isfinite(raw.hoverh0(a=a[index]))
+
+    beyond = np.nextafter(a[-1], 0.)
+    for evaluate in (raw.chi, raw.hoverh0):
+        for query in (beyond, [a[0], beyond]):
+            with pytest.raises(ValueError, match="outside"):
+                evaluate(a=query)
+    beyond = np.nextafter(distance[-1], np.inf)
+    for query in (beyond, [distance[0], beyond]):
+        with pytest.raises(ValueError, match="outside"):
+            raw.a_chi(chi=query)
+
+
+@pytest.mark.parametrize("z", [
+    np.linspace(0., 4., 17),
+    np.concatenate((np.linspace(0., 2., 9), [3., 4., 5.])),
+    np.concatenate((np.linspace(0., 2., 9), [2.6, 3., 3.4, 3.8])),
+])
+def test_distance_readers_accept_smooth_segment_changes(z):
+    distance = install_distance_grid(z)
+    at = 2.3
+    a = 1. / (1. + at)
+    expected = np.interp(at, z, distance)
+    np.testing.assert_allclose(raw.chi(a=a), expected, rtol=1.e-14)
+    np.testing.assert_allclose(raw.a_chi(chi=expected), a, rtol=1.e-14)
+    assert 0. < raw.hoverh0(a=a) < np.inf
+
+
 def test_cosmology_power_range_units_and_opt_in():
     cl.initialize(n_threads=1)
     # The default coverage is specified in Mpc^-1 before converting to h/Mpc.
@@ -369,6 +437,43 @@ def test_cluster_cross_spectra_check_the_optical_sample_separately():
         raw.C_cg_tomo_limber(l=[20.])
     raw.set_nuisance_clustering_photoz(bias=[0.], stretch=[1.])
     np.testing.assert_array_equal(raw.C_cg_tomo_limber(l=[20.]), lens_reference)
+
+
+@pytest.mark.parametrize("term", [
+    "b2", "b2 derived from b1", "bK", "free bs2", "per-bin b3nl",
+])
+def test_cluster_galaxy_rejects_unsupported_bias(term):
+    cluster_samples()
+    raw.set_cosmology(**cosmology_tables())
+    raw.init_binning(ntheta_bins=2, theta_min_arcmin=10., theta_max_arcmin=30.)
+    methods = (
+        lambda: raw.C_cg_tomo_limber(l=20., nl=0, ni=0, ng=0),
+        lambda: raw.C_cg_tomo_limber(l=[20., 30.]),
+        lambda: raw.w_cg_tomo(limber=1),
+    )
+    reference = [evaluate() for evaluate in methods]
+    assert all(np.isfinite(value).all() and np.any(value != 0.) for value in reference)
+
+    amplitudes = dict(B1=[1.4], B2=[0.], B_MAG=[0.], B3nl=[0.], BK=[0.])
+    if term == "b2 derived from b1":
+        raw.init_bias(bias_model=[0, 1, 0, 0, 0])
+    elif term == "free bs2":
+        # Supply a free tidal bias with the one-loop model enabled,
+        # then disable b2 without replacing its amplitudes.
+        raw.init_bias(bias_model=[0, 1, 0, 0, 0])
+        raw.set_nuisance_bias_tidal(**amplitudes, BS2=[.1])
+        raw.init_bias(bias_model=[0, 0, 0, 0, 0])
+    else:
+        parameter = {"b2": "B2", "bK": "BK", "per-bin b3nl": "B3nl"}[term]
+        raw.set_nuisance_bias(**{**amplitudes, parameter: [.8]})
+    for evaluate in methods:
+        with pytest.raises(ValueError, match=term):
+            evaluate()
+
+    raw.init_bias(bias_model=[0, 0, 0, 1, 0])
+    raw.set_nuisance_bias(**amplitudes)
+    for evaluate, expected in zip(methods, reference):
+        np.testing.assert_array_equal(evaluate(), expected)
 
 
 def test_pair_area_floor_uses_the_supplied_annulus():
