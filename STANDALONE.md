@@ -13,6 +13,14 @@ Install the distribution as `cosmolike-core` and import it in Python with
 Use a fresh CPython 3.10, 3.11 or 3.12 environment. The following example
 takes an already repaired wheel in `wheelhouse/` for your Python and machine.
 
+Keep this environment separate from Cocoa. Do not install the package in
+Cocoa's `cocoapy311` environment or in its `.local` folder. Start from a
+clean shell, with no active conda environment and without `start_cocoa.sh`,
+so that `ROOTDIR`, `PYTHONPATH`, `LD_LIBRARY_PATH` and `DYLD_LIBRARY_PATH`
+are unset. The Cocoa start script sets paths that hide the packages of the
+new environment. With `ROOTDIR` set, a source build would also take
+libraries from Cocoa's `.local` folder.
+
 **Step :one:** Create a fresh Python environment.
 
 ```bash
@@ -42,9 +50,9 @@ The base installation accepts user-supplied cosmology tables. The `camb`
 extra adds CAMB 1.x from 1.5 onward. The `plot` extra adds Matplotlib and
 GetDist. The `dev` extra includes CAMB, h5py and pytest for the example tests.
 Python 3.13, NumPy 2 and CAMB 2 are outside the supported ranges.
-[pyproject.toml](pyproject.toml) lists the pip dependencies and version bounds.
-See the [CMake guide](python/cmake/README.md) for the libraries needed to build
-a wheel from source.
+`pyproject.toml` in the source repository lists the pip dependencies and
+version bounds. The CMake guide, `python/cmake/README.md`, lists the
+libraries needed to build a wheel from source.
 
 The Linux x86-64 wheel target requires x86-64-v3 instructions, including
 AVX2 and FMA. The macOS wheel workflow targets Apple Silicon on macOS 14
@@ -54,6 +62,11 @@ or newer. These instructions use a local wheel.
 
 The repaired wheel includes the OpenMP runtime. A source build requires
 OpenMP for both C and C++. There is no separate pip extra to enable it.
+
+Other packages in the same environment, such as PyTorch, scikit-learn or
+an OpenMP build of OpenBLAS, can bring a second OpenMP runtime. Two
+runtimes in one process can crash or compete for the same cores. If that
+happens, run CosmoLike in its own environment or process.
 
 **Step :one:** Before starting Python or Jupyter, keep the linear
 algebra libraries on one thread. CosmoLike distributes work across
@@ -154,8 +167,8 @@ the Python process.
 
 ### Worked examples
 
-The [seven synthetic survey scripts](https://github.com/CosmoLike/cocoa-cosmolike-core/tree/lowrank_fftlog/python/examples)
-live in the source repository. They compute analytic redshift samples,
+The seven synthetic survey scripts live in `python/examples/` of the
+source repository. They compute analytic redshift samples,
 signals and scale cuts. Six calculate a covariance too. The DES 3PCF
 example predicts the 80 aperture moments selected by the likelihood.
 Install the `camb,plot` extras
@@ -256,15 +269,15 @@ in `dist/`.
 python -m pip install 'delocate>=0.13,<0.14'
 ```
 
-**Step :four:** Write the repaired wheel to the folder used by the
-[installation instructions](#install-a-local-wheel).
+**Step :four:** Write the repaired wheel to the folder used in
+"Install a local wheel" above.
 
 ```bash
 delocate-wheel --require-archs arm64 -w wheelhouse dist/cosmolike_core-*.whl
 ```
 
-For the complete macOS and Linux build procedures, see the
-[wheel workflow](.github/workflows/wheels.yml). It uses delocate on macOS
+For the complete macOS and Linux build procedures, see the wheel
+workflow, `.github/workflows/wheels.yml`. It uses delocate on macOS
 and auditwheel on Linux. Verify third-party licenses before redistribution.
 
 ### Check a repaired wheel

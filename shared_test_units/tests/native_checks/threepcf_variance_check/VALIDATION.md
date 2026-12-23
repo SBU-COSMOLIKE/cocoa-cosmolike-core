@@ -23,7 +23,7 @@ or cosmology requires a new baseline before constructing a model.
 | Snapshot | Power laws and curved spectra | Integral values agree with analytic or independent quadrature results. |
 | Snapshot | Ownership, sampling and threads | A model keeps its input arrays and results agree across supported thread counts. |
 | Snapshot | Covariance terms | The requested terms consume the exact installed snapshot. |
-| Supplied input | Power and bispectrum | A model retains its supplied arrays and refuses stale inputs after a change. |
+| Supplied input | Power and bispectrum | A model retains its supplied arrays and refuses out-of-date inputs after a change. |
 
 ## Run
 

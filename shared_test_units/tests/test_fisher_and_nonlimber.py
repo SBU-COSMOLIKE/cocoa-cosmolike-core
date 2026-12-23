@@ -1740,7 +1740,7 @@ def test_boost_scan_restores_production_after_failed_vector():
 # Run the survey's actual Stage 2 control flow in a temporary folder.
 # Substitute a recorder for run_step so no model, compiler or MPI job starts.
 # The sourced script must dispatch the selected MCMC controls in order and
-# invalidate a stale joint record before scheduling a replacement.
+# invalidate an out-of-date joint record before scheduling a replacement.
 COCOA = Path(__file__).resolve().parents[5]
 STAGE_TWO = r"""
 PROJECT_DIR=$1
