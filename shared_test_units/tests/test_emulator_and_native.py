@@ -29,6 +29,7 @@ python -B "$S/worker_process.py" -m pytest -o addopts= -p no:cacheprovider \
 
 
 import copy
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -573,6 +574,31 @@ def test_hybrid_worker_skips_reference_start(tmp_path):
     assert 0 == completed.returncode, completed.stdout + completed.stderr
 
 
+def test_sampler_serial_model_failure_does_not_import_mpi(tmp_path):
+    core = Path(__file__).resolve().parents[2]
+    code = dedent(
+        """
+        import sys
+        from cocoa_hybrid_sampling import run
+        try:
+            run(mode="nautilus", project=".", hybrid=False)
+        except FileNotFoundError:
+            assert "mpi4py" not in sys.modules
+        else:
+            raise AssertionError("Missing input was accepted")
+        """,
+    )
+    completed = run_worker(
+        args=[sys.executable, "-c", code, "--input", str(tmp_path/"missing.yaml")],
+        cwd=core,
+        env=_launcher_environment(variables={}),
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert 0 == completed.returncode, completed.stdout + completed.stderr
+
+
 def test_hybrid_collection_labels_use_output_column_names(tmp_path):
     """Prior and likelihood labels follow their Cobaya output columns."""
     config = {
@@ -853,10 +879,10 @@ def test_nautilus_effective_sample_target():
     core = Path(__file__).resolve().parents[2]
     code = (
         "from pathlib import Path\n"
-        "from cocoa_hybrid_sampling import parser_for\n"
+        "from cocoa_hybrid_sampling import DEFAULT_NEFF, parser_for\n"
         "parser = parser_for(mode='nautilus', project=Path('.'), example=1)\n"
         "defaults = parser.parse_args(args=[])\n"
-        "assert defaults.neff == 15000\n"
+        "assert defaults.neff is None and DEFAULT_NEFF == 15000\n"
         "assert defaults.maxfeval == 5000000\n"
         "options = parser.parse_args(args=['--neff', '50', '--maxfeval', '100'])\n"
         "assert options.neff == 50 and options.maxfeval == 100\n"
@@ -1118,11 +1144,9 @@ def test_nautilus_resumes_checkpoint(tmp_path):
         "10",
         "--flive",
         "0.09",
-        "--neff",
-        "150",
     ]
     bounded = run_worker(
-        command + ["--maxfeval", "100"],
+        command + ["--neff", "150", "--maxfeval", "100"],
         cwd=core,
         capture_output=True,
         text=True,
@@ -1135,6 +1159,7 @@ def test_nautilus_resumes_checkpoint(tmp_path):
     record = prefix.with_suffix(".yaml")
     first = yaml.safe_load(record.read_text())
     assert 100 == first["evaluations"] and not first["converged"]
+    assert 150 == first["neff"]
     assert len(np.loadtxt(chain)) == first["posterior_samples"] == 100
 
     original_checkpoint = checkpoint.read_bytes()
@@ -1164,6 +1189,7 @@ def test_nautilus_resumes_checkpoint(tmp_path):
     assert "Resuming nautilus run" in resumed.stdout
     result = yaml.safe_load(record.read_text())
     assert result["converged"] and 150 <= result["effective_samples"]
+    assert 150 == result["neff"]
     assert 5_000_000 == result["maxfeval"] and 100 < result["evaluations"]
     samples = np.loadtxt(chain)
     assert len(samples) == result["posterior_samples"]
@@ -1172,7 +1198,347 @@ def test_nautilus_resumes_checkpoint(tmp_path):
         assert saved["sampler"].attrs["n_like"] == result["evaluations"]
 
 
-def test_minimize_refuses_a_leftover_result_table(tmp_path):
+@pytest.mark.parametrize(("case", "value"), [
+    ("override", 200),
+    ("legacy", None),
+    ("invalid", True),
+    ("invalid", 1.0),
+    ("invalid", None),
+    ("invalid", "150"),
+    ("invalid", 0),
+    ("invalid", -1),
+])
+def test_nautilus_resume_saved_target(tmp_path, case, value):
+    source = tmp_path / "input.yaml"
+    source.write_text(yaml.safe_dump({
+        "likelihood": {"analytic": {"external": "lambda x, y: 0.0"}},
+        "params": {
+            "x": {"prior": {"min": -1.0, "max": 1.0}},
+            "y": {"prior": {"min": -1.0, "max": 1.0}},
+        },
+        "sampler": {"evaluate": {"override": {"x": 0.0, "y": 0.0}}},
+    }, sort_keys=False))
+    core = Path(__file__).resolve().parents[2]
+    command = [
+        sys.executable, "-c",
+        "from cocoa_hybrid_sampling import run\n"
+        "run(mode='nautilus', project='.', hybrid=False)",
+        "--input", str(source),
+        "--root", str(tmp_path),
+        "--outroot", "analytic",
+        "--nlive", "10",
+        "--flive", "0.09",
+        "--maxfeval", "100",
+    ]
+    first = run_worker(
+        args=command + ["--neff", "150"],
+        cwd=core,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert 0 == first.returncode, first.stdout + first.stderr
+    prefix = tmp_path / "chains" / "analytic"
+    record_path = prefix.with_suffix(".yaml")
+    checkpoint_path = prefix.with_name("analytic_checkpoint.hdf5")
+    record = yaml.safe_load(record_path.read_text())
+    assert 150 == record["neff"] and not record["converged"]
+    resume_options = ["--resume"]
+    if case == "override":
+        resume_options += ["--neff", str(value)]
+        expected = value
+    elif case == "legacy":
+        del record["neff"]
+        expected = 15000
+        record_path.write_text(yaml.safe_dump(record, sort_keys=False))
+    else:
+        record["neff"] = value
+        record_path.write_text(yaml.safe_dump(record, sort_keys=False))
+        resume_options += ["--neff", "200"]
+    original_record = record_path.read_bytes()
+    original_checkpoint = checkpoint_path.read_bytes()
+    resumed = run_worker(
+        args=command + resume_options,
+        cwd=core,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if case == "invalid":
+        assert 0 != resumed.returncode
+        assert "records neff=" in resumed.stdout + resumed.stderr
+        assert original_record == record_path.read_bytes()
+        assert original_checkpoint == checkpoint_path.read_bytes()
+    else:
+        assert 0 == resumed.returncode, resumed.stdout + resumed.stderr
+        assert f"neff={expected}" in resumed.stdout
+        assert expected == yaml.safe_load(record_path.read_text())["neff"]
+
+
+def test_direct_nautilus_default_target(tmp_path):
+    core = Path(__file__).resolve().parents[2]
+    code = dedent(
+        """
+        from pathlib import Path
+        import sys
+        from cobaya.model import get_model
+        import cocoa_hybrid_sampling as sampler
+
+        prefix = Path(sys.argv[1]) / "direct"
+        args = sampler.parser_for("nautilus", prefix.parent, 1, hybrid=False).parse_args([
+            "--nlive", "10", "--maxfeval", "100", "--flive", "0.09",
+            "--split-threshold", "100", "--no-parallel-sampler",
+        ])
+        assert args.neff is None
+        info = {
+            "likelihood": {"analytic": {"external": "lambda x, y: 0.0"}},
+            "params": {
+                "x": {"prior": {"min": -1.0, "max": 1.0}},
+                "y": {"prior": {"min": -1.0, "max": 1.0}},
+            },
+        }
+        with get_model(info) as model:
+            sampler._MODEL = model
+            try:
+                result = sampler.run_nautilus(
+                    model=model, pool=None, args=args, prefix=prefix, names=["x", "y"],
+                )
+            finally:
+                sampler._MODEL = None
+        assert result["posterior_samples"] == 100
+        assert not result["converged"]
+        """,
+    )
+    completed = run_worker(
+        args=[sys.executable, "-c", code, str(tmp_path)],
+        cwd=core,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert 0 == completed.returncode, completed.stdout + completed.stderr
+
+
+def _profile_toy_inputs(tmp_path, wall=None):
+    (tmp_path / "profiletoy.py").write_text(dedent(
+        """
+        from cobaya.likelihood import Likelihood
+
+        class Toy(Likelihood):
+            use_emulator = 2
+            print_datavector = False
+            params = {"a": None, "b": None, "mnu": None}
+
+            def logp(self, **p):
+                return -0.5*(p["a"]**2+p["b"]**2)
+        """,
+    ))
+    config = {
+        "likelihood": {
+            "profiletoy.Toy": {"python_path": str(tmp_path), "use_emulator": 2},
+        },
+        "params": {
+            "a": {"prior": {"min": -1.0, "max": 1.0}},
+            "b": {"prior": {"min": -1.0, "max": 1.0}},
+            "mnu": 0.06,
+        },
+        "sampler": {"evaluate": {"override": {"a": 0.0, "b": 0.0}}},
+    }
+    if wall is not None:
+        config["prior"] = {"wall": wall}
+    source = tmp_path / "input.yaml"
+    source.write_text(yaml.safe_dump(config, sort_keys=False))
+    minimum = tmp_path / "minimum.json"
+    minimum.write_text(json.dumps({
+        "mode": "minimize",
+        "point": [0.0, 0.0],
+        "minus2_log_posterior": 2.0 * np.log(4.0),
+        "input_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+        "parameters": ["a", "b"],
+    }))
+    covariance = tmp_path / "cov.txt"
+    np.savetxt(covariance, 0.04*np.eye(2), header="a b")
+    return source, minimum, covariance
+
+
+@pytest.mark.parametrize(("wall", "failed_index"), [
+    ("lambda a: 0. if a > -0.5 else -np.inf", 1),
+    ("lambda a: 0. if a < 0.5 else -np.inf", 5),
+])
+def test_profile_keeps_completed_checkpoint(tmp_path, wall, failed_index):
+    source, minimum, covariance = _profile_toy_inputs(tmp_path, wall=wall)
+    core = Path(__file__).resolve().parents[2]
+    command = [
+        sys.executable, "-c",
+        "from cocoa_hybrid_sampling import run\n"
+        "run(mode='profile', project='.', hybrid=True)",
+        "--input", str(source),
+        "--root", str(tmp_path),
+        "--outroot", "analytic",
+        "--profile", "a",
+        "--minfile", str(minimum),
+        "--cov", str(covariance),
+        "--factor", "4",
+        "--numpts", "5",
+        "--nstw", "2",
+    ]
+    completed = run_worker(
+        args=command,
+        cwd=core,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    messages = completed.stdout + completed.stderr
+    assert 0 != completed.returncode
+    assert f"grid point {failed_index}/5" in messages, messages
+    assert "outside an external prior" in messages
+    prefix = tmp_path / "chains" / "analytic"
+    table = prefix.with_suffix(".a.txt")
+    temporary = Path(str(table)+".tmp")
+    staging = Path(str(temporary)+".part")
+    assert not table.exists()
+    assert not staging.exists()
+    assert not prefix.with_suffix(".json").exists()
+    if 1 == failed_index:
+        assert not temporary.exists()
+        assert str(temporary) not in messages
+    else:
+        original = temporary.read_bytes()
+        assert str(temporary) in messages
+        assert original.startswith(b"# a minus2_log_posterior a b\n")
+        rows = np.loadtxt(temporary, ndmin=2)
+        assert rows.shape == (failed_index-1, 4)
+        assert np.isfinite(rows).all()
+        np.testing.assert_allclose(rows[:, 0], [-0.8, -0.4, 0.0, 0.4])
+        np.testing.assert_array_equal(rows[:, 0], rows[:, 2])
+        repeated = run_worker(
+            args=command,
+            cwd=core,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert 0 != repeated.returncode
+        assert "already exists" in repeated.stdout + repeated.stderr
+        assert original == temporary.read_bytes()
+
+
+def test_profile_refuses_leftover_staging_table(tmp_path):
+    source, minimum, covariance = _profile_toy_inputs(tmp_path)
+    chains = tmp_path / "chains"
+    chains.mkdir()
+    leftover = chains / "analytic.a.txt.tmp.part"
+    leftover.write_bytes(b"partial staging write")
+    core = Path(__file__).resolve().parents[2]
+    completed = run_worker(
+        args=[
+            sys.executable, "-c",
+            "from cocoa_hybrid_sampling import run\n"
+            "run(mode='profile', project='.', hybrid=True)",
+            "--input", str(source),
+            "--root", str(tmp_path),
+            "--outroot", "analytic",
+            "--profile", "a",
+            "--minfile", str(minimum),
+            "--cov", str(covariance),
+            "--nstw", "2",
+        ],
+        cwd=core,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert 0 != completed.returncode
+    assert "already exists" in completed.stdout + completed.stderr
+    assert b"partial staging write" == leftover.read_bytes()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires a POSIX file size limit")
+def test_profile_staging_write_failure_keeps_previous_rows(tmp_path):
+    source, minimum, covariance = _profile_toy_inputs(tmp_path)
+    core = Path(__file__).resolve().parents[2]
+    code = dedent(
+        """
+        import resource
+        import signal
+        from cocoa_hybrid_sampling import run
+
+        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+        _, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (180, hard))
+        run(mode="profile", project=".", hybrid=True)
+        """,
+    )
+    completed = run_worker(
+        args=[
+            sys.executable, "-c", code,
+            "--input", str(source),
+            "--root", str(tmp_path),
+            "--outroot", "analytic",
+            "--profile", "a",
+            "--minfile", str(minimum),
+            "--cov", str(covariance),
+            "--factor", "1",
+            "--numpts", "3",
+            "--nstw", "2",
+        ],
+        cwd=core,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert 0 != completed.returncode
+    assert "File too large" in completed.stdout + completed.stderr
+    prefix = tmp_path / "chains" / "analytic"
+    temporary = prefix.with_suffix(".a.txt.tmp")
+    assert not Path(str(temporary)+".part").exists()
+    assert not prefix.with_suffix(".a.txt").exists()
+    assert not prefix.with_suffix(".json").exists()
+    rows = np.loadtxt(temporary, ndmin=2)
+    assert rows.shape == (1, 4)
+    assert np.isfinite(rows).all()
+    np.testing.assert_allclose(rows[:, 0], [-0.2])
+
+
+@pytest.mark.parametrize("mode", ["minimize", "profile"])
+@pytest.mark.parametrize("with_cov", [True, False])
+def test_sampler_prior_covariance_warning(tmp_path, mode, with_cov):
+    source, minimum, covariance = _profile_toy_inputs(tmp_path)
+    core = Path(__file__).resolve().parents[2]
+    command = [
+        sys.executable, "-c",
+        "from cocoa_hybrid_sampling import run\n"
+        f"run(mode={mode!r}, project='.', hybrid=True)",
+        "--input", str(source),
+        "--root", str(tmp_path),
+        "--outroot", "analytic",
+        "--nstw", "2",
+    ]
+    if mode == "profile":
+        command += ["--profile", "a", "--minfile", str(minimum),
+                    "--factor", "0.2", "--numpts", "3"]
+    if with_cov:
+        command += ["--cov", str(covariance)]
+    completed = run_worker(
+        args=command,
+        cwd=core,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert 0 == completed.returncode, completed.stdout + completed.stderr
+    assert ("prior covariance without --cov" in completed.stderr) == (not with_cov)
+    prefix = tmp_path / "chains" / "analytic"
+    suffix = ".a.txt" if mode == "profile" else ".txt"
+    assert prefix.with_suffix(suffix).is_file()
+    assert prefix.with_suffix(".json").is_file()
+    assert not Path(str(prefix)+suffix+".tmp").exists()
+    assert not Path(str(prefix)+suffix+".tmp.part").exists()
+
+
+@pytest.mark.parametrize("suffix", [".txt", ".txt.tmp"])
+def test_minimize_refuses_a_leftover_result_table(tmp_path, suffix):
     """Refuse to start when a result table of the same name already exists.
 
     An interrupted minimization can leave chains/<outroot>.txt without its
@@ -1224,7 +1590,7 @@ def test_minimize_refuses_a_leftover_result_table(tmp_path):
     source.write_text(yaml.safe_dump(config, sort_keys=False))
     chains = tmp_path / "chains"
     chains.mkdir()
-    leftover = chains / "analytic.txt"
+    leftover = chains / ("analytic"+suffix)
     leftover.write_text("# x minus2_log_posterior\n0.0 0.0\n")
     core = Path(__file__).resolve().parents[2]
     command = [

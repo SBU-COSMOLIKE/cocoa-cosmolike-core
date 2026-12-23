@@ -135,6 +135,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sys
+import traceback
 import yaml
 
 # Set before importing numerical libraries or Cobaya on every MPI rank, since
@@ -154,6 +156,7 @@ import numpy as np
 
 # Each MPI process installs its own model before entering the worker loop.
 _MODEL = None
+DEFAULT_NEFF = 15000
 
 
 def _mpi_world():
@@ -487,7 +490,7 @@ def parser_for(
         parser.add_argument("--maxfeval", type=int, default=5_000_000,
                             help="total likelihood evaluation cap (default: %(default)s)")
         parser.add_argument(
-            "--neff", type=int, default=15000,
+            "--neff", type=int, default=None,
             help="minimum effective posterior sample count (default %(default)s)",
         )
         parser.add_argument("--flive", type=float, default=0.01)
@@ -687,8 +690,9 @@ def run_nautilus(model, pool, args, prefix, names, cobaya_output=False, resume=F
         pool=(pool, sampler_pool), n_live=args.nlive, n_networks=args.nnetworks,
         split_threshold=args.split_threshold,
         filepath=str(prefix)+"_checkpoint.hdf5", resume=resume, seed=args.seed)
+    neff = DEFAULT_NEFF if args.neff is None else args.neff
     converged = sampler.run(
-        f_live=args.flive, n_eff=args.neff, n_like_max=args.maxfeval,
+        f_live=args.flive, n_eff=neff, n_like_max=args.maxfeval,
         verbose=True, discard_exploration=True)
     chain = Path(str(prefix)+".1.txt")
     parameter_names = Path(str(prefix)+".paramnames")
@@ -781,7 +785,6 @@ def _run_nautilus_record(model, pool, args, prefix, record, hybrid, mcmc_config)
     record["nlive"] = args.nlive
     record["flive"] = args.flive
     record["nnetworks"] = args.nnetworks
-    record["neff"] = args.neff
     record["maxfeval"] = args.maxfeval
     temporary_record = record_path.with_suffix(".yaml.tmp")
     with FileLock(filename=str(record_path)):
@@ -820,6 +823,14 @@ def _run_nautilus_record(model, pool, args, prefix, record, hybrid, mcmc_config)
                         f"Cannot resume {prefix}: {key} was {previous!r}, "
                         f"requested {requested!r}. Use the original setting or a new prefix."
                     )
+            previous_neff = saved.get("neff", DEFAULT_NEFF)
+            if type(previous_neff) is not int or 0 >= previous_neff:
+                raise ValueError(
+                    f"{record_path} records neff={previous_neff!r}. "
+                    "Restore the run YAML with its positive integer target."
+                )
+            if args.neff is None:
+                args.neff = previous_neff
         else:
             suffixes = (
                 ".json",
@@ -831,6 +842,9 @@ def _run_nautilus_record(model, pool, args, prefix, record, hybrid, mcmc_config)
                 ".updated.dill",
             )
             _assert_prefix_unused(prefix=prefix, suffixes=suffixes)
+            if args.neff is None:
+                args.neff = DEFAULT_NEFF
+        record["neff"] = args.neff
         # The proposal settings can change at a restart. The likelihood and
         # priors remain pinned by the checks above so the saved points keep
         # their meaning. Inherit old settings when a resume leaves them out.
@@ -869,6 +883,10 @@ def _run_nautilus_record(model, pool, args, prefix, record, hybrid, mcmc_config)
             record = saved
             temporary_record.write_text(yaml.safe_dump(record, sort_keys=False))
             temporary_record.replace(record_path)
+            print(
+                f"Resuming nautilus run with neff={args.neff}, "
+                f"maxfeval={args.maxfeval}", flush=True,
+            )
         else:
             # Record the model before the first batch creates a checkpoint.
             with record_path.open("x") as output:
@@ -973,6 +991,8 @@ def run(mode, project, example=1, hybrid=True, mcmc_config=False, fiducial_examp
     # getattr gives 1 for an option this mode does not define, so the check passes it.
     for key in ("nstw", "numpts", "factor", "nlive", "maxfeval", "neff", "nnetworks"):
         value = getattr(args, key, 1)
+        if key == "neff" and value is None:
+            continue
         if not np.isfinite(value) or value <= 0:
             parser.error(f"--{key} must be positive")
     if args.seed < 0 or args.seed >= 2**32:
@@ -996,18 +1016,40 @@ def run(mode, project, example=1, hybrid=True, mcmc_config=False, fiducial_examp
     fiducial = getattr(args, "fiducial", None)
     profile = getattr(args, "profile", None)
     rank, ranks = _mpi_world()
-    _MODEL, names, start, fingerprint = load_model(
-        filename=args.input, hybrid=hybrid, fiducial=fiducial,
-        mcmc_config=mcmc_config, profile=profile,
-        resolve_start=(rank == 0 and ranks == 1),
-    )
     try:
-        if mode == "profile":
-            fixed = names.index(profile)
-        context = nullcontext(None)
-        if ranks > 1:
-            from schwimmbad import MPIPool
-            context = MPIPool()
+        try:
+            _MODEL, names, start, fingerprint = load_model(
+                filename=args.input, hybrid=hybrid, fiducial=fiducial,
+                mcmc_config=mcmc_config, profile=profile,
+                resolve_start=(rank == 0 and ranks == 1),
+            )
+            if mode == "profile":
+                fixed = names.index(profile)
+            context = nullcontext(None)
+            if ranks > 1:
+                from schwimmbad import MPIPool
+                context = MPIPool()
+        except BaseException as exc:
+            if isinstance(exc, SystemExit) and exc.code in (0, None):
+                raise
+            if ranks > 1:
+                print(
+                    f"[rank {rank}] failed before MPIPool startup:",
+                    file=sys.stderr, flush=True,
+                )
+                traceback.print_exc(file=sys.stderr)
+                sys.stdout.flush()
+                sys.stderr.flush()
+                try:
+                    if _MODEL is not None:
+                        _MODEL.close()
+                except Exception:
+                    pass
+                finally:
+                    _MODEL = None
+                from mpi4py import MPI
+                MPI.COMM_WORLD.Abort(1)
+            raise
         with context as pool:
             # Worker ranks serve evaluations here until the master closes the pool.
             if pool is not None and not pool.is_master():
@@ -1039,9 +1081,13 @@ def run(mode, project, example=1, hybrid=True, mcmc_config=False, fiducial_examp
                     # The result tables themselves: an interrupted run can leave one
                     # without its JSON record, and a restart must not overwrite it.
                     if mode == "minimize":
-                        suffixes += (".txt",)
+                        suffixes += (".txt", ".txt.tmp")
                     else:
-                        suffixes += (f".{profile}.txt",)
+                        suffixes += (
+                            f".{profile}.txt",
+                            f".{profile}.txt.tmp",
+                            f".{profile}.txt.tmp.part",
+                        )
                     _assert_prefix_unused(prefix=prefix, suffixes=suffixes)
                 record = {"input": str(args.input.resolve()), "input_sha256": fingerprint,
                           "parameters": names, "mode": mode, "seed": args.seed,
@@ -1053,8 +1099,16 @@ def run(mode, project, example=1, hybrid=True, mcmc_config=False, fiducial_examp
                     _run_nautilus_record(model=_MODEL, pool=pool, args=args, prefix=prefix,
                                          record=record, hybrid=hybrid, mcmc_config=mcmc_config)
                 else:
-                    covariance = _MODEL.prior.covmat(ignore_external=True)
-                    if args.cov is not None:
+                    if args.cov is None:
+                        if rank == 0:
+                            print(
+                                "Warning: starting from the prior covariance without --cov "
+                                "can under-converge for high-dimensional likelihoods. "
+                                "Supply a chain or Fisher covariance with --cov.",
+                                file=sys.stderr, flush=True,
+                            )
+                        covariance = _MODEL.prior.covmat(ignore_external=True)
+                    else:
                         lines = args.cov.read_text().splitlines()
                         if not lines:
                             raise ValueError("--cov file is empty; supply a named covariance")
@@ -1116,17 +1170,39 @@ def run(mode, project, example=1, hybrid=True, mcmc_config=False, fiducial_examp
                             )
                         # np.unique sorts the grid, merging in the minimum's own value once.
                         grid = np.unique(np.append(np.linspace(lower, upper, args.numpts), start[fixed]))
-                        rows = []
-                        for value in grid:
-                            initial = start.copy()
-                            initial[fixed] = value
-                            best, score = minimize(start=initial, covariance=covariance,
-                                                   steps=args.nstw, pool=pool, rng=rng, fixed=fixed)
-                            rows.append(np.concatenate(([value, score], best)))
                         table = Path(str(prefix)+f".{names[fixed]}.txt")
                         temporary_table = Path(str(table)+".tmp")
-                        np.savetxt(temporary_table, rows,
-                                   header=names[fixed]+" minus2_log_posterior "+" ".join(names))
+                        staging_table = Path(str(temporary_table)+".part")
+                        header = names[fixed]+" minus2_log_posterior "+" ".join(names)
+                        rows = []
+                        for index, value in enumerate(grid):
+                            initial = start.copy()
+                            initial[fixed] = value
+                            try:
+                                best, score = minimize(
+                                    start=initial, covariance=covariance,
+                                    steps=args.nstw, pool=pool, rng=rng, fixed=fixed,
+                                )
+                            except ValueError as error:
+                                message = (
+                                    f"Profile failed at grid point {index + 1}/{len(grid)} "
+                                    f"({names[fixed]}={value:.12g}): {error}"
+                                )
+                                if rows:
+                                    message += f"\nCompleted points saved in {temporary_table}."
+                                if "cannot initialize walkers" in str(error):
+                                    message += (
+                                        "\nThis grid value may be outside an external prior, "
+                                        "or the proposal covariance may be too wide."
+                                    )
+                                raise ValueError(message) from error
+                            rows.append(np.concatenate(([value, score], best)))
+                            try:
+                                np.savetxt(staging_table, rows, header=header)
+                                staging_table.replace(temporary_table)
+                            except BaseException:
+                                staging_table.unlink(missing_ok=True)
+                                raise
                         temporary_table.replace(table)
                         record.update({"profile": names[fixed], "grid": grid.tolist(),
                                        "minfile": str(args.minfile), "nstw": args.nstw})
@@ -1136,5 +1212,8 @@ def run(mode, project, example=1, hybrid=True, mcmc_config=False, fiducial_examp
                     temporary_record.write_text(json.dumps(record, indent=2)+"\n")
                     temporary_record.replace(record_path)
     finally:
-        _MODEL.close()
-        _MODEL = None
+        if _MODEL is not None:
+            try:
+                _MODEL.close()
+            finally:
+                _MODEL = None
