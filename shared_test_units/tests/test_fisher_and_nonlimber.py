@@ -56,6 +56,7 @@ from shared_test_units.nonlimber_bias import (
     BiasStudy,
     _check_bounded_points,
     _receipt_differences,
+    _save_bias_points,
     describe,
     seed_study,
 )
@@ -2326,6 +2327,63 @@ def test_bias_seed_checks_fisher_before_creating_output(tmp_path):
     )
     assert (output / "fisher_config.yaml").read_text() == current
     assert (published / "fisher_config.yaml").read_text() == saved
+
+
+def test_reseed_resumes_only_the_interrupted_points_stage(tmp_path):
+    published = tmp_path / "published"
+    published.mkdir()
+    (published / "fisher.npz").write_bytes(b"published Fisher")
+    (published / "fisher_config.yaml").write_text("test: true")
+    output = tmp_path / "run"
+    seed_study(output, published)
+    # Both the preflight and prior integration can finish before the
+    # scheduler stops the job. Keep their completed files on a retry.
+    for name in ("svd5_cap150_config.yaml", "numerical_settings.txt",
+                 "bounded_samples.npz", "bounded_widths.txt",
+                 "sampling_checks.txt", "sampling_convergence.txt",
+                 "sampling_definition.txt", "coarse_sampling_checks.txt",
+                 "coarse_sampling_convergence.txt"):
+        (output / name).write_bytes(b"partial study")
+    before = {p.name: p.read_bytes() for p in output.iterdir()}
+    seed_study(output, published)
+    assert before == {p.name: p.read_bytes() for p in output.iterdir()}
+
+
+@pytest.mark.parametrize("item", [
+    "bias_points.npz", "bias_comparison.npz", "bias_comparison_cap150.pdf",
+    "radial_comparison.json", "other.txt", "subdirectory", "link", "fisher.npz",
+])
+def test_reseed_refuses_to_overwrite_study_results(tmp_path, item):
+    published = tmp_path / "published"
+    published.mkdir()
+    (published / "fisher.npz").write_bytes(b"published Fisher")
+    output = tmp_path / "run"
+    output.mkdir()
+    (output / "fisher.npz").write_bytes(b"published Fisher")
+    if item == "subdirectory":
+        (output / "work_config.yaml").mkdir()
+    elif item == "link":
+        (output / "sampling_checks.txt").symlink_to(published / "fisher.npz")
+    else:
+        (output / item).write_bytes(b"keep this result")
+    with pytest.raises(FileExistsError):
+        seed_study(output, published)
+    if item not in ("subdirectory", "link"):
+        assert (output / item).read_bytes() == b"keep this result"
+    assert (published / "fisher.npz").read_bytes() == b"published Fisher"
+
+
+def test_bias_points_archive_appears_only_after_a_successful_write(tmp_path):
+    output = tmp_path / "run"
+    output.mkdir()
+    # A ragged array raises after the valid first member has been written.
+    with pytest.raises(ValueError):
+        _save_bias_points(output, names=["x"], values=[[1], [1, 2]])
+    assert not list(output.iterdir())
+    assert list(tmp_path.iterdir()) == [output]
+    _save_bias_points(output, names=["x"], values=[[1], [2]])
+    with np.load(output / "bias_points.npz") as saved:
+        np.testing.assert_array_equal(saved["values"], [[1], [2]])
 
 
 def test_fresh_legacy_receipt_still_requires_bounded_redraw():

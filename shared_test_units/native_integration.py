@@ -19,10 +19,11 @@ The two interface helpers also serve the independent projection checks.
 For the test commands, see the survey's tests/data_vector/README.md.
 """
 
+from contextlib import nullcontext
 import os
 import unittest
 
-from .common import TIMING_OMP_THREADS
+from .common import TIMING_OMP_THREADS, check_empty_output, staged_output
 
 
 def _interface(u):
@@ -2568,7 +2569,7 @@ def native_integration_suite(
             try:
                 if comm is None or 0 == comm.Get_rank():
                     if self.native_output is not None:
-                        os.makedirs(directory, exist_ok=False)
+                        check_empty_output(directory)
                     points = select_points()
                     if use_store:
                         (
@@ -2611,7 +2612,8 @@ def native_integration_suite(
                 raise
             if comm is not None and 0 != comm.Get_rank():
                 return
-            os.makedirs(directory, exist_ok=True)
+            if self.native_output is None:
+                os.makedirs(directory, exist_ok=True)
             seeds = [seed for seed, point in points]
             if excluded_seed is not None and seeds.count(excluded_seed) != 1:
                 raise ValueError(f"Expected one measured point with excluded seed {excluded_seed}.")
@@ -2639,114 +2641,117 @@ def native_integration_suite(
                     eligible_seeds.append(seed)
             finer_passes = np.ones(n_candidates, dtype=bool)
             reference_stable = True
-            for column, family in enumerate(families):
-                example = families[family]["example"]
-                source = _read_freeze_source(
-                    project_dir=os.path.dirname(u.TESTS_DIR),
-                    source=u.EXAMPLES[example]["provenance"],
-                )
-                expected_camb = source["theory"]["camb"]["extra_args"]
-                stored_grids = {}
-                projection_controls = {}
-                # Each model starts from the same fiducial. Its timer covers the
-                # same first ten changing cosmology and nuisance points.
-                settings = (reference_setting, *candidates)
-                if finer_setting is not None:
-                    settings = (*settings, finer_setting)
-                means = []
-                times = []
-                precision = None
-                if mpi_results is not None:
-                    means, times, precision, projection_controls = mpi_results[family]
-                else:
-                    for index, setting in enumerate(settings):
-                        # the finer reference (the last setting) may come
-                        # from the store
-                        stored = None
-                        if use_store and len(settings) - 1 == index:
-                            stored = finer_entries.get(family)
-                        vectors, elapsed, precision = _native_trial(
-                            u=u,
-                            config=families[family],
-                            expected_camb=expected_camb,
-                            family=family,
-                            setting=setting,
-                            points=points,
-                            timing_count=min(10, len(points)),
-                            stored_grids=stored_grids,
-                            expected_precision=precision,
-                            projection_controls=projection_controls,
-                            expected_threads=int(u.REQUIRED_OMP_THREADS),
-                            keys=keys,
-                            inputs=None if inputs_factory is None else inputs_factory(families[family]),
-                            stored=stored,
+            output_context = (nullcontext(directory) if self.native_output is None
+                              else staged_output(directory))
+            with output_context as family_directory:
+                for column, family in enumerate(families):
+                    example = families[family]["example"]
+                    source = _read_freeze_source(
+                        project_dir=os.path.dirname(u.TESTS_DIR),
+                        source=u.EXAMPLES[example]["provenance"],
+                    )
+                    expected_camb = source["theory"]["camb"]["extra_args"]
+                    stored_grids = {}
+                    projection_controls = {}
+                    # Each model starts from the same fiducial. Its timer covers the
+                    # same first ten changing cosmology and nuisance points.
+                    settings = (reference_setting, *candidates)
+                    if finer_setting is not None:
+                        settings = (*settings, finer_setting)
+                    means = []
+                    times = []
+                    precision = None
+                    if mpi_results is not None:
+                        means, times, precision, projection_controls = mpi_results[family]
+                    else:
+                        for index, setting in enumerate(settings):
+                            # the finer reference (the last setting) may come
+                            # from the store
+                            stored = None
+                            if use_store and len(settings) - 1 == index:
+                                stored = finer_entries.get(family)
+                            vectors, elapsed, precision = _native_trial(
+                                u=u,
+                                config=families[family],
+                                expected_camb=expected_camb,
+                                family=family,
+                                setting=setting,
+                                points=points,
+                                timing_count=min(10, len(points)),
+                                stored_grids=stored_grids,
+                                expected_precision=precision,
+                                projection_controls=projection_controls,
+                                expected_threads=int(u.REQUIRED_OMP_THREADS),
+                                keys=keys,
+                                inputs=None if inputs_factory is None else inputs_factory(families[family]),
+                                stored=stored,
+                            )
+                            means.append(vectors)
+                            times.append(elapsed)
+                    if use_store and finer_entries.get(family) is None:
+                        # a finer reference evaluated in this run enters the store
+                        from .reference_store import mask_from_precision, save
+
+                        save(
+                            context=store,
+                            key=finer_keys[family],
+                            vectors=means[-1],
+                            precision=precision,
+                            mask=mask_from_precision(precision=precision),
                         )
-                        means.append(vectors)
-                        times.append(elapsed)
-                if use_store and finer_entries.get(family) is None:
-                    # a finer reference evaluated in this run enters the store
-                    from .reference_store import mask_from_precision, save
 
-                    save(
-                        context=store,
-                        key=finer_keys[family],
-                        vectors=means[-1],
-                        precision=precision,
-                        mask=mask_from_precision(precision=precision),
+                    reference_time = times[0]
+                    reference_seconds.append(reference_time)
+                    seconds[:, column] = times[1:n_candidates + 1]
+                    predictions = np.stack(means[1:n_candidates + 1])
+                    distances = _native_distances(predictions, means[0], precision)
+                    largest[:, column] = distances[:, eligible].max(axis=1)
+                    eligible_distances.append(distances[:, eligible])
+                    if finer_setting is not None:
+                        finer_distances = _native_distances(predictions, means[-1], precision)
+                        drift = _native_distances(means[0], means[-1], precision)
+                        # a candidate is eligible only when it also passes
+                        # against the finer reference at every eligible point
+                        finer_passes &= np.all(finer_distances[:, eligible] < u.CHI2_TOLERANCE, axis=1)
+                        # the reference must not move under refinement, or no
+                        # distance to it measures a numerical error
+                        if not np.all(drift[eligible] < u.CHI2_TOLERANCE):
+                            reference_stable = False
+                        print(f"  {family} reference refinement: largest eligible Δχ² {drift[eligible].max():.6g}",
+                              flush=True)
+                        reference_drift.append((family, float(drift[eligible].max())))
+                        np.savez_compressed(
+                            os.path.join(family_directory, f"native_reference_check_{family}.npz"),
+                            seeds=seeds,
+                            eligible=eligible,
+                            settings=settings,
+                            means=means,
+                            seconds=times,
+                            precision=precision,
+                            delta_chi2=distances,
+                            finer_delta_chi2=finer_distances,
+                            reference_delta_chi2=drift,
+                        )
+                    # save every measured distance before the pass rule, so a
+                    # failed run keeps its numbers
+                    _write_family_table(
+                        u=u,
+                        config=families[family],
+                        directory=family_directory,
+                        survey=survey,
+                        family=family,
+                        points=points,
+                        distances=distances,
+                        seconds=seconds[:, column],
+                        reference_seconds=reference_time,
+                        projection_controls=projection_controls,
+                        candidates=candidates,
+                        reference_setting=reference_setting,
+                        coverage_note=coverage_note,
+                        keys=keys,
+                        source_label=("live Evaluate configuration" if inputs_factory
+                                      else "frozen configuration"),
                     )
-
-                reference_time = times[0]
-                reference_seconds.append(reference_time)
-                seconds[:, column] = times[1:n_candidates + 1]
-                predictions = np.stack(means[1:n_candidates + 1])
-                distances = _native_distances(predictions, means[0], precision)
-                largest[:, column] = distances[:, eligible].max(axis=1)
-                eligible_distances.append(distances[:, eligible])
-                if finer_setting is not None:
-                    finer_distances = _native_distances(predictions, means[-1], precision)
-                    drift = _native_distances(means[0], means[-1], precision)
-                    # a candidate is eligible only when it also passes
-                    # against the finer reference at every eligible point
-                    finer_passes &= np.all(finer_distances[:, eligible] < u.CHI2_TOLERANCE, axis=1)
-                    # the reference must not move under refinement, or no
-                    # distance to it measures a numerical error
-                    if not np.all(drift[eligible] < u.CHI2_TOLERANCE):
-                        reference_stable = False
-                    print(f"  {family} reference refinement: largest eligible Δχ² {drift[eligible].max():.6g}",
-                          flush=True)
-                    reference_drift.append((family, float(drift[eligible].max())))
-                    np.savez_compressed(
-                        os.path.join(directory, f"native_reference_check_{family}.npz"),
-                        seeds=seeds,
-                        eligible=eligible,
-                        settings=settings,
-                        means=means,
-                        seconds=times,
-                        precision=precision,
-                        delta_chi2=distances,
-                        finer_delta_chi2=finer_distances,
-                        reference_delta_chi2=drift,
-                    )
-                # save every measured distance before the pass rule, so a
-                # failed run keeps its numbers
-                _write_family_table(
-                    u=u,
-                    config=families[family],
-                    directory=directory,
-                    survey=survey,
-                    family=family,
-                    points=points,
-                    distances=distances,
-                    seconds=seconds[:, column],
-                    reference_seconds=reference_time,
-                    projection_controls=projection_controls,
-                    candidates=candidates,
-                    reference_setting=reference_setting,
-                    coverage_note=coverage_note,
-                    keys=keys,
-                    source_label=("live Evaluate configuration" if inputs_factory
-                                  else "frozen configuration"),
-                )
 
             # Selection: the first eligible candidate of the node-count
             # order with Delta chi^2 < tolerance at every eligible point of every

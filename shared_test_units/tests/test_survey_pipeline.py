@@ -5348,5 +5348,602 @@ def test_count_window_refusal_names_footprints():
                         redshift=np.array([0.5]))
 
 
+@pytest.mark.parametrize("kind", ["file", "nonempty", "symlink", "dangling"])
+def test_measured_output_refuses_existing_contents(tmp_path, kind):
+    from shared_test_units.common import check_empty_output, staged_output
+
+    output = tmp_path / "output"
+    target = tmp_path / "target"
+    if kind == "file":
+        output.write_text("keep")
+    elif kind == "nonempty":
+        output.mkdir()
+        (output / "record").write_text("keep")
+    else:
+        if kind == "symlink":
+            target.mkdir()
+        output.symlink_to(target, target_is_directory=True)
+
+    with pytest.raises(FileExistsError, match="empty directory"):
+        check_empty_output(output)
+    with pytest.raises(FileExistsError, match="empty directory"):
+        with staged_output(output):
+            pytest.fail("A protected output reached the writer")
+    if kind == "file":
+        assert output.read_text() == "keep"
+    elif kind == "nonempty":
+        assert (output / "record").read_text() == "keep"
+    else:
+        assert output.is_symlink() and output.readlink() == target
+        if target.exists():
+            assert list(target.iterdir()) == []
+    assert not list(tmp_path.glob(".output.tmp.*"))
+
+
+@pytest.mark.parametrize("kind", ["nonempty", "symlink"])
+def test_measured_output_rechecks_before_publishing(tmp_path, kind):
+    from shared_test_units.common import staged_output
+
+    output = tmp_path / "output"
+    target = tmp_path / "target"
+    with pytest.raises(FileExistsError, match="empty directory"):
+        with staged_output(output) as staging:
+            (staging / "measurement").write_text("unfinished")
+            if kind == "nonempty":
+                output.mkdir()
+                (output / "other_job").write_text("keep")
+            else:
+                target.mkdir()
+                output.symlink_to(target, target_is_directory=True)
+    if kind == "nonempty":
+        assert (output / "other_job").read_text() == "keep"
+        assert sorted(output.iterdir()) == [output / "other_job"]
+    else:
+        assert output.is_symlink() and list(target.iterdir()) == []
+    assert not list(tmp_path.glob(".output.tmp.*"))
+
+
+def test_measured_output_discards_failed_staging_write(tmp_path):
+    from shared_test_units.common import staged_output
+
+    output = tmp_path / "output"
+    with pytest.raises(RuntimeError, match="write failed"):
+        with staged_output(output) as staging:
+            (staging / "measurement").write_text("unfinished")
+            raise RuntimeError("write failed")
+    assert not output.exists() and not list(tmp_path.glob(".output.tmp.*"))
+
+
+@pytest.fixture
+def cost_output_run(tmp_path, monkeypatch):
+    from shared_test_units import accuracy_and_grid as cost
+
+    monkeypatch.delenv("COCOA_TEST_RUN", raising=False)
+    project = SimpleNamespace(
+        TESTS_DIR=tmp_path / "tests",
+        _cct=SimpleNamespace(REQUIRED_OMP_THREADS="1"),
+        CHI2_TOLERANCE=0.2,
+        HIGH_ACCURACY_LIKELIHOOD=(),
+    )
+    info = {"likelihood": {"toy": {}}, "theory": {"camb": {"extra_args": {}}}}
+    cases = {"ordinary": {}, "reference": {}}
+    inputs = (info, "toy", {"x": 1.}, [{"x": 2.}], cases, "toy", {}, None,
+              {"kind": "toy", "case_name": "ordinary"})
+    monkeypatch.setattr(cost, "_read_inputs", lambda **kw: inputs)
+    monkeypatch.setattr(cost, "_local_keys", lambda **kw: ())
+    monkeypatch.setattr(cost, "diagnostic_computation_identity", lambda **kw: "identity")
+    monkeypatch.setattr(cost, "_diagnostic_grid_digest", lambda **kw: "grid")
+    monkeypatch.setattr(cost, "require_timing_threads", lambda **kw: None)
+    monkeypatch.setattr(cost, "configure_nmodels_threads", lambda **kw: None)
+    state = {"fail": False, "calls": 0}
+    output = tmp_path / "run" / "cost_base"
+
+    def measure(**kw):
+        state["calls"] += 1
+        assert not output.exists() or list(output.iterdir()) == []
+        if state["fail"]:
+            raise RuntimeError("interrupted cost calculation")
+        return {
+            "reference": (np.array([0.]), {}, [1.], [.5]),
+            "ordinary": (np.array([.1]), {}, [1.], [.5]),
+        }, np.eye(1)
+
+    monkeypatch.setattr(cost, "_measure_cases", measure)
+
+    def run(path=output, comm=None):
+        cost._main(
+            u=project,
+            argv=["--config", "toy.yaml", "--native-selection", "setting.txt",
+                  "--output", str(path)],
+            mpi_comm=comm,
+        )
+
+    return SimpleNamespace(output=output, state=state, run=run, redraw=cost.plot_diagnostic)
+
+
+@pytest.mark.parametrize("existing_empty", [False, True])
+def test_cost_base_recovers_after_interrupted_compute(cost_output_run, existing_empty):
+    fixture = cost_output_run
+    output = fixture.output
+    if existing_empty:
+        output.mkdir(parents=True)
+    fixture.state["fail"] = True
+    with pytest.raises(RuntimeError, match="interrupted cost"):
+        fixture.run()
+    assert output.exists() == existing_empty
+    if existing_empty:
+        assert list(output.iterdir()) == []
+    assert not list(output.parent.glob(".cost_base.tmp.*"))
+
+    fixture.state["fail"] = False
+    fixture.run()
+    assert (output / "complete.rc").read_text() == "0\n"
+    old = (output / "diagnostic.json").read_bytes()
+    with np.load(output / "vectors.npz") as saved:
+        np.testing.assert_array_equal(saved["vectors"], [[.1], [0.]])
+    (output / "accuracy_cost.png").unlink()
+    fixture.redraw(output)
+    assert (output / "accuracy_cost.png").is_file()
+    with pytest.raises(FileExistsError):
+        fixture.run()
+    assert fixture.state["calls"] == 2
+    assert (output / "diagnostic.json").read_bytes() == old
+
+
+def test_cost_base_worker_does_not_write(cost_output_run):
+    fixture = cost_output_run
+    worker = SimpleNamespace(
+        Get_rank=lambda: 1,
+        Get_size=lambda: 2,
+        allgather=lambda value: [None, value],
+        bcast=lambda value, root: None,
+    )
+    fixture.run(comm=worker)
+    assert not fixture.output.parent.exists()
+
+    assert fixture.state["calls"] == 1
+
+
+@pytest.fixture
+def native_output_run(tmp_path, monkeypatch):
+    from shared_test_units import freeze, native_integration as native
+
+    tests = tmp_path / "project" / "tests"
+    tests.mkdir(parents=True)
+    info = {
+        "likelihood": {"toy": dict(zip(native.NATIVE_KEYS, (0, 1, 1, 1), strict=True))},
+        "theory": {"camb": {"extra_args": {key: 1 for key in freeze._CAMB_FREEZE_PINS}}},
+    }
+    (tests.parent / "toy.yaml").write_text(yaml_dump(info))
+    project = SimpleNamespace(
+        TESTS_DIR=str(tests),
+        EXAMPLES={"toy": {"provenance": "toy.yaml", "likelihood": "toy"}},
+        REQUIRED_OMP_THREADS="1",
+        NATIVE_SCAN_CAMB={},
+        CHI2_TOLERANCE=0.2,
+        require_cocoa_environment=lambda: None,
+        verify_frozen=lambda: None,
+    )
+    points = [(1, {}), (2, {})]
+    candidates = [(1, 1, 1, 1), (2, 1, 1, 1)]
+    reference = (7, 1, 1, 1)
+    finer = (8, 1, 1, 1)
+    families = {
+        "shear_nla": {"example": "toy", "tatt": False, "label": "Shear NLA"},
+    }
+    suite = native.native_integration_suite(
+        u=project,
+        survey="Toy",
+        families=families,
+        select_points=lambda: points,
+        candidates=candidates,
+        reference_setting=reference,
+        finer_setting=finer,
+        inputs_factory=lambda config: (info, {}),
+        class_yamls=(),
+    )
+    state = {"fail_compute": False, "unstable_reference": False, "trials": 0}
+    output = tmp_path / "scan" / "integration"
+
+    def trial(setting, **unused):
+        state["trials"] += 1
+        if state["fail_compute"]:
+            raise RuntimeError("interrupted native calculation")
+        vectors = {
+            reference: 0., candidates[0]: .1, candidates[1]: .2,
+            finer: 1. if state["unstable_reference"] else 0.,
+        }
+        return np.full((2, 1), vectors[setting]), 1., np.eye(1)
+
+    def mpi_trials(comm, settings, **unused):
+        assert not output.exists() or list(output.iterdir()) == []
+        if comm.Get_rank() != 0:
+            return None
+        rows = [trial(setting) for setting in settings]
+        return {"shear_nla": (
+            [row[0] for row in rows], [row[1] for row in rows], rows[0][2], {},
+        )}
+
+    monkeypatch.setattr(native, "_native_trial", trial)
+    monkeypatch.setattr(native, "_native_mpi_trials", mpi_trials)
+    monkeypatch.setenv("COCOA_TEST_NATIVE_SCAN", "1")
+    monkeypatch.setenv("COBAYA_NOMPI", "1")
+    for key in ("OMPI_COMM_WORLD_SIZE", "PMI_SIZE", "PMIX_SIZE", "MV2_COMM_WORLD_SIZE"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.delenv("COCOA_NATIVE_MPI", raising=False)
+
+    def run(path=output, rank=None):
+        test = suite()
+        test.native_output = path
+        if rank is not None:
+            values = iter((str(output), points, {}))
+
+            def bcast(value, root):
+                return value if rank == 0 else next(values)
+
+            comm = SimpleNamespace(
+                Get_size=lambda: 2, Get_rank=lambda: rank, bcast=bcast,
+                Abort=lambda code: None,
+            )
+            monkeypatch.setitem(sys.modules, "mpi4py", SimpleNamespace(
+                MPI=SimpleNamespace(COMM_WORLD=comm)))
+            monkeypatch.setenv("COCOA_NATIVE_MPI", "1")
+        else:
+            monkeypatch.delenv("COCOA_NATIVE_MPI", raising=False)
+        test.test_native_integration_accuracy()
+
+    return SimpleNamespace(
+        output=output, run=run, state=state, families=families,
+        default=tests.parent / "chains" / "native_integration",
+    )
+
+
+@pytest.mark.parametrize("rank", [None, 0])
+def test_integration_scan_preserves_diagnostics_after_interruption(native_output_run, rank):
+    fixture = native_output_run
+    output = fixture.output
+    fixture.state["fail_compute"] = True
+    with pytest.raises(RuntimeError, match="interrupted native"):
+        fixture.run(rank=rank)
+    assert not output.exists()
+    assert not list(output.parent.glob(".integration.tmp.*"))
+    output.mkdir()
+    fixture.state.update(fail_compute=False, unstable_reference=True)
+    with pytest.raises(RuntimeError, match="reference quadrature differs"):
+        fixture.run(rank=rank)
+    assert (output / "native_integration_shear_nla.txt").is_file()
+    with np.load(output / "native_reference_check_shear_nla.npz") as saved:
+        np.testing.assert_array_equal(saved["reference_delta_chi2"], [1., 1.])
+    assert not (output / "native_integration_selection.txt").exists()
+    trials = fixture.state["trials"]
+    with pytest.raises(FileExistsError):
+        fixture.run(rank=rank)
+    assert fixture.state["trials"] == trials
+
+
+def test_integration_scan_worker_default_and_explicit_output(native_output_run):
+    from shared_test_units.figures import plot_native_integration
+
+    fixture = native_output_run
+    fixture.run(rank=1)
+    assert fixture.state["trials"] == 0 and not fixture.output.parent.exists()
+    fixture.default.mkdir(parents=True)
+    (fixture.default / "keep").write_text("existing default file")
+    fixture.run(path=None)
+    assert (fixture.default / "keep").read_text() == "existing default file"
+
+    fixture.output.mkdir(parents=True)
+    fixture.run()
+    selection = fixture.output / "native_integration_selection.txt"
+    before = selection.read_bytes()
+    plot = fixture.output / "native_integration_candidates.png"
+    plot.unlink()
+    plot_native_integration(
+        directory=fixture.output, families=fixture.families, n_candidates=2, tolerance=.2,
+    )
+    assert plot.is_file() and selection.read_bytes() == before
+
+
+@pytest.fixture
+def ee2_output_run(tmp_path, monkeypatch):
+    from shared_test_units import emulator_inputs_and_ee2 as ee2, freeze
+
+    root = tmp_path / "Cocoa"
+    checkout = root / "external_modules/code/euclidemu2"
+    checkout.mkdir(parents=True)
+    training = b"toy EE2 input"
+    (checkout / "ee2_bindata.dat").write_bytes(training)
+    training_sha = sha256(training).hexdigest()
+    monkeypatch.setenv("ROOTDIR", str(root))
+    monkeypatch.setenv("OMP_THREAD_LIMIT", "1")
+    monkeypatch.setattr(freeze, "configure_nmodels_threads", lambda **kw: None)
+    output = tmp_path / "run" / "ee2"
+    state = {"fail_compute": False, "fail_tolerance": False, "builds": 0}
+
+    def build(prefix):
+        state["builds"] += 1
+        assert not output.exists() or list(output.iterdir()) == []
+        if state["fail_compute"]:
+            raise RuntimeError("interrupted EE2 build")
+        site = Path(prefix)
+        (site / "euclidemu2").mkdir()
+        (site / "euclidemu2/ee2_bindata.dat").write_bytes(training)
+        return str(site)
+
+    monkeypatch.setattr(ee2, "build_original_ee2", build)
+    params = np.ones((10, len(ee2.PARAMETERS)))
+    params[:, 0] = np.linspace(.25, .35, 10)
+    params[:, 1] = np.linspace(1.9e-9, 2.1e-9, 10)
+    scores = np.zeros(10)
+
+    def compare_vectors(label, vectors_dir, **unused):
+        work = Path(vectors_dir)
+        if label == "cocoa":
+            state["work"] = work
+            state["timing_calls"] = 0
+        np.savez(work / f"{label}_grid.npz", z=[.1, .2], k=[.02, .03])
+        np.save(work / f"{label}_precision.npy", np.eye(1))
+        scores[:] = 0.
+        if state["fail_tolerance"]:
+            scores[0] = 1.
+        for index in range(10):
+            vector = [np.sqrt(scores[index]) if label == "original" else 0.]
+            np.savez(work / f"{label}_{index+1}.npz", vector=vector, params=params[index])
+        return dict(dchi2_vs_reference=scores.copy())
+
+    def time_boost_worker(args, **unused):
+        tag = ("cocoa1", "original")[state["timing_calls"]]
+        state["timing_calls"] += 1
+        work = state["work"]
+        np.save(work / f"{tag}_boost.npy", np.ones((10, 2, 2)))
+        record = {
+            "implementation": "Cocoa" if tag == "cocoa1" else "upstream serial",
+            "omp_max_threads": 1 if tag == "cocoa1" else None,
+            "mean_seconds": 1.,
+            "entry_cpus": None if ee2.RANK_CPUS is None else sorted(ee2.RANK_CPUS),
+            "training_sha256": training_sha,
+        }
+        (work / f"{tag}.json").write_text(json.dumps(record))
+
+    monkeypatch.setattr(ee2, "run_worker", time_boost_worker)
+    monkeypatch.setattr(ee2, "subprocess", SimpleNamespace(check_output=lambda *a, **kw: "toy-commit\n"))
+    project = SimpleNamespace(
+        TESTS_DIR=tmp_path / "project" / "tests",
+        CHI2_TOLERANCE=.2,
+        EXAMPLES={"example1": {"likelihood": "toy"}},
+        NONLINEAR_COMPARISON_POINTS=[{} for _ in range(10)],
+        require_cocoa_environment=lambda: None,
+        verify_frozen=lambda: None,
+        load_frozen_info=lambda *a, **kw: {
+            "likelihood": {"toy": {"integration_accuracy": 0}},
+            "theory": {"camb": {"extra_args": {}}},
+        },
+        _H=SimpleNamespace(_ee2_comparison_block=compare_vectors),
+    )
+
+    def run(path=output):
+        ee2.main(u=project, argv=["--ee2-benchmark", str(path)])
+
+    return SimpleNamespace(output=output, state=state, run=run, redraw=ee2.redraw)
+
+
+@pytest.mark.parametrize("fail_tolerance", [False, True])
+def test_ee2_benchmark_recovery_and_published_diagnostics(ee2_output_run, fail_tolerance):
+    fixture = ee2_output_run
+    output = fixture.output
+    fixture.state["fail_compute"] = True
+    with pytest.raises(RuntimeError, match="interrupted EE2"):
+        fixture.run()
+    assert not output.exists()
+    assert not list(output.parent.glob(".ee2.tmp.*"))
+    output.mkdir()
+    fixture.state.update(fail_compute=False, fail_tolerance=fail_tolerance)
+    if fail_tolerance:
+        with pytest.raises(AssertionError, match="survey tolerance"):
+            fixture.run()
+    else:
+        fixture.run()
+    with np.load(output / "ee2_predictions.npz") as saved:
+        assert saved["delta_chi2"][0] == float(fail_tolerance)
+    timing = output / "ee2_timing.json"
+    before = timing.read_bytes()
+    plot = output / "ee2_modifications.png"
+    plot.unlink()
+    fixture.redraw(output)
+    assert plot.is_file() and timing.read_bytes() == before
+    with pytest.raises(FileExistsError):
+        fixture.run()
+    assert fixture.state["builds"] == 2
+
+
+@pytest.mark.parametrize("fixture_name,counter", [
+    ("cost_output_run", "calls"),
+    ("native_output_run", "trials"),
+    ("ee2_output_run", "builds"),
+])
+def test_measured_run_refuses_symlink_output(request, fixture_name, counter, tmp_path):
+    fixture = request.getfixturevalue(fixture_name)
+    target = tmp_path / "empty"
+    target.mkdir()
+    fixture.output.parent.mkdir(parents=True)
+    fixture.output.symlink_to(target, target_is_directory=True)
+    with pytest.raises(FileExistsError):
+        fixture.run()
+    assert fixture.state[counter] == 0
+    assert fixture.output.is_symlink() and list(target.iterdir()) == []
+
+
+@pytest.fixture
+def bias_yaml_folders(tmp_path, monkeypatch):
+    from cobaya import input as cobaya_input
+    from cobaya.yaml import yaml_load_file
+    from shared_test_units import baseline_yamls
+
+    project = tmp_path / "toy"
+    tests = project / "tests"
+    baseline = tests / baseline_yamls.BASELINE_SUBFOLDER
+    (baseline / "mcmc").mkdir(parents=True)
+    data_vector = tests / "data_vector"
+    data_vector.mkdir()
+    (data_vector / "accuracy_run.py").write_text(
+        "from shared_test_units.survey_driver import Case\n"
+        "CASES = {'joint': Case(1, 'combo_3x2pt', '.'), "
+        "'subset': Case(2, 'combo_2x2pt', '.')}\n"
+    )
+    settings = {
+        "bias_production": None,
+        "bias_fourier_layout": False,
+        "bias_fisher": {},
+        "two_by_two_parent_sampler": 1,
+        "two_by_two_parent_examples": {2: 1},
+    }
+    (tests / "survey_test_settings.py").write_text(f"SETTINGS = {settings!r}\n")
+    for filename, probe, cap, radial in (
+        ("EXAMPLE_EVALUATE1.yaml", "combo_3x2pt", 150, 1.),
+        ("EXAMPLE_EVALUATE2.yaml", "combo_2x2pt", 100, .5),
+        ("mcmc/EXAMPLE_MCMC1.yaml", "combo_3x2pt", 175, 2.),
+    ):
+        info = _model()
+        block, = info["likelihood"].values()
+        block.update(
+            use_emulator=0,
+            non_linear_emul=2,
+            adopt_limber_gg=0,
+            lmax_nonlimber=cap,
+            nonlimber_accuracyboost=radial,
+            bias_model=[0, 0, 0, 0, 0],
+        )
+        info["likelihood"] = {f"toy.{probe}": block}
+        info["theory"]["camb"]["extra_args"].update(dict(baseline_yamls.STANDARD_CAMB))
+        (baseline / filename).write_text(yaml_dump(info))
+    working = tmp_path / "working"
+    for path in baseline.rglob("*.yaml"):
+        changed = yaml_load_file(str(path))
+        block, = changed["likelihood"].values()
+        block.update(lmax_nonlimber=400, nonlimber_accuracyboost=block["nonlimber_accuracyboost"]*2)
+        target = working / path.relative_to(baseline)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(yaml_dump(changed))
+
+    # The toy inputs are already resolved. Only replace the likelihood
+    # resolver, not the YAML lookup or recursive parent selection.
+    monkeypatch.setattr(cobaya_input, "update_info", lambda info: deepcopy(info))
+    monkeypatch.delenv("COCOA_TEST_YAMLS", raising=False)
+    return SimpleNamespace(project=project, baseline=baseline, working=working)
+
+
+@pytest.mark.parametrize("label,cap,radial", [
+    ("joint", 150, 1.),
+    ("subset", 175, 2.),
+])
+def test_prepare_bias_keeps_committed_inputs_on_resume(bias_yaml_folders, monkeypatch,
+                                                     label, cap, radial):
+    project = bias_yaml_folders.project
+    case, forecast, modes, provenance = survey_accuracy.prepare_bias(project=project, label=label)
+    assert provenance["matched_gg_cap"] == cap
+    assert provenance["radial_base"] == radial
+    ordinary = survey_accuracy.configuration(project=project, case=case)
+    assert survey_accuracy.controls(ordinary)["native"]["lmax_nonlimber"] == cap
+
+    monkeypatch.setenv("COCOA_TEST_YAMLS", str(bias_yaml_folders.working))
+    resumed = survey_accuracy.configuration(project=project, case=case)
+    assert survey_accuracy.controls(resumed)["native"]["lmax_nonlimber"] == 400
+    assert survey_accuracy.controls(resumed)["native"]["nonlimber_accuracyboost"] == 2*radial
+    _, resumed_forecast, resumed_modes, resumed_provenance = survey_accuracy.prepare_bias(
+        project=project, label=label,
+    )
+    assert survey_accuracy.digest(resumed_forecast) == survey_accuracy.digest(forecast)
+    assert survey_accuracy.digest(resumed_modes) == survey_accuracy.digest(modes)
+    assert resumed_provenance == provenance
+    assert survey_accuracy.configuration(
+        project=project, case=case, folder=bias_yaml_folders.baseline,
+    ) == ordinary
+
+
+def test_bias_verify_results_checks_resumed_toy_evidence(bias_yaml_folders, tmp_path, monkeypatch):
+    """Exercise actual receipts and result checks on explicitly synthetic data."""
+    from contextlib import nullcontext
+
+    from cobaya.yaml import yaml_load_file
+
+    project = bias_yaml_folders.project
+    label = "subset"
+    case, forecast, _, provenance = survey_accuracy.prepare_bias(project=project, label=label)
+    center = survey_joint.sampled_center(forecast)
+    priors = [forecast["params"][name]["prior"] for name in center]
+    run = tmp_path / "synthetic-run"
+    folder = run / "tests/data_vector/survey_bias" / label
+    folder.mkdir(parents=True)
+    (folder / "benchmark.yaml").write_text(yaml_dump(forecast))
+    (folder / "quadratic_stencils.json").write_text('{"synthetic_fixture": true}\n')
+    np.savez(folder / "fisher.npz",
+             names=list(center), center=list(center.values()),
+             lower=[prior["min"] for prior in priors],
+             upper=[prior["max"] for prior in priors],
+             fisher=np.eye(len(center))*1000.)
+    survey_joint.export_reference(folder=folder, info=forecast)
+
+    # Supply explicit toy model outputs while retaining the real identity,
+    # Fisher point replay, proof, comparison scoring and result verifiers.
+    precision = np.diag([0., 1., 1.])
+    native_source = tmp_path / "toy_native.txt"
+    native_source.write_text("synthetic survey model")
+    interface = SimpleNamespace(
+        __file__=str(native_source),
+        compute_data_vector_3x2pt_real_sizes=lambda: [1, 1, 1],
+        get_mask=lambda: np.array([0, 1, 1]),
+        get_inv_cov_masked=lambda: precision,
+        get_dv_masked=lambda: np.zeros(3),
+    )
+    monkeypatch.setitem(sys.modules, "cosmolike_toy_interface", interface)
+    name, = forecast["likelihood"]
+    likelihood = SimpleNamespace()
+    monkeypatch.setattr(survey_joint, "make_model", lambda **kw: nullcontext(
+        SimpleNamespace(likelihood={name: likelihood})))
+    identity = survey_joint.reference_identity(
+        project=project, case=case, likelihood=likelihood, precision=precision, folder=folder,
+    )
+    survey_accuracy.save(folder / "identity.json", identity)
+    receipt = survey_accuracy.proof(
+        project=project, forecast=forecast, folder=folder, precision=precision,
+    )
+    points = survey_accuracy.point_record(
+        folder=folder, forecast=forecast, provenance=provenance, receipt=receipt,
+    )
+    survey_accuracy.save(folder / "bias_points.json", points)
+
+    def evaluate(**kwargs):
+        native = kwargs["setting"]["native"]
+        gg = .001 * (native["nonlimber_lowrank_rank"] if native["nonlimber_lowrank_gg"] else 0)
+        return [{"vector": np.array([0., 0., gg])} for _ in kwargs["points"]], "toy", precision
+
+    monkeypatch.setattr(survey_accuracy, "evaluate", evaluate)
+    survey_accuracy.run_bias_case(comm=None, project=project, label=label, run=run, action="compare")
+
+    monkeypatch.setenv("COCOA_TEST_YAMLS", str(bias_yaml_folders.working))
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    monkeypatch.setattr(sys, "argv", [
+        "survey_reporting.py bias", "--project", str(project), "--case", label,
+        "--run", str(run), "--verify-results",
+    ])
+    survey_accuracy.bias_main()
+
+    # A mutated working YAML is harmless. Actual evidence edits and
+    # changes to the committed inputs must still fail verification.
+    predictions = folder / "predictions.npz"
+    original = predictions.read_bytes()
+    predictions.write_bytes(original + b"changed")
+    with pytest.raises(ValueError, match="comparison changed since the joint draw"):
+        survey_accuracy.bias_main()
+    predictions.write_bytes(original)
+    yaml = bias_yaml_folders.baseline / "mcmc" / "EXAMPLE_MCMC1.yaml"
+    changed = yaml_load_file(str(yaml))
+    block, = changed["likelihood"].values()
+    block["lmax_nonlimber"] += 1
+    yaml.write_text(yaml_dump(changed))
+    with pytest.raises((ValueError, RuntimeError), match="(points .* changed|joint Fisher .* changed)"):
+        survey_accuracy.bias_main()
+
+
 if "__main__" == __name__:
     raise SystemExit(pytest.main([__file__, *sys.argv[1:]]))

@@ -32,9 +32,12 @@ far below the survey's statistical power.
 """
 
 import ctypes
+from contextlib import contextmanager
 import hashlib
 import logging
 import os
+from pathlib import Path
+import shutil
 import signal
 import sys
 import tempfile
@@ -50,6 +53,31 @@ from .worker_process import RANK_CPUS, run_worker
 # debug output at the model build.
 COBAYA_LOG_LEVEL = logging.ERROR
 logging.getLogger().setLevel(COBAYA_LOG_LEVEL)
+
+
+def check_empty_output(output):
+    """Check the destination and create its parent without creating the output."""
+    output = Path(output)
+    if output.is_symlink() or (
+        output.exists() and (not output.is_dir() or any(output.iterdir()))
+    ):
+        raise FileExistsError(f"Output must be absent or an empty directory: {output}")
+    output.parent.mkdir(parents=True, exist_ok=True)
+
+
+@contextmanager
+def staged_output(output):
+    """Publish completed files in one rename, removing failed staging writes."""
+    output = Path(output)
+    check_empty_output(output)
+    staging = Path(tempfile.mkdtemp(prefix=f".{output.name}.tmp.", dir=output.parent))
+    try:
+        yield staging
+        check_empty_output(output)
+        staging.replace(output)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
 
 
 # =============================================================================

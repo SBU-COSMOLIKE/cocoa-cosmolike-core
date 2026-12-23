@@ -80,6 +80,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import tempfile
 
 import numpy as np
 from cobaya.parameterization import Parameterization
@@ -336,41 +337,77 @@ def _check_seed_settings(
     )
 
 
+# Before the points archive is complete, a timeout may leave the settings
+# and the bounded Fisher draws in the run directory.
+_POINT_WORK_FILES = {
+    "numerical_settings.txt", "bounded_samples.npz", "bounded_widths.txt",
+    "sampling_checks.txt", "sampling_convergence.txt", "sampling_definition.txt",
+    "coarse_sampling_checks.txt", "coarse_sampling_convergence.txt",
+}
+
+
+def _check_unfinished_seed(output, published, inputs):
+    """Refuse to replace finished work, an unrelated file or a new Fisher fit."""
+    if output.is_symlink() or (output.exists() and not output.is_dir()):
+        raise FileExistsError(f"Expected a study directory at {output}")
+    if not output.exists():
+        return
+    if output.samefile(published):
+        raise FileExistsError("Choose a run directory separate from the published study")
+    for path in output.iterdir():
+        known = (path.name in inputs or path.name in _POINT_WORK_FILES
+                 or path.name.endswith("_config.yaml"))
+        if not known or path.is_symlink() or not path.is_file():
+            raise FileExistsError(f"Cannot reseed {output} with {path.name} present")
+    fisher = output / "fisher.npz"
+    if fisher.exists() and (
+        "fisher.npz" not in inputs or fisher.read_bytes() != inputs["fisher.npz"].read_bytes()
+    ):
+        raise FileExistsError(f"{fisher} differs from the published Fisher matrix")
+
+
 def seed_study(
-    output,  # new folder of the run
+    output,  # new or interrupted study directory
     published,  # published study folder
     fisher_settings=None,  # resolved Fisher YAML, including current defaults
 ):
-    """Fill a new run folder with the published inputs of the points stage.
-
-    Raises:
-      FileExistsError when output exists and is not empty.
-    """
+    """Seed the points stage only while its Fisher and partial files agree."""
     if fisher_settings is not None:
         _check_seed_settings(
             saved=published / "fisher_config.yaml",
             current=fisher_settings,
         )
-    if output.exists() and any(output.iterdir()):
-        raise FileExistsError(
-            f"{output} is not empty. To repeat this step of a run, delete the folder. "
-            "To keep it, choose a new --output folder.")
-    output.mkdir(parents=True, exist_ok=True)
-    # the per-cap figures are records of the points, like STUDY_POINT_RECORDS
     skipped = set(STUDY_POINT_RECORDS) | set(cap_figures(published))
     skipped.add("bounded_samples.npz")
-    for path in sorted(published.iterdir()):
-        # The Fisher belongs to the saved draw. Each projection engine
-        # writes its own configuration from the current run's settings.
-        if path.name.endswith("_config.yaml"):
-            if "fisher_config.yaml" != path.name:
-                continue
-            if fisher_settings is not None:
-                (output / path.name).write_text(fisher_settings)
-                continue
-        if path.is_file() and path.name not in skipped:
-            shutil.copyfile(path, output / path.name)
+    inputs = {
+        path.name: path for path in sorted(published.iterdir())
+        if path.is_file() and path.name not in skipped
+        and (not path.name.endswith("_config.yaml") or path.name == "fisher_config.yaml")
+    }
+    _check_unfinished_seed(output, published, inputs)
+    output.mkdir(parents=True, exist_ok=True)
+    for name, path in inputs.items():
+        target = output / name
+        if name == "fisher_config.yaml" and fisher_settings is not None:
+            target.write_text(fisher_settings)
+        elif name != "fisher.npz" or not target.exists():
+            shutil.copyfile(path, target)
     print(f"Seeded {output} from {published}", flush=True)
+
+
+def _save_bias_points(output, **arrays):
+    """A timeout must never leave a partially written bias_points.npz."""
+    # A sibling temporary file keeps an interrupted ZIP out of the seed
+    # directory even when the scheduler kills Python before cleanup.
+    with tempfile.NamedTemporaryFile(
+        dir=output.parent, prefix=f".{output.name}.", suffix=".npz", delete=False,
+    ) as stream:
+        temporary = Path(stream.name)
+    try:
+        np.savez_compressed(temporary, **arrays)
+        temporary.replace(output / "bias_points.npz")
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def install_study(
@@ -1755,8 +1792,8 @@ class BiasStudy:
             label="bias_points focused draws",
             inner=np.array(drawn["inner"], dtype=bool),
         )
-        np.savez_compressed(
-            output / "bias_points.npz",
+        _save_bias_points(
+            output,
             names=names,
             values=selected,
             group=["prior"]*25+["focused"]*25,
@@ -2867,7 +2904,7 @@ class BiasStudy:
         if args.mpi:
             from mpi4py import MPI
             comm = MPI.COMM_WORLD
-        output = args.output.resolve()
+        output = args.output.absolute() if args.seed_published else args.output.resolve()
         if args.bias_study.startswith("redraw-"):
             if comm is not None:
                 raise ValueError("Redraw the saved figures in one process.")

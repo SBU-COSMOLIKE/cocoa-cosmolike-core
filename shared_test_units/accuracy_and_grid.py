@@ -49,8 +49,10 @@ from .common import (
     CAMB_ANGULAR_ULTRA,
     HIGH_ACCURACY_CAMB_EXTRA_ARGS,
     TIMING_OMP_THREADS,
+    check_empty_output,
     post_angular_boost,
     require_timing_threads,
+    staged_output,
 )
 from .freeze import configure_nmodels_threads
 from .nmodels import nmodels_score_matches_angular_grid
@@ -1938,11 +1940,13 @@ def _check_rank_errors(
 
 def _check_root_error(
     mpi_comm,  # communicator, or None for serial execution
-    error,  # root failure text, or None when the operation succeeded
+    error,  # root failure text or filesystem exception, or None on success
 ):
     """Make every rank reject a failed root operation before its next collective."""
     if mpi_comm is not None:
         error = mpi_comm.bcast(error, root=0)
+    if isinstance(error, OSError):
+        raise error
     if error is not None:
         raise RuntimeError(error)
 
@@ -2661,13 +2665,13 @@ def _main(
     # the diagnosis measures times: it runs at the timing thread count
     require_timing_threads(threads=threads)
 
-    output = args.output.resolve()
+    output = args.output.absolute()
     error = None
     if root:
         try:
-            output.mkdir(parents=True, exist_ok=False)
-        except Exception as exc:
-            error = f"Cannot create diagnostic output {output}: {type(exc).__name__}: {exc}"
+            check_empty_output(output)
+        except OSError as exc:
+            error = exc
     _check_root_error(mpi_comm=mpi_comm, error=error)
     error = None
     try:
@@ -2739,19 +2743,16 @@ def _main(
     record["qualified_by_likelihood_time"] = sorted(
         passed, key=likelihood_seconds,
     )
-    temporary_vectors = output / "vectors.partial.npz"
-    np.savez_compressed(
-        temporary_vectors,
-        names=list(cases),
-        vectors=np.vstack([vectors[name] for name in cases]),
-        precision=precision,
-    )
-    temporary_vectors.replace(output / "vectors.npz")
-    temporary_record = output / "diagnostic.partial.json"
-    temporary_record.write_text(json.dumps(record, indent=2) + "\n")
-    temporary_record.replace(output / "diagnostic.json")
-    plot_diagnostic(output)
-    (output / "complete.rc").write_text("0\n")
+    with staged_output(output) as staging:
+        np.savez_compressed(
+            staging / "vectors.npz",
+            names=list(cases),
+            vectors=np.vstack([vectors[name] for name in cases]),
+            precision=precision,
+        )
+        (staging / "diagnostic.json").write_text(json.dumps(record, indent=2) + "\n")
+        plot_diagnostic(staging)
+        (staging / "complete.rc").write_text("0\n")
     if passed:
         print("Fastest qualifying model:", record["qualified_by_wall_time"][0])
     else:

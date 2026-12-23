@@ -32,6 +32,8 @@ from .common import (
     EE2_ORIGINAL_COMMIT,
     EE2_ORIGINAL_SHIM,
     build_original_ee2,
+    check_empty_output,
+    staged_output,
 )
 from .fisher import (
     _matter_emulator_contours,
@@ -1513,7 +1515,7 @@ def compare(
     output,  # output file or folder
 ):
     """Build the original once, run the existing matched survey check, then time EE2."""
-    output.mkdir(parents=True, exist_ok=False)
+    check_empty_output(output)
     from .freeze import configure_nmodels_threads
 
     # Set the thread budget before importing NumPy, which may initialize a BLAS thread
@@ -1640,37 +1642,38 @@ def compare(
 
     # Save the unrounded vectors and their common precision so the distance can be
     # checked without rebuilding either emulator.
-    np.savez_compressed(
-        output / "ee2_predictions.npz",
-        parameter_names=list(PARAMETERS),
-        parameters=params,
-        redshifts=z,
-        k_h_Mpc=k,
-        cocoa_vectors=predictions["cocoa"],
-        original_vectors=predictions["original"],
-        precision=precision,
-        delta_chi2=distances,
-        printed_delta_chi2=result["dchi2_vs_reference"],
-        maximum_relative_boost_difference=fractional,
-    )
-    report = {
-        "project": Path(u.TESTS_DIR).parent.name,
-        "system": platform.platform(),
-        "processor": platform.machine(),
-        "upstream_commit": EE2_ORIGINAL_COMMIT,
-        "cocoa_commit": subprocess.check_output(
-            ["git", "-C", str(Path(os.environ["ROOTDIR"]) / "external_modules/code/euclidemu2"),
-             "rev-parse", "HEAD"], text=True,
-        ).strip(),
-        "training_data_sha256": training_sha,
-        "survey": "Cosmic shear, NLA",
-        "grid": [len(z), len(k)],
-        "timings": timings,
-        "maximum_delta_chi2": float(distances.max()),
-        "maximum_relative_boost_difference": float(fractional.max()),
-    }
-    (output / "ee2_timing.json").write_text(json.dumps(report, indent=2) + "\n")
-    redraw(output)
+    with staged_output(output) as staging:
+        np.savez_compressed(
+            staging / "ee2_predictions.npz",
+            parameter_names=list(PARAMETERS),
+            parameters=params,
+            redshifts=z,
+            k_h_Mpc=k,
+            cocoa_vectors=predictions["cocoa"],
+            original_vectors=predictions["original"],
+            precision=precision,
+            delta_chi2=distances,
+            printed_delta_chi2=result["dchi2_vs_reference"],
+            maximum_relative_boost_difference=fractional,
+        )
+        report = {
+            "project": Path(u.TESTS_DIR).parent.name,
+            "system": platform.platform(),
+            "processor": platform.machine(),
+            "upstream_commit": EE2_ORIGINAL_COMMIT,
+            "cocoa_commit": subprocess.check_output(
+                ["git", "-C", str(Path(os.environ["ROOTDIR"]) / "external_modules/code/euclidemu2"),
+                 "rev-parse", "HEAD"], text=True,
+            ).strip(),
+            "training_data_sha256": training_sha,
+            "survey": "Cosmic shear, NLA",
+            "grid": [len(z), len(k)],
+            "timings": timings,
+            "maximum_delta_chi2": float(distances.max()),
+            "maximum_relative_boost_difference": float(fractional.max()),
+        }
+        (staging / "ee2_timing.json").write_text(json.dumps(report, indent=2) + "\n")
+        redraw(staging)
 
     # The printed data vector has its own rounding error. Both representations must
     # pass the same survey threshold.
@@ -1861,9 +1864,10 @@ def main(
     if not args.dry_run:
         started = perf_counter()
         try:
-            compare(u, args.ee2_benchmark.resolve())
+            output = args.ee2_benchmark.absolute()
+            compare(u, output)
             if args.install:
-                install(u, args.ee2_benchmark.resolve())
+                install(u, output)
         finally:
             print(f"EE2_REPORT elapsed\t{perf_counter() - started:.2f}", flush=True)
 

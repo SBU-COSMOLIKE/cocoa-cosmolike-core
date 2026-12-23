@@ -180,12 +180,17 @@ def save(path, value):
 def configuration(
     project,  # project folder
     case,  # Evaluate source and requested likelihood
+    folder=None,  # explicit YAML folder, or the active working copy
 ):
     """Resolve the target class before choosing its sampled coordinates."""
     from cobaya.input import update_info
     from cobaya.yaml import yaml_load_file
 
-    folder = Path(baseline_yamls.yaml_folder(tests_dir=project / "tests"))
+    folder = (
+        Path(folder)
+        if folder is not None
+        else Path(baseline_yamls.yaml_folder(tests_dir=project / "tests"))
+    )
     source = folder / f"EXAMPLE_EVALUATE{case.example}.yaml"
     info = yaml_load_file(str(source))
     name = f"{project.name}.{case.probe}"
@@ -258,7 +263,7 @@ def configuration(
         parent_example = examples.get(case.example, examples.get("default"))
         if parent_example is not None:
             parent = replace(parent, example=parent_example)
-        joint = configuration(project=project, case=parent)
+        joint = configuration(project=project, case=parent, folder=folder)
         shared = controls(joint)
         for key, value in shared["native"].items():
             if key in resolved["likelihood"][name]:
@@ -3034,7 +3039,11 @@ def prepare_bias(
     )
     if "gg" not in case.active:
         raise ValueError(f"{label} has no galaxy clustering block")
-    info = configuration(project=project, case=case)
+    info = configuration(
+        project=project,
+        case=case,
+        folder=project / "tests" / baseline_yamls.BASELINE_SUBFOLDER,
+    )
     quadratic_names = free_bias_model(info)
 
     likelihood_name, = info["likelihood"]
