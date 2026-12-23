@@ -2326,6 +2326,11 @@ void C_gs_kwindow_tomo_ells(
 // after the projection), the prefix in l and the monotone fix from the
 // largest kmax down are explained there.
 //
+// Accuracy: the window is a step at kmax/D(z) in the Limber integrand,
+// and the step falls between line-of-sight nodes. A coarse rule can
+// therefore move the last kept band. Use integration_accuracy >= 3 or
+// integration_accuracy_ss >= 6 for these cuts.
+//
 // Validation: nkmax > 0 with kmax > 0 strictly ascending, 0 < alpha
 // < 1, ells positive and strictly ascending; violations are fatal.
 //

@@ -492,7 +492,9 @@ static void cluster_nfw_check(void)
   const double TEST_CONC = 4.0;
   const double TEST_K[3] = {1.0e2, 1.0e4, 1.0e6};  // (c/H0)^-1: k r_s ~
                                                    // 1e-2, 1, 1e2
-  const double TOLERANCE = 1.0e-10;  // two roundings of x apart
+  // The two paths round x = k r_s differently. Without fused multiply-add
+  // that rounding alone moves their ratio from 1 by a few 1e-11.
+  const double TOLERANCE = 1.0e-10;  // above that rounding
 
   const double rho_delta = CLUSTER_DELTA_HALO*cosmology.rho_crit*
                            cosmology.Omega_m;

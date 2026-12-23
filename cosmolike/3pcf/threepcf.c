@@ -2298,11 +2298,16 @@ void threepcf_core_initial_setup(void)
 // Four complex kernels for one ordered set of aperture radii.
 //
 // PHYSICAL DERIVATION & LOGIC FLOW
-// Work in units of the first aperture radius R1. The triangle vertices
-// are complex numbers:
-//   x_0 = 0                            the vertex of radius R1;
-//   x_1 = other = (d3/R1) exp(i phi)   the vertex of radius R2;
-//   x_2 = side = d2/R1 (real)          the vertex of radius R3.
+// A filter row (R1, R2, R3) is ordered like the source bins: R1 sits at
+// the far end of the first side d2, R2 at the far end of the second
+// side d3, and R3 at the vertex the two sides share. Work in units of
+// R3. The triangle vertices are complex numbers:
+//   x_0 = 0                            the common vertex, radius R3;
+//   x_1 = other = (d3/R3) exp(i phi)   the end of d3, radius R2;
+//   x_2 = side = d2/R3 (real)          the end of d2, radius R1.
+//
+// In the vertex order x_0, x_1, x_2 the kernel therefore takes the
+// radii (R3, R2, R1), the reverse of the filter order.
 //
 // Each vertex carries a complex offset q_i = c - x_i pointing from the
 // vertex to the centroid c = (side + other)/3 (the code's centroid[i]).
@@ -2317,23 +2322,25 @@ void threepcf_core_initial_setup(void)
 //     direction shifts its complex phase by twice the rotation angle,
 //     and the phases of the q_i supply exactly that rotation.
 //
-// Unequal radii (R1, R2, R3) enter through the dimensionless weights
+// Write r_i for the radius at vertex x_i, so (r_0, r_1, r_2) =
+// (R3, R2, R1). Unequal radii enter through the dimensionless weights
 //
-//   a_i = (R_i/R1)^2 / Theta2,
-//   Theta2 = sqrt[(R1^2 R2^2 + R1^2 R3^2 + R2^2 R3^2)/(3 R1^4)],
+//   a_i = (r_i/R3)^2 / Theta2,
+//   Theta2 = sqrt[(R1^2 R2^2 + R1^2 R3^2 + R2^2 R3^2)/(3 R3^4)],
 //
 // where Theta2 averages the three pairwise products of squared radii
 // and takes a square root: an effective squared radius in units of
-// R1^2, so for equal radii every a_i is 1. The weights build the
+// R3^2, so for equal radii every a_i is 1. The weights build the
 // dimensionless filter functions f_i and g_i of Schneider, Kilbinger &
 // Lombardi (2005), which carry the whole effect of the unequal filter
 // sizes.
 //
 // The four kernels differ only in which shear is conjugated. Kernel 0
 // conjugates none. Kernel i (i = 1, 2, 3) conjugates the shear at
-// vertex x_{i-1}, whose centroid offset is q_{i-1}. The loop below
-// cycles through the vertices because each kernel evaluates the same
-// published expression, read from a different starting vertex.
+// vertex x_{i-1}, whose centroid offset is q_{i-1}: kernels 1, 2 and 3
+// conjugate the shears at the vertices of radius R3, R2 and R1. The
+// loop below cycles through the vertices because each kernel evaluates
+// the same published expression, read from a different starting vertex.
 //
 // Cache invalidation: no cache. The inputs describe one triangle and
 // one ordered radius triplet, so there is nothing to reuse.
@@ -2347,10 +2354,10 @@ void threepcf_core_initial_setup(void)
 // still keeps a callable definition.
 // ---------------------------------------------------------------------------
 static inline int aperture_kernel_3pcf(
-  const double side,              // d2/R1, positive
-  const double complex other,     // (d3/R1)*exp(i*phi)
-  const double ratio2,            // R2/R1, positive
-  const double ratio3,            // R3/R1, positive
+  const double side,              // d2/R3, positive
+  const double complex other,     // (d3/R3)*exp(i*phi)
+  const double ratio2,            // R2/R3, radius at x_1 over x_0, positive
+  const double ratio3,            // R1/R3, radius at x_2 over x_0, positive
   double complex* kernel         // out: kernels T_0..T_3 [4], no measure
 )
 {
@@ -2451,7 +2458,7 @@ static inline int aperture_kernel_3pcf(
   // Gaussian in the centroid offsets; exponent is its argument, the Z
   // of Schneider, Kilbinger & Lombardi (2005). The
   // division by theta4 in the prefactor restores the area
-  // normalization in units of the first aperture radius R1.
+  // normalization in units of R3, the radius of the common vertex x_0.
   const double exponent =
     ((2.0*aperture_sq[1] + 2.0*aperture_sq[2] - aperture_sq[0])
        *distance_sq[0]
@@ -2528,15 +2535,31 @@ static inline int aperture_kernel_3pcf(
 //
 //   measure = s^2 |t|^2 dlnd^2 dphi/(2 pi).
 //
-// Measuring the sides in units of the first aperture radius R1, as
-// s = d2/R1 and |t| = d3/R1, makes this measure dimensionless.
+// Measuring the sides in units of R3, the radius of the common vertex,
+// as s = d2/R3 and |t| = d3/R3, makes this measure dimensionless.
+//
+// A filter row (R1, R2, R3) is ordered like the source bins: R1 at the
+// far end of the first side, R2 at the far end of the second side and
+// R3 at the common vertex. The kernel takes the radii in its own vertex
+// order (common vertex, end of d3, end of d2), so it receives
+// (R3, R2, R1).
 //
 // The SAS grid stores each triangle in one orientation, 0 < phi < pi.
-// The loop therefore adds a second kernel with the radii R2 and R3
-// exchanged; this mirrored-radius term represents the reflected
-// triangle in this estimator. The exchange is an estimator convention:
-// it does not exchange source-bin labels, and it does not create a
-// tomographic permutation identity.
+// Its reflection in the first side has the same sides and bin measure,
+// and it keeps the source bin and the radius at each vertex. The
+// reflection conjugates the kernel and, for a parity-even signal (one
+// whose statistics a mirror reflection does not change), the natural
+// components. The reflected triangle therefore adds the same real part
+// as the direct one, and the loop stores twice the direct kernel.
+//
+// Relabeling the vertices of one triangle, with their radii, permutes
+// its weights among the conjugated components (and conjugates them when
+// the orientation reverses). Only the logarithmic bin factor d2^2 d3^2
+// changes, since another pair of sides meets at the new common vertex.
+// The finite moment need not keep this symmetry: the grid limits the
+// two sides that meet at the common vertex, so moving that vertex
+// selects other triangles. Only the unrestricted Fourier integral, over
+// all triangles, is the same for every choice of the common vertex.
 //
 // The four kernels T_mu pair with the four natural components Gamma_mu
 // of the shear three-point correlation, and the real aperture third
@@ -2544,10 +2567,10 @@ static inline int aperture_kernel_3pcf(
 //
 //   <M_ap^3> = Re[ (1/4) sum_mu T_mu Gamma_mu ].
 //
-// This function folds the bin measure and the factor 1/4 into the
-// weights, so applying them later is one complex dot product. The input
-// Gamma must already carry the projection and the component ordering
-// that threepcf.h documents.
+// This function folds the bin measure, the factor 2 of the reflection
+// and the factor 1/4 into the weights, so applying them later is one
+// complex dot product. The input Gamma must already carry the
+// projection and the component ordering that threepcf.h documents.
 //
 // Cache invalidation: this function always overwrites every weight. A
 // caller who keeps the weights must rebuild them after any change of
@@ -2626,8 +2649,9 @@ void aperture_weights_3pcf(
 #endif
   for (int filter=0; filter<nfilter; filter++) {
     for (int first=0; first<nd2; first++) {
-      // The source bins follow the first side, the second side and the
-      // vertex shared by the two. Reflection keeps each bin with its filter.
+      // R1, R2 and R3 sit, like the source bins, at the end of d2, the
+      // end of d3 and the common vertex. The kernel takes them in its
+      // vertex order (R3, R2, R1), in units of R3.
       const double origin_radius = filters[3*(size_t)filter + 2];
       const double other_ratio = filters[3*(size_t)filter + 1]/origin_radius;
       const double side_ratio = filters[3*(size_t)filter]/origin_radius;
@@ -2682,10 +2706,10 @@ void aperture_weights_3pcf(
             continue;
           }
 
-          // Store one row per natural component. Both orientations use
-          // the same physical bin measure, and both enter the weight
-          // here, before the caller takes a real part against its
-          // complex correlation function.
+          // Store one row per natural component. The reflected triangle
+          // has the same bin measure and the same real part, so the
+          // factor 2 adds it here, before the caller takes a real part
+          // against its complex correlation function.
           for (int component=0; component<4; component++) {
             const size_t offset =
               (4*(size_t)filter + (size_t)component)*ntriangle + triangle;

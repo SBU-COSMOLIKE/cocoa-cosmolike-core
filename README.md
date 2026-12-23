@@ -1693,6 +1693,13 @@ convention:
 No accuracy boost changes these keys. A change of one of them changes the
 prediction itself, so it needs a comparison of its own.
 
+The Akima reconstruction (`photoz_histogram_akima: 1`) also needs more
+quadrature nodes than the default one. When you select it, raise
+`integration_accuracy`, typically to a level from 3 to 5. Where a
+survey has measured it, its level is in
+`tests/studies/results/nz_akima_factor.json`. Check `accuracyboost` as
+well: Akima predictions move more when it changes.
+
 Projects with CMB lensing, cluster or three-point observables add
 settings of their own, for example the cluster and CMB-lensing
 multipliers of Table 15. The comments of their likelihood YAMLs explain

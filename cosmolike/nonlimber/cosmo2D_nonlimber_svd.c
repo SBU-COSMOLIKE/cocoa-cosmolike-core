@@ -2271,6 +2271,10 @@ static inline double white_noise_cutoff(const int s, const int nbins)
 // spectrum is Limber throughout, plateau and constant through the same
 // node step, which is already consistent.
 //
+// One exception: a spectrum whose cutoff reaches the Nyquist frequency
+// of the chi grid, K h >= pi with h the grid step, keeps its IR part
+// uncorrected. Above that frequency the sampled double sum aliases.
+//
 // Runs only under the IR window (set_gg_kwindow(kmax, 1); fatal
 // otherwise) and only when the low-rank engine computes one-loop
 // galaxies (use_lowrank_DD_GG and has_b2_galaxies); with either off

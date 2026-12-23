@@ -219,6 +219,11 @@ reconstruction with `photoz_histogram_akima`:
   center.
   This is a reconstruction choice and never scales with an accuracy boost.
 
+Mode 1 needs more line-of-sight quadrature nodes than mode 0. When you
+select it, raise `integration_accuracy`, typically to a level from 3 to
+5, and check `accuracyboost` as well. Where a survey has measured it,
+its level is in `tests/studies/results/nz_akima_factor.json`.
+
 The alternative's final table stores algebraically subdivided Akima cubics;
 lookup uses a uniform-grid index and Horner evaluation, without a search or
 a second spline fit. Source and lens caches are separate. A live selector
@@ -509,6 +514,12 @@ The same two rules select the kept angular bins of $`w(\theta)`$, where
 the trusted scales are the largest angles, so the kept bins form a
 suffix in $`\theta`$.
 
+The kept bands also depend on the line-of-sight quadrature. In the
+Limber integrals the step at $`k_{\rm max}/D(z)`$ falls between nodes,
+so a coarse rule can move the last kept band. For the cosmic-shear cuts
+(`ss_scale_cuts_tomo`), use `integration_accuracy` of 3 or more, or
+`integration_accuracy_ss` of 6 or more.
+
 The window exists only inside this diagnostic: once the mask is chosen,
 the likelihood evaluates the full, unwindowed theory prediction for the
 selected rows with their matching covariance. Nothing filters the
@@ -579,6 +590,9 @@ finite-$`k`$ kernel as the raw sum, using the closed form
 (and its $`\chi_1=\chi_2`$ limit) on a radial grid, so the IR/UV split
 treats the plateau and its subtraction consistently
 (`C_gg_kwindow_white_noise_ells` in `nonlimber/cosmo2D_nonlimber_svd.c`).
+A radial grid of step $`h`$ resolves wavenumbers only below $`\pi/h`$.
+When the cut $`K`$ of a spectrum reaches that limit, the sampled sum
+would alias, so that spectrum keeps its IR part without this correction.
 
 ## Galaxy clustering with thin lens bins <a name="thin_bins"></a>
 

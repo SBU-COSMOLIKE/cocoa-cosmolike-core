@@ -300,7 +300,12 @@ the nonlinear matter power $`P_\mathrm{NL}`$ of the core:
   $`b_1W_\mathrm{gal}+b_\mathrm{mag}W_\mathrm{mag}`$, with linear galaxy
   bias $`b_1`$ and galaxy magnification coefficient $`b_\mathrm{mag}`$.
   Each cluster bin pairs with at most one lens bin, chosen by
-  `init_cluster_pairs`.
+  `init_cluster_pairs`. The run stops if a lens bin carries a term this
+  leg cannot represent: a nonzero $`b_2`$, $`b_K`$ or $`\alpha_2`$,
+  $`b_2`$ derived from $`b_1`$, a nonzero free $`b_{s^2}`$ or a nonzero
+  per-bin $`b_3`$. The Python package `cosmolike_core` raises
+  `ValueError` instead. Values of $`b_{s^2}`$ and $`b_3`$ derived from
+  $`b_1`$ are ignored.
 - **cc.** Both legs are clusters of the same redshift bin, for every
   richness pair $`\alpha\le\beta`$.
 - **cs.** The shape leg is the lensing efficiency $`W_\kappa`$ of a

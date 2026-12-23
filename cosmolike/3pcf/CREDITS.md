@@ -53,9 +53,11 @@ The tests do not run fastnc. The saved
 values cover its equal and unequal branches, so they also check the
 equal-radius limit.
 
-The finite-bin measure, mirrored radius sum and output convention follow
-the pinned Y6 workflow; this is scientific and workflow attribution, not
-a claim to its authorship.
+The finite-bin measure and output convention follow the pinned Y6
+workflow; this is scientific and workflow attribution, not a claim to
+its authorship. The reflected triangle differs from the mirrored radius
+sum of fastnc's `calculateMap3`: the C weights keep each radius at its
+vertex and take twice the direct kernel.
 
 The C code implements the covariance identities from the published
 equations and the Gaussian moment theorem. Scientific credit goes to

@@ -3906,6 +3906,13 @@ the lookup accuracy subdivides the same Akima polynomial algebraically;
 it does not refit or sharpen the curve. Both reconstructions use
 uniform-grid lookup.
 
+The line-of-sight quadrature is a separate setting: the Akima curves
+need more nodes than the original one. When you select
+`photoz_histogram_akima: 1`, raise `integration_accuracy`, typically to
+a level from 3 to 5, and check `accuracyboost` as well. Where a
+survey has measured it, its level is in
+`tests/studies/results/nz_akima_factor.json`.
+
 ![Original, 3-, 5- and 7-point preparation on an illustrative histogram](../cosmolike/figures/histogram_original_cubic_vs_three_five_seven_akima.png)
 
 **Figure 1.** The original cubic and the 3-, 5- and 7-point Akima

@@ -452,8 +452,12 @@ void threepcf_core_initial_setup(void);
 //
 // Gamma_0 conjugates no shear; Gamma_i (i = 1, 2, 3) conjugates the
 // shear at vertex i. Vertex 1 joins the two sides, vertex 2 ends the
-// second side (d3) and vertex 3 ends the first side (d2);
-// filters[f, i - 1] is the aperture radius R_i of vertex i.
+// second side (d3) and vertex 3 ends the first side (d2).
+//
+// The radii follow the source bins, in the reverse of this vertex
+// order: filters[f, 0], filters[f, 1] and filters[f, 2] hold R1, R2 and
+// R3, the radii of vertices 3, 2 and 1. Gamma_1, Gamma_2 and Gamma_3
+// thus conjugate the shears at the vertices of radius R3, R2 and R1.
 //
 // Layout and conventions:
 //   - triangle = (i2*nd3 + i3)*nphi + iphi, so phi changes fastest, and
@@ -462,8 +466,10 @@ void threepcf_core_initial_setup(void);
 //     the first side (d2);
 //   - Gamma must follow the TreeCorr centroid projection, component
 //     order and sign;
-//   - the weights include both mirrored-radius kernels, the bin measure
-//     and the factor 1/4, so the caller applies no further factor.
+//   - the weights include the bin measure, twice the direct kernel and
+//     the factor 1/4, so the caller applies no further factor. The
+//     factor 2 adds the reflected triangle, which keeps the source bin
+//     and radius at each vertex and gives the same real part.
 // Side effects: writes only the two outputs; reads no global state.
 
 void aperture_weights_3pcf(

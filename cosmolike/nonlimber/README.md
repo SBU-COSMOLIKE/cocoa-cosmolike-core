@@ -174,6 +174,13 @@ need a finer grid than the default, so each project measures
 `nonlimber_accuracyboost` for its own bins. The low-rank and nonlinear
 Kaiser switches refuse halo-occupation galaxies.
 
+The early exit tests the agreement only at the last multipole of each
+block. Very thin lens bins (photo-z scatter $`\sigma_z\approx0.01`$) can
+have non-Limber and Limber spectra that cross there and separate again
+at higher multipoles, so the bin switches to Limber too early. Use
+tolerance 0 for such bins (`nonlimber_tolerance_gg: 0` for
+$`w(\theta)`$).
+
 ## How a project uses the folder <a name="projects"></a>
 
 Every Cocoa CosmoLike project compiles the folder, because the real-space

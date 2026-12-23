@@ -1321,6 +1321,10 @@ arma::Mat<double> C_gs_kwindow_tomo_cpp(
 // ss_scale_cuts_tomo_ells_work (cosmo2D_scuts.c); this wrapper
 // validates, allocates and converts, as gg_scale_cuts_tomo_cpp does.
 //
+// The step at kmax/D(z) falls between the Limber nodes, so the kept
+// bands move with the quadrature. Use integration_accuracy >= 3 or
+// integration_accuracy_ss >= 6 (the engine header explains why).
+//
 // The cuts are a diagnostic of that evaluated model: downstream
 // analysis fixes the selected data and covariance rows and evaluates
 // the full theory on them. The k window is never applied to measured

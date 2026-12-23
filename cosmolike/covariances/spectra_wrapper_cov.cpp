@@ -325,9 +325,10 @@ py::dict covariance_limber_spectra_cpp(
       std::uint64_t(nfield)*(std::uint64_t(nfield)+1)/2, "npair");
   const int nell = checked_count_cov(ell.n_elem, "ell");
 
-  // The C batch returns one contiguous row per unordered field pair.
-  // Keep this temporary C workspace separate from the public Armadillo
-  // cube, whose axes are (multipole, first field, second field).
+  // The C batch returns one contiguous row per unordered field pair, in
+  // a temporary C workspace (triangular, allocated after the checks of
+  // step 2). Keep it separate from the public Armadillo cube, whose axes
+  // are (multipole, first field, second field).
   arma::Cube<double> spectra(nell, nfield, nfield);
 
   // A default-constructed b_spectra is empty; without TATT it stays empty
@@ -349,6 +350,11 @@ py::dict covariance_limber_spectra_cpp(
                         nwindow, include_ia), &free_radial_cov);
 
 #ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  // The RSD window reads each node's distance shifted outward by
+  // (ell + 1.5)/(ell + 0.5), most at the smallest multipole: the
+  // smallest ell, or 2 if lower and the non-Limber correction runs (it
+  // projects RSD from ell = 2). A shell beyond the distance table stops
+  // the process in limber_spectra_cov, so raise the error here first.
   if (include_rsd) {
     const double chi_max = cosmology.chi[1][Ntable.chi_nz-1] / cosmology.coverH0;
     const double min_ell = nonlimber_lmax > 0 ? std::min(ell.min(), 2.0) : ell.min();
@@ -379,6 +385,7 @@ py::dict covariance_limber_spectra_cpp(
 
   // triangular is that C workspace, one malloc2d block [npair,nell]: the
   // row pointers and the values together, so a single free releases it.
+  // It comes after the checks above, so a check that raises leaks nothing.
   double** triangular = (double**) malloc2d(npair, nell);
 
   // radial_inputs_cov samples a, chi, f_K, the dchi weight and every field

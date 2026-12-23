@@ -137,8 +137,8 @@ static bool same_shape_3pcf(
 //
 // A triangle's flat index orders (d2 index, d3 index, phi index), with
 // phi adjacent in memory. The kernel already includes both mirrored
-// triangle configurations and the final factor 1/4, so callers apply no
-// extra factor.
+// triangle configurations, which keep each radius at its vertex, and
+// the final factor 1/4, so callers apply no extra factor.
 // ---------------------------------------------------------------------------
 static py::tuple aperture_weights_production_3pcf(
     const array_3pcf& d2, // [nd2], positive centers in radians

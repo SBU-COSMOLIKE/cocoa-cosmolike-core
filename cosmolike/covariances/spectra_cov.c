@@ -1198,6 +1198,31 @@ void tree_averages_ratio_batch_cov(
 // [SECTION] RADIAL SNAPSHOT: LENSING EFFICIENCY AND FIELD WINDOWS
 // ============================================================================
 
+// ---------------------------------------------------------------------------
+// The radial integrals of the covariance start at the far edge amin, so
+// they drop every galaxy behind z_far = 1/amin - 1. This check measures
+// that dropped share of n(z) for every lens and source bin.
+//
+// A sample that ends at or before z_far (zmax_lens_photoz,
+// zmax_source_photoz) needs no work. Otherwise each bin's support is
+// the full table range of its sample, moved by the bin's photo-z shift;
+// a lens bin is also stretched about its mean.
+//
+// A trapezoid rule integrates n(z) from z_far to the end of that
+// support, at most the sample's highest redshift. Its step is at most
+// 0.002 in z, with at least 128 intervals, so a narrow bin still gets
+// several samples.
+//
+// Returns:
+//   0  - no bin drops more than a fraction 1e-3 of its n(z)
+//   1  - the first bin that does, or whose dropped share is not finite;
+//        error holds its sample ("lens" or "source"), bin index,
+//        dropped fraction and the redshift zmax the integrals must reach
+//   -1 - amin is not finite or not inside (0, 1); error is unchanged
+//
+// The n(z) readers can build their cached tables here: call it from
+// serial code.
+// ---------------------------------------------------------------------------
 int covariance_far_edge_cov(double amin, struct covariance_tail_error* error)
 {
   if (!isfinite(amin) || amin <= 0.0 || amin >= 1.0 || !isfinite(1.0/amin)) {
@@ -1276,7 +1301,8 @@ int covariance_far_edge_cov(double amin, struct covariance_tail_error* error)
 // foreground shell. This is the same factorization as g_tomo/g_lens in
 // redshift_spline.c, with a covariance-owned grid and no foreground cut.
 // Sources beyond amin are not counted, so amin must enclose every
-// catalog's redshift support.
+// catalog's redshift support. fill_radial_cov stops when a bin loses
+// more than 1e-3 of its n(z) there (covariance_far_edge_cov).
 //
 // The upper endpoint is the observer, a=1, where chi=0 and the B integrand
 // n_z/(a^2 chi) is undefined. This implementation assumes n_z/chi tends to
@@ -1538,13 +1564,15 @@ static void fill_radial_cov(
 {
   const int nfield = radial->nlens+radial->nsource;
 
-  // the lens windows carry b1 and no selection term (gsel, bias.c)
+  // the lens windows carry b1: no selection term (gsel, bias.c) and no
+  // halo-occupation (HOD) galaxy power
   selection_unsupported("the covariance spectra (fill_radial_cov)");
   if (get_include_HOD_GX()) {
     log_fatal("include_HOD_GX = 1 is not implemented in the covariance spectra "
               "(fill_radial_cov): set include_HOD_GX = 0");
     exit(1);
   }
+  // the integrals start at amin: stop if a bin loses n(z) behind it
   struct covariance_tail_error tail;
   const int far_edge_status = covariance_far_edge_cov(amin, &tail);
   if (far_edge_status < 0) {

@@ -29,9 +29,10 @@ namespace cosmolike_interface {
 
 
 // Prepare the finite triangle-bin aperture weights. The shared C kernel
-// includes both mirrored triangle configurations and the final factor
-// 1/4, so the two returned cubes contract directly with natural
-// components; the caller applies no further factor.
+// includes both mirrored triangle configurations, which keep each
+// radius at its vertex, and the final factor 1/4, so the two returned
+// cubes contract directly with natural components; the caller applies
+// no further factor.
 aperture_weights_result_3pcf aperture_weights_cpp_3pcf(
     const arma::Col<double>& d2, // [nd2], side-bin centers in radians
     const arma::Col<double>& d3, // [nd3], side-bin centers in radians

@@ -152,6 +152,19 @@ arma::Col<double> Pdelta_vec_cpp(const arma::Col<double>& k, double a)
   });
 }
 
+// Range checks of the distance readers chi_cpp, a_chi_cpp and
+// hoverh0_cpp. Only pip builds (COSMOLIKE_STANDALONE_EXCEPTIONS) run
+// them; the C readers of cosmo3D.c are unchanged.
+//
+// The distance table is piecewise uniform in z. A gap is an interior
+// piece of two nodes whose spacing exceeds ten times that of both
+// neighbors, such as the jump from z of about 50 to the CMB block at
+// z = 1070 of the default table. Linear interpolation across a gap
+// misses the curvature of chi(z), so the readers raise
+// std::invalid_argument there and outside the table:
+//   - chi and a_chi refuse the open interval between the two gap nodes;
+//   - hoverh0 differentiates on the nodes k-1 .. k+2 around the first
+//     gap node k, so it refuses that wider interval.
 #ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
 namespace
 {

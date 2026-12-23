@@ -218,6 +218,9 @@ survey likelihood.
 4. Native diagnostic readers such as `raw.p_lin(k, a)` use the dimensionless
    wavenumber k × (c/H₀) and return power in units of (c/H₀)³.
    `raw.chi(a)` returns distance in units of c/H₀. Use c/H₀ = 2997.92458 Mpc/h.
+   `raw.chi`, `raw.a_chi` and `raw.hoverh0` raise `ValueError` outside the
+   distance table and inside a gap of it, such as z ≈ 50 to 1070 in the
+   default table, where interpolation would follow a straight line.
    The FAST-PT table readers label their own units.
 
 Every `cl.raw` setter (`init_*`, `set_*`, `reset_*`) that returns without
@@ -242,7 +245,10 @@ need a valid pairing of cluster and lens bins from
 when another cluster bin has a valid pair. After the lens sample shrinks,
 call `raw.init_cluster_pairs` again if a match points past the last lens
 bin. Cluster counts and the cluster-cluster and cluster-shear spectra
-need no pairing.
+need no pairing. The galaxy leg of the cluster-galaxy functions uses
+linear bias only: they raise `ValueError` if a lens bin carries a
+nonzero b2, bK or alpha2, b2 derived from b1, a nonzero free bs2 or a
+nonzero per-bin b3.
 
 One Python process has one active two-point configuration. Keep setters
 and calculations sequential within a process. Use OpenMP inside a calculation

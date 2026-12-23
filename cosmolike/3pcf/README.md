@@ -535,8 +535,11 @@ moment: the full-filter integral and the finite-triangle chain.
 ### The finite side–angle–side integral
 
 The finite grid describes a triangle by two side lengths $`d_2,d_3`$ and
-the angle $`\phi`$ between them. SAS means side–angle–side. In units of
-$`R_1`$, write $`s=d_2/R_1`$ and $`t=(d_3/R_1)e^{i\phi}`$. For logarithmic
+the angle $`\phi`$ between them. SAS means side–angle–side. The radii are
+ordered like the source legs: $`R_1`$ sits at the far end of $`d_2`$,
+$`R_2`$ at the far end of $`d_3`$ and $`R_3`$ at the vertex where the two
+sides meet. In units of $`R_3`$, write $`s=d_2/R_3`$ and
+$`t=(d_3/R_3)e^{i\phi}`$. For logarithmic
 side bins of common width $`\Delta\ln d`$ and linear angle bins of width
 $`\Delta\phi`$, the integration measure is
 
@@ -553,11 +556,19 @@ The two side grids can have different numbers of bins but use the same
 logarithmic width. Angles must lie strictly between zero and $`\pi`$;
 collinear centroid projections are excluded.
 
-For each output radius triplet, the prepared weights include this measure,
-the sum with radii two and three exchanged, and the final factor one
-quarter. The radius exchange implements the mirrored-orientation
-convention of the DES Y6 aperture calculation. If $`W`$ denotes
-those complete weights, the C contraction is
+For each output radius triplet, the kernel takes the radii in its vertex
+order (common vertex, end of $`d_3`$, end of $`d_2`$), that is
+$`(R_3,R_2,R_1)`$. The grid stores each triangle in one orientation. Its
+reflection in the first side keeps the source bin and the radius at each
+vertex. It conjugates the kernel and, for a parity-even signal (one whose
+statistics a mirror reflection does not change), the natural components,
+so it adds the same real part as the direct triangle.
+
+The prepared weights therefore include this measure, twice the direct
+kernel and the final factor one quarter. For unequal radii, the mirror
+sum of fastnc's `calculateMap3` instead adds a second kernel with radii
+two and three exchanged; the two agree when all three radii are equal.
+If $`W`$ denotes those complete weights, the C contraction is
 
 ```math
 \langle M_1M_2M_3\rangle_{\rm grid}
@@ -581,12 +592,21 @@ from the data. The higher-level `TransformPlan.aperture_from_multipoles`
 method performs the conversion before calling that same C contraction;
 do not apply it again.
 
+Relabeling the vertices of one triangle, with their radii, permutes its
+weights among the conjugated components, and conjugates them when the
+orientation reverses. Only the logarithmic bin factor $`d_2^2d_3^2`$
+changes, because another pair of sides meets at the new common vertex.
+The unrestricted Fourier integral is the same for every choice of the
+common vertex. A finite grid limits the two sides that meet there, so
+moving that vertex selects other triangles and can change the finite
+moment.
+
 Finite triangle coverage can differ from the unrestricted aperture
 integral and can cause E/B leakage. The routine returns the real
 combination displayed above, not the full set of eight E/B aperture
-combinations. Agreement with the upstream finite weights verifies this
-numerical operation; it does not remove those physical distinctions or
-establish a matching measured covariance.
+combinations. Agreement with reference weights built from the pinned
+upstream kernel verifies this numerical operation; it does not remove
+those physical distinctions or establish a matching measured covariance.
 
 A single-B control must preserve oriented triangles and ordered source
 legs, vanish for the unrestricted E-aperture response, and then apply

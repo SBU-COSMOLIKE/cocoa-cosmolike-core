@@ -332,6 +332,14 @@ nonlinear alignment (NLA) of source shapes. Higher-order alignment
 (TATT, below) and one-loop galaxy bias enter as separate terms.
 The spectra contain signal only. Noise is added later.
 
+Two settings are refused before any spectrum is computed: the pip
+module raises `ValueError`, and a project module stops the process.
+The first is the halo-occupation (HOD) galaxy model
+(`include_HOD_GX = 1`), which has no counterpart here. The second is a
+far edge `a_edges[0]` that cuts off more than 0.1% of the n(z) of any
+lens or source bin, after its photo-z shift and stretch: the radial
+integrals start at that edge.
+
 Bias relates galaxy density fluctuations to matter fluctuations.
 Magnification changes the observed counts through lensing; peculiar
 velocities cause redshift-space distortions by changing observed
