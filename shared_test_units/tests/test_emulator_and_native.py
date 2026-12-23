@@ -464,17 +464,54 @@ def test_hybrid_minfile_requires_identity_and_finite_score():
             )
 
 
+# A child testing its own launcher cannot join the parent's MPI job.
+# Keep transport choices such as the network interfaces to exclude.
+_LAUNCHER_PREFIXES = (
+    "OMPI_", "ORTE_", "PMI_", "PMIX_", "PRTE_", "PRRTE_", "MV2_", "SLURM_",
+    "HYDRA_", "I_MPI_", "MPICH_", "MPIRUN_", "PBS_", "FLUX_", "JSM_", "LSB_",
+    "PALS_", "ALPS_",
+)
+_TRANSPORT_MCA_PREFIXES = (
+    "OMPI_MCA_pml", "OMPI_MCA_btl", "OMPI_MCA_mtl", "OMPI_MCA_osc", "OMPI_MCA_coll",
+)
+
+
+def _keep_transport_mca(key):
+    return any(key == prefix or key.startswith(prefix + "_")
+               for prefix in _TRANSPORT_MCA_PREFIXES)
+
+
 def _launcher_environment(variables):
     """Give the child only the rank and size hints of the case under test."""
-    environment = os.environ.copy()
-    for key in (
-        "OMPI_COMM_WORLD_SIZE", "OMPI_COMM_WORLD_RANK", "PMI_SIZE", "PMI_RANK",
-        "PMIX_SIZE", "PMIX_RANK", "MV2_COMM_WORLD_SIZE",
-        "MV2_COMM_WORLD_RANK", "SLURM_PROCID", "SLURM_STEP_NUM_TASKS", "SLURM_NTASKS",
-    ):
-        environment.pop(key, None)
+    environment = {
+        key: value for key, value in os.environ.items()
+        if _keep_transport_mca(key) or not key.startswith(_LAUNCHER_PREFIXES)
+    }
     environment.update(variables)
     return environment
+
+
+def test_launcher_environment_keeps_transport_only(monkeypatch):
+    keep = {
+        "OMPI_MCA_pml": "ob1",
+        "OMPI_MCA_btl": "self,tcp",
+        "OMPI_MCA_btl_tcp_if_exclude": "lo",
+        "UCX_TLS": "tcp",
+    }
+    remove = (
+        "PMIX_NAMESPACE", "PMIX_MCA_psec", "PMIX_SERVER_URI21", "PRTE_MCA_foo",
+        "OMPI_MCA_pmix_foo", "OMPI_MCA_orte_foo", "OMPI_MCA_btlextra",
+        "SLURM_JOB_ID", "PBS_JOBID", "PMI_SIZE",
+    )
+    for key, value in keep.items():
+        monkeypatch.setenv(key, value)
+    for key in remove:
+        monkeypatch.setenv(key, "parent")
+    child = _launcher_environment({})
+    assert all(child[key] == value for key, value in keep.items())
+    assert not set(remove).intersection(child)
+    assert _launcher_environment({"PMI_SIZE": "4"})["PMI_SIZE"] == "4"
+    assert os.environ["PMI_SIZE"] == "parent"
 
 
 @pytest.mark.parametrize("launcher", [
@@ -1741,8 +1778,9 @@ def test_excluded_finite_row_cannot_inflate_e5_pass_count():
         assert complete.tolist() == [True, False, False, last_ok]
 
 
-def test_hubble_network_at_fixed_dark_energy(tmp_path):
+def test_hubble_network_at_fixed_dark_energy(tmp_path, monkeypatch):
     """A CPL network covers LambdaCDM. The reverse fails even for fixed w."""
+    monkeypatch.delenv("COCOA_TEST_YAMLS", raising=False)
     from shared_test_units.emulator import _matter_emulator_support
 
     folder = tmp_path / "tests/baseline_yamls"
@@ -1776,7 +1814,7 @@ def test_hubble_network_at_fixed_dark_energy(tmp_path):
     assert [True, False] == inside.tolist()
 
 
-def test_unknown_dark_energy_model_has_no_implicit_emul2_match(tmp_path):
+def test_unknown_dark_energy_model_has_no_implicit_emul2_match(tmp_path, monkeypatch):
     """Check that an unknown dark energy model is refused, never guessed.
 
     The EMUL2 background networks are trained for the CPL expansion
@@ -1785,6 +1823,7 @@ def test_unknown_dark_energy_model_has_no_implicit_emul2_match(tmp_path):
     mapping it silently onto the CPL networks would compare the emulator
     against a background it was never trained for.
     """
+    monkeypatch.delenv("COCOA_TEST_YAMLS", raising=False)
     # An unfamiliar dark-energy model cannot silently inherit the audited emulator
     # route.
     info = {
