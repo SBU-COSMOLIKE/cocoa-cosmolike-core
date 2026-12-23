@@ -3849,6 +3849,39 @@ def test_nonlimber_summary(capsys):
     assert "225\n        nonlimber_tolerance_gg" in result
 
 
+def test_fom_accuracy_table_empty_radial_cell(tmp_path, capsys):
+    """The 3D FoM ladder has no non-Limber radial control."""
+    from shared_test_units import fisher
+    from shared_test_units import readme_tables_w0wa_native as table_rules
+
+    stages = (
+        ("default", (1., 0, "", 1.05, 10), None, "default/settings.json"),
+        ("high", (2., 1, "", 2., 50),
+         {"note": "", "targets": {"w0_wa": ("w,w0pwa", .03)}},
+         "high/settings.json"),
+        ("highest", (4., 2, "", 3., 75),
+         {"note": "", "targets": {"w0_wa": ("w,w0pwa", .0304)}},
+         "highest/settings.json"),
+    )
+    table, failed = fisher._fom_accuracy_table(
+        stages, {"default": "Default", "high": "High", "highest": "Highest"}, .01)
+    assert failed == 0
+    assert "Default" in capsys.readouterr().out
+    path = tmp_path / "fom_accuracy.tsv"
+    path.write_text(table)
+    assert "# selected Fisher setting: High (high)" in table
+    for row in table.splitlines():
+        if row and not row.startswith("#"):
+            cells = row.split("\t")
+            assert len(cells) == 13
+            if cells[0] != "target":
+                assert cells[6] == ""
+    parsed = table_rules.read_fom_ladder(
+        lambda relative: tmp_path / relative, "fom_accuracy.tsv", read_radial=False)
+    assert parsed["selected"] == "High"
+    assert parsed["radial"] is None
+
+
 def test_fisher_forecast_and_stability(capsys):
     """Check the Fisher FoM targets, ladder table and stability display.
 
