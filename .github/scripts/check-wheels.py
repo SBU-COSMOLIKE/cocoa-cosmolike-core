@@ -30,6 +30,45 @@ def check_linux(libraries):
     assert len(runtimes) == 1 and runtimes[0].startswith("libgomp"), runtimes
 
 
+def check_macos(libraries):
+    private_name = "libcosmolike_omp.dylib"
+    forbidden = ("libomp", "libgomp", "libiomp")
+    allowed = ("_omp_", "_ompc_", "_kmp_", "_kmpc_", "___kmpc_", "_GOMP_", "_OMP_", "_KMP_")
+    private = [p for p in libraries if p.name == private_name]
+    assert len(private) == 1 and private[0].parent.name == ".dylibs", private
+    runtime = private[0]
+    extensions = []
+    imported = {}
+    for path in libraries:
+        assert not path.name.startswith(forbidden), path
+        assert b"__KMP_REGISTERED_LIB_" not in path.read_bytes(), path
+        dylib_names = [
+            Path(line.strip().split(" (compatibility version", 1)[0]).name
+            for line in output("otool", "-L", path).splitlines()[1:]
+        ]
+        print(path.name, "needs", *dylib_names)
+        assert not any(name.startswith(forbidden) for name in dylib_names), path
+        if path.name.startswith(("_cosmolike_core", "_native")) and path.suffix == ".so":
+            extensions.append(path.name)
+            assert private_name in dylib_names, (path, dylib_names)
+        if path != runtime and private_name in dylib_names:
+            imported[path.name] = {
+                name for name in output("nm", "-uj", path).splitlines()
+                if name.startswith(allowed)
+            }
+    assert len(extensions) == 2, extensions
+    assert "weak external" not in output("nm", "-gmU", runtime)
+    header = output("otool", "-hv", runtime)
+    assert "WEAK_DEFINES" not in header, header
+    symbols = set(output("nm", "-gjU", runtime).splitlines())
+    assert symbols and all(name.startswith(allowed) for name in symbols), symbols
+    assert "_omp_get_max_threads" in symbols
+    for name, imports in imported.items():
+        assert imports <= symbols, (name, imports - symbols)
+        print(name, "OpenMP imports supported", len(imports))
+    assert b"__CL_KMP_REG_" in runtime.read_bytes(), runtime
+
+
 def check_wheel(wheel):
     print("Checking", wheel.name)
     with tempfile.TemporaryDirectory() as temp, ZipFile(wheel) as archive:
@@ -46,6 +85,7 @@ def check_wheel(wheel):
             assert not any(n.startswith("libc++.") for n in names), names
             hdf = next(p for p in libraries if p.name.startswith("libhdf5"))
             assert "/usr/lib/libz.1.dylib" in output("otool", "-L", hdf)
+            check_macos(libraries)
         else:
             check_linux(libraries)
 

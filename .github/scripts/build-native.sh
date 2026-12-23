@@ -2,17 +2,23 @@
 set -euo pipefail
 
 prefix=${1:?Expected an absolute install prefix}
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 work=$(mktemp -d)
 cd "$work"
 
 fetch_source() {
   local name=$1 url=$2 sha=$3
-  curl --fail --location --retry 3 "$url" -o "$name"
+  shift 3
+  if [[ -n ${COSMOLIKE_SOURCE_CACHE:-} ]]; then
+    cp "$COSMOLIKE_SOURCE_CACHE/$name" "$name"
+  else
+    curl --fail --location --retry 3 "$url" -o "$name"
+  fi
   if [[ $(cmake -E sha256sum "$name" | awk '{print $1}') != "$sha" ]]; then
     echo "SHA-256 mismatch for $name from $url" >&2
     exit 1
   fi
-  tar -xf "$name"
+  tar -xf "$name" "$@"
 }
 
 build_library() {
@@ -43,6 +49,44 @@ if [[ $(uname -s) == Linux ]]; then
   zlib=(-DZLIB_LIBRARY=/usr/lib64/libz.so -DZLIB_INCLUDE_DIR=/usr/include)
 else
   sdk=$(xcrun --show-sdk-path)
+  llvm_version=22.1.8
+  llvm_source="llvm-project-$llvm_version.src"
+  # The release archive contains both the OpenMP sources and their CMake modules.
+  fetch_source "$llvm_source.tar.xz" \
+    "https://github.com/llvm/llvm-project/releases/download/llvmorg-$llvm_version/$llvm_source.tar.xz" \
+    922f1817a0df7b1489272d18134ee0087a8b068828f87ac63b9861b1a9965888 \
+    "$llvm_source/openmp" "$llvm_source/cmake"
+  python3 - "$llvm_source/openmp/runtime/src/kmp_runtime.cpp" <<'PY'
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+source = path.read_text()
+old = '"__KMP_REGISTERED_LIB_'
+assert source.count(old) == 2
+path.write_text(source.replace(old, '"__CL_KMP_REG_'))
+PY
+  cat > "$work/omp-exports.txt" <<'EOF'
+_omp_*
+_ompc_*
+_kmp_*
+_kmpc_*
+___kmpc_*
+_GOMP_*
+_OMP_*
+_KMP_*
+EOF
+  build_library "$llvm_source/openmp" \
+    -DLLVM_COMMON_CMAKE_UTILS="$work/$llvm_source/cmake" \
+    -DLIBOMP_ENABLE_SHARED=ON -DLIBOMP_LIB_NAME=libcosmolike_omp \
+    -DLIBOMP_INSTALL_ALIASES=OFF -DLIBOMP_OMPT_SUPPORT=OFF -DLIBOMP_USE_HWLOC=OFF \
+    -DLIBOMP_LDFLAGS="-Wl,-exported_symbols_list,$work/omp-exports.txt"
+  private_omp="$prefix/lib/libcosmolike_omp.dylib"
+  install_name_tool -id "$private_omp" "$private_omp"
+  codesign --force --sign - "$private_omp"
+  python3 "$script_dir/stage-macos-libraries.py" "$prefix" \
+    libopenblas.dylib libarpack.dylib liblapack.dylib libgsl.dylib libgslcblas.dylib libfftw3.dylib
+  export CMAKE_PREFIX_PATH="$prefix:$CMAKE_PREFIX_PATH"
   arma=(-DBUILD_SHARED_LIBS=ON -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON)
   zlib=(-DZLIB_LIBRARY="$sdk/usr/lib/libz.tbd" -DZLIB_INCLUDE_DIR="$sdk/usr/include")
 fi

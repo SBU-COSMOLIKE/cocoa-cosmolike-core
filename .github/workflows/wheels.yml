@@ -44,6 +44,12 @@ jobs:
         python -c "import numpy, scipy, h5py, camb, cosmolike_core"
         && python -c "import cosmolike_core, h5py, camb, numpy, scipy"
         && python -m pytest -q --import-mode=importlib {project}/tests
+        && python -I {project}/.github/scripts/two_openmp_copies.py
+      CIBW_BEFORE_TEST_LINUX: >-
+        python -m pip install 'scikit-learn==1.6.1'
+        && python -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch==2.6.0'
+      CIBW_BEFORE_TEST_MACOS: >-
+        python -m pip install 'scikit-learn==1.6.1' 'torch==2.6.0'
       CIBW_BEFORE_ALL_LINUX: |
         set -eux
         dnf -y install epel-release dnf-plugins-core
@@ -67,17 +73,21 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          brew install cmake llvm libomp boost openblas lapack arpack gsl fftw
+          brew install cmake llvm boost openblas lapack arpack gsl fftw
           prefix="$(brew --prefix)"
           llvm="$(brew --prefix llvm)"
           paths="$prefix"
-          for formula in libomp openblas lapack arpack gsl fftw boost; do
+          for formula in openblas lapack arpack gsl fftw boost; do
             paths="$paths:$(brew --prefix "$formula")"
           done
           native="$RUNNER_TEMP/cosmolike-deps"
           CC="$llvm/bin/clang" CXX="$llvm/bin/clang++" MACOSX_DEPLOYMENT_TARGET=14.0 \
             CMAKE_PREFIX_PATH="$paths" bash .github/scripts/build-native.sh "$native"
-          echo "CIBW_ENVIRONMENT_MACOS=MACOSX_DEPLOYMENT_TARGET=14.0 CC=$llvm/bin/clang CXX=$llvm/bin/clang++ CMAKE_PREFIX_PATH=$native:$paths CMAKE_ARGS='-DCOSMOLIKE_NATIVE=OFF -DCOSMOLIKE_ALLOW_FETCHCONTENT=ON'" >> "$GITHUB_ENV"
+          omp_flags="-Xpreprocessor -fopenmp -I$native/include"
+          cmake_args="-DCOSMOLIKE_NATIVE=OFF -DCOSMOLIKE_ALLOW_FETCHCONTENT=ON"
+          cmake_args="$cmake_args -DOpenMP_C_FLAGS=\"$omp_flags\" -DOpenMP_CXX_FLAGS=\"$omp_flags\""
+          cmake_args="$cmake_args -DOpenMP_C_LIB_NAMES=omp -DOpenMP_CXX_LIB_NAMES=omp -DOpenMP_omp_LIBRARY=$native/lib/libcosmolike_omp.dylib"
+          echo "CIBW_ENVIRONMENT_MACOS=MACOSX_DEPLOYMENT_TARGET=14.0 CC=$llvm/bin/clang CXX=$llvm/bin/clang++ CMAKE_PREFIX_PATH=$native:$paths CMAKE_ARGS='$cmake_args'" >> "$GITHUB_ENV"
       - name: Build, repair and test wheels
         run: |
           python -m pip install 'cibuildwheel>=2.22,<3'
