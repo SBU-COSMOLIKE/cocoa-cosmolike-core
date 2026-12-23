@@ -501,3 +501,47 @@ def test_pair_area_floor_uses_the_supplied_annulus():
         [1., 2.e-10, 1.],
         rtol=1.e-10,
     )
+
+
+def test_unresolved_white_noise_preserves_the_large_k_limit():
+    """A fully open k window must leave the smaller clustering cuts alone."""
+    optical_samples()
+    raw.set_cosmology(**cosmology_tables())
+    raw.set_nuisance_bias(B1=[1.4], B2=[1.2], B_MAG=[0.], B3nl=[0.], BK=[0.])
+    raw.init_binning_fourier_ells(np.array([5., 10., 15., 20., 25.]))
+    raw.init_adopt_limber_gg(adopt_limber_gg=0)
+    raw.init_lowrank_nonlimber_gg(1, 5, 32)
+
+    # With a quadratic bias, the sharp k window needs the white-noise
+    # correction until its oscillations become too fast for the chi grid.
+    full, _ = raw.C_gg_kwindow_tomo(-1., 1)
+    cuts = np.array([.1, .3, .5])
+    baseline = raw.gg_scale_cuts_tomo(cuts, .05)["lmax"]
+    assert np.all(baseline == 25.)
+    for high in (30., 100.):
+        infrared, _ = raw.C_gg_kwindow_tomo(high, 1)
+        np.testing.assert_allclose(infrared, full, rtol=1.e-6, atol=0.)
+        extended = raw.gg_scale_cuts_tomo(np.append(cuts, high), .05)["lmax"]
+        np.testing.assert_array_equal(extended[:, :len(cuts)], baseline)
+
+
+def test_fftlog_padding_follows_the_convolution_grid():
+    """Hold the internal grid fixed while changing the output sampling."""
+    optical_samples()
+    raw.set_cosmology(**cosmology_tables())
+    # Both runs integrate on 8800 nodes. Every sixteenth output of
+    # the finer run coincides with a node of the coarser output grid.
+    for table, field in ((raw.get_cfastpt_IA_table, "ta_dE1"),
+                         (raw.get_cfastpt_bias_table, "P_d1d2")):
+        raw.init_cfastpt_diagnostic_grid(.5, 16, 0)
+        fine = table()
+        raw.init_cfastpt_diagnostic_grid(8., 1, 0)
+        coarse = table()
+        np.testing.assert_array_equal(fine["k"][::16], coarse["k"])
+        np.testing.assert_allclose(
+            fine[field][::16], coarse[field], rtol=1.e-9, atol=1.e-10,
+        )
+
+    # The raw node count fits in int, but the padded FFT length would not.
+    with pytest.raises(ValueError, match="Invalid diagnostic FFT grid"):
+        raw.init_cfastpt_diagnostic_grid(20000., 16, 0)

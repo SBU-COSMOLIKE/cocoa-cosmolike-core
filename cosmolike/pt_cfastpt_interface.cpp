@@ -36,11 +36,12 @@ bool valid_fpt_grid(
     const int refinement   // local output-grid interval multiplier
   )
 {
-  const double output = (1100.0 + 200.0*boost)*refinement;
+  const double base = 1100.0 + 200.0*boost;
+  const double output = base*refinement;
   const double inner = std::ceil(output*fraction);
   const double padded = inner + 1.0 +
-      2.0*std::ceil(1500.0*(inner + 1.0)/output) +
-      2.0*std::ceil(500.0*(inner + 1.0)/output);
+      2.0*std::ceil(1500.0*(inner + 1.0)/base) +
+      2.0*std::ceil(500.0*(inner + 1.0)/base);
   return std::isfinite(padded) && output >= 4 && output <= INT_MAX &&
       inner >= 3 && 3.0*(inner + 1.0) <= INT_MAX &&
       2720.0*(1.0 + boost) <= INT_MAX && padded <= INT_MAX/2;

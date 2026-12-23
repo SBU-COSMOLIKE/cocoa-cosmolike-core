@@ -2176,6 +2176,14 @@ void C_gg_tomo_lowrank_ells(
   free(runs);
 }
 
+// Auto spectra precede cross spectra in the white-noise workspace.
+// Convert each window's cutoff to the inverse units of the radial step.
+static inline double white_noise_cutoff(const int s, const int nbins)
+{
+  const double k = s < nbins ? gg_kwin.Kbin[s] : gg_kwin.Kpair[s - nbins];
+  return k*cosmology.coverH0;
+}
+
 // The white-noise constant of the one-loop galaxy spectrum under the
 // IR k window.
 //
@@ -2503,12 +2511,13 @@ void C_gg_kwindow_white_noise_ells(
 #endif
     const int bi = (s < nbins) ? s : gg_cross_i[s - nbins];
     const int bj = (s < nbins) ? s : gg_cross_j[s - nbins];
-    const double K = ((s < nbins) ? gg_kwin.Kbin[s] :
-                      gg_kwin.Kpair[s - nbins])*cosmology.coverH0;
+    const double K = white_noise_cutoff(s, nbins);
     for (int m=0; m<nls; m++) {
       dN[s][m] = 0.0;
     }
-    if (0 == nq[bi] || 0 == nq[bj]) {
+    // Above the Nyquist frequency the sampled Bessel sum aliases.
+    // Leave the uncorrected spectrum intact in both loops.
+    if (0 == nq[bi] || 0 == nq[bj] || K*h >= M_PI) {
       continue;
     }
     // Tabulate j_l(K chi) for l = 0 .. JROWS - 1 at every node of the
@@ -2717,6 +2726,9 @@ void C_gg_kwindow_white_noise_ells(
   for (int s=0; s<nspec; s++) {
     for (int i=0; i<nell; i++) {
       if (!(ells[i] >= 1.0 && ells[i] < LNL - 1.0)) {
+        continue;
+      }
+      if (white_noise_cutoff(s, nbins)*h >= M_PI) {
         continue;
       }
       const int bi = (s < nbins) ? s : gg_cross_i[s - nbins];

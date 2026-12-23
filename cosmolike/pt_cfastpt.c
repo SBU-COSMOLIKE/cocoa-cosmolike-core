@@ -681,11 +681,12 @@ void get_FPT_bias(void)
       // c_window_width) would contaminate the spectra near the k-range
       // edges.
       //
-      // Scaling the counts with Nk/Nout keeps all three spans exactly as
-      // validated on the single grid, for any internal-grid density.
-      config.N_pad          = (int) ceil(1500. * Nk / (double) Nout);
-      config.N_extrap_low   = (int) ceil(500. * Nk / (double) Nout);
-      config.N_extrap_high  = (int) ceil(500. * Nk / (double) Nout);
+      // The unrefined node count fixes the physical span in ln k.
+      // Scaling by Nk/Nout instead would shrink that span on refinement.
+      const double base = 1100.0 + 200.0*Ntable.FPTboost;
+      config.N_pad          = (int) ceil(1500. * Nk / base);
+      config.N_extrap_low   = (int) ceil(500. * Nk / base);
+      config.N_extrap_high  = (int) ceil(500. * Nk / base);
     }
  
     // the per-term exponents (alpha, beta, ell) of the table above, in the
@@ -1958,14 +1959,15 @@ void get_FPT_IA(void)
       }
 
       // The same padding and extrapolation spans as in get_FPT_bias (see
-      // the comment there), scaled with Nk/Nout. fpt_config.nu stays
+      // the comment there), scaled with Nk/base. fpt_config.nu stays
       // unused: J_abJ1J2Jk biases each term by its own alpha and beta
       // (nu1 = -2 - alpha, nu2 = -2 - beta; cfastpt/cfastpt.h).
+      const double base = 1100.0 + 200.0*Ntable.FPTboost;
       fpt_config.nu = 0.0;
       fpt_config.c_window_width = 0.65;
-      fpt_config.N_pad          = (int) ceil(1500. * Nk / (double) Nout);
-      fpt_config.N_extrap_low   = (int) ceil(500. * Nk / (double) Nout);
-      fpt_config.N_extrap_high  = (int) ceil(500. * Nk / (double) Nout);
+      fpt_config.N_pad          = (int) ceil(1500. * Nk / base);
+      fpt_config.N_extrap_low   = (int) ceil(500. * Nk / base);
+      fpt_config.N_extrap_high  = (int) ceil(500. * Nk / base);
     }
 
     J_abJ1J2Jk(k,         // input k grid, length Nk
