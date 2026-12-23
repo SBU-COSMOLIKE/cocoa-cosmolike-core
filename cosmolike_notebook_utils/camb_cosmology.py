@@ -1836,7 +1836,6 @@ def _compute_camb_cosmology(
         Alens=1.0,
         recombination_model="Recfast",
         reionization_model="TanhReionization",
-        non_linear_model="Halofit",
         initial_power_model="InitialPowerLaw",
         lSampleBoost=1.0,
         lAccuracyBoost=lAccuracyBoost,
@@ -1848,6 +1847,10 @@ def _compute_camb_cosmology(
         kmax=kmax,
         WantCls=settings.want_cls,
     )
+    # CAMB 1.6.5 sends an explicit non_linear_model to the NonLinear
+    # switch. Its default Halofit class already accepts halofit_version.
+    if not isinstance(pars.NonLinearModel, camb.nonlinear.Halofit):
+        raise RuntimeError("CosmoLike requires CAMB's Halofit nonlinear model")
     # PPF dark-energy perturbations stay stable when w(a) crosses -1
     pars.set_dark_energy(
         w=w,
