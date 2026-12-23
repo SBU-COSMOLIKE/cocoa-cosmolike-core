@@ -147,6 +147,13 @@ void bind_sampling(py::module_& target)
 
   m.mutate("init_adopt_limber_gg", [](int x) { init_adopt_limber_gg(toggle(x)); },
         arg("adopt_limber_gg"));
+  m.mutate("init_include_RSD_GG", [](int x) {
+    x = toggle(x);
+    require(x || !get_use_nonlinear_kaiser_GG(),
+            "Disable nonlinear Kaiser gg before disabling gg RSD");
+    init_include_RSD_GG(x);
+  }, arg("include_RSD_GG"));
+  m.def("get_include_RSD_GG", &get_include_RSD_GG);
   m.mutate("init_adopt_limber_gs", [](int x) { init_adopt_limber_gs(toggle(x)); },
         arg("adopt_limber_gs"));
   m.mutate("init_nonlimber_zmax", [](double z) {

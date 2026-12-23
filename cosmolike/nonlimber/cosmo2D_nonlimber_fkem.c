@@ -490,7 +490,7 @@ static double** C_cl_tomo_core(
   int** active = (int**) malloc2d_int(SIZE1, SIZE2);
   for (int i=0; i<SIZE1; i++) {
     active[i][0] = 1;
-    active[i][1] = 1;
+    active[i][1] = (1 == rsd) ? 1 : 0;
     active[i][2] = i < nbins && 0 == is_bmag_zero;
   }
   double*** tmpl = NULL; // the loop templates of a block [4][BLOCK][nchi]
@@ -2058,7 +2058,7 @@ static double** C_cl_tomo_fkem_pairs_core(
   int** active = (int**) malloc2d_int(SIZE1, SIZE2);
   for (int i=0; i<SIZE1; i++) {
     active[i][0] = 1;
-    active[i][1] = 1;
+    active[i][1] = (1 == rsd) ? 1 : 0;
     active[i][2] = i < nbins && 0 == is_bmag_zero;
   }
   double*** tmpl = NULL; // the loop templates of a block [4][BLOCK][nchi]

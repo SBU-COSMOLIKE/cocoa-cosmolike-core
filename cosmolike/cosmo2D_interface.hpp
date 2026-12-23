@@ -34,6 +34,7 @@ void init_adopt_limber_gs(
 void init_adopt_limber_gg(
     const int adopt_limber_gg
   );
+void init_include_RSD_GG(const int include_RSD_GG);
 
 // Step 2 of the init_accuracy_boost binding: check the boost and the
 // probe factors, then scale the angular grids from the sizes of this

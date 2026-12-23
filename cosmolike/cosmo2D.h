@@ -157,6 +157,7 @@ double C_gg_tomo_limber(
 
 // Set the HOD gate. Its reader lives in structs.c.
 void set_include_HOD_GX(const int flag);
+void set_include_RSD_GG(const int flag);
 
 // Set the halo-model IA gate. Its reader lives in structs.c.
 void set_include_halo_IA(const int flag);
@@ -414,7 +415,7 @@ void C_gg_tomo_limber_nointerp_batch(
 // - include_RSD_GG is the same gate for the Limber C_gg and the RSD row
 //   of the non-Limber C_cl_tomo; the FKEM pair cancels at high l only
 //   when both carry the term.
-enum { include_RSD_GS = 0, include_RSD_GG = 1 };
+enum { include_RSD_GS = 0 };
 // 1.0 when a mode passes the window, 0.0 when the step removes it.
 // The engines measure k in units of H0/c (k times c/H0); the thresholds
 // are in h/Mpc, and cosmology.coverH0 = c/H0 in Mpc/h converts them.

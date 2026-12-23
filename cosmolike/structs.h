@@ -200,6 +200,7 @@ void reset_gg_kwin_struct(void);
 extern int include_HOD_GX;          // 1 = galaxy C_l from the HOD spectra
                                     // of halo.c (Limber only); 0 =
                                     // perturbative bias (default)
+extern int include_RSD_GG;
 
 extern int include_halo_IA;         // 1 = halo-model IA (Fortuna et al.
                                     // 2021, halo_ia.c) in the Limber ss
@@ -222,6 +223,7 @@ extern int use_nonlinear_kaiser_GG; // 1 = one-loop velocity spectra in the
 // Galaxy spectra: 1 selects halo occupation distribution (HOD) spectra,
 // 0 selects perturbative galaxy bias. Set by init_include_HOD_GX.
 int get_include_HOD_GX(void);
+int get_include_RSD_GG(void);
 
 // Intrinsic alignments: 1 includes the halo-model term in shear and
 // galaxy-galaxy lensing. Set by init_include_halo_IA.

@@ -1088,6 +1088,10 @@ void set_nonlinear_kaiser_GG(const int flag)
     log_fatal("use_nonlinear_kaiser_GG = 1 requires include_HOD_GX = 0");
     exit(1);
   }
+  if (1 == flag && 0 == include_RSD_GG) {
+    log_fatal("use_nonlinear_kaiser_GG = 1 requires include_RSD_GG = 1");
+    exit(1);
+  }
   use_nonlinear_kaiser_GG = flag;
 }
 
@@ -1470,7 +1474,7 @@ void cfftlog_ells_p2_lowrank(
 //   [5]  use_nonlinear_kaiser_GG      [12] redshift.random_shear
 //   [6]  nuisance.random_galaxy_bias
 static double** ggx_stash = NULL;   // npairs rows of corrections, then ells
-static uint64_t ggx_stash_key[13];   // the keys above
+static uint64_t ggx_stash_key[14];   // the keys above
 static int ggx_stash_fresh = 0;     // 1 = filled and not yet consumed
 
 // Fill the stash from one core run's pair corrections Clx[n][l], given
@@ -1525,6 +1529,7 @@ void ggx_stash_store(
   ggx_stash_key[10] = (uint64_t) lowrank_DD_GG_lmax;
   ggx_stash_key[11] = (uint64_t) lowrank_DD_GG_nrank;
   ggx_stash_key[12] = redshift.random_shear;
+  ggx_stash_key[13] = (uint64_t) include_RSD_GG;
   ggx_stash_fresh = 1;
 }
 
@@ -1586,6 +1591,7 @@ void C_gg_cross_tomo_ells(
         ggx_stash_key[10] != (uint64_t) lowrank_DD_GG_lmax ||
         ggx_stash_key[11] != (uint64_t) lowrank_DD_GG_nrank ||
         fdiff2(ggx_stash_key[12], redshift.random_shear) ||
+        ggx_stash_key[13] != (uint64_t) include_RSD_GG ||
         0 != memcmp(ggx_stash[gg_cross_npairs], ells,
                     (size_t) nell * sizeof(double))) {
       log_fatal("C_gg_cross_tomo_ells: no fresh cross corrections for "

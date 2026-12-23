@@ -1,5 +1,9 @@
 """Exercise projection boundaries with small, smooth input tables."""
 
+from pathlib import Path
+import subprocess
+import sys
+
 import numpy as np
 import pytest
 
@@ -545,3 +549,92 @@ def test_fftlog_padding_follows_the_convolution_grid():
     # The raw node count fits in int, but the padded FFT length would not.
     with pytest.raises(ValueError, match="Invalid diagnostic FFT grid"):
         raw.init_cfastpt_diagnostic_grid(20000., 16, 0)
+
+
+def _rsd_samples(mode):
+    cl.initialize(n_threads=1)
+    assert raw.get_include_RSD_GG() == 1
+    raw.init_probes(possible_probes="3x2pt")
+    raw.init_photoz_conventions(interpolation_type=1, zmid_convention=1)
+    z = np.linspace(0.025, 1.975, 40)
+    lens0 = np.maximum(0., 1. - np.abs(z - .50) / .35)
+    lens1 = np.maximum(0., 1. - np.abs(z - .65) / .35)
+    source = np.maximum(0., 1. - np.abs(z - 1.0) / .4)
+    raw.init_lens_sample_size(Ntomo=2)
+    raw.init_source_sample_size(Ntomo=1)
+    raw.set_lens_sample(nofz=np.column_stack((z, lens0, lens1)))
+    raw.set_source_sample(nofz=np.column_stack((z, source)))
+    raw.init_ntomo_powerspectra()
+    raw.init_gg_cross_pairs(pairs_flat=[0, 1])
+    raw.init_IA(ia_model=0, ia_redshift_evolution=3, ia_code=0)
+    raw.init_bias(bias_model=[0] * 5)
+    raw.set_nuisance_bias(B1=[1.4, 1.6], B2=[0., 0.],
+                          B_MAG=[0., 0.], B3nl=[0., 0.], BK=[0., 0.])
+    raw.set_nuisance_ia(A1=[0., 0.], A2=[0., 0.], B_TA=[0.])
+    raw.init_lmax_nonlimber(lmax=32)
+    raw.init_ntable_lmax(lmax=80)
+    raw.init_binning(ntheta_bins=2, theta_min_arcmin=10., theta_max_arcmin=40.)
+    raw.init_adopt_limber_gg(adopt_limber_gg=int(mode == "limber"))
+    if mode == "svd":
+        raw.init_lowrank_nonlimber_gg(flag=1, nrank=5, lmax=32)
+
+    raw.set_cosmology(**cosmology_tables())
+
+
+def _rsd_predictions():
+    ell = np.array([5., 9., 17., 27., 40.])
+    return dict(
+        real=np.array(raw.w_gg_tomo()),
+        limber=np.array(raw.C_gg_tomo_limber(l=ell)),
+        fourier=np.array(raw.C_gg_tomo(l=ell)),
+        cross=np.array(raw.C_gg_cross_tomo(l=ell)),
+    )
+
+
+@pytest.mark.parametrize("mode", ["limber", "fkem", "svd"])
+def test_gg_rsd_toggle_matches_fresh_process(mode, tmp_path):
+    _rsd_samples(mode)
+    observed = {0: [], 1: []}
+    for flag in (1, 0, 1):
+        raw.init_include_RSD_GG(include_RSD_GG=flag)
+        assert raw.get_include_RSD_GG() == flag
+        observed[flag].append(_rsd_predictions())
+
+    for flag in (0, 1):
+        output = tmp_path / f"{mode}_{flag}.npz"
+        subprocess.run(
+            [sys.executable, "-I", str(Path(__file__).resolve()),
+             mode, str(flag), str(output)],
+            check=True, cwd=tmp_path, timeout=180,
+        )
+        with np.load(output, allow_pickle=False) as reference:
+            for key, value in reference.items():
+                assert value.size and np.isfinite(value).all()
+                for result in observed[flag]:
+                    np.testing.assert_array_equal(result[key], value)
+                assert not np.array_equal(observed[0][0][key], observed[1][0][key])
+
+    cross_on = observed[1][0]["cross"][:, 0, 1]
+    cross_off = observed[0][0]["cross"][:, 0, 1]
+    assert np.any(cross_on != 0.) and np.any(cross_off != 0.)
+    assert np.any(cross_on != cross_off)
+
+
+def test_gg_rsd_validation_and_initial_setup_reset():
+    cl.initialize(n_threads=1)
+    assert raw.get_include_RSD_GG() == 1
+    raw.init_include_RSD_GG(include_RSD_GG=0)
+    assert raw.get_include_RSD_GG() == 0
+    for value in (-1, 2):
+        with pytest.raises(ValueError, match="0 or 1"):
+            raw.init_include_RSD_GG(include_RSD_GG=value)
+        assert raw.get_include_RSD_GG() == 0
+    raw.initial_setup()
+    assert raw.get_include_RSD_GG() == 1
+
+
+if __name__ == "__main__":
+    mode, flag, output = sys.argv[1:]
+    _rsd_samples(mode)
+    raw.init_include_RSD_GG(include_RSD_GG=int(flag))
+    np.savez(output, **_rsd_predictions())

@@ -212,6 +212,19 @@ void set_include_HOD_GX(const int flag)
   }
 }
 
+void set_include_RSD_GG(const int flag)
+{
+  if (0 != flag && 1 != flag) {
+    log_fatal("invalid include_RSD_GG = %d (0 or 1)", flag);
+    exit(1);
+  }
+  if (0 == flag && 1 == use_nonlinear_kaiser_GG) {
+    log_fatal("include_RSD_GG = 0 requires use_nonlinear_kaiser_GG = 0");
+    exit(1);
+  }
+  include_RSD_GG = flag;
+}
+
 
 // ---------------------------------------------------------------------------
 // Runtime switch of include_halo_IA (IA_interface.cpp
@@ -1944,7 +1957,8 @@ double w_gg_tomo(
   // lmax 2000) pack identically - and silently serve an out-of-date data
   // vector. lmax < 2^24 and nrank < 2^16 can never cross their fields;
   // the nonlinear Kaiser flag takes its own bit above them.
-  const uint64_t ggdd = ((uint64_t) use_nonlinear_kaiser_GG << 48) |
+  const uint64_t ggdd = ((uint64_t) include_RSD_GG << 56) |
+                        ((uint64_t) use_nonlinear_kaiser_GG << 48) |
                         ((uint64_t) use_lowrank_DD_GG << 40) |
                         ((uint64_t) lowrank_DD_GG_nrank << 24) |
                         (uint64_t) lowrank_DD_GG_lmax;
@@ -6916,6 +6930,7 @@ double C_gg_tomo_limber(
   static uint64_t cache[MAX_SIZE_ARRAYS];
   static int cached_hm[4] = {-1, -1, -1, -1};
   static double** table = NULL;
+  static int cache_rsd = -1;
   static int nell;
   static int NSIZE;
   static cosmo2d_log_grid grid;
@@ -6950,6 +6965,7 @@ double C_gg_tomo_limber(
       fdiff2(cache[3], Ntable.random) ||
       fdiff2(cache[4], nuisance.random_galaxy_bias) ||
       fdiff2(cache[5], (uint64_t) include_HOD_GX) ||
+      cache_rsd != include_RSD_GG ||
       // redshift.random_shear: with magnification bias on, amax_lens
       // (redshift_spline.c) is amax_source, set by the source z_min
       // capped at z = 0.01, so a new source n(z) alone can move these
@@ -6970,6 +6986,7 @@ double C_gg_tomo_limber(
     cache[3] = Ntable.random;
     cache[4] = nuisance.random_galaxy_bias;
     cache[5] = (uint64_t) include_HOD_GX;
+    cache_rsd = include_RSD_GG;
     cache[6] = redshift.random_shear;
     cache[7] = (uint64_t) redshift.clustering_nbin;
     memcpy(cached_hm, like.halo_model, sizeof cached_hm);

@@ -843,6 +843,7 @@ void reset_Ntable_struct(void)
 // ---------------------------------------------------------------------------
 // Galaxy bias and the optional halo intrinsic-alignment model.
 int include_HOD_GX = 0; // 0 or 1
+int include_RSD_GG = 1;
 int include_halo_IA = 0; // 0 or 1
 
 // Non-Limber clustering engine, rank and multipole cap.
@@ -864,6 +865,11 @@ int gg_cross_j[GG_CROSS_MAX_PAIRS];
 int get_include_HOD_GX(void)
 {
   return include_HOD_GX;
+}
+
+int get_include_RSD_GG(void)
+{
+  return include_RSD_GG;
 }
 
 // Report the halo intrinsic-alignment switch installed by init_include_halo_IA.
@@ -960,6 +966,7 @@ void reset_gg_cross_pairs(void)
 void reset_cosmo2D_switches(void)
 {
   include_HOD_GX = 0;
+  include_RSD_GG = 1;
   include_halo_IA = 0;
   use_lowrank_DD_GG = 0;
   lowrank_DD_GG_nrank = 5;

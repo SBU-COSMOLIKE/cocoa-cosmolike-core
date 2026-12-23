@@ -2,6 +2,7 @@
 #include "cosmolike/cosmo2D_interface.hpp"
 
 #include "cosmolike/structs.h"
+#include "cosmolike/cosmo2D.h"
 
 #include <climits>
 #include <cmath>
@@ -219,6 +220,20 @@ void init_adopt_limber_gg(const int adopt_limber_gg)
   like.adopt_limber[0] = adopt_limber_gg;
   debug("{}: {}", fname, errends);
   return;
+}
+
+void init_include_RSD_GG(const int include_RSD_GG)
+{
+  static constexpr std::string_view fname = "init_include_RSD_GG"sv;
+  debug("{}: {}", fname, errbegins);
+  if ((0 != include_RSD_GG && 1 != include_RSD_GG) ||
+      (0 == include_RSD_GG && 1 == get_use_nonlinear_kaiser_GG())) {
+    critical("{}: invalid include_RSD_GG = {} with use_nonlinear_kaiser_GG = {}",
+             fname, include_RSD_GG, get_use_nonlinear_kaiser_GG());
+    exit(1);
+  }
+  set_include_RSD_GG(include_RSD_GG);
+  debug("{}: {}", fname, errends);
 }
 
 // ---------------------------------------------------------------------------
