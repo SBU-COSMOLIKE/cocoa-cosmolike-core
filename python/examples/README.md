@@ -9,6 +9,8 @@
 4. [A complete walk-through](#walkthrough)
    1. [Plot a forecast or redraw it from disk](#plots)
    2. [Compare CAMB and CosmoLike with --debug](#debug)
+   3. [Change the settings and add a Fisher forecast](#fisher)
+   4. [What the Fisher forecast computes](#fisher_details)
 5. [The synthetic ingredients shared by every script](#ingredients)
 6. [Notes on each survey](#notes)
    1. [LSST Y1 real space](#lsst_y1)
@@ -23,17 +25,23 @@
 # What the examples compute <a name="overview"></a>
 
 Each example generates analytic redshift samples, predicts a data
-vector and applies scale cuts. The mean uses the observable and
-numerical settings of the corresponding project's MCMC likelihood.
-The input catalogs are synthetic. The CMB example also constructs its
-own windows. These choices make it possible to run the scripts without
-downloading survey data.
+vector and applies scale cuts. The mean uses the observable of the
+corresponding project's MCMC likelihood. In the six scripts with a
+covariance it also uses one of three named numerical settings, `mcmc`
+by default (Table 2). The input catalogs are synthetic. The CMB example
+also constructs its own windows. These choices make it possible to run
+the scripts without downloading survey data.
+
+The redshift distributions n(z) are synthetic approximations of the
+project samples. The predictions and covariances therefore only
+approximate those of each project.
 
 Six scripts compute a covariance on the fly and check its retained
 submatrix. A forecast covariance has its own integration settings and
-can use a fixed fiducial model. The DES 3PCF script shows the data
-vector alone. The finite triangle selection used by that likelihood
-changes the covariance of the aperture moments.
+can use a fixed fiducial model, so it stays the same when `--settings`
+changes the mean. The DES 3PCF script shows the data vector alone. The
+finite triangle selection used by that likelihood changes the covariance
+of the aperture moments.
 
 A successful run checks the calculation at an illustrative parameter
 point. It does not establish convergence throughout a posterior. The
@@ -124,6 +132,8 @@ steps run serially. A redraw with `--from-npz` skips the calculation.
 Use `--output` for a new `.npz` file and `--plots` for a directory of
 figures. Omit both for a numerical summary. See [OpenMP in Python](../../STANDALONE.md#openmp-in-python)
 to set the worker count from a notebook.
+[Change the settings and add a Fisher forecast](#fisher) explains
+`--settings` and `--fisher`.
 
 # The scripts and their helpers <a name="scripts"></a>
 
@@ -134,19 +144,21 @@ to set the worker count from a notebook.
 | `lsst_y1_3x2pt.py` | Five lens and five source bins, with LSST Y1 shear calibration, redshift shifts and angular cuts. |
 | `roman_real_3x2pt.py` | Roman-like cosmic-shear correlations $`\xi_+`$ and $`\xi_-`$, tangential shear and galaxy clustering in real-space annuli, with a per-lens-bin physical scale cut. |
 | `roman_fourier_3x2pt.py` | Roman-like shear–shear (EE), galaxy–shear (gE) and galaxy–galaxy (gg) spectra at band centers, with a multipole cut on the galaxy probes only. |
-| `des_y3_4x2pt_n.py` | DES cluster counts (N), cluster lensing, and galaxy, cluster–galaxy and cluster–cluster clustering. |
+| `des_y3_4x2pt_n.py` | DES Y3-like cluster counts (N), cluster lensing, and galaxy, cluster–galaxy and cluster–cluster clustering. |
 | `des_y3_6x2pt_n.py` | Adds cosmic shear and galaxy–galaxy lensing to the 4x2pt + N vector in the same joint covariance. |
 | `des_y3_6x2pt_cmb.py` | DES Y3-like galaxy and shear samples joined with CMB lensing convergence. |
 | `des_3pcf.py` | DES third-order aperture moments from selected triangles, with all four aperture radii. |
 
-Four helper modules hold what the scripts share. `_common.py` defines
-the cosmology, the CAMB settings of the mean and of the covariance, the
-command line, the `--debug` archive, the final checks and the archive
-format. `_optical.py` and `_clusters.py` hold the survey inputs, the
-numerical settings of the mean, the native predictions and covariance
-calculation for the optical and cluster analyses.
-[`_plots.py`](_plots.py) converts the flat data vectors to the
-tomographic arrays used by [the notebook plotters](../../cosmolike_notebook_utils/README.md).
+Five helper modules hold what the scripts share. `_common.py` defines
+the cosmology, the named settings of the mean (`resolve_settings`), the
+CAMB settings of the mean and of the covariance, the command line, the
+`--debug` archive, the final checks and the archive format.
+`_optical.py` and `_clusters.py` hold the survey inputs, the native
+predictions and covariance calculation for the optical and cluster
+analyses. [`_forecast.py`](_forecast.py) computes the optional Fisher
+forecast of `--fisher`. [`_plots.py`](_plots.py) converts the flat data
+vectors to the tomographic arrays used by
+[the notebook plotters](../../cosmolike_notebook_utils/README.md).
 
 Each survey script shows its stages in `compute`: the synthetic inputs,
 the prediction, the covariance, the archive and the scale cuts. The
@@ -158,8 +170,8 @@ helpers of `_common.py`.
 ## How a script installs a model <a name="installs"></a>
 
 A script with a covariance installs two models in turn: the mean at the
-settings of the project's MCMC likelihood, then the covariance at its
-own fiducial cosmology and resolution. Both take the same short path.
+named setting of `--settings` (Table 2), then the covariance at its own
+fiducial cosmology and resolution. Both take the same short path.
 The mean of `lsst_y1_3x2pt.py` makes these calls, shown here with one
 line per call:
 
@@ -182,32 +194,53 @@ because the second installation replaces the first.
 The covariance repeats the path with `prepare_covariance`,
 `covariance_camb_parameters` and the covariance's own k refinement. The
 optical and cluster covariances use massless neutrinos at the
-`COSMOLOGY` point. The CMB script keeps its survey and installs a second
-CAMB run at the same cosmology. DES 3PCF runs CAMB once on its own grid
-and hands the tables to a native three-point model, without
-`cl.set_cosmology`.
+`COSMOLOGY` point. The CMB script installs its survey again for the
+covariance, with the covariance's own multipole range and controls, and
+runs CAMB a second time at the same cosmology. DES 3PCF runs CAMB once
+on its own grid and hands the tables to a native three-point model,
+without `cl.set_cosmology`.
 
-**Table 2.** The numerical settings of the mean. `PredictionSettings`
-(`_optical.py`) holds the real-space and Fourier defaults;
-`ClusterMeanSettings` (`_clusters.py`) holds the cluster ones.
+**Table 2.** The numerical settings of the mean, one column per name of
+`--settings`. The values come from `cl.ACCURACY_SETTINGS`
+([accuracy.py](../cosmolike_core/accuracy.py)); `resolve_settings` in
+`_common.py` copies them into a `MeanSettings` record.
 
-| Setting | `REAL_SPACE` | `FOURIER` | `CLUSTER_4X2PT` | `CLUSTER_6X2PT` |
-| --- | ---: | ---: | ---: | ---: |
-| `accuracy_boost` | 1 | 2 | 1 | 1 |
-| `integration_accuracy` | 0 | 0 | 1 | 2 |
-| `integration_accuracy_ss`, `_gs` | — | — | 1, 1 | 4, 2 |
-| `nonlimber_boost` | 1 | 4 | 1 | 1 |
-| `nonlimber_zmax` | 4.5 | 5 | 4 | 4 |
-| `nonlimber_lmax` | 225 | 225 | 150 | 150 |
-| `gg_tolerance`, `gs_tolerance` | 0.001, 0.0002 | 0.002, 0.01 | 0.002, 0.01 | 0.002, 0.01 |
-| `pk_z_refinement`, `pk_k_refinement` | 1, 1 | 2, 1 | 1, 1 | 1, 1 |
-| `kmax` (1/Mpc) | 10 | 20 | 10 | 10 |
+| Setting | `mcmc` | `post` | `fisher` |
+| --- | ---: | ---: | ---: |
+| `accuracy_boost` | 1 | 3 | 2 |
+| `internal_accuracyboost` | 1 | 2 | 1 |
+| `integration_accuracy` | 0 | 6 | 1 |
+| `integration_accuracy_ss`, `_gs`, `_gg` | 1, 1, 1 | 1, 1, 1 | 1, 1, 1 |
+| `lmax` | 100,000 | 200,000 | 100,000 |
+| `lmax_nonlimber` | 225 | 800 | 225 |
+| `nonlimber_accuracyboost` | 1 | 1 | 4 |
+| `nonlimber_zmax` | 4.5 | 4.5 | 4.5 |
+| `nonlimber_tolerance_gg`, `_gs` | 0.001, 0.0002 | 0, 0 | 0, 0 |
+| `fastpt_refinement` | 1 | 2 | 1 |
+| `pk_z_refinement`, `pk_k_refinement` | 1, 1 | 1, 1 | 1, 1 |
+| `kmax_boltzmann` (1/Mpc) | 7.5 | 40 | 7.5 |
+| CAMB `kmax` (1/Mpc) | 10 | 50 | 10 |
+| effective CAMB `kmax` (1/Mpc) | 10 | 120 | 15 |
+| CAMB `CAMBAccuracyBoost` | 1.05 | 2 | 2 |
+| CAMB `CLAccuracyBoost` | 1 | 3 | 2 |
+| CAMB `k_per_logint` | 10 | 50 | 50 |
 
-LSST Y1 and Roman real space use `REAL_SPACE`, Roman Fourier uses
-`FOURIER`. `internal_accuracyboost` is 1 everywhere. The cluster
-settings also fix the native table multipole `lmax` = 75,000 and the
-cluster magnification coefficient −2. The docstrings of the two classes
-define each field.
+Every column runs CAMB with `explicit_accuracy=True`, `AccuracyBoost`,
+`lAccuracyBoost` and `lens_potential_accuracy` equal to 1, and HMCode2020.
+The effective CAMB `kmax` is the larger of CAMB `kmax` and
+`accuracy_boost × kmax_boltzmann`, the same cutoff as in a Cocoa
+likelihood. The cluster and CMB quadrature factors stay at 1, and the
+cluster magnification coefficient of the mean is −2. The archive keeps
+the name in `mean_settings_key` and each value in a scalar key
+`mean_<field>`, with the field names of `accuracy.py`; `mean_kmax` is
+the effective cutoff.
+
+The values copy Table 1 of the Roman real-space tests in Cocoa. They are
+a starting point for the standalone means, and they do not replace the
+tested MCMC settings of the Cocoa projects.
+[Named accuracy settings](../../STANDALONE.md#named-accuracy-settings)
+explains the three columns, why the `post` non-Limber cap of 800 is
+provisional and why `post` uses `fastpt_refinement` 2.
 
 # A complete walk-through <a name="walkthrough"></a>
 
@@ -269,11 +302,13 @@ with survey inputs such as redshift tables, densities and bin edges.
 LSST Y1, Roman and the cluster scripts save `gaussian`, `ssc` and `cng`
 separately. Their sum is the saved `covariance`.
 
-These five two-point optical and cluster scripts also save the
-numerical settings of the mean (Table 2) as flat scalar keys
-`mean_<field>`, such as `mean_accuracy_boost` and `mean_kmax`. The
-cluster archives store `nonlimber_lmax` as `mean_lmax_nonlimber` and
-the magnification coefficient as `cluster_magnification`.
+All six scripts with a covariance also save the numerical settings of
+the mean (Table 2) as flat scalar keys: `mean_settings_key` and
+`mean_<field>`, such as `mean_accuracy_boost`, `mean_lmax_nonlimber`
+and `mean_kmax`. The cluster archives also store the magnification
+coefficient as `cluster_magnification`. With `--fisher` the archive
+also holds the forecast in keys that start with `fisher_`
+([the forecast section](#fisher)).
 
 The scale coordinate varies by script: the real-space scripts store
 `theta_arcmin`, the Fourier Roman script stores `ell`, and the CMB
@@ -319,8 +354,10 @@ you can make a PDF version of the five Roman Fourier figures.
 python python/examples/roman_fourier_3x2pt.py --from-npz roman_fourier.npz --plots plots --plot-format pdf
 ```
 
-`--from-npz` loads the stored prediction, covariance and cuts. It skips
-CAMB and the survey calculation. Use it in place of `--output`.
+`--from-npz` loads the stored prediction, covariance and cuts, and the
+forecast when the archive holds one. It skips CAMB and the survey
+calculation. Use it in place of `--output`. It refuses `--settings` and
+`--fisher`, because the archive already fixes both.
 Each file starts with the script name, so the seven surveys can share one
 directory. Choose a fresh directory to repeat an existing set in the same
 format. PNG is the default. Both formats work without a display.
@@ -391,32 +428,153 @@ CAMB distances gives the CAMB values there, and no `D_cosmolike` is
 saved. The Fisher demonstration records the fiducial cosmology only,
 not the CAMB runs of its derivatives.
 
+## Change the settings and add a Fisher forecast <a name="fisher"></a>
+
+`--settings mcmc`, `post` or `fisher` selects the numerical settings of
+the mean (Table 2), `mcmc` by default. The covariance keeps its own
+settings and fiducial model, so only the mean changes between the three
+names. The DES 3PCF script takes no `--settings`
+([its note](#des_3pcf) explains why).
+
+**Step :one:** Compute the LSST Y1 example at the `post` settings.
+
+```bash
+python python/examples/lsst_y1_3x2pt.py --threads 8 --settings post --output lsst_y1_post.npz
+```
+
+`--fisher` adds a Fisher forecast of the optical 3x2pt rows: cosmic
+shear, galaxy–galaxy lensing and galaxy clustering. Five scripts accept
+it. `des_y3_4x2pt_n.py` has no shear rows, so it shares the forecast of
+`des_y3_6x2pt_n.py`. The forecast always differentiates at the `fisher`
+settings, whatever `--settings` gives the mean, and it uses the
+covariance of the archive. It runs CAMB again at every step of the seven
+cosmological parameters, so it takes much longer than the mean.
+
+**Step :two:** Compute the LSST Y1 example with the forecast and draw
+its figures, the Fisher triangle included.
+
+```bash
+python python/examples/lsst_y1_3x2pt.py --threads 8 --settings fisher --fisher --output lsst_y1_fisher.npz --plots plots_fisher
+```
+
+**Step :three:** Redraw the correlation matrix and the Fisher triangle
+from the archive, without CAMB.
+
+```bash
+python python/examples/lsst_y1_3x2pt.py --from-npz lsst_y1_fisher.npz --plots replot
+```
+
+## What the Fisher forecast computes <a name="fisher_details"></a>
+
+**The varied parameters.** In this order:
+
+- the seven cosmological parameters `As_1e9` ($`10^9 A_s`$), `ns`,
+  `H0`, `omegab` ($`\Omega_b`$), `omegam` ($`\Omega_m`$), `w`
+  ($`w_0`$) and `w0pwa` ($`w_0 + w_a`$);
+- the linear bias $`b_1`$ of each lens bin;
+- the NLA amplitude $`A_1`$ and its redshift exponent $`\eta_1`$;
+- the shifts of the redshift distributions;
+- the shear calibration $`m`$ of each source bin.
+
+Point masses stay fixed at zero. Table 4 lists the nuisance parameters
+and priors of each script. Every forecast uses the same cosmological
+boxes: `As_1e9` 1 to 3.5, `ns` 0.89 to 1.04, `H0` 55 to 85, `omegab`
+0.03 to 0.07, `omegam` 0.2 to 0.475, `w` −2 to −0.01 and `w0pwa` −3 to
+−0.4, with the cut $`\Omega_b h^2 < 0.035`$. Here $`h`$ is `H0`/100.
+
+**Table 4.** The nuisance parameters of each forecast. The redshift
+shifts and $`m`$ have Gaussian priors of width σ, centered at their
+fiducial values; $`A_1`$ has the box −5 to 5.
+
+| Script | Lens, source bins | $`b_1`$ box | Redshift-shift σ | $`m`$ σ | $`\eta_1`$ prior |
+| --- | --- | --- | --- | --- | --- |
+| `lsst_y1_3x2pt` | 5, 5 | 0.8 to 3 | lens 0.005, source 0.002 | 0.005 | box −5 to 5 |
+| `roman_real_3x2pt` | 8, 8 | 0.4 to 4 | 0.002, one shift per bin for lenses and sources | 0.005 | box −5 to 5 |
+| `roman_fourier_3x2pt` | 8, 8 | 0.8 to 3 | 0.002, one shift per bin for lenses and sources | 0.005 | box −5 to 5 |
+| `des_y3_6x2pt_n` | 6, 4 | 0.8 to 3 | lens 0.007, 0.011, 0.006, 0.006, 0.01, 0.01; source 0.018, 0.013, 0.006, 0.013 | 0.008, 0.013, 0.009, 0.012 | Gaussian, σ = 3 |
+| `des_y3_6x2pt_cmb` | 4 active of 6, 4 | 0.8 to 3 | lens 0.007, 0.011, 0.006, 0.006; source 0.018, 0.015, 0.011, 0.017 | 0.0091, 0.0078, 0.0076, 0.0076 | box −5 to 5 |
+
+**The Fisher matrix.** The derivative matrix $`D`$ has one column per
+parameter: the change of the retained optical rows per unit change of
+that parameter. A five-point finite difference at the `fisher` settings
+gives each column, except for $`m`$: a shear leg carries the factor
+$`1+m`$, so those columns are exact. With the block $`C`$ of the archive
+covariance for the same rows, $`F = D^{\mathsf T} C^{-1} D`$, and the
+Gaussian priors of Table 4 are added to $`F`$.
+
+**The triangle samples.** The figure shows $`10^9 A_s`$, $`\Omega_m`$,
+$`w_0`$ and $`w_a`$. The script draws points from the Gaussian of the
+full matrix $`F`$, over all varied parameters, restricted to every
+prior box. It removes the points with $`\Omega_b h^2 \geq 0.035`$,
+computes $`w_a = (w_0 + w_a) - w_0`$, and only then keeps the four
+plotted columns. The priors of the hidden parameters therefore shape the
+plotted contours too. The archive keeps 10,000 points, drawn with a
+fixed seed, so a rerun draws the same points.
+
+**The figure of merit.** FoM$`(w_0, w_a) = 1/\sqrt{\det C_{w}}`$, where
+$`C_{w}`$ is the 2 × 2 block of $`F^{-1}`$ for `w` and `w0pwa`. The
+change from $`(w_0, w_0 + w_a)`$ to $`(w_0, w_a)`$ has a unit Jacobian,
+so the block gives the FoM of $`(w_0, w_a)`$. This is the unbounded
+Gaussian FoM: it includes the Gaussian priors, but not the boxes or the
+$`\Omega_b h^2`$ cut, which act only on the triangle samples.
+
+**Table 5.** The `mcmc` and `fisher` means against the `post` mean, and
+the forecast of each script.
+
+| Script | `mcmc` | `fisher` | Parameters / rows / FoM |
+| --- | ---: | ---: | ---: |
+| `des_y3_4x2pt_n` | 0.01619663 | 0.00208174 | see `des_y3_6x2pt_n` |
+| `des_y3_6x2pt_cmb` | 0.00174935 | 0.00011085 | 25 / 635 / 2.128880 |
+| `des_y3_6x2pt_n` | 0.01854267 | 0.00345538 | 29 / 568 / 2.542435 |
+| `lsst_y1_3x2pt` | 0.00973092 | 0.00166780 | 29 / 959 / 9.803667 |
+| `roman_fourier_3x2pt` | 0.03491897 | 0.02690383 | 33 / 1359 / 63.933470 |
+| `roman_real_3x2pt` | 0.02459906 | 0.01184250 | 33 / 1950 / 39.119585 |
+
+- The `mcmc` and `fisher` columns give
+  $`\Delta\chi^2 = (d - d_{\rm post})^{\mathsf T} C^{-1} (d - d_{\rm post})`$
+  over all rows that the mask keeps. Here $`d`$ is the mean at that
+  setting, $`d_{\rm post}`$ the mean at `post` and $`C`$ the script's
+  covariance, which was identical byte for byte in the runs compared.
+  All values lie below the limit 0.2 of the Roman tests.
+- The last column gives the number of varied parameters, the number of
+  retained optical 3x2pt rows in the forecast and the unbounded Gaussian
+  FoM$`(w_0, w_a)`$.
+
+No timing comparison of the three settings was run on these examples.
+The cost ratio in
+[Named accuracy settings](../../STANDALONE.md#named-accuracy-settings)
+is an earlier estimate from the Roman tests.
+
 # The synthetic ingredients shared by every script <a name="ingredients"></a>
 
 The predictions use flat $`\Lambda`$CDM with a neutrino mass of
 0.06 eV. `cosmology_parameter` and `cosmology_value` record the point.
-The two-point means use the CAMB settings of the projects' MCMC runs
-(`mcmc_camb_parameters` in `_common.py`): `explicit_accuracy=True`
-with CAMB's own boost `CAMBAccuracyBoost=1.05`, `lAccuracyBoost=1`,
-`k_per_logint=10` and HMCode2020. The optical and cluster halo
-covariances use a separate massless-neutrino calculation, with CAMB
-power through 20/Mpc (`covariance_camb_parameters`).
-Read `covariance_cosmology_value` for its fiducial parameters.
+The two-point means use the CAMB controls of the named setting
+(Table 2): `mean_parameters` in `_common.py` passes its name as
+`settings=` to `cl.run_camb`, with its effective `kmax`. At `mcmc` these
+are `explicit_accuracy=True` with CAMB's own boost
+`CAMBAccuracyBoost=1.05`, `lAccuracyBoost=1`, `k_per_logint=10` and
+HMCode2020. The optical and cluster halo covariances use a separate
+massless-neutrino calculation, with CAMB power through 20/Mpc
+(`covariance_camb_parameters`). Read `covariance_cosmology_value` for
+its fiducial parameters.
 
-The table shows what the native prediction computes before the mask.
-The last column is the number of retained measurements for these
+At `mcmc` every two-point mean uses native tables up to multipole
+100,000, the non-Limber cap 225 and integration level 0 (Table 2 gives
+the other settings). Roman Fourier evaluates bands up to multipole
+4,000. The table gives the number of retained measurements for these
 analytic catalogs. The original project catalogs can yield different
 counts under the same physical scale cuts.
 
-| Prediction | Upper multipole | Non-Limber cap | Integration level | Retained / full |
-| --- | ---: | ---: | ---: | ---: |
-| LSST Y1 | 65,000 | 225 | 0 | 959 / 1,560 |
-| Roman Real | 100,000 | 225 | 0 | 1,950 / 2,115 |
-| Roman Fourier | 4,000 band edge | 225 | 0 | 1,359 / 1,485 |
-| DES 4x2pt + N | 75,000 | 150 | 1 | 898 / 1,872 |
-| DES 6x2pt + N | 75,000 | 150 | 2 | 1,434 / 2,812 |
-| DES × Planck | 75,000 optical | 150 | 0 | 738 / 1,809 |
-| DES 3PCF | See the [triangle selection](#des_3pcf) | — | — | 80 / 80 |
+| Prediction | Retained / full |
+| --- | ---: |
+| LSST Y1 | 959 / 1,560 |
+| Roman Real | 1,950 / 2,115 |
+| Roman Fourier | 1,359 / 1,485 |
+| DES 4x2pt + N | 898 / 1,872 |
+| DES 6x2pt + N | 1,434 / 2,812 |
+| DES × Planck | 738 / 1,809 |
+| DES 3PCF, see the [triangle selection](#des_3pcf) | 80 / 80 |
 
 **The Smail parent sample.** Galaxy samples start from the Smail parent
 density $`n(z) \propto z^2 \exp[-(z/z_0)^\alpha]`$: the $`z^2`$ rise
@@ -464,10 +622,10 @@ comes from matter fluctuations larger than the footprint modulating
 everything inside it. The connected non-Gaussian term (cNG) comes from
 the connected four-point function of nonlinear matter. The
 [covariance guide](../../cosmolike/covariances/README.md) derives all
-three; Table 4 records which terms each example computes and in which
+three; Table 6 records which terms each example computes and in which
 approximation, as its script sets them.
 
-**Table 4.** The covariance terms of each example.
+**Table 6.** The covariance terms of each example.
 
 | Script | Gaussian | SSC | cNG |
 | --- | --- | --- | --- |
@@ -498,6 +656,17 @@ python python/examples/lsst_y1_3x2pt.py --threads 8 --output lsst_y1.npz --plots
 
 ![LSST Y1 shear correlations for the fifteen source pairs.](figures/lsst_y1_3x2pt_xi_plus.png)
 
+The correlation matrix divides each covariance entry by the two
+standard deviations, $`C_{ij}/\sqrt{C_{ii}C_{jj}}`$, so its entries lie
+between −1 and 1. Its blocks follow the probes of the retained vector.
+
+![LSST Y1 correlation matrix of the 959 retained measurements, with blocks for both shear correlations, tangential shear and galaxy clustering.](figures/lsst_y1_3x2pt_correlation.png)
+
+The forecast varies 29 parameters (Tables 4 and 5). The triangle shows
+four of them after the prior cuts on all 29.
+
+![LSST Y1 Fisher forecast of 10^9 A_s, Omega_m, w0 and wa at the fisher settings, after the prior cuts.](figures/lsst_y1_3x2pt_fisher.png)
+
 ## Roman-like real space (`roman_real_3x2pt.py`) <a name="roman_real"></a>
 
 The data vector holds the two cosmic-shear correlations $`\xi_+`$ and
@@ -506,7 +675,8 @@ $`w`$ in 15 logarithmic annuli from 2.5 to 250 arcminutes, for eight
 lens and eight source bins split from one Smail parent over 2415 square
 degrees. The prediction uses the nonlinear alignment model with
 amplitude 0.6 and redshift exponent −1.5. Both galaxy probes use FKEM
-below the non-Limber cap, with the project’s early-exit tolerances.
+below the non-Limber cap, with the early-exit tolerances of the named
+setting.
 
 The scale cut is physical. A fixed proper separation of 1.5 Mpc/h
 subtends the angle $`\theta = 1.5\,{\rm Mpc}/h \,/\, D_A(\bar z)`$ at a
@@ -529,6 +699,11 @@ still enter the covariance of the retained pairs.
 The off-diagonal blocks show why the probes must be analyzed jointly.
 The first block alone contains 36 source pairs times 15 angles.
 
+The forecast varies 33 parameters, with one redshift shift per bin
+shared by the lens and source samples (Table 4).
+
+![Roman real-space Fisher forecast of 10^9 A_s, Omega_m, w0 and wa at the fisher settings, after the prior cuts.](figures/roman_real_3x2pt_fisher.png)
+
 ## Roman-like Fourier space (`roman_fourier_3x2pt.py`) <a name="roman_fourier"></a>
 
 The MCMC likelihood evaluates shear EE, galaxy–shear gE and
@@ -538,10 +713,10 @@ $`\ell_i = 30\,(4000/30)^{(i+1/2)/15}`$. The archive stores these
 values in `ell`. The covariance uses the associated integer bands
 in `band_edges` and counts modes with weights $`2\ell+1`$.
 
-The native boost is 2, the radial boost is 4 and the non-Limber grid
-ends at redshift 5. CAMB supplies power through 20/Mpc. A power-table
-redshift refinement of 2 with this native boost gives a grid of
-1,750 wavenumbers by 837 redshifts.
+The mean uses the same named settings as the real-space scripts
+(Table 2); Fourier space has no setting of its own. At `mcmc` CAMB
+supplies power through 10/Mpc and the power-table redshift refinement
+is 1. Table 5 compares this mean with the `post` mean.
 
 The galaxy cut differs from the shear cut because high multipoles of
 gE and gg probe small scales where the linear galaxy bias used here
@@ -555,6 +730,13 @@ are omitted from gE.
 
 Each panel shows a different lens bin. The last two bands have centers
 above the galaxy cutoff. All eight lens bins retain the same 13 multipoles.
+
+![Roman Fourier correlation matrix of the 1,359 retained measurements, with blocks for EE, gE and gg.](figures/roman_fourier_3x2pt_correlation.png)
+
+The forecast varies the same 33 parameters as in real space, except
+that the bias box is 0.8 to 3 (Table 4).
+
+![Roman Fourier Fisher forecast of 10^9 A_s, Omega_m, w0 and wa at the fisher settings, after the prior cuts.](figures/roman_fourier_3x2pt_fisher.png)
 
 ## DES clusters, 4x2pt + N (`des_y3_4x2pt_n.py`) <a name="des_4x2pt"></a>
 
@@ -595,8 +777,9 @@ inverting. See
 `des_y3_4x2pt_n.py` selects the measured rows and both covariance axes
 before saving the archive. The archive includes localized cluster
 lensing and keeps the three lens bins matched to the cluster sample.
-The filenames use the `des_y3` prefix. Both scripts
-follow the `des_cluster` project's Y6-like synthetic catalog model.
+The filenames use the `des_y3` prefix: both scripts model DES Y3-like
+data, with the fiducial and survey parameters of the `des_cluster`
+project's synthetic likelihood.
 
 The predicted signals include volume-weighted cluster kernels,
 magnification and scale-dependent cluster selection. The supported
@@ -610,6 +793,12 @@ Each panel corresponds to one cluster redshift interval. Each step
 spans a richness interval and gives the expected number of clusters
 in that interval. The errors include Poisson noise and SSC.
 
+![DES Y3-like 4x2pt + N correlation matrix of the 898 retained measurements, with blocks for galaxy, cluster–galaxy and cluster–cluster clustering, counts and cluster lensing.](figures/des_y3_4x2pt_n_correlation.png)
+
+This script has no `--fisher` option. Its data vector has no shear, so
+it shares the optical 3x2pt forecast of
+[`des_y3_6x2pt_n.py`](#des_6x2pt).
+
 ## DES clusters, 6x2pt + N (`des_y3_6x2pt_n.py`) <a name="des_6x2pt"></a>
 
 Both cluster scripts project the same joint covariance. The 6x2pt + N
@@ -621,14 +810,27 @@ measurements.
 The DES per-source-pair angular cuts apply to
 $`\xi_\pm`$, and $`\gamma_t`$ keeps comoving separations above 6 Mpc/h.
 The joint matrix includes cross-correlations between clusters and shear.
-The MCMC mean uses level 2 quadrature with an additional factor of four
-for shear and two for galaxy–shear. The four-probe case uses level 1.
+Both cluster scripts compute the mean at the named setting of
+`--settings` (Table 2).
 
 ![The ten distinct source pairs in the DES-like shear correlation.](figures/des_y3_6x2pt_n_xi_minus.png)
 
 Read the pair labels starting at one. Each panel shows the full
 $`\theta\,\xi_-`$ curve on its own vertical scale. To see which angles
 enter the analysis, select `xi_minus` in the archive and apply `mask`.
+
+![DES Y3-like 6x2pt + N correlation matrix of the 1,434 retained measurements, with blocks for the optical probes, the cluster probes and the counts.](figures/des_y3_6x2pt_n_correlation.png)
+
+The forecast uses the 568 retained optical 3x2pt rows: $`\xi_\pm`$,
+$`\gamma_t`$ and $`w_{gg}`$. The cluster rows and their covariance with
+the optical rows do not enter. The fiducial NLA amplitude is
+$`A_1 = 0`$. The redshift exponent $`\eta_1`$ only changes how that
+amplitude evolves with redshift, so at $`A_1 = 0`$ the mean does not
+depend on $`\eta_1`$ and its derivative is zero. A Gaussian prior of
+width 3 on $`\eta_1`$, centered at 0, keeps the Fisher matrix
+invertible. Point masses stay fixed at zero.
+
+![DES Y3-like 6x2pt + N Fisher forecast of 10^9 A_s, Omega_m, w0 and wa from the optical 3x2pt rows, at the fisher settings, after the prior cuts.](figures/des_y3_6x2pt_n_fisher.png)
 
 ## DES Y3-like optical and CMB lensing (`des_y3_6x2pt_cmb.py`) <a name="des_cmb"></a>
 
@@ -678,6 +880,17 @@ in arcminutes. Colors distinguish redshift bins. The galaxy panel shows
 all six model curves, including bins 5 and 6 that the mask removes.
 The last panel shows the noise-debiased convergence power against multipole.
 
+![DES Y3-like correlation matrix of the 738 retained measurements, with blocks for the optical probes and the three CMB-lensing probes.](figures/des_y3_6x2pt_cmb_correlation.png)
+
+The covariance is Gaussian only, without SSC or cNG. The forecast uses
+the 635 retained optical 3x2pt rows: $`\xi_\pm`$, $`\gamma_t`$ and
+$`w`$. Only lens bins 1 to 4 are active. The mask removes bins 5 and 6
+from all galaxy observables, so their bias and redshift shift have zero
+derivatives and stay fixed; varying them would make the Fisher matrix
+singular. Point masses stay fixed at zero.
+
+![DES Y3-like Fisher forecast of 10^9 A_s, Omega_m, w0 and wa from the optical 3x2pt rows with lens bins 1 to 4, at the fisher settings, after the prior cuts.](figures/des_y3_6x2pt_cmb_fisher.png)
+
 ## DES-like third-order aperture mass (`des_3pcf.py`) <a name="des_3pcf"></a>
 
 The aperture mass $`M_{\rm ap}(R)`$ integrates lensing convergence
@@ -710,6 +923,10 @@ Read `signal` as a 20 by 4 array. This example reports the vector
 alone because a full-aperture covariance integrates over triangles
 excluded by the DES measurement.
 
+The script takes neither `--settings` nor `--fisher`. The named
+settings come from two-point tests and include no three-point
+controls, and without a covariance there is no Fisher forecast.
+
 ```bash
 python python/examples/des_3pcf.py --threads 8 --output aperture.npz --plots plots
 ```
@@ -724,7 +941,8 @@ the panel before comparing amplitudes.
 Two more scripts use the analytic LSST Y1 samples to illustrate
 calculations outside the survey archives. They print their results and
 write no forecast archive or figure, so `--output`, `--from-npz` and
-`--plots` do not apply. `--debug` works as in the survey scripts, with
+`--plots` do not apply, and neither do `--settings` and `--fisher`.
+`--debug` works as in the survey scripts, with
 the label `fiducial` (see [the comparison archive](#debug)). Use
 [`lsst_y1_3x2pt.py`](#lsst_y1) for the observable of the project's MCMC
 likelihood.

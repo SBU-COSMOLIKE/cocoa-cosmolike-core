@@ -141,14 +141,16 @@ shear spectra at 40 multipoles. Save it as a file and run it with
 
 Two calls connect CAMB to CosmoLike: `run = cl.run_camb(...)` runs CAMB
 once, and `cl.set_cosmology(run)` installs its power spectra, growth
-factor and distances in the native model.
+factor and distances in the native model. The script names the numerical
+setting `"mcmc"` in both `cl.initialize` and `cl.run_camb` (see "Named
+accuracy settings" below).
 
 ```python
 import numpy as np
 import cosmolike_core as cl
 
-# Start a new native model with four OpenMP threads.
-cl.initialize(n_threads=4)
+# Start a new native model with four OpenMP threads and the "mcmc" setting.
+cl.initialize(n_threads=4, settings="mcmc")
 raw = cl.raw
 # Cosmic shear alone ("xi") needs only a source sample. Use nonlinear power.
 raw.init_probes(possible_probes="xi")
@@ -170,6 +172,7 @@ raw.set_source_sample(sources)
 # Set up the bin pairs of the spectra from the source sample above.
 raw.init_ntomo_powerspectra()
 # Run CAMB for flat LCDM (w = -1) with massless neutrinos. H0 is in km/s/Mpc.
+# The CAMB controls come from the same named setting.
 run = cl.run_camb(
     omegam=0.3156,
     omegab=0.0492,
@@ -177,6 +180,7 @@ run = cl.run_camb(
     ns=0.9645,
     As_1e9=2.1,
     mnu=0.0,
+    settings="mcmc",
 )
 # Install the power, growth and distance tables of this run.
 cl.set_cosmology(run)
@@ -200,8 +204,9 @@ survey likelihood.
    error interrupts a setup. Otherwise the new survey keeps the accuracy
    and model options of the previous one. It resets the two-point, CMB,
    cluster, one-loop and three-point state. Supply grid and quadrature
-   controls here before loading the samples. Without `n_threads`, the
-   thread count stays as it is.
+   controls here before loading the samples: `settings=` names a set of
+   them, `"mcmc"` by default (see "Named accuracy settings" below).
+   Without `n_threads`, the thread count stays as it is.
 2. Configure the survey and probes on `cl.raw`. Set each sample size before
    passing its matrix with redshift in column zero and one density per
    subsequent column. Shear-only signals, shear scale cuts, CMB-shear and
@@ -267,6 +272,84 @@ Many `cl.raw` functions with several arguments accept them by name only,
 and a positional call raises `TypeError`. The scripts in
 `python/examples/` show the names.
 
+## Named accuracy settings
+
+Three named settings fix every native accuracy control of
+`cl.initialize` and the matching CAMB controls of `cl.run_camb`:
+
+- `"mcmc"`, the default: fast, for single evaluations and for points
+  near the best fit, where a chain spends most of its time;
+- `"post"`: slow, for postprocessing, where points far from the best
+  fit need more accuracy;
+- `"fisher"`: smooth derivatives for Fisher forecasts. Both non-Limber
+  early exits are off.
+
+The values copy the 3x2pt MCMC, w0waCDM postprocessing and Fisher
+columns of Table 1 in `tests/data_vector/README.md` of the Cocoa project
+`roman_real`. There a setting passes when Δχ², the χ² difference between
+its prediction and a high-accuracy reference, stays below 0.2: the MCMC
+settings at the fiducial and nearby points, the post settings at broad
+points across the prior. A convergence check of the figure of merit
+selects the Fisher setting.
+
+Those tests cover Roman real-space 3x2pt only. For the standalone means
+of other surveys the three settings are a starting point, not a proof
+of accuracy. They do not replace the MCMC settings of the Cocoa
+projects: each project keeps the settings that its own tests selected.
+
+Pass the same name to both calls:
+
+```python
+cl.initialize(n_threads=4, settings="post")
+```
+
+```python
+run = cl.run_camb(omegam=0.3156, omegab=0.0492, H0=67.27, ns=0.9645, As_1e9=2.1, settings="post")
+```
+
+- `cl.initialize` installs the native controls of the name. A keyword
+  replaces one of them, as in
+  `cl.initialize(settings="fisher", lmax_nonlimber=300)`. An unknown name
+  raises `ValueError` with the three names; a value that is not a string
+  raises `TypeError`.
+- `cl.run_camb` and `cl.get_camb_cosmology` accept the same names as
+  `settings=`. Their default stays `settings=None`, the ordinary
+  `cl.CambSettings()` defaults. `cl.initialize` does not change that
+  default, so name the setting in both calls.
+- A named setting gives CAMB explicit accuracy controls
+  (`explicit_accuracy=True`), which need `AccuracyBoost=1`. A keyword
+  can replace another CAMB field, but `AccuracyBoost=1.3` together with
+  a name raises `ValueError`.
+- `cl.accuracy_settings(name)` returns the read-only record of one
+  setting, `cl.camb_settings(name)` its `cl.CambSettings`, and
+  `cl.ACCURACY_SETTINGS` maps the three names to their records. The
+  table is in [accuracy.py](python/cosmolike_core/accuracy.py);
+  [Table 2 of the examples guide](python/examples/README.md#installs)
+  lists every value.
+
+Notes on the values:
+
+- **CAMB k cutoff.** In a Cocoa project the likelihood asks CAMB for
+  power up to `accuracyboost × kmax_boltzmann`, and CAMB computes up to
+  the larger of that value and its own `kmax`. The named settings pass
+  this larger value directly: 10/Mpc for `"mcmc"`, 15/Mpc for
+  `"fisher"` and 120/Mpc for `"post"`.
+- **FAST-PT refinement.** `"post"` sets `fastpt_refinement = 2`, the
+  value of the ΛCDM 3x2pt post column of the same table. It changes only
+  predictions with TATT intrinsic alignments. The w0waCDM column keeps 1
+  because its checks use NLA.
+- **Provisional non-Limber cap.** The cap of `"post"`, multipole 800,
+  is provisional: a later update of the Roman tests can change it. When
+  `roman_real` sits beside `cosmolike_core` in a Cocoa installation,
+  `tests/test_accuracy_settings.py` compares all three columns with
+  that table. A wheel tested outside Cocoa skips the comparison.
+- **Cost.** Table 1 of the Roman tests records that the w0waCDM 3x2pt
+  post column takes about 54 times the CosmoLike time of the MCMC
+  column. `"post"` follows that column except for `fastpt_refinement`.
+  This ratio is an earlier estimate from the Roman tests, not a timing
+  of this package: no timing comparison of the three settings was run
+  on the examples.
+
 ## CAMB settings, grids and boosts
 
 The defaults of `cl.run_camb` follow the Cocoa likelihoods. Two frozen
@@ -276,8 +359,10 @@ accuracy controls, such as `AccuracyBoost`, `kmax` in 1/Mpc and
 redshift and wavenumber grids.
 
 Pass an instance as `settings=` or `grids=`, or name one field directly
-as a keyword of `cl.run_camb`, as below. `help(cl.CambSettings)` and
-`help(cl.TableGrids)` list every field and its default.
+as a keyword of `cl.run_camb`, as below. `settings=` also accepts the
+name of a setting, as in "Named accuracy settings" above.
+`help(cl.CambSettings)` and `help(cl.TableGrids)` list every field and
+its default.
 
 ```python
 params = dict(omegam=0.3156, omegab=0.0492, H0=67.27)
@@ -354,6 +439,15 @@ CosmoLike growth and distances in a separate archive. It needs a new CAMB
 run, so it cannot be combined with `--from-npz`.
 `python/examples/README.md` describes each survey.
 
+The six scripts with a covariance take `--settings mcmc`, `post` or
+`fisher`, the named setting of the mean, `mcmc` by default. The
+covariance keeps its own settings, so `--settings` leaves it unchanged.
+Five of these scripts also take `--fisher`, which adds a Fisher
+forecast of the optical 3x2pt parameters to the archive; the 4x2pt + N
+script has no shear and no forecast of its own. The DES 3PCF example
+takes neither option. `--from-npz` redraws the saved settings and
+forecast, so it refuses `--settings` and `--fisher`.
+
 **Step :one:** Compute the Roman-like Fourier spectra and covariance,
 save them and draw the figures.
 
@@ -361,10 +455,11 @@ save them and draw the figures.
 python python/examples/roman_fourier_3x2pt.py --plots figures --output roman_fourier.npz
 ```
 
-For the LSST Y1 real-space likelihood settings, the checkout also has
-a five-bin example. It sets `raw.init_ntable_lmax(65000)` for the
-prediction. This limit is independent of the non-Limber transition
-at multipole 225 and the covariance calculation's upper limit of 100000.
+For the LSST Y1 real-space observable, the checkout also has a five-bin
+example. Its mean takes the upper multipole of the named setting:
+100,000 for `mcmc` and `fisher`, 200,000 for `post`. The non-Limber
+transition is at multipole 225, or 800 for `post`. The covariance keeps
+its own upper limit of 100,000.
 
 **Step :two:** Compute the LSST Y1 real-space example with eight threads.
 
@@ -374,8 +469,9 @@ python python/examples/lsst_y1_3x2pt.py --threads 8 --output lsst_y1.npz --plots
 
 Two LSST demonstrations complete the set. They illustrate Fourier
 spectra, Fisher forecasts, C-FAST-PT and a three-point transform, and
-they print their results instead of saving an archive. Use the
-real-space script above for the project's MCMC observable.
+they print their results instead of saving an archive. They take no
+`--settings` or `--fisher` option. Use the real-space script above for
+the project's MCMC observable.
 
 **Step :three:** Evaluate shear spectra with tidal alignment and tidal torquing (TATT).
 
