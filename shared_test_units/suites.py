@@ -2452,7 +2452,8 @@ def cache_ladder_suite(
                     spans[probe] = (offset, offset + width)
                     offset += width
                 spans["ggx"] = (offset, offset + _ggx_len(ci))
-                mask = np.loadtxt(like.mask_file)[:, -1].astype(bool)
+                # The active likelihood mask: disk flags with disabled probes zeroed.
+                mask = np.asarray(ci.get_mask()).reshape(-1).astype(bool)
                 self.assertEqual(mask.size, prev.size)
                 self.assertEqual(spans["ggx"][1], prev.size)
                 needs = {

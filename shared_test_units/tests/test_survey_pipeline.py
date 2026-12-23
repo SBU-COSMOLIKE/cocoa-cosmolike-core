@@ -6036,5 +6036,62 @@ def test_bias_verify_results_checks_resumed_toy_evidence(bias_yaml_folders, tmp_
         survey_accuracy.bias_main()
 
 
+def test_cache_ladder_uses_active_single_probe_mask(tmp_path, monkeypatch):
+    """A disk-enabled gs block is inert when the likelihood selects shear only."""
+    from shared_test_units import suites
+
+    mask_file = tmp_path / "single_probe.mask"
+    np.savetxt(mask_file, np.column_stack((range(6), [1] * 6)), fmt="%d")
+    state = {"ss_omegam": 0.3, "gg_omegam": 0.3,
+             "ss_responds": True, "active_gg": False}
+
+    def masked_vector():
+        gg = ([3.0 + state["gg_omegam"], 4.0 + state["gg_omegam"]]
+              if state["active_gg"] else [0., 0.])
+        return [1.0 + state["ss_omegam"], 2.0 + state["ss_omegam"],
+                0., 0., *gg]
+
+    ci = SimpleNamespace(
+        compute_data_vector_3x2pt_real_sizes=lambda: [2, 2, 2],
+        compute_data_vector_masked=masked_vector,
+        get_mask=lambda: [1, 1, 0, 0] + ([1, 1] if state["active_gg"]
+                                      else [0, 0]),
+    )
+    like = SimpleNamespace(
+        mask_file=str(mask_file), ntheta=1, source_ntomo=1, lens_ntomo=2,
+    )
+    model = SimpleNamespace(likelihood={"single_probe": like})
+
+    def evaluate_chi2(_model, point):
+        state["ss_omegam"] = point["omegam"] if state["ss_responds"] else 0.3
+        state["gg_omegam"] = point["omegam"]
+        return point["omegam"]
+
+    u = SimpleNamespace(
+        _H=SimpleNamespace(interface_module="mock_cache_ladder_interface"),
+        EXAMPLES={"single_probe": {"likelihood": "single_probe"}},
+        evaluate_chi2=evaluate_chi2,
+        require_cocoa_environment=lambda: None,
+        verify_frozen=lambda: None,
+        load_frozen_info=lambda *args, **kwargs: {},
+        make_model=lambda info: model,
+        build_point=lambda *args, **kwargs: {"omegam": 0.3},
+    )
+    monkeypatch.setitem(sys.modules, "mock_cache_ladder_interface", ci)
+    ladder = suites.cache_ladder_suite(
+        u, "TestSingleProbeCacheLadder", example="single_probe",
+        required_sectors=("cosmo",), phases=("cosmo",),
+    )
+    assert np.loadtxt(mask_file)[:, -1].astype(bool).all()
+    assert ci.get_mask() == [1, 1, 0, 0, 0, 0]
+    ladder.setUpClass()
+    ladder()._run_ladder(tatt=False)
+
+    state.update(ss_responds=False, active_gg=True)
+    assert ci.get_mask() == [1, 1, 0, 0, 1, 1]
+    with pytest.raises(AssertionError, match="cosmo step 1 left the unmasked ss block unchanged"):
+        ladder()._run_ladder(tatt=False)
+
+
 if "__main__" == __name__:
     raise SystemExit(pytest.main([__file__, *sys.argv[1:]]))
