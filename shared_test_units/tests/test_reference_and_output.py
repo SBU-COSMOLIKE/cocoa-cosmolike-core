@@ -5840,3 +5840,229 @@ def test_resume_preserves_run_options(
     (tmp_path / "options.txt").write_text("0 0\n")
     assert 0 != launch("1", "resume", "0").returncode
     assert 0 != launch("0", "resume", "1").returncode
+
+
+@pytest.mark.parametrize("reason", (
+    "unconverged reference", "no candidate passes at every point",
+))
+def test_broad_boost_none_reaches_readme_tables(tmp_path, reason):
+    """A measured broad scan with no choice still yields diagnostic tables."""
+    folder = tmp_path / "data_vector" / "figures"
+    folder.mkdir(parents=True)
+    basic = {
+        nonlimber.LIMBER_FOCUSED:
+            "# selected MCMC setting: adopt_limber_gs 0, adopt_limber_gg 0\n",
+        nonlimber.LIMBER_BROAD:
+            "# selected postprocessing setting: adopt_limber_gs 0, adopt_limber_gg 0\n",
+        nonlimber.SETTINGS_FOCUSED:
+            "# selected MCMC setting: lmax_nonlimber 225, "
+            "nonlimber_tolerance_gg 0.001, nonlimber_tolerance_gs 0.001\n",
+        nonlimber.SETTINGS_BROAD:
+            "# selected postprocessing setting: lmax_nonlimber 225, "
+            "nonlimber_tolerance_gg 0.001, nonlimber_tolerance_gs 0.001\n",
+    }
+    for relative, contents in basic.items():
+        (tmp_path / relative).write_text(contents)
+
+    def boost_record(bank):
+        focused = bank == "focused"
+        group = ("focused: max / median / >= 0.2" if focused else
+                 "drawn: max / median / >= 0.2 | held: max / median / >= 0.2")
+        cells = ("0.1 / 0.1 / 0 of 2" if focused else
+                 "0.1 / 0.1 / 0 of 1 | 0.1 / 0.1 / 0 of 1")
+        rows = []
+        for boost in (1, 2, 4, 8, 16):
+            role = ("candidate" if boost < 8 else "reference" if boost == 8
+                    else "finer reference, stability check")
+            rows.append(f"| {boost} | {role} | {cells} | 0.1 | 10.0 +- 0.1 |")
+        choice = ("# selected MCMC setting: nonlimber_accuracyboost 2" if focused else
+                  f"# selected postprocessing setting: nonlimber_accuracyboost none ({reason})")
+        return "\n".join((
+            f"# points: toy, 2 points: {'2 drawn, 0 held' if focused else '1 drawn, 1 held'}",
+            "# likelihood, shared by every row but for the boost: accuracyboost 1, "
+            "nonlimber_lowrank_gg 1, nonlimber_zmax 4",
+            f"# {nonlimber.RADIAL_NODES_RULE}",
+            "# reference to finer: boost 8 against 16: maximum delta chi2 0.1, median 0.1",
+            f"| boost | role | {group} | all: max | time [ms] |",
+            "|---|---|---|---|---|" if focused else "|---|---|---|---|---|---|",
+            *rows, "", choice, "",
+        ))
+
+    (tmp_path / nonlimber.BOOST_FOCUSED).write_text(boost_record("focused"))
+    (tmp_path / nonlimber.BOOST_BROAD).write_text(boost_record("broad"))
+    records = record_finder(tmp_path)
+    recommended = nonlimber.table_recommended_nonlimber(records)
+    radial = nonlimber.table_radial_density(records)
+    assert "`none`" in recommended
+    assert "2 (MCMC)" in radial
+    assert "(post)" not in radial
+    assert table_rules.selected_post(records, nonlimber.BOOST_BROAD,
+                                     allow_none=True) is None
+
+
+@pytest.mark.parametrize("difference,expected", (
+    (0.001, 0), (0.5, 1), (None, 0), ("lfs", 0),
+))
+def test_reference_store_agreement_checks_pending_entry(
+    tmp_path, monkeypatch, capsys, difference, expected,
+):
+    """A matching four-part key runs row zero even after source changes."""
+    from shared_test_units import accuracy_and_grid as grid
+
+    study = object.__new__(grid.NativeAccuracy)
+    study.u = SimpleNamespace(TESTS_DIR=str(tmp_path))
+    study.reference = 7
+    study.focused_inputs = lambda example: (None, None, "table pin")
+    study._open_reference_store = lambda: {"used": []}
+    monkeypatch.setattr(grid.reference_store, "verify_store",
+                        lambda path: (0, ["an unpulled pointer"] if difference == "lfs" else []))
+    monkeypatch.setattr(grid.projection_suites, "_focused_native_inputs",
+                        lambda **kwargs: ({"expected_camb": {}, "points": [(42, {})]}, None))
+    monkeypatch.setattr(grid.projection_suites, "_native_reference_key",
+                        lambda **kwargs: {"name": "toy", "reason": "source changed"})
+
+    def lookup(*, context, key, check=False):
+        assert check is True
+        if difference is None or difference == "lfs":
+            key["reason"] = ("no matching key" if difference is None else
+                             "stored payload is a Git LFS pointer")
+            return None
+        return {"vectors": np.array([[0.0]]), "file": "old.npz"}
+
+    monkeypatch.setattr(grid.reference_store, "lookup", lookup)
+    monkeypatch.setattr(grid.reference_store, "check_entry", lambda **kwargs: None)
+    monkeypatch.setattr(grid.projection_suites, "_native_trial",
+                        lambda **kwargs: (np.array([[difference]]), None, np.eye(1)))
+    assert study.check_reference_store() == expected
+    output = capsys.readouterr().out
+    if difference is None or difference == "lfs":
+        assert "WARNING: reference store agreement NOT TESTED for toy" in output
+        assert "nothing to compare" in output
+    else:
+        assert "Fisher row 42" in output
+
+
+def test_bare_boost_none_and_terminal_warning(tmp_path, monkeypatch, capsys):
+    """A bare unselected boost and store absence render as plain warnings."""
+    from shared_test_units import terminal_output
+
+    record = tmp_path / "nonlimber_boost_scan.txt"
+    record.write_text("# selected postprocessing setting: nonlimber_accuracyboost none\n")
+    records = record_finder(tmp_path)
+    assert table_rules.selected_post(records, record.name, allow_none=True) is None
+    with pytest.raises(ValueError, match="no postprocessing setting"):
+        table_rules.selected_post(records, record.name)
+    assert terminal_output.show_selection(record.read_text().strip())
+    assert "Selected postprocessing setting" not in capsys.readouterr().out
+    assert "reference_store_agreement" in terminal_output.TITLES
+    colors = []
+    monkeypatch.setattr(terminal_output, "highlight",
+                        lambda text, color="34": colors.append(color) or text)
+    terminal_output.show_step(
+        0, "reference_store_agreement", 1,
+        ["WARNING: reference store agreement NOT TESTED for toy "
+         "(Git LFS pointer; nothing to compare)\n"],
+    )
+    assert "33" in colors
+    assert "NOT TESTED" in capsys.readouterr().out
+
+
+def test_unstable_grid_record_reaches_table_install_and_plot_reader(tmp_path):
+    """Keep broad measurements available to README, install and plotting."""
+    from shared_test_units import accuracy_and_grid as grid
+    from shared_test_units import plot_accuracy_and_points as plot
+    from shared_test_units import readme_results
+
+    folder = tmp_path / "accuracy_grid_scan"
+    folder.mkdir()
+    settings = (1, 2, 4, 8, 16)
+    values = (0.1, 0.05, 0.01, 0.0, 0.3)
+    for probe in ("shear", "3x2pt"):
+        for bank in ("focused", "broad"):
+            stem = f"pk_z_{probe}_{bank}"
+            rows = []
+            for setting, value in zip(settings, values, strict=True):
+                role = ("candidate" if setting < 8 else "reference" if setting == 8
+                        else "finer reference: stability check")
+                rows.append(f"| {setting} | {role} | {value:.3g} / {value:.3g} / "
+                            f"{int(value >= 0.2)} | 1.0 +- 0.1 |")
+            selection = ("# selected MCMC setting: pk_z_refinement 2" if bank == "focused" else
+                         "# selected postprocessing setting: none (unconverged reference)")
+            text = "\n".join((
+                f"# accuracy grid scan: survey {probe}_nla, effect pk_z: selected grid",
+                "# points: toy (sha256 abc), 2 points",
+                "# reference: pk_z_refinement 8; finer reference pk_z_refinement 16",
+                "| setting | role | max / median / >= 0.2 | time [ms] |",
+                "|---|---|---|---|", *rows, "", selection, "",
+            ))
+            (folder / f"{stem}.txt").write_text(text)
+            arrays = {"deltas": np.tile(values, (2, 1))}
+            for setting in settings:
+                arrays[f"vectors_{setting}"] = np.zeros((2, 1))
+            np.savez(folder / f"{stem}.npz", **arrays)
+
+    records = record_finder(tmp_path)
+    table = readme_results.table_pk_z_nodes(records)
+    assert "none" in table
+    broad = folder / "pk_z_shear_broad.txt"
+    assert plot.panel_points(plot.read_record(broad))[1][-1] == 0.3
+    published = tmp_path / "published"
+    published.mkdir()
+    driver = grid.GridScan(SimpleNamespace(TESTS_DIR=str(tmp_path), test_output=str),
+                           {"shear": ()}, "unused")
+    driver.published = str(published)
+    assert driver.install(folder) == 0
+    assert (published / "accuracy_grid_pk_z_shear_broad.txt").read_bytes() == broad.read_bytes()
+
+
+def test_w0wa_floor_rejects_unconverged_broad_boost(tmp_path):
+    """An unstable radial scan cannot become a w0wa postprocessing floor."""
+    record = tmp_path / "nonlimber_boost_scan.txt"
+    record.write_text("# selected postprocessing setting: "
+                      "nonlimber_accuracyboost none (unconverged reference)\n")
+    driver = object.__new__(W0waAccuracyDriver)
+    with pytest.raises(ValueError, match="cannot read"):
+        driver.selected_post_line(record)
+
+
+def test_recommended_settings_marks_unselected_radial_control(monkeypatch):
+    """Table 1 shows no recommended boost when the broad scan selected none."""
+    rows = (("Radial boost", "likelihood", "nonlimber_accuracyboost"),)
+    baseline = {"likelihood": {"nonlimber_accuracyboost": 2,
+                                "lmax_nonlimber": 225}, "camb": {}}
+    monkeypatch.setattr(table_rules, "cost_record", lambda records: object())
+    monkeypatch.setattr(table_rules, "native_selection", lambda records: object())
+    monkeypatch.setattr(table_rules, "native_post_row", lambda record: object())
+    monkeypatch.setattr(table_rules, "example_settings", lambda **kwargs: baseline)
+
+    def lcdm_post_setting(**kwargs):
+        assert kwargs["allow_empty_grid"] is True
+        unselected = (["nonlimber_accuracyboost"] if kwargs["probe"] == "3x2pt"
+                      else [])
+        return baseline, "chosen", unselected
+
+    monkeypatch.setattr(table_rules, "lcdm_post_setting", lcdm_post_setting)
+    monkeypatch.setattr(table_rules, "w0wa_post",
+                        lambda **kwargs: (baseline, (1., 1., 1.)))
+    monkeypatch.setattr(table_rules, "check_rows", lambda **kwargs: None)
+    monkeypatch.setattr(table_rules, "lcdm_time_texts",
+                        lambda **kwargs: ("–", "–", "–"))
+    monkeypatch.setattr(table_rules, "fisher_setting", lambda **kwargs: baseline)
+    text = table_rules.table_recommended_settings(
+        records=lambda relative: None, likelihoods={}, rows=rows,
+        allow_empty_grid=True,
+    )
+    assert "Radial boost" in text
+    assert "none" in text
+
+
+@pytest.mark.parametrize("line,interrupted", [
+    ("Convergence test; failed.", False), ("1 failed", False),
+    ("12 failed, 3 passed", False), ("0 failed", True), ("5 passed", True),
+])
+def test_mpi_shutdown_does_not_hide_fom_failure(line, interrupted):
+    from shared_test_units.terminal_output import _survey_messages
+
+    output = list(_survey_messages([line, "MPI_ABORT was invoked on rank 1"]))
+    assert line in output
+    assert any("Calculation interrupted" in text for text in output) == interrupted

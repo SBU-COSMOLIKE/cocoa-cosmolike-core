@@ -88,6 +88,7 @@ TITLES = {
     "bias_install": "Update the bias results for this run",
     "grid_install": "Collect the grid accuracy results",
     "grid_plot": "Plot the grid accuracy results",
+    "reference_store_agreement": "Check stored reference against today's source",
     "nonlimber_limber_focused": "Test the Limber approximation at focused points",
     "nonlimber_limber_broad": "Test the Limber approximation at broad and held points",
     "nonlimber_joint": "Check non-Limber and integration settings together",
@@ -254,7 +255,7 @@ def show_selection(line):
     selection = re.fullmatch(r"# selected (MCMC|postprocessing) setting: (.+)", line)
     if not selection:
         return False
-    if selection[2].startswith(("none", "(")):
+    if selection[2].startswith(("none", "(", "nonlimber_accuracyboost none")):
         print("      " + line[2:])
         return True
     print(highlight(f"      Selected {selection[1]} setting"))
@@ -1320,7 +1321,8 @@ def _survey_messages(lines):
             continue
         if not line or line.startswith("----"):
             continue
-        if re.search(r"Error:|Exception:|\bFAIL\b|failed:|critical|fatal|\bkilled\b|signal \d+", line, re.I):
+        if re.search(r"Error:|Exception:|\bFAIL\b|failed:|;\s*failed\.$|\b[1-9]\d*\s+failed\b|"
+                     r"critical|fatal|\bkilled\b|signal \d+", line, re.I):
             cause = True
             if line in seen:
                 continue
