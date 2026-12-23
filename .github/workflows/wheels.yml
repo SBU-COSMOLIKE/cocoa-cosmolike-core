@@ -8,6 +8,21 @@ permissions:
   contents: read
 
 jobs:
+  source:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install 'build>=1.2,<2'
+      - run: python -m build --sdist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: source
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
   wheels:
     strategy:
       fail-fast: false
@@ -29,27 +44,12 @@ jobs:
         python -c "import numpy, scipy, h5py, camb, cosmolike_core"
         && python -c "import cosmolike_core, h5py, camb, numpy, scipy"
         && python -m pytest -q --import-mode=importlib {project}/tests
-      # Build inside the AlmaLinux 8 manylinux image. Use its native C/Fortran
-      # libraries to preserve the manylinux glibc/libstdc++ symbol constraints.
-      # Armadillo and spdlog are built from upstream releases with the image's
-      # GCC toolset so the C++ ABI matches (and no EPEL Armadillo package is
-      # needed). CARMA and SIMDe use the CMake project's pinned source option.
       CIBW_BEFORE_ALL_LINUX: |
         set -eux
         dnf -y install epel-release dnf-plugins-core
         dnf config-manager --set-enabled powertools
-        dnf -y install cmake boost-devel openblas-devel openblas-threads lapack-devel arpack-devel hdf5-devel gsl-devel fftw-devel
-        mkdir -p /tmp/cosmolike-native
-        cd /tmp/cosmolike-native
-        curl --fail --location --retry 3 https://sourceforge.net/projects/arma/files/armadillo-12.8.4.tar.xz/download -o armadillo.tar.xz
-        tar -xJf armadillo.tar.xz
-        cmake -S armadillo-12.8.4 -B armadillo-build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/opt/cosmolike-deps -DCMAKE_INSTALL_LIBDIR=lib -DBLA_VENDOR=OpenBLAS
-        cmake --build armadillo-build --parallel 4
-        cmake --install armadillo-build
-        git clone --depth 1 --branch v1.15.3 https://github.com/gabime/spdlog.git
-        cmake -S spdlog -B spdlog-build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/opt/cosmolike-deps -DCMAKE_INSTALL_LIBDIR=lib -DSPDLOG_BUILD_SHARED=ON -DSPDLOG_BUILD_EXAMPLE=OFF -DSPDLOG_BUILD_TESTS=OFF
-        cmake --build spdlog-build --parallel 4
-        cmake --install spdlog-build
+        dnf -y install cmake boost-devel openblas-devel openblas-threads arpack-devel zlib-devel gsl-devel fftw-devel binutils
+        bash {project}/.github/scripts/build-native.sh /opt/cosmolike-deps
         echo /opt/cosmolike-deps/lib > /etc/ld.so.conf.d/cosmolike-deps.conf
         ldconfig
       CIBW_ENVIRONMENT_LINUX: >-
@@ -67,32 +67,39 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          brew install cmake llvm libomp boost openblas lapack arpack hdf5 gsl fftw
+          brew install cmake llvm libomp boost openblas lapack arpack gsl fftw
           prefix="$(brew --prefix)"
           llvm="$(brew --prefix llvm)"
           paths="$prefix"
-          for formula in libomp openblas lapack arpack hdf5 gsl fftw boost; do
+          for formula in libomp openblas lapack arpack gsl fftw boost; do
             paths="$paths:$(brew --prefix "$formula")"
           done
-          # Keep the Armadillo ABI aligned with the Cocoa target and
-          # the Linux wheel, independent of Homebrew formula updates.
           native="$RUNNER_TEMP/cosmolike-deps"
-          mkdir -p "$native"
-          cd "$native"
-          curl --fail --location --retry 3 https://sourceforge.net/projects/arma/files/armadillo-12.8.4.tar.xz/download -o armadillo.tar.xz
-          tar -xJf armadillo.tar.xz
-          CC="$llvm/bin/clang" CXX="$llvm/bin/clang++" CMAKE_PREFIX_PATH="$paths" cmake -S armadillo-12.8.4 -B armadillo-build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$native" -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 -DBLA_VENDOR=OpenBLAS
-          cmake --build armadillo-build --parallel 4
-          cmake --install armadillo-build
-          git clone --depth 1 --branch v1.15.3 https://github.com/gabime/spdlog.git
-          CC="$llvm/bin/clang" CXX="$llvm/bin/clang++" cmake -S spdlog -B spdlog-build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$native" -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 -DSPDLOG_BUILD_SHARED=ON -DSPDLOG_BUILD_EXAMPLE=OFF -DSPDLOG_BUILD_TESTS=OFF
-          cmake --build spdlog-build --parallel 4
-          cmake --install spdlog-build
+          CC="$llvm/bin/clang" CXX="$llvm/bin/clang++" MACOSX_DEPLOYMENT_TARGET=14.0 \
+            CMAKE_PREFIX_PATH="$paths" bash .github/scripts/build-native.sh "$native"
           echo "CIBW_ENVIRONMENT_MACOS=MACOSX_DEPLOYMENT_TARGET=14.0 CC=$llvm/bin/clang CXX=$llvm/bin/clang++ CMAKE_PREFIX_PATH=$native:$paths CMAKE_ARGS='-DCOSMOLIKE_NATIVE=OFF -DCOSMOLIKE_ALLOW_FETCHCONTENT=ON'" >> "$GITHUB_ENV"
       - name: Build, repair and test wheels
         run: |
           python -m pip install 'cibuildwheel>=2.22,<3'
           python -m cibuildwheel --output-dir wheelhouse
+      - name: Check the libraries in every repaired wheel
+        run: python -I .github/scripts/check-wheels.py wheelhouse/*.whl
+      - name: Install the base package without extras
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/base"
+          "$RUNNER_TEMP/base/bin/python" -m pip install wheelhouse/*-cp312-cp312-*.whl
+          "$RUNNER_TEMP/base/bin/python" -I - <<'PY'
+          from importlib.util import find_spec
+          for extra in ("camb", "matplotlib", "getdist", "h5py"):
+              assert find_spec(extra) is None, extra
+          import cosmolike_core as cl
+          cl.initialize(1)
+          cl.raw.reset_cache()
+          rule = cl.raw.covariance_integration_rule(64)
+          assert rule.shape == (2, 64)
+          PY
       - name: Store wheel artifacts
         uses: actions/upload-artifact@v4
         with:
