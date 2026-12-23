@@ -63,9 +63,10 @@ to the low-rank file when that route is on.
 | [cosmo2D_nonlimber_interface.cpp](cosmo2D_nonlimber_interface.cpp), [header](cosmo2D_nonlimber_interface.hpp) | The C++ controls of Table 2, which each project registers in Python. |
 
 The switches that both routes read (the low-rank and nonlinear Kaiser
-flags, the cross-pair list and the wavenumber window of the scale cuts)
-live in [structs.c](../structs.c), with their getters. `initial_setup`
-resets them.
+flags, the galaxy clustering RSD flag `include_RSD_GG`, the cross-pair
+list and the wavenumber window of the scale cuts) live in
+[structs.c](../structs.c), with their getters. `initial_setup` resets
+them.
 
 ## The FKEM split and the low-rank route <a name="routes"></a>
 
@@ -172,7 +173,9 @@ The global `accuracyboost` also refines the radial grid, and above 1 it
 divides both tolerances by $`1+2(\mathrm{boost}-1)`$. Narrow lens bins
 need a finer grid than the default, so each project measures
 `nonlimber_accuracyboost` for its own bins. The low-rank and nonlinear
-Kaiser switches refuse halo-occupation galaxies.
+Kaiser switches refuse halo-occupation galaxies. The nonlinear Kaiser
+switch also needs the clustering RSD rows (`include_RSD_GG = 1`); this
+refusal holds in both setting orders.
 
 The early exit tests the agreement only at the last multipole of each
 block. Very thin lens bins (photo-z scatter $`\sigma_z\approx0.01`$) can

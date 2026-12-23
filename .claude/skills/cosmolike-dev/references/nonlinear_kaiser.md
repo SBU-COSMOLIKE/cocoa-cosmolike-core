@@ -150,8 +150,8 @@ change, bitwise toggles, A_s^2 scaling, the E3-record comparison).
 - Galaxies keep linear bias in the RSD rows; the redshift-space map
   stays linear (no one-loop redshift-space mapping terms, no
   bias-velocity loops).
-- With `include_RSD_GG = 0` the flag is inert (there are no RSD rows
-  to correct). `set_nonlinear_kaiser_GG(1)` refuses an active HOD,
-  but `set_include_HOD_GX(1)` does not check the Kaiser flag (the
-  same one-way guard the low-rank switch has): HOD enabled after the
-  flag silently drops the loop rows through the engines' gates.
+- The flag needs the clustering RSD rows and point-like galaxies, and
+  both guards hold in either setting order. `set_nonlinear_kaiser_GG(1)`
+  refuses `include_RSD_GG = 0` and an active HOD; `set_include_RSD_GG(0)`
+  refuses an active flag; `set_include_HOD_GX(1)` refuses it too, as it
+  refuses the low-rank switch.
