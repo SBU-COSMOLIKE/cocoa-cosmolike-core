@@ -2989,5 +2989,128 @@ def test_prior_widths_and_bias_units():
         fisher.combine((matrix, ["x", "x"]))
 
 
+def test_run_yaml_frozen_paths(tmp_path):
+    """Frozen-only examples retain their declared paths even during a test run."""
+    from shared_test_units.baseline_yamls import example_yaml_path
+
+    tests = tmp_path / "project/tests"
+    baseline = tests / "baseline_yamls"
+    baseline.mkdir(parents=True)
+    working = tmp_path / "run/yamls"
+    working.mkdir(parents=True)
+    project = SimpleNamespace(TESTS_DIR=tests)
+    name = "EXAMPLE_EVALUATE4.yaml"
+    frozen = tests.parent / name
+    for path in (frozen, baseline / name, working / name):
+        path.write_text("test")
+    previous = os.environ.pop("COCOA_TEST_YAMLS", None)
+    try:
+        assert example_yaml_path(project, name) == str(frozen.resolve())
+        assert example_yaml_path(project, name, require_baseline=True) == str(
+            (baseline / name).resolve())
+        os.environ["COCOA_TEST_YAMLS"] = str(working)
+        for source in (name, baseline / name, working / name):
+            assert example_yaml_path(project, source) == str((working / name).resolve())
+        (working / name).unlink()
+        with pytest.raises(FileNotFoundError, match="working YAML"):
+            example_yaml_path(project, name, require_baseline=True)
+        assert example_yaml_path(project, name) == str(frozen.resolve())
+        extra = "EMUL2.yaml"
+        (working / extra).write_text("unrelated")
+        assert example_yaml_path(project, extra) == str((tests.parent / extra).resolve())
+        with pytest.raises(FileNotFoundError, match="baseline YAML"):
+            example_yaml_path(project, extra, require_baseline=True)
+    finally:
+        if previous is None:
+            os.environ.pop("COCOA_TEST_YAMLS", None)
+        else:
+            os.environ["COCOA_TEST_YAMLS"] = previous
+
+
+def _read_joint_in_child(project):
+    """Read one project's run in a new process with its own Cobaya imports."""
+    import runpy
+    import shutil
+    import re
+    from shared_test_units import nonlimber_checks as joint
+    from shared_test_units.nmodels import nmodels_current_info
+
+    tests = project / "tests"
+    sys.path[:0] = [str(tests), str(tests / "data_vector")]
+    run = Path(os.environ["COCOA_TEST_RUN"])
+    yaml_dir = run / "yamls"
+    shutil.copytree(tests / "baseline_yamls", yaml_dir)
+    pins = tests / "fisher_reference/pins.json"
+    if pins.is_file():
+        archive = run / "tests/fisher_reference"
+        archive.mkdir(parents=True)
+        shutil.copy2(pins, archive)
+    for path in yaml_dir.rglob("*.yaml"):
+        text = re.sub(r"(?m)^(\s+lmax_nonlimber:\s*)\d+", r"\g<1>321", path.read_text())
+        path.write_text(text)
+
+    binding = runpy.run_path(str(tests / "data_vector/nonlimber_joint_refinement.py"))
+    study = binding["study"]
+    if project.name == "des_y6":
+        driver = binding["survey_driver"]
+        folder = run / "tests/data_vector/survey_accuracy" / binding["CASE_LABEL"]
+        folder.mkdir(parents=True)
+        case = runpy.run_path(str(tests / "data_vector/accuracy_run.py"))["CASES"][
+            binding["CASE_LABEL"]]
+        resolved = driver.configuration(project=project, case=case)
+        center = binding["survey_points_and_blocks"].sampled_center(resolved)
+        points = dict(focused=[center]*25, broad=[center]*25)
+        (folder / "points.json").write_text(json.dumps(points))
+        driver.sample = lambda **kwargs: points
+        inputs = binding["load_y6_inputs"]()
+    else:
+        u = binding["joint_settings"]() if "joint_settings" in binding else binding["u"]
+        inputs = joint.load_inputs(u)
+        if project.name in ("roman_fourier", "roman_kl", "desy1xplanck"):
+            info, _ = nmodels_current_info(u, inputs["example"])
+            assert info["likelihood"][inputs["likelihood"]]["lmax_nonlimber"] == 321
+
+    native = inputs["info"]["likelihood"][inputs["likelihood"]]
+    assert native["lmax_nonlimber"] == 321
+    assert inputs["configuration"].startswith("tests/baseline_yamls/")
+    if project.name in ("roman_fourier", "roman_kl", "desy1xplanck", "des_cluster"):
+        assert study.adaptive_caps
+        native["lmax_nonlimber"] = 400
+        if project.name in ("desy1xplanck", "des_cluster"):
+            native["adopt_limber_gs"] = 0
+            assert study.split_loader(native) == ("gs", "gg")
+            assert study.split_loader(dict(native, adopt_limber_gs=1)) == ("gg",)
+        receipt = joint.joint_inputs(study, inputs, inputs["points"],
+                                     list(map(str, inputs["held"])), str(project.parents[1]))
+        settings = joint.resolve_settings(receipt["controls"], adaptive_caps=study.adaptive_caps)
+        assert {800, 900, 1000}.issubset({row["cap"] for row in settings.values()})
+
+
+@pytest.mark.parametrize("name", (
+    "lsst_y1", "des_y3", "roman_real", "des_cluster", "des_y6",
+    "roman_fourier", "roman_kl", "desy1xplanck",
+))
+def test_joint_uses_working_yaml(tmp_path, name, pytestconfig):
+    project = COCOA / "projects" / name
+    selected = launch_projects(root=COCOA, pytestconfig=pytestconfig)
+    if not project.is_dir() or (selected and project not in selected):
+        pytest.skip("Project is outside this check")
+    # Mimic the real run hierarchy so stable_path can find the committed
+    # tests even when the chain directory is physically on a different disk.
+    run = tmp_path / name / "chains/data_vector_tests/sample"
+    run.mkdir(parents=True)
+    (tmp_path / name / "tests").symlink_to(project / "tests", target_is_directory=True)
+    env = dict(os.environ, COCOA_TEST_RUN=str(run), COCOA_TEST_YAMLS=str(run / "yamls"),
+               ROOTDIR=str(COCOA), COBAYA_NOMPI="1")
+    code = (
+        "from pathlib import Path\n"
+        "from shared_test_units.tests.test_fisher_and_nonlimber import _read_joint_in_child\n"
+        f"_read_joint_in_child(Path({str(project)!r}))"
+    )
+    child = run_worker(args=[sys.executable, "-B", "-c", code], cwd=COCOA,
+                       env=env, capture_output=True, text=True, timeout=150)
+    assert child.returncode == 0, child.stdout + child.stderr
+
+
 if "__main__" == __name__:
     raise SystemExit(pytest.main([__file__, *sys.argv[1:]]))

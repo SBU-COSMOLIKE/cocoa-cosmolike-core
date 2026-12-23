@@ -202,6 +202,44 @@ def yaml_path(
     return os.path.join(yaml_folder(tests_dir=tests_dir), relative)
 
 
+def example_yaml_path(u, relative, *, require_baseline=False):
+    """Find this run's copy while retaining separate frozen examples."""
+    tests = Path(u.TESTS_DIR).resolve()
+    project = tests.parent
+    baseline = tests / BASELINE_SUBFOLDER
+    direct = (project / relative).resolve()
+    working = None
+    if os.environ.get(WORKING_YAMLS_VARIABLE):
+        working = Path(yaml_folder(tests)).resolve()
+        if direct.is_relative_to(working):
+            return str(direct)
+
+    # Some projects already name a baseline. Others store a bare example
+    # name, including frozen cases with no corresponding test copy.
+    if direct.is_relative_to(baseline):
+        key = direct.relative_to(baseline)
+    elif direct.is_relative_to(project):
+        key = direct.relative_to(project)
+    elif not require_baseline:
+        return str(direct)
+    else:
+        raise FileNotFoundError(f"Expected a project baseline for {relative}")
+
+    committed = baseline / key
+    if committed.is_file():
+        if working is not None:
+            candidate = working / key
+            if candidate.is_file():
+                return str(candidate)
+            if require_baseline:
+                raise FileNotFoundError(f"Missing working YAML {candidate}")
+        elif require_baseline:
+            return str(committed)
+    elif require_baseline:
+        raise FileNotFoundError(f"Missing baseline YAML {committed}")
+    return str(direct)
+
+
 def run_tests_dir():
     """Return RUN/tests of the test run named by COCOA_TEST_RUN, or None.
 
@@ -739,6 +777,31 @@ def write_baseline_yamls(
     return 0
 
 
+def _check_halofit(camb, project_dir):
+    """Verify only explicitly requested extensions against the selected CAMB."""
+    from .common import nonlinear_tolerances
+
+    requested = nonlinear_tolerances(options=camb.get("extra_args") or {})
+    if not requested:
+        return
+    from cobaya.tools import load_module
+
+    directory = camb.get("path")
+    if directory:
+        directory = str((Path(project_dir).parents[1] / directory).resolve())
+    rebuild = "Rebuild CAMB with PATCH_CAMB_HALOFIT_TOLERANCE=1"
+    try:
+        module = load_module("camb.nonlinear", path=directory, check_path=True)
+        halofit = module.Halofit()
+    except (ImportError, AttributeError, OSError, RuntimeError, ValueError) as error:
+        raise ValueError(
+            f"Cannot check CAMB Halofit for {', '.join(requested)} ({error}). {rebuild}."
+        ) from error
+    missing = [key for key in requested if not hasattr(halofit, key)]
+    if missing:
+        raise ValueError(f"CAMB Halofit lacks {', '.join(missing)}. {rebuild}.")
+
+
 def check_baseline_yamls(
     u,  # the project's cocoa_test_utils module
     case_physics=None,  # additional analysis settings keyed by their exact YAML paths
@@ -818,9 +881,8 @@ def check_baseline_yamls(
                 if arguments.get(key) != value:
                     reasons.append(f"CAMB {key} = {arguments.get(key)!r}, expected "
                                    f"{value!r}; set it in extra_args")
-            from .common import nonlinear_tolerances
             try:
-                nonlinear_tolerances(options=arguments)
+                _check_halofit(theory["camb"] or {}, project_dir)
             except ValueError as error:
                 reasons.append(str(error))
             if "lAccuracyBoost" in arguments:

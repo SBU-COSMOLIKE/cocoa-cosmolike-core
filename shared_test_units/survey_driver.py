@@ -3061,6 +3061,11 @@ def prepare_bias(
     )
     if "gg" not in case.active:
         raise ValueError(f"{label} has no galaxy clustering block")
+    if "cg" in case.active:
+        raise ValueError(
+            f"{label} includes cluster-galaxy clustering (cg), which "
+            "does not support nonzero b2 in the free-bias study"
+        )
     info = configuration(
         project=project,
         case=case,

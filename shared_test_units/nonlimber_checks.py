@@ -20,6 +20,7 @@ import time
 from ctypes import CDLL
 import numpy as np
 from shared_test_units.worker_process import omp_max_threads
+from shared_test_units.baseline_yamls import example_yaml_path
 import argparse
 from copy import deepcopy
 from dataclasses import dataclass, replace
@@ -1724,6 +1725,34 @@ class JointRefinement:
 # example as the N-models check and the non-Limber settings scan read it.
 
 
+def selected_split(native):
+    """Return the optical blocks whose selected projection uses the cap.
+
+    Arguments:
+      native = resolved likelihood controls from the selected working YAML.
+
+    Returns:
+      Tuple of active non-Limber blocks in vector order.
+
+    Raises:
+      ValueError when both blocks are Limber or a flag is outside {0, 1}.
+    Side effects: none.
+    """
+    split = []
+    for block, key in (
+        ("gs", "adopt_limber_gs"),
+        ("gg", "adopt_limber_gg"),
+    ):
+        flag = native[key]
+        if flag not in (0, 1):
+            raise ValueError(f"{key}={flag!r} must be 0 or 1")
+        if 0 == flag:
+            split.append(block)
+    if not split:
+        raise ValueError("gg and gs are both Limber; no non-Limber cap is active")
+    return tuple(split)
+
+
 def read_shipped_values(
     u,  # the project's cocoa_test_utils module
     likelihood_name,  # the Cobaya likelihood name, e.g. "lsst_y1.combo_3x2pt"
@@ -1764,8 +1793,9 @@ def read_shipped_values(
                 "every CosmoLike option its likelihood reads",
             )
         values[key] = declared[key]
-    source_path = os.path.join(os.path.dirname(u.TESTS_DIR),
-                               u.EXAMPLES[example]["provenance"])
+    source_path = example_yaml_path(
+        u, u.EXAMPLES[example]["provenance"], require_baseline=True,
+    )
     source = yaml_load_file(source_path)["likelihood"][likelihood_name] or {}
     for key in SHIPPED_KEYS:
         if key in source:
@@ -1817,13 +1847,16 @@ def load_inputs(u):
         u=u,
         example=example,
         high_accuracy=False,
+        require_baseline=True,
     )
     # the committed name of the yaml (a run's working copy is labelled as
     # its baseline yaml), so the record does not name a job folder;
     # realpath: stable_path resolves symbolic links
     project_dir = os.path.realpath(os.path.dirname(u.TESTS_DIR))
     configuration = os.path.relpath(
-        stable_path(os.path.join(project_dir, u.EXAMPLES[example]["provenance"])),
+        stable_path(example_yaml_path(
+            u, u.EXAMPLES[example]["provenance"], require_baseline=True,
+        )),
         project_dir,
     )
     # A YAML can spell the same CAMB range as 10 or 10.0. The stored
@@ -3414,7 +3447,7 @@ def summarize(
     for position in range(len(study.split)):
         for second in study.split[position + 1:]:
             cross_parts.append(f"2 d_{study.split[position]}^T P d_{second}")
-    cross_text = " + ".join(cross_parts)
+    cross_text = " + ".join(cross_parts) or "0"
     boost = settings[candidate]["boost"]
     mcmc_cap = settings[candidate]["cap"]
     points_line, sample_label = point_text(

@@ -1691,9 +1691,11 @@ class BiasStudy:
             )
 
             window = tuple(float(value) for value in u.SIGMA8_WINDOW)
+            from .baseline_yamls import example_yaml_path
+
             relative = u.EXAMPLES[sigma8_example]["provenance"]
             model = sigma8_window_model(
-                Path(u.TESTS_DIR).parent / relative,
+                example_yaml_path(u, relative),
                 u.SIGMA8_NUISANCE_PREFIX,
             )
 

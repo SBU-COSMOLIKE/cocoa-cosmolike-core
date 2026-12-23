@@ -2689,6 +2689,44 @@ _BASELINE_CAMB_BLOCK = """theory:
 """
 
 
+@pytest.mark.parametrize("attribute", [None, False, True])
+def test_halofit_fields_required_only_when_requested(tmp_path, attribute):
+    """Use an isolated Python process for each possible CAMB installation."""
+    camb = tmp_path / "build" / "camb"
+    camb.mkdir(parents=True)
+    (camb / "__init__.py").write_text("")
+    field = "HMCode_sigma_tol = 1.e-4" if attribute else "pass"
+    (camb / "nonlinear.py").write_text(f"class Halofit:\n    {field}\n")
+    project = tmp_path / "projects/survey"
+    baseline = project / "tests/baseline_yamls"
+    baseline.mkdir(parents=True)
+    yaml = _BASELINE_CAMB_BLOCK.format(angular_boost=1.0)
+    yaml = yaml.replace("  camb:\n", "  camb:\n    path: build\n")
+    if attribute is not None:
+        yaml += "      HMCode_sigma_tol: 1.e-6\n"
+    (baseline / "case.yaml").write_text(yaml)
+    code = """
+from types import SimpleNamespace
+import sys
+from shared_test_units.baseline_yamls import check_baseline_yamls
+project = SimpleNamespace(TESTS_DIR=sys.argv[1], BASELINE_YAMLS=('case.yaml',))
+assert 'camb' not in sys.modules
+problems = check_baseline_yamls(u=project)
+if sys.argv[2] == 'None':
+    assert not problems and 'camb' not in sys.modules, problems
+elif sys.argv[2] == 'False':
+    assert len(problems) == 1 and 'HMCode_sigma_tol' in problems[0], problems
+    assert 'PATCH_CAMB_HALOFIT_TOLERANCE=1' in problems[0]
+else:
+    assert not problems and 'camb.nonlinear' in sys.modules, problems
+"""
+    child = run_worker(
+        args=[sys.executable, "-B", "-c", code, str(project / "tests"), str(attribute)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert child.returncode == 0, child.stdout + child.stderr
+
+
 def test_baseline_check_counts_files_and_lists_reasons(
     tmp_path,  # private directory supplied by pytest
     capsys,  # captured terminal output
@@ -5584,6 +5622,54 @@ def test_replacement_preserves_later_records(tmp_path):
     (target / "later.txt").write_text("written after the run started")
     with pytest.raises(ValueError, match="later.txt"):
         check_replacement(project=project, source=source, target=target)
+
+
+def test_replacement_accepts_exact_same_run_generated_files(tmp_path):
+    """An interrupted publish can retry its own deterministic metadata."""
+    project, run = _working_copies(tmp_path)
+    target = project / "tests/data_vector/figures/e5_shear"
+    source = run / "e5_shear"
+    source.mkdir()
+    (source / "result.txt").write_text("new result")
+    record = b"kind e5\nprobe shear\nrun this-run\n"
+    receipt = b'{"parts": {"source": "this-run"}}\n'
+    (target / "published_from.txt").write_bytes(record)
+    (target / "receipt.json").write_bytes(receipt)
+    check_replacement(
+        project=project, source=source, target=target,
+        expected_files={"published_from.txt": record, "receipt.json": receipt},
+    )
+
+
+def test_replacement_refuses_other_run_record(tmp_path):
+    """The retry exception does not admit another run's provenance."""
+    project, run = _working_copies(tmp_path)
+    target = project / "tests/data_vector/figures/e5_shear"
+    source = run / "e5_shear"
+    source.mkdir()
+    (target / "published_from.txt").write_bytes(b"run another-run\n")
+    with pytest.raises(ValueError, match="published_from.txt"):
+        check_replacement(
+            project=project, source=source, target=target,
+            expected_files={"published_from.txt": b"run this-run\n"},
+        )
+
+
+def test_replacement_refuses_edited_receipt(tmp_path):
+    """A manual receipt edit remains a publication conflict."""
+    project, run = _working_copies(tmp_path)
+    target = project / "tests/data_vector/figures/e5_shear"
+    source = run / "e5_shear"
+    source.mkdir()
+    record = b"run this-run\n"
+    (target / "published_from.txt").write_bytes(record)
+    (target / "receipt.json").write_bytes(b"edited after publish\n")
+    with pytest.raises(ValueError, match="receipt.json"):
+        check_replacement(
+            project=project, source=source, target=target,
+            expected_files={"published_from.txt": record,
+                            "receipt.json": b"expected receipt\n"},
+        )
 
 
 def test_replacement_resolves_checkout_alias_and_ignores_ds_store(tmp_path):

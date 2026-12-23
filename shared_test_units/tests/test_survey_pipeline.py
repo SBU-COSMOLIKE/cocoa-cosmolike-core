@@ -1726,6 +1726,36 @@ def test_native_post_rejects_unverified_or_stale_sibling(tmp_path, changed):
 # survey cost
 # ---------------------------------------------------------------------------
 # Tests for shared_test_units/survey_reporting.py, the cost diagnostic step.
+
+
+def test_cost_input_checks_controls_only_when_case_owns_working_yaml(
+    tmp_path, monkeypatch,
+):
+    """A shared 6x2pt YAML may have finer settings than its 3x2pt subset."""
+    from shared_test_units import baseline_yamls, survey_reporting as cost
+
+    project = tmp_path / "desy1xplanck"
+    working = tmp_path / "working_yamls"
+    working.mkdir()
+    (project / "tests").mkdir(parents=True)
+    yaml = working / "EXAMPLE_EVALUATE2.yaml"
+    monkeypatch.setenv(baseline_yamls.WORKING_YAMLS_VARIABLE, str(working))
+    case = Case(2, "3x2pt", "reference")
+    ordinary, selected, changed = 1, 2, 3
+
+    yaml.write_text("likelihood:\n  desy1xplanck.6x2pt: {}\n")
+    cost._check_current_controls(project, case, "3x2pt", changed, ordinary, selected)
+
+    yaml.write_text("likelihood:\n  desy1xplanck.3x2pt: {}\n")
+    with pytest.raises(ValueError, match="current controls differ"):
+        cost._check_current_controls(project, case, "3x2pt", changed, ordinary, selected)
+
+    cost._check_current_controls(project, case, "3x2pt", selected, ordinary, selected)
+
+    # des_y6's combo_2x2pt labels inherit the parent controls by design.
+    parent_case = Case(2, "combo_2x2pt", "reference")
+    cost._check_current_controls(project, parent_case, "2x2pt", changed,
+                                 ordinary, selected)
 #
 # What the tested code does in the pipeline
 # -----------------------------------------

@@ -19,7 +19,7 @@ purposes, so their settings, proposal order and labels travel with them.
 import os
 import re
 
-from .baseline_yamls import stable_path, tests_output, tests_path
+from .baseline_yamls import example_yaml_path, stable_path, tests_output, tests_path
 from .fisher import _bounded_native_covariance
 from .projection_suites import _interface, _masked_vector_fn
 from .plot_style import set_figure_style
@@ -52,6 +52,7 @@ def nmodels_current_info(
     u,  # the project's cocoa_test_utils module
     example,  # an EXAMPLES key whose provenance field gives the input YAML path
     high_accuracy=False,  # use all the numerical refinements together
+    *, require_baseline=False,
 ):
     """Return the live evaluation of the current-prior N-models check.
 
@@ -70,15 +71,12 @@ def nmodels_current_info(
     Returns:
       The fully resolved Cobaya input and the evaluation's fiducial overrides.
     """
-    from pathlib import Path
-
     from cobaya.input import update_info
     from cobaya.yaml import yaml_load_file
     from .common import CAMB_ANGULAR_FINE, HIGH_ACCURACY_CAMB_EXTRA_ARGS
 
-    project = Path(u.TESTS_DIR).parent
     case = u.EXAMPLES[example]
-    path = project / case["provenance"]
+    path = example_yaml_path(u, case["provenance"], require_baseline=require_baseline)
     info = yaml_load_file(str(path))
     fiducial = info.pop("sampler")["evaluate"]["override"]
     info.pop("output", None)
@@ -456,7 +454,7 @@ def write_nmodels_sigma8_rows(
 
     # Step 3: sigma8 at every slot, then the replacements in slot order.
     window = tuple(float(value) for value in u.SIGMA8_WINDOW)
-    yaml_path = os.path.join(os.path.dirname(u.TESTS_DIR), u.EXAMPLES[example]["provenance"])
+    yaml_path = example_yaml_path(u, u.EXAMPLES[example]["provenance"])
     model = sigma8_window_model(yaml_path, u.SIGMA8_NUISANCE_PREFIX)
     values = table["values"].copy()
     sigma8 = np.empty(len(seeds))

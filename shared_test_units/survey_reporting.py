@@ -1161,6 +1161,25 @@ def build_trials(
     return trials
 
 
+def _check_current_controls(project, case, label, current, ordinary, selected):
+    """Check edited controls only for the case that owns the working YAML."""
+    if (case.tatt or case.probe == "combo_2x2pt"
+            or current in (ordinary, selected)):
+        return
+    from cobaya.yaml import yaml_load_file
+    from . import baseline_yamls
+
+    project = Path(project)
+    example = (Path(baseline_yamls.yaml_folder(tests_dir=project / "tests"))
+               / f"EXAMPLE_EVALUATE{case.example}.yaml")
+    raw_yaml = yaml_load_file(str(example))
+    if (isinstance(raw_yaml, dict)
+            and f"{project.name}.{case.probe}" in
+            (raw_yaml.get("likelihood") or {})):
+        raise ValueError(f"{label} current controls differ from saved ordinary and "
+                         "selected settings; restore or rerun scores")
+
+
 def _input(
     project,  # survey root
     label,  # case label in the accuracy run
@@ -1190,10 +1209,10 @@ def _input(
         raise ValueError(f"{label} accuracy settings or points changed; rerun scores")
     current = accuracy.controls(info=info)
     selected = ladder[saved["selected"]]
-    if (not case.tatt and case.probe != "combo_2x2pt"
-            and current not in (ladder["ordinary"], selected)):
-        raise ValueError(f"{label} current controls differ from saved ordinary and "
-                         "selected settings; restore or rerun scores")
+    _check_current_controls(
+        project=project, case=case, label=label, current=current,
+        ordinary=ladder["ordinary"], selected=selected,
+    )
     from .survey_points_and_blocks import include_post
 
     include_post(folder=folder, result=saved)

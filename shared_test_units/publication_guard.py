@@ -204,6 +204,7 @@ def check_replacement(
     source,  # E5 or FoM folder inside the run
     target,  # whole published folder replaced by this stage
     figure=None,  # optional E5 PNG published alongside the text files
+    expected_files=None,  # target-relative path -> exact bytes this run writes
 ):
     """Protect records that a folder replacement would overwrite or remove.
 
@@ -241,6 +242,11 @@ def check_replacement(
             raise ValueError(f"Cannot replace {target} containing {relative}.")
         if path.name == ".DS_Store":
             continue
+        if path != figure and expected_files is not None:
+            expected_bytes = expected_files.get(str(path.relative_to(target)))
+            if (expected_bytes is not None
+                    and _digest(path) == hashlib.sha256(expected_bytes).hexdigest()):
+                continue
         if incoming.is_file() and _digest(path) == _digest(incoming):
             continue
         if before is None:
