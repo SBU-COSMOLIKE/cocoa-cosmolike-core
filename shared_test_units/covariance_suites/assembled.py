@@ -4,6 +4,8 @@ import numpy as np
 from scipy.special import eval_legendre
 
 from cosmolike_notebook_utils import covariance as cov
+from cosmolike_notebook_utils.covariance import forecast_cluster as cluster
+from cosmolike_notebook_utils.covariance.survey import _matter_covariance_tables
 from shared_test_units.covariance_suites import reference, survey_and_cli
 
 
@@ -46,7 +48,7 @@ def _reference(interface, settings, rows, noise, space):
     coarse = coarse[:np.searchsorted(coarse, ell_max) + 1]
     area = settings["area_sr"]
     nbin = len(settings["band_first"]) if space == "fourier" else len(settings["edges_rad"]) - 1
-    nlens = 2
+    nlens = len(settings.get("lens_density_arcmin2", (0, 0)))
     gaussian_spectra = interface.covariance_spectra(
         ell=ell, a_edges=settings["a_edges"], nquad=settings["limber_nquad"],
         nwindow=settings["nwindow"], include_ia=False, include_rsd=False,
@@ -60,7 +62,9 @@ def _reference(interface, settings, rows, noise, space):
     base = snap["spectra"]
     scale, _, distance, dchi = snap["geometry"]
     windows = np.concatenate((snap["windows"][0, :nlens], snap["windows"][1, nlens:]))
-    mask_power = _cap_spectrum(area, settings["mask_ell_max"])
+    supplied_mask = settings.get("mask_cl")
+    mask_power = (np.asarray(supplied_mask) if supplied_mask is not None
+                  else _cap_spectrum(area, settings["mask_ell_max"]))
     if space == "fourier":
         operators = np.zeros((4, nbin, len(ell)))
         for band, (first, last) in enumerate(zip(settings["band_first"], settings["band_last"])):
@@ -78,10 +82,16 @@ def _reference(interface, settings, rows, noise, space):
         for spectra in (gaussian_spectra, base):
             spectra[:, nlens:, :] *= observed_transfer[:, None, None]
             spectra[:, :, nlens:] *= observed_transfer[:, None, None]
-        pair_area = np.array([
-            _pair_area(mask_power, low, high)
-            for low, high in zip(settings["edges_rad"][:-1], settings["edges_rad"][1:])
-        ])
+        correlation = settings.get("mask_pair_correlation")
+        if correlation is None:
+            pair_area = np.array([
+                _pair_area(mask_power, low, high)
+                for low, high in zip(settings["edges_rad"][:-1], settings["edges_rad"][1:])
+            ])
+        else:
+            low, high = settings["edges_rad"][:-1], settings["edges_rad"][1:]
+            ring = 4.0*np.pi*np.sin((low + high)/2)*np.sin((high - low)/2)
+            pair_area = area*ring*np.asarray(correlation)
 
     # Linear interpolation on log(ell+1/2) is represented by its basis values.
     log_ell = np.log(ell + 0.5)
@@ -232,10 +242,10 @@ def _reference(interface, settings, rows, noise, space):
     }
 
 
-def check_assembled_survey_amplitudes(ci, tmp_path):
+def check_assembled_survey_amplitudes(ci, tmp_path, lens_stretch=None):
     """Check both spaces, including xi-minus and both radial quadratures."""
     survey_and_cli.create_inputs(directory=tmp_path, area_deg2=12300.0)
-    survey_and_cli.initialize(ci=ci, directory=tmp_path, lens_stretch=None)
+    survey_and_cli.initialize(ci=ci, directory=tmp_path, lens_stretch=lens_stretch)
     ci.set_nuisance_bias(
         B1=[1.4, 1.8], B2=[0.0, 0.0], B_MAG=[0.0, 0.0],
         B3nl=[0.0, 0.0], BK=[0.0, 0.0],
@@ -297,12 +307,15 @@ def check_assembled_survey_amplitudes(ci, tmp_path):
             np.testing.assert_allclose(actual["pair_area_sr2"], expected["pair_area_sr2"], rtol=1.e-8)
 
 
-def check_project_fourier_forecast_area_and_signal(ci, survey):
+def check_project_fourier_forecast_area_and_signal(ci, survey, expected_area_sr):
     """Check the forecast area and spectrum normalization independently."""
     settings = survey.configuration(gaussian={"nonlimber": False})
     settings["ell_max"] = 50
     settings["ng_ell"] = np.geomspace(2.5, 50.5, 6) - 0.5
-    settings["mask_ell_max"] = 128
+    mask_cl = settings.get("mask_cl")
+    settings["mask_ell_max"] = (
+        max(128, len(mask_cl) - 1) if mask_cl is not None else 128
+    )
     settings["radial_nquad"] = 64
     settings["limber_nquad"] = 96
     settings["angle_nquad"] = 64
@@ -314,15 +327,22 @@ def check_project_fourier_forecast_area_and_signal(ci, survey):
     settings["lnm_edges"] = np.linspace(np.log(1.e6), np.log(1.e17), 3)
     settings["band_first"] = np.array([10, 30], dtype=np.int32)
     settings["band_last"] = np.array([29, 50], dtype=np.int32)
+    # Measured angular pair fractions belong to real-space noise only.
+    settings.pop("mask_pair_correlation", None)
     survey.initialize(interface=ci, settings=settings)
+    nlens = len(settings["lens_density_arcmin2"])
+    nsource = len(settings["source_density_arcmin2"])
+    source = nlens + nsource - 1
     rows = np.array([
-        [0, 5, 5], [2, 0, 5], [3, 0, 0],
+        [0, source, source], [2, 0, source], [3, 0, 0],
     ], dtype=np.int32)
     actual = survey.compute(
         interface=ci, settings=settings, space="fourier", rows=rows,
         backend=ci.covariance,
     )
-    area = 12300.0*(np.pi/180.0)**2
+    area = float(expected_area_sr)
+    np.testing.assert_allclose(actual["settings"]["area_sr"], area,
+                               rtol=1.e-12, atol=0.0)
     ell = np.arange(2.0, 51.0)
     snapshot = ci.covariance_spectra(
         ell=ell, a_edges=settings["a_edges"], nquad=settings["limber_nquad"],
@@ -356,4 +376,224 @@ def check_project_fourier_forecast_area_and_signal(ci, survey):
                 operators*(wick/modes)
             ) @ operators.T
     np.testing.assert_allclose(actual["gaussian"], expected, rtol=1.e-11, atol=0.0)
-    assert actual["settings"]["area_sr"] == area
+
+
+def check_project_realspace_mask_pair_amplitudes(
+    ci, survey, expected_mask_cl, expected_pair_correlation, expected_area_sr,
+):
+    """Check mask SSC and measured pair-noise amplitudes on one project row."""
+    settings = survey.configuration(gaussian={"nonlimber": False})
+    settings["ell_max"] = 50
+    settings["ng_ell"] = np.geomspace(2.5, 50.5, 6) - 0.5
+    settings["mask_ell_max"] = max(128, len(expected_mask_cl) - 1)
+    settings["radial_nquad"] = 64
+    settings["limber_nquad"] = 96
+    settings["angle_nquad"] = 64
+    settings["nwindow"] = 257
+    settings["halo_mass_nquad"] = 64
+    settings["tree_nquad"] = 64
+    settings["tree_npanel"] = 4
+    settings["a_edges"] = np.array([0.2, 0.6, 0.999])
+    settings["lnm_edges"] = np.linspace(np.log(1.e6), np.log(1.e17), 3)
+    survey.initialize(interface=ci, settings=settings)
+    rows = np.array([[3, 0, 0]], dtype=np.int32)
+    actual = survey.compute(
+        interface=ci, settings=settings, space="real", rows=rows,
+        backend=ci.covariance,
+    )
+    np.testing.assert_allclose(actual["settings"]["area_sr"], expected_area_sr,
+                               rtol=1.e-12, atol=0.0)
+    np.testing.assert_array_equal(actual["settings"]["mask_cl"], expected_mask_cl)
+    np.testing.assert_array_equal(actual["settings"]["mask_pair_correlation"],
+                                  expected_pair_correlation)
+    reference_settings = dict(actual["settings"])
+    reference_settings["area_sr"] = expected_area_sr
+    reference_settings["mask_cl"] = np.asarray(expected_mask_cl)
+    reference_settings["mask_pair_correlation"] = np.asarray(expected_pair_correlation)
+    noise = cov.noise_powers(
+        lens_density=reference_settings["lens_density_arcmin2"],
+        source_density=reference_settings["source_density_arcmin2"],
+        sigma_component=reference_settings["sigma_e_component"],
+    )
+    expected = _reference(ci, reference_settings, rows, noise, "real")
+    for name in ("gaussian", "ssc", "cng", "total"):
+        diagonal = np.abs(np.diag(expected[name]))
+        floor = np.max(diagonal)*1.e-14
+        scale = np.sqrt(np.outer(np.maximum(diagonal, floor),
+                                 np.maximum(diagonal, floor)))
+        relative = np.max(np.abs(actual[name] - expected[name])/scale)
+        assert relative < 1.e-8, (name, relative)
+    np.testing.assert_allclose(actual["pair_area_sr2"], expected["pair_area_sr2"],
+                               rtol=1.e-11, atol=0.0)
+
+
+def check_assembled_cluster_amplitudes(ci, survey, expected_area_sr):
+    """Reassemble selected cg, N, cc and cs entries from shell quantities.
+
+    The cap and constant count footprint make the count/two-point SSC
+    geometrically consistent, including on DES Y6. The assembled forecast
+    does not supply any covariance component to this reference calculation.
+    """
+    settings = survey.configuration(
+        ytransform=False, gaussian={"nonlimber": False, "ia": "none"},
+    )
+    settings.pop("cluster_area_table", None)
+    settings.pop("mask_cl", None)
+    settings.pop("mask_pair_correlation", None)
+    settings["ell_max"] = 80
+    settings["ng_ell"] = np.geomspace(2.5, 80.5, 8) - 0.5
+    settings["mask_ell_max"] = 96
+    settings["radial_nquad"] = 64
+    settings["limber_nquad"] = 64
+    settings["angle_nquad"] = 64
+    settings["nwindow"] = 257
+    settings["halo_mass_nquad"] = 64
+    settings["tree_nquad"] = 64
+    settings["tree_npanel"] = 4
+    settings["theta_edges_arcmin"] = np.geomspace(2.5, 250.0, 6)
+    settings["lnm_edges"] = np.linspace(np.log(1.e6), np.log(1.e17), 3)
+    survey.initialize(interface=ci, settings=settings)
+    actual = survey.compute(interface=ci, settings=settings, backend=ci.covariance)
+    np.testing.assert_allclose(actual["settings"]["area_sr"], expected_area_sr,
+                               rtol=1.e-12, atol=0.0)
+
+    nlens = len(settings["lens_density_arcmin2"])
+    nsource = len(settings["source_density_arcmin2"])
+    ncount = len(settings["cluster_redshift_edges"][:-1]) * (len(settings["cluster_richness_edges"]) - 1)
+    nbin = len(settings["theta_edges_arcmin"]) - 1
+    assert (nlens, nsource, ncount, nbin) == (6, 4, 12, 5)
+    rows = np.asarray(actual["rows"])
+    assert rows.shape == (140, 3)
+    assert actual["total"].shape == (712, 712)
+    cluster_field = (rows[:, 1] >= nlens) & (rows[:, 1] < nlens + ncount)
+    cg = np.flatnonzero((rows[:, 0] == 3) & cluster_field & (rows[:, 2] < nlens))
+    cc = np.flatnonzero((rows[:, 0] == 3) & cluster_field
+                        & (rows[:, 2] >= nlens) & (rows[:, 2] < nlens + ncount))
+    cs = np.flatnonzero((rows[:, 0] == 2) & cluster_field
+                        & (rows[:, 2] >= nlens + ncount))
+    assert (len(cg), len(cc), len(cs)) == (12, 30, 48)
+    selected_rows = np.array([cg[0], cc[0], cs[0]])
+    selected = rows[selected_rows]
+    two_point = np.asarray(actual["two_point_positions"])
+    count_position = int(actual["count_positions"][0])
+    positions = np.concatenate(
+        [two_point[i*nbin:(i+1)*nbin] for i in selected_rows]
+        + [np.array([count_position])]
+    )
+
+    ell = np.arange(2.0, settings["ell_max"] + 1)
+    geometry, base, measured_nlens, catalogs, spectra = cluster._joint_limber(
+        interface=ci, ell=ell, settings=settings, nquad=settings["radial_nquad"],
+    )
+    assert measured_nlens == nlens
+    distance, dchi = geometry[2], geometry[3]
+    area = float(expected_area_sr)
+    edges = settings["theta_edges_arcmin"]*np.pi/10800.0
+    operators = ci.covariance_realspace_operator(
+        edges_rad=edges, ell_max=settings["ell_max"],
+        nquad=settings["angle_nquad"],
+    )[:, :, 2:]
+    mask = _cap_spectrum(area, settings["mask_ell_max"])
+    pair_area = np.array([
+        _pair_area(mask, low, high) for low, high in zip(edges[:-1], edges[1:])
+    ])
+    np.testing.assert_allclose(actual["pair_area_sr2"], pair_area,
+                               rtol=1.e-8, atol=0.0)
+    ordinary_noise = cov.noise_powers(
+        lens_density=settings["lens_density_arcmin2"],
+        source_density=settings["source_density_arcmin2"],
+        sigma_component=settings["sigma_e_component"],
+    )
+    noise = np.concatenate((ordinary_noise[:nlens],
+                            1.0/catalogs["number_per_sr"],
+                            ordinary_noise[nlens:]))
+    field_noise = np.diag(noise)
+    total_spectra = spectra + field_noise[None, :, :]
+    modes = (2*ell + 1)*area/(4*np.pi)
+    gaussian = np.zeros((3*nbin + 1, 3*nbin + 1))
+    means = np.empty((3, nbin))
+    for i, (probe, first, second) in enumerate(selected):
+        means[i] = operators[probe] @ spectra[:, first, second]
+        for j, (other, third, fourth) in enumerate(selected):
+            wick = (total_spectra[:, first, third]*total_spectra[:, second, fourth]
+                    + total_spectra[:, first, fourth]*total_spectra[:, second, third])
+            pure_noise = (field_noise[first, third]*field_noise[second, fourth]
+                          + field_noise[first, fourth]*field_noise[second, third])
+            block = (operators[probe]*((wick - pure_noise)/modes)) @ operators[other].T
+            if probe == other:
+                diagonal_noise = 0.0
+                if first == third and second == fourth:
+                    diagonal_noise += noise[first]*noise[second]
+                if first == fourth and second == third and probe != 2:
+                    diagonal_noise += noise[first]*noise[second]
+                multiplier = 2 if probe in (0, 1) else 1
+                block += np.diag(multiplier*diagonal_noise/pair_area)
+            gaussian[i*nbin:(i+1)*nbin, j*nbin:(j+1)*nbin] = block
+    count_shell = area*distance**2*catalogs["density"][0]
+    count_mean = float(np.sum(dchi*count_shell))
+    gaussian[-1, -1] = count_mean
+
+    coarse = np.asarray(settings["ng_ell"])
+    coarse = coarse[:np.searchsorted(coarse, settings["ell_max"]) + 1]
+    np.testing.assert_array_equal(actual["coarse_ell"], coarse)
+    compressed = cluster.compress_operators(
+        operators=operators, ell=ell, coarse_ell=coarse,
+    )
+    resolved = dict(settings)
+    resolved["mnu"] = settings["cosmology"]["mnu"]
+    resolved["area_sr"] = area
+    resolved["edges_rad"] = edges
+    matter = _matter_covariance_tables(
+        interface=ci, settings=resolved, geometry=geometry, coarse_ell=coarse,
+        transform=compressed.reshape(4*nbin, -1), mask=mask,
+    )
+    own = cluster._own_profile_response(
+        interface=ci, settings=resolved, geometry=geometry, catalogs=catalogs,
+        coarse_ell=coarse, transform=np.ascontiguousarray(compressed[2]),
+    )
+    windows = np.concatenate((base[0, :nlens],
+                              catalogs["window"]*catalogs["bias"],
+                              base[1, nlens:]))
+    mean_window = windows.copy()
+    mean_window[nlens+ncount:] = 0.0
+    response = np.empty((3*nbin + 1, len(distance)))
+    pair = np.empty((3, len(distance)))
+    projected = matter["response"].reshape(4, nbin, len(distance))
+    for i, (probe, first, second) in enumerate(selected):
+        pair[i] = windows[first]*windows[second]
+        shell = pair[i][None, :]*projected[probe]/distance**2
+        if probe == 2 and nlens <= first < nlens + ncount:
+            category = first - nlens
+            shell += (catalogs["window"][category]*base[1, second-ncount]
+                      /distance**2)[None, :] * own[category % catalogs["nrichness"]]
+        shell -= (mean_window[first] + mean_window[second])[None, :] * means[i, :, None]
+        response[i*nbin:(i+1)*nbin] = shell
+    response[-1] = area*distance**2*catalogs["derivative"][0]
+    weight = dchi*matter["variance"]
+    ssc = np.einsum("is,js,s->ij", response, response, weight)
+
+    cng = np.zeros_like(gaussian)
+    measure = dchi/(area*distance**6)
+    for i, (probe, _, _) in enumerate(selected):
+        for j, (other, _, _) in enumerate(selected):
+            shell = matter["projected"][
+                probe*nbin:(probe+1)*nbin,
+                other*nbin:(other+1)*nbin,
+            ]
+            cng[i*nbin:(i+1)*nbin, j*nbin:(j+1)*nbin] = np.einsum(
+                "abs,s,s->ab", shell, pair[i]*pair[j], measure,
+            )
+    expected = {"gaussian": gaussian, "ssc": ssc, "cng": cng,
+                "total": gaussian + ssc + cng}
+    for name, matrix in expected.items():
+        measured = actual[name][np.ix_(positions, positions)]
+        diagonal = np.abs(np.diag(matrix))
+        floor = np.max(diagonal)*1.e-14
+        scale = np.sqrt(np.outer(np.maximum(diagonal, floor),
+                                 np.maximum(diagonal, floor)))
+        relative = np.max(np.abs(measured - matrix)/scale)
+        assert relative < 1.e-8, (name, relative)
+    np.testing.assert_allclose(actual["joint_signal"][positions[:-1]], means.ravel(),
+                               rtol=1.e-11, atol=0.0)
+    np.testing.assert_allclose(actual["joint_signal"][count_position], count_mean,
+                               rtol=1.e-11, atol=0.0)
