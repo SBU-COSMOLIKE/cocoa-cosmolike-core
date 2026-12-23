@@ -797,39 +797,9 @@ void hankel_kernel_FT(
     fftw_complex* res,  // output: computed kernel value (real, imaginary)
     double* arg,        // parameter array: arg[0] = bias q, arg[1] = Bessel
                         // order mu
-    int argc            // length of arg (unused, kept for callback signature)
+    int argc            // length of arg (at least 2)
   );
 
-// ---------------------------------------------------------------------------
-// Evaluate the complex Gamma(z) with a Lanczos-type rational approximation.
-//
-// For Re(z) >= 0 the approximation is applied directly. For Re(z) < 0
-// the reflection formula
-//   Gamma(z) = pi / (sin(pi*z) * Gamma(1-z))
-// is used to map into the right half-plane first.
-//
-// The approximation coefficients are tuned for double precision and
-// the method is based on the Lanczos decomposition with g ~ 7.
-//
-// Domain. The Hankel kernels call cdgamma only for |x| <= 400; above
-// that frequency they switch to GSL's gsl_sf_lngamma_complex_e. With
-// |q| < 1 + mu, both arguments (1 + mu +/- q)/2 +/- i x/2 then have
-// Re(z) > 0 and |Im(z)| <= 200: this follows from the formulas, not
-// from a measurement. The native allocator check compares cdgamma with
-// GSL for 0.02 <= Re(z) <= 6, |Im(z)| <= 200, and for the reflection
-// branch at -8 <= Re(z) <= -0.1, 0.5 <= |Im(z)| <= 100.
-//
-// Outside that domain the code is unchanged and has these measured
-// limits of double precision (the formulas above stay exact):
-//   - Re(z) < 0: when |Gamma(z)| falls below about 4.7e-154, the
-//     reflection denominator overflows and cdgamma returns (0, 0), for
-//     example at -7.75 <= Re(z) <= -0.25 with |Im(z)| near 198 to 226;
-//   - near the real axis below Re(z) = -169.99, or for |Im(z)| > 225.93,
-//     exp(pi*|Im(z)|) exceeds DBL_MAX and the result is (NaN, NaN);
-//   - z = 0 and Im(z) < -237.18 divide by zero;
-//   - Gamma has poles at z = 0, -1, -2, ..., which no double can hold.
-// Callers outside the tested domain should use gsl_sf_lngamma_complex_e.
-// ---------------------------------------------------------------------------
 void cdgamma(
     fftw_complex x,     // input: complex argument z = (Re, Im)
     fftw_complex* res   // output: Gamma(z) = (Re, Im)
@@ -850,7 +820,7 @@ void hankel_kernel_FT_3D(
     fftw_complex* res,  // output: computed kernel value (real, imaginary)
     double* arg,        // parameter array: arg[0] = bias q, arg[1] = Bessel
                         // order mu (real-valued)
-    int argc            // length of arg (unused, kept for callback signature)
+    int argc            // length of arg (at least 2)
   );
 
 // ---------------------------------------------------------------------------

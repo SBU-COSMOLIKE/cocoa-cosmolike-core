@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include <gsl/gsl_errno.h>
+#include <gsl/gsl_machine.h>
 #include <gsl/gsl_sf_gamma.h>
 #include <gsl/gsl_sf_legendre.h>
 #include <gsl/gsl_interp.h>
@@ -2128,41 +2129,40 @@ static inline void hankel_kernel_ft_order(
     double mu          // Bessel order
   )
 {
-  fftw_complex a1, a2, g1, g2;
-  a1[0] = 0.5 * (1.0 + mu + q);
-  a2[0] = 0.5 * (1.0 + mu - q);
-  a1[1] = 0.5 * x;
-  a2[1] = -a1[1];
-  // |Gamma(a + ix/2)|^2 falls roughly as exp(-pi*|x|/2). At
-  // |x| = 500 even the unit-modulus ratio for q = 0 used to give
-  // 0/0. Switch before the reciprocal overflows, preserving the
-  // original arithmetic at ordinary FFTLog frequencies.
-  if (fabs(x) > 400.0) {
-    gsl_sf_result ln1, ln2, phase1, phase2;
-    const int first = gsl_sf_lngamma_complex_e(a1[0], a1[1], &ln1, &phase1);
-    const int second = gsl_sf_lngamma_complex_e(a2[0], a2[1], &ln2, &phase2);
-    if (GSL_SUCCESS != first || GSL_SUCCESS != second) {
-      log_fatal("hankel_kernel_ft_order: invalid complex Gamma ratio");
-      exit(EXIT_FAILURE);
-    }
-    const double magnitude = exp((ln1.val - ln2.val) + q*M_LN2);
-    const double phase = x*M_LN2 + (phase1.val - phase2.val);
-    (*res)[0] = magnitude*cos(phase);
-    (*res)[1] = magnitude*sin(phase);
-    return;
+  if (NULL == res || !isfinite(x) || !isfinite(q) || !isfinite(mu)) {
+    log_fatal("hankel_kernel_ft_order: invalid arguments");
+    exit(EXIT_FAILURE);
   }
-  cdgamma(a1, &g1);
-  cdgamma(a2, &g2);
-
-  const double xln2 = x * M_LN2;
-  const double si = sin(xln2);
-  const double co = cos(xln2);
-  const double d1 = g1[0] * g2[0] + g1[1] * g2[1];
-  const double d2 = g1[1] * g2[0] - g1[0] * g2[1];
-  const double mod = g2[0] * g2[0] + g2[1] * g2[1];
-  const double pref = exp(M_LN2 * q) / mod;
-  (*res)[0] = pref * (co * d1 - si * d2);
-  (*res)[1] = pref * (si * d1 + co * d2);
+  const double re1 = 0.5 * (1.0 + mu + q);
+  const double re2 = 0.5 * (1.0 + mu - q);
+  const double im1 = 0.5 * x;
+  const double im2 = -im1;
+  if (!isfinite(re1) || !isfinite(re2) || !isfinite(im1)
+      || (0.0 == im1 && re1 <= 0.0 && re1 == floor(re1))
+      || (0.0 == im2 && re2 <= 0.0 && re2 == floor(re2))) {
+    log_fatal("hankel_kernel_ft_order: Gamma pole or nonfinite argument");
+    exit(EXIT_FAILURE);
+  }
+  gsl_sf_result ln1, ln2, phase1, phase2;
+  const int first = gsl_sf_lngamma_complex_e(re1, im1, &ln1, &phase1);
+  const int second = gsl_sf_lngamma_complex_e(re2, im2, &ln2, &phase2);
+  if (GSL_SUCCESS != first || GSL_SUCCESS != second) {
+    log_fatal("hankel_kernel_ft_order: invalid complex Gamma ratio");
+    exit(EXIT_FAILURE);
+  }
+  const double ln_mag = (ln1.val - ln2.val) + q * M_LN2;
+  const double phase = x * M_LN2 + (phase1.val - phase2.val);
+  if (!isfinite(ln_mag) || ln_mag > GSL_LOG_DBL_MAX || !isfinite(phase)) {
+    log_fatal("hankel_kernel_ft_order: nonfinite or out-of-range kernel");
+    exit(EXIT_FAILURE);
+  }
+  const double magnitude = exp(ln_mag);
+  if (!isfinite(magnitude)) {
+    log_fatal("hankel_kernel_ft_order: kernel magnitude exceeds double range");
+    exit(EXIT_FAILURE);
+  }
+  (*res)[0] = magnitude * cos(phase);
+  (*res)[1] = magnitude * sin(phase);
 }
 
 void hankel_kernel_FT(
@@ -2172,129 +2172,51 @@ void hankel_kernel_FT(
     int argc           // number of kernel arguments
   )
 {
-  const int mu = (int)(arg[1] + 0.1);
-  hankel_kernel_ft_order(x, res, arg[0], mu);
+  if (NULL == res || NULL == arg || argc < 2) {
+    log_fatal("hankel_kernel_FT: expected output pointer and two arguments");
+    exit(EXIT_FAILURE);
+  }
+  const double shifted = arg[1] + 0.1;
+  if (!isfinite(shifted) || shifted < (double) INT_MIN
+      || shifted > (double) INT_MAX) {
+    log_fatal("hankel_kernel_FT: invalid Bessel order");
+    exit(EXIT_FAILURE);
+  }
+  const int mu = (int) shifted;
+  hankel_kernel_ft_order(x, res, arg[0], (double) mu);
 }
 
-// ---------------------------------------------------------------------------
-// Evaluate the complex Gamma(z) with a Lanczos-type rational approximation.
-//
-// For Re(z) >= 0 the approximation is applied directly. For Re(z) < 0
-// the reflection formula
-//   Gamma(z) = pi / (sin(pi*z) * Gamma(1-z))
-// is used to map into the right half-plane first.
-//
-// The approximation coefficients are tuned for double precision and
-// the method is based on the Lanczos decomposition with g ~ 7. The
-// rational approximation and its constants are those of Takuya Ooura's
-// complex gamma routine, also named cdgamma.
-//
-// Domain. The Hankel kernels call cdgamma only for |x| <= 400; above
-// that frequency they switch to GSL's gsl_sf_lngamma_complex_e. With
-// |q| < 1 + mu, both arguments (1 + mu +/- q)/2 +/- i x/2 then have
-// Re(z) > 0 and |Im(z)| <= 200: this follows from the formulas, not
-// from a measurement. The native allocator check compares cdgamma with
-// GSL for 0.02 <= Re(z) <= 6, |Im(z)| <= 200, and for the reflection
-// branch at -8 <= Re(z) <= -0.1, 0.5 <= |Im(z)| <= 100.
-//
-// Outside that domain the code is unchanged and has these measured
-// limits of double precision (the formulas above stay exact):
-//   - Re(z) < 0: when |Gamma(z)| falls below about 4.7e-154, the
-//     reflection denominator overflows and cdgamma returns (0, 0), for
-//     example at -7.75 <= Re(z) <= -0.25 with |Im(z)| near 198 to 226;
-//   - near the real axis below Re(z) = -169.99, or for |Im(z)| > 225.93,
-//     exp(pi*|Im(z)|) exceeds DBL_MAX and the result is (NaN, NaN);
-//   - z = 0 and Im(z) < -237.18 divide by zero;
-//   - Gamma has poles at z = 0, -1, -2, ..., which no double can hold.
-// Callers outside the tested domain should use gsl_sf_lngamma_complex_e.
-// ---------------------------------------------------------------------------
 void cdgamma(
     fftw_complex x,     // input: complex argument z = (Re, Im)
     fftw_complex* res   // output: Gamma(z) = (Re, Im)
   )
 {
-  double xr, xi, wr, wi, ur, ui, vr, vi, yr, yi, t;
-
-  xr = (double) x[0];
-  xi = (double) x[1];
-
-  // 1. Reflection: for Re(z) < 0 evaluate the approximation at
-  //    w = 1 - z, which has Re(w) > 1; otherwise w = z
-  if (xr < 0) 
-  {
-    wr = 1 - xr;
-    wi = -xi;
-  } else 
-  {
-    wr = xr;
-    wi = xi;
+  if (NULL == x || NULL == res) {
+    log_fatal("cdgamma: NULL input or output pointer");
+    exit(EXIT_FAILURE);
   }
-
-  // 2. Rational part. The complex products u of shifted copies of w and
-  //    the weighted partial sums y build, with t = |u|^2,
-  //      v = y conj(u) + t c_0 = t (c_0 + y/u),
-  //    so v/t is a rational function of w, formed without a complex
-  //    division (c_0 = 0.0327673720261526849)
-  ur = wr + 6.00009857740312429;
-  vr = ur * (wr + 4.99999857982434025) - wi * wi;
-  vi = wi * (wr + 4.99999857982434025) + ur * wi;
-  yr = ur * 13.2280130755055088 + vr * 66.2756400966213521 +
-       0.293729529320536228;
-  yi = wi * 13.2280130755055088 + vi * 66.2756400966213521;
-  ur = vr * (wr + 4.00000003016801681) - vi * wi;
-  ui = vi * (wr + 4.00000003016801681) + vr * wi;
-  vr = ur * (wr + 2.99999999944915534) - ui * wi;
-  vi = ui * (wr + 2.99999999944915534) + ur * wi;
-  yr += ur * 91.1395751189899762 + vr * 47.3821439163096063;
-  yi += ui * 91.1395751189899762 + vi * 47.3821439163096063;
-  ur = vr * (wr + 2.00000000000603851) - vi * wi;
-  ui = vi * (wr + 2.00000000000603851) + vr * wi;
-  vr = ur * (wr + 0.999999999999975753) - ui * wi;
-  vi = ui * (wr + 0.999999999999975753) + ur * wi;
-  yr += ur * 10.5400280458730808 + vr;
-  yi += ui * 10.5400280458730808 + vi;
-  ur = vr * wr - vi * wi;
-  ui = vi * wr + vr * wi;
-  t = ur * ur + ui * ui;
-  vr = yr * ur + yi * ui + t * 0.0327673720261526849;
-  vi = yi * ur - yr * ui;
-
-  // 3. Stirling-type factor exp((w - 1/2)(ln(w + g) - 1) - C) / t, with
-  //    g = 7.31790632447016203 and C = 3.48064577727581257. ur + i ui
-  //    first holds ln(w + g) - 1; yr and yi then hold the modulus and the
-  //    phase of the factor, and its product with v completes Gamma(w)
-  yr = wr + 7.31790632447016203;
-  ur = log(yr * yr + wi * wi) * 0.5 - 1;
-  ui = atan2(wi, yr);
-  yr = exp(ur * (wr - 0.5) - ui * wi - 3.48064577727581257) / t;
-  yi = ui * (wr - 0.5) + ur * wi;
-  ur = yr * cos(yi);
-  ui = yr * sin(yi);
-  yr = ur * vr - ui * vi;
-  yi = ui * vr + ur * vi;
-
-  // 4. Euler reflection for Re(z) < 0:
-  //      Gamma(z) = pi / (sin(pi z) Gamma(1 - z))
-  //               = 2 pi / (2 sin(pi z) Gamma(1 - z)).
-  //    With z = a + ib, wi = exp(pi b) and vi = 1/wi, the pair (ur, ui)
-  //    is 2 conj(sin(pi z)) = 2 [sin(pi a) cosh(pi b) - i cos(pi a)
-  //    sinh(pi b)]; then v = 2 conj(sin(pi z) Gamma(1 - z)), and
-  //    2 pi v / |v|^2 is the result
-  if (xr < 0) {
-    wr = xr * M_PI;
-    wi = exp(xi * M_PI);
-    vi = 1 / wi;
-    ur = (vi + wi) * sin(wr);
-    ui = (vi - wi) * cos(wr);
-    vr = ur * yr + ui * yi;
-    vi = ui * yr - ur * yi;
-    ur = 2.0 * M_PI / (vr * vr + vi * vi);
-    yr = ur * vr;
-    yi = ur * vi;
+  const double zr = x[0];
+  const double zi = x[1];
+  if (!isfinite(zr) || !isfinite(zi)
+      || (0.0 == zi && zr <= 0.0 && zr == floor(zr))) {
+    log_fatal("cdgamma: nonfinite argument or Gamma pole");
+    exit(EXIT_FAILURE);
   }
-
-  (*res)[0] = yr;
-  (*res)[1] = yi;
+  gsl_sf_result ln_mod, phase;
+  const int status = gsl_sf_lngamma_complex_e(zr, zi, &ln_mod, &phase);
+  if (GSL_SUCCESS != status
+      || !isfinite(ln_mod.val) || ln_mod.val > GSL_LOG_DBL_MAX
+      || !isfinite(phase.val)) {
+    log_fatal("cdgamma: complex Gamma evaluation failed or exceeds double range");
+    exit(EXIT_FAILURE);
+  }
+  const double mag = exp(ln_mod.val);
+  if (!isfinite(mag)) {
+    log_fatal("cdgamma: complex Gamma magnitude exceeds double range");
+    exit(EXIT_FAILURE);
+  }
+  (*res)[0] = mag * cos(phase.val);
+  (*res)[1] = mag * sin(phase.val);
 }
 
 // ---------------------------------------------------------------------------
@@ -2314,6 +2236,10 @@ void hankel_kernel_FT_3D(
     int argc           // number of kernel arguments
   )
 {
+  if (NULL == res || NULL == arg || argc < 2) {
+    log_fatal("hankel_kernel_FT_3D: expected output pointer and two arguments");
+    exit(EXIT_FAILURE);
+  }
   hankel_kernel_ft_order(x, res, arg[0], arg[1]);
 }
 

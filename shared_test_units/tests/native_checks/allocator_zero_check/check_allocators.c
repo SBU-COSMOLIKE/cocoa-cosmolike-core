@@ -15,10 +15,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifdef CHECK_CANDIDATE_ONLY
-#include <gsl/gsl_errno.h>
-#include <gsl/gsl_sf_gamma.h>
-#endif
 
 static void check_owner(
   const void* owner // one block returned by a core allocator
@@ -266,50 +262,107 @@ static double gamma_unit_coordinate(uint64_t* state)
   return (double)bits * 0x1.0p-53;
 }
 
-static void check_gamma_point(const double re, const double im,
-                              const double limit)
+static double complex gamma_value(const double re, const double im)
 {
   fftw_complex z = {re, im}, g;
-  gsl_sf_result ln, phase;
-  const int status = gsl_sf_lngamma_complex_e(re, im, &ln, &phase);
-  assert(GSL_SUCCESS == status);
   cdgamma(z, &g);
   assert(isfinite(g[0]) && isfinite(g[1]));
-  assert(isfinite(ln.val) && isfinite(phase.val));
-  const double scale = exp(-ln.val);
-  const double c = cos(phase.val), s = sin(phase.val);
-  const double d = hypot((g[0]*c + g[1]*s)*scale - 1.0,
-                         (g[1]*c - g[0]*s)*scale);
-  assert(isfinite(d) && d < limit);
+  return g[0] + I*g[1];
 }
 
-static void check_hankel_point(const double x, const double q,
-                               const double mu)
+static double complex kernel_value(const double x, const double q,
+                                   const double mu)
 {
   double args[2] = {q, mu};
   fftw_complex kernel;
   hankel_kernel_FT_3D(x, &kernel, args, 2);
   assert(isfinite(kernel[0]) && isfinite(kernel[1]));
-  gsl_sf_result ln1, ln2, phase1, phase2;
-  const int first = gsl_sf_lngamma_complex_e(
-    0.5*(1.0 + mu + q), 0.5*x, &ln1, &phase1);
-  const int second = gsl_sf_lngamma_complex_e(
-    0.5*(1.0 + mu - q), -0.5*x, &ln2, &phase2);
-  assert(GSL_SUCCESS == first && GSL_SUCCESS == second);
-  assert(isfinite(ln1.val) && isfinite(ln2.val));
-  assert(isfinite(phase1.val) && isfinite(phase2.val));
-  const double magnitude = exp(ln1.val - ln2.val + q*M_LN2);
-  const double phase = x*M_LN2 + phase1.val - phase2.val;
-  assert(isfinite(magnitude) && magnitude > 0.0 && isfinite(phase));
-  const double d = hypot(kernel[0]/magnitude - cos(phase),
-                         kernel[1]/magnitude - sin(phase));
-  assert(isfinite(d) && d < 3.e-12);
+  return kernel[0] + I*kernel[1];
+}
+
+static void check_relative(const double complex actual,
+                           const double complex expected, const double limit)
+{
+  assert(isfinite(creal(actual)) && isfinite(cimag(actual)));
+  assert(isfinite(creal(expected)) && isfinite(cimag(expected)));
+  const double scale = cabs(expected);
+  assert(isfinite(scale) && scale > 0.0);
+  const double error = cabs(actual - expected)/scale;
+  assert(isfinite(error) && error <= limit);
+}
+
+static void check_modulus_point(const double y)
+{
+  const double absolute_y = fabs(y);
+  const double complex one = gamma_value(1.0, y);
+  const double complex half = gamma_value(0.5, y);
+  const double one_expected = M_PI*absolute_y/sinh(M_PI*absolute_y);
+  const double half_expected = M_PI/cosh(M_PI*absolute_y);
+  const double one_actual = creal(one)*creal(one) + cimag(one)*cimag(one);
+  const double half_actual = creal(half)*creal(half) + cimag(half)*cimag(half);
+  assert(isfinite(one_expected) && one_expected > 0.0);
+  assert(isfinite(half_expected) && half_expected > 0.0);
+  const double one_error = fabs(one_actual/one_expected - 1.0);
+  const double half_error = fabs(half_actual/half_expected - 1.0);
+  assert(isfinite(one_error) && one_error <= 2.e-12);
+  assert(isfinite(half_error) && half_error <= 2.e-12);
+}
+
+static void check_recurrence_point(const double re, const double im)
+{
+  const double complex z = re + I*im;
+  const double complex g = gamma_value(re, im);
+  check_relative(gamma_value(re + 1.0, im), z*g, 2.e-12);
+  check_relative(gamma_value(re, -im), conj(g), 1.e-13);
+}
+
+static void check_reflection_point(const double re, const double im)
+{
+  const double complex sine = sin(M_PI*re)*cosh(M_PI*im)
+    + I*cos(M_PI*re)*sinh(M_PI*im);
+  const double complex result = gamma_value(re, im)
+    * gamma_value(1.0 - re, -im) * sine;
+  check_relative(result, M_PI, 2.e-12);
+}
+
+static void check_duplication_point(const double re, const double im,
+                                    const double limit)
+{
+  const double complex left = gamma_value(re, im)
+    * gamma_value(re + 0.5, im);
+  const double phase = -2.0*im*M_LN2;
+  const double complex factor = exp2(1.0 - 2.0*re)*sqrt(M_PI)
+    * (cos(phase) + I*sin(phase));
+  const double complex right = factor*gamma_value(2.0*re, 2.0*im);
+  check_relative(left, right, limit);
+}
+
+static void check_hankel_identities(const double x, const double q,
+                                    const double mu)
+{
+  const double complex u = kernel_value(x, q, mu);
+  const double complex zero_tilt = kernel_value(x, 0.0, mu);
+  const double modulus_error = fabs(cabs(zero_tilt) - 1.0);
+  assert(isfinite(modulus_error) && modulus_error <= 2.e-12);
+  check_relative(kernel_value(-x, q, mu), conj(u), 2.e-12);
+  check_relative(u*kernel_value(-x, -q, mu), 1.0, 2.e-12);
+  const double complex left = (1.0 + mu - q - I*x)
+    * kernel_value(x, q, mu + 2.0);
+  const double complex right = (1.0 + mu + q + I*x)*u;
+  check_relative(left, right, 5.e-12);
+}
+
+static void check_hankel_bridge(const double x, const double q)
+{
+  const double complex left = kernel_value(x, q, -0.5)
+    * kernel_value(x, q, 0.5) * gamma_value(0.5 - q, -x);
+  check_relative(left, gamma_value(0.5 + q, x), 5.e-12);
 }
 
 static void check_equal_hankel_bits(const double x, const double q,
                                     const int mu)
 {
-  double args[2] = {q, (double)mu};
+  double args[2] = {q, (double) mu};
   fftw_complex k2, k3;
   hankel_kernel_FT(x, &k2, args, 2);
   hankel_kernel_FT_3D(x, &k3, args, 2);
@@ -320,65 +373,165 @@ static void check_equal_hankel_bits(const double x, const double q,
 
 static void check_cdgamma(void)
 {
-  gsl_error_handler_t* previous = gsl_set_error_handler_off();
   uint64_t state = UINT64_C(20261222);
-
-  // Direct branch near the positive real axis, including both Im signs.
-  check_gamma_point(0.02, 0.0, 5.e-14);
-  check_gamma_point(6.0, 0.0, 5.e-14);
-  check_gamma_point(0.02, 0.999, 5.e-14);
-  check_gamma_point(0.02, -0.999, 5.e-14);
-  for (int i=0; i<2048; i++) {
-    const double re = 0.02 + 5.98*gamma_unit_coordinate(&state);
-    const double im = (i % 2 ? 1.0 : -1.0)*gamma_unit_coordinate(&state);
-    check_gamma_point(re, im, 5.e-14);
+  double factorial = 1.0;
+  for (int n=1; n<=170; n++) {
+    if (n <= 12) {
+      check_relative(gamma_value((double) n, 0.0), factorial, 1.e-13);
+    }
+    factorial *= (double) n;
   }
+  check_relative(gamma_value(171.0, 0.0), factorial, 5.e-12);
+  const double root_pi = sqrt(M_PI);
+  check_relative(gamma_value(0.5, 0.0), root_pi, 1.e-13);
+  check_relative(gamma_value(-0.5, 0.0), -2.0*root_pi, 1.e-13);
+  check_relative(gamma_value(1.5, 0.0), 0.5*root_pi, 1.e-13);
+  check_relative(gamma_value(-1.5, 0.0), 4.0*root_pi/3.0, 1.e-13);
 
-  // Direct branch through the largest imaginary argument used by Hankel.
+  fftw_complex underflow = {0.5, 500.0}, zero;
+  cdgamma(underflow, &zero);
+  assert(0.0 == zero[0] && 0.0 == zero[1]);
+  fftw_complex alias = {0.5, 1.0}, separate;
+  cdgamma(alias, &separate);
+  cdgamma(alias, &alias);
+  assert(0 == memcmp(&alias, &separate, sizeof(alias)));
+
   for (int sign=-1; sign<=1; sign+=2) {
-    check_gamma_point(0.02, sign*200.0, 2.e-12);
-    check_gamma_point(6.0, sign*200.0, 2.e-12);
+    check_modulus_point(sign*0.05);
+    check_modulus_point(sign*80.0);
   }
+  for (int i=0; i<512; i++) {
+    const double y = 0.05 + 79.95*gamma_unit_coordinate(&state);
+    check_modulus_point((i % 2 ? 1.0 : -1.0)*y);
+  }
+
+  for (int sign=-1; sign<=1; sign+=2) {
+    check_recurrence_point(0.02, sign*200.0);
+    check_recurrence_point(6.0, sign*200.0);
+  }
+  check_recurrence_point(0.02, 0.0);
+  check_recurrence_point(6.0, 0.0);
   for (int i=0; i<2048; i++) {
     const double re = 0.02 + 5.98*gamma_unit_coordinate(&state);
     const double im = (i % 2 ? 1.0 : -1.0)*
-      (1.0 + 199.0*gamma_unit_coordinate(&state));
-    check_gamma_point(re, im, 2.e-12);
+      200.0*gamma_unit_coordinate(&state);
+    check_recurrence_point(re, im);
   }
 
-  // Reflection branch, away from the poles at negative integers.
   for (int sign=-1; sign<=1; sign+=2) {
-    check_gamma_point(-8.0, sign*100.0, 2.e-12);
-    check_gamma_point(-1.0, sign*0.5, 2.e-12);
-    check_gamma_point(-0.1, sign*0.5, 2.e-12);
+    check_recurrence_point(-8.0, sign*100.0);
+    check_recurrence_point(-1.0, sign*0.5);
+    check_recurrence_point(-0.1, sign*0.5);
+    check_reflection_point(-8.0, sign*100.0);
+    check_reflection_point(-1.0, sign*0.5);
+    check_reflection_point(-0.1, sign*0.5);
   }
   for (int i=0; i<2048; i++) {
     const double re = -8.0 + 7.9*gamma_unit_coordinate(&state);
     const double im = (i % 2 ? 1.0 : -1.0)*
       (0.5 + 99.5*gamma_unit_coordinate(&state));
-    check_gamma_point(re, im, 2.e-12);
+    check_recurrence_point(re, im);
+    check_reflection_point(re, im);
   }
 
-  // The 3D kernel uses cdgamma through |x| = 400, including that edge.
   for (int sign=-1; sign<=1; sign+=2) {
-    for (int qsign=-1; qsign<=1; qsign+=2) {
-      check_hankel_point(sign*400.0, qsign*0.95, 0.0);
-      check_hankel_point(sign*400.0, qsign*0.95, 5.0);
+    check_duplication_point(-4.0, sign*50.0, 2.e-12);
+    check_duplication_point(4.0, sign*50.0, 2.e-12);
+    check_duplication_point(-4.0, sign*0.5, 2.e-12);
+    check_duplication_point(4.0, sign*0.5, 2.e-12);
+  }
+  for (int i=0; i<2048; i++) {
+    const double re = -4.0 + 8.0*gamma_unit_coordinate(&state);
+    const double im = (i % 2 ? 1.0 : -1.0)*
+      (0.5 + 49.5*gamma_unit_coordinate(&state));
+    check_duplication_point(re, im, 2.e-12);
+  }
+  check_duplication_point(0.25, 0.0, 1.e-13);
+  check_duplication_point(6.0, 0.0, 1.e-13);
+  for (int i=0; i<256; i++) {
+    const double re = 0.25 + 5.75*gamma_unit_coordinate(&state);
+    check_duplication_point(re, 0.0, 1.e-13);
+  }
+
+  const struct {
+    double re, im, expected_re, expected_im, limit;
+  } gamma_refs[] = {
+    { 0.5,    1.0,  3.00694617260655828e-01, -4.24967879433123807e-01, 1.e-13},
+    { 1.0,    1.0,  4.98015668118356070e-01, -1.54949828301810671e-01, 1.e-13},
+    { 2.5,   -3.0, -2.18118971081122909e-01, -7.20347634071750315e-02, 1.e-13},
+    {-0.5,    1.0, -4.60252150450761399e-01, -7.05685420352751280e-02, 1.e-13},
+    {-2.5,    3.0,  4.79788410841896996e-04,  2.98855711144858872e-04, 1.e-13},
+    { 0.5,   50.0,  9.03320435260061913e-35,  1.72636225226909385e-34, 5.e-12},
+    { 3.5, -100.0,  1.09816545203509415e-62, -1.04392605019459418e-62, 5.e-12},
+    {-3.5,   50.0,  1.85869734538012586e-41,  2.48649641747153357e-41, 5.e-12},
+    { 0.25, 200.0,  1.10034514286134191e-138,-2.43081913045396104e-137, 5.e-12},
+    {171.0,   0.0,  7.25741561530799904e+306, 0.00000000000000000e+00, 5.e-12},
+  };
+  for (size_t i=0; i<sizeof(gamma_refs)/sizeof(gamma_refs[0]); i++) {
+    const double complex expected = gamma_refs[i].expected_re
+      + I*gamma_refs[i].expected_im;
+    check_relative(gamma_value(gamma_refs[i].re, gamma_refs[i].im),
+                   expected, gamma_refs[i].limit);
+  }
+
+  const double exact_orders[] = {0.5, 1.0, 2.0, 3.5};
+  for (size_t i=0; i<sizeof(exact_orders)/sizeof(exact_orders[0]); i++) {
+    check_relative(kernel_value(0.0, 1.0, exact_orders[i]),
+                   exact_orders[i], 1.e-13);
+  }
+
+  const struct {
+    double x, q, mu, expected_re, expected_im, limit;
+  } kernel_refs[] = {
+    {   0.0,  0.5,  0.0,  4.77988797486124994e-01,  0.00000000000000000e+00, 1.e-12},
+    {   1.0,  0.5,  0.0,  5.39750217201361293e-01, -7.62822119388976261e-01, 1.e-12},
+    {  10.0, -0.5,  1.5, -2.85496960788808374e-01,  1.32292805437246419e-01, 1.e-12},
+    { -50.0,  0.75, 2.0, -9.43278523797082968e+00,  1.62783511828895868e+01, 1.e-12},
+    { 400.0,  0.5,  0.0,  2.07210721223370786e+00, -1.98923618306100209e+01, 5.e-12},
+    { 500.0,  0.0,  0.0,  9.76435671236073888e-01, -2.15808665112774772e-01, 5.e-12},
+    {-500.0, -0.75, 2.5, -8.00741224896347505e-03,  5.03213973260438659e-03, 5.e-12},
+    { 600.0,  0.95, 3.0,  3.22210315292937821e+02,  2.93374454705492212e+02, 5.e-12},
+  };
+  for (size_t i=0; i<sizeof(kernel_refs)/sizeof(kernel_refs[0]); i++) {
+    const double complex expected = kernel_refs[i].expected_re
+      + I*kernel_refs[i].expected_im;
+    check_relative(kernel_value(kernel_refs[i].x, kernel_refs[i].q,
+                                kernel_refs[i].mu), expected,
+                   kernel_refs[i].limit);
+  }
+
+  const double kernel_edges[] = {0.0, -400.0, 400.0, -400.1, 400.1,
+                                 -500.0, 500.0, -600.0, 600.0};
+  const double edge_q[] = {-0.95, 0.0, 0.95};
+  for (size_t i=0; i<sizeof(kernel_edges)/sizeof(kernel_edges[0]); i++) {
+    for (size_t j=0; j<sizeof(edge_q)/sizeof(edge_q[0]); j++) {
+      check_hankel_identities(kernel_edges[i], edge_q[j], 0.0);
+      check_hankel_identities(kernel_edges[i], edge_q[j], 5.0);
     }
   }
   for (int i=0; i<2048; i++) {
-    const double x = -400.0 + 800.0*gamma_unit_coordinate(&state);
+    const double x = -600.0 + 1200.0*gamma_unit_coordinate(&state);
     const double q = -0.95 + 1.9*gamma_unit_coordinate(&state);
     const double mu = 5.0*gamma_unit_coordinate(&state);
-    check_hankel_point(x, q, mu);
+    check_hankel_identities(x, q, mu);
   }
 
-  // Integer orders must select the same helper on both sides of the switch.
-  const double edges[] = {0.0, -400.0, 400.0, -400.1, 400.1,
-                          -500.0, 500.0};
+  const double bridge_edges[] = {0.0, -100.0, 100.0};
+  const double bridge_q[] = {-0.45, 0.0, 0.45};
+  for (size_t i=0; i<sizeof(bridge_edges)/sizeof(bridge_edges[0]); i++) {
+    for (size_t j=0; j<sizeof(bridge_q)/sizeof(bridge_q[0]); j++) {
+      check_hankel_bridge(bridge_edges[i], bridge_q[j]);
+    }
+  }
+  for (int i=0; i<512; i++) {
+    const double x = -100.0 + 200.0*gamma_unit_coordinate(&state);
+    const double q = -0.45 + 0.9*gamma_unit_coordinate(&state);
+    check_hankel_bridge(x, q);
+  }
+
   for (int mu=0; mu<=4; mu++) {
-    for (size_t i=0; i<sizeof(edges)/sizeof(edges[0]); i++) {
-      check_equal_hankel_bits(edges[i], 0.5, mu);
+    for (size_t i=0; i<sizeof(kernel_edges)/sizeof(kernel_edges[0]); i++) {
+      check_equal_hankel_bits(kernel_edges[i], 0.5, mu);
     }
   }
   for (int i=0; i<3000; i++) {
@@ -386,7 +539,6 @@ static void check_cdgamma(void)
     const double q = -0.95 + 1.9*gamma_unit_coordinate(&state);
     check_equal_hankel_bits(x, q, i % 5);
   }
-  gsl_set_error_handler(previous);
 }
 #endif
 
