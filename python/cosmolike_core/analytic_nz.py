@@ -15,32 +15,50 @@ from scipy.special import ndtr
 from ._state import _positive_factor
 
 
-def _redshifts(values, name, minimum):
+def _redshifts(
+    values,  # candidate dimensionless redshift vector
+    name,  # field name used in validation errors
+    minimum,  # minimum number of sample points
+):
     """Read an increasing real vector without interpreting True as z = 1."""
     # A mixed list such as [False, 0.5, 1.] loses the Boolean type when
     # NumPy infers a common numeric dtype. Inspect its entries first.
     if isinstance(values, np.ndarray) and values.dtype.kind in "Mm":
-        raise ValueError(f"{name} contains dates or times. Supply dimensionless redshifts.")
+        raise ValueError(
+            f"{name} has date/time dtype {values.dtype}. Supply dimensionless real "
+            "redshifts instead."
+        )
     items = np.asarray(values, dtype=object)
-    if items.ndim != 1 or items.size < minimum:
+    if 1 != items.ndim or items.size < minimum:
         raise ValueError(
             f"{name} has shape {items.shape}. Supply at least {minimum} redshifts "
             "in a single vector."
         )
-    for i, value in enumerate(items):
-        if isinstance(value, (bool, np.bool_, np.timedelta64)) or not isinstance(value, Real):
+    for index, value in enumerate(items):
+        if isinstance(value, (bool, np.bool_, np.timedelta64)) or not isinstance(
+            value, Real,
+        ):
             raise ValueError(
-                f"{name}[{i}]={value!r} is not a real redshift. "
+                f"{name}[{index}]={value!r} is not a real redshift. "
                 "Supply numbers without Boolean switches or strings."
             )
     try:
         z = np.asarray(values, dtype=np.float64)
     except OverflowError as exc:
-        raise ValueError(f"{name} contains a redshift outside the float64 range") from exc
-    if not np.all(np.isfinite(z)) or np.any(np.diff(z) <= 0):
         raise ValueError(
-            f"{name} needs finite, strictly increasing redshifts. "
-            "Remove duplicates and check the ordering."
+            f"{name} contains a value outside the float64 range. "
+            "Supply finite, representable redshifts."
+        ) from exc
+    nonfinite_count = np.count_nonzero(~np.isfinite(z))
+    if nonfinite_count:
+        raise ValueError(
+            f"{name} contains {nonfinite_count} nonfinite redshifts. "
+            "Replace them with finite values."
+        )
+    if np.any(0 >= np.diff(z)):
+        raise ValueError(
+            f"{name} is not strictly increasing. Remove duplicate or "
+            "decreasing redshifts and check the ordering."
         )
     return z
 
@@ -76,36 +94,61 @@ def smail_tomographic_nz(
     Raises:
       ValueError for invalid inputs or insufficient sampling of a bin.
     """
-    z = _redshifts(z_grid, "z_grid", 3)
-    if z[0] < 0:
+    z = _redshifts(
+        values=z_grid,
+        name="z_grid",
+        minimum=3,
+    )
+    if 0 > z[0]:
         raise ValueError(f"z_grid begins at {z[0]}. Start at a nonnegative redshift.")
     z0 = _positive_factor(z0, "z0")
     alpha = _positive_factor(alpha, "alpha")
     sigma_z0 = _positive_factor(sigma_z0, "sigma_z0")
-    if (bin_edges is None) == (n_equal_bins is None):
-        raise ValueError("Supply exactly one of bin_edges and n_equal_bins")
+    if bin_edges is None and n_equal_bins is None:
+        raise ValueError(
+            "bin_edges and n_equal_bins are both None. Supply one "
+            "photometric-bin definition."
+        )
+    if bin_edges is not None and n_equal_bins is not None:
+        raise ValueError(
+            "bin_edges and n_equal_bins were both supplied. Choose "
+            "one photometric-bin definition."
+        )
 
     parent = z**2 * np.exp(-((z/z0)**alpha))
     area = trapezoid(parent, z)
-    if not np.isfinite(area) or area <= 0:
-        raise ValueError("The supplied grid does not resolve the parent distribution")
+    if not np.isfinite(area) or 0 >= area:
+        raise ValueError(
+            f"z_grid gives parent-distribution area {area!r}. "
+            "Supply a wider or finer redshift grid with positive finite area."
+        )
     parent /= area
     sigma = sigma_z0 * (1 + z)
 
-    def window(lo, hi):
+    def window(
+        lo,  # lower photometric redshift
+        hi,  # upper photometric redshift
+    ):
         """Probability of measuring a photo-z between lo and hi at each true z."""
         left = (lo - z)/sigma
         right = (hi - z)/sigma
         # ndtr gives the cumulative standard normal probability. If both
         # edges are above the mean, reflect them into the lower tail before
         # subtracting. Below or across the mean, use the original edges.
-        return np.where(left > 0, ndtr(-left)-ndtr(-right), ndtr(right)-ndtr(left))
+        return np.where(
+            0 < left,
+            ndtr(-left)-ndtr(-right),
+            ndtr(right)-ndtr(left),
+        )
 
     if bin_edges is None:
         if (isinstance(n_equal_bins, (bool, np.bool_, np.timedelta64))
                 or not isinstance(n_equal_bins, (int, np.integer))
-                or n_equal_bins < 1):
-            raise ValueError("n_equal_bins must be a positive integer")
+                or 1 > n_equal_bins):
+            raise ValueError(
+                f"n_equal_bins={n_equal_bins!r} is not a positive integer. "
+                "Supply a positive bin count or use bin_edges."
+            )
         last = z[-1]
         selected = trapezoid(parent * window(0.0, last), z)
         edges = [0.0]
@@ -118,23 +161,37 @@ def smail_tomographic_nz(
 
             # The residual changes sign between the ends of the catalog.
             # brentq narrows this interval until the enclosed root is found.
-            edges.append(brentq(residual, 0.0, last))
+            edges.append(brentq(
+                residual,
+                0.0,
+                last,
+            ))
         edges.append(last)
         bin_edges = edges
 
-    edges = _redshifts(bin_edges, "bin_edges", 2)
+    edges = _redshifts(
+        values=bin_edges,
+        name="bin_edges",
+        minimum=2,
+    )
     table = np.empty((z.size, edges.size), dtype=np.float64)
     table[:, 0] = z
-    for i, (lo, hi) in enumerate(zip(edges[:-1], edges[1:]), start=1):
+    for index, (lo, hi) in enumerate(zip(edges[:-1], edges[1:]), start=1):
         # Keep roundoff in a nearly empty tail from giving negative counts.
         values = np.maximum(parent * window(lo, hi), 0.0)
         area = trapezoid(values, z)
-        if not np.isfinite(area) or area <= 0:
-            raise ValueError(f"Photo-z bin {i-1} has no resolved density")
+        if not np.isfinite(area) or 0 >= area:
+            raise ValueError(
+                f"Photo-z bin {index-1} has area {area!r}. Widen its "
+                "edges or refine z_grid until its density is resolved."
+            )
         values /= area
         # The native reader needs two separated points above roughly
         # 1e-8 of the peak to define a nonzero interval for integration.
-        if np.count_nonzero(values > 1e-8*values.max()) < 2:
-            raise ValueError(f"Photo-z bin {i-1} needs a finer redshift grid")
-        table[:, i] = values
+        if 2 > np.count_nonzero(values > 1e-8*values.max()):
+            raise ValueError(
+                f"Photo-z bin {index-1} has fewer than two supported "
+                "samples. Use a finer redshift grid."
+            )
+        table[:, index] = values
     return table

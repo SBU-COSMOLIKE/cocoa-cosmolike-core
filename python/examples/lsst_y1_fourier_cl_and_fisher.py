@@ -25,16 +25,29 @@ from cosmolike_notebook_utils.covariance.kernels import limber_spectra
 raw = cl.raw
 # H0 is km/s/Mpc, mnu is eV, and As_1e9 means 1e9 times A_s.
 FIDUCIAL_COSMOLOGY = {
-    "omegam": 0.3156, "omegab": 0.0492, "H0": 67.27, "ns": 0.9645,
-    "As_1e9": 2.1, "w": -1.0, "wa": 0.0, "mnu": 0.0,
+    "omegam": 0.3156,
+    "omegab": 0.0492,
+    "H0": 67.27,
+    "ns": 0.9645,
+    "As_1e9": 2.1,
+    "w": -1.0,
+    "wa": 0.0,
+    "mnu": 0.0,
 }
 FIDUCIAL_BIAS = (1.56, 1.73, 1.91, 2.10, 2.29)  # dimensionless b1
-NLENS = NSOURCE = 5  # numbers of lens and source redshift bins
+FIDUCIAL_A1 = 0.5  # dimensionless NLA amplitude
+NLENS = 5  # number of lens redshift bins
+NSOURCE = 5  # number of source redshift bins
 AREA_DEG2 = 12300.0  # square degrees
 SIGMA_E = 0.26  # dimensionless ellipticity dispersion per component
 
 
-def _set_cosmology(cosmo_params, accuracy_boost, power_refinement, n_threads):
+def _set_cosmology(
+    cosmo_params,  # cosmological parameters used by CAMB and the native core
+    accuracy_boost,  # CAMB sampling multiplier
+    power_refinement,  # subintervals per CAMB log-k interval
+    n_threads,  # native OpenMP thread count
+):
     """Install one CAMB cosmology and refined power tables in the core.
 
     Arguments:
@@ -52,19 +65,31 @@ def _set_cosmology(cosmo_params, accuracy_boost, power_refinement, n_threads):
         before CAMB and after it, because CAMB can change OpenMP state.
     """
     cl.set_omp_threads(n_threads)
+    camb_tables = cl.get_camb_cosmology(
+        **cosmo_params, AccuracyBoost=accuracy_boost,
+    )
     tables = cov.refine_power_tables(
-        cl.get_camb_cosmology(**cosmo_params, AccuracyBoost=accuracy_boost),
+        camb_tables,
         refinement=power_refinement,
     )
     cl.set_omp_threads(n_threads)
     raw.set_cosmology(
-        omegam=cosmo_params["omegam"], omegab=cosmo_params["omegab"],
-        H0=cosmo_params["H0"], **tables,
+        omegam=cosmo_params["omegam"],
+        omegab=cosmo_params["omegab"],
+        H0=cosmo_params["H0"],
+        **tables,
     )
     return tables
 
 
-def _set_bias_ia(b1, A1, eta1=0.0, A2=0.0, eta2=0.0, B_TA=0.0):
+def _set_bias_ia(
+    b1,  # linear galaxy bias in each lens bin
+    A1,  # linear tidal-alignment amplitude
+    eta1=0.0,  # linear tidal-alignment redshift slope
+    A2=0.0,  # tidal-torque amplitude
+    eta2=0.0,  # tidal-torque redshift slope
+    B_TA=0.0,  # mixed tidal-alignment amplitude
+):
     """Install lens bias and intrinsic-alignment nuisance parameters.
 
     Arguments:
@@ -83,27 +108,32 @@ def _set_bias_ia(b1, A1, eta1=0.0, A2=0.0, eta2=0.0, B_TA=0.0):
     lens_zero = np.zeros(NLENS)
     raw.set_nuisance_bias(
         B1=np.ascontiguousarray(b1, dtype=np.float64),
-        B2=lens_zero, B_MAG=lens_zero, B3nl=lens_zero, BK=lens_zero,
+        B2=lens_zero,
+        B_MAG=lens_zero,
+        B3nl=lens_zero,
+        BK=lens_zero,
     )
     raw.set_nuisance_ia(
-        A1=np.array([A1, eta1]), A2=np.array([A2, eta2]), B_TA=np.array([B_TA]),
+        A1=np.array([A1, eta1]),
+        A2=np.array([A2, eta2]),
+        B_TA=np.array([B_TA]),
     )
 
 
 def setup_lsst_y1_analytic(
-    cosmo_params,
-    b1=None,
-    A1=0.5,
-    eta1=0.0,
-    use_nonlimber_gg=True,
-    accuracy_boost=1.0,
-    n_threads=4,
+    cosmo_params,  # cosmology overrides relative to the fiducial model
+    b1=None,  # linear galaxy bias in each lens bin
+    A1=FIDUCIAL_A1,  # linear tidal-alignment amplitude
+    eta1=0.0,  # linear tidal-alignment redshift slope
+    use_nonlimber_gg=True,  # use FKEM for galaxy clustering
+    accuracy_boost=1.0,  # CAMB and native sampling multiplier
+    n_threads=4,  # native OpenMP thread count
     *,
-    ia_model="NLA",
-    A2=0.0,
-    eta2=0.0,
-    B_TA=0.0,
-    power_refinement=8,
+    ia_model="NLA",  # NLA or TATT intrinsic alignments
+    A2=0.0,  # tidal-torque amplitude
+    eta2=0.0,  # tidal-torque redshift slope
+    B_TA=0.0,  # mixed tidal-alignment amplitude
+    power_refinement=8,  # subintervals per CAMB log-k interval
 ):
     """Install the analytic LSST Y1 model and return n(z) and CAMB tables.
 
@@ -128,19 +158,51 @@ def setup_lsst_y1_analytic(
     """
     cosmo_params = {**FIDUCIAL_COSMOLOGY, **cosmo_params}
     if ia_model not in ("NLA", "TATT"):
-        raise ValueError("ia_model must be NLA or TATT")
+        raise ValueError(
+            f"ia_model={ia_model!r} is unsupported. Choose NLA or TATT."
+        )
     b1 = np.array(FIDUCIAL_BIAS if b1 is None else b1, dtype=np.float64)
-    if b1.shape != (NLENS,) or not np.all(np.isfinite(b1)):
-        raise ValueError("Supply five finite linear galaxy biases")
-    if not np.all(np.isfinite([A1, eta1, A2, eta2, B_TA])):
-        raise ValueError("IA amplitudes and slopes must be finite")
-    z = np.linspace(0.005, 3.5, 700)
+    nonfinite_bias = np.count_nonzero(~np.isfinite(b1))
+    if b1.shape != (NLENS,) or nonfinite_bias:
+        raise ValueError(
+            f"b1 has shape {b1.shape} and {nonfinite_bias} nonfinite values. "
+            f"Supply {NLENS} finite linear galaxy biases, one per lens bin."
+        )
+    ia_values = [
+        A1,
+        eta1,
+        A2,
+        eta2,
+        B_TA,
+    ]
+    nonfinite_ia = np.count_nonzero(~np.isfinite(ia_values))
+    if nonfinite_ia:
+        raise ValueError(
+            f"IA parameters contain {nonfinite_ia} nonfinite values. "
+            "Supply finite A1, eta1, A2, eta2, and B_TA values."
+        )
+    z = np.linspace(
+        0.005,
+        3.5,
+        700,
+    )
     lens_nz = smail_tomographic_nz(
-        z, z0=0.26, alpha=0.94, sigma_z0=0.03,
-        bin_edges=np.linspace(0.2, 1.2, NLENS + 1),
+        z_grid=z,
+        z0=0.26,
+        alpha=0.94,
+        sigma_z0=0.03,
+        bin_edges=np.linspace(
+            0.2,
+            1.2,
+            NLENS + 1,
+        ),
     )
     source_nz = smail_tomographic_nz(
-        z, z0=0.13, alpha=0.78, sigma_z0=0.05, n_equal_bins=NSOURCE,
+        z_grid=z,
+        z0=0.13,
+        alpha=0.78,
+        sigma_z0=0.05,
+        n_equal_bins=NSOURCE,
     )
 
     # Native setup order: (1) reset/accuracy, (2) survey, (3) probes,
@@ -148,44 +210,69 @@ def setup_lsst_y1_analytic(
     # (8-9) source count/sample, (10) tomography, (11) IA model,
     # (12) bias model, (13) projection choices, (14) cosmology and nuisance.
     cl.initialize(
-        n_threads=n_threads, accuracy_boost=accuracy_boost,
+        n_threads=n_threads,
+        accuracy_boost=accuracy_boost,
         integration_accuracy=0,
     )
     raw.init_survey_parameters(
-        surveyname="LSST_Y1_analytic", area=AREA_DEG2, sigma_e=SIGMA_E,
+        surveyname="LSST_Y1_analytic",
+        area=AREA_DEG2,
+        sigma_e=SIGMA_E,
     )
     raw.init_probes(possible_probes="3x2pt")
     raw.init_cosmo_runmode(is_linear=False)
     # Linear interpolation of redshift sample points preserves positivity.
     raw.init_photoz_conventions(interpolation_type=1, zmid_convention=1)
-    raw.init_lens_sample_size(NLENS)
-    raw.set_lens_sample(lens_nz)
-    raw.init_source_sample_size(NSOURCE)
-    raw.set_source_sample(source_nz)
+    raw.init_lens_sample_size(Ntomo=NLENS)
+    raw.set_lens_sample(nofz=lens_nz)
+    raw.init_source_sample_size(Ntomo=NSOURCE)
+    raw.set_source_sample(nofz=source_nz)
     raw.init_ntomo_powerspectra()
 
     # IA_REDSHIFT_EVOLUTION = 3 installs the power-law coefficients.
+    ia_model_code = 0
+    if "TATT" == ia_model:
+        ia_model_code = 1
     raw.init_IA(
-        ia_model=int(ia_model == "TATT"), ia_redshift_evolution=3,
+        ia_model=ia_model_code,
+        ia_redshift_evolution=3,
         ia_code=0,
     )
     # Each code selects the evolution of one bias term, in the order
     # b1, b2, bs2, b3, magnification bias and bK. Zero selects per-bin
     # values. The number of lens bins sets the size of each value array.
     raw.init_bias(bias_model=np.zeros(6, dtype=np.int32))
-    raw.init_adopt_limber_gg(0 if use_nonlimber_gg else 1)
-    raw.init_adopt_limber_gs(1)
+    if use_nonlimber_gg:
+        raw.init_adopt_limber_gg(adopt_limber_gg=0)
+    else:
+        raw.init_adopt_limber_gg(adopt_limber_gg=1)
+    raw.init_adopt_limber_gs(adopt_limber_gs=1)
     camb_tables = _set_cosmology(
-        cosmo_params, accuracy_boost, power_refinement, n_threads,
+        cosmo_params=cosmo_params,
+        accuracy_boost=accuracy_boost,
+        power_refinement=power_refinement,
+        n_threads=n_threads,
     )
-    _set_bias_ia(b1, A1, eta1, A2, eta2, B_TA)
+    _set_bias_ia(
+        b1=b1,
+        A1=A1,
+        eta1=eta1,
+        A2=A2,
+        eta2=eta2,
+        B_TA=B_TA,
+    )
     raw.set_nuisance_shear_photoz(bias=np.zeros(NSOURCE))
     raw.set_nuisance_clustering_photoz(bias=np.zeros(NLENS))
     raw.set_nuisance_shear_calib(M=np.zeros(NSOURCE))
     return lens_nz, source_nz, camb_tables
 
 
-def run_lsst_y1_spectra(n_threads=4, *, ia_model="NLA", use_nonlimber_gg=True):
+def run_lsst_y1_spectra(
+    n_threads=4,  # native OpenMP thread count
+    *,
+    ia_model="NLA",  # NLA or TATT intrinsic alignments
+    use_nonlimber_gg=True,  # use FKEM for galaxy clustering
+):
     """Evaluate direct native angular spectra at 40 multipoles.
 
     Arguments:
@@ -200,20 +287,38 @@ def run_lsst_y1_spectra(n_threads=4, *, ia_model="NLA", use_nonlimber_gg=True):
     Side effects:
         Installs the fiducial analytic survey and cosmology.
     """
+    tidal_torque_amplitude = 0.0
+    mixed_alignment_amplitude = 0.0
+    if "TATT" == ia_model:
+        tidal_torque_amplitude = 0.3
+        mixed_alignment_amplitude = 1.0
     setup_lsst_y1_analytic(
-        FIDUCIAL_COSMOLOGY, n_threads=n_threads, ia_model=ia_model,
-        A2=0.3 if ia_model == "TATT" else 0.0,
-        B_TA=1.0 if ia_model == "TATT" else 0.0,
+        cosmo_params=FIDUCIAL_COSMOLOGY,
+        n_threads=n_threads,
+        ia_model=ia_model,
+        A2=tidal_torque_amplitude,
+        B_TA=mixed_alignment_amplitude,
         use_nonlimber_gg=use_nonlimber_gg,
     )
-    ell = np.geomspace(20.0, 3000.0, 40)
+    ell = np.geomspace(
+        20.0,
+        3000.0,
+        40,
+    )
     ee, bb = raw.C_ss_tomo_limber(ell)
     gs = raw.C_gs_tomo_limber(ell)
-    gg = raw.C_gg_tomo(ell) if use_nonlimber_gg else raw.C_gg_tomo_limber(ell)
+    if use_nonlimber_gg:
+        gg = raw.C_gg_tomo(ell)
+    else:
+        gg = raw.C_gg_tomo_limber(ell)
     return ell, ee, bb, gs, gg
 
 
-def make_log_fourier_bands(ell_min=20, ell_max=3000, n_bands=20):
+def make_log_fourier_bands(
+    ell_min=20,  # first inclusive multipole
+    ell_max=3000,  # last inclusive multipole
+    n_bands=20,  # number of logarithmic bands
+):
     """Construct contiguous inclusive integer multipole bands.
 
     Arguments:
@@ -227,29 +332,51 @@ def make_log_fourier_bands(ell_min=20, ell_max=3000, n_bands=20):
     Raises:
         ValueError for invalid bounds or duplicate rounded boundaries.
     """
-    if (any(
-            isinstance(v, (bool, np.bool_, np.timedelta64))
-            or not isinstance(v, (int, np.integer))
-            for v in (ell_min, ell_max, n_bands))
-            or not 2 <= ell_min <= ell_max or n_bands < 1):
+    for name, value in (
+        ("ell_min", ell_min),
+        ("ell_max", ell_max),
+        ("n_bands", n_bands),
+    ):
+        if isinstance(value, (bool, np.bool_, np.timedelta64)) or not isinstance(
+            value, (int, np.integer),
+        ):
+            raise ValueError(
+                f"{name}={value!r} is not an integer. Supply integer "
+                "2 <= ell_min <= ell_max and n_bands >= 1."
+            )
+    if not 2 <= ell_min <= ell_max or 1 > n_bands:
         raise ValueError(
-            "Supply integer 2 <= ell_min <= ell_max and n_bands >= 1"
+            f"Invalid Fourier bands ell_min={ell_min}, ell_max={ell_max}, "
+            f"n_bands={n_bands}. Supply 2 <= ell_min <= ell_max "
+            "and n_bands >= 1."
         )
     # Use Python integers for sums, including when NumPy supplied uint64.
     ell_min = int(ell_min)
     ell_max = int(ell_max)
     n_bands = int(n_bands)
     if n_bands > ell_max - ell_min + 1:
-        raise ValueError("Each band needs at least one multipole")
+        raise ValueError(
+            f"n_bands={n_bands} exceeds {ell_max - ell_min + 1} available "
+            "multipoles. Reduce n_bands so each band contains at least "
+            "one multipole."
+        )
     # The last exclusive edge ell_max+1 must fit in a signed 32-bit int.
     if ell_max > np.iinfo(np.int32).max - 1:
-        raise ValueError("ell_max exceeds the int32 band-edge limit")
-    edges = np.rint(
-        np.geomspace(ell_min, ell_max + 1, n_bands + 1)
-    ).astype(np.int32)
-    if np.any(np.diff(edges) <= 0):
         raise ValueError(
-            "Too many bands for distinct integer multipole boundaries"
+            f"ell_max={ell_max} exceeds the int32 band-edge limit "
+            f"{np.iinfo(np.int32).max - 1}. Lower ell_max."
+        )
+    edges = np.rint(
+        np.geomspace(
+            ell_min,
+            ell_max + 1,
+            n_bands + 1,
+        )
+    ).astype(np.int32)
+    if np.any(0 >= np.diff(edges)):
+        raise ValueError(
+            f"n_bands={n_bands} gives duplicate integer multipole "
+            "boundaries. Reduce n_bands or widen the multipole range."
         )
     first, last = edges[:-1], edges[1:] - 1
     centers = np.sqrt(first.astype(float) * last)
@@ -266,7 +393,11 @@ def _all_pair_spectra(settings):
         Dimensionless spectra with shape (nell, nfield, nfield), including
         cross pairs absent from the measured data vector.
     """
-    ell = np.arange(2, int(np.max(settings["band_last"])) + 1, dtype=float)
+    ell = np.arange(
+        2,
+        int(np.max(settings["band_last"])) + 1,
+        dtype=float,
+    )
     args = {
         "a_edges": settings["a_edges"],
         "nquad": settings.get("limber_nquad", settings["radial_nquad"]),
@@ -275,19 +406,29 @@ def _all_pair_spectra(settings):
         "include_rsd": False,
         "linear": False,
     }
-    spectra = limber_spectra(interface=raw, ell=ell, **args)["spectra"]
+    spectra = limber_spectra(
+        interface=raw,
+        ell=ell,
+        **args,
+    )["spectra"]
     if settings["gaussian"]["nonlimber"]:
         cutoff = min(settings["nonlimber_lmax"], int(ell[-1]))
         selected = ell <= cutoff
         low = raw.covariance_spectra(
-            ell=ell[selected], nonlimber_lmax=cutoff,
-            nonlimber_nchi=settings["nonlimber_nchi"], **args,
+            ell=ell[selected],
+            nonlimber_lmax=cutoff,
+            nonlimber_nchi=settings["nonlimber_nchi"],
+            **args,
         )
         spectra[selected] = low["spectra"]
     return spectra
 
 
-def pack_fourier_3x2pt(spectra, rows, band_operators):
+def pack_fourier_3x2pt(
+    spectra,  # field-pair spectra indexed by multipole
+    rows,  # covariance-ordered observable field pairs
+    band_operators,  # weights for each Fourier band
+):
     """Average pair spectra into covariance-ordered Fourier bandpowers.
 
     Arguments:
@@ -303,21 +444,23 @@ def pack_fourier_3x2pt(spectra, rows, band_operators):
     # (nrow, nell), which covariance_project expects.
     power = np.ascontiguousarray(spectra[:, first, second].T)
     return raw.covariance_project(
-        left=power, right=band_operators, weight=np.ones(power.shape[1]),
+        left=power,
+        right=band_operators,
+        weight=np.ones(power.shape[1]),
     ).reshape(-1)
 
 
 def run_lsst_y1_fisher(
-    include_ssc_cng=True,
-    n_threads=4,
+    include_ssc_cng=True,  # include SSC and connected non-Gaussian covariance
+    n_threads=4,  # native OpenMP thread count
     *,
-    ell_min=20,
-    ell_max=3000,
-    n_bands=20,
-    use_nonlimber=True,
-    accuracy_boost=1,
-    h=0.01,
-    progress=None,
+    ell_min=20,  # first inclusive Fourier multipole
+    ell_max=3000,  # last inclusive Fourier multipole
+    n_bands=20,  # number of Fourier bands
+    use_nonlimber=True,  # correct low-ell galaxy spectra
+    accuracy_boost=1,  # covariance and CAMB sampling multiplier
+    h=0.01,  # five-point derivative step
+    progress=None,  # callback for full-covariance stages
 ):
     """Forecast ten parameters with a fixed Gaussian or G+SSC+cNG covariance.
 
@@ -348,19 +491,39 @@ def run_lsst_y1_fisher(
         then restores the fiducial state. Vary h and accuracy_boost to
         assess numerical convergence for a scientific analysis.
     """
-    first, last, _ = make_log_fourier_bands(ell_min, ell_max, n_bands)
+    (
+        first,
+        last,
+        _,
+    ) = make_log_fourier_bands(
+        ell_min=ell_min,
+        ell_max=ell_max,
+        n_bands=n_bands,
+    )
     numerical = cov.covariance_accuracy(accuracy_boost=accuracy_boost)
     settings = {
         **numerical,
         "area_sr": cov.footprint_area(AREA_DEG2),
         "mnu": 0.0,
-        "band_first": first, "band_last": last,
+        "band_first": first,
+        "band_last": last,
         "a_edges": 1.0 / (
-            1.0 + np.array([3.5, 2.0, 1.5, 1.0, 0.7, 0.4, 0.2, 1e-5])
+            1.0 + np.array([
+                3.5,
+                2.0,
+                1.5,
+                1.0,
+                0.7,
+                0.4,
+                0.2,
+                1e-5,
+            ])
         ),
         "lnm_edges": cov.halo_mass_edges(),
         "gaussian": {
-            "nonlimber": use_nonlimber, "rsd": False, "ia": "NLA",
+            "nonlimber": use_nonlimber,
+            "rsd": False,
+            "ia": "NLA",
         },
     }
     # Covariance reads bias and IA amplitudes from active raw state. The
@@ -368,13 +531,15 @@ def run_lsst_y1_fisher(
     rows = cov.observable_rows(nlens=NLENS, nsource=NSOURCE)
     # Probe codes: 0=E-mode shear, 1=B-mode shear, 2=galaxy-shear,
     # 3=galaxy density. The worked vector excludes B-mode shear.
-    rows = np.ascontiguousarray(rows[rows[:, 0] != 1])
+    rows = np.ascontiguousarray(rows[1 != rows[:, 0]])
     # Broadcasting yields (nrow, nband): retain every shear band and
     # galaxy-involving bands whose inclusive upper edge is at most 300.
-    keep = ((rows[:, 0, None] == 0) | (last[None, :] <= 300)).ravel()
-    if not np.any(last <= 300) or np.count_nonzero(keep) < 10:
+    keep = ((0 == rows[:, 0, None]) | (300 >= last[None, :])).ravel()
+    if not np.any(300 >= last) or 10 > np.count_nonzero(keep):
         raise ValueError(
-            "Forecast needs retained shear, galaxy and cross bandpowers"
+            f"Fourier cuts retain {np.count_nonzero(keep)} bandpowers. "
+            "The forecast needs at least ten including galaxy bands "
+            "ending by ell=300. Widen the range or reduce n_bands."
         )
     noise = cov.noise_powers(
         lens_density=np.full(NLENS, 18.0/NLENS),
@@ -383,32 +548,54 @@ def run_lsst_y1_fisher(
     )
 
     setup_lsst_y1_analytic(
-        FIDUCIAL_COSMOLOGY, n_threads=n_threads, use_nonlimber_gg=use_nonlimber,
+        cosmo_params=FIDUCIAL_COSMOLOGY,
+        n_threads=n_threads,
+        use_nonlimber_gg=use_nonlimber,
         accuracy_boost=settings["core_accuracyboost"],
         power_refinement=settings["power_refinement"],
     )
     operators = raw.covariance_bandpower_operator(
-        first=first, last=last, ell_min=2, nell=int(last[-1]) - 1,
+        first=first,
+        last=last,
+        ell_min=2,
+        nell=int(last[-1]) - 1,
     )
     spectra = _all_pair_spectra(settings)
-    fiducial_signal = pack_fourier_3x2pt(spectra, rows, operators)
+    fiducial_signal = pack_fourier_3x2pt(
+        spectra,
+        rows,
+        operators,
+    )
     gaussian = raw.covariance_gaussian_fourier(
-        spectra=spectra, noise=noise, pairs=np.ascontiguousarray(rows[:, 1:]),
-        operators=operators, ell_min=2, area_sr=settings["area_sr"],
+        spectra=spectra,
+        noise=noise,
+        pairs=np.ascontiguousarray(rows[:, 1:]),
+        operators=operators,
+        ell_min=2,
+        area_sr=settings["area_sr"],
     )
     data_cov = gaussian
     if include_ssc_cng:
         result = cov.fourier_covariance(
-            interface=raw, settings=settings, rows=rows, noise=noise,
+            interface=raw,
+            settings=settings,
+            rows=rows,
+            noise=noise,
             progress=progress,
         )
         # Confirm that our direct mean and Gaussian calculation use the
         # same signal and ordering as the full covariance assembler.
         np.testing.assert_allclose(
-            result["signal"].ravel(), fiducial_signal, rtol=1e-9, atol=1e-20,
+            result["signal"].ravel(),
+            fiducial_signal,
+            rtol=1e-9,
+            atol=1e-20,
         )
         np.testing.assert_allclose(
-            result["gaussian"], gaussian, rtol=1e-9, atol=1e-30,
+            result["gaussian"],
+            gaussian,
+            rtol=1e-9,
+            atol=1e-30,
         )
         data_cov = result["total"]
     cov_kept = data_cov[np.ix_(keep, keep)]
@@ -417,13 +604,26 @@ def run_lsst_y1_fisher(
 
     # NLA amplitude and all five biases are varied jointly with four
     # cosmological parameters. The mean uses no noise contribution.
-    cosmology_names = ["omegam", "As_1e9", "w", "wa"]
+    cosmology_names = [
+        "omegam",
+        "As_1e9",
+        "w",
+        "wa",
+    ]
     names = cosmology_names + ["A1"] + [f"b1_{i}" for i in range(NLENS)]
     fiducial_cosmo = [FIDUCIAL_COSMOLOGY[name] for name in cosmology_names]
-    fiducial = np.array([*fiducial_cosmo, 0.5, *FIDUCIAL_BIAS])
-    last_cosmo = tuple(fiducial_cosmo)
+    fiducial = np.array([
+        *fiducial_cosmo,
+        FIDUCIAL_A1,
+        *FIDUCIAL_BIAS,
+    ])
+    fiducial_cosmo_key = tuple(fiducial_cosmo)
+    last_cosmo = fiducial_cosmo_key
 
-    def dv(param, AccuracyBoost):
+    def dv(
+        param,  # four cosmology values, A1, and five lens biases
+        AccuracyBoost,  # CAMB sampling multiplier supplied by Fisher helper
+    ):
         """Return retained mean bands at one ten-parameter stencil point.
 
         Arguments:
@@ -444,42 +644,85 @@ def run_lsst_y1_fisher(
         if key != last_cosmo:
             parameters = {
                 **FIDUCIAL_COSMOLOGY,
-                **dict(zip(cosmology_names, key, strict=True)),
+                **dict(zip(
+                    cosmology_names,
+                    key,
+                    strict=True,
+                )),
             }
             _set_cosmology(
-                parameters, AccuracyBoost, settings["power_refinement"],
-                n_threads,
+                cosmo_params=parameters,
+                accuracy_boost=AccuracyBoost,
+                power_refinement=settings["power_refinement"],
+                n_threads=n_threads,
             )
             last_cosmo = key
-        _set_bias_ia(param[5:], param[4])
+        _set_bias_ia(b1=param[5:], A1=param[4])
         spectrum = _all_pair_spectra(settings)
-        packed = pack_fourier_3x2pt(spectrum, rows, operators)
+        packed = pack_fourier_3x2pt(
+            spectra=spectrum,
+            rows=rows,
+            band_operators=operators,
+        )
         return packed[keep]
 
     # get_ddv evaluates +/-h and +/-2h and uses the five-point weights.
     # wa has fiducial zero, so h=0.01 is an absolute wa step.
-    derivative_columns = []
-    for index in range(len(names)):
-        column = fsh.get_ddv(
-            dv=dv, index=index, CV=fiducial, h=h,
-            AccuracyBoost=settings["core_accuracyboost"],
+    try:
+        derivative_columns = []
+        for index in range(len(names)):
+            column = fsh.get_ddv(
+                dv=dv,
+                index=index,
+                CV=fiducial,
+                h=h,
+                AccuracyBoost=settings["core_accuracyboost"],
+            )
+            derivative_columns.append(column)
+        derivatives = np.column_stack(derivative_columns)
+        F = fsh.fisher_matrix(
+            derivatives,
+            names,
+            covariance=cov_kept,
         )
-        derivative_columns.append(column)
-    derivatives = np.column_stack(derivative_columns)
-    F = fsh.fisher_matrix(derivatives, names, covariance=cov_kept)
-    param_cov = fsh.parameter_covariance(F, names)
-    # Check positive definiteness of the marginalized parameter matrix.
-    np.linalg.cholesky(param_cov)
-    fom = fsh.figure_of_merit(F, names, ("w", "wa"))
+        param_cov = fsh.parameter_covariance(F, names)
+        # Check positive definiteness of the marginalized parameter matrix.
+        np.linalg.cholesky(param_cov)
+        fom = fsh.figure_of_merit(
+            F,
+            names,
+            ("w", "wa"),
+        )
 
-    print("Marginalized 1-sigma forecast errors:")
-    for name, value, sigma in zip(names, fiducial, np.sqrt(np.diag(param_cov))):
-        print(f"  {name:8s} = {value:8.4f} +/- {sigma:.4f}")
-    print(f"Dark energy FoM (w, wa) = {fom:.2f}")
-    # Restore the fiducial instead of leaving the final stencil point.
+        print("Marginalized 1-sigma forecast errors:")
+        for name, value, sigma in zip(
+            names,
+            fiducial,
+            np.sqrt(np.diag(param_cov)),
+            strict=True,
+        ):
+            print(f"  {name:8s} = {value:8.4f} +/- {sigma:.4f}")
+        print(f"Dark energy FoM (w, wa) = {fom:.2f}")
+    finally:
+        try:
+            if last_cosmo != fiducial_cosmo_key:
+                _set_cosmology(
+                    cosmo_params=FIDUCIAL_COSMOLOGY,
+                    accuracy_boost=settings["core_accuracyboost"],
+                    power_refinement=settings["power_refinement"],
+                    n_threads=n_threads,
+                )
+                last_cosmo = fiducial_cosmo_key
+        finally:
+            _set_bias_ia(b1=FIDUCIAL_BIAS, A1=FIDUCIAL_A1)
+
+    # Verify the normal path after restoration; an earlier error propagates.
     restored = dv(fiducial, AccuracyBoost=settings["core_accuracyboost"])
     np.testing.assert_allclose(
-        restored, fiducial_signal[keep], rtol=1e-9, atol=1e-20,
+        restored,
+        fiducial_signal[keep],
+        rtol=1e-9,
+        atol=1e-20,
     )
     return F, param_cov, cov_kept
 
@@ -499,45 +742,77 @@ def main():
     """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--mode", choices=("spectra", "gaussian", "full"),
+        "--mode",
+        choices=("spectra", "gaussian", "full"),
         default="spectra",
     )
-    parser.add_argument("--threads", type=int, default=4)
     parser.add_argument(
-        "--ia", choices=("NLA", "TATT"), default="NLA",
+        "--threads",
+        type=int,
+        default=4,
+    )
+    parser.add_argument(
+        "--ia",
+        choices=("NLA", "TATT"),
+        default="NLA",
         help="spectra mode only",
     )
     parser.add_argument(
-        "--limber", action="store_true", help="Use Limber spectra throughout",
+        "--limber",
+        action="store_true",
+        help="Use Limber spectra throughout",
     )
     parser.add_argument(
-        "--ell-max", type=int, default=3000, help="forecast mode only",
+        "--ell-max",
+        type=int,
+        default=3000,
+        help="forecast mode only",
     )
     parser.add_argument(
-        "--bands", type=int, default=20, help="forecast mode only",
+        "--bands",
+        type=int,
+        default=20,
+        help="forecast mode only",
     )
     args = parser.parse_args()
-    if args.mode == "spectra":
-        ell, ee, bb, gs, gg = run_lsst_y1_spectra(
-            args.threads, ia_model=args.ia, use_nonlimber_gg=not args.limber,
+    if "spectra" == args.mode:
+        (
+            ell,
+            ee,
+            bb,
+            gs,
+            gg,
+        ) = run_lsst_y1_spectra(
+            n_threads=args.threads,
+            ia_model=args.ia,
+            use_nonlimber_gg=not args.limber,
         )
-        i = np.argmin(np.abs(ell-100.0))
-        print(f"ell = {ell[i]:.1f}")
-        print(f"C_ss_EE(bin 4x4) = {ee[i, 4, 4]:.6g}")
-        print(f"C_ss_BB(bin 4x4) = {bb[i, 4, 4]:.6g}")
-        print(f"C_gs(lens 0, source 4) = {gs[i, 0, 4]:.6g}")
-        print(f"C_gg(bin 0x0) = {gg[i, 0, 0]:.6g}")
+        ell_index = np.argmin(np.abs(ell-100.0))
+        print(f"ell = {ell[ell_index]:.1f}")
+        print(f"C_ss_EE(bin 4x4) = {ee[ell_index, 4, 4]:.6g}")
+        print(f"C_ss_BB(bin 4x4) = {bb[ell_index, 4, 4]:.6g}")
+        print(f"C_gs(lens 0, source 4) = {gs[ell_index, 0, 4]:.6g}")
+        print(f"C_gg(bin 0x0) = {gg[ell_index, 0, 0]:.6g}")
     else:
-        if args.ia != "NLA":
-            parser.error("The worked Fisher forecast uses NLA")
+        if "NLA" != args.ia:
+            parser.error(
+                f"IA mode {args.ia!r} is unsupported for the Fisher "
+                "forecast. Choose NLA or run spectra mode."
+            )
         run_lsst_y1_fisher(
-            args.mode == "full", args.threads, ell_max=args.ell_max,
-            n_bands=args.bands, use_nonlimber=not args.limber,
+            include_ssc_cng="full" == args.mode,
+            n_threads=args.threads,
+            ell_max=args.ell_max,
+            n_bands=args.bands,
+            use_nonlimber=not args.limber,
             progress=_print_progress,
         )
 
 
-def _print_progress(step, elapsed):
+def _print_progress(
+    step,  # completed covariance stage
+    elapsed,  # elapsed wall time in seconds
+):
     """Print the full-covariance stage and its elapsed wall time.
 
     Arguments:

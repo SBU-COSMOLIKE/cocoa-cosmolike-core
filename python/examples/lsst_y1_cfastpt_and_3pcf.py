@@ -16,7 +16,10 @@ from cosmolike_core.theory.bihalofit.model import (
     BiHalofitProducer, bispectrum_axes, fit_redshifts,
 )
 from lsst_y1_fourier_cl_and_fisher import (
-    FIDUCIAL_COSMOLOGY, setup_lsst_y1_analytic,
+    FIDUCIAL_A1,
+    FIDUCIAL_COSMOLOGY,
+    NLENS,
+    setup_lsst_y1_analytic,
 )
 
 
@@ -43,11 +46,23 @@ def cfastpt_and_halo():
     ia = raw.get_cfastpt_IA_table()
     bias = raw.get_cfastpt_bias_table()
     a = 1.0 / 1.3
-    kh = np.geomspace(0.01, 10.0, 40)
+    kh = np.geomspace(
+        0.01,
+        10.0,
+        40,
+    )
     k = kh * C_OVER_H0  # native dimensionless wavenumber k*c/H0
-    masses = np.geomspace(1e11, 1e15, 40)
+    masses = np.geomspace(
+        1e11,
+        1e15,
+        40,
+    )
     # Field code 1 selects cold-dark-matter-plus-baryon (cb) power.
-    variance = np.asarray(raw.sigma2_field(masses, a, 1)).ravel()
+    variance = np.asarray(raw.sigma2_field(
+        masses,
+        a,
+        1,
+    )).ravel()
     # Peak height is the collapse threshold divided by the rms contrast.
     nu = 1.686 / np.sqrt(variance)
     mass = 1e13
@@ -55,7 +70,7 @@ def cfastpt_and_halo():
 
     # The Coupon et al. occupations enter a lens-bin-indexed native table.
     # Install all five bins even though p_gm and p_gg below read bin 0.
-    for bin_index in range(5):
+    for bin_index in range(NLENS):
         raw.set_HOD(bin_index)
     return {
         "ia_table": ia,
@@ -67,16 +82,33 @@ def cfastpt_and_halo():
         "sigma2_cb": variance,
         "fnu": np.asarray(raw.fnu(nu, a)).ravel(),
         "halo_bias": np.asarray(raw.hb1nu(nu, a)).ravel(),
-        "nfw": np.asarray(raw.u_nfw_c(concentration, k, mass, a)).ravel(),
-        "p_gm": np.asarray(raw.p_gm(k, a, 0)).ravel() * C_OVER_H0**3,
-        "p_gg": np.asarray(raw.p_gg(k, a, 0, 0)).ravel() * C_OVER_H0**3,
+        "nfw": np.asarray(raw.u_nfw_c(
+            concentration,
+            k,
+            mass,
+            a,
+        )).ravel(),
+        "p_gm": np.asarray(raw.p_gm(
+            k,
+            a,
+            0,
+        )).ravel() * C_OVER_H0**3,
+        "p_gg": np.asarray(raw.p_gg(
+            k,
+            a,
+            0,
+            0,
+        )).ravel() * C_OVER_H0**3,
         # The example is dark-matter-only (DMO), so this ratio is 1.
         "baryon_ratio": np.asarray(raw.baryon_ratio(k, a)).ravel(),
     }
 
 
 def make_threepcf_model(
-    source_nz, camb_tables, n_threads=None, cosmology=FIDUCIAL_COSMOLOGY,
+    source_nz,  # redshift and source-bin distribution columns
+    camb_tables,  # CAMB power and background arrays
+    n_threads=None,  # native OpenMP thread count
+    cosmology=FIDUCIAL_COSMOLOGY,  # parameters used to build the tables
 ):
     """Build a native BiHalofit baseline and an owning 3PCF model.
 
@@ -98,7 +130,7 @@ def make_threepcf_model(
         Reads the active native cosmology and builds a BiHalofit grid.
     """
     neutrino_mass = cosmology.get("mnu", 0.0)
-    if isinstance(neutrino_mass, (bool, np.bool_)) or neutrino_mass != 0.0:
+    if isinstance(neutrino_mass, (bool, np.bool_)) or 0.0 != neutrino_mass:
         raise ValueError(
             f"3PCF cosmology has mnu={neutrino_mass!r} eV. This "
             "background requires 0.0 eV. Recompute CAMB and native "
@@ -107,14 +139,20 @@ def make_threepcf_model(
     # The CAMB helper defaults to a nonzero mass when mnu is omitted.
     # Check its output as well as the parameters supplied to this example.
     neutrino_density = camb_tables.get("omegan2", 0.0)
-    if isinstance(neutrino_density, (bool, np.bool_)) or neutrino_density != 0.0:
+    if isinstance(neutrino_density, (bool, np.bool_)) or 0.0 != neutrino_density:
         raise ValueError(
-            "CAMB tables have nonzero omegan2. Recompute them with mnu=0."
+            f"CAMB tables have omegan2={neutrino_density!r}. The 3PCF "
+            "background requires zero neutrino density. Recompute "
+            "them with mnu=0."
         )
     k = 10.0 ** camb_tables["log10k_2D"]
     z_power = np.asarray(camb_tables["z_2D"])
     # Include the entire analytic source support in the background model.
-    last = np.searchsorted(z_power, source_nz[-1, 0], side="right") + 1
+    last = np.searchsorted(
+        z_power,
+        source_nz[-1, 0],
+        side="right",
+    ) + 1
     z = z_power[:last]
     a = 1.0 / (1.0 + z)
     # CAMB lnP is stored as (nk, nz). The first column is P(k,z=0).
@@ -137,32 +175,57 @@ def make_threepcf_model(
     # quantities, with the producer's standard 33 fit nodes.
     fit_z = fit_redshifts(z[-1])
     # Each native result is (R_NL in Mpc/h, n_eff, sigma8).
-    fit_values = np.array([
-        raw.bihalofit_background(1.0 / (1.0 + redshift)) for redshift in fit_z
-    ])
+    fit_rows = []
+    for redshift in fit_z:
+        fit_rows.append(raw.bihalofit_background(1.0 / (1.0 + redshift)))
+    fit_values = np.array(fit_rows)
     sigma8 = fit_values[0, 2]
     producer = BiHalofitProducer(
-        **bispectrum_axes(z[-1]), use_native_table=True, omp_threads=n_threads,
+        **bispectrum_axes(z[-1]),
+        use_native_table=True,
+        omp_threads=n_threads,
     )
     baseline = producer.prepare(
         tables={
-            "k": k, "p_linear0": linear0, "z": z, "growth": growth,
-            "omega_m_z": omega_m_z, "ns": cosmology["ns"],
+            "k": k,
+            "p_linear0": linear0,
+            "z": z,
+            "growth": growth,
+            "omega_m_z": omega_m_z,
+            "ns": cosmology["ns"],
             "sigma8": sigma8,
         },
         variance={
-            "z": fit_z, "rnl": fit_values[:, 0], "neff": fit_values[:, 1],
+            "z": fit_z,
+            "rnl": fit_values[:, 0],
+            "neff": fit_values[:, 1],
             "sigma8": fit_values[:, 2],
         },
     )
-    if baseline["metadata"]["table_builder"] != "native":
-        raise RuntimeError("The native BiHalofit extension is required")
+    if "native" != baseline["metadata"]["table_builder"]:
+        raise RuntimeError(
+            f"BiHalofit table_builder={baseline['metadata']['table_builder']!r}. "
+            "This example requires the native extension. Install a wheel "
+            "with the native BiHalofit table builder."
+        )
     model = raw.threepcf.notebook.PhysicsModelWithBispectrum(
-        k=k, p_linear0=linear0, z=z, p_nonlinear=nonlinear,
-        chi=chi, dz_dchi=dz_dchi, growth=growth, sources=source_nz[:, 1:].T,
-        source_z=source_nz[:, 0], omega_m=omega_m, sigma8=sigma8,
-        omega_m_z=baseline["background_omega_m_z"], baseline=baseline["native"],
-        los_zmin=0.005, nlos=129, kernel_nz=401, table_boost=8,
+        k=k,
+        p_linear0=linear0,
+        z=z,
+        p_nonlinear=nonlinear,
+        chi=chi,
+        dz_dchi=dz_dchi,
+        growth=growth,
+        sources=source_nz[:, 1:].T,
+        source_z=source_nz[:, 0],
+        omega_m=omega_m,
+        sigma8=sigma8,
+        omega_m_z=baseline["background_omega_m_z"],
+        baseline=baseline["native"],
+        los_zmin=0.005,
+        nlos=129,
+        kernel_nz=401,
+        table_boost=8,
     )
     return model
 
@@ -180,38 +243,73 @@ def run_lsst_y1_threepcf(n_threads=4):
     Side effects:
         Resets the native model, builds 3PCF tables, and prints samples.
     """
-    _, source_nz, camb_tables = setup_lsst_y1_analytic(
-        FIDUCIAL_COSMOLOGY, use_nonlimber_gg=False, n_threads=n_threads,
+    (
+        _,
+        source_nz,
+        camb_tables,
+    ) = setup_lsst_y1_analytic(
+        cosmo_params=FIDUCIAL_COSMOLOGY,
+        use_nonlimber_gg=False,
+        n_threads=n_threads,
         # Use the standard CAMB sampling. The Fourier Fisher example
         # inserts extra k nodes for its connected covariance cancellation.
         # The 3PCF physics table already has its own boost of eight.
         power_refinement=1,
     )
     diagnostics = cfastpt_and_halo()
-    print("C-FAST-PT IA table:", sorted(diagnostics["ia_table"]), flush=True)
     print(
-        "C-FAST-PT bias table:", sorted(diagnostics["bias_table"]),
+        "C-FAST-PT IA table:",
+        sorted(diagnostics["ia_table"]),
         flush=True,
     )
-    for name in ("p_linear", "p_nonlinear", "sigma2_cb", "fnu", "halo_bias",
-                 "nfw", "p_gm", "p_gg", "baryon_ratio"):
+    print(
+        "C-FAST-PT bias table:",
+        sorted(diagnostics["bias_table"]),
+        flush=True,
+    )
+    for name in (
+        "p_linear",
+        "p_nonlinear",
+        "sigma2_cb",
+        "fnu",
+        "halo_bias",
+        "nfw",
+        "p_gm",
+        "p_gg",
+        "baryon_ratio",
+    ):
         unit = "(Mpc/h)^3" if name.startswith("p_") else "dimensionless"
         print(f"{name} [{unit}]: {diagnostics[name][0]:.8g}", flush=True)
 
     model = make_threepcf_model(
-        source_nz, camb_tables, n_threads=n_threads,
+        source_nz=source_nz,
+        camb_tables=camb_tables,
+        n_threads=n_threads,
         cosmology=FIDUCIAL_COSMOLOGY,
     )
-    ia = {"a1": 0.5}
-    bins = np.array([4, 4, 4], dtype=np.int32)
-    matter = model.matter_notebook(np.array([[0.1, 0.1, 0.1]]), np.array([0.5]))
+    ia = {"a1": FIDUCIAL_A1}
+    bins = np.full(
+        3,
+        4,
+        dtype=np.int32,
+    )
+    matter = model.matter_notebook(
+        sides=np.full((1, 3), 0.1),
+        redshifts=np.array([0.5]),
+    )
     projected = model.projected_notebook(
-        np.array([[100.0, 100.0, 100.0]]), bins, ia
+        sides=np.full((1, 3), 100.0),
+        bins=bins,
+        parameters=ia,
     )
 
     # One ordered source triplet uses the native projected interpolation
     # grid. Multipoles ell are dimensionless; angular sides use radians.
-    ell = np.geomspace(0.1, 1e5, 512)
+    ell = np.geomspace(
+        0.1,
+        1e5,
+        512,
+    )
     grid = model.projection_grid_notebook(bins, parameters=ia)
     multipoles = grid.multipoles_notebook(ell)
     # Reversing increasing ell makes theta=1/ell increase, as the FFTLog
@@ -226,36 +324,61 @@ def run_lsst_y1_threepcf(n_threads=4):
     # Midpoints of opening-angle cells avoid either endpoint at 0 and pi.
     phi = (np.arange(phi_count) + 0.5) * dphi
     dlnt = np.log(ell[1] / ell[0])
-    filters = np.array([[10.0, 10.0, 10.0]]) * arcmin
+    filters = np.full((1, 3), 10.0) * arcmin
 
     notebook = raw.threepcf.notebook
     plan = notebook.TransformPlan(
-        ell, phi, indices, lmax=20, mmax=20, dlnt=dlnt, dphi=dphi,
+        ell=ell,
+        phi=phi,
+        indices=indices,
+        lmax=20,
+        mmax=20,
+        dlnt=dlnt,
+        dphi=dphi,
         convention="treecorr",
     )
     real, imag = notebook.natural_components(plan, multipoles)
     # Each theta bin is logarithmic; shift its lower edge to its
     # geometric center for the finite-bin aperture weights.
     theta_representative = plan.theta * np.exp(0.5 * dlnt)
-    wr, wi = notebook.aperture_weights(
-        theta_representative, theta_representative, phi, dlnt, dphi, filters,
+    weights_real, weights_imag = notebook.aperture_weights(
+        theta_representative,
+        theta_representative,
+        phi,
+        dlnt,
+        dphi,
+        filters,
     )
-    aperture = notebook.aperture_from_grid(plan, grid, wr, wi)
+    aperture = notebook.aperture_from_grid(
+        plan,
+        grid,
+        weights_real,
+        weights_imag,
+    )
     for name, value in (
-        ("BiHalofit B_m [redshift 0.5; k=0.1 h/Mpc; (Mpc/h)^6]", matter),
-        ("Projected B_EEE [ell=100; dimensionless]", projected),
+        ("BiHalofit B_m [redshift 0.5, k=0.1 h/Mpc, (Mpc/h)^6]", matter),
+        ("Projected B_EEE [ell=100, dimensionless]", projected),
         ("Natural components, real [dimensionless]", real),
         ("Natural components, imaginary [dimensionless]", imag),
         ("10 arcmin aperture moment [dimensionless]", aperture),
     ):
         if not np.all(np.isfinite(value)):
-            raise RuntimeError(f"Nonfinite {name}")
+            count = np.count_nonzero(~np.isfinite(value))
+            raise RuntimeError(
+                f"{name} contains {count} nonfinite entries. The example "
+                "requires finite predictions. Check the active cosmology "
+                "and numerical settings."
+            )
         print(f"{name}: {np.asarray(value).ravel()[0]:.8g}")
     return diagnostics, matter, projected, real, imag, aperture
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--threads", type=int, default=4)
+    parser.add_argument(
+        "--threads",
+        type=int,
+        default=4,
+    )
     arguments = parser.parse_args()
     run_lsst_y1_threepcf(arguments.threads)

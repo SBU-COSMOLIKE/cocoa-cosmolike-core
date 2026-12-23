@@ -259,6 +259,10 @@ def test_standalone_example_domains(
                   np.timedelta64(1, "s"), 10**400):
         with pytest.raises(ValueError, match="wa"):
             cl.get_camb_cosmology(**{**y1_fourier.FIDUCIAL_COSMOLOGY, "wa": value})
+    with pytest.raises(ValueError, match=r"w \+ wa"):
+        cl.get_camb_cosmology(
+            **{**y1_fourier.FIDUCIAL_COSMOLOGY, "w": 1.e308, "wa": 1.e308},
+        )
     for name in ("w", "w0pwa"):
         for value in (None, np.timedelta64(1, "s"), 10**400):
             if "w0pwa" == name and value is None:

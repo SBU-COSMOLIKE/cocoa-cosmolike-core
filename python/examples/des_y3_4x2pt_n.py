@@ -11,13 +11,62 @@ scale-dependent selection correction. See _clusters.py for the model limits.
 """
 
 from _common import run_example
-from _clusters import joint_forecast
+from _clusters import (
+    analytic_catalogs, build_observable_layout, joint_covariance,
+    mean_prediction, package_archive, scale_mask,
+)
 
 
 def compute(threads=4):
     """Calculate CL+GC with the four two-point functions and counts."""
-    return joint_forecast(threads, n_probes=4)
+    (
+        lens,
+        source,
+        cluster,
+    ) = analytic_catalogs()
+    layout = build_observable_layout(lens=lens, source=source)
+    (
+        mask,
+        probe,
+        theta,
+        bins,
+    ) = scale_mask(
+        layout=layout,
+        lens=lens,
+        source=source,
+        cluster=cluster,
+    )
+    signal = mean_prediction(
+        threads=threads,
+        lens=lens,
+        source=source,
+        cluster=cluster,
+        layout=layout,
+        n_probes=4,
+    )
+    joint, settings = joint_covariance(
+        threads=threads,
+        lens=lens,
+        source=source,
+        cluster=cluster,
+        layout=layout,
+        mask=mask,
+        n_probes=4,
+    )
+    return package_archive(
+        lens=lens,
+        source=source,
+        cluster=cluster,
+        signal=signal,
+        joint=joint,
+        settings=settings,
+        mask=mask,
+        probe=probe,
+        theta=theta,
+        bins=bins,
+        n_probes=4,
+    )
 
 
 if __name__ == "__main__":
-    run_example(compute, __doc__)
+    run_example(compute=compute, description=__doc__)

@@ -35,26 +35,52 @@ sys.modules[f"{__name__}.covariance"] = covariance
 sys.modules[f"{__name__}.fisher"] = fisher
 
 __all__ = [
-    "raw", "covariance", "fisher", "analytic_nz",
-    "initialize", "set_omp_threads", "get_camb_cosmology",
+    "raw",
+    "covariance",
+    "fisher",
+    "analytic_nz",
+    "initialize",
+    "set_omp_threads",
+    "get_camb_cosmology",
 ]
 
 _CAMB_TABLE_KEYS = (
-    "log10k_2D", "z_2D", "lnP_linear", "lnP_nonlinear", "G",
-    "z_G", "z_1D", "chi", "omegan2", "lnP_linear_cb",
+    "log10k_2D",
+    "z_2D",
+    "lnP_linear",
+    "lnP_nonlinear",
+    "G",
+    "z_G",
+    "z_1D",
+    "chi",
+    "omegan2",
+    "lnP_linear_cb",
 )
 
 
-def _finite_dark_energy(value, name):
+def _finite_dark_energy(
+    value,  # candidate CPL parameter
+    name,  # parameter name used in validation errors
+):
     """Return a finite CPL parameter in CAMB's double precision."""
-    if isinstance(value, (bool, np.bool_, np.timedelta64)) or not isinstance(value, Real):
-        raise ValueError(f"{name}={value!r} must be a finite real number.")
+    if isinstance(value, (bool, np.bool_, np.timedelta64)) or not isinstance(
+        value, Real,
+    ):
+        raise ValueError(
+            f"{name}={value!r} is not a real CPL parameter. "
+            "Supply a finite real number."
+        )
     try:
         number = float(value)
     except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError(f"{name}={value!r} must be a finite real number.") from exc
+        raise ValueError(
+            f"{name}={value!r} cannot be represented as a finite double. "
+            "Supply a finite real number."
+        ) from exc
     if not math.isfinite(number):
-        raise ValueError(f"{name}={value!r} must be a finite real number.")
+        raise ValueError(
+            f"{name}={value!r} is not finite. Supply a finite real number."
+        )
     return number
 
 
@@ -78,11 +104,13 @@ def _check_camb_version(version):
         installed = Version(version)
     except (InvalidVersion, TypeError) as error:
         raise RuntimeError(
-            f"Invalid CAMB version {version!r}. Install camb>=1.5,<2."
+            f"CAMB version {version!r} is malformed. Install a release of "
+            "camb>=1.5,<2."
         ) from error
     if installed not in required:
         raise RuntimeError(
-            f"Unsupported CAMB version {version!r}. Install a release of camb>=1.5,<2."
+            f"CAMB version {version!r} is unsupported. Install a release of "
+            "camb>=1.5,<2."
         )
 
 
@@ -136,14 +164,34 @@ def get_camb_cosmology(
         w0pwa = _finite_dark_energy(w0pwa, "w0pwa")
     if w0pwa is None:
         w0pwa = w if wa is None else w + wa
-    elif wa is not None and not math.isclose(w0pwa, w + wa, abs_tol=1e-12, rel_tol=1e-12):
-        raise ValueError("w0pwa and wa must agree with w0pwa = w + wa")
+        if not math.isfinite(w0pwa):
+            raise ValueError(
+                f"w + wa={w0pwa!r} is not finite. Supply finite dark "
+                "energy parameters whose sum fits a native double."
+            )
+    elif wa is not None and not math.isclose(
+        w0pwa,
+        w + wa,
+        abs_tol=1e-12,
+        rel_tol=1e-12,
+    ):
+        raise ValueError(
+            f"w0pwa={w0pwa} conflicts with w + wa={w + wa}. "
+            "Supply values satisfying w0pwa = w + wa within 1e-12."
+        )
     try:
         import camb
         _check_camb_version(camb.__version__)
         values = _get_camb_tables(
-            omegam=omegam, omegab=omegab, H0=H0, ns=ns, As_1e9=As_1e9,
-            w=w, w0pwa=w0pwa, mnu=mnu, **options,
+            omegam=omegam,
+            omegab=omegab,
+            H0=H0,
+            ns=ns,
+            As_1e9=As_1e9,
+            w=w,
+            w0pwa=w0pwa,
+            mnu=mnu,
+            **options,
         )
     except ModuleNotFoundError as exc:
         if exc.name in ("camb", "packaging"):
@@ -155,4 +203,8 @@ def get_camb_cosmology(
         raise
     # strict=True reports a missing or extra table instead of silently
     # truncating the longer sequence at the last available pair.
-    return dict(zip(_CAMB_TABLE_KEYS, values, strict=True))
+    return dict(zip(
+        _CAMB_TABLE_KEYS,
+        values,
+        strict=True,
+    ))
