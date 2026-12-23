@@ -45,6 +45,7 @@ from cosmolike_notebook_utils.covariance.forecast import save_forecast
 from scipy.stats import chi2
 from scipy.special import spherical_jn
 
+from .common import write_text_atomic
 from .survey_reporting import load as load_survey_settings
 
 
@@ -1502,7 +1503,7 @@ def report(
 
     # Save the complete machine-readable result before formatting the human tables.
     text = json.dumps(result, indent=2, allow_nan=False)
-    (run / "convergence.json").write_text(text + "\n")
+    write_text_atomic(run / "convergence.json", text + "\n")
     targets = list(metrics["postprocessing"]["fom"])
     headings = [
         "profile",
@@ -1574,8 +1575,8 @@ def report(
         if "invalid" == swap["status"]:
             print(f"  Unavailable component comparison {name}    {swap['reason']}")
             markdown.append(f"- {name} unavailable because {swap['reason']}")
-    (run / "convergence.tsv").write_text("\n".join(tsv) + "\n")
-    (run / "convergence.md").write_text("\n".join(markdown) + "\n")
+    write_text_atomic(run / "convergence.tsv", "\n".join(tsv) + "\n")
+    write_text_atomic(run / "convergence.md", "\n".join(markdown) + "\n")
     return 0
 
 
@@ -1953,7 +1954,7 @@ def _save(
 ):
     """Write the numerical record as JSON. Refuse unsupported or nonfinite values."""
     text = json.dumps(record, indent=2, default=_encode, allow_nan=False)
-    path.write_text(text + "\n")
+    write_text_atomic(path, text + "\n")
 
 
 def _fingerprint(settings):
@@ -2927,12 +2928,12 @@ def compare(
         lines.append("\t".join(map(str, [
             boost, level, *values, "" if largest is None else 100 * largest, seconds[label],
         ])))
-    (run / "convergence.tsv").write_text("\n".join(lines) + "\n")
+    write_text_atomic(run / "convergence.tsv", "\n".join(lines) + "\n")
     table = ["| " + " | ".join(lines[0].split("\t")) + " |",
              "|" + " ---: |" * len(lines[0].split("\t"))]
     for line in lines[1:]:
         table.append("| " + " | ".join(line.split("\t")) + " |")
-    (run / "convergence.md").write_text("\n".join(table) + "\n")
+    write_text_atomic(run / "convergence.md", "\n".join(table) + "\n")
     if result["selected"] is None:
         print("  FAIL  Default missed the 1% limit. Higher settings need further refinement.")
         return 1

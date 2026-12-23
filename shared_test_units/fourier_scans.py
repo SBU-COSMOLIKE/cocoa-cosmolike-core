@@ -44,6 +44,7 @@ from cobaya.yaml import yaml_dump
 from scipy.stats import chi2
 from cosmolike_notebook_utils.covariance.kernels import footprint_area, limber_spectra, noise_powers
 
+from .common import write_text_atomic
 from .baseline_yamls import tests_path
 from .nonlimber_bias import native_projection_controls
 from .projection_suites import (
@@ -683,7 +684,7 @@ def _save_mean_scan(
         configuration=yaml_dump(inputs["info"]),
     )
     pending.replace(target)
-    (output_dir / "fourier_cap_scan.json").write_text(
+    write_text_atomic(output_dir / "fourier_cap_scan.json",
         json.dumps(report, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
     )
@@ -1321,8 +1322,8 @@ def _report(
         indent=2,
         allow_nan=False,
     )
-    json_path.write_text(json_text + "\n")
-    tsv_path.write_text("\n".join(lines) + "\n")
+    write_text_atomic(json_path, json_text + "\n")
+    write_text_atomic(tsv_path, "\n".join(lines) + "\n")
 
     # The receipt binds both output files to their exact bytes so a later
     # reuse check can reject a partial or manually edited scan.
@@ -1330,7 +1331,7 @@ def _report(
         "json_sha256": covariance_checks._hash(json_path),
         "tsv_sha256": covariance_checks._hash(tsv_path),
     }
-    receipt_path.write_text(json.dumps(output_receipt, indent=2) + "\n")
+    write_text_atomic(receipt_path, json.dumps(output_receipt, indent=2) + "\n")
 
     # Compare the production cutoff with each engine's high-cutoff result,
     # and compare engines at fixed cutoff against the SVD16 reference.

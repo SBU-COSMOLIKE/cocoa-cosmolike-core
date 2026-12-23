@@ -341,13 +341,18 @@
         --ranks "${MATRIX_RANKS}" --threads "${MATRIX_THREADS}" --directory "${RUN_DIR}" \
         || { covariance_finish 1; return 1; }
     fi
+    local MATRICES_STATUS=0
     covariance_step matrices mpi "${MATRIX_RANKS}" "${MATRIX_THREADS}" \
-      "${SCRIPT}" matrices --mpi --run "${RUN_DIR}" || FINAL_STATUS=1
-    if [ "${FINAL_STATUS}" = 0 ] && [ "${COVARIANCE_FOURIER_CAPS:-}" = 1 ]; then
+      "${SCRIPT}" matrices --mpi --run "${RUN_DIR}" || MATRICES_STATUS=1
+    if [ "${MATRICES_STATUS}" != 0 ]; then
+      covariance_finish 1
+      return $?
+    fi
+    if [ "${COVARIANCE_FOURIER_CAPS:-}" = 1 ]; then
       covariance_step fourier_caps mpi "${MATRIX_RANKS}" "${MATRIX_THREADS}" \
         "${SCRIPT}" fourier_caps --mpi --run "${RUN_DIR}" || FINAL_STATUS=1
     fi
-    if [ "${FINAL_STATUS}" != 0 ] || [ "${STOP_STAGE}" = 2 ]; then
+    if [ "${STOP_STAGE}" = 2 ]; then
       covariance_finish "${FINAL_STATUS}"
       return $?
     fi

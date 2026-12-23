@@ -3140,3 +3140,16 @@ def test_table1_cold_power_compatibility():
             driver._table1_comparison(wrong, post, archived)
         with pytest.raises(ValueError, match="cold-power"):
             driver._table1_comparison(base, dict(post, likelihood=wrong), archived)
+
+
+def test_interrupted_covariance_report_preserves_last_complete_text(tmp_path):
+    from shared_test_units.common import write_text_atomic
+
+    report = tmp_path / "convergence.tsv"
+    write_text_atomic(report, "first\n")
+    with pytest.raises(UnicodeEncodeError):
+        write_text_atomic(report, "second Δχ²\n", encoding="ascii")
+    assert report.read_text() == "first\n"
+    assert list(tmp_path.iterdir()) == [report]
+    write_text_atomic(report, "replacement Δχ²\n")
+    assert report.read_text() == "replacement Δχ²\n"

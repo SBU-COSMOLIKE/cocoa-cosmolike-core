@@ -44,6 +44,26 @@ import tempfile
 
 from .worker_process import RANK_CPUS, run_worker
 
+
+def write_text_atomic(path, text, encoding="utf-8"):
+    """Replace a completed report only after its new contents are on disk."""
+    path = Path(path)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=path.parent, prefix=f".{path.name}.", suffix=".tmp",
+            mode="w", encoding=encoding, delete=False,
+        ) as stream:
+            temporary = Path(stream.name)
+            stream.write(text)
+            stream.flush()
+        os.replace(temporary, path)
+    except BaseException:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+        raise
+
+
 # Cobaya writes its messages through Python's logging. Its INFO and WARNING
 # lines (module loaded, evaluation times, repeated parameter labels, external
 # priors not normalized) repeat on every MPI rank, so the tests keep only
