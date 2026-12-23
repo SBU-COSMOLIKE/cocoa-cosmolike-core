@@ -13,6 +13,7 @@ keywords = ["cosmology", "weak lensing", "galaxy clustering", "covariance"]
 classifiers = [
     "Intended Audience :: Science/Research",
     "Topic :: Scientific/Engineering :: Astronomy",
+    "License :: OSI Approved :: GNU Lesser General Public License v3 (LGPLv3)",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -40,6 +41,7 @@ wheel.packages = ["python/cosmolike_core"]
 # Wheel repair can add further libraries with their own requirements.
 wheel.license-files = [
     "LICENSE",
+    "COPYING",
     "cosmolike/3pcf/LICENSE.fastnc-TreeCorr.txt",
     "cosmolike/pk_1loop/LICENSE.cosmoprimo",
     "cosmolike/pk_1loop/LICENSE.velocileptors",

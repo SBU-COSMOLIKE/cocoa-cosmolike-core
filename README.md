@@ -53,7 +53,8 @@ cosmolike_core/
 ├── pyproject.toml             pip package settings
 ├── .readthedocs.yaml          Read the Docs build settings for docs/
 ├── STANDALONE.md              pip installation guide
-└── LICENSE                    license terms
+├── LICENSE                    GNU LGPLv3 license terms
+└── COPYING                    GNU GPLv3 base terms referenced by LGPLv3
 ```
 
 The folders form four groups:
