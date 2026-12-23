@@ -50,7 +50,8 @@ from collections.abc import Mapping
 import numpy as np
 
 from .kernels import (
-    _mass_grid, _two_halo_slope, angular_rule, correlation_pair_area, footprint_mask,
+    _check_pair_geometry, _noise_pair_area,
+    _mass_grid, _two_halo_slope, angular_rule, footprint_mask,
     limber_spectra,
     log_multipole_grid, non_gaussian_multipoles, _scale_source_legs,
 )
@@ -68,6 +69,35 @@ def _mirror_upper(matrix):
         matrix[end:, start:end] = matrix[start:end, end:].T
         row, col = np.triu_indices(end-start, k=1)
         matrix[start+col, start+row] = matrix[start+row, start+col]
+
+
+def _check_gaussian_keys(model):
+    """Reject misspelled Gaussian choices before interpreting any defaults."""
+    allowed = {
+        "nonlimber",
+        "nonlimber_lowrank_rank",
+        "rsd",
+        "ia",
+        "A1",
+        "A2",
+        "B_TA",
+    }
+    unknown = set(model) - allowed
+    if unknown:
+        raise ValueError(f"unknown Gaussian model choices: {sorted(unknown, key=str)}")
+
+
+def _check_ia_amplitudes(
+    model,   # none, NLA or TATT
+    name,    # A1, A2 or B_TA
+    values,  # supplied scalar or per-bin array
+):
+    if not np.any(0.0 != np.asarray(values, dtype=float)):
+        return
+    if "none" == model:
+        raise ValueError("nonzero IA amplitudes require gaussian.ia=NLA or TATT")
+    if "NLA" == model and "A1" != name:
+        raise ValueError("NLA permits A1 only. A2 and B_TA require TATT")
 
 
 def _survey_gaussian(
@@ -90,6 +120,7 @@ def _survey_gaussian(
     })
     if not isinstance(model, Mapping):
         raise ValueError("gaussian must be a mapping with nonlimber, rsd and ia")
+    _check_gaussian_keys(model)
     missing = {"rsd", "nonlimber", "ia"} - model.keys()
     if missing:
         raise ValueError(f"gaussian is missing {sorted(missing)}. "
@@ -114,8 +145,16 @@ def _survey_gaussian(
         raise ValueError("gaussian.nonlimber needs nonlimber_lmax>=2")
 
     rank = model.get("nonlimber_lowrank_rank", 0)
-    if isinstance(rank, bool) or not isinstance(rank, (int, np.integer)) or not 0 <= rank <= 16:
+    if (isinstance(rank, (bool, np.bool_))
+            or not isinstance(rank, (int, np.integer)) or not 0 <= rank <= 16):
         raise ValueError("gaussian.nonlimber_lowrank_rank must be an integer from 0 to 16")
+    for key in ("A1", "A2", "B_TA"):
+        if key in model:
+            _check_ia_amplitudes(
+                model=model["ia"],
+                name=key,
+                values=model[key],
+            )
     return model
 
 
@@ -973,6 +1012,14 @@ def _survey_covariance(
     if 2 > ell_max:
         raise ValueError("ell_max must be at least 2")
 
+    if "real" == space:
+        _check_pair_geometry(
+            area_sr=settings["area_sr"],
+            edges_rad=edges_rad,
+            mask_cl=settings.get("mask_cl"),
+            mask_pair_correlation=settings.get("mask_pair_correlation"),
+        )
+
     # Two multipole grids: the coarse non-Gaussian nodes through the first
     # one at or above ell_max, and every integer multipole 2..ell_max for
     # the Gaussian and mean-signal sums.
@@ -1119,37 +1166,14 @@ def _survey_covariance(
             nquad=settings["angle_nquad"],
         )
 
-        # pair_area [nbin] in sr^2: per angular bin, the number of galaxy
-        # pairs the footprint holds divided by the product of the two
-        # densities; the shape and shot noise of the Gaussian term divide by
-        # it. Two sources, one per branch:
-        if settings.get("mask_pair_correlation") is None:
-            # From the mask spectrum: the same kernels up to the mask
-            # cutoff mask_ell_max; the scalar w kernel, slot 3, weights the
-            # raw mask power in the pair-area integral.
-            mask_operator = interface.covariance_realspace_operator(
-                edges_rad=edges_rad,
-                ell_max=settings["mask_ell_max"],
-                nquad=settings["angle_nquad"],
-            )
-            pair_area = interface.covariance_mask_pair_area(
-                edges_rad=edges_rad,
-                mask_cl=mask,
-                area_sr=settings["area_sr"],
-                scalar_kernel=np.ascontiguousarray(mask_operator[3]),
-            )
-            del mask_operator
-        else:
-            # From the measured mask correlation w_W per bin (one number
-            # per angular bin, measured from pair counts), used directly.
-            # A mask spectrum from a pixelized map may not resolve holes
-            # smaller than its pixels (masked bright stars, for example),
-            # so the pair areas are not reconstructed from it here.
-            pair_area = correlation_pair_area(
-                area_sr=settings["area_sr"],
-                edges_rad=edges_rad,
-                correlation=settings["mask_pair_correlation"],
-            )
+        pair_area = _noise_pair_area(
+            interface=interface,
+            area_sr=settings["area_sr"],
+            edges_rad=edges_rad,
+            mask=mask,
+            nquad=settings["angle_nquad"],
+            correlation=settings.get("mask_pair_correlation"),
+        )
 
         # Dropping columns ell=0 and 1 aligns the kernels with ell = 2..ell_max.
         kernels = np.ascontiguousarray(operators[:, :, 2:])

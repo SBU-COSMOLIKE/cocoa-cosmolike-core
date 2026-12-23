@@ -43,18 +43,136 @@ CMB and cluster fields need separate models; increasing the galaxy-bin
 count is insufficient.
 """
 
+from collections.abc import Mapping
+from contextlib import suppress
+from dataclasses import asdict, is_dataclass
+import hashlib
 import json
+import os
 from pathlib import Path
+import tempfile
+from weakref import WeakKeyDictionary
 
 import numpy as np
 
 from ..camb_cosmology import get_camb_cosmology
 from .kernels import correlation_pair_area, footprint_area, noise_powers, refine_power_tables
 from .survey import (
-    _check_observable_field_types,
+    _check_gaussian_keys, _check_ia_amplitudes, _check_observable_field_types,
     observable_rows, realspace_covariance, fourier_covariance,
     has_oneloop_bias, _survey_gaussian, _fourier_bands,
 )
+
+
+# Keep one record per live project interface. The original interface
+# initializes the tables even when a different object assembles the matrix.
+_INITIALIZED = WeakKeyDictionary()
+
+
+def _remember_setup(
+    interface,  # native module used for initialization
+    setup,      # (project directory, installed inputs) or None to forget
+):
+    try:
+        if setup is None:
+            _INITIALIZED.pop(interface, None)
+        else:
+            _INITIALIZED[interface] = setup
+    except TypeError:
+        # Some lightweight interfaces cannot be referenced weakly.
+        return
+
+
+def _setting_value(value):
+    """Compare arrays and lists by value, without retaining mutable inputs."""
+    if is_dataclass(value):
+        value = asdict(value)
+    if isinstance(value, Mapping):
+        return {key: _setting_value(item) for key, item in value.items()}
+    if isinstance(value, (np.ndarray, np.generic)):
+        value = value.tolist()
+    if isinstance(value, (list, tuple)):
+        return tuple(_setting_value(item) for item in value)
+    return value
+
+
+def _installed_inputs(
+    project,   # absolute directory for the survey's redshift files
+    settings,  # forecast configuration
+    cluster,   # include fields used by the joint cluster initialization
+):
+    """Record only inputs that cannot be changed by compute_forecast."""
+    nlens = len(settings["lens_density_arcmin2"])
+    cosmology = dict(settings["cosmology"])
+    cosmology.pop("accuracy_record", None)
+    inputs = {
+        "nlens": nlens,
+        "nsource": len(settings["source_density_arcmin2"]),
+        "photoz_interpolation": settings.get("photoz_interpolation"),
+        "photoz_zmid": settings.get("photoz_zmid"),
+        "cosmology": cosmology,
+        "power_refinement": settings.get("power_refinement"),
+        "bias": settings.get("bias"),
+        "bias2": settings.get("bias2", np.zeros(nlens)),
+        "bias_s2": settings.get("bias_s2", np.zeros(nlens)),
+        "lens_photoz_stretch": settings.get("lens_photoz_stretch"),
+    }
+    files = ["lens_file", "source_file"]
+    if cluster:
+        files.append("cluster_file")
+        for key in (
+            "cluster_richness_edges",
+            "cluster_redshift_edges",
+            "cluster_mor",
+            "cluster_hmf_alpha_mode",
+            "cg_lens_bin",
+            "theta_edges_arcmin",
+        ):
+            inputs[key] = settings.get(key)
+    for key in files:
+        # A file can be overwritten in place without changing its name.
+        try:
+            path = (project / settings[key]).resolve()
+            inputs[key] = (path, hashlib.sha256(path.read_bytes()).digest())
+        except (KeyError, OSError, TypeError, ValueError) as error:
+            raise ValueError(
+                f"Cannot read {key}={settings.get(key)!r}. Restore the file "
+                "and run initialize_forecast again."
+            ) from error
+    return _setting_value(inputs)
+
+
+def _check_setup(
+    interface,  # original survey interface, before switching to a backend
+    settings,   # proposed settings for this covariance
+    *,
+    cluster=False,  # include the cluster catalog and mass relation
+):
+    try:
+        setup = _INITIALIZED.get(interface)
+    except TypeError:
+        return
+    if setup is None:
+        # Manual survey setup is also supported by the notebook bindings.
+        return
+    project, installed = setup
+    current = _installed_inputs(
+        project=project,
+        settings=settings,
+        cluster=cluster,
+    )
+    changed = []
+    for key, value in current.items():
+        # Only the localized shear operator Y binds its angular grid at setup.
+        if "theta_edges_arcmin" == key and not settings["cluster_ytransform"]:
+            continue
+        if key not in installed or installed[key] != value:
+            changed.append(key)
+    if changed:
+        raise ValueError(
+            f"Forecast inputs changed after setup ({', '.join(changed)}). "
+            "Run initialize_forecast again with the new settings."
+        )
 
 
 def gaussian_model(
@@ -114,22 +232,9 @@ def gaussian_model(
     # --- 1. THE SUPPLIED MAPPING: ONLY THE KNOWN KEYS ---
 
     # dict(gaussian) copies the caller's mapping, so nothing below writes
-    # into it; gaussian=None selects every default. set(choices)-allowed is
-    # the set of supplied keys outside the allowed ones, so a misspelled
-    # key such as nonLimber or a1 raises instead of being ignored.
+    # into it. Check supplied keys before applying the defaults.
     choices = {} if gaussian is None else dict(gaussian)
-    allowed = {
-        "nonlimber",
-        "nonlimber_lowrank_rank",
-        "rsd",
-        "ia",
-        "A1",
-        "A2",
-        "B_TA",
-    }
-    unknown = set(choices)-allowed
-    if unknown:
-        raise ValueError(f"unknown Gaussian model choices: {sorted(unknown)}")
+    _check_gaussian_keys(choices)
 
     # --- 2. THE THREE SWITCHES: NON-LIMBER, LENS RSD AND THE IA MODEL ---
 
@@ -153,7 +258,8 @@ def gaussian_model(
 
     if "nonlimber_lowrank_rank" in choices:
         rank = choices["nonlimber_lowrank_rank"]
-        if isinstance(rank, bool) or not isinstance(rank, (int, np.integer)) or not 0 <= rank <= 16:
+        if (isinstance(rank, (bool, np.bool_))
+                or not isinstance(rank, (int, np.integer)) or not 0 <= rank <= 16):
             raise ValueError("gaussian.nonlimber_lowrank_rank must be an integer from 0 to 16")
         if 0 < rank and not nonlimber:
             raise ValueError("gaussian.nonlimber_lowrank_rank requires gaussian.nonlimber=true")
@@ -189,10 +295,11 @@ def gaussian_model(
         # with zero amplitudes (set_gaussian_model), so a nonzero value would
         # switch IA on. NLA has no A2 or B_TA term, so a nonzero value there
         # would be dropped without notice.
-        if "none" == model and np.any(0 != values):
-            raise ValueError("nonzero IA amplitudes require gaussian.ia=NLA or TATT")
-        if "NLA" == model and "A1" != name and np.any(0 != values):
-            raise ValueError("NLA permits A1 only; A2 and B_TA require TATT")
+        _check_ia_amplitudes(
+            model=model,
+            name=name,
+            values=values,
+        )
         result[name] = values.tolist()
     return result
 
@@ -422,6 +529,13 @@ def initialize_forecast(
     # and set_ calls. IA starts as NLA with zero amplitudes and is replaced
     # by set_gaussian_model below. Bias model code 0 in each of the five
     # slots (b1, b2, bs2, b3, bmag) keeps one constant amplitude per lens bin.
+    project = project.resolve()
+    installed = _installed_inputs(
+        project=project,
+        settings=settings,
+        cluster="cluster_file" in settings,
+    )
+    _remember_setup(interface=interface, setup=None)
     interface.initial_setup()
     interface.init_accuracy_boost(
         accuracy_boost=settings["core_accuracyboost"],
@@ -507,6 +621,7 @@ def initialize_forecast(
     else:
         interface.set_nuisance_clustering_photoz(bias=lens_zero)
     interface.set_nuisance_shear_calib(M=source_zero)
+    _remember_setup(interface=interface, setup=(project, installed))
     return tables
 
 
@@ -638,6 +753,8 @@ def compute_forecast(
     if "fourier" == space:
         centers = _band_centers(settings)
 
+    _check_setup(interface=interface, settings=settings)
+
     # Reapply the core accuracy boost (the resolution of the C table
     # readers) and the Gaussian IA model on every calculation. The caller
     # must reinitialize when changing power_refinement; those input tables
@@ -717,6 +834,38 @@ def _json_array(value):
     raise TypeError(f"cannot save setting of type {type(value).__name__}")
 
 
+def _savez_atomic(
+    filename,  # destination path or caller-owned stream
+    **arrays,  # named arrays for the NumPy archive
+):
+    """Publish a file only after NumPy has closed its complete ZIP archive."""
+    if not isinstance(filename, (str, os.PathLike)):
+        np.savez(file=filename, **arrays)
+        return
+
+    target = Path(filename)
+    if not str(target).endswith(".npz"):
+        target = Path(str(target) + ".npz")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=target.parent,
+            prefix=f".{target.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as stream:
+            temporary = Path(stream.name)
+            np.savez(stream, **arrays)
+        os.replace(temporary, target)
+    except BaseException:
+        if temporary is not None:
+            with suppress(OSError):
+                temporary.unlink()
+        raise
+
+
 def save_forecast(
     result,  # dict returned by compute_forecast
     filename,  # output .npz path, outside the likelihood's data directory
@@ -765,8 +914,8 @@ def save_forecast(
                 "with the forecast result",
             )
         ssc_signal = result["signal"]
-    np.savez(
-        file=filename,
+    _savez_atomic(
+        filename=filename,
         gaussian=result["gaussian"],
         ssc=result["ssc"],
         cng=result["cng"],

@@ -2516,6 +2516,238 @@ def test_invalid_forecast_settings_stop_before_interface():
             )
 
 
+
+# The covariance is an estimate of physical variances before it is a matrix
+# for inversion. Scale cuts and the number of simulations matter here.
+
+
+def test_duplicate_observables_cannot_pass_an_invertibility_check():
+    from cosmolike_notebook_utils.covariance.precision import covariance_modes
+
+    rng = np.random.default_rng(seed=1)
+    for _ in range(24):
+        measurements = rng.normal(size=(12, 30))
+        measurements[7] = measurements[3]
+        assert not covariance_modes(np.cov(measurements))["positive_definite"]
+
+
+def test_sample_rank_is_checked_before_whitening():
+    """Fewer independent realizations than bins give a singular sample."""
+    from cosmolike_notebook_utils.covariance import precision
+
+    index = np.arange(60)
+    model = np.exp(-0.5*((index[:, None]-index)/3)**2) + 1.e-4*np.eye(60)
+    rng = np.random.default_rng(seed=1)
+    sample = np.cov(np.linalg.cholesky(model) @ rng.normal(size=(60, 30)))
+    result, diagnostics = precision.precision_expansion(
+        analytic=model,
+        sample=sample,
+        independent_count=30,
+    )
+    assert np.isfinite(result).all()
+    assert np.isfinite(diagnostics["estimated_residual_spectral_radius"])
+    split = precision.split_precision_expansion(
+        analytic=model,
+        sample_first=sample,
+        sample_second=sample,
+    )
+    assert np.isfinite(split).all()
+
+    # If B_m = M then the known covariance A vanishes exactly.
+    result, _ = precision.component_precision_expansion(
+        analytic=model,
+        component_model=model,
+        component_sample=sample,
+        independent_count=30,
+    )
+    assert np.isfinite(result).all()
+    with pytest.raises(ValueError, match="Known A covariance.*positive semidefinite"):
+        precision.component_precision_expansion(
+            analytic=model,
+            component_model=1.01*model,
+            component_sample=sample,
+            independent_count=30,
+        )
+
+
+def test_zero_variance_and_mixed_units():
+    from cosmolike_notebook_utils.covariance.precision import (
+        _check_positive_semidefinite,
+    )
+
+    for sample in (
+        np.zeros((2, 2)),
+        np.diag([0., 1.]),
+        np.array([[1.e-300, 1.], [1., 1.e300]]),
+    ):
+        _check_positive_semidefinite(matrix=sample, message="negative mode")
+    for sample in (
+        np.diag([-1.e-30, 1.]),
+        np.array([[0., 1.e-30], [1.e-30, 1.]]),
+        np.array([[1.e-300, 2.], [2., 1.e300]]),
+        np.array([[1.e-300, 1.e300], [1.e300, 1.]]),
+    ):
+        with pytest.raises(ValueError, match="negative mode"):
+            _check_positive_semidefinite(matrix=sample, message="negative mode")
+
+
+def test_partial_covariance_keeps_only_explicit_positive_variances(tmp_path):
+    from cosmolike_notebook_utils.covariance.likelihood import (
+        read_likelihood_covariance,
+    )
+
+    dataset = tmp_path / "sample.dataset"
+    dataset.write_text("cov_file = sample.txt\nmask_file = mask.txt\n")
+    (tmp_path / "sample.txt").write_text("0 0 5\n1 1 0\n")
+    mask = tmp_path / "mask.txt"
+    mask.write_text("0 1\n1 0\n2 0\n")
+    result = read_likelihood_covariance(dataset)
+    np.testing.assert_array_equal(np.diag(result["total"]), [5., 0., 0.])
+    mask.write_text("0 1\n1 1\n2 1\n")
+    with pytest.raises(ValueError, match="2 kept entries.*first index 1"):
+        read_likelihood_covariance(dataset)
+    # The requested leading block is complete even though the full file is not.
+    assert read_likelihood_covariance(dataset, size=1)["total"][0, 0] == 5.
+
+
+def test_forecast_archive_destination_and_failed_replace(tmp_path):
+    from io import BytesIO
+    from cosmolike_notebook_utils.covariance.forecast import _savez_atomic
+
+    target = tmp_path / "results" / "cov_v1.2"
+    original = np.eye(4)
+    _savez_atomic(filename=target, total=original)
+    saved = target.parent / "cov_v1.2.npz"
+    with np.load(saved, allow_pickle=False) as archive:
+        np.testing.assert_array_equal(archive["total"], original)
+
+    # A directory in place of a file makes the final rename fail. Neither
+    # the staging file nor a second .npz extension may survive the error.
+    directory = target.parent / "directory.npz"
+    directory.mkdir()
+    with pytest.raises(OSError):
+        _savez_atomic(filename=directory, total=original)
+    assert set(target.parent.iterdir()) == {saved, directory}
+    stream = BytesIO()
+    _savez_atomic(filename=stream, total=original)
+    stream.seek(0)
+    with np.load(stream, allow_pickle=False) as archive:
+        np.testing.assert_array_equal(archive["total"], original)
+
+
+def test_mask_geometry_and_pair_fraction():
+    """A cap has a finite diameter. An antipodal footprint need not fit it."""
+    from cosmolike_notebook_utils.covariance import kernels
+
+    area = 100.*(np.pi/180.)**2
+    diameter = 4.*np.arcsin(np.sqrt(area/(4.*np.pi)))
+    edges = np.array([0.01, diameter, np.pi])
+    with pytest.raises(ValueError, match="bin 1.*diameter"):
+        kernels._check_pair_geometry(area_sr=area, edges_rad=edges)
+    kernels._check_pair_geometry(area_sr=area, edges_rad=edges[[0, 2]])
+    kernels._check_pair_geometry(
+        area_sr=area,
+        edges_rad=edges,
+        mask_cl=np.array([area**2/(4.*np.pi)]),
+    )
+    kernels._check_pair_geometry(
+        area_sr=area,
+        edges_rad=edges,
+        mask_pair_correlation=[0.1, 0.1],
+    )
+    with pytest.raises(ValueError, match="1e-10"):
+        kernels.correlation_pair_area(
+            area_sr=area,
+            edges_rad=edges,
+            correlation=[1., 1.e-10],
+        )
+    # Both the preliminary dot product and the native result use this check.
+    for invalid in (0., -1., 1.e-10, np.nan, np.inf):
+        with pytest.raises(ValueError, match="bin 1.*fraction"):
+            kernels._check_pair_area(
+                area=[1., invalid],
+                unmasked=np.ones(2),
+            )
+
+
+def test_initialization_inputs_are_independent_of_the_callers_arrays(tmp_path):
+    """Changing a file in place, or editing a list, must invalidate the setup."""
+    from types import SimpleNamespace
+    from cosmolike_notebook_utils.covariance import forecast
+
+    class Interface:
+        pass
+
+    interface = Interface()
+    for name in ("lens.nz", "source.nz", "cluster.nz"):
+        (tmp_path / name).write_text("0.5 1.0\n")
+    settings = dict(
+        lens_file="lens.nz",
+        source_file="source.nz",
+        cluster_file="cluster.nz",
+        lens_density_arcmin2=[1.0],
+        source_density_arcmin2=[1.0],
+        sigma_e_component=[0.3],
+        cosmology={"mnu": 0., "omegam": 0.3},
+        power_refinement=2,
+        bias=np.array([1.]),
+        cluster_ytransform=True,
+        theta_edges_arcmin=[2., 4.],
+        cg_lens_bin=[0],
+    )
+    snapshot = forecast._installed_inputs(
+        project=tmp_path,
+        settings=settings,
+        cluster=True,
+    )
+    for unsupported in (None, SimpleNamespace(), {}, object()):
+        forecast._remember_setup(interface=unsupported, setup=(tmp_path, snapshot))
+        forecast._check_setup(interface=unsupported, settings=settings)
+        forecast._remember_setup(interface=unsupported, setup=None)
+    forecast._remember_setup(interface=interface, setup=(tmp_path, snapshot))
+
+    # Noise, accuracy records and area are read afresh at assembly.
+    settings["source_density_arcmin2"][0] = 2.
+    settings["cosmology"]["accuracy_record"] = {"AccuracyBoost": 1.}
+    settings.update(area_deg2=1000., bias2=[0.], bias_s2=[0.])
+    forecast._check_setup(interface=interface, settings=settings, cluster=True)
+    settings["theta_edges_arcmin"][0] = 1.
+    with pytest.raises(ValueError, match="theta_edges_arcmin"):
+        forecast._check_setup(interface=interface, settings=settings, cluster=True)
+    settings["cluster_ytransform"] = False
+    forecast._check_setup(interface=interface, settings=settings, cluster=True)
+    settings["cg_lens_bin"][0] = -1
+    with pytest.raises(ValueError, match="cg_lens_bin"):
+        forecast._check_setup(interface=interface, settings=settings, cluster=True)
+    forecast._check_setup(interface=interface, settings=settings)
+    settings["bias"][0] = 3.
+    with pytest.raises(ValueError, match="bias.*initialize_forecast"):
+        forecast._check_setup(interface=interface, settings=settings)
+    settings["bias"][0] = 1.
+    (tmp_path / "lens.nz").write_text("0.7 1.0\n")
+    with pytest.raises(ValueError, match="lens_file"):
+        forecast._check_setup(interface=interface, settings=settings)
+    forecast._remember_setup(interface=interface, setup=None)
+    forecast._check_setup(interface=interface, settings=settings)
+
+
+@pytest.mark.parametrize("choice, message", [
+    ({"nonlimber_lowrnk_rank": 5}, "nonlimber_lowrnk_rank"),
+    ({"nonlimber_lowrank_rank": np.bool_(False)}, "integer"),
+    ({"A1": 1.}, "nonzero IA"),
+    ({"ia": "NLA", "B_TA": [0., 1.]}, "NLA permits"),
+    ({"A2": [0., 0.]}, "gaussian.A2"),
+])
+def test_cluster_gaussian_settings_fail_before_the_native_call(choice, message):
+    from cosmolike_notebook_utils.covariance import forecast_cluster
+
+    model = dict(nonlimber=False, rsd=False, ia="none")
+    model.update(choice)
+    settings = dict(gaussian=model, source_density_arcmin2=[1.])
+    with pytest.raises(ValueError, match=message):
+        forecast_cluster.compute_forecast(interface=None, settings=settings)
+
+
 def test_covariance_plots_preserve_extreme_scales():
     """Normalizing two variances must not form their overflowing product."""
     import matplotlib.pyplot as plt

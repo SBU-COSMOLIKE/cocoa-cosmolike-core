@@ -108,6 +108,71 @@ def _restore_precision(
     return 0.5 * (result + result.T)
 
 
+def _scaled_eigenvalues(
+    matrix,   # covariance or difference of covariance components
+    inv_std,  # inverse rms of the quantities used to set the scale
+    message,  # diagnostic naming the component
+):
+    """Scale each axis separately to keep small and large variances comparable."""
+    with np.errstate(over="ignore", invalid="ignore"):
+        scaled = (matrix * inv_std[:, None]) * inv_std[None, :]
+    if not np.isfinite(scaled).all():
+        raise ValueError(message)
+    # The products can round differently on the two sides of the diagonal.
+    symmetric = 0.5 * scaled + 0.5 * scaled.T
+    return np.linalg.eigvalsh(symmetric)
+
+
+def _check_positive_semidefinite(
+    matrix,   # unwhitened covariance, possibly of lower rank than the model
+    message,  # diagnostic naming the component
+):
+    """Allow zero modes in a sample covariance before applying the model inverse."""
+    diagonal = np.diag(matrix)
+    if np.any(0.0 > diagonal):
+        raise ValueError(message)
+    zero = 0.0 == diagonal
+    if np.any(zero):
+        # Cauchy-Schwarz forces every entry in a zero-variance row to vanish.
+        if np.any(0.0 != matrix[zero, :]) or np.any(0.0 != matrix[:, zero]):
+            raise ValueError(message)
+        if np.all(zero):
+            return
+        matrix = matrix[np.ix_(~zero, ~zero)]
+        diagonal = diagonal[~zero]
+    modes = _scaled_eigenvalues(
+        matrix=matrix,
+        inv_std=1.0 / np.sqrt(diagonal),
+        message=message,
+    )
+    tolerance = len(modes) * np.finfo(np.float64).eps * modes[-1]
+    if -tolerance > modes[0]:
+        raise ValueError(message)
+
+
+def _check_known_component(
+    model,     # positive definite M = A + B_m
+    baseline,  # modeled component B_m
+):
+    # A can vanish exactly. Use M to scale the subtraction and its rounding
+    # error, even when the variances of A would be too small to divide by.
+    message = "Known A covariance must be positive semidefinite."
+    inv_std = 1.0 / np.sqrt(np.diag(model))
+    model_modes = _scaled_eigenvalues(
+        matrix=model,
+        inv_std=inv_std,
+        message=message,
+    )
+    modes = _scaled_eigenvalues(
+        matrix=model - baseline,
+        inv_std=inv_std,
+        message=message,
+    )
+    tolerance = len(modes) * np.finfo(np.float64).eps * model_modes[-1]
+    if -tolerance > modes[0]:
+        raise ValueError(message)
+
+
 def precision_expansion(
     analytic,  # positive definite joint model covariance, fixed independently
     sample,  # unbiased full sample covariance from independent realizations
@@ -159,12 +224,14 @@ def precision_expansion(
         raise ValueError("Wishart correction requires an integer independent count >2.")
     if isinstance(order, (bool, np.bool_)) or order not in (1, 2):
         raise ValueError("Precision expansion order must be 1 or 2.")
+    _check_positive_semidefinite(
+        matrix=measured,
+        message="Sample covariance has a negative mode. Check its construction.",
+    )
     factor = np.linalg.cholesky(model)
     normalized = whiten_covariance(covariance=measured, factor=factor)
+    # The residual diagnostic still measures the whitened matrix.
     eigenvalues = np.linalg.eigvalsh(normalized)
-    tolerance = 128.0 * np.finfo(np.float64).eps * np.max(np.abs(eigenvalues))
-    if eigenvalues[0] < -tolerance:
-        raise ValueError("Sample covariance has a negative mode; check its construction.")
     identity = np.eye(model.shape[0])
     polynomial = 2.0 * identity - normalized
     if 2 == order:
@@ -224,21 +291,14 @@ def split_precision_expansion(
                 f"{name} sample covariance has shape {sample.shape}. "
                 f"The analytic covariance requires {model.shape}."
             )
+        _check_positive_semidefinite(
+            matrix=sample,
+            message=f"{name} sample covariance has a negative mode. "
+                    "Check its construction.",
+        )
     factor = np.linalg.cholesky(model)
     first = whiten_covariance(covariance=first, factor=factor)
     second = whiten_covariance(covariance=second, factor=factor)
-    # Each group must be a covariance even though neither needs inversion.
-    # Use the same scale-relative roundoff allowance as the Wishart route;
-    # a zero eigenvalue is permitted for a finite independent sample set.
-    for name, normalized in (("First", first), ("Second", second)):
-        eigenvalues = np.linalg.eigvalsh(normalized)
-        scale = np.max(np.abs(eigenvalues))
-        tolerance = 128.0 * np.finfo(np.float64).eps * scale
-        if eigenvalues[0] < -tolerance:
-            raise ValueError(
-                f"{name} sample covariance has a negative mode; "
-                "check its construction.",
-            )
     average = 0.5 * (first + second)
     quadratic = 0.5 * (first @ second + second @ first)
     polynomial = 3.0 * np.eye(model.shape[0]) - 3.0 * average + quadratic
@@ -306,22 +366,19 @@ def component_precision_expansion(
         raise ValueError("Precision expansion order must be 1 or 2.")
     if baseline.shape != model.shape or measured.shape != model.shape:
         raise ValueError("Every covariance component must have the M shape.")
+    _check_positive_semidefinite(
+        matrix=baseline,
+        message="Modeled B covariance must be positive semidefinite.",
+    )
+    _check_positive_semidefinite(
+        matrix=measured,
+        message="Sample B covariance must be positive semidefinite.",
+    )
+    _check_known_component(model=model, baseline=baseline)
     factor = np.linalg.cholesky(model)
     baseline = whiten_covariance(covariance=baseline, factor=factor)
     measured = whiten_covariance(covariance=measured, factor=factor)
     identity = np.eye(model.shape[0])
-    # The known component may have zero modes. Test in dimensionless model
-    # units so rounding a zero mode does not depend on mixed observable units.
-    for name, matrix in (
-        ("Modeled B covariance", baseline),
-        ("Known A covariance", identity - baseline),
-        ("Sample B covariance", measured),
-    ):
-        eigenvalues = np.linalg.eigvalsh(matrix)
-        scale = max(1.0, float(np.max(np.abs(eigenvalues))))
-        tolerance = 128.0 * np.finfo(np.float64).eps * scale
-        if eigenvalues[0] < -tolerance:
-            raise ValueError(f"{name} must be positive semidefinite.")
     residual = measured - baseline
     polynomial = identity - residual
     if 2 == order:
@@ -415,8 +472,12 @@ def covariance_modes(matrix):
         # very large variances cannot underflow or overflow before its root.
         deviation = np.sqrt(diagonal)
         correlation = (values/deviation[:, None])/deviation[None, :]
+        correlation = 0.5 * (correlation + correlation.T)
         correlation_eigenvalues = np.linalg.eigvalsh(a=correlation)
-        positive_definite = bool(0.0 < correlation_eigenvalues[0])
+        # A duplicated row can give a positive eigenvalue of rounding size.
+        tolerance = len(correlation_eigenvalues) * np.finfo(np.float64).eps
+        threshold = tolerance * correlation_eigenvalues[-1]
+        positive_definite = bool(threshold < correlation_eigenvalues[0])
     return {
         "minimum_diagonal": float(np.min(diagonal)),
         "positive_diagonal": bool(np.all(0.0 < diagonal)),

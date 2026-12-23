@@ -189,9 +189,19 @@ def read_likelihood_covariance(
     # text file keep the zero they were given above.
     total[first, second] = values
     total[second, first] = values
+    # A masked-out localized shear bin can have exactly zero variance.
+    # A missing diagonal on a kept bin would instead corrupt the likelihood.
+    kept = mask_table[:size, 1].astype(bool)
+    invalid = np.flatnonzero(kept & (0.0 >= np.diag(total)))
+    if invalid.size:
+        raise ValueError(
+            f"{covariance_path} has {invalid.size} kept entries with missing "
+            f"or nonpositive variance, first index {invalid[0]}. "
+            "Check the covariance file and its scale-cut mask."
+        )
     return {
         "total": total,
-        "mask": mask_table[:size, 1].astype(bool),
+        "mask": kept,
         "file_size": file_size,
         "dataset": str(dataset),
         "covariance_file": str(covariance_path),

@@ -70,9 +70,15 @@ import time
 
 import numpy as np
 
-from .forecast import _json_array, _theta_edges
+from .forecast import (
+    _check_setup,
+    _json_array,
+    _savez_atomic,
+    _theta_edges,
+    gaussian_model,
+)
 from .kernels import (
-    cap_mask, correlation_pair_area, footprint_area, footprint_mask,
+    _check_pair_geometry, _noise_pair_area, cap_mask, footprint_area, footprint_mask,
     limber_spectra, noise_powers, non_gaussian_multipoles, observed_spectra,
     _scale_source_legs,
 )
@@ -1473,6 +1479,11 @@ def compute_forecast(
     # --- 0. Resolved settings, model limits and input checks ---
 
     model = _survey_gaussian(settings, mass_order="halo_mass_nquad")
+    if "source_density_arcmin2" in settings:
+        gaussian_model(
+            gaussian=model,
+            nsource=len(settings["source_density_arcmin2"]),
+        )
     if 0 != model.get("nonlimber_lowrank_rank", 0):
         raise ValueError("Joint cluster covariance requires FKEM for galaxy clustering")
     gaussian_order = settings.get("limber_nquad", settings["radial_nquad"])
@@ -1566,6 +1577,17 @@ def compute_forecast(
     # numpy boolean is not an instance of Python's bool.
     if not isinstance(settings['cluster_ytransform'], (bool, np.bool_)):
         raise ValueError("cluster_ytransform must be True or False")
+    _check_pair_geometry(
+        area_sr=resolved["area_sr"],
+        edges_rad=resolved["edges_rad"],
+        mask_cl=settings.get("mask_cl"),
+        mask_pair_correlation=settings.get("mask_pair_correlation"),
+    )
+    _check_setup(
+        interface=interface,
+        settings=settings,
+        cluster=True,
+    )
     operator = None
     if settings['cluster_ytransform']:
         operator = np.ascontiguousarray(
@@ -1702,31 +1724,14 @@ def compute_forecast(
         ell_max=settings['mask_ell_max'],
         mask_cl=settings.get('mask_cl'),
     )
-    if settings.get('mask_pair_correlation') is None:
-        mask_operator = interface.covariance_realspace_operator(
-            edges_rad=resolved['edges_rad'],
-            ell_max=settings['mask_ell_max'],
-            nquad=settings['angle_nquad'],
-        )
-        # Pair areas use the spin-0 bin kernel, probe 3 (w(theta)).
-        pair_area = interface.covariance_mask_pair_area(
-            mask_cl=mask,
-            area_sr=resolved['area_sr'],
-            edges_rad=resolved['edges_rad'],
-            scalar_kernel=np.ascontiguousarray(mask_operator[3]),
-        )
-        del mask_operator
-    else:
-        # The measured mask correlation w_W per bin gives the pair areas
-        # directly, and the spectrum-based calculation above is not run.
-        # A mask spectrum truncated at mask_ell_max need not resolve holes
-        # smaller than its resolution, and its reconstructed areas may not
-        # be positive in every bin.
-        pair_area = correlation_pair_area(
-            area_sr=resolved['area_sr'],
-            edges_rad=resolved['edges_rad'],
-            correlation=settings['mask_pair_correlation'],
-        )
+    pair_area = _noise_pair_area(
+        interface=interface,
+        area_sr=resolved["area_sr"],
+        edges_rad=resolved["edges_rad"],
+        mask=mask,
+        nquad=settings["angle_nquad"],
+        correlation=settings.get("mask_pair_correlation"),
+    )
 
     def project_means(observed):
         """Project every row's observed spectrum with its probe's bin kernel.
@@ -2105,4 +2110,4 @@ def save_forecast(
         allow_nan=False,
     )
     arrays['stages_json'] = json.dumps(result['stages_s'], allow_nan=False)
-    np.savez(file=filename, **arrays)
+    _savez_atomic(filename=filename, **arrays)

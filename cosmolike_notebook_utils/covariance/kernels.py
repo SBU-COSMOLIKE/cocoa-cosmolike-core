@@ -746,6 +746,95 @@ def footprint_mask(
     return result
 
 
+_MIN_PAIR_FRACTION = 1.e-10
+
+
+def _check_pair_geometry(
+    area_sr,                     # footprint solid angle, sr
+    edges_rad,                   # angular bin boundaries, rad
+    mask_cl=None,                # supplied spectrum, before cap substitution
+    mask_pair_correlation=None,  # measured fraction per bin, if available
+):
+    """Reject bins outside the assumed cap before projecting their spectra."""
+    if not np.isfinite(area_sr) or not 0.0 < area_sr <= 4.0*np.pi:
+        raise ValueError("area_sr must be finite and inside (0,4*pi]")
+    # A supplied footprint can be disconnected, with very distant pairs.
+    if mask_cl is not None or mask_pair_correlation is not None:
+        return
+    diameter = 4.0 * np.arcsin(np.sqrt(min(area_sr / (4.0*np.pi), 1.0)))
+    # A bin straddling the diameter still contains some pairs.
+    empty = np.flatnonzero(edges_rad[:-1] >= diameter)
+    if empty.size:
+        index = empty[0]
+        raise ValueError(
+            f"Angular bin {index} starts at {edges_rad[index]:.8g} rad, "
+            f"outside the spherical cap diameter {diameter:.8g} rad. "
+            "Reduce the angular range or supply the measured mask."
+        )
+
+
+def _check_pair_area(
+    area,      # ordered pair area in each angular bin, sr^2
+    unmasked,  # area for a complete annulus around every first point, sr^2
+):
+    values = np.asarray(area).ravel()
+    if values.shape != unmasked.shape:
+        raise ValueError("The mask must give one pair area per angular bin.")
+    invalid = np.flatnonzero(
+        ~np.isfinite(values) | (values <= _MIN_PAIR_FRACTION * unmasked)
+    )
+    if invalid.size:
+        index = invalid[0]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            fraction = values[index] / unmasked[index]
+        raise ValueError(
+            f"Mask bin {index} has pair fraction {fraction:.8g}. "
+            "Require more than 1e-10 of the unmasked annulus. "
+            "Check the footprint, angular bins and mask resolution."
+        )
+
+
+def _noise_pair_area(
+    interface,    # native covariance calculations
+    area_sr,      # survey area in sr
+    edges_rad,    # angular edges in rad
+    mask,         # raw spectrum, including its monopole
+    nquad,        # angular quadrature order
+    correlation=None,  # optional measured fractions in the same angular bins
+):
+    """Compute the areas used in the pure shape and shot noise terms."""
+    if correlation is not None:
+        return correlation_pair_area(
+            area_sr=area_sr,
+            edges_rad=edges_rad,
+            correlation=correlation,
+        )
+
+    # Probe 3 is the scalar w(theta) operator, including multipoles 0 and 1.
+    operators = interface.covariance_realspace_operator(
+        edges_rad=edges_rad,
+        ell_max=len(mask)-1,
+        nquad=nquad,
+    )
+    kernel = np.ascontiguousarray(operators[3])
+    # Check cancellation before the Cocoa C routine, which stops on a
+    # vanishing area. Use the native result for the covariance as before.
+    low, high = edges_rad[:-1], edges_rad[1:]
+    width = 2.0 * np.sin(0.5*(high + low)) * np.sin(0.5*(high - low))
+    unmasked = 2.0 * np.pi * area_sr * width
+    with np.errstate(over="ignore", invalid="ignore"):
+        estimate = 8.0 * np.pi**2 * width * (kernel @ mask)
+    _check_pair_area(area=estimate, unmasked=unmasked)
+    area = interface.covariance_mask_pair_area(
+        mask_cl=mask,
+        area_sr=area_sr,
+        edges_rad=edges_rad,
+        scalar_kernel=kernel,
+    )
+    _check_pair_area(area=area, unmasked=unmasked)
+    return area
+
+
 def correlation_pair_area(
     area_sr,  # footprint area in steradians
     edges_rad,  # [nbin+1] increasing angular bin edges in radians
@@ -808,9 +897,9 @@ def correlation_pair_area(
             or 0.0 > edges[0] or edges[-1] > np.pi):
         raise ValueError("edges_rad must be finite increasing edges in [0,pi]")
     if (correlation.shape != (len(edges)-1,)
-            or not np.all(np.isfinite(correlation)) or np.any(0.0 >= correlation)):
+            or not np.all(np.isfinite(correlation)) or np.any(_MIN_PAIR_FRACTION >= correlation)):
         raise ValueError(
-            "mask_pair_correlation needs one finite positive w_W per angular bin",
+            "mask_pair_correlation needs one finite positive w_W above 1e-10 per angular bin",
         )
     # cos(a)-cos(b) = 2 sin((a+b)/2) sin((b-a)/2), without the cancellation
     # of the direct difference in arcminute bins: there both cosines are
@@ -1390,6 +1479,7 @@ def shear_gaussian(
         stop=ell_max+1,
         dtype=float,
     )
+    _check_pair_geometry(area_sr=area, edges_rad=edges)
     edges = np.ascontiguousarray(edges)
     snapshot = limber_spectra(
         interface=interface,
@@ -1422,16 +1512,12 @@ def shear_gaussian(
         nquad=angle_nquad,
     )
     mask = cap_mask(area_sr=area, ell_max=mask_ell_max)
-    mask_operator = interface.covariance_realspace_operator(
-        edges_rad=edges,
-        ell_max=mask_ell_max,
-        nquad=angle_nquad,
-    )
-    pair_area = interface.covariance_mask_pair_area(
-        edges_rad=edges,
-        mask_cl=mask,
+    pair_area = _noise_pair_area(
+        interface=interface,
         area_sr=area,
-        scalar_kernel=np.ascontiguousarray(mask_operator[3]),
+        edges_rad=edges,
+        mask=mask,
+        nquad=angle_nquad,
     )
 
     # --- 3. THE xi+ AND xi- BLOCKS AND THEIR CROSS BLOCK ---
