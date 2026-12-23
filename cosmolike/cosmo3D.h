@@ -69,11 +69,15 @@ double a_chi(const double io_chi);
 // it after every refill of the table
 void set_chi_bucket_index(void);
 
-// The two-point and three-point setters share the same growth-rate row.
+// Growth rate f = d ln D/d ln a at node i of the growth table, with
+// G = D/a, from a five-point stencil of G (see cosmo3D.c). set_growth
+// (cosmo3D_interface.cpp) and threepcf_core_set_growth (3pcf/threepcf.c)
+// both fill row 2 of cosmology.G with it, so both store the same f.
+// GROWTH_STENCIL_WIDTH is the window size and the smallest table size.
 enum { GROWTH_STENCIL_WIDTH = 5 };
 double growth_rate_stencil_node(
-    const double* zgrid, // increasing redshifts [n]
-    const double* ggrid, // positive G = D/a [n]
+    const double* zgrid, // strictly increasing redshifts [n]
+    const double* ggrid, // finite G = D/a > 0 [n]
     const int n,         // at least five grid nodes
     const int i          // node at which to evaluate f
   );

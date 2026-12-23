@@ -1511,6 +1511,11 @@ void reset_threepcf_core_bridge(void)
 // cosmolike_next_tag). A likelihood that fills the structs through the
 // C++ interface does not call them.
 //
+// The growth installer also fills the growth-rate row f with
+// growth_rate_stencil_node (cosmo3D.c), the stencil of the C++
+// set_growth, so either setter leaves the same table. Both refill when a
+// stored rate is not finite, even when z and G match.
+//
 // Deliberate differences, each tied to machinery the bridge never reads:
 //   - set_source_sample runs no nz_source_photoz warm-up
 //     (redshift_spline.c);
@@ -1617,10 +1622,11 @@ void threepcf_core_set_distances(
   }
 }
 
-// set_growth equivalent: G(z) with D = G * a on its redshift grid.
+// set_growth equivalent: G(z) with D = G * a on its redshift grid, and
+// the growth rate f = d ln D/d ln a in row 2 from the same stencil.
 void threepcf_core_set_growth(
   const double* z, // redshift grid [n], at least five nodes
-  const double* G, // growth G at z, D = G * a [n]
+  const double* G, // finite growth G > 0 at z, D = G * a [n]
   const int n // node count
 )
 {
@@ -1666,7 +1672,10 @@ void threepcf_core_set_growth(
       cosmology.G[1][i] = G[i];
     }
 
-    // Each derivative needs its neighbors in the completed growth table.
+    // Row 2: the growth rate f at every node, from the five-point stencil
+    // of set_growth (growth_rate_stencil_node, cosmo3D.c). Node i reads
+    // four other nodes, so this second serial loop starts only after the
+    // loop above has installed every z and G.
     for (int i=0; i<n; i++) {
       cosmology.G[2][i] =
           growth_rate_stencil_node(cosmology.G[0], cosmology.G[1], n, i);

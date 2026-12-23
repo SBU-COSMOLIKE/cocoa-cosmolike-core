@@ -318,15 +318,17 @@ double threepcf_core_variance_snapshot(
 void reset_threepcf_core_bridge(void);
 
 // ---------------------------------------------------------------------------
-// Core struct installers. They fill exactly the struct fields the bridge
+// Core struct installers. They fill the struct fields the bridge
 // reads, so the three-point model can be built from plain arrays without
 // the C++ physics setters. A likelihood that fills
 // the structs through the C++ interface does not call them.
 //
 // They keep the originals' units, fdiff change detection and cache-key
-// bumps (using cosmolike_next_tag for C-side updates). The .c file
-// lists the deliberate differences: no chi bucket index, no growth-rate
-// row, no n(z) spline warm-up. The bridge never reads any of them.
+// bumps (using cosmolike_next_tag for C-side updates). The growth
+// installer also fills the growth-rate row, with the stencil of
+// set_growth. The .c file lists the deliberate differences (no n(z)
+// spline warm-up, serial fill loops), each tied to machinery the bridge
+// never reads.
 // ---------------------------------------------------------------------------
 
 // set_cosmological_parameters equivalent: Omega_m (massive neutrinos
@@ -345,10 +347,12 @@ void threepcf_core_set_distances(
   int n              // node count
 );
 
-// set_growth equivalent: G(z) with D = G * a on its redshift grid.
+// set_growth equivalent: G(z) with D = G * a on its redshift grid. Row 2
+// of cosmology.G, the growth rate f = d ln D/d ln a, comes from the same
+// five-point stencil as set_growth (growth_rate_stencil_node, cosmo3D.h).
 void threepcf_core_set_growth(
   const double* z, // redshift grid [n], at least five nodes
-  const double* G, // growth G at z, D = G * a [n]
+  const double* G, // finite growth G > 0 at z, D = G * a [n]
   int n            // node count
 );
 

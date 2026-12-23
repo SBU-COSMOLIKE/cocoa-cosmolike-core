@@ -2046,9 +2046,10 @@ enum { LIMBER_ELL_BLOCK = 256 };
 //
 // First precompute the spectrum and complete field windows. This hoists
 // power-spectrum reads and RSD evaluations out of the field-pair loop.
-// Then integrate pairs in groups of two. The two SIMD lanes accumulate
-// two different spectra, each in increasing radial-node order. Threads
-// own different (ell, pair-group) outputs; there is no cross-thread sum.
+// Then integrate pairs in groups of four. The four SIMD lanes of a v4d
+// accumulate four different spectra, one spectrum per lane, each in
+// increasing radial-node order. Threads own different (ell, pair-group)
+// outputs; there is no cross-thread sum.
 //
 // The complete windows multiply the base windows by angular factors:
 //

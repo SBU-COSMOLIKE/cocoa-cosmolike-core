@@ -307,13 +307,16 @@ void set_distances(
 // ---------------------------------------------------------------------------
 // Install the growth table G(z) from Cobaya (D = G * a).
 //
-// When the size or any entry changed (fdiff scan): writes cosmology.G
-// (row 0 = z, row 1 = G, row 2 = the growth rate f at each node, from a
-// five-point stencil of G; see the fill below) and Ntable.G_nz.
+// When the size or any entry changed (fdiff scan), or a stored growth rate
+// is not finite: writes cosmology.G (row 0 = z, row 1 = G, row 2 = the
+// growth rate f at each node, from a five-point stencil of G; see the fill
+// below) and Ntable.G_nz. The rate test lets a later call repair a table
+// whose row 2 is not finite even when z and G match.
 //
 // It precomputes the direct-index segment metadata (consumed by
 // f_growth/growfac and friends), checks finiteness before the fill, and
-// bumps cosmology.random. Unchanged input leaves the cache key alone.
+// bumps cosmology.random. Unchanged input with a finite rate row leaves
+// the cache key alone.
 //
 // Validation, each failure critical() + exit(1): equal input sizes; at
 // least five nodes (the stencil's width); every z and G finite and every
@@ -423,10 +426,10 @@ void set_growth(
     // so at the nodes its error shrinks like dz^4. What remains is the
     // linear read of f between nodes, f''*dz^2/8.
     //
-    // Above z = 3 the remaining error comes from the G values
+    // Where CAMB's transfer redshifts are sparse (at high redshift in the
+    // likelihoods), the remaining error comes from the G values
     // themselves (the likelihoods sample them from cobaya's spline
-    // through CAMB's 35 transfer redshifts on [3, 50)), not from the
-    // stencil.
+    // through those redshifts), not from the stencil.
     //
     // The stencil: node i uses the five nodes around it. Near the two
     // ends of the table the window slides inward (it starts at node 0
@@ -438,15 +441,16 @@ void set_growth(
     // stencil (G[i-2] - 8 G[i-1] + 8 G[i+1] - G[i+2]) / (12 dz).
     //
     // Unlike the textbook formula, it stays fourth order when the window
-    // straddles the junction of two uniform blocks with different spacing
-    // (z = 3 in the likelihoods' grids, where dz jumps from 0.003 to 0.094).
+    // straddles the junction of two uniform blocks with different spacing,
+    // wherever the supplied grid places that junction.
     //
     // Filled here, in the setter, and never lazily inside the readers:
     // the readers run inside OpenMP loops, where a fill triggered on
     // first use would race between threads.
     // -----------------------------------------------------------------
-    // stencil_width (= 5, declared at the top of this function) is the
-    // number of nodes in the stencil window.
+    // growth_rate_stencil_node (cosmo3D.c) evaluates the stencil at one
+    // node. threepcf_core_set_growth (3pcf/threepcf.c) calls it too, so
+    // both setters write the same row 2.
     // The z and G rows filled just above (the previous loop's implicit
     // barrier guarantees every thread sees them complete)
     const double* zgrid = cosmology.G[0];

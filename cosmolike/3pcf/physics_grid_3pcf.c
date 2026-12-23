@@ -273,9 +273,12 @@ static size_t grid_product(
 
 
 // ---------------------------------------------------------------------------
-// Fill the settings with the fastnc reference resolution, so a default
-// grid reproduces the pinned source's sampling. The groups below
-// control, in order:
+// Fill the settings with the production defaults. reference_mode = 0
+// selects the production charts: nshape = 80 uniform nodes of the
+// bounded-tanh PUV shape coordinate and npsi = 80 uniform nodes of the
+// opening-angle chart (log PSI, since psi_scale = 0). npu_log, npu_linear,
+// npsi_log and npsi_linear keep the fastnc layout, which only
+// reference_mode = 1 uses. The groups below control, in order:
 //
 //   ell_min..epmu - the per-leg multipole range and the cap
 //     mu <= 1 - epmu on the cosine between the two Fourier legs;

@@ -472,12 +472,41 @@ double norm_growfac(
 }
 
 // ---------------------------------------------------------------------------
-// Growth rate at a table node, including the ends and spacing changes.
-// Both setters install the complete z and G rows before taking derivatives.
+// Growth rate f = d ln D/d ln a at node i of a growth table that holds
+// G = D/a at the redshifts zgrid. With a = 1/(1+z),
+//
+//   f = 1 - (1+z) (dG/dz)/G,
+//
+// and dG/dz is the derivative at z_i of the degree-four polynomial
+// through the G values of five table nodes (a five-point stencil).
+//
+// The window holds the two nodes on each side of i. Near the two ends of
+// the table it slides inward and becomes one-sided: it starts at node 0
+// for i = 0, 1 and ends at node n-1 for i = n-2, n-1.
+//
+// The weights use the actual node positions, so the window may straddle a
+// change of redshift spacing (the junction of two uniform blocks). The
+// derivative stays exact for polynomials up to degree four. The accuracy
+// discussion is in set_growth (cosmo3D_interface.cpp).
+//
+// set_growth (in an OpenMP loop) and threepcf_core_set_growth
+// (3pcf/threepcf.c, serially) call it at every node to fill row 2 of
+// cosmology.G. Each setter first installs the complete z and G rows,
+// because node i reads four other nodes.
+//
+// Both setters reject fewer than five nodes and any G that is not finite
+// or not > 0. Their set_redshift_grid_segments call rejects z that is not
+// strictly increasing. So no denominator below is zero.
+//
+// No static state: the function only reads its arguments, so threads may
+// call it at the same time.
+//
+// Returns:
+//   f at z_i = zgrid[i]
 // ---------------------------------------------------------------------------
 double growth_rate_stencil_node(
-    const double* zgrid, // increasing redshifts [n]
-    const double* ggrid, // positive G = D/a [n]
+    const double* zgrid, // strictly increasing redshifts [n]
+    const double* ggrid, // finite G = D/a > 0 [n]
     const int n,         // at least five grid nodes
     const int i          // node at which to evaluate f
   )
@@ -537,14 +566,16 @@ double growth_rate_stencil_node(
 //
 //   f(z) = f_j + dy*(f_{j+1} - f_j),  dy = (z - z_j)/(z_{j+1} - z_j)
 //
-// set_growth fills that row at every node, f = 1 - (1+z)(dG/dz)/G, with
-// dG/dz from a five-point stencil of G (the derivation and the measured
-// errors are in set_growth's comment). The bracket is found by direct
-// indexing on the piecewise-uniform z grid, as in norm_growfac.
+// set_growth, or threepcf_core_set_growth (3pcf/threepcf.c), fills that
+// row at every node with growth_rate_stencil_node (above):
+// f = 1 - (1+z)(dG/dz)/G, with dG/dz from a five-point stencil of G (the
+// derivation and the error estimates are in set_growth's comment). The
+// bracket is found by direct indexing on the piecewise-uniform z grid, as
+// in norm_growfac.
 //
 // Cache invalidation:
 // no static state; the table is maintained by
-// set_growth.
+// set_growth or threepcf_core_set_growth.
 //
 // Parameters:
 //   z - redshift

@@ -1772,10 +1772,12 @@ double C_ks_tomo_limber_nointerp(
 // Limber integral for every (ell, source bin) combination with
 // SIMD-vectorized inner loops.
 //
-// Key difference from SS (shared with GS): the integration limits differ
-// per source bin (amin_source, amax_source vary with ni), so cosmo_nodes
-// are created per source bin (cn_all[shear_nbin]) rather than a single
-// global cn.
+// Key difference from SS (shared with GS): the code queries the
+// integration limits of each source bin, amin_source(ni) and
+// amax_source(ni), and creates cosmo_nodes per source bin
+// (cn_all[shear_nbin]) rather than a single global cn. Both helpers
+// (redshift_spline.c) return the same bounds for every source bin, so
+// these nodes are equal across bins; the workspaces stay per bin.
 //
 // Memory layout:
 //   WC[3][shear_nbin][npts]: radial weights at each bin's quadrature nodes
@@ -2086,10 +2088,12 @@ void C_ks_tomo_limber_nointerp_batch(
 // model, so there is no EE/BB split and no TATT kernel table - one
 // component per source bin.
 //
-// Unlike ss, the source support differs per bin (amin_source,
-// amax_source vary with b), so the kernels are gated per (bin, node): a
-// node whose scale factor falls outside bin b's support keeps that bin's
-// kernels zero, and its output is exactly 0.
+// Unlike ss, the code queries the source support of each bin b,
+// amin_source(b) and amax_source(b), and gates the kernels per (bin,
+// node): a node whose scale factor falls outside bin b's support keeps
+// that bin's kernels zero, and its output is exactly 0. Both helpers
+// (redshift_spline.c) return the same bounds for every source bin, so the
+// per-bin gate and the union window below select the same nodes.
 //
 // With normalize = 0 the output is dC_ks/dlnk itself - what the
 // real-space dlnw_ks machinery needs, since it Legendre-sums dC over ell
@@ -2213,10 +2217,11 @@ void dC_ks_dlnk_tomo_limber_work(
   // runs over quadrature nodes, not (k, ell) grid nodes.
   //
   // Same machinery and layouts as C_ks_tomo_limber_work: per-bin
-  // cosmo_nodes (the integration limits differ per source bin), radial
-  // weights per (source bin, node) in WCq, P_delta per (bin, ell, node) in
-  // KPq (there k = (l + 1/2)/chi varies with ell at fixed node, so KPq
-  // keeps the ell dimension the grid-side PKn does not need)
+  // cosmo_nodes (from each bin's amin_source and amax_source, which give
+  // the same bounds for every bin), radial weights per (source bin, node)
+  // in WCq, P_delta per (bin, ell, node) in KPq (there k = (l + 1/2)/chi
+  // varies with ell at fixed node, so KPq keeps the ell dimension the
+  // grid-side PKn does not need)
   // -----------------------------------------------------------------------
   gsl_integration_glfixed_table* gl_table = NULL;
   cosmo_nodes cn_all[redshift.shear_nbin];

@@ -1426,8 +1426,9 @@ double xi_pm_tomo(
 // across four spectra and four theta bins. Each output uses a SIMDe
 // v4d to accumulate four partial sums over multipoles.
 //
-// Only lens-source pairs with redshift overlap contribute (test_zoverlap);
-// non-overlapping pairs return 0.
+// Every lens-source pair contributes except those listed in
+// tomo.ggl_exclude (test_zoverlap, which does not test redshift overlap);
+// excluded pairs return 0.
 //
 // Cache invalidation (the keys of cache[] and the two value keys):
 //   - allocations and the Pl kernel: Ntable.random and the ggl pair
@@ -5308,7 +5309,8 @@ static struct {
 // The table travels to C_gs_tomo_limber_fill through the gs_ struct
 // above (why: the comment of the ss_ struct).
 //
-// Only lens-source pairs with redshift overlap contribute (test_zoverlap).
+// Every lens-source pair contributes except those listed in
+// tomo.ggl_exclude (test_zoverlap, which does not test redshift overlap).
 //
 // Cache invalidation:
 //   - allocations, grid limits, Gauss-Legendre rule (ladder order times
@@ -5654,9 +5656,9 @@ void C_gs_tomo_limber_fill(
 // GG = GALAXY CLUSTERING
 // ---------------------------------------------------------------------------
 // GG keeps one auto-correlation per lens bin. SS keeps one spectrum
-// per distinct source pair, and GS keeps the overlapping lens-source
-// pairs. All three reuse cosmo_nodes, precomputed radial weights and
-// kernels, and SIMD quadrature.
+// per distinct source pair, and GS keeps every lens-source pair not
+// listed in tomo.ggl_exclude. All three reuse cosmo_nodes, precomputed
+// radial weights and kernels, and SIMD quadrature.
 //
 // The vectorized _fill functions (C_gg_tomo_limber_fill, etc.) are used
 // for the real-space Hankel transforms, sharing limber_fill_interp with

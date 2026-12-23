@@ -107,7 +107,7 @@ double xi_pm_tomo(
   );
 
 // gamma_t of lens bin ni and source bin nj in angular bin nt (0 for a
-// pair without redshift overlap). limber = 1: full Limber; 0: the
+// pair listed in tomo.ggl_exclude). limber = 1: full Limber; 0: the
 // non-Limber C_gs_tomo below LMAX_NOLIMBER.
 double w_gammat_tomo(
     const int nt,     // angular bin index
@@ -141,7 +141,7 @@ double C_ss_tomo_limber(
   );
 
 // C_l^gs of lens bin ni and source bin nj from the cached table (0 for a
-// pair without redshift overlap).
+// pair listed in tomo.ggl_exclude).
 double C_gs_tomo_limber(
     const double l, // angular multipole
     const int ni,   // lens bin

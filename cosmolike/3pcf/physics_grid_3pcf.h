@@ -179,8 +179,9 @@ int physics_grid_try_create_many_3pcf(
 
 const char* physics_grid_status_message_3pcf(int status);
 
-// Fill the settings with the fastnc reference resolution, so a default
-// grid reproduces the pinned source's sampling.
+// Fill the settings with the production defaults: reference_mode = 0
+// selects the production charts, with nshape = npsi = 80 uniform nodes on
+// the PUV shape and opening-angle axes.
 void physics_grid_defaults_3pcf(
   physics_grid_settings_3pcf* settings // the structure to fill completely
 );
