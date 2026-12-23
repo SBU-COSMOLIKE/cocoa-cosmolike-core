@@ -38,6 +38,14 @@ A panel is one axes of the figure grid. A curve bank is the array
 values[curve, panel, coordinate] that _frames builds from the supplied
 (coordinate, values) pairs. Skip the label-placement loop at the end of
 _line_panels on a first reading.
+
+The seven plotting functions take the same show switch, read before any
+figure exists:
+
+- show=1 or True displays the figure through plt.show() and returns None;
+- show=0, False or None returns the open figure and its axes;
+- NumPy Booleans and the NumPy integers 0 and 1 work the same way;
+- any other value prints a Bad Input message and returns 0.
 """
 
 import numpy as np
@@ -338,7 +346,7 @@ def _line_panels(
     excluded,  # panels or tomographic combinations omitted from the plot
     ncols,  # number of columns of panels
     figsize,  # figure dimensions in inches
-    show,  # display the finished figure
+    show,  # True displays; False or None returns (figure, axes)
     xscale,  # horizontal-axis scale
     cmap,  # colormap for the parameter sweep
     data=None,  # measured data points and their uncertainties
@@ -381,7 +389,11 @@ def _line_panels(
       excluded          = optional Boolean flag per panel.
       ncols             = positive number of panel columns.
       figsize           = optional figure dimensions in inches.
-      show              = display toggle; None returns the figure and axes.
+      show              = True calls plt.show(); False or None returns the
+                          open figure and axes. plot_Map3 and
+                          plot_ia_components pass the Boolean that
+                          _parse_toggle made from their show;
+                          plot_natural_components passes None.
       xscale            = linear or log coordinate scale.
       cmap              = colormap for a parameter sweep.
       data              = optional observed (coordinate, values) pair.
@@ -398,13 +410,13 @@ def _line_panels(
       colorbarshrink    = fraction of the available colorbar length.
 
     Returns:
-      (figure, axes[nrow,ncol]) when show is None; otherwise None.
+      (figure, axes[nrow,ncol]) when show is False or None; otherwise None.
 
     Raises:
       ValueError or TypeError for inconsistent arrays or invalid layout options.
 
     Side effects:
-      Creates a Matplotlib figure and displays it when show is not None.
+      Creates a Matplotlib figure and displays it when show is True.
     """
     # values[curve, panel, coordinate]: count curves drawn in each of the
     # panels.
@@ -823,7 +835,7 @@ def plot_Map3(
     excluded=None,  # optional Boolean[ntriplet]; zeros alone never mean excluded
     ncols=5,  # number of columns of panels
     figsize=None,  # figure dimensions in inches
-    show=1,  # display the finished figure
+    show=1,  # 1 or True displays; 0, False or None returns the figure
     cmap="viridis",  # colormap for the parameter sweep
     legendloc=None,  # position of the legend
     legendfontsize=13,  # legend text size
@@ -877,14 +889,16 @@ def plot_Map3(
 
       ncols           = number of columns of panels.
       figsize         = figure dimensions in inches.
-      show            = display the finished figure.
+      show            = 1 or True displays the figure; 0, False or None returns
+                        it (module docstring).
       bintextpos      = panel-label position in axes fractions; None places the labels
                         above the axes instead.
       bintextsize     = text size of the bin annotations.
 
     Returns:
       0 with a named diagnostic for invalid input, None after display, or
-      (figure, axes[nrows,ncols]) when show=None. Inputs are never modified.
+      (figure, axes[nrows,ncols]) when show is 0, False or None. Inputs are
+      never modified.
 
     Percent is 100*(value/reference-1). A zero denominator is masked, never
     replaced by a floor. Absolute or sigma residuals retain those points.
@@ -960,7 +974,7 @@ def plot_ia_components(
     rescale=None,  # enable the per-panel power-of-ten scaling
     ncols=3,  # number of columns of panels
     figsize=None,  # figure dimensions in inches
-    show=1,  # display the finished figure
+    show=1,  # 1 or True displays; 0, False or None returns the figure
     xscale="log",  # horizontal-axis scale
     cmap="viridis",  # colormap for the parameter sweep
     legendloc=None,  # position of the legend
@@ -1019,14 +1033,16 @@ def plot_ia_components(
 
       ncols              = number of columns of panels.
       figsize            = figure dimensions in inches.
-      show               = display the finished figure.
+      show               = 1 or True displays the figure; 0, False or None
+                           returns it (module docstring).
       bintextpos         = panel-label position in axes fractions; None places the
                            labels above the axes instead.
       bintextsize        = text size of the bin annotations.
 
     Returns:
       0 with a named diagnostic for invalid input, None after display, or
-      (figure, axes) when show=None. Inputs are never modified.
+      (figure, axes) when show is 0, False or None. Inputs are never
+      modified.
 
     A component can cross zero or vanish exactly. Linear signed axes retain
     both cases. Operator coefficients and ordered field placements are
@@ -1097,7 +1113,7 @@ def plot_natural_components(
     ylim=None,  # limits on the displayed vertical coordinate
     rescale=None,  # enable the per-panel power-of-ten scaling
     figsize=None,  # figure dimensions in inches
-    show=1,  # display the finished figure
+    show=1,  # 1 or True displays; 0, False or None returns the figure
     xscale="linear",  # horizontal-axis scale
     cmap="viridis",  # colormap for the parameter sweep
     legendloc=None,  # position of the legend
@@ -1155,14 +1171,16 @@ def plot_natural_components(
       colorbarshrink     = scale factor for the colorbar length.
 
       figsize            = figure dimensions in inches.
-      show               = display the finished figure.
+      show               = 1 or True displays the figure; 0, False or None
+                           returns it (module docstring).
       bintextpos         = panel-label position in axes fractions; None places the
                            labels above the axes instead.
       bintextsize        = text size of the bin annotations.
 
     Returns:
       0 with a named diagnostic for invalid input, None after display, or
-      (figure, axes[2,4]) when show=None. Inputs are never modified.
+      (figure, axes[2,4]) when show is 0, False or None. Inputs are never
+      modified.
 
     Conjugation and component ordering belong to the caller's physical
     convention. Imaginary zeros are valid signals, not excluded panels.
@@ -1275,7 +1293,7 @@ def plot_Gamma(
     limits=None,  # optional increasing color bounds; must include every finite value
     ncols=4,  # number of columns of panels
     figsize=None,  # figure dimensions in inches
-    show=1,  # display the finished figure
+    show=1,  # 1 or True displays; 0, False or None returns the figure
     cmap="RdBu_r",  # colormap for the signed shear map
     xaxislabelsize=17,  # horizontal-axis label size
     yaxislabelsize=17,  # vertical-axis label size
@@ -1323,14 +1341,16 @@ def plot_Gamma(
 
       ncols              = number of columns of panels.
       figsize            = figure dimensions in inches.
-      show               = display the finished figure.
+      show               = 1 or True displays the figure; 0, False or None
+                           returns it (module docstring).
       bintextpos         = panel-label position in axes fractions; None places the
                            labels above the axes instead.
       bintextsize        = text size of the bin annotations.
 
     Returns:
       0 with a named diagnostic for invalid input, None after display, or
-      (figure, axes) when show=None. Inputs are never modified.
+      (figure, axes) when show is 0, False or None. Inputs are never
+      modified.
 
     This is the two-side diagnostic used for ReGamma0 in Figures 1 and 2 of
     the TATT three-point study (arXiv:2601.09133); TATT is the tidal
@@ -1565,7 +1585,7 @@ def plot_code_comparison(
     legend=("C port",),  # curve labels used in the legend
     ncols=3,  # number of columns of panels
     figsize=None,  # figure dimensions in inches
-    show=1,  # display the finished figure
+    show=1,  # 1 or True displays; 0, False or None returns the figure
     xscale="linear",  # horizontal-axis scale
     **plot_options,  # additional named display controls accepted by plot_ia_components
 ):
@@ -1594,13 +1614,15 @@ def plot_code_comparison(
 
       ncols            = number of columns of panels.
       figsize          = figure dimensions in inches.
-      show             = display the finished figure.
+      show             = 1 or True displays the figure; 0, False or None
+                         returns it (module docstring).
       plot_options     = additional named display controls accepted by
                          plot_ia_components.
 
     Returns:
       0 with a named diagnostic for invalid input, None after display, or
-      (figure, axes) when show=None. No array is changed or saved.
+      (figure, axes) when show is 0, False or None. No array is changed or
+      saved.
 
     Scaled residuals are percent of a fixed reference amplitude, not a
     pointwise percent difference or statistical significance. For exactly
@@ -1644,7 +1666,7 @@ def plot_parameter_errors(
     labels=None,  # optional mathematical display labels matching names
     *,
     figsize=None,  # figure dimensions in inches
-    show=1,  # display the finished figure
+    show=1,  # 1 or True displays; 0, False or None returns the figure
 ):
     """Compare supplied marginalized parameter errors or their reference ratios.
 
@@ -1655,11 +1677,13 @@ def plot_parameter_errors(
                       below1 mean smaller marginalized errors for that parameter.
       legend        = one calculation label per error array, or numbered curves.
       labels        = optional mathematical display labels matching names.
-      figsize, show = inches and display/return control.
+      figsize, show = inches and display/return control: show=1 or True
+                      displays the figure; 0, False or None returns it.
 
     Returns:
       0 with a named diagnostic for invalid input, None after display, or
-      (figure, axis) when show=None. No Fisher inversion is performed.
+      (figure, axis) when show is 0, False or None. No Fisher inversion is
+      performed.
 
     Raises:
       ValueError when the finished legend overlaps the axes or leaves the figure.
@@ -2003,7 +2027,7 @@ def plot_ia_operator_placement(
     radius,  # increasing equal-aperture radii [nrow], in arcminutes
     values,  # signed moments [5,8,nrow]
     title="",  # optional source-triple/assumption label above both panels
-    show=1,  # display by default; None returns figure/axes
+    show=1,  # 1 or True displays; 0, False or None returns figure and axes
 ):
     """Compare operator and galaxy-placement contributions at one source triple.
 
@@ -2013,11 +2037,12 @@ def plot_ia_operator_placement(
                alignment, density weighting, tidal torque, velocity shear.
                Placement order is GGG, GGI, GIG, IGG, GII, IIG, IGI, III.
       title  = optional source-triple/assumption label above both panels.
-      show   = display by default; None returns figure/axes without displaying.
+      show   = 1 (the default) or True displays the figure; 0, False or None
+               returns it without displaying (module docstring).
 
     Returns:
-      (figure, axes[2]) when show is None, None after display, or 0 after
-      printing one input error.
+      (figure, axes[2]) when show is 0, False or None, None after display,
+      or 0 after printing one input error.
 
     Raises:
       ValueError if the figure (10 x 5.2 inches) cannot fit a legend below the axes.

@@ -10,10 +10,16 @@ belong to the caller. No covariance is rescaled, repaired, clipped or
 saved here, and nothing is altered to make a figure look positive: the
 only masking (undefined element ratios) is display-only.
 
-Fonts and global Matplotlib settings stay in the notebook. show=1 draws
-the figure (any value other than None does); show=None returns (figure,
-axes) for further annotation/saving. Invalid input raises ValueError
-before a figure is created, where the plot_datavectors functions print
+Fonts and global Matplotlib settings stay in the notebook. The show
+switch works as in the plot_datavectors functions:
+
+- show=1 or True displays the figure through plt.show() and returns None;
+- show=0, False or None returns the open figure and its axes for more
+  annotation or saving;
+- NumPy Booleans and the NumPy integers 0 and 1 work the same way.
+
+Invalid input, an invalid show included, raises ValueError before a
+figure is created, where the plot_datavectors functions print
 "Bad Input" and return 0.
 """
 
@@ -153,14 +159,15 @@ def _decorate(
 def _finish(
     figure,  # Matplotlib figure containing the panels
     axes,  # Matplotlib axes used for the panels
-    show,  # None returns (figure, axes)
+    show,  # True displays; False returns (figure, axes)
 ):
     """Keep the same display/return convention as the data-vector plotters.
 
     Arguments:
         figure, axes = the figure and the axes object(s) handed back.
-        show         = None returns (figure, axes); any other value, 0 and
-                       False included, calls plt.show() and returns None.
+        show         = the Boolean that _parse_toggle made from the caller's
+                       show: True calls plt.show() and returns None; False
+                       returns (figure, axes) with the figure still open.
     """
     if show:
         plt.show()
@@ -174,7 +181,7 @@ def plot_trispectrum_terms(
     redshift,  # finite nonnegative redshift shared by these arrays
     linthresh=1.0,  # linear region of the symmetric logarithmic scale
     figsize=(9, 6),  # figure size in inches
-    show=1,  # 1 to display; None to return the figure and axis
+    show=1,  # 1 or True displays; 0, False or None returns figure and axis
 ):
     """Show signed halo contributions to the matter trispectrum diagonal.
 
@@ -188,12 +195,13 @@ def plot_trispectrum_terms(
         linthresh  = positive threshold in (Mpc/h)^9 for the y axis: linear
                      between -linthresh and +linthresh, logarithmic outside.
         figsize    = figure size in inches.
-        show       = 1 to display; None to return the figure and axis.
+        show       = 1 or True displays the figure; 0, False or None
+                     returns it (module docstring).
 
     Returns:
-        None after drawing, or (figure, axis) when show is None. Invalid
-        inputs raise ValueError before creating a figure. Inputs are
-        neither modified nor saved.
+        None after display, or (figure, axis) when show is 0, False or
+        None. Invalid inputs, show included, raise ValueError before
+        creating a figure. Inputs are neither modified nor saved.
 
     The supplied terms are averaged over the relative wavevector angle,
     before survey projection. They exclude super-sample covariance
@@ -306,7 +314,7 @@ def plot_correlation(
     labels=("Calculation", "Reference"),  # two display names, calculation then reference
     cmap="RdBu_r",  # diverging colormap of the correlation image
     figsize=(7, 6),  # figure dimensions in inches
-    show=1,  # display the finished figure
+    show=1,  # 1 or True displays; 0, False or None returns the figure
 ):
     """Plot correlations, optionally comparing two matrix triangles.
 
@@ -318,11 +326,13 @@ def plot_correlation(
         block_sizes, block_labels = contiguous group counts and labels, or both
             None for index axes. Their order is never sorted.
         labels              = two display names, calculation then reference.
-        cmap, figsize, show = Matplotlib colormap, inches, display control.
+        cmap, figsize, show = Matplotlib colormap, inches, display control
+            (1 or True displays; 0, False or None returns the figure).
 
     Returns:
-        None after drawing, or (figure, axis) when show is None. Invalid
-        input raises ValueError before a figure is created.
+        None after display, or (figure, axis) when show is 0, False or
+        None. Invalid input, show included, raises ValueError before a
+        figure is created.
 
     Each matrix uses its own diagonal: R_ij=C_ij/sqrt(C_ii C_jj).
     The image puts index 0 at the bottom left (origin="lower"), so the
@@ -401,7 +411,7 @@ def plot_covariance_components(
     bins=50,  # histogram bin count
     percent=False,  # express the component as a percentage
     figsize=None,  # inches or None to size by component count
-    show=1,  # 1 to display, None to return figure and map/histogram axes
+    show=1,  # 1 or True displays; 0, False or None returns figure and axes
 ):
     """Compare covariance components with maps and a shared histogram.
 
@@ -423,13 +433,15 @@ def plot_covariance_components(
         percent           = multiply ratios by 100.
 
         figsize           = inches or None to size by component count.
-        show              = 1 to display, None to return figure and
-                            map/histogram axes.
+        show              = 1 or True displays the figure; 0, False or
+                            None returns the figure and the map and
+                            histogram axes.
 
     Returns:
-        None after drawing, or (figure, axes dict) when show is None, with
-        keys maps (list of map axes) and histogram. Invalid input raises
-        ValueError before a figure is created.
+        None after display, or (figure, axes dict) when show is 0, False
+        or None, with keys maps (list of map axes) and histogram. Invalid
+        input, show included, raises ValueError before a figure is
+        created.
 
     A component may be signed. Maps share a diverging scale and the
     histogram retains those signs. Undefined element ratios are grey and
@@ -566,7 +578,7 @@ def plot_covariance_diagonal(
     panel_labels,  # estimator/tomographic labels
     covariance_ref=None,  # optional matching reference matrix
     figsize=None,  # figure dimensions in inches
-    show=1,  # display the finished figure
+    show=1,  # 1 or True displays; 0, False or None returns the figure
     coordinate_label=r"$\theta$ [arcmin]",  # horizontal axis label, including the supplied units
 ):
     """Plot standard deviations or their fractional changes by estimator.
@@ -586,14 +598,17 @@ def plot_covariance_diagonal(
         covariance_ref   = optional matching reference matrix. If supplied,
                            plot 100*(sqrt(diag(C)/diag(C_ref))-1), in percent,
                            rather than standard deviation.
-        figsize, show    = inches (None for automatic size), display control.
+        figsize, show    = inches (None for automatic size), display control
+                           (1 or True displays; 0, False or None returns
+                           the figure).
 
     Returns:
-        None after drawing, or (figure, axes [npanel]) when show is None.
-        Invalid input raises ValueError before a figure is created. A
-        matrix with a non-positive diagonal entry is refused, never
-        clipped or made positive: its standard deviation is undefined, so
-        use plot_covariance_components, which keeps signs, for it.
+        None after display, or (figure, axes [npanel]) when show is 0,
+        False or None. Invalid input, show included, raises ValueError
+        before a figure is created. A matrix with a non-positive diagonal
+        entry is refused, never clipped or made positive: its standard
+        deviation is undefined, so use plot_covariance_components, which
+        keeps signs, for it.
 
     Diagonal standard deviations ignore the correlations between
     data-vector entries. As with the element ratios of

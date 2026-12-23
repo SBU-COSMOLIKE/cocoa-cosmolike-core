@@ -16,6 +16,9 @@ How to read this module:
                        native model (_state.py).
   set_omp_threads    = change the OpenMP thread count of the current model.
   run_camb           = run CAMB once and return a read-only CambRun.
+  run_emulator       = the same CambRun from the EMUL2 neural networks
+                       instead of CAMB. It needs the separate
+                       cocoa-emulators package and its data files.
   set_cosmology      = install the tables of a CambRun in the native model.
   CambSettings       = CAMB physics and accuracy controls, with defaults.
   TableGrids         = redshift and wavenumber grids of the tables.
@@ -23,6 +26,8 @@ How to read this module:
                        quantities (dz/dchi, Omega_m(z), sigma8).
   get_camb_cosmology = the same ten tables as a dictionary, for the manual
                        path through raw.set_cosmology.
+  get_emulator_cosmology = the ten tables of run_emulator as a dictionary,
+                       for the same manual path.
   analytic_nz        = Smail redshift distributions selected in Gaussian
                        photo-z bins (smail_tomographic_nz).
   covariance, fisher = the cosmolike_notebook_utils modules of these names.
@@ -55,7 +60,8 @@ also after an error, so NumPy, CAMB and other libraries keep their own.
 At import the request is the first level of OMP_NUM_THREADS, when that
 variable holds a valid list of positive counts. Otherwise there is no
 request, and native calls leave the OpenMP runtime as it is. run_camb
-and get_camb_cosmology apply the request again after CAMB.
+and get_camb_cosmology apply the request again after CAMB, and
+run_emulator and get_emulator_cosmology after the networks.
 
 Caches: a raw setter (init_*, set_*, reset_*) that returns without an
 error marks the cached tables out of date, as raw.reset_cache does, and

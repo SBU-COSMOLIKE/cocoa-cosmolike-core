@@ -64,7 +64,7 @@ an error leaves them as they were.
 
 | Source | Responsibility |
 | --- | --- |
-| [`__init__.py`](cosmolike_core/__init__.py) | Exposes the compiled module, runs CAMB (`run_camb`, `get_camb_cosmology`) and installs a run (`set_cosmology`). |
+| [`__init__.py`](cosmolike_core/__init__.py) | Exposes the compiled module, runs CAMB (`run_camb`, `get_camb_cosmology`) or the EMUL2 emulators (`run_emulator`, `get_emulator_cosmology`) and installs a run (`set_cosmology`). |
 | [_state.py](cosmolike_core/_state.py) | Checks numerical settings and records the requested number of OpenMP workers. |
 | [analytic_nz.py](cosmolike_core/analytic_nz.py) | Integrates Gaussian photo-z probabilities over bins of a Smail population. |
 | [theory package](cosmolike_core/theory/__init__.py) | Collects theory modules shared with Cocoa: BiHalofit and the BACCO bispectrum responses. |

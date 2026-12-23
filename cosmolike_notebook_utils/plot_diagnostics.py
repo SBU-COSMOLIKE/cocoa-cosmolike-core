@@ -63,7 +63,9 @@ from .plot_datavectors import _parse_toggle
 #
 # Conventions shared with the plot_datavectors family:
 #
-# - show = None returns (fig, axes); show = 1 draws the figure.
+# - show = 1 or True displays the figure through plt.show() and returns
+#   None; show = 0, False or None returns the open figure and axes.
+#   NumPy Booleans and the NumPy integers 0 and 1 work the same way.
 # - Malformed input prints one message that names the problem and
 #   returns 0 before any figure is created.
 # - Bin arguments count from 0, as the arrays do; the bin labels of the
@@ -266,7 +268,7 @@ def plot_scale_cuts(
     yaxisticklabelsize = 13,  # vertical-axis tick label size
     xaxisticklabelsize = 13,  # horizontal-axis tick label size
     figsize = (8, 5),  # (width, height) in inches
-    show = 1,  # 1 draws the figure
+    show = 1,  # 1 or True displays; 0, False or None returns (fig, axes)
 ):
     """Draws a per-bin scale cut against k_max, one curve per bin.
 
@@ -341,12 +343,14 @@ def plot_scale_cuts(
                           matplotlib's legend.fontsize rcParam.
 
       figsize           = (width, height) in inches.
-      show              = 1 draws the figure; None returns (fig, axes),
-                          axes being the one matplotlib Axes.
+      show              = 1 or True displays the figure through
+                          plt.show(); 0, False or None returns (fig, axes),
+                          axes being the one matplotlib Axes. Any other
+                          value is malformed input.
 
     Returns:
       0 on malformed input (a printed message names the problem),
-      None after drawing, or (fig, axes) when show is None.
+      None after display, or (fig, axes) when show is 0, False or None.
 
     Raises:
       RuntimeError when a requested legendloc touches a curve; the
@@ -746,7 +750,7 @@ def plot_response_function(
     cmap = 'berlin',  # matplotlib colormap name
     figsize = (20, 4),  # figure size in inches (width, height)
     fontsize = 16,  # one size for every text element
-    show = 1,  # true shows, 0 closes, None returns (fig, ax)
+    show = 1,  # 1 or True displays; 0, False or None returns (fig, ax)
     yaxislabelsize = None,  # vertical-axis label size
     xaxislabelsize = None,  # horizontal-axis label size
     yaxisticklabelsize = None,  # vertical-axis tick label size
@@ -800,9 +804,9 @@ def plot_response_function(
       figsize     = figure size in inches (width, height).
       fontsize    = one size for every text element; the size settings
                     below override it one by one.
-      show        = a true value calls plt.show() at the end; 0 closes
-                    the figure without showing it; None returns the
-                    figure and axis.
+      show        = 1 or True calls plt.show() at the end; 0, False or
+                    None returns the open figure and axis. Any other
+                    value is malformed input.
       yaxislabelsize, xaxislabelsize, yaxisticklabelsize,
       xaxisticklabelsize, legendfontsize = the same size names every plotter
           of plot_datavectors takes; None falls back to fontsize
@@ -810,7 +814,7 @@ def plot_response_function(
 
     Returns:
       0 on malformed input (a printed message names the problem),
-      (fig, ax) when show is None, otherwise None.
+      (fig, ax) when show is 0, False or None, otherwise None.
     """
     show = _parse_toggle(show)
     if show is None:
@@ -1034,7 +1038,7 @@ def plot_thread_scaling(
     *,
     title=None,  # optional label for the supplied measurements
     figsize=(15, 6.5),  # width and height in inches; STIX style is set by the caller
-    show=None,  # None returns the figure and axes; 1 displays them
+    show=None,  # None, 0 or False returns the figure and axes; 1 or True displays
 ):
     """Plot complete OpenMP timing series for the named workloads.
 
@@ -1052,14 +1056,18 @@ def plot_thread_scaling(
                   Distinct labels identify the workloads being compared.
         title   = optional label for the supplied measurements.
         figsize = width and height in inches; STIX style is set by the caller.
-        show    = None returns (figure, axes); 1 displays the figure.
+        show    = None (the default), 0 or False returns (figure, axes);
+                  1 or True displays the figure through plt.show(). NumPy
+                  Booleans and the NumPy integers 0 and 1 work the same way.
 
     Returns:
-        With show=None, the figure and axes for elapsed time and speedup.
-        With show=1, None after displaying the figure.
+        With show=None, 0 or False, the open figure and the axes for
+        elapsed time and speedup. With show=1 or True, None after
+        displaying the figure.
 
     Raises:
-        ValueError for incomplete, duplicated or invalid records, before drawing.
+        ValueError for incomplete, duplicated or invalid records, or for any
+        other show value, before drawing.
 
     Side effects:
         Creates one figure. Measurements and saving belong to the caller.

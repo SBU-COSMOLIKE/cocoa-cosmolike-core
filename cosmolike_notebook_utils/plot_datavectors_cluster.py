@@ -1007,12 +1007,12 @@ def _plot_cluster_panels(
 
     # a single row is returned 1D, as the galaxy row plotters do
     axes = axes[0,:] if 1 == nrow else axes
-    # warn=False: outside a notebook, showing a figure on a
-    # non-interactive backend would otherwise warn
     _warn_nonfinite(skipped)
     if clipped:
         warnings.warn(f"Plot limits clipped {clipped} measured data points.",
                       UserWarning, stacklevel=2)
+    # show is a Boolean from _parse_toggles: True displays the figure
+    # through plt.show(); False returns the open figure and its axes.
     if show:
         plt.show()
     else:
@@ -1456,12 +1456,12 @@ def plot_N_cluster(
             legendfontsize,
         )
 
-    # warn=False: outside a notebook, showing a figure on a
-    # non-interactive backend would otherwise warn
     _warn_nonfinite(skipped)
     if clipped:
         warnings.warn(f"Plot limits clipped {clipped} measured data points.",
                       UserWarning, stacklevel=2)
+    # show is a Boolean from _parse_toggles: True displays the figure
+    # through plt.show(); False returns the open figure and its axes.
     if show:
         plt.show()
     else:

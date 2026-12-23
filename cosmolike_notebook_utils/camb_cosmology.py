@@ -115,7 +115,11 @@ class CambSettings:
       halofit_version   = CAMB halofit flavor for the nonlinear P(k)
                           (default: mead2020, HMCode 2020).
       non_linear_emul   = 1 replaces the z < 10 nonlinear spectrum with the
-                          EuclidEmulator2 boost on top of the linear one. 2
+                          EuclidEmulator2 boost, P_nonlinear/P_linear, on
+                          top of the linear one. ln(boost) is set to zero
+                          below k = 8.73e-3 h/Mpc and extrapolated linearly
+                          in log10(k) above 9.4 h/Mpc; at z >= 10 the table
+                          switches to CAMB's halofit without blending. 2
                           keeps CAMB's halofit everywhere (default: 2).
 
     Accuracy:

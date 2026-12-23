@@ -1144,10 +1144,10 @@ def plot_C_ss_tomo_limber(
             frameon=False,
         )
 
-    # warn=False: outside a notebook, showing a figure on a
-    # non-interactive backend would otherwise warn
     if not _curve_warning(fig, skipped):
         return 0
+    # show is a Boolean from _parse_toggles: True displays the figure
+    # through plt.show(); False returns the open figure and its axes.
     if show:
         plt.show()
     else:
@@ -3725,10 +3725,10 @@ def plot_baryon_suppression(
             frameon = False,
         )
 
-    # warn=False: outside a notebook, showing a figure on a
-    # non-interactive backend would otherwise warn
     if not _curve_warning(fig, skipped):
         return 0
+    # show is a Boolean from _parse_toggles: True displays the figure
+    # through plt.show(); False returns the open figure and its axis.
     if show:
         plt.show()
     else:

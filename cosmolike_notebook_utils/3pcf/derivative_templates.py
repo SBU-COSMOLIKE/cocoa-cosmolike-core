@@ -26,6 +26,13 @@ on the xi rows and on all rows. plot_derivative_templates draws those
 arrays. The four accuracy plotters are independent of the fit;
 plot_accuracy_screen and plot_full_checks share _ratio_panel. Every plotter
 ends in _finish, which places one legend outside the axes and checks it.
+
+Every plotter takes the same show switch, read before any figure exists:
+
+- show=1 or True displays the figure through plt.show() and returns None;
+- show=0, False or None returns the open figure and its axes;
+- NumPy Booleans and the NumPy integers 0 and 1 work the same way;
+- any other value prints a Bad Input message and returns 0.
 """
 
 import numpy as np
@@ -186,7 +193,7 @@ def plot_derivative_templates(
     parameter_labels,  # two display labels including parameter scales
     *,
     figsize=(12, 6),  # width/height in inches
-    show=1,  # None returns (fig, axes); otherwise show the figure
+    show=1,  # 1 or True displays; 0, False or None returns (fig, axes)
     legendfontsize=11,  # legend text size
 ):
     """Draw scaled derivatives above the residuals of xi and joint fits.
@@ -203,10 +210,12 @@ def plot_derivative_templates(
       parameter_labels = two display labels including parameter scales.
       figsize          = width/height in inches.
       legendfontsize   = outside legend size.
-      show             = None returns (fig, axes); otherwise show the figure.
+      show             = 1 or True displays the figure; 0, False or None
+                         returns it (module docstring).
 
     Returns:
-      0 for bad input, None after showing, or (fig, axes).
+      0 for bad input, None after showing, or (fig, axes) when show is 0,
+      False or None.
 
     Raises:
       ValueError when the outside legend leaves the figure or overlaps an
@@ -353,7 +362,7 @@ def _finish(
     handles,  # Matplotlib artists used in the legend
     labels,  # text labels associated with the plotted curves
     legendfontsize,  # legend text size
-    show,  # display the finished figure
+    show,  # True displays; False returns (fig, axes)
 ):
     """Place a shared legend outside all data rectangles and verify clearance.
 
@@ -367,10 +376,12 @@ def _finish(
       handles        = artists shown in the shared legend.
       labels         = text labels paired with those artists.
       legendfontsize = legend text size in points.
-      show           = display toggle; None returns the figure and axes.
+      show           = the Boolean that _parse_toggle made from the caller's
+                       show: True calls plt.show(), False keeps the figure
+                       open and returns it.
 
     Returns:
-      (fig, axes) when show is None; otherwise None after display.
+      (fig, axes) when show is False; None after display when it is True.
 
     Raises:
       ValueError after closing a figure whose legend overlaps data, a title,
@@ -434,7 +445,7 @@ def plot_noise_contributions(
     selected,  # boolean [npar]; these columns are measured at new settings
     *,
     figsize=(10, 3.8),  # figure size in inches
-    show=1,  # display the finished figure
+    show=1,  # 1 or True displays; 0, False or None returns (fig, axes)
     legendfontsize=12,  # shared outside legend size
     xaxisticklabelsize=11,  # horizontal-axis tick label size
     yaxisticklabelsize=11,  # vertical-axis tick label size
@@ -454,13 +465,15 @@ def plot_noise_contributions(
       selected       = boolean [npar]; these columns are measured at new
                        settings.
       figsize        = figure size in inches.
-      show           = None returns the figure.
+      show           = 1 or True displays the figure; 0, False or None
+                       returns it (module docstring).
       legendfontsize = shared outside legend size.
       xaxisticklabelsize, yaxisticklabelsize = tick font sizes.
       yaxislabelsize = font size of the percentage-share axis label.
 
     Returns:
-      0 for bad input, None after showing, or (fig, axes) for show=None.
+      0 for bad input, None after showing, or (fig, axes) when show is 0,
+      False or None.
 
     Raises:
       ValueError when the outside legend leaves the figure or overlaps the
@@ -552,7 +565,7 @@ def _ratio_panel(
     labels,  # text labels associated with the plotted curves
     legend,  # curve labels used in the legend
     figsize,  # figure dimensions in inches
-    show,  # display the finished figure
+    show,  # True displays; False returns (fig, axes)
     legendfontsize,  # legend text size
 ):
     """Draw two differently interpreted ratios on the same percent scale.
@@ -563,11 +576,13 @@ def _ratio_panel(
       labels         = case labels [ncase].
       legend         = two legend entries, one per ratio row.
       figsize        = figure size in inches.
-      show           = None returns the figure.
+      show           = the Boolean that _parse_toggle made from the caller's
+                       show, passed on to _finish.
       legendfontsize = font size of the shared outside legend.
 
     Returns:
-      0 for bad input, None after showing, or (fig, axes) for show=None.
+      0 for bad input, None after showing, or (fig, axes) when show is
+      False.
     """
     try:
         values = np.asarray(ratios, dtype=float)
@@ -660,7 +675,7 @@ def plot_accuracy_screen(
     labels,  # numerical-setting labels [ncase]
     *,
     figsize=(11, 4),  # figure size in inches
-    show=1,  # display the finished figure
+    show=1,  # 1 or True displays; 0, False or None returns (fig, axes)
     legendfontsize=11,  # font size of the shared outside legend
 ):
     """Compare a diagonal-noise expectation with selected derivative changes.
@@ -671,14 +686,16 @@ def plot_accuracy_screen(
                        replacement FoM/base.
       labels         = numerical-setting labels [ncase].
       figsize        = figure size in inches.
-      show           = None returns the figure.
+      show           = 1 or True displays the figure; 0, False or None
+                       returns it (module docstring).
       legendfontsize = font size of the shared outside legend.
 
     NaN marks unavailable or rank-unresolved entries and creates a gap. Neither
     row is a full candidate Fisher recalculation. Ratios display as 100*(r-1).
 
     Returns:
-      0 for bad input, None after showing, or (fig, axes) for show=None.
+      0 for bad input, None after showing, or (fig, axes) when show is 0,
+      False or None.
 
     Raises:
       ValueError when the outside legend leaves the figure or overlaps the
@@ -703,7 +720,7 @@ def plot_full_checks(
     labels,  # baseline/candidate display labels [ncase]
     *,
     figsize=(9, 4),  # figure size in inches
-    show=1,  # display the finished figure
+    show=1,  # 1 or True displays; 0, False or None returns (fig, axes)
     legendfontsize=12,  # shared outside legend font size
 ):
     """Display full recalculations at both finite-difference step lengths.
@@ -713,14 +730,16 @@ def plot_full_checks(
                        baseline.
       labels         = baseline/candidate display labels [ncase].
       figsize        = figure size in inches.
-      show           = None returns the figure.
+      show           = 1 or True displays the figure; 0, False or None
+                       returns it (module docstring).
       legendfontsize = shared outside legend font size.
 
     The caller supplies only completed calculations. NaN denotes an unresolved
     Fisher matrix; missing files are reported by the loader, not drawn as zero.
 
     Returns:
-      0 for bad input, None after showing, or (fig, axes) for show=None.
+      0 for bad input, None after showing, or (fig, axes) when show is 0,
+      False or None.
 
     Raises:
       ValueError when the outside legend leaves the figure or overlaps the
@@ -745,7 +764,7 @@ def plot_xi_preflight(
     labels,  # [ncase] labels naming N_ell, N_theta and ell_max
     *,
     figsize=(11, 4),  # figure size in inches
-    show=1,  # display the finished figure
+    show=1,  # 1 or True displays; 0, False or None returns (fig, axes)
 ):
     """Show saved covariance-weighted distances of fiducial xi vectors.
 
@@ -753,14 +772,16 @@ def plot_xi_preflight(
       distances = nonnegative Delta_xi^T C_xi^-1 Delta_xi [ncase].
       labels    = [ncase] labels naming N_ell, N_theta and ell_max.
       figsize   = figure size in inches.
-      show      = None returns the figure.
+      show      = 1 or True displays the figure; 0, False or None returns
+                  it (module docstring).
 
     Exact zero distances are omitted from the logarithmic axis and reported;
     no display floor is substituted. The finest vector is a numerical
     reference, not an observed data vector or an exact physical solution.
 
     Returns:
-      0 for bad input, None after showing, or (fig, axes) for show=None.
+      0 for bad input, None after showing, or (fig, axes) when show is 0,
+      False or None.
     """
     show = _parse_toggle(show)
     if show is None:

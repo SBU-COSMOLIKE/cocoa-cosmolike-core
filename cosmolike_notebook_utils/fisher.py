@@ -1470,6 +1470,8 @@ def sample_truncated_fisher(
       derived = mapping of new names to callables receiving the same columns;
           each returns a finite numerical column [nsample].
       show = ordered original or derived names; None selects all columns.
+          This show lists names; it is not the display switch of the
+          plotting functions, and nothing is drawn.
       seed = seed for an independent NumPy random generator.
       min_kept = required count, from 1 to 20000, returned without weights.
       as_getdist = include a GetDist MCSamples object under "getdist" when True.
@@ -1999,7 +2001,7 @@ def plot_Fisher_amplitude_cut(
     cut=8.0,  # the largest allowed amplitude ratio A_i
     chain_names=None,  # legend labels, one per matrix, or None
     figsize=None,  # (width, height) in inches, or None for 1.9-inch panels
-    show=None,  # 1 draws the figure; None returns (fig, axes)
+    show=None,  # 1 or True displays; None, 0 or False returns (fig, axes)
 ):
     """Draw the amplitude-bias prior box, an amplitude cut and Fisher contours.
 
@@ -2061,16 +2063,20 @@ def plot_Fisher_amplitude_cut(
       chain_names = legend labels, one per matrix, or None.
 
       figsize     = (width, height) in inches, or None for 1.9-inch panels.
-      show        = 1 draws the figure; None returns (fig, axes).
+      show        = 1 or True displays the figure through plt.show(); None
+                    (the default), 0 or False returns (fig, axes). NumPy
+                    Booleans and the NumPy integers 0 and 1 work the same
+                    way.
 
     Returns:
-      None when show is 1; (fig, axes) when show is None, axes the
-      (n, n) array of panels, n = 1 + len(biases).
+      None when show is 1 or True; (fig, axes) when show is None, 0 or
+      False, axes the (n, n) array of panels, n = 1 + len(biases).
 
     Raises:
-      ValueError when F and names differ in number, when a shown
-      parameter is missing from a matrix's names, from fiducial or from
-      boxes, or when cut is not positive.
+      ValueError for any other show value, before any figure exists; when
+      F and names differ in number, when a shown parameter is missing
+      from a matrix's names, from fiducial or from boxes, or when cut is
+      not positive.
     """
     from .plot_datavectors import _parse_toggle
 
@@ -2333,7 +2339,7 @@ def plot_Fisher_prior_walls(
     labels=None,  # {name: LaTeX label without $}, or None to show the names
     chain_names=None,  # legend labels, one per matrix, or None
     figsize=None,  # (width, height) in inches, or None for 2.3-inch panels
-    show=None,  # 1 draws the figure; None returns (fig, axes)
+    show=None,  # 1 or True displays; None, 0 or False returns (fig, axes)
 ):
     """Draw Fisher contours against the walls of a prior.
 
@@ -2386,16 +2392,20 @@ def plot_Fisher_prior_walls(
       chain_names = legend labels, one per matrix, or None.
 
       figsize     = (width, height) in inches, or None for 2.3-inch panels.
-      show        = 1 draws the figure; None returns (fig, axes).
+      show        = 1 or True displays the figure through plt.show(); None
+                    (the default), 0 or False returns (fig, axes). NumPy
+                    Booleans and the NumPy integers 0 and 1 work the same
+                    way.
 
     Returns:
-      None when show is 1; (fig, axes) when show is None, axes the
-      (n, n) array of panels, n = len(params).
+      None when show is 1 or True; (fig, axes) when show is None, 0 or
+      False, axes the (n, n) array of panels, n = len(params).
 
     Raises:
-      ValueError when F and names differ in number, when a shown
-      parameter is missing from a matrix's names, from fiducial or from
-      ranges, or when a wall names a parameter that is not shown.
+      ValueError for any other show value, before any figure exists; when
+      F and names differ in number, when a shown parameter is missing
+      from a matrix's names, from fiducial or from ranges, or when a wall
+      names a parameter that is not shown.
 
     Warns:
       UserWarning once for each wall that is not on exactly two parameters.

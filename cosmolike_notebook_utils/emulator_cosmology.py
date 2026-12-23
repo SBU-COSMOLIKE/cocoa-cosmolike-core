@@ -97,8 +97,10 @@ def _backends():
             pass
         from threadpoolctl import threadpool_limits
     except ImportError as error:
-        raise ImportError("EMUL2 needs its optional dependencies. Install with "
-                          "pip install cocoa-emulators.") from error
+        raise ImportError("EMUL2 needs its optional dependencies. cocoa-emulators "
+                          "is not on PyPI: install its local wheel and its data "
+                          "files as in STANDALONE.md, section 'Compute the tables "
+                          "with the EMUL2 emulators'.") from error
     return torch, threadpool_limits, resolve_data_dir
 
 

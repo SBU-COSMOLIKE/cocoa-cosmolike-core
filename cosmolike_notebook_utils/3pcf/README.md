@@ -44,9 +44,9 @@ threepoint_plots = importlib.import_module("cosmolike_notebook_utils.3pcf")
 
 The functions use NumPy and Matplotlib only. They do not import the
 compiled CosmoLike interface, CAMB, or either upstream three-point package.
-They do not modify the supplied arrays or write files. Set `show=None` to
-receive the figure and axes; save the returned figure explicitly in the
-notebook or script.
+They do not modify the supplied arrays or write files. Set `show=None` (or
+`0` or `False`) to receive the figure and axes; save the returned figure
+explicitly in the notebook or script.
 
 For the physical definitions and the distinction between estimators, read the
 [three-point calculation guide](../../cosmolike/3pcf/README.md). The
@@ -531,9 +531,16 @@ label or legend that covers the data.
 | `check_figure_labels` | raises `ValueError` for custom clip shapes, marker subsets and collections other than error bars | raises `ValueError` naming the label, or when a shared legend leaves the figure |
 
 The plotting functions close their figure before raising a clearance
-`ValueError`. A valid call returns `(figure, axes)` when `show=None`;
-otherwise it displays the figure and returns `None`. Every plotting
-function of this folder uses `show=1` by default.
+`ValueError`. Every plotting function of this folder uses `show=1` by
+default and reads `show` before it creates a figure:
+
+- `show=1` or `True` displays the figure through `plt.show()` and returns
+  `None`;
+- `show=0`, `False` or `None` returns `(figure, axes)` with the figure
+  still open;
+- NumPy Booleans and the NumPy integers 0 and 1 work the same way;
+- any other value prints
+  `Bad Input (show: use None, a Boolean or integer 0/1)` and returns `0`.
 
 A returned plot is a presentation of supplied arrays, not a check of
 their physical units, source-kernel normalization, positive definiteness, or

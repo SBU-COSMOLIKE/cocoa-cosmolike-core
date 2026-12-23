@@ -140,8 +140,8 @@ families; the other modules follow their own contracts, listed with
 flowchart TB
   A["Project notebook: parameters and bins"] --> B["Project wrapper: calls the compiled interface"]
   B --> C["plot_datavectors plotting function: pure numpy and matplotlib"]
-  C --> D["show = 1: the figure is drawn"]
-  C --> E["show = None: returns fig and axes for the notebook to extend"]
+  C --> D["show = 1 or True: plt.show() displays the figure"]
+  C --> E["show = 0, False or None: returns fig and axes for the notebook to extend"]
   C --> F["Malformed input: one Bad Input message, returns 0"]
 ```
 
@@ -228,9 +228,12 @@ different probes look alike and notebooks can swap them:
   unglued panel with no clear place grows its y range by one label
   height above the data; the ratio band and the `rescale` scales stay
   fixed, and a panel still without a place raises `ValueError`.
-- **`show = 1` draws the figure; `show = None` returns `(fig, axes)`**
-  for the notebook to extend. Malformed input prints one `Bad Input`
-  message naming the problem and returns 0 instead of raising.
+- **`show = 1` or `True` displays the figure through `plt.show()`;
+  `show = 0`, `False` or `None` returns `(fig, axes)`** for the notebook
+  to extend. NumPy Booleans and the NumPy integers 0 and 1 work the same
+  way. Malformed input, any other `show` value included, prints one
+  `Bad Input` message naming the problem and returns 0 instead of
+  raising.
 - **An extra bin index becomes curves inside a panel, not more
   panels**: the richness bins of the cluster blocks are line styles,
   with their own legend when more than one is drawn.
@@ -254,19 +257,29 @@ passed.
 | `plot_wtheta_tomo` | the absolute value $`\lvert w(\theta)\rvert`$ | log |
 | `plot_baryon_suppression` | the supplied suppression $`S(k)=P_{\mathrm{feedback}}/P_{\mathrm{DM}}`$ in one panel; it takes no reference | linear, with a log $`k`$ axis |
 
-These conventions describe the `plot_datavectors` families. The other
-modules state their own contracts in their docstrings:
+These conventions describe the `plot_datavectors` families. Every other
+plotting function of the package that takes `show` reads it the same
+way. Their defaults and their answers to malformed input differ, and
+their docstrings state them:
 
-- `plot_scale_cuts` follows the `show` and `Bad Input` conventions above.
-- `plot_response_function` returns `(fig, ax)` when `show` is `None`;
-  a true `show` displays the figure and returns `None`. Invalid input
-  prints `Bad Input` and returns `0`.
+- `plot_scale_cuts` and `plot_response_function` follow the `show` and
+  `Bad Input` conventions above.
 - The covariance plotters of [plot_covariances.py](plot_covariances.py)
-  raise `ValueError` on invalid input instead of printing `Bad Input`.
-- `plot_thread_scaling` returns `(fig, axes)` when `show` is `None`;
-  otherwise it displays the figure and returns `None`. It raises
-  `ValueError` on invalid records and never saves the figure. The
+  raise `ValueError` on invalid input, an invalid `show` included,
+  instead of printing `Bad Input`.
+- `plot_thread_scaling` has `show = None` by default, so it returns
+  `(fig, axes)` unless `show` is 1 or `True`. It raises `ValueError` on
+  invalid records or an invalid `show` and never saves the figure. The
   des_3pcf timing guide explains how to read the figure.
+- `plot_Fisher_amplitude_cut` and `plot_Fisher_prior_walls` of
+  [fisher.py](fisher.py) also have `show = None` by default and raise
+  `ValueError` for an invalid `show`. The `show` argument of
+  `sample_truncated_fisher` is different: it lists the parameter names
+  to keep, and the function draws nothing.
+- The plotting functions of `3pcf/` have `show = 1` by default and print
+  `Bad Input` for malformed input, an invalid `show` included. The
+  [three-point plotting guide](3pcf/README.md) lists the cases in which
+  they raise `ValueError`.
 - [plot_nz_reconstruction.py](plot_nz_reconstruction.py) saves a PNG to
   the path it is given. Run as a script, it redraws the figure of the
   [n(z) reconstruction study](../shared_test_units/README.md#nz_reconstruction_running)
