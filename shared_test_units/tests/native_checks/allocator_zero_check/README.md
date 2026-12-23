@@ -57,23 +57,60 @@ The candidate-only checks also cover these numerical and layout edges.
 
 ### Complex gamma and Hankel kernels
 
-The candidate build also compares `cdgamma` and the two Hankel kernels of
-`basics.c` with GSL's `gsl_sf_lngamma_complex_e`. Each point measures the
-complex relative difference |value/reference - 1|. A fixed generator
-gives the same points on macOS and Linux.
+The candidate build also tests `cdgamma` and the two Hankel kernels of
+`basics.c` in seven groups. The test code does not call GSL. The
+expected values come from Gamma identities and fixed mathematical
+values, so they share no code with the functions under test.
 
-| Group | Points | Domain | Limit |
-| --- | --- | --- | --- |
-| 1. `cdgamma` near the real axis | 2,048 plus edge points | 0.02 ≤ Re(z) ≤ 6, \|Im(z)\| < 1 | 5e-14 |
-| 2. `cdgamma` up to the Hankel range | 2,048 plus edge points | 0.02 ≤ Re(z) ≤ 6, 1 ≤ \|Im(z)\| ≤ 200 | 2e-12 |
-| 3. `cdgamma` reflection branch | 2,048 plus edge points | -8 ≤ Re(z) ≤ -0.1, 0.5 ≤ \|Im(z)\| ≤ 100 | 2e-12 |
-| 4. `hankel_kernel_FT_3D` | 2,048 plus edge points | \|x\| ≤ 400, -0.95 ≤ q ≤ 0.95, order 0 to 5 | 3e-12 |
-| 5. `hankel_kernel_FT` against `hankel_kernel_FT_3D` | 600 per order plus 7 edges per order | \|x\| ≤ 600, integer orders 0 to 4 | equal bits |
+The test leaves GSL's error handler at its default, which aborts on any
+GSL error. Every valid input must therefore also run without one.
 
-Group 5 crosses the switch at \|x\| = 400, where both kernels move from
-`cdgamma` to GSL's log-gamma: the two must return the same bits on both
-sides. The limits of `cdgamma` outside these domains are described in
-the comment above it in `basics.h`.
+A point passes when every value is finite and the complex relative
+difference |value - expected| / |expected| is within the limit, unless
+the table says otherwise. Edges are fixed points on the domain
+boundary. The remaining points come from a fixed generator, so macOS
+and Linux test the same points.
+
+| Group | What must hold | Points | Domain | Limit |
+| --- | --- | --- | --- | --- |
+| 1. Real values of `cdgamma` | Gamma(n) = (n-1)! and the values at ±1/2 and ±3/2, multiples of sqrt(pi) | 17 | real z = 1 to 12, 171, ±1/2 and ±3/2 | 1e-13; 5e-12 for Gamma(171) |
+| 2. Underflow and in-place call | `cdgamma` at 0.5 + 500i returns (0, 0); `cdgamma(z, &z)` gives the bits of a separate output | 2 | z = 0.5 + 500i and 0.5 + i | exact |
+| 3. Modulus lines | \|Gamma(1 + iy)\|^2 = pi y / sinh(pi y) and \|Gamma(1/2 + iy)\|^2 = pi / cosh(pi y) | 512 plus 4 edges | 0.05 ≤ \|y\| ≤ 80 | 2e-12 on the squared modulus |
+| 4. Recurrence and conjugate symmetry | Gamma(z + 1) = z Gamma(z) and Gamma(conj z) = conj Gamma(z) | 2,048 plus 6 edges in each of two domains | 0.02 ≤ Re(z) ≤ 6, \|Im(z)\| ≤ 200; -8 ≤ Re(z) ≤ -0.1, 0.5 ≤ \|Im(z)\| ≤ 100 | 2e-12; 1e-13 for the symmetry |
+| 5. Euler reflection | Gamma(z) Gamma(1 - z) sin(pi z) = pi, with sin(pi z) from real sines and hyperbolic functions | 2,048 plus 6 edges | -8 ≤ Re(z) ≤ -0.1, 0.5 ≤ \|Im(z)\| ≤ 100 | 2e-12 |
+| 6. Legendre duplication | Gamma(z) Gamma(z + 1/2) = 2^(1 - 2z) sqrt(pi) Gamma(2z) | 2,048 plus 8 edges; 256 plus 2 edges | -4 ≤ Re(z) ≤ 4, 0.5 ≤ \|Im(z)\| ≤ 50; real 0.25 ≤ z ≤ 6 | 2e-12; 1e-13 on the real axis |
+| 7. Reference values and Hankel kernels | Fixed reference values, exact kernel values and kernel identities (list below) | Listed below | \|x\| ≤ 600 | 1e-13 to 5e-12, or equal bits |
+
+Group 7 checks fixed values and the kernel U_mu(q + ix) of Bessel order
+mu:
+
+- Reference values: ten for `cdgamma` and eight for
+  `hankel_kernel_FT_3D`, computed in high-precision arithmetic and
+  stored with 17 significant digits. They span -3.5 ≤ Re(z) ≤ 171,
+  |Im(z)| ≤ 200 and |x| ≤ 600. Limits: 1e-13 for `cdgamma` and 1e-12
+  for the kernel near the origin, 5e-12 farther out.
+- Exact kernel values: U_mu(1) = mu (q = 1, x = 0) for mu = 0.5, 1, 2
+  and 3.5, within 1e-13.
+- Kernel identities at 2,048 points with |x| ≤ 600, |q| ≤ 0.95 and
+  0 ≤ mu ≤ 5, plus 54 edges (x = 0, ±400, ±400.1, ±500, ±600;
+  q = 0, ±0.95; mu = 0, 5):
+  - unit modulus at zero tilt, |U_mu(ix)| = 1 within 2e-12;
+  - conjugate symmetry, U_mu(q - ix) = conj U_mu(q + ix), 2e-12;
+  - reciprocal, U_mu(q + ix) U_mu(-q - ix) = 1, 2e-12;
+  - order shift, (1 + mu - q - ix) U_(mu+2)(q + ix) =
+    (1 + mu + q + ix) U_mu(q + ix), 5e-12.
+- Duplication bridge: U_(-1/2)(q + ix) U_(1/2)(q + ix)
+  Gamma(1/2 - q - ix) = Gamma(1/2 + q + ix), within 5e-12, at 512
+  points with |x| ≤ 100 and |q| ≤ 0.45, plus 9 edges (x = 0, ±100;
+  q = 0, ±0.45). An error in the 2^(q + ix) factor of the kernel
+  breaks it.
+- Equal bits: `hankel_kernel_FT` and `hankel_kernel_FT_3D` agree bit
+  for bit at integer orders 0 to 4. Each order has 600 points with
+  |x| ≤ 600 and |q| ≤ 0.95, plus the nine x edges above at q = 0.5.
+
+The edges near |x| = 400 are coverage points only. Both kernels use the
+same log-ratio formula at every frequency. The comments above these
+functions in `basics.c` list the input checks that stop the program.
 
 Two cases are outside this check:
 

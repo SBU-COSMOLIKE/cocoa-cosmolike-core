@@ -41,7 +41,7 @@ cd external_modules/code/cosmolike_core
 
 | Folder | Entry point | What it checks |
 | --- | --- | --- |
-| [allocator_zero_check](allocator_zero_check/README.md) | `run_checks.py` | Empty and positive array layouts, alignment, ownership and candidate-only numerical edges, including complex gamma and the Hankel kernels against GSL. |
+| [allocator_zero_check](allocator_zero_check/README.md) | `run_checks.py` | Empty and positive array layouts, alignment, ownership and candidate-only numerical edges, including complex gamma and the Hankel kernels against Gamma identities and fixed reference values. |
 | [bridge_cache_check](bridge_cache_check/README.md) | `capture.py` | Frozen bridge inputs, model generations and byte-level outputs across compatible builds. |
 | [bridge_state_check](bridge_state_check/README.md) | `check_bridge_state.py` | IA transitions, table resizing, refusals, model generations and state restoration in fresh processes. |
 | [fft_parity_check](fft_parity_check/README.md) | `check_fft_parity.py` | FFT length choice, production FAST-PT kernels and high-k tail agreement. |

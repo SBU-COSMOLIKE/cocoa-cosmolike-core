@@ -8,8 +8,9 @@ offsets and must match byte for byte. Empty shapes are checked only in
 the candidate because the reference has no portable non-NULL contract for
 zero-byte requests. Candidate-only checks also cover interpolation edges,
 piecewise indexing, NaN min/max, a zero-tilt Hankel kernel, page-sized
-row strides, and the complex gamma and Hankel kernels against GSL. No
-runtime function or module is replaced.
+row strides, and the complex gamma and Hankel kernels. Seven groups test
+them against Gamma identities and fixed reference values; the test code
+does not call GSL. No runtime function or module is replaced.
 
 How to read this file:
   Read this file from `main`: it fixes the compiler and thread environment, builds

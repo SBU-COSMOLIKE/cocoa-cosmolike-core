@@ -2118,9 +2118,42 @@ void zero4d(
 // i.e. the Gamma ratio times 2^q and the phase 2^(ix) = exp(i x ln 2).
 // The factor (k0 r0)^(-ix) of Hamilton's u_m is not included.
 //
-// The Bessel order is converted with (int)(mu + 0.1): an integer order
-// stored slightly below its value maps to that integer, while a
-// fractional order is truncated (1.5 -> 1).
+// This helper serves both public kernels. It uses the Bessel order mu
+// as the real number it receives. Only the 2D wrapper hankel_kernel_FT
+// converts the order to an integer before the call.
+//
+// Method. Each Gamma value falls roughly like exp(-pi |x| / 4) as |x|
+// grows, while their ratio changes only like a power of |x|. The code
+// therefore never forms the two Gamma values. For each Gamma argument
+// z, GSL's gsl_sf_lngamma_complex_e returns the log modulus
+// ln|Gamma(z)| (the logarithm of its size) and the phase arg Gamma(z)
+// (its angle in the complex plane). Then:
+//   - log modulus of U_mu = difference of the two log moduli + q ln 2;
+//   - phase of U_mu = difference of the two phases + x ln 2.
+//
+// One exp, one cos and one sin build the result. The same log-ratio
+// formula applies at every frequency x.
+//
+// Checks. A failed check calls log_fatal and exits the program:
+//   - res is NULL, or x, q or mu is not finite;
+//   - a Gamma argument is not finite or is a pole of Gamma (imaginary
+//     part 0 and real part 0, -1, -2, ...). Poles occur only at x = 0.
+//     A pole of the denominator is rejected too, although the exact
+//     kernel is zero there;
+//   - GSL returns an error status;
+//   - the log modulus or the phase is not finite, or |U_mu| does not
+//     fit in a double: the log modulus exceeds GSL_LOG_DBL_MAX =
+//     ln(DBL_MAX), or exp still overflows.
+// The log modulus is checked before exp, so the code never multiplies
+// an infinite magnitude by cos or sin (inf * 0 would give NaN).
+//
+// A tiny |U_mu| is not an error: exp underflows naturally, down to
+// (0, 0).
+//
+// Threads and GSL errors. The helper keeps no static state. It never
+// changes GSL's error handler, a setting shared by the whole process,
+// so several OpenMP threads may call it at once. Poles and nonfinite
+// inputs stop the program here, before GSL could call that handler.
 // ---------------------------------------------------------------------------
 static inline void hankel_kernel_ft_order(
     double x,          // Fourier-space frequency
@@ -2165,11 +2198,28 @@ static inline void hankel_kernel_ft_order(
   (*res)[1] = magnitude * sin(phase);
 }
 
+// ---------------------------------------------------------------------------
+// 2D Hankel kernel: integer Bessel order.
+//
+// Returns U_mu(q + ix) of hankel_kernel_ft_order above, with q = arg[0]
+// and mu = arg[1]. This is the only wrapper that converts the order to
+// an integer. It passes (int)(arg[1] + 0.1) to the helper:
+//   - an integer order stored slightly below its value maps to that
+//     integer (1.99999 -> 2);
+//   - a fractional order is truncated (1.5 -> 1);
+//   - the cast truncates toward zero, so the rule suits nonnegative
+//     orders (-1.0 maps to 0).
+//
+// argc is the length of arg and must be at least 2. The function calls
+// log_fatal and exits when res or arg is NULL, when argc < 2, or when
+// arg[1] + 0.1 is not finite or does not fit in an int. The helper then
+// applies its own checks.
+// ---------------------------------------------------------------------------
 void hankel_kernel_FT(
     double x,          // Fourier-space frequency
     fftw_complex* res, // output complex kernel
     double* arg,       // kernel arguments
-    int argc           // number of kernel arguments
+    int argc           // length of arg (at least 2)
   )
 {
   if (NULL == res || NULL == arg || argc < 2) {
@@ -2186,6 +2236,40 @@ void hankel_kernel_FT(
   hankel_kernel_ft_order(x, res, arg[0], (double) mu);
 }
 
+// ---------------------------------------------------------------------------
+// Complex Gamma function: res = Gamma(z), with z = x[0] + i x[1].
+//
+// GSL's gsl_sf_lngamma_complex_e gives the log modulus ln|Gamma(z)|
+// and the phase arg Gamma(z). The result is exp(ln|Gamma(z)|) times
+// (cos, sin) of the phase.
+//
+// Checks. A failed check calls log_fatal and exits the program:
+//   - x or res is NULL;
+//   - z is not finite, or z is a pole of Gamma (0, -1, -2, ...);
+//   - GSL returns an error status, or the log modulus or the phase is
+//     not finite;
+//   - |Gamma(z)| does not fit in a double: the log modulus exceeds
+//     GSL_LOG_DBL_MAX = ln(DBL_MAX), or exp still overflows. On the
+//     real axis Gamma(171) fits and Gamma(172) does not.
+//
+// A tiny |Gamma(z)| is not an error. Far from the real axis |Gamma(z)|
+// falls roughly like exp(-pi |Im z| / 2), and exp underflows naturally:
+// z = 0.5 + 500i gives (0, 0).
+//
+// res may point to x (an in-place call): the code reads z before it
+// writes the result. As in the Hankel helper above, there is no static
+// state and GSL's error handler is never changed, so several OpenMP
+// threads may call cdgamma at once.
+//
+// The Hankel kernels do not call cdgamma. For a ratio or a product of
+// Gamma values, combine the logarithms of gsl_sf_lngamma_complex_e
+// directly, as they do: each Gamma value alone can underflow or
+// overflow where the combination is moderate.
+//
+// shared_test_units/tests/native_checks/allocator_zero_check tests
+// cdgamma and both Hankel kernels against Gamma identities and fixed
+// reference values.
+// ---------------------------------------------------------------------------
 void cdgamma(
     fftw_complex x,     // input: complex argument z = (Re, Im)
     fftw_complex* res   // output: Gamma(z) = (Re, Im)
@@ -2227,13 +2311,19 @@ void cdgamma(
 // integer. This is appropriate for 3D spherical Bessel
 // transforms where half-integer orders arise naturally.
 //
+// arg[1] goes to hankel_kernel_ft_order unchanged, so for a
+// nonnegative integer order the two kernels return the same bits. argc
+// is the length of arg and must be at least 2. The function calls
+// log_fatal and exits when res or arg is NULL or when argc < 2; the
+// helper then applies its own checks.
+//
 // @see hankel_kernel_FT
 // ---------------------------------------------------------------------------
 void hankel_kernel_FT_3D(
     double x,          // Fourier-space frequency
     fftw_complex* res, // output complex kernel
     double* arg,       // kernel arguments
-    int argc           // number of kernel arguments
+    int argc           // length of arg (at least 2)
   )
 {
   if (NULL == res || NULL == arg || argc < 2) {

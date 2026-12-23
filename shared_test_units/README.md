@@ -4266,7 +4266,7 @@ command above requires none of these specialist builds.
 
 | Standalone entry point | Calculation and inputs |
 | --- | --- |
-| [Allocator driver](tests/native_checks/allocator_zero_check/README.md) | `run_checks.py` builds a C driver and tests empty extents, alignment and ownership against a specified source revision, and complex gamma and the Hankel kernels against GSL. |
+| [Allocator driver](tests/native_checks/allocator_zero_check/README.md) | `run_checks.py` builds a C driver and tests empty extents, alignment and ownership against a specified source revision, and complex gamma and the Hankel kernels against Gamma identities and fixed reference values. |
 | [Bridge state driver](tests/native_checks/bridge_state_check/README.md) | Compare state transitions in fresh processes using `--interface` and `--module`. Add `--reference-interface` to compare compatible builds. |
 | [Bridge cache capture](tests/native_checks/bridge_cache_check/README.md) | Freeze controlled inputs and compare bridge states for two supplied bispectra. |
 | [Likelihood input checks](tests/native_checks/likelihood_state_check/README.md) | Check copy and hash verification with temporary files. A survey owns the likelihood command and frozen cases. |

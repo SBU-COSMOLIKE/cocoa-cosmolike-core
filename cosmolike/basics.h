@@ -788,9 +788,25 @@ void spline2d_upsample_uniform(
 // i.e. the Gamma ratio times 2^q and the phase 2^(ix) = exp(i x ln 2).
 // The factor (k0 r0)^(-ix) of Hamilton's u_m is not included.
 //
+// The code never forms the two Gamma values. It combines their log
+// moduli (logarithms of their sizes) and phases (angles in the complex
+// plane) from GSL's gsl_sf_lngamma_complex_e, with the same log-ratio
+// formula at every frequency x. basics.c gives the method and the full
+// list of checks.
+//
 // The Bessel order is converted with (int)(mu + 0.1): an integer order
 // stored slightly below its value maps to that integer, while a
-// fractional order is truncated (1.5 -> 1).
+// fractional order is truncated (1.5 -> 1). The cast truncates toward
+// zero, so the rule suits nonnegative orders. Only this 2D kernel
+// converts the order; hankel_kernel_FT_3D below keeps it real.
+//
+//   - log_fatal, then exit: argc < 2, a NULL pointer, a nonfinite input,
+//     an order outside the int range, a pole of Gamma, or a kernel too
+//     large for a double.
+//   - A tiny kernel is not an error: it underflows naturally, down to
+//     (0, 0).
+//   - No static state. GSL's error handler is never changed, so several
+//     OpenMP threads may call the function at once.
 // ---------------------------------------------------------------------------
 void hankel_kernel_FT(
     double x,           // Fourier-space frequency variable
@@ -800,6 +816,23 @@ void hankel_kernel_FT(
     int argc            // length of arg (at least 2)
   );
 
+// ---------------------------------------------------------------------------
+// Complex Gamma function: res = Gamma(z), with z = x[0] + i x[1].
+//
+// The result is built from GSL's log modulus ln|Gamma(z)| and phase
+// arg Gamma(z) (gsl_sf_lngamma_complex_e). res may point to x.
+//
+//   - log_fatal, then exit: a NULL pointer, a nonfinite z, a pole
+//     (z = 0, -1, -2, ...), or |Gamma(z)| too large for a double
+//     (Gamma(171) fits, Gamma(172) does not).
+//   - A tiny |Gamma(z)| is not an error: it underflows naturally, and
+//     z = 0.5 + 500i gives (0, 0).
+//   - No static state. GSL's error handler is never changed, so several
+//     OpenMP threads may call the function at once.
+//
+// For a ratio or a product of Gamma values, combine the logarithms of
+// gsl_sf_lngamma_complex_e directly, as the Hankel kernels do.
+// ---------------------------------------------------------------------------
 void cdgamma(
     fftw_complex x,     // input: complex argument z = (Re, Im)
     fftw_complex* res   // output: Gamma(z) = (Re, Im)
@@ -812,6 +845,10 @@ void cdgamma(
 // treated as a continuous real value rather than being converted to an
 // integer. This is appropriate for 3D spherical Bessel
 // transforms where half-integer orders arise naturally.
+//
+// For a nonnegative integer order the two kernels return the same
+// bits. argc must be at least 2. Failures, underflow and thread use
+// follow hankel_kernel_FT, without its int-range check on the order.
 //
 // @see hankel_kernel_FT
 // ---------------------------------------------------------------------------
