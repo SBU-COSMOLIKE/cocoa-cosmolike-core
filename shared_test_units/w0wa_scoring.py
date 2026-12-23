@@ -3646,10 +3646,14 @@ def broad_baseline_main(
 # at a broad point share an MPI rank so their costs are comparable. Each
 # distance uses the finer reference for its own set of points.
 
-ROW_KEYS = ("integration_accuracy", "integration_accuracy_ss",
-            "integration_accuracy_gs", "integration_accuracy_gg",
-            "lmax_nonlimber", "nonlimber_tolerance_gg",
-            "nonlimber_tolerance_gs")
+ROW_KEYS = (
+    "integration_accuracy", "integration_accuracy_ss",
+    "integration_accuracy_gs", "integration_accuracy_gg",
+    "lmax_nonlimber", "nonlimber_tolerance_gg", "nonlimber_tolerance_gs",
+    "accuracyboost", "internal_accuracyboost", "lmax",
+    "nonlimber_accuracyboost", "nonlimber_zmax", "pk_z_refinement",
+    "pk_k_refinement", "fastpt_refinement", "lensing_efficiency_refinement",
+)
 
 
 def standard_row_explanation(row_label):
@@ -3694,10 +3698,15 @@ def table1_setting(
     record = json.loads(path.read_text())
     row = record["post_controls"]["likelihood"]
     setting = deepcopy(dict(ladder)["high"])
-    for boost in (setting["likelihood"]["accuracyboost"],
-                  row.get("accuracyboost", setting["likelihood"]["accuracyboost"])):
+    high_boost = setting["likelihood"]["accuracyboost"]
+    row_boost = row.get("accuracyboost", high_boost)
+    for boost in (high_boost, row_boost):
         if not math.isfinite(boost) or boost <= 0:
             raise ValueError(f"Table 1 accuracyboost must be finite and positive: {boost!r}")
+    if high_boost != row_boost:
+        # The Boltzmann solver must supply the same physical wavenumber range.
+        k_range = setting["likelihood"]["kmax_boltzmann"] * high_boost
+        setting["likelihood"]["kmax_boltzmann"] = k_range / row_boost
     for key in ROW_KEYS:
         # the shear row's non-Limber keys equal those of high (shear does
         # not read them)
@@ -3708,8 +3717,8 @@ def table1_setting(
         if "kmax_boltzmann" != key and setting["likelihood"].get(key) != value:
             differ.append(f"{key}: high {setting['likelihood'].get(key)}, row {value}")
     if differ:
-        raise ValueError("The selected row and high differ beyond the integration "
-                         "and non-Limber keys and kmax_boltzmann: " + "; ".join(differ))
+        raise ValueError("The selected row and high differ beyond the numerical "
+                         "keys and kmax_boltzmann: " + "; ".join(differ))
     return setting, record["post_label"]
 
 

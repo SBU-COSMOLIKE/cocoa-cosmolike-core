@@ -5332,6 +5332,27 @@ def test_table1_current_setting_digests(
     assert expected == W0waAccuracyDriver().canonical(setting)
 
 
+def test_table1_cheaper_native_row_preserves_physical_k_range(tmp_path):
+    from shared_test_units.w0wa_scoring import table1_setting
+
+    folder = tmp_path / "shear"
+    folder.mkdir()
+    path = folder / "cosmolike_postprocessing.json"
+    high = {"likelihood": {"accuracyboost": 4, "kmax_boltzmann": 40,
+                           "lmax": 200000, "IA_model": 0}, "camb": {}}
+    row = {"accuracyboost": 2, "lmax": 100000, "IA_model": 0}
+    record = {"post_label": "cheap", "post_controls": {"likelihood": row}}
+    path.write_text(json.dumps(record))
+    setting, label = table1_setting("shear", [("high", high)], tmp_path)
+    assert label == "cheap"
+    assert setting["likelihood"] == {**row, "kmax_boltzmann": 80}
+    assert high["likelihood"]["kmax_boltzmann"] == 40
+    row["IA_model"] = 1
+    path.write_text(json.dumps(record))
+    with pytest.raises(ValueError, match="IA_model"):
+        table1_setting("shear", [("high", high)], tmp_path)
+
+
 def test_table1_keeps_equal_integer_controls(tmp_path):
     """Keep equal numeric controls' JSON types and reject invalid boosts."""
     from shared_test_units.w0wa_scoring import table1_setting
