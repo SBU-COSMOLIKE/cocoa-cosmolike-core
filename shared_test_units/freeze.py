@@ -38,6 +38,8 @@ functions, never at the top.
 """
 
 import json
+import hashlib
+import math
 import os
 import shutil
 import sys
@@ -167,6 +169,63 @@ def write_manifest(u):
     }
     write_json(u.MANIFEST_FILE, manifest)
     print(f"manifest: {len(manifest['files'])} files pinned")
+
+
+def _installed_additive_records(u):
+    """Read pinned extra points before a mode that may replace their inputs."""
+    from .additive_points import KINDS, load_record
+
+    frozen = Path(u.FROZEN_DIR)
+    record_paths = {
+        path.stem: path
+        for kind in KINDS
+        for path in frozen.glob(f"{kind}_*.json")
+    }
+    vector_keys = {
+        path.stem
+        for kind in KINDS
+        for path in (frozen / "data").glob(f"{kind}_*.modelvector")
+    }
+    references = {}
+    if Path(u.REFERENCE_FILE).is_file():
+        with open(u.REFERENCE_FILE) as source:
+            references = json.load(source)
+    reference_keys = {
+        key for key in references
+        if any(key.startswith(f"{kind}_") for kind in KINDS)
+    }
+    if not (record_paths or vector_keys or reference_keys):
+        return {}
+    if set(record_paths) != vector_keys or vector_keys != reference_keys:
+        raise ValueError(
+            "Incomplete additive frozen points: record, vector, and "
+            f"reference keys differ ({sorted(record_paths)}, "
+            f"{sorted(vector_keys)}, {sorted(reference_keys)})."
+        )
+    with open(u.MANIFEST_FILE) as source:
+        pinned = json.load(source)["files"]
+    for key, path in record_paths.items():
+        load_record(u, key)
+        chi2 = references[key]
+        if isinstance(chi2, bool) or not isinstance(chi2, (int, float)) or not math.isfinite(chi2):
+            raise ValueError(f"Invalid additive reference chi2 for {key}")
+        vector_path = frozen / "data" / f"{key}.modelvector"
+        for saved_path, relative in (
+            (path, f"frozen/{key}.json"),
+            (vector_path, f"frozen/data/{key}.modelvector"),
+        ):
+            digest = hashlib.sha256(saved_path.read_bytes()).hexdigest()
+            if pinned.get(relative) != digest:
+                raise ValueError(f"Additive frozen file is not pinned: {relative}")
+    return {key: path.read_bytes() for key, path in sorted(record_paths.items())}
+
+
+def _refresh_additive_records(u, script_file, records, examples=None):
+    """Recompute each selected point in a separate native-model process."""
+    for key in records:
+        if examples is not None and not any(key.endswith(f"_{name}") for name in examples):
+            continue
+        _run_worker(script_file, ["--additive-one", key], f"additive point {key}")
 
 
 def _read_freeze_source(
@@ -1428,6 +1487,7 @@ def freeze_main(
             raise ValueError(f"Name each example once from {sorted(u.EXAMPLES)}")
         u.require_cocoa_environment()
         u.verify_frozen()
+        additive_records = _installed_additive_records(u)
         stamp = time.strftime(STAMP_FORMAT, time.gmtime())
         # Several probes can share one model vector. Generate it once,
         # before scoring any probe, in its own native process.
@@ -1440,6 +1500,8 @@ def freeze_main(
                 )
         for example in names:
             refresh_references(u, example, stamp)
+        _refresh_additive_records(u, os.path.abspath(script_file),
+                                  additive_records, names)
         write_manifest(u)
         return 0
     if "--write-baseline-yamls" in argv and hasattr(u, "BASELINE_YAMLS"):
@@ -1455,6 +1517,31 @@ def freeze_main(
 
     # worker modes first: each runs a single model-building step in
     # the process the parent spawned for it and exits
+    if "--additive-one" in sys.argv:
+        u.require_cocoa_environment()
+        if len(argv) != 2 or argv[0] != "--additive-one":
+            raise ValueError("--additive-one requires a frozen point key")
+        key = argv[1]
+        from .additive_points import evaluate_point, load_record
+        record = load_record(u, key)
+        import numpy as np
+
+        chi2, vector, _ = evaluate_point(u, record)
+        vector = np.asarray(vector, dtype=np.float64)
+        if (vector.ndim != 1 or not np.all(np.isfinite(vector))
+                or not math.isfinite(chi2)):
+            raise ValueError(f"Nonfinite or non-vector additive result for {key}")
+        vector_path = Path(u.FROZEN_DIR) / "data" / f"{key}.modelvector"
+        np.savetxt(vector_path,
+                   np.column_stack((np.arange(len(vector)), vector)),
+                   fmt=("%d", "%.17g"))
+        with open(u.REFERENCE_FILE) as source:
+            references = json.load(source)
+        references[key] = float(chi2)
+        write_json(u.REFERENCE_FILE, references)
+        print(f"{key}: chi2 = {chi2:.17g}, vector = {len(vector)} rows",
+              flush=True)
+        return 0
     if "--freeze-one" in sys.argv:
         u.require_cocoa_environment()
         # sys.argv.index finds the flag's position in the argument
@@ -1620,6 +1707,7 @@ def freeze_main(
             return 1
         example = sys.argv[position + 1]
         u.verify_frozen()
+        additive_records = _installed_additive_records(u)
         # The refreeze leaves the dependents of the example as they are;
         # name them, so the maintainer decides about each.
         for dataset_name, (source_example, unused_tatt) in vectors.items():
@@ -1659,6 +1747,7 @@ def freeze_main(
             f"freeze worker for {example}",
         )
         refresh_references(u, example, stamp)
+        _refresh_additive_records(u, script_file, additive_records, (example,))
         write_manifest(u)
         return 0
     if "--nmodels" in sys.argv:
@@ -1779,6 +1868,11 @@ def freeze_main(
     for source in sorted({cfg["provenance"] for cfg in u.EXAMPLES.values()}):
         _read_freeze_source(project_dir=project_dir, source=source)
 
+    # A full freeze replaces frozen/ and its reference map. Preserve the
+    # installed point definitions and regenerate their measurements below.
+    # Missing regeneration support or incomplete pins fail before deletion.
+    additive_records = _installed_additive_records(u)
+
     # The stored N-models vectors take hours to compute, so they are
     # read before frozen/ is removed and written back afterwards. The
     # check's fingerprint (nmodels_config_hash) guards only the
@@ -1889,5 +1983,8 @@ def freeze_main(
         stamp,
         chi2_format,
     )
+    for key, contents in additive_records.items():
+        (Path(u.FROZEN_DIR) / f"{key}.json").write_bytes(contents)
+    _refresh_additive_records(u, script_file, additive_records)
     write_manifest(u)
     return 0

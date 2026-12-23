@@ -32,6 +32,8 @@ import re
 import unittest
 
 from .worker_process import run_worker
+from .additive_points import KINDS, point_key, registered_example, run_frozen_point
+from .common import own_process
 from .baseline_yamls import run_tests_dir, stable_path, tests_output, tests_path
 from .fisher import _bounded_native_covariance
 
@@ -265,6 +267,32 @@ def _race_method(
     return test
 
 
+def _additive_point_method(u, example, kind):
+    """Build one extra frozen-vector and chi2 regression on the target example."""
+    key = point_key(kind, example)
+
+    def test(self):
+        frozen_chi2 = self.reference[key]
+        chi2, delta_chi2 = run_frozen_point(u, key)
+        print(f"  {key}: chi2={chi2:.6f}, frozen={frozen_chi2:.6f}, "
+              f"full vector delta chi2={delta_chi2:.6f}, "
+              f"limit={u.CHI2_TOLERANCE}", flush=True)
+        self.assertLess(
+            abs(chi2 - frozen_chi2), u.CHI2_TOLERANCE,
+            msg=f"{key} chi2 differs from its frozen entry",
+        )
+        self.assertLess(
+            delta_chi2, u.CHI2_TOLERANCE,
+            msg=f"{key} full vector differs under the masked inverse covariance",
+        )
+
+    test.__name__ = f"test_{kind}_frozen_point"
+    test.__doc__ = (f"{key} stays within the frozen chi2 and full-vector "
+                    "delta-chi2 limits.")
+    test.mpi_independent_cost = 4
+    return own_process(os.path.join(u.TESTS_DIR, "data_vector", "test_examples.py"))(test)
+
+
 def example_suite(
     u,  # the project's cocoa_test_utils module
     name,  # the class name to build
@@ -326,6 +354,9 @@ def example_suite(
             label,
             tatt=True,
         ))
+    if example == registered_example(u):
+        methods.extend(_additive_point_method(u, example, kind)
+                       for kind in KINDS)
 
     @classmethod
     def setUpClass(cls):
