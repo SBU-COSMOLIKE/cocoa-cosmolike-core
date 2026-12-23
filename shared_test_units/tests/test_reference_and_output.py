@@ -67,6 +67,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shlex
 import sys
 import time
 from types import SimpleNamespace
@@ -77,6 +78,7 @@ from shared_test_units import readme_tables_w0wa_native as table_rules
 from shared_test_units import reference_store as store
 from shared_test_units.publication_guard import (
     changed_paths,
+    check_run_complete,
     check_replacement,
     publish_yamls,
     snapshot_run,
@@ -5598,11 +5600,309 @@ def test_three_way_check_and_derived_outputs(tmp_path):
         "tests/baseline_yamls/settings.yaml",
         "tests/data_vector/figures/e5_shear/result.txt",
     }
+    (run / "progress.txt").write_text("setup 1\n")
+    (run / "summary.txt").write_text("stage\tstep\tstatus\tseconds\n0\tsetup\t0\t0\n")
+    (run / "recommended_settings.tsv").write_text("setting\tvalue\n")
     publish_yamls(project=project, run=run)
     assert (project / "tests/baseline_yamls/settings.yaml").read_text() == "run"
     (published / "result.txt").write_text("newer")
     with pytest.raises(ValueError, match="e5_shear/result.txt"):
         changed_paths(project=project, run=run, extra_outputs=outputs)
+
+
+def _publication_run(tmp_path, with_fisher=False):
+    """A small complete run with the same stage and loop shape as survey scripts."""
+    project, run = _working_copies(tmp_path)
+    scripts = project / "tests/data_vector"
+    (scripts / "run_end_to_end.sh").write_text(
+        "\n".join(f'begin_stage {stage} "stage"' for stage in (0, 1, 2, 9)) + "\n"
+    )
+    (scripts / "run_numerical_accuracy.sh").write_text("begin_stage 3\nbegin_stage 4\n")
+    (scripts / "run_frozen_regression.sh").write_text("begin_stage 5\nbegin_stage 6\n")
+    (scripts / "run_hybrid_emulator.sh").write_text(
+        'if begin_stage 7 "hybrid"; then\n'
+        'for PROBE in shear 3x2pt; do\n'
+        '  run_step "emulator_${PROBE:?}" true\n'
+        'done\nfi\n'
+    )
+    (scripts / "run_fom_convergence.sh").write_text(
+        'if begin_stage 8 "fom"; then\n'
+        'for PROBE in shear 3x2pt; do\n'
+        '  run_step "fom_${PROBE:-shear}" true\n'
+        'done\nfi\n'
+    )
+    rows = [(stage, f"stage_{stage}", 0) for stage in range(10)
+            if with_fisher or stage != 8]
+    rows += [(7, f"emulator_{probe}", 0) for probe in ("shear", "3x2pt")]
+    if with_fisher:
+        rows += [(8, f"fom_{probe}", 0) for probe in ("shear", "3x2pt")]
+    (run / "options.txt").write_text("1 0\n" if with_fisher else "0 0\n")
+    (run / "recommended_settings.tsv").write_text("setting\tvalue\n")
+    (run / "yamls/settings.yaml").write_text("run")
+    _write_publication_rows(run, rows)
+    return project, run, rows
+
+
+def _write_publication_rows(run, rows):
+    (run / "summary.txt").write_text(
+        "stage\tstep\tstatus\tseconds\n"
+        + "".join(f"{stage}\t{step}\t{status}\t0\n" for stage, step, status in rows)
+    )
+    (run / "progress.txt").write_text(
+        "".join(f"{step} {int(status == 0)}\n" for _, step, status in rows)
+    )
+
+
+def _project_bytes(project):
+    return {str(path.relative_to(project)): path.read_bytes()
+            for path in (project / "tests").rglob("*") if path.is_file()}
+
+
+@pytest.mark.parametrize("with_fisher,resumed", [(False, False), (True, False),
+                                                  (True, True)])
+def test_publication_complete_run_and_resume(tmp_path, with_fisher, resumed):
+    project, run, rows = _publication_run(tmp_path, with_fisher)
+    if resumed:
+        rows = [(2, "stage_2", 1)] + rows
+        _write_publication_rows(run, rows)
+    assert check_run_complete(project, run) is None
+    publish_yamls(project, run)
+    assert (project / "tests/baseline_yamls/settings.yaml").read_text() == "run"
+
+
+@pytest.mark.parametrize("publisher", [publish_yamls, "survey_driver"])
+def test_publication_failed_step_keeps_project_unchanged(tmp_path, publisher):
+    project, run, rows = _publication_run(tmp_path)
+    rows = [(stage, "fiducial_pytest" if step == "stage_2" else step,
+             1 if step == "stage_2" else status) for stage, step, status in rows]
+    _write_publication_rows(run, rows)
+    before = _project_bytes(project)
+    if publisher == "survey_driver":
+        from shared_test_units.survey_driver import publish as publisher
+    with pytest.raises(ValueError, match="fiducial_pytest"):
+        publisher(project, run)
+    assert _project_bytes(project) == before
+
+
+@pytest.mark.parametrize("stopped_step", [False, True])
+def test_publication_stage_two_stops_even_with_old_recommendation(tmp_path, stopped_step):
+    project, run, rows = _publication_run(tmp_path)
+    rows = [row for row in rows if row[0] <= 2]
+    if stopped_step:
+        rows[-1] = (2, "stage_2", 1)
+    _write_publication_rows(run, rows)
+    before = _project_bytes(project)
+    accepted = ("stage_2",) if stopped_step else ()
+    with pytest.raises(ValueError, match="stage|Stage"):
+        publish_yamls(project, run, accept_failed=accepted)
+    assert _project_bytes(project) == before
+
+
+@pytest.mark.parametrize("with_fisher", [False, True])
+def test_publication_requires_final_stage_nine(tmp_path, with_fisher):
+    project, run, rows = _publication_run(tmp_path, with_fisher)
+    _write_publication_rows(run, [row for row in rows if row[0] != 9])
+    with pytest.raises(ValueError, match="9"):
+        check_run_complete(project, run)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_publication_fisher_stage_required_with_options_or_legacy_dir(tmp_path, legacy):
+    project, run, rows = _publication_run(tmp_path, with_fisher=True)
+    _write_publication_rows(run, [row for row in rows if row[0] != 8])
+    if legacy:
+        (run / "options.txt").unlink()
+        (run / "fom_shear").mkdir()
+    with pytest.raises(ValueError, match="8"):
+        check_run_complete(project, run)
+
+
+@pytest.mark.parametrize("invalidated", [False, True])
+def test_publication_interrupted_or_invalidated_cannot_be_accepted(tmp_path, invalidated):
+    project, run, rows = _publication_run(tmp_path)
+    (run / "progress.txt").write_text(
+        (run / "progress.txt").read_text() + "stage_2 0\n"
+    )
+    if not invalidated:
+        _write_publication_rows(run, [row for row in rows if row[1] != "stage_2"])
+        (run / "progress.txt").write_text(
+            (run / "progress.txt").read_text() + "stage_2 0\n"
+        )
+    with pytest.raises(ValueError, match="stage_2"):
+        check_run_complete(project, run, accept_failed=("stage_2",))
+
+
+def test_publication_accepts_only_named_completed_failures(tmp_path, capsys):
+    project, run, rows = _publication_run(tmp_path)
+    rows = [(stage, "fiducial_pytest" if step == "stage_2" else step,
+             1 if step in ("stage_2", "stage_3") else status)
+            for stage, step, status in rows]
+    _write_publication_rows(run, rows)
+    for accepted, offender in [
+        ((), "fiducial_pytest"),
+        (("fiducial_pytest",), "stage_3"),
+        (("fiducal_pytest",), "fiducal_pytest"),
+        (("missing",), "missing"),
+        (("stage_1",), "stage_1"),
+        (("fiducial_pytest,,stage_3",), "--accept-failed"),
+        (("",), "--accept-failed"),
+        ((" stage_3",), "--accept-failed"),
+    ]:
+        with pytest.raises(ValueError, match=offender):
+            check_run_complete(project, run, accept_failed=accepted)
+    for accepted in (("fiducial_pytest", "stage_3"),
+                     ("fiducial_pytest,stage_3",)):
+        assert check_run_complete(project, run, accept_failed=accepted) is None
+        warning = capsys.readouterr().err
+        assert "fiducial_pytest" in warning and "stage_3" in warning
+
+
+@pytest.mark.parametrize("name,contents", [
+    ("progress.txt", None), ("progress.txt", ""),
+    ("progress.txt", "linked"), ("progress.txt", "stage_0 1 extra\n"),
+    ("summary.txt", None), ("summary.txt", ""), ("summary.txt", "linked"),
+    ("summary.txt", "stage\tstep\tstatus\tseconds\n"),
+    ("summary.txt", "stage\tstep\tstatus\tseconds\nwrong\tstage_0\t0\t0\n"),
+    ("recommended_settings.tsv", None), ("recommended_settings.tsv", "linked"),
+    ("options.txt", "linked"), ("options.txt", "1 2\n"),
+])
+def test_publication_rejects_invalid_run_records(tmp_path, name, contents):
+    project, run, _ = _publication_run(tmp_path)
+    path = run / name
+    path.unlink()
+    if contents == "linked":
+        target = run / "linked.txt"
+        target.write_text("stage_0 1\n")
+        path.symlink_to(target)
+    elif contents is not None:
+        path.write_text(contents)
+    with pytest.raises(ValueError, match=name):
+        check_run_complete(project, run)
+
+
+def test_publication_reports_malformed_record_line_and_inconsistency(tmp_path):
+    project, run, rows = _publication_run(tmp_path)
+    (run / "progress.txt").write_text("stage_0 1\nstage_1 bad\n")
+    with pytest.raises(ValueError, match=r"progress\.txt:2"):
+        check_run_complete(project, run)
+    _write_publication_rows(run, rows)
+    (run / "progress.txt").write_text(
+        (run / "progress.txt").read_text().replace("stage_2 1\n", "")
+    )
+    with pytest.raises(ValueError, match="stage_2"):
+        check_run_complete(project, run)
+
+
+def test_publication_requires_end_script_and_tail_steps(tmp_path):
+    project, run, rows = _publication_run(tmp_path)
+    scripts = project / "tests/data_vector"
+    (scripts / "run_end_to_end.sh").unlink()
+    with pytest.raises(ValueError, match="run_end_to_end"):
+        check_run_complete(project, run)
+    (scripts / "run_end_to_end.sh").write_text("begin_stage 0\nbegin_stage 9\n")
+    _write_publication_rows(run, [row for row in rows if row[1] != "emulator_3x2pt"])
+    with pytest.raises(ValueError, match="emulator_3x2pt"):
+        check_run_complete(project, run)
+
+
+@pytest.mark.parametrize("name", [
+    "des_y6", "des_cluster", "desy1xplanck", "roman_fourier",
+    "roman_kl", "lsst_y1", "roman_real", "des_y3",
+])
+@pytest.mark.parametrize("with_fisher", [False, True])
+def test_publication_real_script_extractors(name, with_fisher):
+    from shared_test_units.publication_guard import _required_stages, _required_tail_steps
+
+    project = Path(__file__).resolve().parents[5] / "projects" / name
+    if not project.is_dir():
+        pytest.skip(f"{name} project is not installed")
+    scripts = project / "tests/data_vector"
+    stages = _required_stages(scripts, with_fisher)
+    steps = _required_tail_steps(scripts, with_fisher)
+    assert stages == (set(range(10)) if with_fisher else set(range(10)) - {8})
+    assert steps and all("$" not in step for step in steps)
+    assert any(step.startswith("emulator_") for step in steps)
+    assert any(step.startswith("fom_") for step in steps) == with_fisher
+
+
+@pytest.mark.parametrize("project_name", ["des_y6", "lsst_y1"])
+def test_sourced_publish_shell_forwards_and_cleans_up(tmp_path, project_name):
+    """Exercise both publisher families without running a real publication."""
+    cocoa = tmp_path / "Cocoa"
+    project_tests = cocoa / "projects" / project_name / "tests"
+    project_tests.mkdir(parents=True)
+    run = tmp_path / "run"
+    (run / "tests").mkdir(parents=True)
+    (run / "yamls").mkdir()
+    flags_check = cocoa / "installation_scripts/flags_check.sh"
+    flags_check.parent.mkdir()
+    flags_check.write_text(":\n")
+    fake_python = cocoa / ".local/bin/python"
+    fake_python.parent.mkdir(parents=True)
+    fake_python.write_text('#!/bin/bash\nprintf "%s\\n" "$*" >> "$CALLS"\n')
+    fake_python.chmod(0o755)
+    fake_git = tmp_path / "bin/git"
+    fake_git.parent.mkdir()
+    fake_git.write_text("#!/bin/bash\nexit 0\n")
+    fake_git.chmod(0o755)
+    calls = tmp_path / "calls.txt"
+    script = (Path(__file__).resolve().parents[5] / "projects" / project_name
+              / "tests/data_vector/publish_run.sh")
+    if not script.parents[2].is_dir():
+        pytest.skip(f"{project_name} project is not installed")
+    env = dict(os.environ, ROOTDIR=str(cocoa), CALLS=str(calls),
+               PATH=str(fake_git.parent) + os.pathsep + os.environ["PATH"])
+
+    def source(*args):
+        calls.write_text("")
+        command = "\n".join((
+            "set -u",
+            "set -- caller one",
+            "fail_script_msg () { :; }",
+            "pfail () { :; }",
+            "source " + shlex.join((str(script), *args)),
+            'printf "STATUS=%s\\nCALLER=%s,%s\\n" "$?" "$1" "$2"',
+            'for name in PROJECT_DIR RUN_DIR TESTS_DIR PYTHON PROBE PUBLISH_ARGS; do '
+            'declare -p "$name" >/dev/null 2>&1 && echo "LEAK_VAR=$name"; done',
+            'for name in error read_options unset_env_vars unset_env_funcs unset_all; do '
+            'declare -F "$name" >/dev/null 2>&1 && echo "LEAK_FUNC=$name"; done',
+            "true",
+        ))
+        result = run_worker(
+            ["/bin/bash", "-c", command], cwd=cocoa, env=env,
+            capture_output=True, text=True, check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        assert "CALLER=caller,one" in result.stdout
+        assert "LEAK_" not in result.stdout
+        return result.stdout, calls.read_text().splitlines()
+
+    output, commands = source(str(run))
+    assert "STATUS=0" in output
+    assert len(commands) == (1 if project_name == "des_y6" else 3)
+    assert all("--accept-failed" not in command for command in commands)
+
+    for args in ((str(run), "--accept-failed", "fiducial_pytest",
+                  "--accept-failed=stage_3"),
+                 ("--accept-failed=stage_3", "--accept-failed",
+                  "fiducial_pytest", str(run))):
+        output, commands = source(*args)
+        assert "STATUS=0" in output
+        assert len(commands) == (1 if project_name == "des_y6" else 3)
+        for command in commands:
+            assert "--accept-failed fiducial_pytest" in command
+            assert "--accept-failed stage_3" in command
+        if project_name == "lsst_y1":
+            assert any(" check " in f" {command} " for command in commands)
+            assert any("publish --kind run" in command for command in commands)
+            assert any("publish-yamls" in command for command in commands)
+
+    for args in ((str(run), "--unknown"), (str(run), "extra"),
+                 (str(run), "--accept-failed"), (str(run), "--accept-failed="),
+                 (str(run), "--accept-failed", "-bad")):
+        output, commands = source(*args)
+        assert "STATUS=1" in output
+        assert commands == []
 
 
 def test_snapshot_pins_uncopied_targets_on_second_publication(tmp_path):

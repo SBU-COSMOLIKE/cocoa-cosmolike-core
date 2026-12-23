@@ -7,11 +7,195 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 
 
 SNAPSHOT = "publication_start.json"
 REFERENCE_STORE = ("tests", "data_vector", "references")
+
+
+def _required_stages(scripts, with_fisher):
+    names = (
+        "run_end_to_end.sh", "run_numerical_accuracy.sh",
+        "run_frozen_regression.sh", "run_hybrid_emulator.sh",
+    ) + (("run_fom_convergence.sh",) if with_fisher else ())
+    stages = set()
+    for name in names:
+        path = scripts / name
+        if not path.is_file() or path.is_symlink():
+            raise ValueError(f"Missing regular run script: {path}")
+        for line in path.read_text().splitlines():
+            match = re.match(r"^(?:if\s+)?begin_stage\s+(\d+)\b", line.strip())
+            if match:
+                stages.add(int(match.group(1)))
+    return stages
+
+
+def _required_tail_steps(scripts, with_fisher):
+    names = ("run_hybrid_emulator.sh",) + (
+        ("run_fom_convergence.sh",) if with_fisher else ()
+    )
+    steps = set()
+    variable = re.compile(
+        r"\$\{([A-Za-z_]\w*)(?::[?-][^}]*)?\}|\$([A-Za-z_]\w*)"
+    )
+    for name in names:
+        path = scripts / name
+        if not path.is_file() or path.is_symlink():
+            raise ValueError(f"Missing regular run script: {path}")
+        loops = []
+        for line in path.read_text().splitlines():
+            stripped = line.strip()
+            match = re.match(r"for\s+([A-Za-z_]\w*)\s+in\s+(.+?)\s*;\s*do\b", stripped)
+            if match:
+                words = match.group(2).split()
+                if not words:
+                    raise ValueError(f"{path}: empty loop for {match.group(1)}")
+                loops.append((match.group(1), words))
+                continue
+            if re.match(r"done\b", stripped):
+                if loops:
+                    loops.pop()
+                continue
+            match = re.match(r"run_step\s+([^\s]+)", stripped)
+            if not match:
+                continue
+            token = match.group(1).strip("\"'")
+            environments = [{}]
+            for var, words in loops:
+                environments = [
+                    {**env, var: word} for env in environments for word in words
+                ]
+            for env in environments:
+                step = variable.sub(
+                    lambda found: env.get(found.group(1) or found.group(2), found.group(0)),
+                    token,
+                )
+                if "$" in step:
+                    raise ValueError(f"{path}: unresolved step name {step}")
+                steps.add(step)
+    return steps
+
+
+def _regular_input(path):
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"Missing regular run input: {path}")
+
+
+def check_run_complete(project, run, accept_failed=()):
+    """Refuse publication until recorded steps and required stages are complete."""
+    project = Path(project).resolve()
+    run = Path(run).resolve()
+    progress_file = run / "progress.txt"
+    summary_file = run / "summary.txt"
+    _regular_input(progress_file)
+    _regular_input(summary_file)
+    _regular_input(run / "recommended_settings.tsv")
+
+    accepted = set()
+    if isinstance(accept_failed, str):
+        accept_failed = (accept_failed,)
+    for item in accept_failed:
+        for name in item.split(","):
+            if not name or name != name.strip():
+                raise ValueError(f"Invalid --accept-failed step: {item!r}")
+            accepted.add(name)
+
+    progress_state = {}
+    for number, line in enumerate(progress_file.read_text().splitlines(), 1):
+        if not line.strip():
+            continue
+        fields = line.split()
+        if len(fields) != 2 or fields[1] not in ("0", "1"):
+            raise ValueError(f"{progress_file}:{number}: invalid progress row")
+        progress_state[fields[0]] = fields[1]
+    if not progress_state:
+        raise ValueError(f"{progress_file}: empty progress")
+
+    lines = summary_file.read_text().splitlines()
+    if not lines or lines[0] != "stage\tstep\tstatus\tseconds":
+        raise ValueError(f"{summary_file}: missing or invalid header")
+    summary_last = {}
+    summary_stages = set()
+    for number, line in enumerate(lines[1:], 2):
+        if line.startswith("#"):
+            continue
+        fields = line.split("\t")
+        if (len(fields) != 4 or not fields[1].strip() or not fields[3].strip()
+                or not re.fullmatch(r"[+-]?\d+", fields[0])
+                or not re.fullmatch(r"[+-]?\d+", fields[2])):
+            raise ValueError(f"{summary_file}:{number}: invalid summary row")
+        summary_stages.add(int(fields[0]))
+        summary_last[fields[1]] = int(fields[2])
+    if not summary_last:
+        raise ValueError(f"{summary_file}: no data rows")
+
+    completed_failures = set()
+    interrupted = set()
+    inconsistent = set(summary_last) - set(progress_state)
+    for step, state in progress_state.items():
+        status = summary_last.get(step)
+        if state == "1":
+            if status != 0:
+                inconsistent.add(step)
+        elif status is None or status == 0:
+            interrupted.add(step)
+        else:
+            completed_failures.add(step)
+    if inconsistent:
+        raise ValueError("Inconsistent progress and summary steps: "
+                         + ", ".join(sorted(inconsistent)))
+    if interrupted:
+        raise ValueError("Interrupted or invalidated steps: "
+                         + ", ".join(sorted(interrupted)))
+    invalid_accepted = accepted - completed_failures
+    if invalid_accepted:
+        raise ValueError("--accept-failed names are not completed failures: "
+                         + ", ".join(sorted(invalid_accepted)))
+    unaccepted = completed_failures - accepted
+    if unaccepted:
+        raise ValueError("Failed steps require --accept-failed: "
+                         + ", ".join(sorted(unaccepted)))
+
+    scripts = project / "tests" / "data_vector"
+    end_script = scripts / "run_end_to_end.sh"
+    if any(scripts.glob("run_*.sh")) and not end_script.is_file():
+        raise ValueError(f"{scripts}: run_*.sh exists without run_end_to_end.sh")
+    if end_script.exists():
+        if end_script.is_symlink():
+            raise ValueError(f"Linked run script: {end_script}")
+        options = run / "options.txt"
+        if options.is_symlink():
+            raise ValueError(f"Linked run input: {options}")
+        if options.exists():
+            _regular_input(options)
+            raw = options.read_text().strip()
+            if raw not in ("0 0", "0 1", "1 0", "1 1"):
+                raise ValueError(f"{options}: invalid options")
+            with_fisher = raw.startswith("1 ")
+        else:
+            fisher_prefixes = (
+                "fisher_prepare_", "fisher_summary_nmodels",
+                "fisher_summary_lcdm_", "fisher_summary_emulator_",
+            )
+            with_fisher = (
+                8 in summary_stages
+                or any(path.is_dir() for path in run.glob("fom_*"))
+                or any(step.startswith(("fom_",) + fisher_prefixes)
+                       for step in progress_state.keys() | summary_last.keys())
+            )
+        missing_stages = _required_stages(scripts, with_fisher) - summary_stages
+        if missing_stages:
+            raise ValueError("Missing run stages: "
+                             + ", ".join(map(str, sorted(missing_stages))))
+        missing_steps = _required_tail_steps(scripts, with_fisher) - progress_state.keys()
+        if missing_steps:
+            raise ValueError("Missing tail steps: " + ", ".join(sorted(missing_steps)))
+
+    if accepted:
+        print("WARNING: publishing with accepted failed steps: "
+              + ", ".join(sorted(accepted)), file=sys.stderr)
 
 
 def _hash_stream(stream):
@@ -269,12 +453,13 @@ def check_replacement(
             raise ValueError(f"Repository file changed since the run started: {relative}")
 
 
-def publish_yamls(project, run):
+def publish_yamls(project, run, accept_failed=()):
     """Copy only working yamls changed by the run after the conflict check."""
     import shutil
 
     project = Path(project).resolve()
     run = Path(run).resolve()
+    check_run_complete(project=project, run=run, accept_failed=accept_failed)
     changed = changed_paths(project=project, run=run)
     for relative, source in _copied_files(run):
         if relative.parts[:2] != ("tests", "baseline_yamls"):
@@ -292,13 +477,21 @@ def main():
     parser.add_argument("action", choices=("snapshot", "check", "publish-yamls"))
     parser.add_argument("project", type=Path)
     parser.add_argument("run", type=Path)
+    parser.add_argument("--accept-failed", action="append", default=[], metavar="STEP")
     args = parser.parse_args()
     if "snapshot" == args.action:
+        if args.accept_failed:
+            parser.error("--accept-failed is only valid for check or publish-yamls")
         snapshot_run(project=args.project, run=args.run)
     elif "check" == args.action:
+        check_run_complete(
+            project=args.project, run=args.run, accept_failed=args.accept_failed
+        )
         changed_paths(project=args.project, run=args.run)
     else:
-        publish_yamls(project=args.project, run=args.run)
+        publish_yamls(
+            project=args.project, run=args.run, accept_failed=args.accept_failed
+        )
 
 
 if __name__ == "__main__":

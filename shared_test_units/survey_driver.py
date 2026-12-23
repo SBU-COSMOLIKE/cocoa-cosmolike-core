@@ -2254,6 +2254,7 @@ def apply_results(
 def publish(
     project,  # project root
     run,  # a finished run
+    accept_failed=(),
 ):
     """Publish the generated records separately from the ephemeral timings."""
     # A completed run publishes reproducible records but excludes transient timings.
@@ -2262,9 +2263,12 @@ def publish(
     if not (run / "summary.txt").is_file() or not (run / "yamls").is_dir():
         raise ValueError(f"{run} is missing its summary or working inputs")
     from .nonlimber_checks import require_current_record
-    from .publication_guard import changed_paths
+    from . import publication_guard
     from . import reference_store
 
+    publication_guard.check_run_complete(
+        project=project, run=run, accept_failed=accept_failed
+    )
     require_current_record(project=project, run=run)
     tests = project / "tests"
     outputs = [(run / "tests", tests), (run / "yamls", tests / "baseline_yamls")]
@@ -2274,7 +2278,7 @@ def publish(
         for path in sorted(run.glob(pattern)):
             if path.is_dir():
                 outputs.append((path, tests / folder / path.name))
-    changed = changed_paths(
+    changed = publication_guard.changed_paths(
         project=project,
         run=run,
         extra_outputs=outputs[2:],
@@ -2329,11 +2333,16 @@ def main(
     parser.add_argument("--mpi", action="store_true")
     parser.add_argument("--recompute-references", action="store_true")
     parser.add_argument("--run", type=Path)
+    parser.add_argument("--accept-failed", action="append", default=[], metavar="STEP")
     args = parser.parse_args()
+    if args.accept_failed and args.step != "publish":
+        parser.error("--accept-failed is only valid for publish")
     if args.step == "publish":
         if not args.run:
             parser.error("publish needs --run")
-        publish(project=project, run=args.run.resolve())
+        publish(
+            project=project, run=args.run.resolve(), accept_failed=args.accept_failed
+        )
         return 0
     # Baseline validation precedes any point or model work in this run.
     if args.step == "baseline":

@@ -1093,7 +1093,9 @@ def test_publish_preserves_science_records_and_excludes_paired_times(tmp_path):
     project = tmp_path / "project"
     run = tmp_path / "run"
     (run / "yamls").mkdir(parents=True)
-    (run / "summary.txt").write_text("complete\n")
+    (run / "summary.txt").write_text("stage\tstep\tstatus\tseconds\n0\tsetup\t0\t0\n")
+    (run / "progress.txt").write_text("setup 1\n")
+    (run / "recommended_settings.tsv").write_text("setting\tvalue\n")
     from shared_test_units.publication_guard import snapshot_run
 
     source = run / "tests/data_vector/survey_accuracy/shear"
