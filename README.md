@@ -39,6 +39,7 @@ cosmolike_core/
 ├── cfastpt/                   C version of the FAST-PT mode-coupling integrals
 ├── cosmolike/                 C calculations and their C++ interfaces
 ├── cosmolike_notebook_utils/  Python tools: CAMB tables, Fisher, covariances, plots
+├── docs/                      documentation website: guides and API references
 ├── log.c/                     small C logging library
 ├── python/                    the pip package
 │   ├── cosmolike_core/        the Python package that pip installs
@@ -50,6 +51,7 @@ cosmolike_core/
 ├── cocoa_hybrid_sampling.py   Cocoa minimization, profile and Nautilus runs
 ├── CMakeLists.txt             native build of the pip wheel
 ├── pyproject.toml             pip package settings
+├── .readthedocs.yaml          Read the Docs build settings for docs/
 ├── STANDALONE.md              pip installation guide
 └── LICENSE                    license terms
 ```
