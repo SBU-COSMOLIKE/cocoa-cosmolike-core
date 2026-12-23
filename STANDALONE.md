@@ -73,6 +73,7 @@ it takes much longer than one prediction.
 
 | Function | First arguments | Returns |
 | --- | --- | --- |
+| `nz` | `survey="lssty1"`, the only argument | `(z, lens, sources)` |
 | `xi` | `ntheta`, `theta_min_arcmin`, `theta_max_arcmin` | `(theta, xi_plus, xi_minus)` |
 | `gamma_t` | the same | `(theta, gamma_t)` |
 | `w_theta` | the same | `(theta, w)` |
@@ -80,6 +81,7 @@ it takes much longer than one prediction.
 | `C_gs_tomo_limber` | `ell` | `C_gs` |
 | `C_gs_tomo` | `ell`, `limber=0` | `C_gs` |
 | `C_gg_tomo` | `ell`, `limber=0` | `C_gg` |
+| `datavector` | `survey="lssty1"`, then keywords only | the full vector in the row order of `covariance` |
 | `covariance` | keywords only: `survey`, `settings`, `threads` | the archive dictionary |
 | `fisher` | keywords only: `survey`, `settings`, `threads` | the `fisher_*` arrays of the scripts' `--fisher` option |
 
@@ -100,10 +102,25 @@ notebook. The other arguments come next, in this order:
 - `baryon_sims=None`, or the name of a built-in hydrodynamical
   simulation, such as `"TNG100-1"`.
 
-After them, every prediction takes these keywords only: `survey="lssty1"`,
-`theory="camb"`, `settings="mcmc"`, `threads=4`, `mnu=0.06` in eV,
-`non_linear_emul=2` and `allsims=None`. `nw.surveys()` returns the three
-survey names, `("lssty1", "romanreal", "romanfourier")`.
+After them, every prediction except `datavector` takes these keywords
+only: `survey="lssty1"`, `theory="camb"`, `settings="mcmc"`,
+`threads=4`, `mnu=0.06` in eV, `non_linear_emul=2` and `allsims=None`.
+`nw.surveys()` returns the three survey names,
+`("lssty1", "romanreal", "romanfourier")`.
+
+`datavector(survey="lssty1", *, ...)` takes the survey as its only
+positional argument. After it come all the arguments of the list above
+and then the same six controls, from `theory` to `allsims`; each of
+them is a keyword only. It has no binning arguments: it predicts every
+measurement of the survey at the survey's own angles or band centers,
+before the scale cuts, in the row order of `covariance`. The `mask` and
+`covariance` of that archive therefore apply to it row by row.
+
+`nz(survey="lssty1")` returns the redshifts `z` and two tables, `lens`
+and `sources`. Each table has `z` in column zero and then one n(z) per
+bin, normalized to integrate to one. The three arrays are separate,
+writable copies, also for the two Roman-like surveys, whose lens and
+source samples share one distribution.
 
 A nuisance argument left at `None` takes the survey's own value, or
 zero when the survey has none. `galaxy_bias_b3nl=None` instead derives
@@ -111,12 +128,24 @@ b3 = b1 - 1 in each lens bin. A nonzero `galaxy_bias_bk` or
 `galaxy_bias_b3nl` needs a nonzero `galaxy_bias_b2`. An argument of
 another probe raises `TypeError`, for example `A1` in `w_theta`.
 
+**The quadratic bias b2 jumps at zero.** With `galaxy_bias_b2` zero in
+every lens bin, CosmoLike uses the linear bias b1 alone. A nonzero b2 in
+at least one bin, even 1e-12, switches on the one-loop bias terms in all
+lens bins: b2, the tidal bias bs2 = -(4/7)(b1 - 1) and the third-order
+bias b3. Therefore `gamma_t`, `w_theta`, the C_gs and C_gg spectra and
+`datavector` jump between b2 = 0 and a tiny b2, most at small scales.
+In a figure with b2 = -1, 0 and 1, the middle curve does not lie
+between the other two.
+Read b2 = 0 as the linear-bias model, not as one point of the one-loop
+model. The CosmoLike core works this way in every project.
+
 ### What the short functions assume
 
 - **A fresh model per call.** Every prediction, `covariance` and
   `fisher` call resets the native model and installs its survey again.
   An invalid argument raises `ValueError` or `TypeError` before the
-  reset, so it leaves your current model in place.
+  reset, so it leaves your current model in place. `nz` runs neither
+  CAMB nor the native code and leaves the native model alone.
 - **Constant w by default.** `w0pwa` is the sum w0 + wa of the dark
   energy equation of state w(a) = w0 + wa (1 - a), with w0 = `w`. The
   default `w0pwa=None` keeps w constant (wa = 0) for any `w`. The
@@ -151,7 +180,7 @@ another probe raises `TypeError`, for example `A1` in `w_theta`.
   standalone extension, for example in Cocoa. Only a call that computes
   something (a prediction, `covariance` or `fisher`) needs it. Without
   it, the call raises `ImportError` and points to the project's
-  `cosmolike_<project>_notebook_wrappers`.
+  `cosmolike_<project>_notebook_wrappers`. `nz` works without it.
 
 ## Install a local wheel
 
@@ -468,7 +497,7 @@ run = cl.run_camb(omegam=0.3156, omegab=0.0492, H0=67.27, ns=0.9645, As_1e9=2.1,
   setting, `cl.camb_settings(name)` its `cl.CambSettings`, and
   `cl.ACCURACY_SETTINGS` maps the three names to their records. The
   table is in [accuracy.py](python/cosmolike_core/accuracy.py);
-  [Table 2 of the examples guide](python/examples/README.md#installs)
+  [Table 3 of the examples guide](python/examples/README.md#installs)
   lists every value.
 
 Notes on the values:
@@ -807,8 +836,9 @@ is the same after the call as before.
 
 ### Short predictions with the emulators
 
-The seven prediction functions of Table 1 take `theory="emulator"`. For
-example, the shear correlation functions of the default survey:
+The eight prediction functions of Table 1, all but `nz`, `covariance`
+and `fisher`, take `theory="emulator"`. For example, the shear
+correlation functions of the default survey:
 
 ```python
 from cosmolike_notebook_utils import mock as nw

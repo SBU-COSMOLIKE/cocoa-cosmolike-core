@@ -4,15 +4,20 @@
 
 1. [What the examples compute](#overview)
 2. [Install the package and run one script](#install)
-3. [The scripts and their helpers](#scripts)
+3. [Plot in a few lines with the short functions](#short)
+   1. [What each function returns](#short_functions)
+   2. [Shear correlation function for ten values of Ω_m](#short_xi)
+   3. [Shear power spectra for ten values of Ω_m](#short_cl)
+   4. [Use the emulators instead of CAMB](#short_emulator)
+4. [The scripts and their helpers](#scripts)
    1. [How a script installs a model](#installs)
-4. [A complete walk-through](#walkthrough)
+5. [A complete walk-through](#walkthrough)
    1. [Plot a forecast or redraw it from disk](#plots)
    2. [Compare CAMB and CosmoLike with --debug](#debug)
    3. [Change the settings and add a Fisher forecast](#fisher)
    4. [What the Fisher forecast computes](#fisher_details)
-5. [The synthetic ingredients shared by every script](#ingredients)
-6. [Notes on each survey](#notes)
+6. [The synthetic ingredients shared by every script](#ingredients)
+7. [Notes on each survey](#notes)
    1. [LSST Y1 real space](#lsst_y1)
    2. [Roman-like real space](#roman_real)
    3. [Roman-like Fourier space](#roman_fourier)
@@ -20,7 +25,7 @@
    5. [DES clusters, 6x2pt + N](#des_6x2pt)
    6. [DES Y3-like optical and CMB lensing](#des_cmb)
    7. [DES-like third-order aperture mass](#des_3pcf)
-7. [Two LSST demonstrations](#lsst_demos)
+8. [Two LSST demonstrations](#lsst_demos)
 
 # What the examples compute <a name="overview"></a>
 
@@ -28,7 +33,7 @@ Each example generates analytic redshift samples, predicts a data
 vector and applies scale cuts. The mean uses the observable of the
 corresponding project's MCMC likelihood. In the six scripts with a
 covariance it also uses one of three named numerical settings, `mcmc`
-by default (Table 2). The input catalogs are synthetic. The CMB example
+by default (Table 3). The input catalogs are synthetic. The CMB example
 also constructs its own windows. These choices make it possible to run
 the scripts without downloading survey data.
 
@@ -62,7 +67,7 @@ chains and released likelihoods in Cocoa, as in
 
 All nine scripts on this page are files of the repository and run from
 the checkout root; the installed package contains none of them. Seven
-synthetic survey scripts write archives (Table 1). The other two are
+synthetic survey scripts write archives (Table 2). The other two are
 [LSST demonstrations](#lsst_demos): Fourier spectra with a Fisher
 forecast, and C-FAST-PT with the three-point function.
 
@@ -135,9 +140,213 @@ to set the worker count from a notebook.
 [Change the settings and add a Fisher forecast](#fisher) explains
 `--settings` and `--fisher`.
 
+# Plot in a few lines with the short functions <a name="short"></a>
+
+The package can predict and plot a data vector in a few lines. The
+module `cosmolike_notebook_utils.mock` holds the short functions. Each
+prediction builds a synthetic survey, runs CAMB and CosmoLike, and
+returns the result as an array. The plotting functions of
+`cosmolike_notebook_utils` draw these arrays.
+
+Use the short functions to learn, to make a figure, or to see what one
+parameter does. Use the scripts in the rest of this guide to see each
+step of the calculation or to change a survey.
+
+## What each function returns <a name="short_functions"></a>
+
+**Table 1.** The short functions. `nw` is the usual short name of the
+module: `from cosmolike_notebook_utils import mock as nw`.
+
+| Function | What it predicts | What it returns |
+| --- | --- | --- |
+| `nw.nz` | the redshift distributions n(z) of the lens and source bins | `(z, lens, sources)` |
+| `nw.xi` | shear correlation functions ξ+ and ξ- | `(theta, xi_plus, xi_minus)` |
+| `nw.gamma_t` | galaxy-galaxy lensing γ_t | `(theta, gamma_t)` |
+| `nw.w_theta` | galaxy clustering w(θ) | `(theta, w)` |
+| `nw.C_ss_tomo_limber` | shear power spectra | `(C_EE, C_BB)` |
+| `nw.C_gs_tomo_limber`, `nw.C_gs_tomo` | galaxy-shear power spectra | `C_gs` |
+| `nw.C_gg_tomo` | galaxy clustering power spectra | `C_gg` |
+| `nw.datavector` | the full 3x2pt data vector, before the scale cuts | one array, in the row order of `nw.covariance` |
+| `nw.covariance` | the 3x2pt mean, its covariance and the scale cuts | a dictionary |
+| `nw.fisher` | a 3x2pt Fisher forecast with prior limits | a dictionary |
+
+- **Survey:** `survey="lssty1"`, `"romanreal"` or `"romanfourier"`. The
+  redshift distributions are synthetic, as in the rest of this guide.
+- **Parameters:** write only the ones you change, for example
+  `nw.xi(omegam=0.32, As_1e9=2.2)`. The others keep the values of the
+  survey.
+- **Angles** are in arcminutes. The arrays have the indices
+  `[angle, bin, bin]` or `[multipole, bin, bin]`, counted from zero.
+- **Every call except `nw.nz` starts from zero.** It clears any model
+  that you set up by hand on `cl.raw`, and nothing is kept between two
+  calls.
+- **Redshift distributions:** `nw.nz` returns the redshifts `z` and two
+  tables, `lens` and `sources`. Each table has `z` in column zero and
+  then one n(z) per bin, normalized to integrate to one. The call runs
+  neither CAMB nor CosmoLike, so it leaves your native model alone. The
+  three arrays are separate copies: a change to one leaves the others
+  as they are.
+- **Full data vector:** `nw.datavector` returns the prediction of every
+  measurement, in the row order of `nw.covariance`. The `mask` and
+  `covariance` of that dictionary therefore apply to it row by row. Its
+  only positional argument is the survey: write every other argument by
+  name. The angles and multipoles are always those of the survey.
+- **The quadratic bias b2 jumps at zero.** With `galaxy_bias_b2` zero in
+  every lens bin, CosmoLike uses the linear bias b1 alone. A nonzero b2
+  in at least one bin, even 1e-12, switches on the one-loop bias terms
+  in all lens bins: b2, the tidal bias bs2 = -(4/7)(b1 - 1) and the
+  third-order bias b3, which is b1 - 1 unless `galaxy_bias_b3nl` gives
+  it. γ_t, w(θ), the galaxy-shear and galaxy clustering spectra and
+  `nw.datavector` therefore jump between b2 = 0 and a tiny b2, most at
+  small scales. In a figure with b2 = -1, 0 and 1, the middle curve does
+  not lie between the other two. Read b2 = 0 as the linear-bias model,
+  not as one point of the one-loop model. CosmoLike works this way in
+  every project.
+
+The [package guide](../../STANDALONE.md) lists every argument.
+
+## Shear correlation function for ten values of Ω_m <a name="short_xi"></a>
+
+Copy the code into a notebook cell, or save it as `plot_xi.py` and run
+`python plot_xi.py`.
+
+```python
+"""Plot the shear correlation function xi+ of a synthetic LSST Y1 survey
+for ten values of the matter density Omega_m."""
+
+import numpy as np
+import cosmolike_notebook_utils as cnu            # the plotting functions
+from cosmolike_notebook_utils import mock as nw   # the short predictions
+
+# The ten values of Omega_m: 0.20, 0.22, ..., 0.38.
+omegam_values = np.arange(0.20, 0.40, 0.02)
+
+# One prediction per value. Each call starts a new model, runs CAMB and
+# CosmoLike, and returns three arrays:
+#   theta   = centers of the angular bins in arcminutes
+#   xi_plus, xi_minus = predictions with the indices
+#                       [angle, source bin, source bin], counted from zero
+# All other parameters keep the default values of the survey.
+predictions = []
+for omegam in omegam_values:
+    theta, xi_plus, xi_minus = nw.xi(survey="lssty1", omegam=omegam)
+    predictions.append((theta, xi_plus, xi_minus))
+
+# One panel per pair of source bins, one curve per value of Omega_m.
+cnu.plot_xi(
+    pm=1,                             # 1 plots xi+, -1 plots xi-
+    xi=predictions,
+    param=omegam_values,              # the values that color the curves
+    colorbarlabel=r"$\Omega_m$",
+    thetashow=[2.5, 250],             # angles to show, in arcminutes
+    figsize=(13, 10),
+    wspace=0.3,                       # space between the columns
+    yaxislabelsize=15,
+    xaxisticklabelsize=15,
+    yaxisticklabelsize=15,
+)
+```
+
+![Ten curves of theta times xi+ in 15 panels, one for each pair of source bins, colored by Omega_m from 0.20 to 0.38](figures/short_xi.png)
+
+The figure shows the shear correlation function ξ+ of the synthetic
+LSST Y1 survey. Each panel is one pair of source bins, and each color is
+one value of Ω_m. More matter gives stronger lensing.
+
+To save the figure instead of showing it, add `show=None` to the plotting
+call. It then returns `fig, axes`, and `fig.savefig("xi.pdf")` writes the
+file.
+
+## Shear power spectra for ten values of Ω_m <a name="short_cl"></a>
+
+```python
+"""Plot the shear power spectra C_ell^EE of a synthetic LSST Y1 survey
+for ten values of the matter density Omega_m."""
+
+import numpy as np
+import cosmolike_notebook_utils as cnu            # the plotting functions
+from cosmolike_notebook_utils import mock as nw   # the short predictions
+
+# The multipoles of the prediction: 25, 45, ..., 4485.
+ell = np.arange(25., 4500., 20.)
+
+# The ten values of Omega_m: 0.20, 0.22, ..., 0.38.
+omegam_values = np.arange(0.20, 0.40, 0.02)
+
+# One prediction per value. Each call starts a new model, runs CAMB and
+# CosmoLike, and returns two arrays with the indices
+# [multipole, source bin, source bin]:
+#   C_EE = the E-mode power spectra
+#   C_BB = the B modes, which are zero unless the TATT alignment model is on
+C_EE_values = []
+for omegam in omegam_values:
+    C_EE, C_BB = nw.C_ss_tomo_limber(ell=ell, survey="lssty1", omegam=omegam)
+    C_EE_values.append(C_EE)
+
+# One panel per pair of source bins, one curve per value of Omega_m.
+cnu.plot_C_ss_tomo_limber(
+    ell=ell,
+    C_ss=C_EE_values,
+    param=omegam_values,              # the values that color the curves
+    colorbarlabel=r"$\Omega_m$",
+    lmin=100,                         # first multipole to show
+    lmax=4500,                        # last multipole to show
+    rescale=1,                        # scale each panel by a power of ten, printed in the panel
+    figsize=(18, 13),
+    yaxislabelsize=17,
+    xaxislabelsize=17,
+    xaxisticklabelsize=15,
+    yaxisticklabelsize=15,
+)
+```
+
+![Ten curves of the shear power spectrum in 15 panels, one for each pair of source bins, colored by Omega_m from 0.20 to 0.38](figures/short_C_ss.png)
+
+The figure shows the shear E-mode power spectra of the synthetic LSST Y1
+survey. Each panel is multiplied by the power of ten α printed in it.
+
+To use a Roman-like survey, change `survey="lssty1"` to
+`survey="romanreal"` in either script. The spectra also accept
+`survey="romanfourier"`.
+
+## Use the emulators instead of CAMB <a name="short_emulator"></a>
+
+An emulator is a neural network that was trained on many CAMB runs. It
+replaces CAMB and is much faster, so a figure with many curves takes
+seconds. Add one argument to the call:
+
+```python
+theta, xi_plus, xi_minus = nw.xi(survey="lssty1", omegam=omegam, theory="emulator")
+```
+
+This needs the package `cocoa-emulators` and its data files. The package
+brings PyTorch and TensorFlow, which are large.
+
+**Step :one:** From a clone of the `emulators_code` repository, install the
+package in the same environment as `cosmolike-core`.
+
+```bash
+python -m pip install .
+```
+
+**Step :two:** Copy the data files from a clone of `emulators_data_lcdm`.
+The command checks every file.
+
+```bash
+python -m cocoa_emulators download --source-folder /path/to/emulators_data_lcdm
+```
+
+- **Range:** the networks know a limited range, for example Ω_m from 0.20 to
+  0.475, and only a neutrino mass of 0.06 eV. Outside this range the call
+  stops and prints the limits.
+- **First call:** it takes longer, because it loads the networks.
+- **Threads:** the emulators use one thread. CosmoLike keeps the number given
+  by `threads`.
+- `nw.covariance` and `nw.fisher` always use CAMB.
+
 # The scripts and their helpers <a name="scripts"></a>
 
-**Table 1.** The seven synthetic surveys.
+**Table 2.** The seven synthetic surveys.
 
 | Script | Synthetic survey |
 | --- | --- |
@@ -179,7 +388,7 @@ helpers of `_common.py`.
 ## How a script installs a model <a name="installs"></a>
 
 A script with a covariance installs two models in turn: the mean at the
-named setting of `--settings` (Table 2), then the covariance at its own
+named setting of `--settings` (Table 3), then the covariance at its own
 fiducial cosmology and resolution. Both take the same short path.
 The mean of `lsst_y1_3x2pt.py` makes these calls, shown here with one
 line per call:
@@ -209,7 +418,7 @@ runs CAMB a second time at the same cosmology. DES 3PCF runs CAMB once
 on its own grid and hands the tables to a native three-point model,
 without `cl.set_cosmology`.
 
-**Table 2.** The numerical settings of the mean, one column per name of
+**Table 3.** The numerical settings of the mean, one column per name of
 `--settings`. The values come from `cl.ACCURACY_SETTINGS`
 ([accuracy.py](../cosmolike_core/accuracy.py)); `resolve_settings` in
 `_synthetic_optical.py` copies them into a `MeanSettings` record.
@@ -295,7 +504,7 @@ with np.load("roman_fourier.npz", allow_pickle=False) as result:
 rows keep their correlations; indexing `C[keep, keep]` instead would
 return only the diagonal.
 
-**Table 3.** Common archive keys and scale coordinates.
+**Table 4.** Common archive keys and scale coordinates.
 
 | Key | Content |
 | --- | --- |
@@ -312,7 +521,7 @@ LSST Y1, Roman and the cluster scripts save `gaussian`, `ssc` and `cng`
 separately. Their sum is the saved `covariance`.
 
 All six scripts with a covariance also save the numerical settings of
-the mean (Table 2) as flat scalar keys: `mean_settings_key` and
+the mean (Table 3) as flat scalar keys: `mean_settings_key` and
 `mean_<field>`, such as `mean_accuracy_boost`, `mean_lmax_nonlimber`
 and `mean_kmax`. The cluster archives also store the magnification
 coefficient as `cluster_magnification`. With `--fisher` the archive
@@ -440,7 +649,7 @@ not the CAMB runs of its derivatives.
 ## Change the settings and add a Fisher forecast <a name="fisher"></a>
 
 `--settings mcmc`, `post` or `fisher` selects the numerical settings of
-the mean (Table 2), `mcmc` by default. The covariance keeps its own
+the mean (Table 3), `mcmc` by default. The covariance keeps its own
 settings and fiducial model, so only the mean changes between the three
 names. The DES 3PCF script takes no `--settings`
 ([its note](#des_3pcf) explains why).
@@ -485,13 +694,13 @@ python python/examples/lsst_y1_3x2pt.py --from-npz lsst_y1_fisher.npz --plots re
 - the shifts of the redshift distributions;
 - the shear calibration $`m`$ of each source bin.
 
-Point masses stay fixed at zero. Table 4 lists the nuisance parameters
+Point masses stay fixed at zero. Table 5 lists the nuisance parameters
 and priors of each script. Every forecast uses the same cosmological
 boxes: `As_1e9` 1 to 3.5, `ns` 0.89 to 1.04, `H0` 55 to 85, `omegab`
 0.03 to 0.07, `omegam` 0.2 to 0.475, `w` −2 to −0.01 and `w0pwa` −3 to
 −0.4, with the cut $`\Omega_b h^2 < 0.035`$. Here $`h`$ is `H0`/100.
 
-**Table 4.** The nuisance parameters of each forecast. The redshift
+**Table 5.** The nuisance parameters of each forecast. The redshift
 shifts and $`m`$ have Gaussian priors of width σ, centered at their
 fiducial values; $`A_1`$ has the box −5 to 5.
 
@@ -509,7 +718,7 @@ that parameter. A five-point finite difference at the `fisher` settings
 gives each column, except for $`m`$: a shear leg carries the factor
 $`1+m`$, so those columns are exact. With the block $`C`$ of the archive
 covariance for the same rows, $`F = D^{\mathsf T} C^{-1} D`$, and the
-Gaussian priors of Table 4 are added to $`F`$.
+Gaussian priors of Table 5 are added to $`F`$.
 
 **The triangle samples.** The figure shows $`10^9 A_s`$, $`\Omega_m`$,
 $`w_0`$ and $`w_a`$. The script draws points from the Gaussian of the
@@ -527,7 +736,7 @@ so the block gives the FoM of $`(w_0, w_a)`$. This is the unbounded
 Gaussian FoM: it includes the Gaussian priors, but not the boxes or the
 $`\Omega_b h^2`$ cut, which act only on the triangle samples.
 
-**Table 5.** The `mcmc` and `fisher` means against the `post` mean, and
+**Table 6.** The `mcmc` and `fisher` means against the `post` mean, and
 the forecast of each script.
 
 | Script | `mcmc` | `fisher` | Parameters / rows / FoM |
@@ -559,7 +768,7 @@ is an earlier estimate from the Roman tests.
 The predictions use flat $`\Lambda`$CDM with a neutrino mass of
 0.06 eV. `cosmology_parameter` and `cosmology_value` record the point.
 The two-point means use the CAMB controls of the named setting
-(Table 2): `mean_parameters` in `_synthetic_optical.py` passes its name as
+(Table 3): `mean_parameters` in `_synthetic_optical.py` passes its name as
 `settings=` to `cl.run_camb`, with its effective `kmax`. At `mcmc` these
 are `explicit_accuracy=True` with CAMB's own boost
 `CAMBAccuracyBoost=1.05`, `lAccuracyBoost=1`, `k_per_logint=10` and
@@ -569,7 +778,7 @@ massless-neutrino calculation, with CAMB power through 20/Mpc
 its fiducial parameters.
 
 At `mcmc` every two-point mean uses native tables up to multipole
-100,000, the non-Limber cap 225 and integration level 0 (Table 2 gives
+100,000, the non-Limber cap 225 and integration level 0 (Table 3 gives
 the other settings). Roman Fourier evaluates bands up to multipole
 4,000. The table gives the number of retained measurements for these
 analytic catalogs. The original project catalogs can yield different
@@ -631,10 +840,10 @@ comes from matter fluctuations larger than the footprint modulating
 everything inside it. The connected non-Gaussian term (cNG) comes from
 the connected four-point function of nonlinear matter. The
 [covariance guide](../../cosmolike/covariances/README.md) derives all
-three; Table 6 records which terms each example computes and in which
+three; Table 7 records which terms each example computes and in which
 approximation, as its script sets them.
 
-**Table 6.** The covariance terms of each example.
+**Table 7.** The covariance terms of each example.
 
 | Script | Gaussian | SSC | cNG |
 | --- | --- | --- | --- |
@@ -671,7 +880,7 @@ between −1 and 1. Its blocks follow the probes of the retained vector.
 
 ![LSST Y1 correlation matrix of the 959 retained measurements, with blocks for both shear correlations, tangential shear and galaxy clustering.](figures/lsst_y1_3x2pt_correlation.png)
 
-The forecast varies 29 parameters (Tables 4 and 5). The triangle shows
+The forecast varies 29 parameters (Tables 5 and 6). The triangle shows
 four of them after the prior cuts on all 29.
 
 ![LSST Y1 Fisher forecast of 10^9 A_s, Omega_m, w0 and wa at the fisher settings, after the prior cuts.](figures/lsst_y1_3x2pt_fisher.png)
@@ -709,7 +918,7 @@ The off-diagonal blocks show why the probes must be analyzed jointly.
 The first block alone contains 36 source pairs times 15 angles.
 
 The forecast varies 33 parameters, with one redshift shift per bin
-shared by the lens and source samples (Table 4).
+shared by the lens and source samples (Table 5).
 
 ![Roman real-space Fisher forecast of 10^9 A_s, Omega_m, w0 and wa at the fisher settings, after the prior cuts.](figures/roman_real_3x2pt_fisher.png)
 
@@ -723,9 +932,9 @@ values in `ell`. The covariance uses the associated integer bands
 in `band_edges` and counts modes with weights $`2\ell+1`$.
 
 The mean uses the same named settings as the real-space scripts
-(Table 2); Fourier space has no setting of its own. At `mcmc` CAMB
+(Table 3); Fourier space has no setting of its own. At `mcmc` CAMB
 supplies power through 10/Mpc and the power-table redshift refinement
-is 1. Table 5 compares this mean with the `post` mean.
+is 1. Table 6 compares this mean with the `post` mean.
 
 The galaxy cut differs from the shear cut because high multipoles of
 gE and gg probe small scales where the linear galaxy bias used here
@@ -743,7 +952,7 @@ above the galaxy cutoff. All eight lens bins retain the same 13 multipoles.
 ![Roman Fourier correlation matrix of the 1,359 retained measurements, with blocks for EE, gE and gg.](figures/roman_fourier_3x2pt_correlation.png)
 
 The forecast varies the same 33 parameters as in real space, except
-that the bias box is 0.8 to 3 (Table 4).
+that the bias box is 0.8 to 3 (Table 5).
 
 ![Roman Fourier Fisher forecast of 10^9 A_s, Omega_m, w0 and wa at the fisher settings, after the prior cuts.](figures/roman_fourier_3x2pt_fisher.png)
 
@@ -820,7 +1029,7 @@ The DES per-source-pair angular cuts apply to
 $`\xi_\pm`$, and $`\gamma_t`$ keeps comoving separations above 6 Mpc/h.
 The joint matrix includes cross-correlations between clusters and shear.
 Both cluster scripts compute the mean at the named setting of
-`--settings` (Table 2).
+`--settings` (Table 3).
 
 ![The ten distinct source pairs in the DES-like shear correlation.](figures/des_y3_6x2pt_n_xi_minus.png)
 
