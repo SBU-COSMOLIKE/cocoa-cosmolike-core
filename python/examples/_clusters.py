@@ -14,6 +14,28 @@ sources]: the 6 lens bins, then the 3 x 4 cluster categories (category =
 redshift_bin * 4 + richness_bin), then the 4 source bins. Each layout row
 is (kind, field A, field B) with a kind code KIND_* below.
 
+How to read this module
+-----------------------
+The two cluster scripts write the stages out in compute(); the
+functions here are the stages:
+  1. analytic_catalogs, build_observable_layout and scale_mask: the
+     samples, the common row order and the physical scale cuts;
+  2. the mean, with ClusterMeanSettings (CLUSTER_4X2PT or CLUSTER_6X2PT)
+     at MEAN_COSMOLOGY: prepare_catalogs resets the native model,
+     cl.run_camb(**mean_camb_parameters(settings)) runs CAMB at the
+     MCMC accuracy, refine_power_tables adds pk_k_refinement log-k
+     nodes, cl.set_cosmology installs the run, finish_catalogs installs
+     the cluster model and native_signal reads the mean;
+  3. the covariance, at COVARIANCE_COSMOLOGY: prepare_catalogs and
+     finish_catalogs with covariance=True around a second CAMB run at
+     the covariance sampling (_common.covariance_camb_parameters),
+     refined with the power_refinement of forecast_settings; then
+     covariance_observables projects the joint matrix;
+  4. package_archive selects the probes and collects the archive.
+initialize_catalogs runs one model installation in one call,
+mean_prediction and joint_covariance run stages 2 and 3, and
+joint_forecast runs all four.
+
 Run a script from the repository root, for example:
 
     python python/examples/des_y3_4x2pt_n.py --threads 4 --output des_4x2pt.npz
@@ -278,6 +300,50 @@ def analytic_catalogs():
 
 @dataclass(frozen=True, kw_only=True)
 class ClusterMeanSettings:
+    """Numerical settings of the cluster mean, as in the des_cluster likelihood.
+
+    frozen=True makes an instance read-only: dataclasses.replace returns
+    a changed copy. kw_only=True requires every field by name. The
+    covariance ignores these settings and keeps its own resolution.
+
+    Fields:
+      accuracy_boost       = global native grid multiplier in [1, 1024];
+                             it is also CLAccuracyBoost of the CAMB
+                             tables.
+      internal_accuracyboost = positive fraction of the internal FAST-PT
+          grid.
+      integration_accuracy = signed native quadrature level in
+                             [-126, 126].
+      integration_accuracy_ss = positive node multiplier of the shear
+          integrals; times 8192, the largest unscaled rule, it must fit
+          a C int.
+      integration_accuracy_gs = the same for the galaxy-shear integrals.
+      lmax                 = largest multipole of the native tables.
+
+      nonlimber_lmax       = largest multipole that FKEM corrects, from
+                             32 to lmax.
+      nonlimber_boost      = multiplier of the 512-node FKEM radial grid;
+                             times accuracy_boost it must lie in
+                             [32/512, 1024].
+      nonlimber_zmax       = largest redshift of that grid, in [4, 40].
+      gg_tolerance,
+      gs_tolerance         = early-exit tolerances of the non-Limber
+                             sums.
+
+      cluster_magnification = magnification coefficient of the cluster
+          sample in the mean; the covariance uses 0.
+
+      pk_z_refinement      = positive integer multiplying the redshift
+                             nodes of the power tables only.
+      pk_k_refinement      = log-k intervals replacing each CAMB
+                             interval; 1 keeps the CAMB grid.
+      kmax                 = largest CAMB wavenumber in 1/Mpc.
+
+    CLUSTER_4X2PT (CL+GC) keeps the defaults: quadrature level 1.
+    CLUSTER_6X2PT (CL+3x2pt) uses level 2 with node multipliers 4 for
+    shear and 2 for galaxy-shear.
+    """
+
     accuracy_boost: float = 1.
     internal_accuracyboost: float = 1.
     integration_accuracy: int = 1
@@ -295,6 +361,15 @@ class ClusterMeanSettings:
     kmax: float = 10.
 
     def __post_init__(self):
+        """Refuse a value outside the native range before any native call.
+
+        The dataclass calls this method after it sets the fields. A bool
+        and np.timedelta64 count as numbers in Python and NumPy, so the
+        checks refuse them by name.
+
+        Raises:
+          ValueError naming the field, its value and the allowed range.
+        """
         bounds = {
             "accuracy_boost": (1., 1024.),
             "internal_accuracyboost": (0., np.inf),
@@ -356,6 +431,22 @@ def resolve_mean_settings(
     settings=None,  # mean-model numerical settings
     **overrides,  # explicit replacements for those settings
 ):
+    """Return the mean's settings: the probe default or a given set, with overrides.
+
+    Arguments:
+      n_probes  = 4 selects CLUSTER_4X2PT, 6 selects CLUSTER_6X2PT.
+      settings  = ClusterMeanSettings to use instead of that default
+                  (default: None).
+      overrides = field values that replace those of the selected
+                  settings, checked again by __post_init__.
+
+    Returns:
+      A ClusterMeanSettings instance. The two defaults never change.
+
+    Raises:
+      ValueError for n_probes other than 4 or 6 or an invalid value;
+      TypeError for settings of another type or an unknown field name.
+    """
     if n_probes not in (4, 6):
         raise ValueError(
             f"n_probes={n_probes!r} is invalid. Select 4 or 6 for the cluster forecast."
@@ -370,6 +461,15 @@ def resolve_mean_settings(
 
 
 def mean_camb_parameters(settings):
+    """Return the cl.run_camb keywords of the mean at MEAN_COSMOLOGY.
+
+    Arguments:
+      settings = ClusterMeanSettings; accuracy_boost, pk_z_refinement and
+                 kmax enter the CAMB call.
+
+    Returns:
+      The dictionary of _common.mcmc_camb_parameters for MEAN_COSMOLOGY.
+    """
     return mcmc_camb_parameters(
         cosmology=MEAN_COSMOLOGY,
         accuracy_boost=settings.accuracy_boost,
@@ -387,11 +487,36 @@ def prepare_catalogs(
     settings,  # mean-model numerical settings
     covariance=False,  # use the independent massless covariance model
 ):
+    """Reset the native model and install the galaxy part of one model.
+
+    This is the first step of the mean or of the covariance. The caller
+    then runs CAMB, installs the run with cl.set_cosmology and calls
+    finish_catalogs with the same covariance flag.
+
+    Arguments:
+      threads    = positive OpenMP worker count.
+      lens       = lens n(z) table [618, 7] of analytic_catalogs.
+      source     = source n(z) table [618, 5].
+      n_probes   = 4 or 6; the covariance always installs all six.
+      settings   = ClusterMeanSettings of the mean; with covariance=True
+                   the native defaults stay and settings is not read.
+      covariance = False for the mean, True for the halo covariance:
+                   Limber galaxy clustering and per-bin b3 values of
+                   zero.
+
+    Side effects:
+      Clears the native model and installs the survey, probes, binning,
+      samples, intrinsic-alignment and bias models, and for the mean
+      its accuracy and non-Limber settings. No cosmology is installed.
+    """
     raw = cl.raw
     cl.initialize(n_threads=threads)
     if not covariance:
         # Production data-vector quadrature: CL+GC uses level 1, while
         # CL+3x2pt uses level 2 with finer shear and galaxy-shear integrals.
+        # settings.lmax is the largest multipole of the native tables. FKEM
+        # corrects the clustering spectra below settings.nonlimber_lmax, up
+        # to z = settings.nonlimber_zmax. Flag 0 switches low-rank FKEM off.
         raw.init_ntable_lmax(lmax=settings.lmax)
         raw.init_accuracy_boost(
             accuracy_boost=settings.accuracy_boost,
@@ -477,6 +602,26 @@ def finish_catalogs(
     settings,  # mean-model numerical settings
     covariance=False,  # use the independent massless covariance model
 ):
+    """Install the nuisance values and the cluster model after the cosmology.
+
+    Call it after cl.set_cosmology, with the covariance flag of
+    prepare_catalogs.
+
+    Arguments:
+      cluster    = cluster selection table [1142, 4] of analytic_catalogs.
+      settings   = ClusterMeanSettings; the mean reads its
+                   cluster_magnification.
+      covariance = False for the mean, True for the halo covariance:
+                   abundance-weighted kernels, no selection correction,
+                   no intrinsic shapes in cluster lensing and zero galaxy
+                   and cluster magnification.
+
+    Side effects:
+      Replaces the native galaxy nuisance values and installs the
+      cluster model, richness bins, cluster redshift selection, matched
+      lens bins and mass-observable parameters, plus the selection
+      parameters for the mean.
+    """
     raw = cl.raw
     zero = np.zeros_like(GALAXY_BIAS)
     if covariance:
@@ -564,7 +709,27 @@ def initialize_catalogs(
     covariance_power_refinement=None,  # covariance k-grid subdivisions
     **overrides,  # explicit replacements for the mean settings
 ):
-    """Install the chosen mean-model or halo-covariance physics and accuracy."""
+    """Install the chosen mean-model or halo-covariance physics and accuracy.
+
+    One call runs one model installation: prepare_catalogs, cl.run_camb,
+    refine_power_tables, cl.set_cosmology and finish_catalogs. The mean
+    runs CAMB at MEAN_COSMOLOGY with mean_camb_parameters and refines
+    the k tables by settings.pk_k_refinement. The covariance runs it at
+    COVARIANCE_COSMOLOGY with _common.covariance_camb_parameters and
+    refines them by covariance_power_refinement.
+
+    Arguments:
+      threads, lens, source and n_probes as in prepare_catalogs.
+      cluster             = cluster selection table [1142, 4].
+      covariance          = False for the mean, True for the covariance.
+      settings, overrides = as in resolve_mean_settings.
+      covariance_power_refinement = log-k intervals per CAMB interval for
+          the covariance; None reads power_refinement of
+          cov.covariance_accuracy() (default: None).
+
+    Side effects:
+      Resets the native model and leaves the chosen model installed.
+    """
     settings = resolve_mean_settings(n_probes, settings, **overrides)
     prepare_catalogs(
         threads=threads,
@@ -1010,7 +1175,19 @@ def mean_prediction(
     settings=None,  # mean-model numerical settings
     **overrides,  # explicit replacements for the selected settings
 ):
-    """Calculate the cluster likelihood mean on the common row order."""
+    """Calculate the cluster likelihood mean on the common row order.
+
+    Arguments:
+      threads, lens, source, cluster and n_probes as in
+      initialize_catalogs; layout as in native_signal; settings and
+      overrides as in resolve_mean_settings.
+
+    Returns:
+      The array [n_data] of native_signal.
+
+    Side effects:
+      Resets the native model and leaves the mean installed.
+    """
     initialize_catalogs(
         threads=threads,
         lens=lens,
@@ -1032,12 +1209,24 @@ def joint_covariance(
     mask,  # scale cuts for the full row order
     n_probes,  # four or six two-point probes
 ):
-    """Calculate the independent joint halo covariance on the same rows."""
-    # Reinitialize at the independent covariance accuracy and supported
-    # physical model. The forecast supplies G, SSC and cNG for the same
-    # angular observables, bin IDs and Y operator. Selection bias and
-    # magnification of the mean have no matching joint halo covariance
-    # implementation yet.
+    """Calculate the independent joint halo covariance on the same rows.
+
+    Arguments:
+      threads, lens, source, cluster and n_probes as in
+      initialize_catalogs; layout and mask as in covariance_observables.
+
+    Returns:
+      (joint, settings) of covariance_observables.
+
+    Side effects:
+      Resets the native model, leaves the covariance model installed and
+      prints the cumulative time of each covariance stage.
+    """
+    # Reinitialize at the independent covariance accuracy and with the
+    # physical model the joint halo covariance implements. The forecast
+    # supplies G, SSC and cNG for the same angular observables, bin IDs
+    # and Y operator. The covariance has no terms for the selection
+    # correction and the magnification of the mean.
     settings = forecast_settings(cluster=cluster)
     initialize_catalogs(
         threads=threads,
@@ -1056,10 +1245,34 @@ def covariance_observables(
     mask,  # scale cuts for the full row order
     settings,  # independent covariance settings
 ):
+    """Project the joint G, SSC and cNG matrices of the installed covariance model.
+
+    Call it after the covariance model is installed (finish_catalogs
+    with covariance=True).
+
+    Arguments:
+      layout   = dictionary of build_observable_layout; the forecast must
+                 return the same rows and positions.
+      mask     = boolean [n_data] scale cuts of scale_mask.
+      settings = dictionary of forecast_settings.
+
+    Returns:
+      (joint, settings): the dictionary of compute_forecast (total,
+      gaussian, ssc, cng, valid_indices and its settings record) and the
+      settings it received.
+
+    Raises:
+      AssertionError when the forecast layout differs from layout;
+      ValueError when mask keeps one of the null Y entries.
+
+    Side effects:
+      Prints the cumulative time of each covariance stage.
+    """
     def progress(
         stage,    # name of the covariance contribution
         elapsed,  # cumulative wall time in seconds
     ):
+        """Print one covariance stage; the many matter-shell steps stay silent."""
         if not stage.startswith("Matter shell"):
             print(f"{stage} in {elapsed:.1f} s (cumulative)", flush=True)
 
@@ -1098,7 +1311,32 @@ def package_archive(
     *,
     mean_settings=None,  # numerical settings actually used for the mean
 ):
-    """Apply the probe selection and package the saved analysis arrays."""
+    """Apply the probe selection and package the saved analysis arrays.
+
+    Arguments:
+      lens, source,
+      cluster         = the tables of analytic_catalogs.
+      signal          = array [n_data] of native_signal.
+      joint, settings = the pair of covariance_observables.
+      mask, probe,
+      theta, bins     = the four arrays of scale_mask.
+      n_probes        = 4 keeps the CL+GC rows: w_cg, w_cc, Y_cs, N and
+                        w_gg of the matched lens bins; 6 keeps every row.
+      mean_settings   = ClusterMeanSettings of the mean; None records the
+                        probe default (default: None).
+
+    Returns:
+      The archive dictionary: signal, mask, probe, theta_arcmin and bins
+      with one entry per measurement of the selected probes; the
+      matrices covariance (the total), gaussian, ssc and cng on the same
+      measurements; the catalogs, bin edges,
+      nuisance values and both cosmologies; the field decoding arrays;
+      the covariance approximations in omitted_covariance_terms; and the
+      numerical settings of the mean as flat scalars: mean_lmax,
+      mean_lmax_nonlimber, cluster_magnification and one
+      mean_<field> per other field of mean_settings, for example
+      mean_accuracy_boost.
+    """
     mean_settings = resolve_mean_settings(n_probes, mean_settings)
     lens_count = lens.shape[1]-1
     source_count = source.shape[1]-1
@@ -1190,6 +1428,9 @@ def package_archive(
         ]),
     )
 
+    # asdict lists every field of the settings. Two fields already have
+    # archive keys (cluster_magnification and mean_lmax_nonlimber), and
+    # the integration levels and lmax were saved above.
     for name, value in asdict(mean_settings).items():
         key = f"mean_{name}"
         if name in ("cluster_magnification", "nonlimber_lmax"):
@@ -1206,7 +1447,21 @@ def joint_forecast(
     settings=None,  # mean-model numerical settings
     **overrides,  # explicit replacements for the selected settings
 ):
-    """Compose the catalog, mean, covariance and archive stages."""
+    """Compose the catalog, mean, covariance and archive stages in one call.
+
+    The cluster scripts write these stages out in compute(); this entry
+    point runs analytic_catalogs, build_observable_layout, scale_mask,
+    mean_prediction, joint_covariance and package_archive.
+
+    Arguments:
+      threads   = positive OpenMP worker count.
+      n_probes  = 4 for CL+GC or 6 for CL+3x2pt.
+      settings,
+      overrides = as in resolve_mean_settings.
+
+    Returns:
+      The archive dictionary of package_archive.
+    """
     mean_settings = resolve_mean_settings(n_probes, settings, **overrides)
     (
         lens,

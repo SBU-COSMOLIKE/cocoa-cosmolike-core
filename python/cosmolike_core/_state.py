@@ -8,9 +8,15 @@ How to read this module:
                      (raw.initial_setup) and install the accuracy settings
                      (raw.init_accuracy_boost).
   set_omp_threads  = change the OpenMP thread count without a reset.
+  _current_requested_threads = read the thread request back from the
+      native module, for run_camb and get_camb_cosmology.
   _thread_count    = check a thread count against the native signed int.
   _positive_factor = check a finite positive multiplier. analytic_nz.py
                      uses it for its distribution parameters too.
+
+The thread count is a request stored in the native module. Each native
+call sets its OpenMP team to the request and restores the caller's
+OpenMP settings when it returns (see set_omp_threads).
 """
 
 from math import isfinite
@@ -40,6 +46,9 @@ _PROBE_FACTORS = frozenset((
 ))
 # The largest 32-bit C int: the native type of thread and node counts.
 _INT_MAX = 2**31 - 1
+# The last thread request seen from Python, or None without a request.
+# _current_requested_threads refreshes it from the native module, which
+# setters of raw can change directly.
 _requested_threads: int | None = None
 
 
@@ -125,6 +134,14 @@ def set_omp_threads(n_threads):
     The current model, cosmology and tables stay in place. initialize with
     n_threads also sets the count, but it resets the model first.
 
+    The count is a request stored in the native module, not a change of
+    the process-wide OpenMP setting. Each later native call sets its
+    OpenMP team to the request, with dynamic adjustment off, and restores
+    the previous settings when it returns, also after an error. NumPy,
+    CAMB and other libraries keep their own thread settings. The native
+    setter also asks OpenBLAS, when it is loaded, to use one thread:
+    CosmoLike parallelizes its own loops instead. Cached tables stay valid.
+
     Arguments:
       n_threads = positive integer thread count.
 
@@ -132,8 +149,10 @@ def set_omp_threads(n_threads):
       ValueError if the count is not an integer in [1, 2**31 - 1].
 
     Side effects:
-      Sets the OpenMP thread count of later native calculations.
+      Sets the OpenMP thread count of later native calculations, records
+      it in _requested_threads, and limits OpenBLAS to one thread.
     """
+    # global lets the function assign the module-level name.
     global _requested_threads
     requested = _thread_count(n_threads)
     raw.set_omp_threads(requested)
@@ -141,7 +160,20 @@ def set_omp_threads(n_threads):
 
 
 def _current_requested_threads():
-    """Synchronize the Python thread request with the native setters."""
+    """Synchronize the Python thread request with the native setters.
+
+    raw.set_omp_threads, raw.threepcf.set_omp_threads and the value read
+    from OMP_NUM_THREADS at import change the native request without
+    passing through this module. The native value is therefore the
+    authority: this function reads it and copies it to _requested_threads.
+
+    Returns:
+      The requested count, or None when the native value is zero (no
+      request: native calls leave OpenMP as it is).
+
+    Side effects:
+      Overwrites _requested_threads.
+    """
     global _requested_threads
     requested = raw._requested_omp_threads()
     _requested_threads = requested if 0 < requested else None

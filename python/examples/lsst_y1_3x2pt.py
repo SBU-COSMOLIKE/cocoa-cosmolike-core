@@ -1,5 +1,20 @@
 """LSST Y1-like real-space 3x2pt with separate lens and source samples.
 
+compute() shows the stages in order:
+  1. survey_inputs: five lens and five source bins and the values of
+     the project's evaluation point; 26 angular bins from 2.5 to 900
+     arcminutes;
+  2. the mean at the MCMC settings (_optical.REAL_SPACE): reset the
+     native model, run CAMB, install the run with cl.set_cosmology and
+     read xi+, xi-, gamma_t and w;
+  3. the fixed covariance: a second native setup and CAMB run at the
+     massless-neutrino covariance cosmology, then the Gaussian, SSC and
+     cNG terms;
+  4. the archive, with the mean's settings as flat mean_* scalars, and
+     the LSST Y1 M1 scale cuts in mask.
+--debug [FILE.npz] saves the CAMB tables of both runs (labels mean and
+covariance) in a separate archive.
+
 Run from the repository root:
 
     python python/examples/lsst_y1_3x2pt.py --threads 4 --output lsst_y1.npz
@@ -102,7 +117,21 @@ def survey_inputs():
 
 
 def compute(threads=4, *, debug=None):
-    """Build the 1,560 entries, then apply the LSST Y1 M1 angular cuts."""
+    """Build the 1,560 entries, then apply the LSST Y1 M1 angular cuts.
+
+    Arguments:
+      threads = positive OpenMP worker count.
+      debug   = dictionary of _common.debug_archive, or None.
+
+    Returns:
+      The archive dictionary of _optical.package_archive with the M1
+      mask.
+
+    Side effects:
+      Resets the native model twice, prints progress, and with debug
+      adds the arrays of both CAMB runs to it.
+    """
+    # Stage 1: the synthetic survey and the angular bins.
     survey = survey_inputs()
     # 27 edges: 26 logarithmic angular bins from 2.5 to 900 arcminutes.
     edges = np.geomspace(
@@ -110,6 +139,7 @@ def compute(threads=4, *, debug=None):
         900.,
         27,
     )
+    # Stage 2: the mean at the likelihood's physics and accuracy.
     print("Computing the 3x2pt prediction at the MCMC settings", flush=True)
     settings = REAL_SPACE
     prepare_prediction(
@@ -126,6 +156,7 @@ def compute(threads=4, *, debug=None):
         survey=survey,
         theta_edges=edges,
     )
+    # Stage 3: the fixed covariance, a separate native setup and CAMB run.
     accuracy = prepare_covariance(threads=threads, survey=survey)
     run = cl.run_camb(**covariance_camb_parameters(COSMOLOGY))
     run = cl.covariance.refine_power_tables(run, refinement=accuracy["power_refinement"])
@@ -136,6 +167,7 @@ def compute(threads=4, *, debug=None):
         accuracy=accuracy,
         theta_edges=edges,
     )
+    # Stage 4: the archive, then the scale cuts.
     data = package_archive(
         survey=survey,
         signal=signal,

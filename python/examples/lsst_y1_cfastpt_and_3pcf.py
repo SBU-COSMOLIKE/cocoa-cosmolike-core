@@ -14,7 +14,13 @@ How to read this module
   - make_threepcf_model: the BiHalofit baseline and the owning native
     three-point model;
   - run_lsst_y1_threepcf: the setup, the two steps above, the projections
-    and the printed samples, in numbered sections.
+    and the printed samples, in numbered sections. The setup imports the
+    analytic survey of lsst_y1_fourier_cl_and_fisher.py, runs its own
+    CAMB calculation with cl.run_camb at AccuracyBoost = 1, without
+    extra log-k nodes, and installs it with cl.set_cosmology.
+
+--debug [FILE.npz] saves those CAMB tables (label fiducial) and their
+comparison with CosmoLike in a separate archive.
 
 Requires the optional CAMB dependency and the native BiHalofit extension.
 This example prepares a full native matter-bispectrum grid, so it can
@@ -275,11 +281,15 @@ def run_lsst_y1_threepcf(
     """Evaluate the fiducial projected bispectrum and two FFTLog observables.
 
     Arguments:
-        n_threads: Positive native and BiHalofit OpenMP thread count.
+        n_threads = positive native and BiHalofit OpenMP thread count.
+        debug     = dictionary of _common.debug_archive, or None; the CAMB
+                    run is recorded under the label fiducial.
 
     Returns:
-        Diagnostics, matter and projected bispectra, real and imaginary
-        natural components, and a finite-bin aperture moment.
+        (diagnostics, matter, projected, real, imag, aperture): the
+        dictionary of cfastpt_and_halo, the matter and projected
+        bispectra, the real and imaginary natural components, and a
+        finite-bin aperture moment.
 
     Side effects:
         Resets the native model, builds 3PCF tables, and prints samples.
@@ -431,7 +441,8 @@ def run_lsst_y1_threepcf(
 
 
 # Command line: --threads N sets the native and BiHalofit OpenMP workers
-# (4 if absent).
+# (4 if absent). --debug [FILE.npz] is checked before the calculation and
+# its archive is written after it (_common.py).
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(

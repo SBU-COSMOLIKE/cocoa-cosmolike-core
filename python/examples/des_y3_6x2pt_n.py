@@ -9,6 +9,20 @@ massless-neutrino model with abundance-weighted cluster kernels, zero
 magnification and no scale-dependent selection correction.
 See _clusters.py for the model limits.
 
+compute() shows the stages in order:
+  1. analytic_catalogs, build_observable_layout and scale_mask: the
+     samples, the common row order and the physical scale cuts;
+  2. the mean with _clusters.CLUSTER_6X2PT: reset the native model, run
+     CAMB at the MCMC accuracy, install the run with cl.set_cosmology,
+     install the cluster model and read the mean;
+  3. the covariance: a second native setup and CAMB run at the
+     massless-neutrino covariance cosmology, then the joint G, SSC and
+     cNG matrices;
+  4. package_archive keeps every row and saves the mean's settings as
+     flat mean_* scalars.
+--debug [FILE.npz] saves the CAMB tables of both runs (labels mean and
+covariance) in a separate archive.
+
 Run from the repository root:
 
     python python/examples/des_y3_6x2pt_n.py --threads 4 --output des_6x2pt.npz
@@ -27,7 +41,20 @@ from _clusters import (
 
 
 def compute(threads=4, *, debug=None):
-    """Calculate CL+3x2pt with the six two-point functions and counts."""
+    """Calculate CL+3x2pt with the six two-point functions and counts.
+
+    Arguments:
+      threads = positive OpenMP worker count.
+      debug   = dictionary of _common.debug_archive, or None.
+
+    Returns:
+      The archive dictionary of _clusters.package_archive.
+
+    Side effects:
+      Resets the native model twice, prints progress, and with debug
+      adds the arrays of both CAMB runs to it.
+    """
+    # Stage 1: the samples, the common row order and the scale cuts.
     (
         lens,
         source,
@@ -45,6 +72,7 @@ def compute(threads=4, *, debug=None):
         source=source,
         cluster=cluster,
     )
+    # Stage 2: the mean at the likelihood's physics and accuracy.
     mean_settings = CLUSTER_6X2PT
     prepare_catalogs(
         threads=threads,
@@ -59,6 +87,8 @@ def compute(threads=4, *, debug=None):
     record_comparison(debug, run, "mean")
     finish_catalogs(cluster=cluster, settings=mean_settings)
     signal = native_signal(layout=layout, n_probes=6)
+    # Stage 3: the joint halo covariance, a separate native setup and CAMB
+    # run. With covariance=True the mean settings are not installed.
     prepare_catalogs(
         threads=threads,
         lens=lens,
@@ -74,6 +104,7 @@ def compute(threads=4, *, debug=None):
     record_comparison(debug, run, "covariance")
     finish_catalogs(cluster=cluster, settings=mean_settings, covariance=True)
     joint, settings = covariance_observables(layout=layout, mask=mask, settings=settings)
+    # Stage 4: keep the rows of the analysis and collect the archive.
     return package_archive(
         lens=lens,
         source=source,

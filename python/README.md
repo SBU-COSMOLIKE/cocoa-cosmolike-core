@@ -14,6 +14,10 @@ sampling configurations. For a calculation using your own cosmology and
 redshift distributions, follow the [pip instructions](../STANDALONE.md).
 The distribution is named `cosmolike-core`. Import it as `cosmolike_core`.
 
+The pip package computes theory for one cosmology at a time. MCMC chains,
+with their data, covariance files, likelihoods and samplers, run in a
+Cocoa project.
+
 A Python **wheel** is a package that pip can install directly. The wheel
 contains the library only. The nine worked examples are scripts in
 `python/examples/` and run from a checkout of this repository: seven
@@ -36,12 +40,23 @@ in column zero. Each remaining column is a probability density in true
 redshift for galaxies selected by measured redshift. The columns integrate
 to one. The angular galaxy density is a separate survey input.
 
-`get_camb_cosmology` returns a dictionary of tables. Its power spectra use
-wavenumbers in h/Mpc and power in (Mpc/h)³. Pass the dictionary to
-`raw.set_cosmology` using `**tables` so Python matches each keyword to
-the right argument. Growth, distance and power have their own redshift
-axes. The [shear example](../STANDALONE.md#calculate-a-shear-spectrum)
-shows the full sequence.
+`run = run_camb(...)` runs CAMB once and returns a read-only `CambRun`.
+It holds the power spectra, with wavenumbers in h/Mpc and power in
+(Mpc/h)³, the growth factor and the comoving distances, each on its own
+redshift axis. `set_cosmology(run)` installs them in the native model.
+The [shear example](../STANDALONE.md#calculate-a-shear-spectrum) shows
+the full sequence.
+
+`CambSettings` and `TableGrids` change the CAMB accuracy and the grids,
+and a function `boost(k, z)` can replace the nonlinear power in part of
+the table. `get_camb_cosmology` returns the same tables as a dictionary
+for `raw.set_cosmology`, which also accepts tables from other sources.
+[CAMB settings, grids and boosts](../STANDALONE.md#camb-settings-grids-and-boosts)
+explains these options.
+
+Every `raw` setter that returns without an error marks the cached tables
+out of date, so the next calculation rebuilds them. A setter that raises
+an error leaves them as they were.
 
 ## 3. Source files and the wheel <a name="files"></a>
 
@@ -49,8 +64,8 @@ shows the full sequence.
 
 | Source | Responsibility |
 | --- | --- |
-| [`__init__.py`](cosmolike_core/__init__.py) | Exposes the compiled module and names each table returned by CAMB. |
-| [_state.py](cosmolike_core/_state.py) | Checks numerical settings and sets the number of OpenMP workers. |
+| [`__init__.py`](cosmolike_core/__init__.py) | Exposes the compiled module, runs CAMB (`run_camb`, `get_camb_cosmology`) and installs a run (`set_cosmology`). |
+| [_state.py](cosmolike_core/_state.py) | Checks numerical settings and records the requested number of OpenMP workers. |
 | [analytic_nz.py](cosmolike_core/analytic_nz.py) | Integrates Gaussian photo-z probabilities over bins of a Smail population. |
 | [theory package](cosmolike_core/theory/__init__.py) | Collects theory modules shared with Cocoa: BiHalofit and the BACCO bispectrum responses. |
 | [BiHalofit initializer](cosmolike_core/theory/bihalofit/__init__.py) | Imports as a package without changing the module search path. |
@@ -63,6 +78,9 @@ in `cmake/` stay in the repository and are not part of the wheel.
 - the compiled `_cosmolike_core` module and the BiHalofit `_native` extension;
 - the Python modules of `theory/bihalofit/` and `theory/bacco_bispectrum/`;
 - the [notebook utilities](../cosmolike_notebook_utils/), without their tests.
+  Their [camb_cosmology.py](../cosmolike_notebook_utils/camb_cosmology.py)
+  holds the CAMB calculation and the classes `CambSettings`, `TableGrids`
+  and `CambRun`, shared with the Cocoa notebooks.
 
 A repaired wheel also bundles the shared libraries, including the OpenMP
 runtime. The [CMake guide](cmake/README.md) explains how the compiler
@@ -82,6 +100,9 @@ The nine examples are files of this repository, not of the wheel.
   `lsst_y1_fourier_cl_and_fisher.py` computes Fourier spectra and Fisher
   forecasts. `lsst_y1_cfastpt_and_3pcf.py` computes C-FAST-PT, halo-model
   and three-point quantities.
+- Each script accepts `--debug [FILE.npz]`. It saves the CAMB tables and a
+  comparison of the CAMB and CosmoLike growth and distances in a separate
+  archive.
 
 Install the CAMB extra as described in the [installation guide](../STANDALONE.md).
 Follow its [thread setup](../STANDALONE.md#openmp-in-python) before starting Python.

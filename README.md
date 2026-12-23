@@ -220,6 +220,25 @@ For calculations alone, omit `--plots plots` and install only the
 detailed reference: building wheels, dependency bounds, the CAMB
 adapter, and units and state rules.
 
+Each script installs a cosmology with two calls.
+`run = cl.run_camb(...)` runs CAMB once and returns a read-only
+`cl.CambRun` with the power, distance and growth tables.
+`cl.set_cosmology(run)` installs these tables in the native model. A
+script with a covariance does this twice: once for the mean at the
+project's MCMC settings and once for the fixed covariance.
+
+Add `--debug` to any of the nine scripts to save the CAMB tables and a
+comparison of CAMB and CosmoLike distances and growth in a separate
+`<script>_debug.npz` file. The forecast archive stays unchanged. The
+[examples guide](python/examples/README.md#debug) lists its contents.
+
+The package runs standalone theory calculations: one parameter point
+per call, with the cached native tables marked for recomputation after
+every change of cosmology or settings. A Cocoa project likelihood runs
+the same native code inside Cobaya and reuses the tables that a chain
+step leaves unchanged. Run MCMC chains through Cocoa, as the
+[next section](#likelihood) shows.
+
 # Running a likelihood example <a name="likelihood"></a>
 
 We assume users have installed Cocoa and its LSST Y1 project using the
@@ -1597,7 +1616,9 @@ Power tables use the interface's flattened layout: a table indexed
 `[redshift, wavenumber]` is flattened in Fortran order. Growth uses its
 own redshift grid, `z_G`; it need not have the power table's redshift
 sampling. Use [camb_cosmology.py](cosmolike_notebook_utils/camb_cosmology.py)
-and the project notebook to keep those inputs paired correctly.
+and the project notebook to keep those inputs paired correctly. In the
+standalone package, `cl.run_camb` followed by `cl.set_cosmology(run)`
+keeps them paired.
 
 Covariance component bindings accept contiguous `float64` arrays;
 field and band indices use `int32`. Returned arrays own their data.

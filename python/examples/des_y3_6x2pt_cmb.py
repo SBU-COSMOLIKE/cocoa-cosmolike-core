@@ -39,6 +39,13 @@ scale_cuts then labels each entry and applies the cuts. Field IDs count
 the 6 lens bins, then the 4 source bins, then the CMB convergence kappa
 (CMB_FIELD = 10).
 
+The script installs two cosmologies in one native setup, both at
+MCMC_COSMOLOGY. initialize_model installs the mean's CAMB run, at the
+MCMC accuracy of _common.mcmc_camb_parameters. Stage 3 replaces it with
+a second run at the covariance sampling (covariance_camb_parameters),
+with 8 log-k intervals per CAMB interval. --debug [FILE.npz] saves both
+runs (labels mean and covariance) in a separate archive.
+
 Run from the repository root:
 
     python python/examples/des_y3_6x2pt_cmb.py --threads 4 --output des_cmb.npz
@@ -189,7 +196,20 @@ def initialize_model(
     *,
     debug=None,             # optional archive of CAMB inputs
 ):
-    """Install the project's MCMC model on the analytic galaxy samples."""
+    """Install the project's MCMC model on the analytic galaxy samples.
+
+    Arguments:
+      threads   = positive OpenMP worker count.
+      lens_nz   = array [700, 7] of redshift_distributions.
+      source_nz = array [700, 5] of redshift_distributions.
+      debug     = dictionary of _common.debug_archive, or None.
+
+    Side effects:
+      Clears the native model, installs the survey, the 6x2pt probes,
+      the samples and the models, runs CAMB at the MCMC accuracy,
+      installs the run with cl.set_cosmology and sets the nuisance
+      values. With debug, records the run under the label mean.
+    """
     cl.initialize(
         n_threads=threads,
         accuracy_boost=1.,
@@ -699,7 +719,22 @@ def compute(
     *,
     debug=None,  # optional archive of CAMB inputs
 ):
-    """Project the mean and covariance with the same filters and bins."""
+    """Project the mean and covariance with the same filters and bins.
+
+    Arguments:
+      threads = positive OpenMP worker count.
+      debug   = dictionary of _common.debug_archive, or None.
+
+    Returns:
+      The archive dictionary: signal and covariance, the entries of
+      scale_cuts, the CMB windows and noise, the catalogs, the noise
+      inputs and the parameter point. The CMB example saves no mean_*
+      settings.
+
+    Side effects:
+      Resets the native model once, installs two cosmologies and, with
+      debug, adds the arrays of both CAMB runs to it.
+    """
     lens_nz, source_nz = redshift_distributions()
     initialize_model(
         threads=threads,
@@ -752,7 +787,8 @@ def compute(
     # 3. Covariance spectra. The covariance retains its independent
     # multipole range, angular quadrature and CMB integration controls.
     # Preserve the covariance's higher-resolution P(k,z) tables at the
-    # same cosmological parameter point.
+    # same cosmological parameter point. cl.set_cosmology replaces the
+    # tables of the mean; the survey and nuisance values stay installed.
     run = cl.run_camb(**covariance_camb_parameters(MCMC_COSMOLOGY))
     run = cl.covariance.refine_power_tables(run, refinement=8)
     cl.set_cosmology(run)

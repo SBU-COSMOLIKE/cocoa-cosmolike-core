@@ -29,6 +29,27 @@ Roman ones). Its keys:
 theta_edges selects the space: angular bin edges in arcminutes for real
 space, or None for Fourier bandpowers.
 
+How to read this module
+-----------------------
+The survey scripts write the stages out in compute(); the functions
+here are the stages:
+  1. the mean, at POINT with the settings of PredictionSettings
+     (REAL_SPACE or FOURIER): prepare_prediction resets the native model,
+     cl.run_camb(**prediction_camb_parameters(settings)) runs CAMB,
+     cl.covariance.refine_power_tables adds pk_k_refinement log-k
+     nodes, cl.set_cosmology installs the run, and
+     prediction_observables reads the spectra or correlations;
+  2. the covariance, at COSMOLOGY of _common.py: prepare_covariance
+     resets the native model, cl.run_camb with the keywords of
+     covariance_camb_parameters runs CAMB at the covariance sampling,
+     refine_power_tables adds the covariance's power_refinement,
+     cl.set_cosmology installs the run, and covariance_observables
+     projects the Gaussian, SSC and cNG terms;
+  3. package_archive joins both into the archive.
+prediction and forecast_covariance run stage 1 or 2 in one call, and
+three_probes runs all three. With --debug, a script records each run
+between cl.set_cosmology and the observables (_common.record_comparison).
+
 Run a script from the repository root, for example:
 
     python python/examples/lsst_y1_3x2pt.py --threads 4 --output lsst_y1.npz
@@ -64,6 +85,46 @@ POINT = dict(
 
 @dataclass(frozen=True, kw_only=True)
 class PredictionSettings:
+    """Numerical settings of the mean, as in the projects' MCMC likelihoods.
+
+    frozen=True makes an instance read-only: dataclasses.replace returns
+    a changed copy. kw_only=True requires every field by name.
+
+    Fields:
+      accuracy_boost       = global native grid multiplier in [1, 1024];
+                             it is also CLAccuracyBoost of the CAMB
+                             tables (k and redshift nodes).
+      internal_accuracyboost = positive fraction of the internal FAST-PT
+          grid, before the global scaling.
+      integration_accuracy = signed native quadrature level in
+                             [-126, 126]; the rules read its absolute
+                             value.
+
+      nonlimber_boost      = multiplier of the 512-node radial grid of
+                             FKEM, the non-Limber galaxy calculation;
+                             times accuracy_boost it must lie in
+                             [32/512, 1024].
+      nonlimber_zmax       = largest redshift of that grid, in [4, 40].
+      nonlimber_lmax       = largest multipole that FKEM corrects, at
+                             least 32 and in real space at most the
+                             survey's lmax.
+      gg_tolerance,
+      gs_tolerance         = early-exit tolerances of the non-Limber
+                             sums of clustering and galaxy-shear.
+
+      pk_z_refinement      = positive integer multiplying the redshift
+                             nodes of the power tables only.
+      pk_k_refinement      = log-k intervals replacing each CAMB
+                             interval (refine_power_tables); 1 keeps
+                             the CAMB grid.
+      kmax                 = largest CAMB wavenumber in 1/Mpc.
+
+    REAL_SPACE, for LSST Y1 and Roman real space, keeps the defaults.
+    FOURIER, for Roman Fourier, sets accuracy_boost = 2,
+    nonlimber_boost = 4, nonlimber_zmax = 5, gg_tolerance = 0.002,
+    gs_tolerance = 0.01, pk_z_refinement = 2 and kmax = 20.
+    """
+
     accuracy_boost: float = 1.
     internal_accuracyboost: float = 1.
     integration_accuracy: int = 0
@@ -77,6 +138,15 @@ class PredictionSettings:
     kmax: float = 10.
 
     def __post_init__(self):
+        """Refuse a value outside the native range before any native call.
+
+        The dataclass calls this method after it sets the fields. A bool
+        and np.timedelta64 count as numbers in Python and NumPy, so the
+        checks refuse them by name.
+
+        Raises:
+          ValueError naming the field, its value and the allowed range.
+        """
         bounds = {
             "accuracy_boost": (1., 1024.),
             "internal_accuracyboost": (0., np.inf),
@@ -137,6 +207,23 @@ def resolve_prediction_settings(
     settings=None,  # default selection by measurement space
     **overrides,  # explicit replacements for the selected settings
 ):
+    """Return the mean's settings: the space default or a given set, with overrides.
+
+    Arguments:
+      theta_edges = real-space angular edges in arcminutes, or None for
+                    Fourier space; it selects REAL_SPACE or FOURIER.
+      settings    = PredictionSettings to use instead of that default
+                    (default: None).
+      overrides   = field values that replace those of the selected
+                    settings, checked again by __post_init__.
+
+    Returns:
+      A PredictionSettings instance. REAL_SPACE and FOURIER never change.
+
+    Raises:
+      TypeError for settings of another type or an unknown field name;
+      ValueError for an invalid value.
+    """
     if settings is None:
         settings = FOURIER if theta_edges is None else REAL_SPACE
     if not isinstance(settings, PredictionSettings):
@@ -147,6 +234,15 @@ def resolve_prediction_settings(
 
 
 def prediction_camb_parameters(settings):
+    """Return the cl.run_camb keywords of the mean at POINT.
+
+    Arguments:
+      settings = PredictionSettings; accuracy_boost, pk_z_refinement and
+                 kmax enter the CAMB call.
+
+    Returns:
+      The dictionary of _common.mcmc_camb_parameters for POINT.
+    """
     return mcmc_camb_parameters(
         cosmology=POINT,
         accuracy_boost=settings.accuracy_boost,
@@ -230,6 +326,31 @@ def prepare_prediction(
     *,
     settings,  # mean-model numerical settings
 ):
+    """Reset the native model and install the survey of the MCMC mean.
+
+    This is the first step of the mean. The caller then runs
+    cl.run_camb(**prediction_camb_parameters(settings)), refines the
+    tables with settings.pk_k_refinement, installs them with
+    cl.set_cosmology and calls prediction_observables.
+
+    Arguments:
+      threads     = positive OpenMP worker count.
+      survey      = survey dictionary (module docstring).
+      excluded    = (lens, source) pairs, counted from 0, left out of the
+                    galaxy-shear rows.
+      theta_edges = angular edges in arcminutes, or None for the Fourier
+                    bands: 15 logarithmic bins from 30 to 4000.
+      settings    = PredictionSettings of the mean.
+
+    Raises:
+      ValueError in real space when settings.nonlimber_lmax exceeds
+      survey["lmax"], before the native model changes.
+
+    Side effects:
+      Clears the native model and installs the survey, binning,
+      non-Limber settings, samples (as left cell edges), NLA and bias
+      models. No cosmology is installed.
+    """
     raw = cl.raw
     fourier = theta_edges is None
     if not fourier and settings.nonlimber_lmax > survey["lmax"]:
@@ -317,6 +438,28 @@ def prediction_observables(
     survey,  # redshift samples and survey parameters
     theta_edges=None,  # real-space bin edges, or None for Fourier space
 ):
+    """Set the survey's nuisance values and read the mean in the MCMC row order.
+
+    Call it after cl.set_cosmology. Shear calibration multiplies each
+    source leg by (1 + m).
+
+    Arguments:
+      survey      = survey dictionary (module docstring).
+      theta_edges = angular edges in arcminutes, or None for Fourier space.
+
+    Returns:
+      (signal, scale):
+        signal = array [n_row, n_scale]: one row per spectrum, shear
+                 pairs i <= j first (xi+ then xi- in real space), then
+                 the measured (lens, source) pairs, then the lens autos;
+                 dimensionless;
+        scale  = array [n_scale]: the multipole band centers, or the
+                 area-weighted angular bin centers in arcminutes.
+
+    Side effects:
+      Replaces the native bias, alignment, photo-z and calibration
+      parameters.
+    """
     raw = cl.raw
     fourier = theta_edges is None
     bin_count = len(survey["bias"])
@@ -383,7 +526,23 @@ def prediction(
     settings=None,  # real- or Fourier-space numerical settings
     **overrides,  # explicit replacements for the selected settings
 ):
-    """Evaluate the real- or Fourier-space model in the MCMC row order."""
+    """Evaluate the real- or Fourier-space model in the MCMC row order.
+
+    One call runs the whole mean: prepare_prediction, cl.run_camb,
+    refine_power_tables, cl.set_cosmology and prediction_observables.
+
+    Arguments:
+      threads, survey, excluded and theta_edges as in prepare_prediction;
+      settings and overrides as in resolve_prediction_settings.
+
+    Returns:
+      (signal, scale, tables): the two arrays of prediction_observables
+      and run.tables, the read-only mapping of the ten installed CAMB
+      tables after the k refinement.
+
+    Side effects:
+      Resets the native model and leaves the mean installed.
+    """
     settings = resolve_prediction_settings(theta_edges, settings, **overrides)
     prepare_prediction(
         threads=threads,
@@ -426,6 +585,26 @@ def prepare_covariance(
     threads,  # OpenMP worker count
     survey,  # samples and noise settings for the fixed forecast
 ):
+    """Reset the native model for the fixed covariance and return its resolution.
+
+    The covariance is a separate model at COSMOLOGY: massless neutrinos,
+    zero intrinsic alignment and the unshifted analytic samples. The
+    caller then runs cl.run_camb(**covariance_camb_parameters(COSMOLOGY)),
+    refines the tables with accuracy["power_refinement"], installs them
+    with cl.set_cosmology and calls covariance_observables.
+
+    Arguments:
+      threads = positive OpenMP worker count.
+      survey  = survey dictionary; cov_radial sets the non-Limber radial
+                boost of the covariance.
+
+    Returns:
+      The dictionary of cl.covariance.covariance_accuracy.
+
+    Side effects:
+      Prints one progress line and calls _common.initialize_optical,
+      which clears the native model.
+    """
     lens, sources = survey["lens"], survey["sources"]
     # Reset the native state before the independent massless-neutrino,
     # zero-IA covariance calculation. The survey fixes the noise levels.
@@ -450,6 +629,26 @@ def covariance_observables(
     excluded=(),  # omitted galaxy-shear pairs
     theta_edges=None,  # real-space bin edges, or None for Fourier space
 ):
+    """Project the Gaussian, SSC and cNG covariance of the installed model.
+
+    Call it after the covariance cosmology is installed. The Fourier
+    bands are the integer intervals around the 15 band centers of the
+    mean, from 30 to 4000; real space uses theta_edges.
+
+    Arguments:
+      survey      = survey dictionary (module docstring).
+      accuracy    = dictionary of prepare_covariance.
+      excluded    = (lens, source) pairs left out of galaxy-shear.
+      theta_edges = angular edges in arcminutes, or None for Fourier space.
+
+    Returns:
+      The dictionary of compute_forecast: the matrices total, gaussian,
+      ssc and cng in the row order of rows (kind, field A, field B), the
+      signal of the covariance model, and band_edges in Fourier space.
+
+    Side effects:
+      Sets the covariance nuisance values: b1 only, no alignment.
+    """
     set_optical_nuisance(
         bias=survey["bias"],
         nsource=survey["sources"].shape[1]-1,
@@ -518,7 +717,22 @@ def forecast_covariance(
     excluded=(),  # omitted galaxy-shear pairs
     theta_edges=None,  # real-space bin edges, or None for Fourier space
 ):
-    """Calculate the fixed massless-neutrino covariance for one survey."""
+    """Calculate the fixed massless-neutrino covariance for one survey.
+
+    One call runs the whole covariance: prepare_covariance, cl.run_camb
+    at the covariance sampling, refine_power_tables, cl.set_cosmology
+    and covariance_observables.
+
+    Arguments:
+      threads, survey, excluded and theta_edges as in
+      covariance_observables.
+
+    Returns:
+      The dictionary of covariance_observables.
+
+    Side effects:
+      Resets the native model and leaves the covariance model installed.
+    """
     accuracy = prepare_covariance(threads=threads, survey=survey)
     run = cl.run_camb(**covariance_camb_parameters(COSMOLOGY))
     run = cl.covariance.refine_power_tables(run, refinement=accuracy["power_refinement"])
@@ -540,7 +754,34 @@ def package_archive(
     *,
     mean_settings=None,  # numerical settings actually used for the mean
 ):
-    """Combine the prediction and covariance in the saved archive schema."""
+    """Combine the prediction and covariance in the saved archive schema.
+
+    Arguments:
+      survey            = survey dictionary (module docstring).
+      signal            = array [n_row, n_scale] of prediction_observables.
+      scale             = array [n_scale] of band centers or angles in
+                          arcminutes.
+      covariance_result = dictionary of covariance_observables; its
+                          signal must have the shape of signal.
+      theta_edges       = angular edges in arcminutes, or None for
+                          Fourier space.
+      mean_settings     = PredictionSettings of the mean; None records
+                          the space default (default: None).
+
+    Returns:
+      The archive dictionary: signal, probe, bins and ell or
+      theta_arcmin with one entry per measurement; the matrices
+      covariance (the total), gaussian, ssc and cng; the survey inputs;
+      POINT as cosmology_parameter and cosmology_value; and the COSMOLOGY
+      values, in the key order of POINT, as covariance_cosmology_value.
+      Every field of mean_settings is saved as a flat scalar
+      mean_<field>, for example mean_accuracy_boost, so the archive
+      records the settings of the mean.
+
+    Raises:
+      ValueError when the mean and the covariance have different
+      layouts.
+    """
     mean_settings = resolve_prediction_settings(theta_edges, mean_settings)
     result = covariance_result
     fourier = theta_edges is None
@@ -639,7 +880,19 @@ def three_probes(
     settings=None,  # mean-model numerical settings
     **overrides,  # explicit replacements for the selected settings
 ):
-    """Compose the prediction, covariance and archive for existing callers."""
+    """Compose the prediction, covariance and archive in one call.
+
+    The survey scripts write these stages out in compute(); this entry
+    point runs prediction, forecast_covariance and package_archive.
+
+    Arguments:
+      threads, survey, excluded and theta_edges as in prepare_prediction;
+      settings and overrides as in resolve_prediction_settings.
+
+    Returns:
+      (data, tables): the archive of package_archive, without a mask,
+      and the CAMB tables of the mean.
+    """
     mean_settings = resolve_prediction_settings(theta_edges, settings, **overrides)
     print("Computing the 3x2pt prediction at the MCMC settings", flush=True)
     (

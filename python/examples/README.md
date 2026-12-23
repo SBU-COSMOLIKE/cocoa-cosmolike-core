@@ -5,8 +5,10 @@
 1. [What the examples compute](#overview)
 2. [Install the package and run one script](#install)
 3. [The scripts and their helpers](#scripts)
+   1. [How a script installs a model](#installs)
 4. [A complete walk-through](#walkthrough)
    1. [Plot a forecast or redraw it from disk](#plots)
+   2. [Compare CAMB and CosmoLike with --debug](#debug)
 5. [The synthetic ingredients shared by every script](#ingredients)
 6. [Notes on each survey](#notes)
    1. [LSST Y1 real space](#lsst_y1)
@@ -38,6 +40,18 @@ point. It does not establish convergence throughout a posterior. The
 [data-vector guide](../../cosmolike/README.md) explains the calculations
 behind the predictions.
 
+These scripts are standalone theory calculations: Python calls CAMB and
+the native kernels directly, once per parameter point. In the standalone
+package, `cl.set_cosmology` and every successful `cl.raw` setter mark
+the cached native tables for recomputation. Each call is then correct
+on its own, but nothing is reused between parameter points.
+
+A Cocoa MCMC run uses the same native code through a project likelihood
+and Cobaya. They keep the tables that a step leaves unchanged and
+separate fast nuisance parameters from slow cosmological ones. Run
+chains and released likelihoods in Cocoa, as in
+[Running a likelihood example](../../README.md#likelihood).
+
 All nine scripts on this page are files of the repository and run from
 the checkout root; the installed package contains none of them. Seven
 synthetic survey scripts write archives (Table 1). The other two are
@@ -51,8 +65,9 @@ Install the distribution as `cosmolike-core`. In Python, the examples use
 ([pyproject.toml](../../pyproject.toml) states the exact bounds) and is not
 published on PyPI. The install below resolves a binary wheel from
 `wheelhouse/`, and a fresh clone of the repository contains no wheels.
-When upgrading from an earlier local wheel, rebuild it to include the
-new real-space and CMB bindings and install in a fresh environment.
+A wheel built from an earlier checkout can lack `cl.run_camb` and other
+calls of these scripts: rebuild it from this checkout and install it in
+a fresh environment.
 If you build from source, follow the
 [native build instructions](../../STANDALONE.md#build-from-source) and
 place the compatible, repaired wheel in `wheelhouse/` before Step :three:.
@@ -125,17 +140,74 @@ to set the worker count from a notebook.
 | `des_3pcf.py` | DES third-order aperture moments from selected triangles, with all four aperture radii. |
 
 Four helper modules hold what the scripts share. `_common.py` defines
-the cosmology, the command line, the final checks and the archive
+the cosmology, the CAMB settings of the mean and of the covariance, the
+command line, the `--debug` archive, the final checks and the archive
 format. `_optical.py` and `_clusters.py` hold the survey inputs, the
-native predictions and covariance calculation for the optical and
-cluster analyses. [`_plots.py`](_plots.py) converts the flat data vectors to the
+numerical settings of the mean, the native predictions and covariance
+calculation for the optical and cluster analyses.
+[`_plots.py`](_plots.py) converts the flat data vectors to the
 tomographic arrays used by [the notebook plotters](../../cosmolike_notebook_utils/README.md).
 
 Each survey script shows its stages in `compute`: the synthetic inputs,
 the prediction, the covariance, the archive and the scale cuts. The
 helpers also keep one-call entry points that run the same stages,
 `three_probes` in `_optical.py` and `joint_forecast` in `_clusters.py`.
-The two [LSST demonstrations](#lsst_demos) use no helper module.
+The two [LSST demonstrations](#lsst_demos) import only the `--debug`
+helpers of `_common.py`.
+
+## How a script installs a model <a name="installs"></a>
+
+A script with a covariance installs two models in turn: the mean at the
+settings of the project's MCMC likelihood, then the covariance at its
+own fiducial cosmology and resolution. Both take the same short path.
+The mean of `lsst_y1_3x2pt.py` makes these calls, shown here with one
+line per call:
+
+```python
+prepare_prediction(threads=threads, survey=survey, theta_edges=edges, settings=settings)
+run = cl.run_camb(**prediction_camb_parameters(settings))
+run = cl.covariance.refine_power_tables(run, refinement=settings.pk_k_refinement)
+cl.set_cosmology(run)
+signal, scale = prediction_observables(survey=survey, theta_edges=edges)
+```
+
+`prepare_prediction` resets the native model and installs the survey.
+`cl.run_camb` runs CAMB once and returns a read-only `cl.CambRun` with
+the power, distance and growth tables. `refine_power_tables` adds log-k
+nodes (a refinement of 1 keeps the CAMB grid). `cl.set_cosmology(run)`
+installs the tables and clears the cached native tables. The script
+reads every observable of the mean before the covariance starts,
+because the second installation replaces the first.
+
+The covariance repeats the path with `prepare_covariance`,
+`covariance_camb_parameters` and the covariance's own k refinement. The
+optical and cluster covariances use massless neutrinos at the
+`COSMOLOGY` point. The CMB script keeps its survey and installs a second
+CAMB run at the same cosmology. DES 3PCF runs CAMB once on its own grid
+and hands the tables to a native three-point model, without
+`cl.set_cosmology`.
+
+**Table 2.** The numerical settings of the mean. `PredictionSettings`
+(`_optical.py`) holds the real-space and Fourier defaults;
+`ClusterMeanSettings` (`_clusters.py`) holds the cluster ones.
+
+| Setting | `REAL_SPACE` | `FOURIER` | `CLUSTER_4X2PT` | `CLUSTER_6X2PT` |
+| --- | ---: | ---: | ---: | ---: |
+| `accuracy_boost` | 1 | 2 | 1 | 1 |
+| `integration_accuracy` | 0 | 0 | 1 | 2 |
+| `integration_accuracy_ss`, `_gs` | — | — | 1, 1 | 4, 2 |
+| `nonlimber_boost` | 1 | 4 | 1 | 1 |
+| `nonlimber_zmax` | 4.5 | 5 | 4 | 4 |
+| `nonlimber_lmax` | 225 | 225 | 150 | 150 |
+| `gg_tolerance`, `gs_tolerance` | 0.001, 0.0002 | 0.002, 0.01 | 0.002, 0.01 | 0.002, 0.01 |
+| `pk_z_refinement`, `pk_k_refinement` | 1, 1 | 2, 1 | 1, 1 | 1, 1 |
+| `kmax` (1/Mpc) | 10 | 20 | 10 | 10 |
+
+LSST Y1 and Roman real space use `REAL_SPACE`, Roman Fourier uses
+`FOURIER`. `internal_accuracyboost` is 1 everywhere. The cluster
+settings also fix the native table multipole `lmax` = 75,000 and the
+cluster magnification coefficient −2. The docstrings of the two classes
+define each field.
 
 # A complete walk-through <a name="walkthrough"></a>
 
@@ -181,7 +253,7 @@ with np.load("roman_fourier.npz", allow_pickle=False) as result:
 rows keep their correlations; indexing `C[keep, keep]` instead would
 return only the diagonal.
 
-**Table 2.** Common archive keys and scale coordinates.
+**Table 3.** Common archive keys and scale coordinates.
 
 | Key | Content |
 | --- | --- |
@@ -196,6 +268,12 @@ Each archive records `cosmology_parameter` and `cosmology_value` along
 with survey inputs such as redshift tables, densities and bin edges.
 LSST Y1, Roman and the cluster scripts save `gaussian`, `ssc` and `cng`
 separately. Their sum is the saved `covariance`.
+
+These five two-point optical and cluster scripts also save the
+numerical settings of the mean (Table 2) as flat scalar keys
+`mean_<field>`, such as `mean_accuracy_boost` and `mean_kmax`. The
+cluster archives store `nonlimber_lmax` as `mean_lmax_nonlimber` and
+the magnification coefficient as `cluster_magnification`.
 
 The scale coordinate varies by script: the real-space scripts store
 `theta_arcmin`, the Fourier Roman script stores `ell`, and the CMB
@@ -265,13 +343,64 @@ vertical bars show the square root of the corresponding covariance
 diagonal, as do the bars on CMB bandpowers.
 All these points are forecasts at the model mean.
 
+## Compare CAMB and CosmoLike with --debug <a name="debug"></a>
+
+`--debug` saves the CAMB tables of each installation, with a comparison
+of CAMB and CosmoLike at the same redshifts, in a separate `.npz` file.
+The forecast archive of `--output` never contains these arrays. With no
+filename, the file is `<script>_debug.npz` in the current folder. The
+option needs a new CAMB calculation, so the script refuses it together
+with `--from-npz`.
+
+**Step :one:** Compute the Roman real-space forecast with the comparison
+archive.
+
+```bash
+python python/examples/roman_real_3x2pt.py --threads 4 --debug roman_real_debug.npz
+```
+
+The script prints CAMB and CosmoLike values of the growth factor
+$`D(z)`$ and the comoving distance $`\chi(z)`$ near $`z=0.25`$, 0.5 and
+1, once for the mean and once for the covariance.
+
+**Step :two:** Read the largest differences from the archive.
+
+```python
+import numpy as np
+
+with np.load("roman_real_debug.npz", allow_pickle=False) as debug:
+    for label in ("mean", "covariance"):
+        chi = debug[f"{label}_chi_camb"] - debug[f"{label}_chi_cosmolike"]
+        growth = debug[f"{label}_D_camb"] - debug[f"{label}_D_cosmolike"]
+        print(label, np.abs(chi).max(), np.abs(growth).max())
+```
+
+Each key is the label of its installation, an underscore and a name:
+`mean` and `covariance` in the survey scripts, `fiducial` in the two
+LSST demonstrations. The names are those of the ten native tables
+(`z_1D`, `chi`, `G`, `z_G`, the power tables and `omegan2`), `omegam`,
+`omegab`, `H0`, `dz_dchi`, `omega_m_z`, `sigma8` and the comparison
+arrays `comparison_z`, `D_camb`, `D_cosmolike`, `chi_camb` and
+`chi_cosmolike`.
+
+Distances are in Mpc/h and both growth factors are normalized to one at
+$`z=0`$. The two sides should agree to rounding error. DES 3PCF compares
+distances on the 129 line-of-sight nodes of its native model, which
+owns its radial model: an independent natural cubic spline through the
+CAMB distances gives the CAMB values there, and no `D_cosmolike` is
+saved. The Fisher demonstration records the fiducial cosmology only,
+not the CAMB runs of its derivatives.
+
 # The synthetic ingredients shared by every script <a name="ingredients"></a>
 
 The predictions use flat $`\Lambda`$CDM with a neutrino mass of
 0.06 eV. `cosmology_parameter` and `cosmology_value` record the point.
-The two-point models use CAMB with `AccuracyBoost=1.05`,
-`lAccuracyBoost=1` and `k_per_logint=10`. The optical and cluster
-halo covariances use a separate massless-neutrino calculation.
+The two-point means use the CAMB settings of the projects' MCMC runs
+(`mcmc_camb_parameters` in `_common.py`): `explicit_accuracy=True`
+with CAMB's own boost `CAMBAccuracyBoost=1.05`, `lAccuracyBoost=1`,
+`k_per_logint=10` and HMCode2020. The optical and cluster halo
+covariances use a separate massless-neutrino calculation, with CAMB
+power through 20/Mpc (`covariance_camb_parameters`).
 Read `covariance_cosmology_value` for its fiducial parameters.
 
 The table shows what the native prediction computes before the mask.
@@ -335,10 +464,10 @@ comes from matter fluctuations larger than the footprint modulating
 everything inside it. The connected non-Gaussian term (cNG) comes from
 the connected four-point function of nonlinear matter. The
 [covariance guide](../../cosmolike/covariances/README.md) derives all
-three; Table 3 records which terms each example computes and in which
+three; Table 4 records which terms each example computes and in which
 approximation, as its script sets them.
 
-**Table 3.** The covariance terms of each example.
+**Table 4.** The covariance terms of each example.
 
 | Script | Gaussian | SSC | cNG |
 | --- | --- | --- | --- |
@@ -567,6 +696,13 @@ triangle sides play different roles. In particular, the 7 arcmin
 aperture remains in the vector.
 
 CAMB supplies the matter power in place of the project's emulator.
+It runs once on the project's own grid, 125 redshifts from 0 to 3.1
+and 256 wavenumbers from $`10^{-5}`$ to $`10^{3}\,h/\mathrm{Mpc}`$,
+passed to `cl.run_camb` as a `cl.TableGrids`. The tables go straight to
+a native three-point model that owns them and its line-of-sight grid;
+the script never calls `cl.set_cosmology`. The example has no
+covariance, so it installs this one model only.
+
 The native BiHalofit and three-point projection use the DES numerical
 grids with analytic source samples and zero intrinsic alignments. The
 spin transform gives 20 distinct source triplets times four radii.
@@ -587,9 +723,11 @@ the panel before comparing amplitudes.
 
 Two more scripts use the analytic LSST Y1 samples to illustrate
 calculations outside the survey archives. They print their results and
-write no archive or figure, so `--output`, `--from-npz` and `--plots` do
-not apply. Use [`lsst_y1_3x2pt.py`](#lsst_y1) for the observable of the
-project's MCMC likelihood.
+write no forecast archive or figure, so `--output`, `--from-npz` and
+`--plots` do not apply. `--debug` works as in the survey scripts, with
+the label `fiducial` (see [the comparison archive](#debug)). Use
+[`lsst_y1_3x2pt.py`](#lsst_y1) for the observable of the project's MCMC
+likelihood.
 
 `lsst_y1_fourier_cl_and_fisher.py` evaluates Fourier spectra and a
 Fisher forecast of ten parameters with a fixed covariance.

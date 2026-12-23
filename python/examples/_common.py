@@ -3,16 +3,50 @@
 How to read this module
 -----------------------
 Read the survey script first. Each script builds its forecast in a
-function compute(threads) and passes that function to run_example, which
-owns the command line, the final checks, the archive and the figures.
-Come here to see:
+function compute(threads, *, debug=None) and passes that function to
+run_example, which owns the command line, the final checks, the archive
+and the figures. Come here to see:
   - COSMOLOGY, MCMC_COSMOLOGY and TAU: the fiducial parameters of the
     covariance and of the likelihood mean;
+  - covariance_camb_parameters and mcmc_camb_parameters: the keywords
+    that a script passes to cl.run_camb for the covariance and for the
+    mean;
+  - initialize_optical and set_optical_nuisance: the native survey and
+    the nuisance values of the optical covariance;
   - Y3_LENS_DENSITY, Y3_SOURCE_DENSITY and Y3_SIGMA_E: the shared noise
     inputs of the two DES Y3-like scripts (CMB lensing and aperture mass);
   - apply_mask: one scale cut applied to the vector and both matrix axes;
+  - add_debug_argument, debug_archive, record_comparison and save_debug:
+    the optional --debug archive of CAMB tables and comparisons;
   - run_example: parse the options, compute or reload a forecast, check
     it, then save the archive and draw the figures.
+
+Two model installations. In the six survey scripts with a covariance, the
+mean and the covariance are separate calculations, each with its own
+cosmology and CAMB sampling. Each installation takes the same short path:
+  1. reset the native model and install the survey (cl.initialize and
+     the cl.raw setters);
+  2. run = cl.run_camb(**parameters): one CAMB run, returned as a
+     read-only cl.CambRun with the power, distance and growth tables;
+  3. cl.covariance.refine_power_tables(run, refinement=...): optional
+     extra log-k nodes, with refinement 1 keeping the CAMB grid;
+  4. cl.set_cosmology(run): install the tables in the native model,
+     which also clears the cached native tables;
+  5. set the nuisance parameters and read the observables.
+The second installation replaces the first one, so a script reads all
+the observables of the mean before it starts the covariance. The CMB
+script keeps the survey of the mean and repeats steps 2 to 4 only.
+des_3pcf.py has no covariance: it hands its one CAMB run to a native
+three-point model that owns its tables.
+
+The --debug archive. --debug [FILE.npz] writes a separate .npz file,
+by default <script name>_debug.npz in the current folder. It holds the
+CAMB tables of each installation and a comparison of CAMB and CosmoLike
+at the same redshifts: comoving distances in Mpc/h and the growth
+factor D(z) normalized to one at z = 0. The forecast archive of
+--output never contains these arrays. --debug needs a new CAMB
+calculation, so it cannot be combined with --from-npz, which redraws a
+saved forecast without CAMB.
 
 The scripts import this module; it does not run on its own. Run a
 script from the repository root, for example:
@@ -86,7 +120,23 @@ Y3_SIGMA_E = np.array([
 
 
 def covariance_camb_parameters(cosmology):
-    """Use the power sampling of the independent halo covariance."""
+    """Return the cl.run_camb keywords of the fixed covariance at one cosmology.
+
+    The covariance has its own CAMB sampling, independent of the mean:
+    power through kmax = 20/Mpc with 20 samples per logarithmic interval.
+    Every other control keeps its cl.CambSettings default (scalar
+    accuracy mode, AccuracyBoost = 1, HMCode2020 and tau = 0.06 when the
+    cosmology has no tau). The caller then refines the k tables with
+    the power_refinement of the covariance accuracy.
+
+    Arguments:
+      cosmology = mapping of cl.run_camb cosmology keywords: omegam,
+                  omegab, H0 in km/s/Mpc, ns, As_1e9, mnu in eV, w, wa
+                  and optionally tau.
+
+    Returns:
+      A new dictionary: the cosmology, kmax in 1/Mpc and k_per_logint.
+    """
     return dict(
         **cosmology,
         kmax=20.,
@@ -101,7 +151,28 @@ def mcmc_camb_parameters(
     pk_z_refinement=1,      # redshift refinement of the power grid
     kmax=10.,               # maximum CAMB wavenumber in 1/Mpc
 ):
-    """Keep the CAMB hierarchy independent of the projection tables."""
+    """Return the cl.run_camb keywords of the projects' MCMC likelihoods.
+
+    explicit_accuracy=True keeps the CAMB hierarchy independent of the
+    CosmoLike tables: CAMB runs with its own boost CAMBAccuracyBoost =
+    1.05, lAccuracyBoost = 1, lens_potential_accuracy = 1, 10 k samples
+    per logarithmic interval and HMCode2020, as the projects' MCMC yamls
+    set them. CLAccuracyBoost = accuracy_boost then sets
+    only the CosmoLike grids: the number of k nodes, the redshift nodes
+    of the power tables and of the distances.
+
+    Arguments:
+      cosmology       = mapping of cl.run_camb cosmology keywords; a tau
+                        key replaces TAU.
+      accuracy_boost  = CosmoLike table multiplier, the accuracy_boost of
+                        the mean's native settings.
+      pk_z_refinement = positive integer multiplying the redshift nodes
+                        of the power tables only.
+      kmax            = largest CAMB wavenumber in 1/Mpc.
+
+    Returns:
+      A new dictionary of cosmology and CAMB settings for cl.run_camb.
+    """
     # In a dict literal a later key wins, so a tau in cosmology replaces TAU.
     parameters = {"tau": TAU, **cosmology}
     return dict(
@@ -126,7 +197,31 @@ def initialize_optical(
     lens_nz,                # z and lens densities by bin
     source_nz,              # z and source densities by bin
 ):
-    """Set up both optical catalogs before installing their cosmology."""
+    """Reset the native model and install the optical survey of the covariance.
+
+    _optical.prepare_covariance calls this before the covariance CAMB
+    run. The samples are read as sample points (zmid_convention 1) with
+    linear interpolation (interpolation_type 1). The model is NLA with
+    one power law in redshift and per-bin bias values. Both native
+    Limber flags are on; the covariance helper chooses its own Gaussian
+    projection.
+
+    Arguments:
+      threads   = positive OpenMP worker count.
+      name      = survey label for the native header.
+      area_deg2 = survey area in square degrees.
+      sigma_e   = shape dispersion per ellipticity component, a number
+                  or one value per source bin.
+      lens_nz   = array [n_z, n_lens + 1]: redshift, then one n(z) per
+                  lens bin.
+      source_nz = array [n_z, n_source + 1], laid out as lens_nz.
+
+    Side effects:
+      Clears the native model, sets the thread count and installs the
+      survey, samples, intrinsic-alignment and bias models. No cosmology
+      is installed: the caller runs cl.run_camb and cl.set_cosmology
+      next, then set_optical_nuisance.
+    """
     # Reset first. The native library has one active survey per process.
     cl.initialize(n_threads=threads)
     raw = cl.raw
@@ -176,7 +271,22 @@ def set_optical_nuisance(
     *,
     ia_amplitude=0.5,     # NLA amplitude at the pivot
 ):
-    """Set the bias and alignment terms for the installed optical sample."""
+    """Set the bias and alignment terms for the installed optical sample.
+
+    Only the linear bias b1 is nonzero. The NLA amplitude has zero
+    redshift slope, the tidal-torque terms vanish, and the photo-z
+    shifts and shear calibration are zero.
+
+    Arguments:
+      bias         = array [n_lens] of linear galaxy biases b1.
+      nsource      = number of source bins.
+      ia_amplitude = NLA amplitude A1 at the pivot; the covariance
+                     passes 0.
+
+    Side effects:
+      Replaces the native bias, alignment, photo-z and calibration
+      parameters.
+    """
     raw = cl.raw
     nlens = len(bias)
     zero = np.zeros(nlens)
@@ -221,7 +331,20 @@ def apply_mask(
 
 
 def add_debug_argument(parser):
-    """With no filename, use a separate archive named after the example."""
+    """Add the optional --debug [FILE.npz] option to a command-line parser.
+
+    nargs="?" gives the option three states: absent, the value None (no
+    comparison); given alone, the const value <script name>_debug.npz
+    in the current folder, where the script name is sys.argv[0] without
+    its folder and .py; given with a path, that path.
+
+    Arguments:
+      parser = argparse.ArgumentParser of a survey script or LSST
+               demonstration.
+
+    Side effects:
+      Adds the option to parser.
+    """
     parser.add_argument(
         "--debug",
         nargs="?",
@@ -236,7 +359,27 @@ def debug_archive(
     parser,  # caller's command-line parser
     args,    # parsed survey options
 ):
-    """Validate the destination before running CAMB or changing the survey."""
+    """Validate the destination before running CAMB or changing the survey.
+
+    The checks run before any calculation, so a refused request leaves
+    every file untouched. parser.error prints the message and exits
+    with status 2 when:
+      - --from-npz is also given: a redraw runs no CAMB, so there are no
+        tables to compare;
+      - the path does not end in .npz, or a file or symbolic link
+        already has that name (an archive is never overwritten);
+      - the path is the --output file.
+
+    Arguments:
+      parser = the parser that read args, used to report an error.
+      args   = parsed options with the debug attribute of
+               add_debug_argument.
+
+    Returns:
+      None when --debug is absent, otherwise a new empty dictionary.
+      compute fills it through record_comparison and save_debug writes
+      it.
+    """
     path = args.debug
     if path is None:
         return None
@@ -254,6 +397,18 @@ def save_debug(
     path,   # requested .npz path, or None
     debug,  # flat collection of arrays for each CAMB run
 ):
+    """Write the collected CAMB tables and comparisons to their own archive.
+
+    Arguments:
+      path  = new .npz path checked by debug_archive, or None.
+      debug = dictionary of debug_archive filled by record_comparison,
+              or None.
+
+    Side effects:
+      With debug None, does nothing. Otherwise creates the parent
+      folders and the file (mode "xb" fails if the file exists), writes
+      one array per key and prints the path.
+    """
     if debug is None:
         return
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -269,7 +424,43 @@ def record_comparison(
     *,
     radial=None,  # DES 3PCF reads distances on its own line-of-sight grid
 ):
-    """Compare dimensionless growth and distance in Mpc/h at shared redshifts."""
+    """Compare dimensionless growth and distance in Mpc/h at shared redshifts.
+
+    Call it right after cl.set_cosmology(run): the CosmoLike values are
+    read back from the installed native model. Growth is the linear
+    growth factor D(z) normalized to D(0) = 1. Distances are comoving,
+    in Mpc/h.
+
+    Two comparison grids:
+      - radial None (every script but DES 3PCF): the growth redshifts
+        z_G of the run. CAMB gives D(z) from its G table; CosmoLike
+        gives raw.growfac(a) and raw.chi(a) at a = 1/(1+z).
+      - radial given (DES 3PCF): the 129 line-of-sight nodes of the
+        native three-point model, which owns its radial model and
+        reports its own distances. Independent natural cubic splines
+        through the CAMB distances and D(z) on the CAMB redshifts give
+        the CAMB values at each node. The radial model holds no growth,
+        so only the CAMB D(z) is saved.
+
+    Keys added to debug, each prefixed by label and "_":
+      - the ten table keys of run.tables (log10k_2D, z_2D, lnP_linear,
+        lnP_nonlinear, G, z_G, z_1D, chi, omegan2, lnP_linear_cb);
+      - omegam, omegab, H0, dz_dchi [n_z1D] in h/Mpc, omega_m_z [n_z1D]
+        and sigma8;
+      - comparison_z, D_camb, chi_camb and chi_cosmolike on the
+        comparison grid, plus D_cosmolike when radial is None.
+
+    Arguments:
+      debug  = dictionary of debug_archive, or None to do nothing.
+      run    = cl.CambRun of the installation being recorded.
+      label  = "mean", "covariance" or "fiducial".
+      radial = None, or the dictionary of model.radial() with the node
+               redshifts "z" and distances "chi" in Mpc/h.
+
+    Side effects:
+      Adds arrays to debug and prints CAMB and CosmoLike values at the
+      grid nodes nearest to z = 0.25, 0.5 and 1.
+    """
     if debug is None:
         return
     prefix = label + "_"
@@ -278,7 +469,10 @@ def record_comparison(
     for name in ("omegam", "omegab", "H0", "dz_dchi", "omega_m_z", "sigma8"):
         debug[prefix + name] = getattr(run, name)
 
-    # G is proportional to D(z) * (1 + z). Normalize the growth at z = 0.
+    # G is proportional to D(z) * (1 + z). Dividing by G[0] (1 + z), with
+    # z_G[0] = 0, gives D(z) normalized to one at z = 0, as CosmoLike
+    # normalizes it. chi(a) of the core is in c/H0; c/H0 = 2997.92458
+    # Mpc/h converts it.
     tables = run.tables
     growth_z = tables["z_G"]
     growth = tables["G"] / (tables["G"][0] * (1. + growth_z))
@@ -295,7 +489,9 @@ def record_comparison(
         )
     else:
         # DES uses 129 quadrature nodes between the 125 CAMB redshifts.
-        # Evaluate the same natural boundary conditions independently in SciPy.
+        # Evaluate the same natural boundary conditions (zero second
+        # derivative at both ends) independently in SciPy; the native
+        # model gives its own distances on those nodes.
         from scipy.interpolate import CubicSpline
 
         z = np.asarray(radial["z"]).ravel()
@@ -338,7 +534,44 @@ def run_example(
     description,            # help text for the command line
     case=None,              # survey script name without its extension
 ):
-    """Calculate a forecast or redraw a saved one with the notebook plotters."""
+    """Calculate a forecast or redraw a saved one with the notebook plotters.
+
+    Command-line options: --threads N (default 4), --output FILE.npz for
+    a new archive or --from-npz FILE.npz to redraw a saved one (not
+    both), --plots DIRECTORY with --plot-format png or pdf, and --debug
+    [FILE.npz] (add_debug_argument). Every option is checked before the
+    calculation. Then the steps are:
+      1. compute(threads), or compute(threads, debug=dictionary) with
+         --debug, or the arrays of --from-npz;
+      2. checks of the result: one signal, mask and probe entry per
+         measurement, a mask keeping at least one entry, finite signals
+         and, except for DES 3PCF, a finite symmetric covariance whose
+         retained submatrix has a Cholesky factor;
+      3. the --debug archive (save_debug), then the --output archive
+         with survey_script and, when compute saved none, the
+         parameters of COSMOLOGY;
+      4. the figures of _plots.py.
+
+    Arguments:
+      compute     = the survey calculation; it returns the archive
+                    dictionary with at least signal, mask, probe and,
+                    except for DES 3PCF, covariance.
+      description = the script's module docstring: the help text, whose
+                    first line is printed when a calculation starts.
+      case        = survey script name without .py, the key of
+                    _plots.SURVEYS; None uses the running file's name.
+
+    Raises:
+      ValueError for inconsistent shapes, an empty mask or nonfinite
+      values; AssertionError for a covariance that is not symmetric to a
+      relative 1e-10; numpy.linalg.LinAlgError when the retained
+      covariance is not positive definite. An invalid option exits with
+      status 2.
+
+    Side effects:
+      Reads sys.argv, prints a summary, and writes the requested
+      archives and figures. A file that exists is never replaced.
+    """
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument(
         "--threads",

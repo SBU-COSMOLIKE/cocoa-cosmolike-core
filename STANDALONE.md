@@ -6,6 +6,13 @@ native kernels as Cocoa. Its examples are scripts in a checkout of the source
 repository. They generate analytic redshift distributions and run without a
 Cocoa project, data files, Cobaya or `start_cocoa.sh`.
 
+The package computes theory for one cosmology at a time. An MCMC analysis
+needs more: the survey data vectors, masks and covariance files, the
+likelihoods and the Cobaya samplers. These stay in the Cocoa projects,
+which also evaluate a likelihood faster inside a chain (see "State and
+units" below). Use Cocoa for chains and this package for calculations in
+Python scripts and notebooks.
+
 ## Install a local wheel
 
 Install the distribution as `cosmolike-core` and import it in Python with
@@ -106,6 +113,18 @@ model.
 cl.set_omp_threads(4)
 ```
 
+The count applies only inside CosmoLike's own calculations. Each native
+call sets the OpenMP team to the requested count and restores the
+previous OpenMP settings when it returns, also after an error. NumPy,
+CAMB, PyTorch and other libraries in the same process keep their own
+thread settings.
+
+Before the first request, CosmoLike takes the first level of
+`OMP_NUM_THREADS` at import. When that variable is unset or invalid, it
+leaves the OpenMP runtime as it is. `cl.run_camb` and
+`cl.get_camb_cosmology` apply the request again after CAMB, so no extra
+`set_omp_threads` call is needed.
+
 A setup function that calls `initialize` itself, such as
 `setup_lsst_y1_analytic` of the LSST Y1 Fourier demonstration, starts a
 new model: pass the thread count to that function. When running
@@ -119,6 +138,10 @@ It builds five source bins from an analytic redshift distribution,
 computes the matter power spectrum with CAMB and evaluates the Limber
 shear spectra at 40 multipoles. Save it as a file and run it with
 `python`, or paste it into a notebook cell.
+
+Two calls connect CAMB to CosmoLike: `run = cl.run_camb(...)` runs CAMB
+once, and `cl.set_cosmology(run)` installs its power spectra, growth
+factor and distances in the native model.
 
 ```python
 import numpy as np
@@ -146,17 +169,17 @@ raw.init_source_sample_size(5)
 raw.set_source_sample(sources)
 # Set up the bin pairs of the spectra from the source sample above.
 raw.init_ntomo_powerspectra()
-# Flat LCDM (w = -1) with massless neutrinos. H0 is in km/s/Mpc.
-params = dict(omegam=0.3156, omegab=0.0492, H0=67.27)
-tables = cl.get_camb_cosmology(
-    **params,
+# Run CAMB for flat LCDM (w = -1) with massless neutrinos. H0 is in km/s/Mpc.
+run = cl.run_camb(
+    omegam=0.3156,
+    omegab=0.0492,
+    H0=67.27,
     ns=0.9645,
     As_1e9=2.1,
     mnu=0.0,
 )
-# CAMB can change the OpenMP state: set the thread count again.
-cl.set_omp_threads(4)
-raw.set_cosmology(**params, **tables)
+# Install the power, growth and distance tables of this run.
+cl.set_cosmology(run)
 # 40 multipoles evenly spaced in log(ell) from 20 to 3000.
 ell = np.geomspace(20, 3000, 40)
 ee, bb = raw.C_ss_tomo_limber(ell)
@@ -171,7 +194,7 @@ The Smail parameters and the cosmology follow the LSST Y1 Fourier
 demonstration. They are illustrative and do not reproduce a released
 survey likelihood.
 
-### State and units
+## State and units
 
 1. Call `cl.initialize()` before every new survey, and again after an
    error interrupts a setup. Otherwise the new survey keeps the accuracy
@@ -187,21 +210,31 @@ survey likelihood.
    `init_ntomo_powerspectra()`. The function `setup_lsst_y1_analytic` in
    `python/examples/lsst_y1_fourier_cl_and_fisher.py` shows the order for
    a lens sample, bias, intrinsic alignments and photo-z shifts.
-3. `cl.get_camb_cosmology(**params)` returns a dictionary for
-   `cl.raw.set_cosmology(omegam=om, omegab=ob, H0=H0, **tables)`. The
-   calculation assumes a flat universe. Supply `H0` in km/s/Mpc, comoving
-   distances in Mpc/h, uniform log10 k in h/Mpc and natural log power in
-   (Mpc/h)³. Use arrays of shape `(nk, nz)` or flatten with redshift varying
-   fastest. Specify the cold-matter plus baryon spectrum for halo calculations.
+3. `cl.run_camb(...)` runs CAMB once for a flat universe and returns a
+   read-only `CambRun`. `cl.set_cosmology(run)` installs its tables. Supply
+   `H0` in km/s/Mpc and the summed neutrino mass `mnu` in eV. "CAMB
+   settings, grids and boosts" below changes the accuracy, the grids and
+   the nonlinear power, and installs tables computed another way.
 4. Native diagnostic readers such as `raw.p_lin(k, a)` use the dimensionless
    wavenumber k × (c/H₀) and return power in units of (c/H₀)³.
    `raw.chi(a)` returns distance in units of c/H₀. Use c/H₀ = 2997.92458 Mpc/h.
    The FAST-PT table readers label their own units.
 
-Within one installed survey, `cl.raw.reset_cache()` makes every table
-recompute at its next use. It keeps the model, the accuracy settings, the
-FAST-PT tables supplied from Python and the 3PCF baseline. Only the pip
-package has this function; the Cocoa survey interfaces do not.
+Every `cl.raw` setter (`init_*`, `set_*`, `reset_*`) that returns without
+an error marks the cached tables out of date, and so does
+`cl.set_cosmology`. The next calculation rebuilds the tables it needs.
+A setter that raises an error leaves the caches as they were, and
+`cl.set_omp_threads` keeps them.
+
+`cl.raw.reset_cache()` makes the same mark by hand. It keeps the model,
+the accuracy settings, the FAST-PT tables supplied from Python and the
+3PCF baseline. Only the pip package has this function; the Cocoa survey
+interfaces do not.
+
+Because every setter refreshes the caches, a change of one nuisance
+parameter rebuilds the cached tables too. The Cocoa project interfaces
+refresh only the tables that depend on the changed input, which keeps the
+many nuisance steps of an MCMC chain fast. Run chains in a Cocoa project.
 
 The cluster-galaxy functions `raw.w_cg_tomo` and `raw.C_cg_tomo_limber`
 need a valid pairing of cluster and lens bins from
@@ -224,6 +257,78 @@ An invalid input of a `raw.covariance_*` or `raw.threepcf` function raises
 functions keep their own checks: in rare cases one of them can still stop
 the Python process.
 
+Many `cl.raw` functions with several arguments accept them by name only,
+and a positional call raises `TypeError`. The scripts in
+`python/examples/` show the names.
+
+## CAMB settings, grids and boosts
+
+The defaults of `cl.run_camb` follow the Cocoa likelihoods. Two frozen
+dataclasses hold its options: `cl.CambSettings` the CAMB physics and
+accuracy controls, such as `AccuracyBoost`, `kmax` in 1/Mpc and
+`halofit_version` (`mead2020` by default), and `cl.TableGrids` the
+redshift and wavenumber grids.
+
+Pass an instance as `settings=` or `grids=`, or name one field directly
+as a keyword of `cl.run_camb`, as below. `help(cl.CambSettings)` and
+`help(cl.TableGrids)` list every field and its default.
+
+```python
+params = dict(omegam=0.3156, omegab=0.0492, H0=67.27)
+run = cl.run_camb(**params, ns=0.9645, As_1e9=2.1, AccuracyBoost=1.3)
+```
+
+By default the power spectra use 210 redshifts from 0 to 49.99 and 1500
+wavenumbers, with log10(k in 1/Mpc) spaced uniformly from -4.99 to 2. The
+returned axis `run.tables["log10k_2D"]` holds log10 of k in h/Mpc, so its
+ends depend on `H0`.
+
+A grid of your own, `TableGrids(log10k_2D=...)`, is already log10(k in
+h/Mpc) with uniform spacing. Redshift grids of your own (`z_1D`, `z_2D`)
+start at z = 0. A k grid narrower than the default physical range needs
+`allow_narrow_k_range=True`.
+
+A user function `boost(k, z)` can replace the nonlinear power in part of
+the table:
+
+- it receives read-only arrays of the selected wavenumbers `k`, in h/Mpc,
+  and redshifts `z`;
+- it returns the ratio of nonlinear to linear power as a positive array of
+  shape `(len(k), len(z))`;
+- the inclusive bounds `boost_k_min`, `boost_k_max` (in h/Mpc) and
+  `boost_z_max` select the region, by default the whole table;
+- outside the region the CAMB nonlinear power stays; when the two differ
+  by more than one part in 10⁶ at an edge of the region, a warning lists
+  the edges and their jumps;
+- it needs the default `non_linear_emul=2`.
+
+Besides the cosmology and `run.tables`, a run holds `run.dz_dchi`
+(dz/dχ in h/Mpc) and `run.omega_m_z` on the distance redshifts
+`run.tables["z_1D"]`, and `run.sigma8`. Keep a run to install it again
+later with `cl.set_cosmology(run)`.
+
+### Install tables by hand
+
+`cl.raw.set_cosmology` accepts tables from any source. With the same
+arguments as `cl.run_camb`, `cl.get_camb_cosmology` returns the CAMB tables
+as a dictionary of writable arrays. The two asterisks pass each entry as a
+named argument.
+
+```python
+tables = cl.get_camb_cosmology(**params, ns=0.9645, As_1e9=2.1)
+cl.raw.set_cosmology(**params, **tables)
+```
+
+Supply `H0` in km/s/Mpc, comoving distances in Mpc/h, uniform log10 k in
+h/Mpc and natural log power in (Mpc/h)³. Use power arrays of shape
+`(nk, nz)`, or flatten them with redshift varying fastest. Every redshift
+grid starts at z = 0. Halo calculations need `omegan2` and the
+cold-matter plus baryon spectrum `lnP_linear_cb`.
+
+In the Cocoa notebooks, `get_camb_cosmology` of
+`cosmolike_notebook_utils.camb_cosmology` returns the same ten tables as a
+tuple.
+
 ## Worked examples
 
 The nine worked examples are scripts in `python/examples/` of the source
@@ -238,6 +343,9 @@ signals and scale cuts. Six calculate a covariance too. The DES 3PCF
 example predicts the 80 aperture moments selected by the likelihood.
 `--output` saves the results in a new `.npz` archive, and `--from-npz`
 with `--plots` redraws the figures from that archive without CAMB.
+`--debug` saves the CAMB tables and a comparison of the CAMB and
+CosmoLike growth and distances in a separate archive. It needs a new CAMB
+run, so it cannot be combined with `--from-npz`.
 `python/examples/README.md` describes each survey.
 
 **Step :one:** Compute the Roman-like Fourier spectra and covariance,

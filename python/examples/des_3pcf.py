@@ -8,8 +8,10 @@ produces the data vector and its plots.
 
 compute() shows the stages in order:
   1. smail_tomographic_nz: four analytic source samples with equal counts;
-  2. make_des_model: one CAMB run, the BiHalofit variance fit and the
-     native matter-bispectrum table, assembled into a native 3PCF model;
+  2. make_des_model: one CAMB run on the project's own grid (125
+     redshifts from 0 to 3.1 and 256 wavenumbers from 1e-5 to 1e3 h/Mpc),
+     the BiHalofit variance fit and the native matter-bispectrum table,
+     assembled into a native 3PCF model;
   3. finite_sas_mean: the DES finite side-angle-side (SAS) projection of
      the 20 source triplets (i <= j <= k) at the four aperture radii;
   4. the archive: the 80 moments with their triplets and radii, and the
@@ -17,6 +19,13 @@ compute() shows the stages in order:
 The triangle selection acts inside the projection, so mask keeps all 80
 moments. The example saves no covariance: a full-aperture covariance
 would integrate over triangles that the DES measurement excludes.
+
+The native 3PCF model receives the CAMB arrays directly and owns them,
+with its own radial (line-of-sight) model on 129 nodes. The run is never
+installed with cl.set_cosmology. --debug [FILE.npz] saves the CAMB
+tables under the label mean and compares the model's distances on its
+129 nodes with an independent natural cubic spline through the CAMB
+distances (_common.record_comparison).
 
 Run from the repository root after installing cosmolike-core[camb]:
 
@@ -127,7 +136,33 @@ def make_des_model(
     *,
     debug=None,             # optional CAMB and radial tables
 ):
-    """Build the DES MCMC physics tables directly from a single CAMB run."""
+    """Build the DES MCMC physics tables directly from a single CAMB run.
+
+    cl.TableGrids passes the project's grid to cl.run_camb: the same 125
+    redshifts from 0 to ZMAX for distances, power and the CAMB transfer
+    functions, and 256 uniform log10(k) nodes from -5 to 3, k in h/Mpc.
+    CAMB runs with explicit accuracy: boost 1, kmax = 5/Mpc, its own
+    k sampling (k_per_logint = 0), no CMB spectra and HMCode2020.
+
+    Arguments:
+      source_nz = array [n_z, 5]: redshift, then four normalized source
+                  n(z).
+      threads   = positive OpenMP worker count of the BiHalofit table.
+      debug     = dictionary of _common.debug_archive, or None.
+
+    Returns:
+      (model, grids): the native PhysicsModelWithBispectrum, which owns
+      its tables and its 129-node radial model, and the dictionary
+      power_z [125], power_k_hmpc [256] in h/Mpc and bihalofit_grid_shape,
+      the node counts of the bispectrum table along z, log k, log u and v.
+
+    Raises:
+      RuntimeError when the native BiHalofit table builder is missing.
+
+    Side effects:
+      Prints one progress line. With debug, records the run under the
+      label mean. The run is not installed in the shared two-point model.
+    """
     cosmology = DES_COSMOLOGY
     z = np.linspace(
         0.0,
@@ -362,7 +397,21 @@ def compute(
     *,
     debug=None,  # optional CAMB and radial tables
 ):
-    """Return the finite-SAS prediction using DES MCMC numerical settings."""
+    """Return the finite-SAS prediction using DES MCMC numerical settings.
+
+    Arguments:
+      threads = positive OpenMP worker count.
+      debug   = dictionary of _common.debug_archive, or None.
+
+    Returns:
+      The archive dictionary: signal [80], mask (all True), probe Map3,
+      bins [80, 3], theta_arcmin [80], the source inputs and the grids
+      of the calculation. It has no covariance key.
+
+    Raises:
+      ValueError when the projection returns a wrong shape or nonfinite
+      moments.
+    """
     # Stage 1: four source bins with equal counts on 9601 redshifts.
     source_nz = smail_tomographic_nz(
         z_grid=np.linspace(

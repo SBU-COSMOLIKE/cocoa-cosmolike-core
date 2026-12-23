@@ -1,5 +1,20 @@
 """Roman-like real-space 3x2pt with a physical scale cut for each lens bin.
 
+compute() shows the stages in order:
+  1. survey_inputs: eight lens and eight source bins from one analytic
+     population, and the omitted (lens, source) pairs; 15 angular bins
+     from 2.5 to 250 arcminutes;
+  2. the mean at the MCMC settings (_optical.REAL_SPACE): reset the
+     native model, run CAMB, install the run with cl.set_cosmology and
+     read xi+, xi-, gamma_t and w;
+  3. the fixed covariance: a second native setup and CAMB run at the
+     massless-neutrino covariance cosmology, then the Gaussian, SSC and
+     cNG terms;
+  4. the archive, with the mean's settings as flat mean_* scalars, and
+     the 1.5 Mpc/h cut, computed with the CAMB distances of the mean.
+--debug [FILE.npz] saves the CAMB tables of both runs (labels mean and
+covariance) in a separate archive.
+
 Run from the repository root:
 
     python python/examples/roman_real_3x2pt.py --threads 4 --output roman_real.npz
@@ -54,13 +69,30 @@ def survey_inputs():
 
 
 def compute(threads=4, *, debug=None):
-    """Transform the spectra into 15 annuli from 2.5 to 250 arcmin."""
+    """Transform the spectra into 15 annuli from 2.5 to 250 arcmin.
+
+    Arguments:
+      threads = positive OpenMP worker count.
+      debug   = dictionary of _common.debug_archive, or None.
+
+    Returns:
+      The archive dictionary of _optical.package_archive with the scale
+      cut in mask and the angular diameter distance of each lens bin in
+      lens_distance_mpc_h.
+
+    Side effects:
+      Resets the native model twice, prints progress, and with debug
+      adds the arrays of both CAMB runs to it.
+    """
+    # Stage 1: the synthetic survey and 16 edges of 15 logarithmic annuli.
     survey, excluded = survey_inputs()
     edges = np.geomspace(
         2.5,
         250.,
         16,
     )
+    # Stage 2: the mean at the likelihood's physics and accuracy. Its CAMB
+    # distances are kept in tables for the scale cut of stage 4.
     print("Computing the 3x2pt prediction at the MCMC settings", flush=True)
     settings = REAL_SPACE
     prepare_prediction(
@@ -79,6 +111,7 @@ def compute(threads=4, *, debug=None):
         survey=survey,
         theta_edges=edges,
     )
+    # Stage 3: the fixed covariance, a separate native setup and CAMB run.
     accuracy = prepare_covariance(threads=threads, survey=survey)
     run = cl.run_camb(**covariance_camb_parameters(COSMOLOGY))
     run = cl.covariance.refine_power_tables(run, refinement=accuracy["power_refinement"])
@@ -90,6 +123,7 @@ def compute(threads=4, *, debug=None):
         excluded=excluded,
         theta_edges=edges,
     )
+    # Stage 4: the archive, then the scale cuts.
     data = package_archive(
         survey=survey,
         signal=signal,

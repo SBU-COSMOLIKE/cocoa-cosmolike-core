@@ -10,9 +10,12 @@ needed.
 
 How to read this module
 -----------------------
-  - setup_lsst_y1_analytic: install the analytic survey, its samples and
-    one CAMB cosmology. _set_cosmology and _set_bias_ia replace one part
-    of that state.
+  - setup_lsst_y1_analytic: install the analytic survey and its samples
+    (prepare_lsst_catalogs), one CAMB cosmology (_set_cosmology: the
+    short path cl.run_camb, refine_power_tables, cl.set_cosmology), the
+    bias and alignment values (_set_bias_ia) and zero redshift shifts
+    and shear calibration (set_zero_offsets). _set_cosmology and
+    _set_bias_ia also replace one part of that state on their own.
   - run_lsst_y1_spectra: direct native spectra at 40 multipoles
     (--mode spectra).
   - make_log_fourier_bands, _all_pair_spectra and pack_fourier_3x2pt: the
@@ -26,6 +29,11 @@ How to read this module
   - main: the command line.
 This is a Fourier-space demonstration. lsst_y1_3x2pt.py evaluates the
 real-space observable of the project's MCMC likelihood.
+
+--debug [FILE.npz] saves the CAMB tables of the fiducial cosmology
+(label fiducial) and their comparison with CosmoLike in a separate
+archive. A Fisher run records the fiducial run only: the CAMB runs of
+the derivative stencil and of the final restore are not saved.
 
 Run from the repository root, one mode at a time:
 
@@ -83,19 +91,28 @@ def _set_cosmology(
 ):
     """Install one CAMB cosmology and refined power tables in the core.
 
+    The short path: cl.run_camb, cl.covariance.refine_power_tables and
+    cl.set_cosmology.
+
     Arguments:
-        cosmo_params: Cosmology mapping with the fiducial key set.
-        accuracy_boost: CAMB accuracy multiplier.
-        power_refinement: Number of log-k subintervals per CAMB interval.
-        n_threads: Native OpenMP thread count.
+        cosmo_params     = cosmology mapping with the fiducial key set.
+        accuracy_boost   = AccuracyBoost of cl.run_camb in scalar mode: it
+                           raises the CAMB boost by a third of its excess
+                           over 1 and multiplies the CosmoLike grids.
+        power_refinement = number of log-k subintervals per CAMB interval.
+        n_threads        = native OpenMP thread count.
+        debug            = dictionary of _common.debug_archive, or None;
+                           the run is recorded under the label fiducial.
 
     Returns:
-        CAMB table mapping after log-k interpolation; powers retain
-        (Mpc/h)^3 units and wavenumbers retain h/Mpc units.
+        run.tables, the read-only mapping of the installed tables after
+        the log-k refinement; powers keep (Mpc/h)^3 units and
+        wavenumbers h/Mpc units.
 
     Side effects:
-        Replaces the active native cosmology. Set the thread count both
-        before CAMB and after it, because CAMB can change OpenMP state.
+        Replaces the active native cosmology and clears the cached
+        tables. Sets the thread count before CAMB; cl.run_camb restores
+        that count after CAMB, which can change the OpenMP state.
     """
     cl.set_omp_threads(n_threads)
     run = cl.run_camb(**cosmo_params, AccuracyBoost=accuracy_boost)
@@ -149,7 +166,27 @@ def prepare_lsst_catalogs(
     ia_model,           # NLA or TATT
     use_nonlimber_gg,   # use FKEM at low galaxy multipoles
 ):
-    """Install the two analytic samples and select their projection models."""
+    """Install the two analytic samples and select their projection models.
+
+    lsst_y1_cfastpt_and_3pcf.py imports this function too. The caller
+    then installs a cosmology (cl.run_camb and cl.set_cosmology) and
+    the nuisance values.
+
+    Arguments:
+        n_threads        = positive OpenMP worker count.
+        accuracy_boost   = native table multiplier of cl.initialize.
+        ia_model         = "NLA" or "TATT".
+        use_nonlimber_gg = True uses FKEM for galaxy clustering.
+
+    Returns:
+        (lens_nz, source_nz): arrays [700, 6], redshift at each sample
+        point, then five normalized n(z).
+
+    Side effects:
+        Clears the native model and installs the survey, probes, samples,
+        intrinsic-alignment, bias and Limber settings. No cosmology is
+        installed.
+    """
     z = np.linspace(
         0.005,
         3.5,
@@ -177,7 +214,8 @@ def prepare_lsst_catalogs(
     # Native setup order: (1) reset/accuracy, (2) survey, (3) probes,
     # (4) run mode, (5) photo-z convention, (6-7) lens count/sample,
     # (8-9) source count/sample, (10) tomography, (11) IA model,
-    # (12) bias model, (13) projection choices, (14) cosmology and nuisance.
+    # (12) bias model, (13) projection choices, (14) cosmology and nuisance,
+    # which the caller installs.
     cl.initialize(
         n_threads=n_threads,
         accuracy_boost=accuracy_boost,
@@ -220,7 +258,12 @@ def prepare_lsst_catalogs(
 
 
 def set_zero_offsets():
-    """Leave the fiducial redshift samples and shear calibration unchanged."""
+    """Leave the fiducial redshift samples and shear calibration unchanged.
+
+    Side effects:
+        Sets zero photo-z shifts for every lens and source bin and zero
+        shear calibration m for every source bin.
+    """
     raw.set_nuisance_shear_photoz(bias=np.zeros(NSOURCE))
     raw.set_nuisance_clustering_photoz(bias=np.zeros(NLENS))
     raw.set_nuisance_shear_calib(M=np.zeros(NSOURCE))
@@ -238,26 +281,35 @@ def setup_lsst_y1_analytic(
     ia_model="NLA",  # NLA or TATT intrinsic alignments
     A2=0.0,  # tidal-torque amplitude
     eta2=0.0,  # tidal-torque redshift slope
-    B_TA=0.0,  # mixed tidal-alignment amplitude
+    B_TA=0.0,  # TATT density-weighting amplitude
     power_refinement=8,  # subintervals per CAMB log-k interval
     debug=None,  # optional record of the fiducial cosmology
 ):
     """Install the analytic LSST Y1 model and return n(z) and CAMB tables.
 
     Arguments:
-        cosmo_params: Mapping overriding fiducial cosmology keys.
-        b1: Five lens biases; None selects FIDUCIAL_BIAS.
-        A1, eta1: Tidal-alignment amplitude and redshift slope.
-        use_nonlimber_gg: Enable FKEM for direct galaxy spectra.
-        accuracy_boost: Native and CAMB sampling multiplier.
-        n_threads: Native OpenMP thread count.
-        ia_model: ``NLA`` or ``TATT`` alignment model.
-        A2, eta2, B_TA: Additional TATT amplitudes and slope.
-        power_refinement: Number of subintervals in each CAMB log-k cell.
+        cosmo_params     = mapping overriding fiducial cosmology keys.
+        b1               = five lens biases; None selects FIDUCIAL_BIAS.
+        A1, eta1         = tidal-alignment amplitude and redshift slope.
+        use_nonlimber_gg = True enables FKEM for direct galaxy spectra.
+        accuracy_boost   = native and CAMB sampling multiplier.
+        n_threads        = native OpenMP thread count.
+
+        ia_model         = "NLA" or "TATT" alignment model.
+        A2, eta2, B_TA   = additional TATT amplitudes and slope.
+        power_refinement = number of subintervals in each CAMB log-k cell.
+        debug            = dictionary of _common.debug_archive, or None;
+                           the CAMB run is recorded under the label
+                           fiducial.
 
     Returns:
-        Lens and source n(z) arrays, each (700, 6) with redshift in
-        column 0, followed by the refined CAMB table mapping.
+        (lens_nz, source_nz, camb_tables): the two n(z) arrays, each
+        (700, 6) with redshift in column 0, and the refined CAMB table
+        mapping of _set_cosmology.
+
+    Raises:
+        ValueError for an unknown ia_model or invalid bias or IA values,
+        before the native model changes.
 
     Side effects:
         Resets and initializes all native survey, sample, power, bias,
@@ -323,13 +375,15 @@ def run_lsst_y1_spectra(
     """Evaluate direct native angular spectra at 40 multipoles.
 
     Arguments:
-        n_threads: Native OpenMP threads.
-        ia_model: ``NLA`` or ``TATT``.
-        use_nonlimber_gg: Use FKEM for galaxy clustering when true.
+        n_threads        = native OpenMP threads.
+        ia_model         = "NLA" or "TATT".
+        use_nonlimber_gg = True uses FKEM for galaxy clustering.
+        debug            = dictionary of _common.debug_archive, or None.
 
     Returns:
-        Multipoles and E-mode shear, B-mode shear, galaxy-shear,
-        and galaxy-galaxy C_ell arrays. C_ell is dimensionless.
+        (ell, ee, bb, gs, gg): the 40 multipoles and the E-mode shear,
+        B-mode shear, galaxy-shear and galaxy-galaxy C_ell arrays, each
+        [40, bin, bin]. C_ell is dimensionless.
 
     Side effects:
         Installs the fiducial analytic survey and cosmology.
@@ -530,17 +584,28 @@ def run_lsst_y1_fisher(
     native gg FKEM wrapper.
 
     Arguments:
-        include_ssc_cng: Add super-sample and connected non-Gaussian terms.
-        n_threads: Native OpenMP threads.
-        ell_min, ell_max, n_bands: Inclusive dimensionless band range/count.
-        use_nonlimber: Correct the low-ell galaxy signal.
-        accuracy_boost: Resolved covariance and native sampling multiplier.
-        h: Fractional five-point derivative step; absolute for wa=0.
-        progress: Optional callback receiving a stage and elapsed seconds.
+        include_ssc_cng = True adds super-sample and connected
+                          non-Gaussian terms.
+        n_threads       = native OpenMP threads.
+
+        ell_min, ell_max,
+        n_bands         = inclusive dimensionless band range and count.
+        use_nonlimber   = True corrects the low-ell galaxy signal.
+        accuracy_boost  = resolved covariance and native sampling
+                          multiplier.
+        h               = fractional five-point derivative step; absolute
+                          for wa = 0.
+
+        progress        = optional callback receiving a stage and elapsed
+                          seconds.
+        debug           = dictionary of _common.debug_archive, or None. It
+                          records the fiducial run only, under the label
+                          fiducial; the stencil runs are not saved.
 
     Returns:
-        10x10 Fisher matrix, marginalized parameter covariance, and
-        retained bandpower covariance. Singular matrices raise an error.
+        (F, param_cov, cov_kept): the 10x10 Fisher matrix, the
+        marginalized parameter covariance and the retained bandpower
+        covariance. Singular matrices raise an error.
 
     Side effects:
         Installs successive cosmologies and nuisances, prints the errors,
@@ -811,7 +876,12 @@ def run_lsst_y1_fisher(
 
 
 def main():
-    """Parse command-line options and run one installed example mode.
+    """Parse command-line options and run one example mode.
+
+    Options: --mode spectra, gaussian or full; --threads; --ia NLA or
+    TATT (spectra mode only); --limber; --ell-max and --bands (forecast
+    modes only); --debug [FILE.npz]. The --debug path is checked before
+    any calculation and written after it.
 
     Arguments:
         None. Options come from the process command line.
@@ -821,7 +891,8 @@ def main():
         modes print parameter errors and a dark-energy figure of merit.
 
     Side effects:
-        Initializes native state and writes diagnostic output.
+        Initializes native state and writes diagnostic output; with
+        --debug, writes the separate comparison archive.
     """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(

@@ -1,5 +1,19 @@
 """Roman-like Fourier 3x2pt with predictions at the MCMC multipole centers.
 
+compute() shows the stages in order:
+  1. survey_inputs: eight lens and eight source bins from one analytic
+     population, and the omitted (lens, source) pairs;
+  2. the mean at the MCMC settings (_optical.FOURIER): reset the native
+     model, run CAMB, install the run with cl.set_cosmology and read EE,
+     gE and gg at 15 band centers from 30 to 4000;
+  3. the fixed covariance: a second native setup and CAMB run at the
+     massless-neutrino covariance cosmology, then the Gaussian, SSC and
+     cNG terms in the integer bands around those centers;
+  4. the archive, with the mean's settings as flat mean_* scalars, and
+     the ell < 2000 cut of the galaxy probes in mask.
+--debug [FILE.npz] saves the CAMB tables of both runs (labels mean and
+covariance) in a separate archive.
+
 Run from the repository root:
 
     python python/examples/roman_fourier_3x2pt.py --threads 4 --output roman.npz
@@ -48,8 +62,23 @@ def survey_inputs():
 
 
 def compute(threads=4, *, debug=None):
-    """Compute EE, galaxy-E and galaxy-galaxy spectra at 15 multipoles."""
+    """Compute EE, galaxy-E and galaxy-galaxy spectra at 15 multipoles.
+
+    Arguments:
+      threads = positive OpenMP worker count.
+      debug   = dictionary of _common.debug_archive, or None.
+
+    Returns:
+      The archive dictionary of _optical.package_archive with the
+      galaxy multipole cut in mask.
+
+    Side effects:
+      Resets the native model twice, prints progress, and with debug
+      adds the arrays of both CAMB runs to it.
+    """
+    # Stage 1: the synthetic survey.
     survey, excluded = survey_inputs()
+    # Stage 2: the mean at the likelihood's physics and accuracy.
     print("Computing the 3x2pt prediction at the MCMC settings", flush=True)
     settings = FOURIER
     prepare_prediction(
@@ -65,6 +94,7 @@ def compute(threads=4, *, debug=None):
     signal, scale = prediction_observables(
         survey=survey,
     )
+    # Stage 3: the fixed covariance, a separate native setup and CAMB run.
     accuracy = prepare_covariance(threads=threads, survey=survey)
     run = cl.run_camb(**covariance_camb_parameters(COSMOLOGY))
     run = cl.covariance.refine_power_tables(run, refinement=accuracy["power_refinement"])
@@ -75,6 +105,7 @@ def compute(threads=4, *, debug=None):
         accuracy=accuracy,
         excluded=excluded,
     )
+    # Stage 4: the archive, then the scale cuts.
     data = package_archive(
         survey=survey,
         signal=signal,
