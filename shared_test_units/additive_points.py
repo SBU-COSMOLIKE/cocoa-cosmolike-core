@@ -1,4 +1,40 @@
-"""Run the two additional frozen points with one fresh model per point."""
+"""Run the two additional frozen points with one fresh model per point.
+
+How to read this module
+-----------------------
+Two frozen points add terms that the frozen example points leave out or
+keep small. Each project of PROJECT_EXAMPLES runs both on its registered
+example:
+
+- strong_tatt: TATT with the five TATT coefficients of the maximum a
+  posteriori (MAP) sample of a DES Y6 cosmic-shear chain, converted to the
+  CosmoLike pivot z_0 = 0.62;
+- higher_order: NLA with nonzero quadratic bias b2 and magnification bias,
+  galaxy-shear computed non-Limber, and point masses in real space only.
+
+suites._additive_point_method describes the physics, the conversion and
+the pass rule; shared_test_units/README.md describes both points for users.
+
+A point named <kind>_<example>, for example strong_tatt_example2, has three
+frozen files, all pinned by the project's manifest_sha256.json:
+
+- frozen/<kind>_<example>.json, the record (load_record checks it):
+    example              = the EXAMPLES key it evaluates;
+    kind                 = "strong_tatt" or "higher_order";
+    changes              = {parameter name: value}, each value finite and
+                           nonzero; sampled and fixed parameters alike;
+    likelihood_overrides = likelihood options set on top of the frozen
+                           configuration ({"adopt_limber_gs": 0} for
+                           higher_order);
+- frozen/data/<kind>_<example>.modelvector, the saved model vector: two
+  columns, the index and the value of every entry, masked ones included;
+- the chi2 under the key <kind>_<example> in frozen/reference_chi2.json.
+
+Every evaluation builds one fresh model in its own process: the test
+through common.own_process, the freeze modes through one freeze.py worker
+(--additive-one) per point. evaluate_point leaves this isolation to its
+caller.
+"""
 
 import importlib
 import json
@@ -6,10 +42,16 @@ import math
 from pathlib import Path
 
 
+# The two point kinds; a record's kind and the first part of its key.
 KINDS = ("strong_tatt", "higher_order")
+# The real-space projects. Point masses exist only in real space, so only
+# their higher_order records must set the PM parameters.
 REAL_SPACE = frozenset({
     "lsst_y1", "roman_real", "des_y3", "desy1xplanck", "des_cluster",
 })
+# The one example of each project that carries both points: the 3x2pt
+# example2, and in DES Cluster the optical (galaxy) 3x2pt example4. A
+# project outside this table, such as DES Y6, has no added point.
 PROJECT_EXAMPLES = {
     "lsst_y1": "example2",
     "roman_real": "example2",
@@ -22,12 +64,26 @@ PROJECT_EXAMPLES = {
 
 
 def registered_example(u):
-    """Return the one survey example carrying both additive checks, if any."""
+    """Return the one survey example carrying both additive checks, if any.
+
+    The project is the name of the folder that holds tests/; a project
+    outside PROJECT_EXAMPLES gets None.
+    """
     project = Path(u.TESTS_DIR).resolve().parent.name
     return PROJECT_EXAMPLES.get(project)
 
 
 def point_key(kind, example):
+    """Return the key <kind>_<example> that names the files of one point.
+
+    The key names the record frozen/<key>.json, the saved vector
+    frozen/data/<key>.modelvector and the chi2 entry of reference_chi2.json,
+    for example strong_tatt_example2. The order is the reverse of the
+    <example>_<IA model> keys of the frozen examples (example2_tatt).
+
+    Raises:
+      ValueError when kind is not one of KINDS.
+    """
     if kind not in KINDS:
         raise ValueError(f"Unknown additive point kind {kind!r}")
     return f"{kind}_{example}"
@@ -136,7 +192,15 @@ def _reference_vector(u, key):
 
 
 def run_frozen_point(u, key):
-    """Compare the full vector with its saved prediction at this survey point."""
+    """Compare the full vector with its saved prediction at this survey point.
+
+    Returns:
+      (chi2, distance): the chi2 of the fresh evaluation, and the distance
+      d^T C^-1 d of the fresh vector from the saved one. C^-1 is the
+      masked inverse covariance of the likelihood (get_inv_cov_masked):
+      the inverse of the retained rows, zero at the masked rows, so masked
+      entries carry no weight.
+    """
     record = load_record(u, key)
     if record["example"] != registered_example(u):
         raise ValueError(f"Unregistered survey example for {key}")

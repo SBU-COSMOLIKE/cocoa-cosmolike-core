@@ -52,10 +52,11 @@
 13. [Appendices about the data-vector checks](#appendix)
     1. [FAQ: What do the terms of the data-vector guides mean?](#dv_terms)
     2. [FAQ: What does a frozen reference contain?](#snapshot)
-    3. [FAQ: What are the stored references and receipts?](#reference_store)
-    4. [FAQ: How can a new project use these checks?](#new_project)
-    5. [FAQ: Where should users look when a check fails?](#debug)
-    6. [FAQ: What does each file of a data-vector folder do?](#dv_files)
+    3. [FAQ: What do the two added frozen points test?](#added_points)
+    4. [FAQ: What are the stored references and receipts?](#reference_store)
+    5. [FAQ: How can a new project use these checks?](#new_project)
+    6. [FAQ: Where should users look when a check fails?](#debug)
+    7. [FAQ: What does each file of a data-vector folder do?](#dv_files)
 14. [Appendices about the data-vector runs](#appendix_runs)
     1. [FAQ: What does the end-to-end run do?](#run_stages)
     2. [FAQ: How do I run the data-vector tests on a cluster?](#dv_cluster)
@@ -2699,7 +2700,30 @@ The output shows two comparisons for each test:
 A failure of the second comparison means that the result depends on the
 order of the evaluations.
 
-**Step :three:**: Check the mask and the likelihood calculation
+In LSST Y1, DES Y3, DES Y1×Planck, DES Cluster and the three Roman
+projects, the class of one example, example2 (example4 in DES Cluster),
+runs two more tests, `test_strong_tatt_frozen_point` and
+`test_higher_order_frozen_point`. They evaluate the two added frozen
+points, a strong TATT point and a point with quadratic bias,
+magnification and point masses
+([FAQ: What do the two added frozen points test?](#added_points)).
+Each test runs in a Python process of its own and shows two comparisons:
+
+- the stored fit $`\chi^2`$ of the point and the fit $`\chi^2`$ of this
+  run, with an allowed drift $`\lvert\Delta\chi^2\rvert < 0.2`$;
+- the distance of this run's whole model vector from the saved one,
+  weighted by the masked inverse covariance, with an allowed distance
+  $`\Delta\chi^2 < 0.2`$.
+
+**Step :three:**: Run only the two added frozen points.
+
+```bash
+python -m pytest -s -v projects/${COCOA_PROJECT:?}/tests/data_vector/test_examples.py -k frozen_point
+```
+
+A project without added points, such as DES Y6, selects no test here.
+
+**Step :four:**: Check the mask and the likelihood calculation
 independently.
 
 ```bash
@@ -4412,9 +4436,13 @@ A project with cosmic-shear and 3×2pt examples keeps these files in
 - `frozen_config_emul2_example1.py` and `frozen_config_emul2_example2.py`:
   the hybrid-emulator shear and 3×2pt regressions;
 - `data/`: the observed vectors, covariance, redshift distributions,
-  masks and the generated TATT and feedback vectors;
+  masks, the generated TATT and feedback vectors, and the saved model
+  vectors of the two added frozen points;
+- `strong_tatt_example2.json` and `higher_order_example2.json`: the
+  records of the two added frozen points
+  ([FAQ: What do the two added frozen points test?](#added_points));
 - `reference_chi2.json`: the reference fit $`\chi^2`$ by model and
-  variant;
+  variant, and of each added frozen point;
 - `nmodels_example2.npz` and `nmodels_focused_example2.npz`: the
   reference vectors and precision of the broad and held points and of
   the focused points of [the N-random-models check](#survey_nmodels);
@@ -4446,6 +4474,113 @@ one. Python bytecode and operating-system metadata are excluded. A matching
 manifest establishes input identity. The live likelihood calculation then
 tests whether the current implementation still reproduces the reference.
 
+## FAQ: What do the two added frozen points test? <a name="added_points"></a>
+
+The frozen example points leave some terms out or keep them small. Two
+added frozen points switch them on. Seven projects run both on one
+example: example2, their 3×2pt example, or in DES Cluster example4, its
+optical (galaxy) 3×2pt example. Other projects, such as DES Y6, have no
+added point.
+
+Each point is a small JSON record in `tests/frozen/` that changes a few
+parameters of the frozen example (Table 18). Cosmology and every other
+parameter keep their frozen values. The parameter names carry the survey
+prefix, for example `LSST_A1_1` or `DES_B2_1`.
+
+**Table 18.** The two added frozen points: each row names one point,
+its record and the terms it switches on.
+
+| Point | Record in `tests/frozen/` | Model and data | Parameters the record sets | Projects |
+| --- | --- | --- | --- | --- |
+| strong TATT | `strong_tatt_<example>.json` | TATT, against the TATT data vector of the example | the five TATT coefficients `A1_1`, `A1_2`, `A2_1`, `A2_2` and `BTA_1`, the same values in every project (Table 19) | LSST Y1, DES Y3, DES Y1×Planck, DES Cluster, Roman real, Roman Fourier and Roman KL |
+| higher order | `higher_order_<example>.json` | NLA, with galaxy–shear computed non-Limber (`adopt_limber_gs: 0`) | one quadratic bias $`b_2`$ (`B2`) and one magnification bias (`BMAG`) for every lens bin, and the point masses (`PM`) in real space only; the values differ from survey to survey | the same seven projects; Roman Fourier and Roman KL set no `PM` |
+
+**The strong TATT point.** `TATT_POINT` in the project's
+`tests/cocoa_test_utils.py` remains the weak Fisher-anchor point: the
+tidal-torquing amplitude $`A_2^1 = 0.05`$, its index
+$`A_2^2 = -1.51541`$ and $`b_{\rm TA} = 0.05`$, with $`A_1`$ at its
+frozen value. The TATT Fisher matrix and the focused TATT points are
+centered on it, so it stays as it is. Its tidal terms are small, and
+every $`b_{\rm TA}`$ term is multiplied by $`A_1`$.
+
+The strong point takes all five coefficients, $`A_1`$ included, from the
+maximum a posteriori (MAP) sample of the DES Y6 ΛCDM cosmic-shear
+TATT-4 chain
+[`12pt_wolensbin2_lin_lcdm_DV0723_R0723.txt`](https://desdr-server.ncsa.illinois.edu/despublic/y6a2_files/y6_key/chains_release/12pt_wolensbin2_lin_lcdm_DV0723_R0723.txt)
+(row 18771; the chain fixes $`b_{\rm TA} = 1`$). DES writes
+each amplitude with the pivot redshift $`z_{\rm piv} = 0.3`$, CosmoLike
+with $`z_0 = 0.62`$:
+
+```math
+A(z)=A_{\rm DES}\left(\frac{1+z}{1.3}\right)^{\alpha}
+=A_{\rm CL}\left(\frac{1+z}{1.62}\right)^{\alpha}
+\quad\text{when}\quad
+A_{\rm CL}=A_{\rm DES}\left(\frac{1.62}{1.3}\right)^{\alpha}.
+```
+
+Both forms carry the same factor $`(1+z)^{\alpha}`$, so the converted
+amplitude gives the same $`A_1(z)`$ and $`A_2(z)`$ at every redshift.
+The index $`\alpha`$ does not change.
+
+**Table 19.** The strong TATT point: each row names one coefficient,
+its value in the DES Y6 chain and its value in the record.
+
+| Coefficient | DES Y6 chain ($`z_{\rm piv} = 0.3`$) | Record ($`z_0 = 0.62`$) |
+| --- | --- | --- |
+| `A1_1`, amplitude $`A_1^1`$ | `a1` = +0.565909 | +0.600526 |
+| `A1_2`, index $`A_1^2`$ | `alpha1` = +0.269801 | +0.269801 |
+| `A2_1`, amplitude $`A_2^1`$ | `a2` = -0.856641 | -0.937845 |
+| `A2_2`, index $`A_2^2`$ | `alpha2` = +0.411545 | +0.411545 |
+| `BTA_1`, $`b_{\rm TA}`$ | `bias_ta` = 1.0 | 1.0 |
+
+**The higher-order point.** At the frozen example points the quadratic
+bias $`b_2`$ and the point masses are zero. The magnification bias is
+zero in LSST Y1 and the Roman projects; the DES projects fix nonzero
+values but compute galaxy–shear with Limber (`adopt_limber_gs: 1`). The
+higher-order point gives all three terms nonzero values and computes
+galaxy–shear non-Limber, so magnification enters the non-Limber
+galaxy–shear calculation in every project. Point masses exist only in
+real space.
+
+**How a test passes.** Each test builds one fresh model in a Python
+process of its own and evaluates the point. Both numbers must stay below
+0.2:
+
+- $`\lvert\chi^2-\chi^2_{\rm stored}\rvert`$, with
+  $`\chi^2_{\rm stored}`$ the entry `<kind>_<example>` of
+  `reference_chi2.json`, for example `strong_tatt_example2`;
+- the distance $`\Delta\chi^2=\delta m^{\mathsf T}P\,\delta m`$
+  ([Reading a prediction comparison](#comparison)), with $`\delta m`$
+  the whole model vector minus its saved copy
+  `data/<kind>_<example>.modelvector`, and $`P`$ the masked inverse
+  covariance: the inverse of the retained rows, zero at the masked rows.
+
+The data vector was not made at these points, so their $`\chi^2`$ lies
+far from zero. There a change of the vector moves $`\chi^2`$ through
+its overlap with the residual, and a change in another direction can
+leave $`\chi^2`$ almost unchanged. The distance measures the change
+alone, in every direction, and is zero at the saved vector
+([The zero-baseline mechanism](../README.md#dv_zero_baseline)). The two
+checks therefore complement each other.
+
+**How a rebuild keeps them.** The project's
+`tests/generate_frozen_reference.py` keeps both points in
+`--refresh-predictions`, `--refreeze` and `--overwrite`
+(`freeze_main` in `freeze.py`):
+
+- Before it writes anything, it requires for every point the record,
+  the saved vector, the $`\chi^2`$ entry and manifest digests that match
+  the record and the vector. Otherwise it stops with an error.
+- `--overwrite` writes the records back unchanged after it recreates
+  `tests/frozen/`.
+- It evaluates each point of the selected examples (every point under
+  `--overwrite`) again, in a worker process of its own. The worker
+  writes the saved vector and the $`\chi^2`$ entry; the manifest is
+  pinned again last.
+
+A rebuild of the approved reference set therefore renews the saved
+predictions of the two points but never changes their records.
+
 ## FAQ: What are the stored references and receipts? <a name="reference_store"></a>
 
 The accuracy scans compare each candidate setting with a much stricter
@@ -4463,9 +4598,9 @@ settings, the ordered parameter points and the model physics; a change
 to any of these means a new prediction. A stored entry whose file is
 only a Git LFS pointer is computed again. The w0wa checks store three
 references per probe, and their CosmoLike postprocessing scan two more
-(Table 18).
+(Table 20).
 
-**Table 18.** The stored references of the w0wa checks, per probe: each
+**Table 20.** The stored references of the w0wa checks, per probe: each
 row names one entry, its points and its role.
 
 | Entry | Points | Role |
@@ -4500,7 +4635,7 @@ row names one entry, its points and its role.
 - The new calculation checks the data layout and precision against the
   current model before it scores a reused vector. Each scan's record
   lists the entries it used and whether it reused them. Any change the
-  key cannot see is the user's responsibility; Table 19 sorts the usual
+  key cannot see is the user's responsibility; Table 21 sorts the usual
   changes.
 
 The comparison schedules the focused and broad predictions together
@@ -4515,7 +4650,7 @@ nothing: every stored reference is computed again. With `--resume` it
 acts only on the steps that still run, so a full recompute needs a new
 run folder. The new run measures its own times.
 
-**Table 19.** What a change does to the stored references: each column
+**Table 21.** What a change does to the stored references: each column
 names one outcome and the changes that lead to it.
 
 | Computed again (the key changes) | Checked on one row, then reused or computed again (the sources change) | Needs `--recompute-references` (nothing sees it) | No recompute needed |
@@ -4578,7 +4713,7 @@ reporting code where the predictions have the same meaning.
 
 ## FAQ: Where should users look when a check fails? <a name="debug"></a>
 
-**Table 20.** First comparisons after a failure: each row pairs a symptom with the comparison to run first.
+**Table 22.** First comparisons after a failure: each row pairs a symptom with the comparison to run first.
 
 | First symptom | First comparison |
 | --- | --- |
@@ -4591,12 +4726,12 @@ reporting code where the predictions have the same meaning.
 
 ## FAQ: What does each file of a data-vector folder do? <a name="dv_files"></a>
 
-Table 21 lists the standard files of a project's `tests/data_vector/`
+Table 23 lists the standard files of a project's `tests/data_vector/`
 folder. A project keeps the files its checks need; its guide names the
 files it does not hold, the files it adds and the ones it runs
 differently. One file can hold several checks, one row each.
 
-**Table 21.** The files of a project's `tests/data_vector/` folder:
+**Table 23.** The files of a project's `tests/data_vector/` folder:
 each row names one file and one thing it does.
 
 | File | What it does |
@@ -4608,6 +4743,7 @@ each row names one file and one thing it does.
 | `run_hybrid_emulator.sh` | Run stage 7 of the end-to-end run, which sources it. |
 | `run_fom_convergence.sh` | Run stage 8 of the end-to-end run, which sources it. |
 | `test_examples.py` | Evaluate the frozen cosmic-shear, 3×2pt and 2×2pt configurations and compare $`\chi^2`$ with the frozen references; repeat the fiducial after other points (race-condition check). |
+| `test_examples.py` | Evaluate the two added frozen points on one example; compare $`\chi^2`$ and the whole model vector with their stored values ([FAQ: What do the two added frozen points test?](#added_points)). |
 | `test_native_likelihood.py` | Rebuild the masked data and covariance from the data files with numpy and compare the $`\chi^2`$ of a known residual with the compiled likelihood; score the returned data vector again and compare with the Cobaya log-likelihood. |
 | `test_projection_quadrature.py` | Raise one probe's radial integration multiplier at a time; check that only that probe's prediction changes and that resetting the multiplier restores the vector. |
 | `test_accuracy.py` | Compare the default numerical settings with the reference at focused and broad points; score each difference with $`\Delta\chi^2`$ and check the accepted range of `integration_accuracy`. |

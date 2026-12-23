@@ -1366,9 +1366,11 @@ def freeze_main(
       --write-baseline-yamls, --draw-nmodels-points EXAMPLE
           create the baseline copies or draw the broad table when the
           survey supplies the corresponding writer.
-      --freeze-one X --stamp T, --vector-one D, --baryon-one L, and
-      any extra step's worker flag
+      --freeze-one X --stamp T, --vector-one D, --baryon-one L,
+      --additive-one KEY, and any extra step's worker flag
           worker modes: one model-building step each, then exit;
+          --additive-one evaluates the added frozen point KEY
+          (additive_points.py) and writes its vector and chi2;
       --tatt-masks
           rewrite the per-mask TATT descriptors and re-pin the
           manifest (projects with mask_variants);
@@ -1378,7 +1380,9 @@ def freeze_main(
       --refresh-predictions example [example ...]
           regenerate the selected synthetic vectors and reference chi2
           from the existing frozen models. Leave every configuration,
-          point table, and other example's chi2 untouched.
+          point table, and other example's chi2 untouched. The added
+          frozen points of the selected examples are evaluated again
+          from their unchanged records;
       --refreeze example
           write one example's frozen configuration module again from
           its source yaml, evaluate that example's reference chi2
@@ -1386,7 +1390,8 @@ def freeze_main(
           the data vectors, the snapshots and every other example
           stay as they are, and a warning names the generated vectors
           built from the example and, without NMODELS_CURRENT_PRIOR,
-          its stored N-models vectors;
+          its stored N-models vectors. The added frozen points of the
+          example are evaluated again from their unchanged records;
       --nmodels [example ...] [--changed-rows] [--mpi]
           compute the stored high-accuracy vectors of the
           N-random-models check for the listed NMODELS_EXAMPLES keys
@@ -1429,12 +1434,25 @@ def freeze_main(
           are dropped): they are expensive, and the check's fingerprint
           (nmodels_config_hash) asks for --nmodels whenever the
           high-accuracy configuration they belong to has changed.
+          The records of the added frozen points survive it too: they
+          are written back byte for byte, and each point is evaluated
+          again.
     Without any of them it prints the project's usage text and
     refuses.
 
     The incremental modes verify the existing frozen state against
     the manifest before touching it, so a hand-edited frozen file is
     refused instead of silently re-pinned.
+
+    The added frozen points (additive_points.py) are kept by
+    --refresh-predictions, --refreeze and --overwrite. Before any write,
+    _installed_additive_records requires, for every point, a valid
+    record, its saved vector, its reference chi2 entry and manifest pins
+    that match both files; otherwise the mode stops with an error and
+    changes nothing. The points of the selected examples (every point
+    under --overwrite) are then evaluated again, each in its own worker
+    (--additive-one), which writes its vector and chi2 entry; the manifest
+    is pinned again last.
 
     Arguments:
       u             = the project's cocoa_test_utils module.

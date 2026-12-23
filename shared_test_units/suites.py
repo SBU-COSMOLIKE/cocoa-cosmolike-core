@@ -174,13 +174,28 @@ def _chi2_method(
     test.__name__ = (f"test_{number}_chi2_matches_frozen_reference"
                      + ("_tatt" if tatt else ""))
     test.mpi_independent_cost = 4
+    # The TATT variant evaluates at the project's TATT_POINT, the weak
+    # Fisher-anchor point. In the TATT projects it sets the tidal-torquing
+    # amplitude A2_1 = 0.05, its redshift index A2_2 = -1.51541 and the
+    # density weighting BTA_1 = 0.05; A1 keeps the frozen value of the
+    # example. NLA has no A2 or b_TA term, so these values matter only here.
+    #
+    # The TATT Fisher matrix and the focused TATT points are centered on
+    # TATT_POINT, so the point and its references stay as they are.
+    #
+    # The amplitudes are small, so the second-order terms enter weakly.
+    # Every b_TA term is also multiplied by A1: a frozen point with A1 = 0
+    # tests no b_TA term at all. The strong TATT point of
+    # additive_points.py (test_strong_tatt_frozen_point) covers large
+    # amplitudes; _additive_point_method describes it.
     if tatt:
         test.__doc__ = (
             "The chi2 check repeated with the TATT IA model.\n\n"
-            "        TATT replaces the NLA point's zero second-order\n"
-            "        amplitudes with the nonzero values of TATT_POINT,\n"
-            "        so the frozen TATT reference genuinely exercises\n"
-            "        the tidal second-order terms.\n        ")
+            "        The TATT terms are evaluated at TATT_POINT, the\n"
+            "        weak Fisher-anchor point: A2 and b_TA are small,\n"
+            "        so the tidal second-order terms enter, but weakly.\n"
+            "        test_strong_tatt_frozen_point checks them at large\n"
+            "        amplitudes.\n        ")
     else:
         test.__doc__ = (
             "chi2 at the frozen NLA point stays within 0.2 of the "
@@ -268,10 +283,84 @@ def _race_method(
 
 
 def _additive_point_method(u, example, kind):
-    """Build one extra frozen-vector and chi2 regression on the target example."""
+    """Build the test of one added frozen point on the registered example.
+
+    The two added points switch on terms that the frozen example points
+    leave out or keep small. Each point is a JSON record in frozen/ named
+    <kind>_<example>, for example strong_tatt_example2 (format in
+    additive_points.py). The record changes a few parameters; cosmology and
+    every other parameter keep the frozen values of the example.
+
+    - strong_tatt: TATT with all five TATT coefficients at the maximum a
+      posteriori (MAP) sample of the DES Y6 cosmic-shear TATT chain
+      12pt_wolensbin2_lin_lcdm_DV0723_R0723.txt (row 18771, bias_ta = 1
+      fixed). It evaluates against the TATT data vector of the example.
+      TATT_POINT stays the weak Fisher-anchor point (see _chi2_method).
+    - higher_order: NLA with nonzero quadratic bias b2 (the B2 parameters)
+      and magnification bias (BMAG), with galaxy-shear computed non-Limber
+      (adopt_limber_gs = 0), and point masses (PM) in real space only.
+      The amplitudes differ from survey to survey; the records list them.
+
+    The strong point, converted to the CosmoLike pivot:
+
+    - The chain writes each TATT amplitude as A_DES ((1 + z)/1.3)^alpha,
+      with the pivot z_piv = 0.3. CosmoLike writes A_CL ((1 + z)/1.62)^alpha,
+      with the pivot z_0 = 0.62 (nuisance.oneplusz0_ia = 1.62).
+    - Both have the same factor (1 + z)^alpha, so A1(z) and A2(z) agree at
+      every redshift z when A_CL = A_DES (1.62/1.3)^alpha. The index alpha
+      does not change.
+    - Under the power-law IA evolution of the frozen examples
+      (IA_redshift_evolution = 3), A1_1 and A2_1 are the amplitudes A1 and
+      A2, A1_2 and A2_2 their indices, and BTA_1 the density weighting b_TA.
+
+    The record holds the converted values (the chain values in brackets):
+
+        A1_1  = +0.600526   (a1      = +0.565909)
+        A1_2  = +0.269801   (alpha1  = +0.269801)
+        A2_1  = -0.937845   (a2      = -0.856641)
+        A2_2  = +0.411545   (alpha2  = +0.411545)
+        BTA_1 =  1.0        (bias_ta =  1.0)
+
+    Every b_TA term is multiplied by A1. The record sets A1_1 too, so the
+    b_TA terms are tested even where the frozen example fixes A1 = 0.
+
+    DES Cluster runs both points on example4, its optical (galaxy) 3x2pt
+    example; LSST Y1, DES Y3, DES Y1 x Planck and the three Roman projects
+    run them on example2 (additive_points.PROJECT_EXAMPLES). DES Y6 has no
+    added point.
+
+    The test runs in a process of its own (common.own_process) and builds
+    one fresh model there. It passes when both numbers stay below
+    CHI2_TOLERANCE = 0.2:
+
+    - |chi2 - stored chi2|, with the stored chi2 under the key <kind>_<example>
+      in reference_chi2.json;
+    - the distance d^T C^-1 d, where d is the whole model vector minus its
+      saved copy frozen/data/<kind>_<example>.modelvector, and C^-1 is the
+      inverse covariance of the retained rows (zero at the masked rows).
+
+    The data vector was not made at these points, so their chi2 lies far
+    from zero. There a change of the vector moves chi2 through its overlap
+    with the residual, and a change in another direction can leave chi2
+    almost unchanged. The distance measures the change alone, in every
+    direction, and is zero at the saved vector, so the two checks
+    complement each other.
+
+    Arguments:
+      u       = the project's cocoa_test_utils module.
+      example = the registered example of the project
+                (additive_points.registered_example).
+      kind    = "strong_tatt" or "higher_order" (additive_points.KINDS).
+
+    Returns:
+      the test method test_<kind>_frozen_point; example_suite installs it on
+      the class of the registered example.
+    """
     key = point_key(kind, example)
 
     def test(self):
+        # the stored chi2 of this point, then a fresh evaluation in this
+        # process: its chi2 and the vector distance from the saved copy
         frozen_chi2 = self.reference[key]
         chi2, delta_chi2 = run_frozen_point(u, key)
         print(f"  {key}: chi2={chi2:.6f}, frozen={frozen_chi2:.6f}, "
@@ -302,6 +391,11 @@ def example_suite(
     tatt_numbers=None,  # the same pair for the TATT variants
 ):
     """Build one frozen-example test class (chi2 + race, maybe TATT).
+
+    The class of the project's registered example also gets the two added
+    frozen points, test_strong_tatt_frozen_point and
+    test_higher_order_frozen_point (_additive_point_method). They carry no
+    test number.
 
     Arguments:
       u            = the project's cocoa_test_utils module.
@@ -354,6 +448,10 @@ def example_suite(
             label,
             tatt=True,
         ))
+    # the one registered example of the project (example2, or example4 in
+    # DES Cluster) also carries the strong TATT and the higher-order
+    # frozen points; a project outside additive_points.PROJECT_EXAMPLES
+    # gets None here and no added test
     if example == registered_example(u):
         methods.extend(_additive_point_method(u, example, kind)
                        for kind in KINDS)
