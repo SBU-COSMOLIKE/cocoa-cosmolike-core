@@ -93,13 +93,19 @@ the shared layout; ``plot_N_cluster`` draws counts separately. The
 galaxy module supplies shared curve colors and glued-axis labels.
 """
 
+import warnings
+
 import numpy as np
 import matplotlib
 from matplotlib import pyplot as plt
 
-from .plot_datavectors import (_angular_curves_match, _angular_range,
-                               _align_log_ticklabels, _entry_colors, _glued_supylabel,
-                               _hide_glued_edge_ticklabels, _styles_valid)
+from .plot_datavectors import (
+    _align_log_ticklabels, _angular_curves_match, _angular_range, _bad_panel_limits,
+    _curve_labels_match, _entry_colors, _finite_maximum, _finite_plot_data,
+    _fractional_difference, _glued_supylabel, _hide_glued_edge_ticklabels,
+    _label_sequence, _normalize_styles, _padded_limits, _parse_toggles,
+    _positive_minimum, _scaled_panel, _styles_valid, _warn_nonfinite,
+)
 
 
 def _check_unsliced_shapes(
@@ -266,6 +272,65 @@ def _proxy_legend(
     )
 
 
+_DEFAULT_YDECADES = object()
+
+
+def _measurement_data(
+    coordinate, values, errors, reference, factor=1., magnitude=False,
+):
+    values = np.asarray(values)
+    errors = None if errors is None else np.asarray(errors)
+    if reference is None:
+        if magnitude:
+            values = np.abs(values)
+        values = values*factor
+        if errors is not None:
+            errors = errors*factor
+    else:
+        values = _fractional_difference(values, reference)
+        if errors is not None:
+            with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+                errors = errors/np.abs(reference)
+    if errors is not None:
+        errors = np.where(np.isfinite(errors) & (0. <= errors), errors, np.nan)
+    keep = np.isfinite(coordinate) & np.isfinite(values)
+    if reference is None:
+        keep &= 0 < values
+    return values, errors, keep
+
+
+def _measurement_range(values, errors, keep, log_axis):
+    if not np.any(keep):
+        return None
+    displayed = values[keep]
+    low, high = np.min(displayed), np.max(displayed)
+    if errors is not None:
+        with np.errstate(over="ignore", invalid="ignore"):
+            lower = displayed - errors[keep]
+            upper = displayed + errors[keep]
+        valid_lower = np.isfinite(lower)
+        if log_axis:
+            valid_lower &= 0 < lower
+        if np.any(valid_lower):
+            low = min(low, np.min(lower[valid_lower]))
+        valid_upper = np.isfinite(upper)
+        if np.any(valid_upper):
+            high = max(high, np.max(upper[valid_upper]))
+    return [low, high]
+
+
+def _extend_limits(limits, bounds):
+    if bounds is not None:
+        limits[0] = min(limits[0], bounds[0])
+        limits[1] = max(limits[1], bounds[1])
+
+
+def _clipped_points(coordinate, values, keep, xlim, ylim):
+    outside = ((coordinate < xlim[0]) | (coordinate > xlim[1])
+               | (values < ylim[0]) | (values > ylim[1]))
+    return np.count_nonzero(keep & outside)
+
+
 def _plot_cluster_panels(
     X,  # list of 1D arrays, one per list entry: the x axis of that entry
     Y,  # list of 4D arrays
@@ -345,6 +410,22 @@ def _plot_cluster_panels(
       None after drawing, or (fig, axes) when show is None; axes is
       1D for a single row of panels, 2D (row, column) otherwise.
     """
+    toggles = _parse_toggles(
+        rescale=rescale,
+        richnesslegend=richnesslegend,
+        show=show,
+        colorbar=colorbar,
+    )
+    if toggles is None:
+        return 0
+    rescale, richnesslegend, show, colorbar = toggles
+    ylim_is_default = ylim is None
+    if ylim_is_default:
+        ylim = [0.75, 1.25]
+    default_ydecades = ydecades is _DEFAULT_YDECADES
+    if default_ydecades:
+        ydecades = 4
+
     (
         ncurve,
         ncol,
@@ -372,11 +453,7 @@ def _plot_cluster_panels(
         if any(not np.array_equal(x, X_ref) for x in X):
             print("inconsistent theta / ell bins")
             return 0
-    if param is not None and len(param) != nentry:
-        print("Bad Input (number of param values)")
-        return 0
-    if not (legend is None) and len(legend) != nentry:
-        print("Bad Input (number of legend labels)")
+    if not _curve_labels_match(nentry=nentry, param=param, legend=legend):
         return 0
     if not (data is None):
         if (3 != len(data) or np.shape(data[1]) != (len(data[0]),) + Y[0].shape[1:]
@@ -389,6 +466,7 @@ def _plot_cluster_panels(
 
     if not _styles_valid(marker=marker, linestyle=linestyle, linewidth=linewidth):
         return 0
+    marker, linestyle, linewidth = _normalize_styles(marker, linestyle, linewidth)
 
     # rescale=1: alpha[i,j] holds the log10 of the per-panel factor;
     # multiplied in, every panel's maximum lands in [1, 10), so one
@@ -396,39 +474,102 @@ def _plot_cluster_panels(
     # that are identically zero keep alpha = 0 and are skipped. A
     # reference switches rescale off: the ratios are dimensionless
     # and already share one linear band.
-    rescale = None if not (Y_ref is None) else rescale
+    rescale = Y_ref is None and rescale
     alpha = np.zeros((ncol, nrow))
-    if not (rescale is None):
-        panlo, panhi = [], []
-        for i in range(ncol):
-            for j in range(nrow):
-                # v = |value| of every curve of every list entry in
-                # panel (i, j), joined into one 1D array
-                v = np.abs(np.concatenate([y[:,:,i,j].ravel() for y in Y]))
-                pmax = np.max(v)
-                if not np.isfinite(pmax):
-                    print("Bad Input (panel values: non-finite; provide finite curves)")
-                    return 0
-                if 0 == pmax:
-                    continue
-                alpha[i,j] = -np.floor(np.log10(pmax))
-                # the glued floor only counts positive values: a curve
-                # touching zero (the last angular bin of Sigma) cannot
-                # set a log-axis lower limit
-                panlo.append(np.min(v[0 < v])*10.0**alpha[i,j])
-                panhi.append(pmax*10.0**alpha[i,j])
-        if not panhi:
-            print("Bad Input (every panel is identically zero)")
+    excluded = np.zeros((ncol, nrow), dtype=bool)
+    panel_limits = {}
+    measurements = {}
+    yglued = [np.inf, -np.inf]
+    measured_glued = [np.inf, -np.inf]
+    yratio = [ylim[0]-1., ylim[1]-1.]
+    xlim_is_default = xlim is None
+    if xlim_is_default:
+        xlim = _angular_range([(x,) for x in X])
+        if xlim is None:
+            print("Bad Input (theta / ell: no positive finite coordinates)")
             return 0
-        yglued = [ylim[0]*np.min(panlo), ylim[1]*np.max(panhi)]
-        if not (ydecades is None):
+
+    for i in range(ncol):
+        for j in range(nrow):
+            excluded[i,j] = all(not np.any(y[:,:,i,j]) for y in Y)
+            if Y_ref is not None:
+                excluded[i,j] |= not np.any(Y_ref[:,:,i,j])
+            if excluded[i,j]:
+                continue
+            model = [np.abs(y[:,:,i,j].ravel()) for y in Y]
+            if Y_ref is None:
+                if rescale:
+                    alpha[i,j], low, high = _scaled_panel(model)
+                    if low is None:
+                        _bad_panel_limits([_finite_maximum(v) for v in model])
+                        return 0
+                    minima, maxima = [low], [high]
+                else:
+                    minima = [_positive_minimum(v) for v in model]
+                    maxima = [_finite_maximum(v) for v in model]
+                limits = _padded_limits(minima, maxima, ylim)
+                if limits is None:
+                    _bad_panel_limits(maxima)
+                    return 0
+                panel_limits[i,j] = limits
+            else:
+                plotted = [_fractional_difference(y[:,:,i,j], Y_ref[:,:,i,j])
+                           for y in Y]
+                if not any(np.isfinite(v).any() for v in plotted):
+                    print("Bad Input (panel values: no finite values)")
+                    return 0
+
+            if data is not None:
+                coordinate = np.asarray(data[0])
+                for c in range(ncurve):
+                    d = np.asarray(data[1])[:,c,i,j]
+                    err = None if data[2] is None else np.asarray(data[2])[:,c,i,j]
+                    ref = None if Y_ref is None else Y_ref[:,c,i,j]
+                    d, err, keep = _measurement_data(
+                        coordinate, d, err, ref, factor=10.0**alpha[i,j],
+                        magnitude=True,
+                    )
+                    keep &= 0 < coordinate
+                    measurements[i,j,c] = d, err, keep
+                    if xlim_is_default and np.any(keep):
+                        _extend_limits(xlim, [np.min(coordinate[keep]),
+                                              np.max(coordinate[keep])])
+                    if ylim_is_default:
+                        bounds = _measurement_range(d, err, keep, Y_ref is None)
+                        if bounds is not None:
+                            if Y_ref is None:
+                                if rescale and default_ydecades:
+                                    _extend_limits(measured_glued, bounds)
+                                else:
+                                    limits = panel_limits[i,j]
+                                    if bounds[0] < limits[0] or bounds[1] > limits[1]:
+                                        _extend_limits(
+                                            limits,
+                                            _padded_limits([bounds[0]], [bounds[1]], ylim),
+                                        )
+                            else:
+                                _extend_limits(yratio, bounds)
+            if rescale:
+                _extend_limits(yglued, panel_limits[i,j])
+
+    if rescale:
+        if not np.isfinite(yglued).all():
+            print("Bad Input (rescale: no positive finite values for log scale)")
+            return 0
+        if ydecades is not None:
             yglued[0] = max(yglued[0], yglued[1]/10.0**ydecades)
+        if default_ydecades and ylim_is_default and np.isfinite(measured_glued).all():
+            if measured_glued[0] < yglued[0] or measured_glued[1] > yglued[1]:
+                _extend_limits(
+                    yglued,
+                    _padded_limits([measured_glued[0]], [measured_glued[1]], ylim),
+                )
 
     # sharex/sharey tie the panels' axis limits together; the glued
     # branch also zeroes wspace and hspace, the gaps between panels,
     # so neighbors touch edge to edge. squeeze=False keeps axes 2D
     # even for a single row, so one loop serves rows and grids.
-    glued = not (Y_ref is None and rescale is None)
+    glued = Y_ref is not None or rescale
     if not glued:
         fig, axes = plt.subplots(
             nrows = nrow,
@@ -451,7 +592,7 @@ def _plot_cluster_panels(
         )
 
     bar = None
-    if not (param is None or colorbar is None):
+    if param is not None and colorbar:
         bar = _sweep_colorbar(
             fig,
             axes,
@@ -505,38 +646,25 @@ def _plot_cluster_panels(
             markersize = markersize,
         )
 
+    skipped = 0
+    clipped = 0
     # axes[j,i] is the panel at row j and column i
     for i in range(ncol):
         for j in range(nrow):
             ax = axes[j,i]
             ax.set_xlim(xlim)
 
-            # a panel whose curves (or reference) are identically zero
-            # holds a pair the dataset does not have: it gets an
-            # "excluded" placeholder, since zeros can be neither log
-            # scaled nor used as a ratio reference
-            excluded = all(not np.any(y[:,:,i,j]) for y in Y)
-            if not (Y_ref is None):
-                excluded = excluded or not np.any(Y_ref[:,:,i,j])
-
             if Y_ref is None:
-                if not (rescale is None):
+                if rescale:
                     ax.set_ylim(yglued)
                     ax.set_yscale('log')
-                elif excluded:
+                elif excluded[i,j]:
                     ax.set_yticks([])
                 else:
-                    # per-panel range [ylim[0]*min, ylim[1]*max] of the
-                    # |values| of every curve in the panel, zeros left
-                    # out of the minimum (a log axis cannot reach them);
-                    # the data do not enter the range
-                    v = np.abs(np.concatenate([y[:,:,i,j].ravel() for y in Y]))
-                    ax.set_ylim([ylim[0]*np.min(v[0 < v]), ylim[1]*np.max(v)])
+                    ax.set_ylim(panel_limits[i,j])
                     ax.set_yscale('log')
             else:
-                # with a reference every curve is value/reference - 1, so ylim
-                # (multipliers around 1) is drawn as the band ylim - 1 around 0
-                ax.set_ylim([ylim[0] - 1.0, ylim[1] - 1.0])
+                ax.set_ylim(yratio)
                 ax.set_yscale('linear')
 
             ax.set_xscale('log')
@@ -544,7 +672,7 @@ def _plot_cluster_panels(
             if 0 == i:
                 if Y_ref is None:
                     # with rescale the y label is global: one fig.supylabel
-                    if rescale is None:
+                    if not rescale:
                         ax.set_ylabel(ylabel, fontsize=yaxislabelsize)
                 else:
                     ax.set_ylabel("frac. diff.", fontsize=yaxislabelsize)
@@ -576,7 +704,7 @@ def _plot_cluster_panels(
                 transform = ax.transAxes,
             )
 
-            if excluded:
+            if excluded[i,j]:
                 ax.text(
                     0.5,
                     0.5,
@@ -588,7 +716,7 @@ def _plot_cluster_panels(
                 )
                 continue
 
-            if not (rescale is None):
+            if rescale:
                 expo = int(alpha[i,j])
                 ax.text(
                     alphatextpos[0],
@@ -603,74 +731,35 @@ def _plot_cluster_panels(
             # 10**alpha = 1 unless rescale is on for this panel
             fac = 10.0**alpha[i,j]
             for c in range(ncurve):
-                if not (Y_ref is None):
-                    ref = Y_ref[:,c,i,j]
-                    # a zero of the reference (the last angular bin of
-                    # Sigma) has no ratio: NaN breaks the line there
-                    ref = np.where(
-                        0 != ref,
-                        ref,
-                        np.nan,
-                    )
+                ref = None if Y_ref is None else Y_ref[:,c,i,j]
                 for e, y in enumerate(Y):
                     if Y_ref is None:
                         tmp = np.abs(y[:,c,i,j])*fac
-                        # zeros cannot sit on a log axis: NaN skips them
-                        tmp = np.where(
-                            0 < tmp,
-                            tmp,
-                            np.nan,
-                        )
+                        coordinate, tmp, count = _finite_plot_data(X[e], tmp)
+                        tmp = np.where(0 < tmp, tmp, np.nan)
                     else:
-                        tmp = y[:,c,i,j]/ref - 1
-                    # **style(e, c) unpacks the returned dict into keyword
-                    # arguments: ax.plot(x, y, color = ..., linestyle = ...)
-                    ax.plot(
-                        X[e],
-                        tmp,
-                        **style(e, c),
-                    )
+                        tmp = _fractional_difference(y[:,c,i,j], ref)
+                        coordinate, tmp, count = _finite_plot_data(X[e], tmp)
+                    skipped += count
+                    ax.plot(coordinate, tmp, **style(e, c))
 
-                if not (data is None):
-                    d = np.asarray(data[1])[:,c,i,j]
-                    err = None if data[2] is None else np.asarray(data[2])[:,c,i,j]
-                    # the data take the form of their curves: |d| and its
-                    # error times the panel factor, or d/ref - 1 with the
-                    # error divided by |ref| (the reference is taken as
-                    # exact, so no reference uncertainty enters). The
-                    # errors are per-point standard deviations;
-                    # correlations between points are not drawn.
-                    #
-                    # In magnitude mode the symmetric bar about |d| is a
-                    # display convention: near d = 0 it is not a
-                    # confidence interval for the magnitude of a noisy
-                    # signed value (that distribution is folded and
-                    # asymmetric). Judge agreement with the signed data
-                    # and the covariance.
-                    if Y_ref is None:
-                        d = np.abs(d)*fac
-                        err = None if err is None else err*fac
-                    else:
-                        d = d/ref - 1
-                        err = None if err is None else err/np.abs(ref)
-                    # the scale cuts arrive as NaN: only finite points
-                    # are drawn. With a sweep the data are black, else
-                    # they take the color of their richness curve.
-                    keep = np.isfinite(d)
-                    if Y_ref is None:
-                        keep &= 0 < d
+                if data is not None:
+                    d, err, keep = measurements[i,j,c]
+                    coordinate = np.asarray(data[0])
                     ax.errorbar(
-                        np.asarray(data[0])[keep],
+                        coordinate[keep],
                         d[keep],
-                        yerr = None if err is None else err[keep],
-                        fmt = 'o',
-                        color = 'black' if 1 < nentry else curvecolor[c],
-                        markersize = markersize,
-                        capsize = 2,
-                        elinewidth = 0.8,
+                        yerr=None if err is None else err[keep],
+                        fmt='o',
+                        color='black' if 1 < nentry else curvecolor[c],
+                        markersize=markersize,
+                        capsize=2,
+                        elinewidth=0.8,
                     )
+                    clipped += _clipped_points(coordinate, d, keep,
+                                               ax.get_xlim(), ax.get_ylim())
 
-    if not (rescale is None):
+    if rescale:
         # the minus sign otherwise staggers the stacked y numbers
         _align_log_ticklabels(axes[:,0])
 
@@ -709,8 +798,8 @@ def _plot_cluster_panels(
                         )
                         for j in range(nrow)
                     ],
-                    ylim[0]-1.0,
-                    ylim[1]-1.0,
+                    yratio[0],
+                    yratio[1],
                     log = False,
                 )
         if 1 < ncol:
@@ -728,7 +817,7 @@ def _plot_cluster_panels(
                 axis = "x",
             )
 
-    if rescale is not None:
+    if rescale:
         _glued_supylabel(fig, axes[:,0], ylabelglued, yaxislabelsize)
 
     # the legend keys what the line properties mean, not the plotted
@@ -745,7 +834,7 @@ def _plot_cluster_panels(
                 **style(e, 0),
             ))
             labels.append(legend[e])
-    if not (richnesslegend is None) and 1 < ncurve:
+    if richnesslegend and 1 < ncurve:
         for c in range(ncurve):
             key = style(0, c)
             if 1 < nentry:
@@ -786,7 +875,11 @@ def _plot_cluster_panels(
     axes = axes[0,:] if 1 == nrow else axes
     # warn=False: outside a notebook, showing a figure on a
     # non-interactive backend would otherwise warn
-    if not (show is None):
+    _warn_nonfinite(skipped)
+    if clipped:
+        warnings.warn(f"Plot limits clipped {clipped} measured data points.",
+                      UserWarning, stacklevel=2)
+    if show:
         fig.show(warn=False)
     else:
         return (fig, axes)
@@ -891,8 +984,13 @@ def plot_N_cluster(
       the 1D array of panels, one per cluster z bin.
     """
 
-    if ylim is None:
-        ylim = [0.75,1.25]
+    toggles = _parse_toggles(show=show, colorbar=colorbar)
+    if toggles is None:
+        return 0
+    show, colorbar = toggles
+    ylim_is_default = ylim is None
+    if ylim_is_default:
+        ylim = [0.75, 1.25]
     if bintextpos is None:
         bintextpos = [0.8, 0.85]
 
@@ -926,11 +1024,7 @@ def plot_N_cluster(
                 or np.any(np.diff(edges) <= 0)):
             print("Bad Input (richness_edges: require finite, positive, increasing edges)")
             return 0
-    if param is not None and len(param) != nentry:
-        print("Bad Input (number of param values)")
-        return 0
-    if not (legend is None) and len(legend) != nentry:
-        print("Bad Input (number of legend labels)")
+    if not _curve_labels_match(nentry=nentry, param=param, legend=legend):
         return 0
     if (data is not None and
             (len(data) != 2 or np.shape(data[0]) != N[0].shape or
@@ -938,12 +1032,9 @@ def plot_N_cluster(
         print(f"Bad Input (data: values and errors must match {N[0].shape})")
         return 0
 
-    if N_ref is None and not any(np.any(0 < n) for n in N):
-        print("Bad Input (N: no positive counts; supply a positive count for log scale)")
-        return 0
-
     if not _styles_valid(marker=marker, linestyle=linestyle, linewidth=linewidth):
         return 0
+    marker, linestyle, linewidth = _normalize_styles(marker, linestyle, linewidth)
 
     # the step edges and the points' x positions: the richness edges
     # with geometric bin centers (log axis), or the bin numbers 1 to
@@ -969,7 +1060,7 @@ def plot_N_cluster(
     axes = axes[0,:]
 
     bar = None
-    if not (param is None or colorbar is None):
+    if param is not None and colorbar:
         bar = _sweep_colorbar(
             fig,
             axes,
@@ -991,12 +1082,37 @@ def plot_N_cluster(
         linewidth = [1.5]
 
     if N_ref is None:
-        positive = np.concatenate([n[0 < n] for n in N])
-        yrange = [ylim[0]*np.min(positive), ylim[1]*np.max(positive)]
+        minima = [_positive_minimum(n) for n in N]
+        maxima = [_finite_maximum(n) for n in N]
+        yrange = _padded_limits(minima, maxima, ylim)
+        if yrange is None:
+            _bad_panel_limits(maxima)
+            plt.close(fig)
+            return 0
     else:
-        # with a reference every curve is value/reference - 1, so ylim
-        # (multipliers around 1) is drawn as the band ylim - 1 around 0
-        yrange = [ylim[0] - 1.0, ylim[1] - 1.0]
+        yrange = [ylim[0] - 1., ylim[1] - 1.]
+        if not any(np.isfinite(_fractional_difference(n, N_ref)).any() for n in N):
+            print("Bad Input (N: no finite values)")
+            plt.close(fig)
+            return 0
+
+    measured = None
+    if data is not None:
+        measured = _measurement_data(
+            center[:, None], data[0], data[1], N_ref,
+        )
+        if ylim_is_default:
+            bounds = _measurement_range(*measured, log_axis=N_ref is None)
+            if bounds is not None:
+                if N_ref is not None:
+                    _extend_limits(yrange, bounds)
+                elif bounds[0] < yrange[0] or bounds[1] > yrange[1]:
+                    _extend_limits(
+                        yrange,
+                        _padded_limits([bounds[0]], [bounds[1]], ylim),
+                    )
+    skipped = 0
+    clipped = 0
 
     # one panel per cluster redshift bin in a single row: axes[i] is
     # column i, and the [:,i] slices read the counts of that bin
@@ -1048,10 +1164,12 @@ def plot_N_cluster(
         )
 
         for e, n in enumerate(N):
-            tmp = n[:,i] if N_ref is None else np.divide(
-                n[:,i], N_ref[:,i], out=np.full(nrichness, np.nan),
-                where=N_ref[:,i] != 0,
-            ) - 1
+            tmp = n[:,i] if N_ref is None else _fractional_difference(n[:,i],
+                                                                       N_ref[:,i])
+            _, tmp, count = _finite_plot_data(center, tmp)
+            skipped += count
+            if N_ref is None:
+                tmp = np.where(0 < tmp, tmp, np.nan)
             if marker is None:
                 # stairs draws one horizontal step per bin between
                 # consecutive edges; baseline=None leaves out the
@@ -1076,27 +1194,22 @@ def plot_N_cluster(
                     markersize = markersize,
                 )
 
-        if not (data is None):
-            d = np.asarray(data[0])[:,i]
-            err = None if data[1] is None else np.asarray(data[1])[:,i]
-            if not (N_ref is None):
-                d = np.divide(d, N_ref[:,i], out=np.full(nrichness, np.nan),
-                              where=N_ref[:,i] != 0) - 1
-                err = None if err is None else np.divide(
-                    err, np.abs(N_ref[:,i]), out=np.full(nrichness, np.nan),
-                    where=N_ref[:,i] != 0,
-                )
-            keep = np.isfinite(d)
+        if measured is not None:
+            d, err, keep = measured
+            d = d[:,i]
+            err = None if err is None else err[:,i]
+            keep = keep[:,i]
             ax.errorbar(
                 center[keep],
                 d[keep],
-                yerr = None if err is None else err[keep],
-                fmt = 'o',
-                color = 'black',
-                markersize = markersize,
-                capsize = 3,
-                elinewidth = 0.8,
+                yerr=None if err is None else err[keep],
+                fmt='o',
+                color='black',
+                markersize=markersize,
+                capsize=3,
+                elinewidth=0.8,
             )
+            clipped += _clipped_points(center, d, keep, ax.get_xlim(), ax.get_ylim())
 
     if N_ref is None and 3.0 >= np.log10(yrange[1]/yrange[0]):
         # counts read best as plain numbers: ticks at 1, 2 and 5
@@ -1199,7 +1312,11 @@ def plot_N_cluster(
 
     # warn=False: outside a notebook, showing a figure on a
     # non-interactive backend would otherwise warn
-    if not (show is None):
+    _warn_nonfinite(skipped)
+    if clipped:
+        warnings.warn(f"Plot limits clipped {clipped} measured data points.",
+                      UserWarning, stacklevel=2)
+    if show:
         fig.show(warn=False)
     else:
         return (fig, axes)
@@ -1269,12 +1386,11 @@ def _lensing_panels(
     if sel is None:
         print("Bad Input (richness bin outside the array)")
         return 0
-    if not (richnesslabel is None) and len(richnesslabel) != nrichness:
+    if richnesslabel is not None and (not _label_sequence(richnesslabel)
+                                      or len(richnesslabel) != nrichness):
         print("Bad Input (number of richness labels)")
         return 0
 
-    if thetashow is None:
-        thetashow = _angular_range(theta_y)
 
     # the panel layout (n_x, n_curve, n_col, n_row) is the array's
     # own axis order: richness curves, cluster z columns, source
@@ -1341,7 +1457,7 @@ def plot_gammat_cluster_tomo(
     thetashow = None,  # x-axis range in arcmin
     rescale = None,  # 1 multiplies each panel by its own power of ten
     alphatextpos = None,  # alpha rescale label position in panel coordinates
-    ydecades = 4,  # with rescale, cap on the shared y-range in decades
+    ydecades = _DEFAULT_YDECADES,  # with rescale, cap on the shared y-range in decades
     ylabel = r"$\alpha\,|\gamma_{t}(\theta)|$",  # with rescale, the single global y-axis label of the glued grid
     legendfontsize = None,  # legend text size
     xaxislabelsize = 16,  # horizontal-axis label size
@@ -1453,8 +1569,6 @@ def plot_gammat_cluster_tomo(
       (one per cluster z bin) with a single source bin.
     """
 
-    if ylim is None:
-        ylim = [0.75,1.25]
     if bintextpos is None:
         bintextpos = [0.85, 0.85]
     if alphatextpos is None:
@@ -1527,7 +1641,7 @@ def plot_sigma_cluster_tomo(
     thetashow = None,  # angular coordinates included in the figure
     rescale = None,  # 1 glues the absolute panels with a per-panel power of ten alpha
     alphatextpos = None,  # alpha rescale label position in panel coordinates
-    ydecades = 4,  # with rescale, cap on the shared y-range in decades
+    ydecades = _DEFAULT_YDECADES,  # with rescale, cap on the shared y-range in decades
     ylabel = r"$\alpha\,|\Sigma(\theta)|$",  # with rescale, the single global y-axis label
     legendfontsize = None,  # legend text size
     xaxislabelsize = 16,  # horizontal-axis label size
@@ -1644,8 +1758,6 @@ def plot_sigma_cluster_tomo(
       (one per cluster z bin) with a single source bin.
     """
 
-    if ylim is None:
-        ylim = [0.75,1.25]
     if bintextpos is None:
         bintextpos = [0.85, 0.85]
     if alphatextpos is None:
@@ -1677,7 +1789,11 @@ def plot_sigma_cluster_tomo(
         if (2,) != np.shape(thetashow):
             print("Bad Input (thetashow needs two bounds)")
             return 0
-        upper = min(thetashow[1], _angular_range(trimmed)[1])
+        angular_range = _angular_range(trimmed)
+        if angular_range is None:
+            print("Bad Input (theta: no positive finite angles)")
+            return 0
+        upper = min(thetashow[1], angular_range[1])
         if not thetashow[0] < upper:
             print("Bad Input (thetashow has no retained angular range)")
             return 0
@@ -1795,7 +1911,8 @@ def _cc_panels(
     if sel is None:
         print("Bad Input (richness pair outside the array)")
         return 0
-    if not (richnesslabel is None) and len(richnesslabel) != len(sel):
+    if richnesslabel is not None and (not _label_sequence(richnesslabel)
+                                      or len(richnesslabel) != len(sel)):
         print("Bad Input (number of richness labels)")
         return 0
 
@@ -1862,7 +1979,7 @@ def plot_wcc_tomo(
     thetashow = None,  # x-axis range in arcmin
     rescale = None,  # 1 multiplies each panel by its own power of ten
     alphatextpos = None,  # alpha rescale label position in panel coordinates
-    ydecades = 4,  # with rescale, cap on the shared y-range in decades
+    ydecades = _DEFAULT_YDECADES,  # with rescale, cap on the shared y-range in decades
     ylabel = r"$\alpha\,|w_{cc}(\theta)|$",  # with rescale, the single global y-axis label
     legendfontsize = None,  # legend text size
     xaxislabelsize = 16,  # horizontal-axis label size
@@ -1954,8 +2071,6 @@ def plot_wcc_tomo(
       the 1D array of panels, one per cluster z bin.
     """
 
-    if ylim is None:
-        ylim = [0.75,1.25]
     if bintextpos is None:
         bintextpos = [0.85, 0.85]
     if alphatextpos is None:
@@ -1971,8 +2086,6 @@ def plot_wcc_tomo(
     ):
         print("Bad Input (theta_wcc needs one grid per curve and matching bins)")
         return 0
-    if thetashow is None:
-        thetashow = _angular_range(theta_wcc)
 
     return _cc_panels(
         [np.asarray(t) for (t, w) in theta_wcc],
@@ -2102,7 +2215,8 @@ def _cg_panels(
     if sel is None:
         print("Bad Input (richness bin outside the array)")
         return 0
-    if not (richnesslabel is None) and len(richnesslabel) != nrichness:
+    if richnesslabel is not None and (not _label_sequence(richnesslabel)
+                                      or len(richnesslabel) != nrichness):
         print("Bad Input (number of richness labels)")
         return 0
     cg = _cg_pairs(y, pairs)
@@ -2174,7 +2288,7 @@ def plot_wcg_tomo(
     thetashow = None,  # x-axis range in arcmin
     rescale = None,  # 1 multiplies each panel by its own power of ten
     alphatextpos = None,  # alpha rescale label position in panel coordinates
-    ydecades = 4,  # with rescale, cap on the shared y-range in decades
+    ydecades = _DEFAULT_YDECADES,  # with rescale, cap on the shared y-range in decades
     ylabel = r"$\alpha\,|w_{cg}(\theta)|$",  # with rescale, the single global y-axis label
     legendfontsize = None,  # legend text size
     xaxislabelsize = 16,  # horizontal-axis label size
@@ -2274,8 +2388,6 @@ def plot_wcg_tomo(
       the 1D array of panels, one per (cluster z, lens) pair.
     """
 
-    if ylim is None:
-        ylim = [0.75,1.25]
     if bintextpos is None:
         bintextpos = [0.85, 0.85]
     if alphatextpos is None:
@@ -2291,8 +2403,6 @@ def plot_wcg_tomo(
     ):
         print("Bad Input (theta_wcg needs one grid per curve and matching bins)")
         return 0
-    if thetashow is None:
-        thetashow = _angular_range(theta_wcg)
 
     return _cg_panels(
         [np.asarray(t) for (t, w) in theta_wcg],
@@ -2366,7 +2476,7 @@ def plot_C_cs_tomo_limber(
     markersize = 3,  # marker size for the plotted samples
     rescale = None,  # 1 glues the absolute panels with a per-panel power of ten alpha
     alphatextpos = None,  # alpha rescale label position in panel coordinates
-    ydecades = 4,  # with rescale, cap on the shared y-range in decades
+    ydecades = _DEFAULT_YDECADES,  # with rescale, cap on the shared y-range in decades
     ylabel = r"$\alpha\,|C_{\ell}^{cs}|$",  # with rescale, the single global y-axis label
     legendfontsize = None,  # legend text size
     xaxislabelsize = 16,  # horizontal-axis label size
@@ -2452,8 +2562,6 @@ def plot_C_cs_tomo_limber(
       (one per cluster z bin) with a single source bin.
     """
 
-    if ylim is None:
-        ylim = [0.75,1.25]
     if bintextpos is None:
         bintextpos = [0.85, 0.85]
     if alphatextpos is None:
@@ -2475,7 +2583,8 @@ def plot_C_cs_tomo_limber(
     if sel is None:
         print("Bad Input (richness bin outside the array)")
         return 0
-    if not (richnesslabel is None) and len(richnesslabel) != nrichness:
+    if richnesslabel is not None and (not _label_sequence(richnesslabel)
+                                      or len(richnesslabel) != nrichness):
         print("Bad Input (number of richness labels)")
         return 0
     if richnesslabel is None:
@@ -2560,7 +2669,7 @@ def plot_C_cc_tomo_limber(
     markersize = 3,  # marker size for the plotted samples
     rescale = None,  # enable the per-panel power-of-ten scaling
     alphatextpos = None,  # alpha rescale label position in panel coordinates
-    ydecades = 4,  # with rescale, cap on the shared y-range in decades
+    ydecades = _DEFAULT_YDECADES,  # with rescale, cap on the shared y-range in decades
     ylabel = r"$\alpha\,|C_{\ell}^{cc}|$",  # with rescale, the single global y-axis label
     legendfontsize = None,  # legend text size
     xaxislabelsize = 16,  # horizontal-axis label size
@@ -2644,8 +2753,6 @@ def plot_C_cc_tomo_limber(
       the 1D array of panels, one per cluster z bin.
     """
 
-    if ylim is None:
-        ylim = [0.75,1.25]
     if bintextpos is None:
         bintextpos = [0.85, 0.85]
     if alphatextpos is None:
@@ -2732,7 +2839,7 @@ def plot_C_cg_tomo_limber(
     markersize = 3,  # marker size for the plotted samples
     rescale = None,  # enable the per-panel power-of-ten scaling
     alphatextpos = None,  # alpha rescale label position in panel coordinates
-    ydecades = 4,  # with rescale, cap on the shared y-range in decades
+    ydecades = _DEFAULT_YDECADES,  # with rescale, cap on the shared y-range in decades
     ylabel = r"$\alpha\,|C_{\ell}^{cg}|$",  # with rescale, the single global y-axis label
     legendfontsize = None,  # legend text size
     xaxislabelsize = 16,  # horizontal-axis label size
@@ -2820,8 +2927,6 @@ def plot_C_cg_tomo_limber(
       the 1D array of panels, one per (cluster z, lens) pair.
     """
 
-    if ylim is None:
-        ylim = [0.75,1.25]
     if bintextpos is None:
         bintextpos = [0.85, 0.85]
     if alphatextpos is None:

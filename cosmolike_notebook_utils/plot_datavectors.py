@@ -73,6 +73,9 @@ three glued-axis helpers at the top handle shared labels and ticks.
 """
 
 import math
+import warnings
+from collections.abc import Sequence
+from numbers import Real
 
 import numpy as np
 import matplotlib
@@ -115,11 +118,51 @@ def _angular_curves_match(
     return bool(curves)
 
 
+def _finite_minimum(values):
+    values = np.asarray(values)
+    finite = values[np.isfinite(values)]
+    return np.min(finite) if finite.size else np.nan
+
+
+def _finite_maximum(values):
+    values = np.asarray(values)
+    finite = values[np.isfinite(values)]
+    return np.max(finite) if finite.size else np.nan
+
+
 def _angular_range(curves):
     """Cover every model grid, including curves with more bins than the first."""
-    lower = min(np.min(curve[0]) for curve in curves)
-    upper = max(np.max(curve[0]) for curve in curves)
-    return [lower, upper]
+    angles = np.concatenate([np.asarray(curve[0]) for curve in curves])
+    valid = angles[np.isfinite(angles) & (0 < angles)]
+    if 0 == valid.size:
+        return None
+    return [np.min(valid), np.max(valid)]
+
+
+def _parse_toggle(value):
+    if value is None or isinstance(value, (bool, np.bool_)):
+        return bool(value)
+    if isinstance(value, (int, np.integer)) and not isinstance(value, np.timedelta64):
+        if int(value) in (0, 1):
+            return bool(int(value))
+    return None
+
+
+def _parse_toggles(**options):
+    result = []
+    for name, value in options.items():
+        toggle = _parse_toggle(value)
+        if toggle is None:
+            print(f"Bad Input ({name}: use None, a Boolean or integer 0/1)")
+            return None
+        result.append(toggle)
+    return result
+
+
+def _label_sequence(value):
+    if isinstance(value, np.ndarray):
+        return 0 < value.ndim
+    return isinstance(value, Sequence) and not isinstance(value, (str, bytes))
 
 
 def _curve_labels_match(
@@ -127,21 +170,99 @@ def _curve_labels_match(
     param,  # parameter value per curve, if given
     legend=None,  # optional sequence of curve labels
 ):
-    """Validate curve labels before creating a figure.
-
-    Arguments: nentry = curve count, param and legend = optional labels.
-    Returns: True on success. Otherwise print the offending count and return False.
-    """
+    """Validate curve labels before creating a figure."""
     for name, entries in (("param", param), ("legend", legend)):
         if entries is None:
             continue
-        if not hasattr(entries, "__len__") or isinstance(entries, str):
+        if not _label_sequence(entries):
             print(f"Bad Input ({name}: supply a sequence with {nentry} entries)")
             return False
         if len(entries) != nentry:
             print(f"Bad Input ({name}: {len(entries)} entries for {nentry} curves)")
             return False
+        if name == "param":
+            values = np.asarray(entries)
+            if (values.ndim != 1 or values.dtype.kind not in "bfiu"
+                    or not np.isfinite(values).all()):
+                print("Bad Input (param: supply finite numeric curve values)")
+                return False
     return True
+
+
+def _finite_real(value):
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def _single_linestyle(value):
+    if isinstance(value, str):
+        return True
+    if not isinstance(value, tuple) or 2 != len(value):
+        return False
+    offset, dashes = value
+    if offset is not None and not _finite_real(offset):
+        return False
+    return dashes is None or (
+        _label_sequence(dashes) and
+        all(_finite_real(dash) and 0 <= dash for dash in dashes)
+    )
+
+
+def _single_marker(value):
+    if isinstance(value, (bool, np.bool_)):
+        return False
+    if isinstance(value, (str, int, np.integer)):
+        return True
+    return (isinstance(value, tuple) and len(value) in (2, 3)
+            and all(_finite_real(item) for item in value))
+
+
+def _single_linewidth(value):
+    return _finite_real(value) and 0 <= value
+
+
+def _normalize_styles(marker, linestyle, linewidth):
+    result = []
+    for name, value, single in (
+        ("marker", marker, _single_marker),
+        ("linestyle", linestyle, _single_linestyle),
+        ("linewidth", linewidth, _single_linewidth),
+    ):
+        if value is None:
+            result.append(None)
+            continue
+        if single(value):
+            cycle = [value]
+        elif _label_sequence(value) and len(value) and all(single(item) for item in value):
+            cycle = list(value)
+        else:
+            raise ValueError(f"{name}: supply one valid style or a nonempty style sequence")
+        # Matplotlib also checks names, marker polygon geometry and dash
+        # patterns. A detached line validates those without creating a figure.
+        normalized = []
+        for item in cycle:
+            # Matplotlib divides a full turn by the number of marker sides.
+            if name == "marker" and isinstance(item, tuple) and item[0] <= 0:
+                raise ValueError("marker: the number of sides must be positive")
+            if name == "linewidth":
+                item = float(item)
+            if name == "linestyle" and isinstance(item, tuple):
+                offset, dashes = item
+                pattern = None if dashes is None else tuple(dashes)
+                if pattern and not any(0. < length for length in pattern):
+                    raise ValueError("linestyle: the dash sequence needs a positive length")
+                item = (0.0 if offset is None else offset, pattern)
+            try:
+                matplotlib.lines.Line2D([], [], **{name: item})
+            except (TypeError, ValueError, OverflowError, IndexError) as error:
+                raise ValueError(f"{name}: {error}") from error
+            normalized.append(item)
+        result.append(normalized)
+    return tuple(result)
 
 
 def _line_styles(
@@ -151,9 +272,46 @@ def _line_styles(
     default_width=1.0,  # width in points
 ):
     """Return the style lists indexed by the curve number in each panel."""
+    marker, linestyle, linewidth = _normalize_styles(marker, linestyle, linewidth)
     linestyles = ['solid'] if linestyle is None else linestyle
     linewidths = [default_width] if linewidth is None else linewidth
     return marker, linestyles, linewidths
+
+
+def _finite_plot_data(coordinate, values):
+    coordinate = np.asarray(coordinate)
+    values = np.asarray(values)
+    finite = np.isfinite(coordinate) & np.isfinite(values)
+    skipped = finite.size - np.count_nonzero(finite)
+    if skipped:
+        coordinate = np.where(finite, coordinate, np.nan)
+        values = np.where(finite, values, np.nan)
+    return coordinate, values, skipped
+
+
+def _warn_nonfinite(skipped):
+    if skipped:
+        warnings.warn(f"Skipped {skipped} non-finite curve points.", UserWarning,
+                      stacklevel=2)
+
+
+def _curve_warning(figure, skipped):
+    if skipped:
+        for axis in figure.axes:
+            for line in axis.lines:
+                x, y = line.get_data()
+                if np.any(np.isfinite(x) & np.isfinite(y)):
+                    _warn_nonfinite(skipped)
+                    return True
+        print("Bad Input (panel values: no finite values)")
+        plt.close(figure)
+        return False
+    return True
+
+
+def _fractional_difference(values, reference):
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        return np.where(np.isfinite(reference), values/reference - 1., np.nan)
 
 
 def _plot_curve(
@@ -166,6 +324,7 @@ def _plot_curve(
     markersize,  # marker diameter in points
 ):
     """Draw the selected line or unfilled marker using its spot in the style cycle."""
+    coordinate, values, skipped = _finite_plot_data(coordinate, values)
     markers, linestyles, linewidths = styles
     if markers is None:
         axis.plot(
@@ -179,28 +338,22 @@ def _plot_curve(
             marker=markers[index % len(markers)], markeredgecolor=color,
             linestyle='None', markersize=markersize,
         )
+    return skipped
 
 
-def _styles_valid(
-    marker,  # marker cycle
-    linestyle,  # line patterns
-    linewidth,  # line widths in points
-):
-    """Check the cycles before creating a grid of axes."""
-    for name, values in (
-        ('marker', marker),
-        ('linestyle', linestyle),
-        ('linewidth', linewidth),
-    ):
-        if values is not None and 0 == len(values):
-            print(f"Bad Input ({name}: empty; provide at least one style)")
-            return False
+def _styles_valid(marker, linestyle, linewidth):
+    try:
+        _normalize_styles(marker, linestyle, linewidth)
+    except ValueError as error:
+        print(f"Bad Input ({error})")
+        return False
     return True
 
 
 def _positive_minimum(values):
     """A zero has no position on a logarithmic axis."""
-    positive = values[0 < values]
+    values = np.asarray(values)
+    positive = values[np.isfinite(values) & (0 < values)]
     if 0 == positive.size:
         return np.nan
     return np.min(positive)
@@ -213,19 +366,30 @@ def _padded_limits(
     log_axis=True,  # restrict bounds to positive values
 ):
     """Pad signed linear curves outwards and use positive bounds for log axes."""
-    maximum = max(maxima)
+    minima = [value for value in minima if np.isfinite(value)]
+    maxima = [value for value in maxima if np.isfinite(value)]
     if log_axis:
-        positive = [value for value in minima if np.isfinite(value) and 0 < value]
-        if not positive or not np.isfinite(maximum) or 0 >= maximum:
-            return None
-        minimum = min(positive)
-    else:
-        minimum = min(minima)
+        minima = [value for value in minima if 0 < value]
+        maxima = [value for value in maxima if 0 < value]
+    if not minima or not maxima:
+        return None
+    minimum, maximum = min(minima), max(maxima)
     lower = padding[1]*minimum if minimum < 0 else padding[0]*minimum
     upper = padding[0]*maximum if maximum < 0 else padding[1]*maximum
+    if not np.isfinite(lower) or not np.isfinite(upper):
+        return None
     if log_axis and (0 >= lower or upper <= lower):
         return None
     return [lower, upper]
+
+
+def _bad_panel_limits(maxima, log_axis=True):
+    if not any(np.isfinite(value) for value in maxima):
+        print("Bad Input (panel values: no finite values)")
+    elif log_axis and not any(np.isfinite(value) and 0 < value for value in maxima):
+        print("Bad Input (panel values: no positive finite values for log scale)")
+    else:
+        print("Bad Input (panel values: invalid limits)")
 
 
 def _scaled_panel(
@@ -234,8 +398,9 @@ def _scaled_panel(
 ):
     """Find the power of ten and the range of plotted values in one panel."""
     values = np.concatenate(curves)
-    if not np.all(np.isfinite(values)):
-        raise ValueError("a panel contains nonfinite values")
+    values = values[np.isfinite(values)]
+    if not values.size:
+        return 0., None, None
     maximum = np.max(np.abs(values))
     if 0 == maximum:
         return 0., None, None
@@ -281,7 +446,7 @@ def _sweep_colors(
 ):
     """Use one normalization for the bar and all curves, including uneven sweeps."""
     bar = None
-    if param is not None and colorbar is not None:
+    if param is not None and colorbar:
         normalization = matplotlib.colors.Normalize(np.min(param), np.max(param))
         bar = figure.colorbar(
             matplotlib.cm.ScalarMappable(norm=normalization, cmap=cmap),
@@ -515,6 +680,15 @@ def plot_C_ss_tomo_limber(
       None after drawing, or (fig, axes) when show is None.
     """
 
+    toggles = _parse_toggles(
+        show=show,
+        colorbar=colorbar,
+        rescale=rescale,
+    )
+    if toggles is None:
+        return 0
+    show, colorbar, rescale = toggles
+
     if ylim is None:
         ylim = [0.75,1.25]
     if bintextpos is None:
@@ -568,9 +742,9 @@ def plot_C_ss_tomo_limber(
     # multiplied in, every panel's maximum lands in [1, 10), so one
     # common y-range (yglued) serves the whole glued grid. The
     # plotted quantity is ell(ell+1) C / 2 pi, as in the panels.
-    rescale = None if not (C_ss_ref is None) else rescale
+    rescale = C_ss_ref is None and rescale
     alpha = np.zeros((ntomo, ntomo))
-    if not (rescale is None):
+    if rescale:
         panlo, panhi = [], []
         for i in range(ntomo):
             for j in range(i, ntomo):
@@ -586,7 +760,7 @@ def plot_C_ss_tomo_limber(
                     panlo.append(low)
                     panhi.append(high)
         if not panhi:
-            print("Bad Input (rescale: every panel is zero; supply a nonzero curve)")
+            _bad_panel_limits([_finite_maximum(Cl) for Cl in C_ss], log_axis=True)
             return 0
         yglued = _padded_limits(
             minima=panlo,
@@ -606,7 +780,7 @@ def plot_C_ss_tomo_limber(
     if not _styles_valid(marker=marker, linestyle=linestyle, linewidth=linewidth):
         return 0
 
-    if C_ss_ref is None and rescale is None:
+    if C_ss_ref is None and not rescale:
         fig, axes = plt.subplots(
             nrows = ntomo,
             ncols = ntomo,
@@ -642,6 +816,7 @@ def plot_C_ss_tomo_limber(
     )
 
     styles = _line_styles(marker, linestyle, linewidth)
+    skipped = 0
     
     # axes is the 2D array of panels plt.subplots returned; [j, i]
     # is row j, column i, and the upper triangle is switched off
@@ -657,12 +832,12 @@ def plot_C_ss_tomo_limber(
                 for Cl in C_ss:  
                     tmp = ell * (ell + 1) * Cl[:,i,j] / (2 * math.pi)
                     clmin.append(_positive_minimum(tmp))
-                    clmax.append(np.max(tmp))
+                    clmax.append(_finite_maximum(tmp))
      
                 axes[j,i].set_xlim([lmin, lmax])
                 
                 if C_ss_ref is None:
-                    if not (rescale is None):
+                    if rescale:
                         axes[j,i].set_ylim(yglued)
                         axes[j,i].set_yscale('log')
                     else:
@@ -672,7 +847,7 @@ def plot_C_ss_tomo_limber(
                             padding=ylim,
                         )
                         if limits is None:
-                            print("Bad Input (panel values: require a positive value for log scale)")
+                            _bad_panel_limits(clmax)
                             plt.close(fig)
                             return 0
                         axes[j,i].set_ylim(limits)
@@ -689,7 +864,7 @@ def plot_C_ss_tomo_limber(
                 if 0 == i:
                     if C_ss_ref is None:
                         # with rescale the y label is global: one fig.supylabel
-                        if rescale is None:
+                        if not rescale:
                             axes[j,i].set_ylabel(
                                 r"$\ell (\ell+1) C_{\ell}^{EE}/(2 \pi)$",
                                 fontsize=yaxislabelsize,
@@ -716,7 +891,7 @@ def plot_C_ss_tomo_limber(
                     transform = axes[j,i].transAxes,
                 )
                 
-                if not (rescale is None):
+                if rescale:
                     expo = int(alpha[i,j])
                     axes[j,i].text(
                         alphatextpos[0],
@@ -735,8 +910,8 @@ def plot_C_ss_tomo_limber(
                             ell * (ell + 1) * Cl[:,i,j] / (2 * math.pi) * 10.0**alpha[i,j]
                         )
                     else:
-                        tmp = Cl[:,i,j] / C_ss_ref[:,i,j] - 1
-                    _plot_curve(
+                        tmp = _fractional_difference(Cl[:,i,j], C_ss_ref[:,i,j])
+                    skipped += _plot_curve(
                         axis=axes[j, i],
                         coordinate=ell,
                         values=tmp,
@@ -746,7 +921,7 @@ def plot_C_ss_tomo_limber(
                         markersize=markersize,
                     )
     
-    if not (rescale is None):
+    if rescale:
         # the minus sign otherwise staggers the stacked y numbers
         _align_log_ticklabels(axes[:,0])
         _hide_glued_edge_ticklabels(
@@ -803,7 +978,9 @@ def plot_C_ss_tomo_limber(
 
     # warn=False: outside a notebook, showing a figure on a
     # non-interactive backend would otherwise warn
-    if not (show is None):
+    if not _curve_warning(fig, skipped):
+        return 0
+    if show:
         fig.show(warn=False)
     else:
         return (fig, axes)
@@ -988,12 +1165,19 @@ def plot_xi(
       figsize, reduce bintextsize or widen ylim.
     """
 
+    toggles = _parse_toggles(
+        show=show,
+        colorbar=colorbar,
+        rescale=rescale,
+    )
+    if toggles is None:
+        return 0
+    show, colorbar, rescale = toggles
+
     if ylim is None:
         ylim = [0.88,1.12]
     if bintextpos is None:
         bintextpos = [[0.8, 0.875],[0.2,0.875]]
-    if thetashow is None:
-        thetashow = [3,250]
     if alphatextpos is None:
         alphatextpos = [0.05, 0.12]
 
@@ -1037,6 +1221,12 @@ def plot_xi(
         print("Bad Input (theta)")
         return 0
 
+    if thetashow is None:
+        thetashow = _angular_range(xi)
+    if thetashow is None:
+        print("Bad Input (theta: no positive finite angles)")
+        return 0
+
     # with a reference, ylim may hold one band per row of panels
     rowylim = not (xi_ref is None) and 2 == np.ndim(ylim)
     if rowylim and len(ylim) != ntomo:
@@ -1048,9 +1238,9 @@ def plot_xi(
     # common y-range (yglued) serves the whole glued grid. The
     # plotted quantity is theta xi 10^4 on a linear scale, so
     # ydecades does not apply here (kept for a uniform signature).
-    rescale = None if not (xi_ref is None) else rescale
+    rescale = xi_ref is None and rescale
     alpha = np.zeros((ntomo, ntomo))
-    if not (rescale is None):
+    if rescale:
         panlo, panhi = [], []
         for i in range(ntomo):
             for j in range(i, ntomo):
@@ -1062,14 +1252,12 @@ def plot_xi(
                         xim,
                     ) in xi
                 ]
-                pmax = max(np.max(np.abs(d)) for d in D)
-                if 0 == pmax:
-                    continue
-                alpha[i,j] = -np.floor(np.log10(pmax))
-                panlo.append(min(np.min(d) for d in D)*10.0**alpha[i,j])
-                panhi.append(pmax*10.0**alpha[i,j])
+                alpha[i,j], low, high = _scaled_panel(D, linear=True)
+                if low is not None:
+                    panlo.append(low)
+                    panhi.append(max(abs(low), abs(high)))
         if not panhi:
-            print("Bad Input (rescale: every panel is zero; supply a nonzero curve)")
+            _bad_panel_limits([_finite_maximum(xip if 0 < pm else xim) for _, xip, xim in xi], log_axis=False)
             return 0
         lower = np.min(panlo)
         yglued = [
@@ -1083,7 +1271,7 @@ def plot_xi(
     if not _styles_valid(marker=marker, linestyle=linestyle, linewidth=linewidth):
         return 0
 
-    if xi_ref is None and rescale is None:
+    if xi_ref is None and not rescale:
         fig, axes = plt.subplots(
             nrows = ntomo,
             ncols = ntomo,
@@ -1119,6 +1307,7 @@ def plot_xi(
     )
 
     styles = _line_styles(marker, linestyle, linewidth)
+    skipped = 0
         
     # axes is the 2D array of panels plt.subplots returned; [j, i]
     # is row j, column i, and the upper triangle is switched off
@@ -1137,26 +1326,29 @@ def plot_xi(
                     xim,
                 ) in xi:
                     if 0 < pm:
-                        ximin.append(np.min(theta*xip[:,i,j]*10**4))
-                        ximax.append(np.max(theta*xip[:,i,j]*10**4))
+                        ximin.append(_finite_minimum(theta*xip[:,i,j]*10**4))
+                        ximax.append(_finite_maximum(theta*xip[:,i,j]*10**4))
                     else:
-                        ximin.append(np.min(theta*xim[:,i,j]*10**4))
-                        ximax.append(np.max(theta*xim[:,i,j]*10**4))
+                        ximin.append(_finite_minimum(theta*xim[:,i,j]*10**4))
+                        ximax.append(_finite_maximum(theta*xim[:,i,j]*10**4))
                         
                 axes[j,i].set_xlim(thetashow)
                 
                 if xi_ref is None:
-                    if not (rescale is None):
+                    if rescale:
                         axes[j,i].set_ylim(yglued)
                     else:
-                        axes[j,i].set_ylim(
-                            _padded_limits(
-                                minima=ximin,
-                                maxima=ximax,
-                                padding=ylim,
-                                log_axis=False,
-                            ),
+                        limits = _padded_limits(
+                            minima=ximin,
+                            maxima=ximax,
+                            padding=ylim,
+                            log_axis=False,
                         )
+                        if limits is None:
+                            _bad_panel_limits(ximax, log_axis=False)
+                            plt.close(fig)
+                            return 0
+                        axes[j,i].set_ylim(limits)
                 else:
                     # with a reference every curve is value/reference - 1, so ylim
                     # (multipliers around 1) is drawn as the band ylim - 1 around 0
@@ -1168,7 +1360,7 @@ def plot_xi(
                 if 0 == i:
                     if xi_ref is None:
                         # with rescale the y label is global: one fig.supylabel
-                        if not (rescale is None):
+                        if rescale:
                             pass
                         elif 0 < pm:
                             axes[j,i].set_ylabel(
@@ -1224,7 +1416,7 @@ def plot_xi(
                         transform=axes[j,i].transAxes,
                     )
 
-                if not (rescale is None):
+                if rescale:
                     expo = int(alpha[i,j])
                     axes[j,i].text(
                         alphatextpos[0],
@@ -1246,7 +1438,7 @@ def plot_xi(
                         xim,
                     ) in enumerate(xi):
                         if 0 < pm:
-                            _plot_curve(
+                            skipped += _plot_curve(
                                 axis=axes[j, i],
                                 coordinate=theta,
                                 values=theta * xip[:, i, j] * 10 ** 4 * fac,
@@ -1256,7 +1448,7 @@ def plot_xi(
                                 markersize=markersize,
                             )
                         else:
-                            _plot_curve(
+                            skipped += _plot_curve(
                                 axis=axes[j, i],
                                 coordinate=theta,
                                 values=theta * xim[:, i, j] * 10 ** 4 * fac,
@@ -1277,26 +1469,26 @@ def plot_xi(
                         xim,
                     ) in enumerate(xi):
                         if 0 < pm:
-                            _plot_curve(
+                            skipped += _plot_curve(
                                 axis=axes[j, i],
                                 coordinate=theta,
-                                values=xip[:, i, j] / xip_ref[:, i, j] - 1.0,
+                                values=_fractional_difference(xip[:, i, j], xip_ref[:, i, j]),
                                 color=curvecolor[x],
                                 index=x,
                                 styles=styles,
                                 markersize=markersize,
                             )
                         else:
-                            _plot_curve(
+                            skipped += _plot_curve(
                                 axis=axes[j, i],
                                 coordinate=theta,
-                                values=xim[:, i, j] / xim_ref[:, i, j] - 1.0,
+                                values=_fractional_difference(xim[:, i, j], xim_ref[:, i, j]),
                                 color=curvecolor[x],
                                 index=x,
                                 styles=styles,
                                 markersize=markersize,
                             )
-    if not (rescale is None):
+    if rescale:
         _hide_glued_edge_ticklabels(
             [
                 (
@@ -1365,8 +1557,10 @@ def plot_xi(
             scatteryoffsets=[0],
             frameon=False,
         )
-    _place_shear_labels(figure=fig, allow_headroom=xi_ref is None and rescale is None)
-    if show is None:
+    _place_shear_labels(figure=fig, allow_headroom=xi_ref is None and not rescale)
+    if not _curve_warning(fig, skipped):
+        return 0
+    if not show:
         return (fig, axes)
     fig.show(warn=False)
 
@@ -1482,6 +1676,15 @@ def plot_C_gs_tomo_limber(
       None after drawing, or (fig, axes) when show is None.
     """
 
+    toggles = _parse_toggles(
+        show=show,
+        colorbar=colorbar,
+        rescale=rescale,
+    )
+    if toggles is None:
+        return 0
+    show, colorbar, rescale = toggles
+
     if ylim is None:
         ylim = [0.75,1.25]
     if bintextpos is None:
@@ -1529,9 +1732,9 @@ def plot_C_gs_tomo_limber(
     # multiplied in, every panel's maximum lands in [1, 10), so one
     # common y-range (yglued) serves the whole glued grid. Panels
     # zeroed by init_ggl_exclude keep alpha = 0 and are skipped.
-    rescale = None if not (C_gs_ref is None) else rescale
+    rescale = C_gs_ref is None and rescale
     alpha = np.zeros((nlens, nsource))
-    if not (rescale is None):
+    if rescale:
         panlo, panhi = [], []
         for i in range(nlens):
             for j in range(nsource):
@@ -1546,7 +1749,7 @@ def plot_C_gs_tomo_limber(
                     panlo.append(low)
                     panhi.append(high)
         if not panhi:
-            print("Bad Input (rescale: every panel is zero; supply a nonzero curve)")
+            _bad_panel_limits([_finite_maximum(np.abs(Cl)) for Cl in C_gs], log_axis=True)
             return 0
         yglued = _padded_limits(
             minima=panlo,
@@ -1566,7 +1769,7 @@ def plot_C_gs_tomo_limber(
     if not _styles_valid(marker=marker, linestyle=linestyle, linewidth=linewidth):
         return 0
 
-    if C_gs_ref is None and rescale is None:
+    if C_gs_ref is None and not rescale:
         fig, axes = plt.subplots(
             nrows = nsource,
             ncols = nlens,
@@ -1602,6 +1805,7 @@ def plot_C_gs_tomo_limber(
     )
 
     styles = _line_styles(marker, linestyle, linewidth)
+    skipped = 0
     
     # axes[j,i] is the panel at row j (source bin) and column i
     # (lens bin): every (lens, source) pair gets one panel
@@ -1614,7 +1818,7 @@ def plot_C_gs_tomo_limber(
             for Cl in C_gs:
                 tmp = np.abs(Cl[:,i,j])
                 clmin.append(_positive_minimum(tmp))
-                clmax.append(np.max(tmp))
+                clmax.append(_finite_maximum(tmp))
  
             axes[j,i].set_xlim([lmin, lmax])
             
@@ -1628,7 +1832,7 @@ def plot_C_gs_tomo_limber(
                 excluded = excluded or not np.any(C_gs_ref[:,i,j])
 
             if C_gs_ref is None:
-                if not (rescale is None):
+                if rescale:
                     axes[j,i].set_ylim(yglued)
                     axes[j,i].set_yscale('log')
                 elif excluded:
@@ -1640,7 +1844,7 @@ def plot_C_gs_tomo_limber(
                         padding=ylim,
                     )
                     if limits is None:
-                        print("Bad Input (panel values: require a positive value for log scale)")
+                        _bad_panel_limits(clmax)
                         plt.close(fig)
                         return 0
                     axes[j,i].set_ylim(limits)
@@ -1657,7 +1861,7 @@ def plot_C_gs_tomo_limber(
             if 0 == i:
                 if C_gs_ref is None:
                     # with rescale the y label is global: one fig.supylabel
-                    if rescale is None:
+                    if not rescale:
                         axes[j,i].set_ylabel(
                             r"$|C_{\ell}^{gs}|$",
                             fontsize=yaxislabelsize,
@@ -1696,7 +1900,7 @@ def plot_C_gs_tomo_limber(
                 )
                 continue
 
-            if not (rescale is None):
+            if rescale:
                 expo = int(alpha[i,j])
                 axes[j,i].text(
                     alphatextpos[0],
@@ -1716,8 +1920,8 @@ def plot_C_gs_tomo_limber(
                     # as a dip of |C| instead of a gap in the curve.
                     tmp = np.abs(Cl[:,i,j]) * 10.0**alpha[i,j]
                 else:
-                    tmp = Cl[:,i,j] / C_gs_ref[:,i,j] - 1
-                _plot_curve(
+                    tmp = _fractional_difference(Cl[:,i,j], C_gs_ref[:,i,j])
+                skipped += _plot_curve(
                     axis=axes[j, i],
                     coordinate=ell,
                     values=tmp,
@@ -1727,7 +1931,7 @@ def plot_C_gs_tomo_limber(
                     markersize=markersize,
                 )
 
-    if not (rescale is None):
+    if rescale:
         # the minus sign otherwise staggers the stacked y numbers
         _align_log_ticklabels(axes[:,0])
         _hide_glued_edge_ticklabels(
@@ -1796,7 +2000,9 @@ def plot_C_gs_tomo_limber(
             frameon=False,
         )
 
-    if not (show is None):
+    if not _curve_warning(fig, skipped):
+        return 0
+    if show:
         fig.show(warn=False)
     else:
         return (fig, axes)
@@ -1908,6 +2114,17 @@ def plot_C_gg_tomo(
       None after drawing, or (fig, axes) when show is None.
     """
 
+    toggles = _parse_toggles(
+        show=show,
+        forcelinearyscale=forcelinearyscale,
+        forcelinearxscale=forcelinearxscale,
+        colorbar=colorbar,
+        rescale=rescale,
+    )
+    if toggles is None:
+        return 0
+    show, forcelinearyscale, forcelinearxscale, colorbar, rescale = toggles
+
     if ylim is None:
         ylim = [0.75,1.25]
     if bintextpos is None:
@@ -1958,9 +2175,9 @@ def plot_C_gg_tomo(
     # rescale=1: alpha[i] holds the log10 of the per-panel factor;
     # multiplied in, every panel's maximum lands in [1, 10), so one
     # common y-range (yglued) serves the whole glued row.
-    rescale = None if not (C_gg_ref is None) else rescale
+    rescale = C_gg_ref is None and rescale
     alpha = np.zeros(nlens1)
-    if not (rescale is None):
+    if rescale:
         panlo, panhi = [], []
         for i in range(nlens1):
             try:
@@ -1974,7 +2191,7 @@ def plot_C_gg_tomo(
                 panlo.append(low)
                 panhi.append(high)
         if not panhi:
-            print("Bad Input (rescale: every panel is zero; supply a nonzero curve)")
+            _bad_panel_limits([_finite_maximum(Cl) for Cl in C_gg], log_axis=not forcelinearyscale)
             return 0
         yglued = _padded_limits(
             minima=panlo,
@@ -1985,7 +2202,7 @@ def plot_C_gg_tomo(
         if yglued is None:
             print("Bad Input (rescale: invalid log limits)")
             return 0
-        if not (ydecades is None) and True != forcelinearyscale:
+        if not (ydecades is None) and not forcelinearyscale:
             yglued[0] = max(yglued[0], yglued[1]/10.0**ydecades)
 
     # sharex/sharey tie the panels' axis limits together; the glued
@@ -1994,7 +2211,7 @@ def plot_C_gg_tomo(
     if not _styles_valid(marker=marker, linestyle=linestyle, linewidth=linewidth):
         return 0
 
-    if C_gg_ref is None and rescale is None:
+    if C_gg_ref is None and not rescale:
         fig, axes = plt.subplots(
             nrows = 1,
             ncols = nlens1,
@@ -2031,6 +2248,7 @@ def plot_C_gg_tomo(
     )
 
     styles = _line_styles(marker, linestyle, linewidth)
+    skipped = 0
     
     # one panel per lens bin in a single row: axes[i] is column i,
     # and the [:,i,i] slices below read the (i, i) diagonal, the
@@ -2043,15 +2261,14 @@ def plot_C_gg_tomo(
         clmax = []
         for Cl in C_gg:  
             tmp = Cl[:,i,i]
-            clmin.append(np.min(tmp))
-            if np.any(0 < tmp):
-                positive_minima.append(np.min(tmp[0 < tmp]))
-            clmax.append(np.max(tmp))
+            clmin.append(_finite_minimum(tmp))
+            positive_minima.append(_positive_minimum(tmp))
+            clmax.append(_finite_maximum(tmp))
 
         axes[i].set_xlim([lmin, lmax])
         
         if C_gg_ref is None:
-            if not (rescale is None):
+            if rescale:
                 axes[i].set_ylim(yglued)
             else:
                 limits = _padded_limits(
@@ -2061,7 +2278,7 @@ def plot_C_gg_tomo(
                     log_axis=not forcelinearyscale,
                 )
                 if limits is None:
-                    print("Bad Input (panel values: require a positive value for log scale)")
+                    _bad_panel_limits(clmax, log_axis=not forcelinearyscale)
                     plt.close(fig)
                     return 0
                 axes[i].set_ylim(limits)
@@ -2074,13 +2291,13 @@ def plot_C_gg_tomo(
             axes[i].set_yscale('linear')
 
         axes[i].set_xscale('log')
-        if True == forcelinearxscale:
+        if forcelinearxscale:
             axes[i].set_xscale('linear')
 
         if 0 == i:
             if C_gg_ref is None:
                 # with rescale the y label is global: one fig.supylabel
-                if rescale is None:
+                if not rescale:
                     axes[i].set_ylabel(r"$C_{\ell}^{gg}$",fontsize=yaxislabelsize)
                     if not (overwriteylabel is None):
                         axes[i].set_ylabel(overwriteylabel,fontsize=yaxislabelsize)
@@ -2108,7 +2325,7 @@ def plot_C_gg_tomo(
             transform = axes[i].transAxes,
         )
         
-        if not (rescale is None):
+        if rescale:
             expo = int(alpha[i])
             axes[i].text(
                 alphatextpos[0],
@@ -2125,9 +2342,9 @@ def plot_C_gg_tomo(
                 # 10**alpha = 1 unless rescale is on for this panel
                 tmp = Cl[:,i,i] * 10.0**alpha[i]
             else:
-                tmp = Cl[:,i,i] / C_gg_ref[:,i,i] - 1
+                tmp = _fractional_difference(Cl[:,i,i], C_gg_ref[:,i,i])
             
-            _plot_curve(
+            skipped += _plot_curve(
                 axis=axes[i],
                 coordinate=ell,
                 values=tmp,
@@ -2137,8 +2354,8 @@ def plot_C_gg_tomo(
                 markersize=markersize,
             )
     
-    if not (rescale is None):
-        if True != forcelinearyscale:
+    if rescale:
+        if not forcelinearyscale:
             # the minus sign otherwise staggers the stacked y numbers
             _align_log_ticklabels([axes[0]])
         # the row is glued horizontally, so the clash is between the
@@ -2155,7 +2372,7 @@ def plot_C_gg_tomo(
             lmin,
             lmax,
             axis = "x",
-            log = (True != forcelinearxscale),
+            log = (not forcelinearxscale),
         )
         _glued_supylabel(
             fig,
@@ -2179,7 +2396,7 @@ def plot_C_gg_tomo(
             lmin,
             lmax,
             axis = "x",
-            log = (True != forcelinearxscale),
+            log = (not forcelinearxscale),
         )
 
     if not (legend is None):
@@ -2212,7 +2429,9 @@ def plot_C_gg_tomo(
             frameon=False,
         )
 
-    if not (show is None):
+    if not _curve_warning(fig, skipped):
+        return 0
+    if show:
         fig.show(warn=False)
     else:
         return (fig, axes)
@@ -2324,6 +2543,15 @@ def plot_gammat_tomo_limber(
       None after drawing, or (fig, axes) when show is None.
     """
 
+    toggles = _parse_toggles(
+        show=show,
+        colorbar=colorbar,
+        rescale=rescale,
+    )
+    if toggles is None:
+        return 0
+    show, colorbar, rescale = toggles
+
     if ylim is None:
         ylim = [0.75,1.25]
     if bintextpos is None:
@@ -2363,6 +2591,9 @@ def plot_gammat_tomo_limber(
 
     if thetashow is None:
         thetashow = _angular_range(theta_gammat)
+    if thetashow is None:
+        print("Bad Input (theta: no positive finite angles)")
+        return 0
 
     if not (gammat_ref is None):
         (theta1, gammat2) = gammat_ref
@@ -2388,9 +2619,9 @@ def plot_gammat_tomo_limber(
     # multiplied in, every panel's maximum lands in [1, 10), so one
     # common y-range (yglued) serves the whole glued grid. Panels
     # zeroed by init_ggl_exclude keep alpha = 0 and are skipped.
-    rescale = None if not (gammat_ref is None) else rescale
+    rescale = gammat_ref is None and rescale
     alpha = np.zeros((nlens, nsource))
-    if not (rescale is None):
+    if rescale:
         panlo, panhi = [], []
         for i in range(nlens):
             for j in range(nsource):
@@ -2405,7 +2636,7 @@ def plot_gammat_tomo_limber(
                     panlo.append(low)
                     panhi.append(high)
         if not panhi:
-            print("Bad Input (rescale: every panel is zero; supply a nonzero curve)")
+            _bad_panel_limits([_finite_maximum(np.abs(g)) for _, g in theta_gammat], log_axis=True)
             return 0
         yglued = _padded_limits(
             minima=panlo,
@@ -2425,7 +2656,7 @@ def plot_gammat_tomo_limber(
     if not _styles_valid(marker=marker, linestyle=linestyle, linewidth=linewidth):
         return 0
 
-    if gammat_ref is None and rescale is None:
+    if gammat_ref is None and not rescale:
         fig, axes = plt.subplots(
             nrows = nsource,
             ncols = nlens,
@@ -2461,6 +2692,7 @@ def plot_gammat_tomo_limber(
     )
 
     styles = _line_styles(marker, linestyle, linewidth)
+    skipped = 0
 
     # axes[j,i] is the panel at row j (source bin) and column i
     # (lens bin): every (lens, source) pair gets one panel
@@ -2472,7 +2704,7 @@ def plot_gammat_tomo_limber(
             ximax = []
             for (theta, gammat) in theta_gammat:  
                 ximin.append(_positive_minimum(np.abs(gammat[:,i,j])))
-                ximax.append(np.max(np.abs(gammat[:,i,j])))
+                ximax.append(_finite_maximum(np.abs(gammat[:,i,j])))
  
             axes[j,i].set_xlim(thetashow)
             
@@ -2486,7 +2718,7 @@ def plot_gammat_tomo_limber(
                 excluded = excluded or not np.any(gammat_ref[1][:,i,j])
 
             if gammat_ref is None:
-                if not (rescale is None):
+                if rescale:
                     axes[j,i].set_ylim(yglued)
                     axes[j,i].set_yscale('log')
                 elif excluded:
@@ -2498,7 +2730,7 @@ def plot_gammat_tomo_limber(
                         padding=ylim,
                     )
                     if limits is None:
-                        print("Bad Input (panel values: require a positive value for log scale)")
+                        _bad_panel_limits(ximax)
                         plt.close(fig)
                         return 0
                     axes[j,i].set_ylim(limits)
@@ -2515,7 +2747,7 @@ def plot_gammat_tomo_limber(
             if 0 == i:
                 if gammat_ref is None:
                     # with rescale the y label is global: one fig.supylabel
-                    if rescale is None:
+                    if not rescale:
                         axes[j,i].set_ylabel(
                             r"$|\gamma_{t}(\theta)|$",
                             fontsize=yaxislabelsize,
@@ -2554,7 +2786,7 @@ def plot_gammat_tomo_limber(
                 )
                 continue
 
-            if not (rescale is None):
+            if rescale:
                 expo = int(alpha[i,j])
                 axes[j,i].text(
                     alphatextpos[0],
@@ -2572,9 +2804,9 @@ def plot_gammat_tomo_limber(
                     tmp = np.abs(gammat[:,i,j]) * 10.0**alpha[i,j]
                 else:
                     (theta1, gammat2) = gammat_ref
-                    tmp = gammat[:,i,j]/gammat2[:,i,j] - 1
+                    tmp = _fractional_difference(gammat[:,i,j], gammat2[:,i,j])
                 
-                _plot_curve(
+                skipped += _plot_curve(
                     axis=axes[j, i],
                     coordinate=theta,
                     values=tmp,
@@ -2584,7 +2816,7 @@ def plot_gammat_tomo_limber(
                     markersize=markersize,
                 )
     
-    if not (rescale is None):
+    if rescale:
         # the minus sign otherwise staggers the stacked y numbers
         _align_log_ticklabels(axes[:,0])
         _hide_glued_edge_ticklabels(
@@ -2666,7 +2898,9 @@ def plot_gammat_tomo_limber(
             frameon=False,
         )
 
-    if not (show is None):
+    if not _curve_warning(fig, skipped):
+        return 0
+    if show:
         fig.show(warn=False)
     else:
         return (fig, axes)
@@ -2769,6 +3003,15 @@ def plot_wtheta_tomo(
       None after drawing, or (fig, axes) when show is None.
     """
 
+    toggles = _parse_toggles(
+        show=show,
+        colorbar=colorbar,
+        rescale=rescale,
+    )
+    if toggles is None:
+        return 0
+    show, colorbar, rescale = toggles
+
     if ylim is None:
         ylim = [0.75,1.25]
     if bintextpos is None:
@@ -2811,6 +3054,9 @@ def plot_wtheta_tomo(
 
     if thetashow is None:
         thetashow = _angular_range(theta_wtheta)
+    if thetashow is None:
+        print("Bad Input (theta: no positive finite angles)")
+        return 0
 
     if not (theta_wtheta_ref is None):
         (theta1, wtheta2) = theta_wtheta_ref
@@ -2831,9 +3077,9 @@ def plot_wtheta_tomo(
     # rescale=1: alpha[i] holds the log10 of the per-panel factor;
     # multiplied in, every panel's maximum lands in [1, 10), so one
     # common y-range (yglued) serves the whole glued row.
-    rescale = None if not (theta_wtheta_ref is None) else rescale
+    rescale = theta_wtheta_ref is None and rescale
     alpha = np.zeros(nlens1)
-    if not (rescale is None):
+    if rescale:
         panlo, panhi = [], []
         for i in range(nlens1):
             try:
@@ -2847,7 +3093,7 @@ def plot_wtheta_tomo(
                 panlo.append(low)
                 panhi.append(high)
         if not panhi:
-            print("Bad Input (rescale: every panel is zero; supply a nonzero curve)")
+            _bad_panel_limits([_finite_maximum(np.abs(w)) for _, w in theta_wtheta], log_axis=True)
             return 0
         yglued = _padded_limits(
             minima=panlo,
@@ -2867,7 +3113,7 @@ def plot_wtheta_tomo(
     if not _styles_valid(marker=marker, linestyle=linestyle, linewidth=linewidth):
         return 0
 
-    if theta_wtheta_ref is None and rescale is None:
+    if theta_wtheta_ref is None and not rescale:
         fig, axes = plt.subplots(
             nrows = 1,
             ncols = nlens1,
@@ -2904,6 +3150,7 @@ def plot_wtheta_tomo(
     )
 
     styles = _line_styles(marker, linestyle, linewidth)
+    skipped = 0
 
     # one panel per lens bin in a single row: axes[i] is column i,
     # and the [:,i,i] slices below read the (i, i) diagonal, the
@@ -2915,12 +3162,12 @@ def plot_wtheta_tomo(
         ximax = []
         for (theta, wtheta) in theta_wtheta:  
             ximin.append(_positive_minimum(np.abs(wtheta[:,i,i])))
-            ximax.append(np.max(np.abs(wtheta[:,i,i])))
+            ximax.append(_finite_maximum(np.abs(wtheta[:,i,i])))
 
         axes[i].set_xlim(thetashow)
         
         if theta_wtheta_ref is None:
-            if not (rescale is None):
+            if rescale:
                 axes[i].set_ylim(yglued)
                 axes[i].set_yscale('log')
             else:
@@ -2930,7 +3177,7 @@ def plot_wtheta_tomo(
                     padding=ylim,
                 )
                 if limits is None:
-                    print("Bad Input (panel values: require a positive value for log scale)")
+                    _bad_panel_limits(ximax)
                     plt.close(fig)
                     return 0
                 axes[i].set_ylim(limits)
@@ -2947,7 +3194,7 @@ def plot_wtheta_tomo(
         if 0 == i:
             if theta_wtheta_ref is None:
                 # with rescale the y label is global: one fig.supylabel
-                if rescale is None:
+                if not rescale:
                     axes[i].set_ylabel(r"$|w(\theta)|$", fontsize=yaxislabelsize)
             else:
                 axes[i].set_ylabel("frac. diff.", fontsize=yaxislabelsize)
@@ -2970,7 +3217,7 @@ def plot_wtheta_tomo(
             transform = axes[i].transAxes,
         )
 
-        if not (rescale is None):
+        if rescale:
             expo = int(alpha[i])
             axes[i].text(
                 alphatextpos[0],
@@ -2988,9 +3235,9 @@ def plot_wtheta_tomo(
                 tmp = np.abs(wtheta[:,i,i]) * 10.0**alpha[i]
             else:
                 (theta1, wtheta2) = theta_wtheta_ref
-                tmp = wtheta[:,i,i]/wtheta2[:,i,i] - 1
+                tmp = _fractional_difference(wtheta[:,i,i], wtheta2[:,i,i])
             
-            _plot_curve(
+            skipped += _plot_curve(
                 axis=axes[i],
                 coordinate=theta,
                 values=tmp,
@@ -3000,7 +3247,7 @@ def plot_wtheta_tomo(
                 markersize=markersize,
             )
     
-    if not (rescale is None):
+    if rescale:
         # the minus sign otherwise staggers the stacked y numbers
         _align_log_ticklabels([axes[0]])
         # the row is glued horizontally, so the clash is between the
@@ -3071,7 +3318,9 @@ def plot_wtheta_tomo(
             scatteryoffsets=[0],
             frameon=False,
         )
-    if not (show is None):
+    if not _curve_warning(fig, skipped):
+        return 0
+    if show:
         fig.show(warn=False)
     else:
         return (fig, axes)
@@ -3142,6 +3391,14 @@ def plot_baryon_suppression(
       None after drawing, or (fig, ax) when show is None.
     """
 
+    toggles = _parse_toggles(
+        show=show,
+        colorbar=colorbar,
+    )
+    if toggles is None:
+        return 0
+    show, colorbar = toggles
+
     if 0 == len(sup):
         print("Bad Input (sup: at least one curve is required)")
         return 0
@@ -3166,7 +3423,7 @@ def plot_baryon_suppression(
     if nk != len(log10k):
         print("Bad Input (number of k)")
         return 0
-    if not (zlabels is None) and len(zlabels) != nz:
+    if zlabels is not None and (not _label_sequence(zlabels) or len(zlabels) != nz):
         print("Bad Input (number of zlabels)")
         return 0
 
@@ -3191,6 +3448,7 @@ def plot_baryon_suppression(
     )
 
     _, _, linewidths = _line_styles(None, None, linewidth, default_width=1.5)
+    skipped = 0
 
     # np.power works elementwise: one call turns the whole log10 grid
     # back into k values, no loop needed
@@ -3212,9 +3470,11 @@ def plot_baryon_suppression(
         for iz in range(nz):
             # S[iz] is row iz of the 2D array: this parameter value's
             # suppression at one redshift, over all k
+            wave, suppression, count = _finite_plot_data(k, S[iz])
+            skipped += count
             ax.plot(
-                k,
-                S[iz],
+                wave,
+                suppression,
                 color = curvecolor[x],
                 linewidth = lw,
                 linestyle = zstyles[iz % len(zstyles)],
@@ -3223,7 +3483,12 @@ def plot_baryon_suppression(
     # feedback acts over decades in k, so the x axis is logarithmic;
     # S is of order one, so the y axis stays linear
     ax.set_xscale('log')
-    ax.set_xlim([k[0], k[-1]])
+    positive = k[np.isfinite(k) & (0 < k)]
+    if not positive.size or skipped == len(sup)*nz*nk:
+        print("Bad Input (suppression: no finite values)")
+        plt.close(fig)
+        return 0
+    ax.set_xlim([positive[0], positive[-1]])
     if not (ylim is None):
         # set_ylim accepts any two-element sequence; list(...) turns
         # the (lo, hi) tuple into one
@@ -3270,7 +3535,9 @@ def plot_baryon_suppression(
 
     # warn=False: outside a notebook, showing a figure on a
     # non-interactive backend would otherwise warn
-    if not (show is None):
+    if not _curve_warning(fig, skipped):
+        return 0
+    if show:
         fig.show(warn=False)
     else:
         return (fig, ax)
