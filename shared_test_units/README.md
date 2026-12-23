@@ -3811,14 +3811,31 @@ the comparison that catches it.
 | A low-mass cutoff moves the prediction | Independently summed halo integrals | `test_covariance_halo.py` |
 | A low-mass cutoff moves the prediction | The low-mass extrapolation of the mass-weighted bias integral against a deeper finite integral | `test_wynn_cosmologies.py` |
 | A connected term has the wrong sign or units | Perturbative diagrams, exchanges of the two pairs and high-precision angular integrals | `test_covariance_perturbation.py` |
-| Off-diagonal correlations disappear | Footprint harmonics, background-density responses, mean subtraction and correlated redshift slices | `test_covariance_ssc.py` |
+| Off-diagonal correlations disappear | The C kernels of SSC, called directly through `ctypes` with synthetic arrays: the mask variance from footprint harmonics, the shell response with its mean-density subtraction, and the projection over correlated redshift slices. The Python assembly of `survey.py` is not called; the assembled-amplitude test below checks it | `test_covariance_ssc.py` |
 | Moving between real and Fourier space changes the row order | Dense sums, band rebinning on both axes, packed input and scale cuts applied to the same rows of each component | `test_covariance_survey.py` |
 | Repeating a call changes the answer | Ownership of input and returned arrays, nested interpolation nodes and results across thread counts | `test_covariance_wrappers.py` |
 | A command-line setting seems to be ignored | Explicit YAML overrides, independent grid controls, Gaussian choices, and rejection of unsupported physics and misspelled options | `test_command_line.py` |
 | A notebook helper or plot gives a wrong value | The covariance functions and plots of the covariance notebook against direct NumPy sums, analytic polynomials and explicit Wick contractions | `test_notebook_tools.py` |
 | The project's covariance adapter builds a wrong survey | The [project forecast check](../README.md#cov_forecast_check): layout lengths, refinement, components, threads, positivity and the saved archive | `test_forecast.py` |
-| A retained likelihood row lacks a covariance measurement | The project's likelihood mask, excluded galaxy–shear pairs and row identities | `test_fom_mask.py` |
+| A retained likelihood row lacks a covariance measurement | The project's likelihood mask, excluded galaxy–shear pairs and row identities; in LSST Y1 also the assembled-amplitude test below | `test_fom_mask.py` |
 | An apparently stable FoM hides a bad calculation | Permuted labels, wrong totals, indefinite covariances, incorrect marginalization and a change visible only after joint refinement | `test_fom_accuracy.py` |
+
+**The assembled amplitudes.** The rows of Table 12 check single terms.
+In LSST Y1, `test_fom_mask.py` also checks how
+`cosmolike_notebook_utils/covariance/survey.py` puts the terms together.
+[covariance_suites/assembled.py](covariance_suites/assembled.py) rebuilds
+the Gaussian, SSC and cNG matrices, their total and the signal from
+independently written sums, and compares them with the production
+calls:
+
+- in Fourier and real space, with $`\xi_-`$ rows in real space;
+- for SSC, with the shell response and its mean-density subtraction
+  written out in Python, as `survey.py` computes them.
+
+The spectra, the matter power and the halo moments still come from the
+compiled interface, so this test checks the assembly, not those inputs.
+A second test checks the area, the signal and the Gaussian matrix of
+the LSST Y1 Fourier forecast in the same way.
 
 ## Reading a run and resuming it <a name="cov_records"></a>
 
@@ -3849,6 +3866,19 @@ An interrupted run continues in its own folder. A step whose last line in
 step. The derivative and matrix steps reuse their saved work after
 checking the plan, the input hashes (dataset and mask included) and the
 contents of each saved matrix. A changed plan needs a fresh run.
+
+The plan also holds the hashes of the code behind the covariance:
+
+- in `cosmolike_notebook_utils/`, the Python files of `covariance/`,
+  and `__init__.py`, `camb_cosmology.py` and `fisher.py`;
+- `shared_test_units/covariance_fom_and_checks.py`;
+- the project's `covariance/` code, the Python helpers of its
+  `tests/covariance/` (not `conftest.py` or the `test_*.py` files) and
+  the Python and YAML files of its `likelihood/`;
+- the CAMB package that Python imports, with its version.
+
+A change to any of these files, even to a comment, therefore also needs
+a fresh run.
 
 **Step :one:**: Choose the project, the MPI ranks and the OpenMP threads
 of each rank.
@@ -4238,6 +4268,7 @@ python -m pytest shared_test_units/tests/test_*.py
 | [test_workers_and_distribution.py](tests/test_workers_and_distribution.py) | No test driver or script launches the Conda interpreter (`$CONDA_PREFIX/bin/python`) instead of the `.local` virtual environment's `python`. Thread settings in fresh Python processes and serial access to independent utilities. Complete timing records and collective root failures without model builds. Rank-sized EE2 timing labels and records without running the emulator. MPI job boundaries without constructing cosmological models. Order, completeness and setup ownership in the MPI accuracy checks. Per-node budgets, lens parameters, band centers and simultaneous allocations. Wrong worker placement, separate probe files on resume and failed builds. Worker launches preserving rank affinity and subprocess behavior. Subprocess creation kept in one place so new tests inherit rank affinity. |
 | [test_fisher_and_nonlimber.py](tests/test_fisher_and_nonlimber.py) | Bias-study MPI placement with small, deterministic model stand-ins. FAST-PT MPI assembly and record ownership with synthetic sweeps. Work distribution and numerical order of the MPI Fisher refinements. Fisher window handling under pytest and under `mpirun`. Joint settings, boundary points and split scores without a model. Reject incomplete or mismatched joint records before publication. Check that the final settings reach the joint step before Stage 4. |
 | [test_covariance_and_fourier.py](tests/test_covariance_and_fourier.py) | Covariance convergence records without evaluating a cosmological model. Profile selection, shared derivative inputs and saved forecast reports. Applied CAMB controls and transfer ranges. Paired noise and component substitutions with small covariances. Covariance forecasts with small analytic Gaussian models. |
+| [test_notebook_fisher_cache.py](tests/test_notebook_fisher_cache.py) | The Fisher and cache helpers of the notebooks, `cosmolike_notebook_utils/fisher.py` and `caches.py`. Inverse covariances with roundoff-level asymmetry, while a covariance still needs strict symmetry, and invalid symmetry tolerances. Ordered parameter names given as lists, NumPy arrays or iterators in the named Fisher and plot helpers. Numeric result keys of a saved cache, invalid or nonfinite keys that never write a cache, and key collisions that keep the earlier archive. |
 | [test_survey_pipeline.py](tests/test_survey_pipeline.py) | Independent project settings and missing declarations. Native block checks with small deterministic masked vectors. Live projection trials with a deterministic in-memory survey. Paired survey table arithmetic and score reconciliation without models. Survey accuracy decisions with fixed synthetic records and no model runs. Diagnostic control coverage and fixed-point scoring without model runs. The saved survey accuracy figure rendered from synthetic point records. Joint Fisher and prior draws without a likelihood evaluation. Independent grid decisions and fixed-CAMB native postprocessing trials. |
 
 **Step :four:**: To check native FFT lengths, run the standalone driver

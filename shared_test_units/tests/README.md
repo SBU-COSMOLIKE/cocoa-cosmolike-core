@@ -37,7 +37,7 @@ export OMP_NUM_THREADS=4 OMP_DYNAMIC=FALSE OMP_PROC_BIND=false OMP_PLACES=cores 
 cd external_modules/code/cosmolike_core
 ```
 
-**Step :four:** Run the six top-level test modules.
+**Step :four:** Run the seven top-level test modules.
 
 ```bash
 python -m pytest shared_test_units/tests/test_*.py
@@ -59,6 +59,7 @@ tests the stated behavior.
 | [test_workers_and_distribution.py](test_workers_and_distribution.py) | Worker launches, thread settings, MPI distribution and static launch guards in `shared_test_units/` | `test_complete_configuration_measurements` |
 | [test_fisher_and_nonlimber.py](test_fisher_and_nonlimber.py) | Fisher point distribution, priors and non-Limber decisions in `shared_test_units/` | `test_fisher_point_assignments` |
 | [test_covariance_and_fourier.py](test_covariance_and_fourier.py) | Covariance and Fourier forecast controls, records and matrix checks in `shared_test_units/` | `test_explicit_accuracy_receipt_comes_from_camb_results` |
+| [test_notebook_fisher_cache.py](test_notebook_fisher_cache.py) | Fisher helpers and result caches in `cosmolike_notebook_utils/`: inverse-covariance symmetry, ordered parameter names and numeric cache keys | `test_zero_explicit_tolerance` |
 | [test_survey_pipeline.py](test_survey_pipeline.py) | Survey point selection, accuracy decisions, figures and diagnostics in `shared_test_units/` | `test_nonlinear_tolerances_are_preserved` |
 | [native_3pcf.py](native_3pcf.py) | Shared adapter for selected three-point extensions and project input helpers | imported by native checks |
 

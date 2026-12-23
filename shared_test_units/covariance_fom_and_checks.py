@@ -677,7 +677,15 @@ def instantiate(
 # sums, matrix properties, dimensions and saved metadata. They do not vary
 # cosmology or nuisance parameters, so they say nothing about cache behavior
 # under parameter changes, and nothing about integration convergence.
-# Independent component references live in the LSST covariance tests.
+#
+# The independent values are in other tests:
+#   - the component tests in each project's tests/covariance/ compare single
+#     terms with independent answers, most from covariance_suites/reference.py
+#     (shared README, Table 12); test_covariance_ssc.py calls the C SSC
+#     kernels directly, not the Python assembly of survey.py;
+#   - in LSST Y1, tests/covariance/test_fom_mask.py rebuilds the assembled
+#     Gaussian, SSC and cNG matrices and the signal in both spaces from
+#     independently written sums (covariance_suites/assembled.py).
 
 
 def check_project_forecast(interface, survey, expected_sizes, directory):
