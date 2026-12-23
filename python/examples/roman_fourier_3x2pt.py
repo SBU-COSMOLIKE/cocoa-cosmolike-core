@@ -1,4 +1,11 @@
-"""Roman-like Fourier 3x2pt with predictions at the MCMC multipole centers."""
+"""Roman-like Fourier 3x2pt with predictions at the MCMC multipole centers.
+
+Run from the repository root:
+
+    python python/examples/roman_fourier_3x2pt.py --threads 4 --output roman.npz
+
+Add --plots DIRECTORY to draw the figures; --help lists every option.
+"""
 
 import cosmolike_core as cl
 
@@ -11,7 +18,13 @@ from _optical import (
 
 
 def survey_inputs():
-    """Define the analytic sample, bias and measured lens-source pairs."""
+    """Define the analytic sample, bias and measured lens-source pairs.
+
+    Returns:
+      (survey, excluded): the Roman survey dictionary of roman_survey
+      (_optical.py), with eight linear biases, and the (lens, source) pairs,
+      counted from 0, left out of the measured gE rows.
+    """
     nz = roman_sample(
         z0=0.144,
         alpha=0.682,

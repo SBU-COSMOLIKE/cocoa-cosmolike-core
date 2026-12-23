@@ -1,6 +1,12 @@
 """Standalone CosmoLike calculations for Python and notebooks.
 
-The :data:`raw` extension uses one active, process-global cosmology,
+The package runs the native CosmoLike kernels of Cocoa without a Cocoa
+project, Cobaya or start_cocoa.sh. The user supplies the cosmology, the
+redshift samples and the numerical settings. The native code returns
+spectra, correlation functions, analytic covariances and three-point
+statistics as numpy arrays.
+
+The raw extension uses one active, process-global cosmology,
 redshift configuration, nuisance model and numerical settings for its
 two-point, halo and analytic covariance calculations. Initialize the
 state before evaluating these quantities and complete one configuration
@@ -12,6 +18,9 @@ The three-point PhysicsModel and ProjectionGrid objects in
 raw.threepcf own their physical tables and are independent of subsequent
 changes to the active cosmology. Build a new model when its physical
 inputs change. Reusable transform plans own their FFT scratch.
+
+The worked examples are scripts in python/examples/ of the source
+repository. They run from a checkout and are not part of the wheel.
 """
 
 import os
@@ -54,9 +63,12 @@ raw = _load_extension()
 from . import analytic_nz
 from ._state import _current_requested_threads, initialize, set_omp_threads
 
-# Python checks sys.modules before loading a module. The two public names
-# below refer to the same objects as the Cocoa helpers. These aliases do
-# not register every nested module under both names.
+# Python checks sys.modules before loading a module. These two entries
+# make "import cosmolike_core.covariance" (and .fisher) return the module
+# objects of cosmolike_notebook_utils, with no second copy. Only these two
+# names are registered: a nested module imported through them, such as
+# cosmolike_core.covariance.kernels, loads as a separate copy. Import a
+# nested module from cosmolike_notebook_utils instead.
 sys.modules[f"{__name__}.covariance"] = covariance
 sys.modules[f"{__name__}.fisher"] = fisher
 

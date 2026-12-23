@@ -1,4 +1,23 @@
-"""Shared physics and scale cuts for the two synthetic DES Y6-like cluster examples."""
+"""Shared physics and scale cuts for the two synthetic DES Y6-like cluster examples.
+
+The mean and the covariance are separate models:
+  - the mean uses massive neutrinos (mnu = 0.06 eV), volume-only cluster
+    kernels, the DES Y6 scale-dependent selection correction, and galaxy
+    and cluster magnification;
+  - the joint halo covariance uses massless neutrinos, cluster kernels
+    weighted by the halo abundance, no selection correction and no
+    magnification. The archive lists these omissions in
+    omitted_covariance_terms.
+
+Field IDs. The native forecast numbers the fields as [galaxies, clusters,
+sources]: the 6 lens bins, then the 3 x 4 cluster categories (category =
+redshift_bin * 4 + richness_bin), then the 4 source bins. Each layout row
+is (kind, field A, field B) with a kind code KIND_* below.
+
+Run a script from the repository root, for example:
+
+    python python/examples/des_y3_4x2pt_n.py --threads 4 --output des_4x2pt.npz
+"""
 
 from dataclasses import asdict, dataclass, replace
 from numbers import Integral, Real
@@ -17,7 +36,8 @@ from cosmolike_notebook_utils.covariance.forecast_cluster import (
 from _common import covariance_camb_parameters, mcmc_camb_parameters
 
 
-# DES cluster synthetic Y6-like likelihood fiducial and survey parameters.
+# DES cluster synthetic Y6-like likelihood fiducial and survey parameters
+# (H0 in km/s/Mpc, mnu in eV, As_1e9 = 10^9 A_s).
 MEAN_COSMOLOGY = dict(
     omegam=0.3,
     omegab=0.048,
@@ -28,15 +48,22 @@ MEAN_COSMOLOGY = dict(
     w=-1.0,
     wa=0.0,
 )
-# The joint halo covariance currently supports massless neutrinos only.
+# The joint halo covariance accepts massless neutrinos only: the same
+# point with mnu = 0.
 COVARIANCE_COSMOLOGY = dict(MEAN_COSMOLOGY, mnu=0.0)
 
+# Survey area in square degrees; 20 logarithmic angular bins from 2.5 to
+# 250 arcminutes.
 AREA_DEG2 = 4143.0
 THETA_EDGES = np.geomspace(
     2.5,
     250.0,
     21,
 )  # arcminutes
+# Photometric redshift edges of the six lens bins and the three cluster
+# redshift bins, and the edges of the four richness bins (lambda, the
+# observed number of member galaxies). MATCHED_LENS is the lens bin paired
+# with each cluster redshift bin in w_cg; CL+GC keeps w_gg only in these.
 LENS_EDGES = np.array([
     0.2,
     0.4,
@@ -64,6 +91,7 @@ MATCHED_LENS = np.array([
     1,
     2,
 ])
+# Galaxy densities per square arcminute of each lens and source bin.
 LENS_DENSITY = np.array([
     0.1380,
     0.1016,
@@ -78,7 +106,12 @@ SOURCE_DENSITY = np.array([
     2.1518,
     2.11845,
 ])
+# 0.384666 is the dispersion of both ellipticity components together;
+# dividing by sqrt(2) gives the value per component, about 0.272.
 SIGMA_E = np.full(4, 0.384666/np.sqrt(2.0))  # per ellipticity component
+# Linear bias and magnification-bias coefficient of each lens bin, and the
+# fiducial photo-z shifts of each lens and source bin. The covariance
+# keeps the shifts but sets the magnification to zero.
 GALAXY_BIAS = np.array([
     1.42,
     1.66,
@@ -111,6 +144,13 @@ SOURCE_SHIFT = np.array([
 ])
 # Lognormal MOR parameters in order ln(lambda0), mass slope, scatter,
 # redshift slope. Selection parameters are b_s1, b_s2, r0 [Mpc/h], b_sz.
+# The mean richness of a halo of mass M at redshift z is
+#   <ln lambda> = ln(lambda0) + slope ln(M/M_piv) + z_slope ln((1+z)/1.45)
+# with the native pivot M_piv = 5e14 Msun/h; the scatter adds to the
+# Poisson term in quadrature. The DES Y6 selection correction multiplies
+# each cluster leg of the w_cg and w_cc mean by
+#   b_s1 + b_s2 exp(-theta chi(zbar)/r0),
+# and b_sz, the power of (1+zbar)/1.45, is zero here.
 MASS_OBSERVABLE = np.array([
     4.26,
     0.943,
@@ -125,7 +165,7 @@ SELECTION = np.array([
 ])
 
 # DES Y6 angular cuts in arcminutes, per unordered source pair
-# (0,0), (0,1), ... (3,3), from the project's "8_6_0.5" cut table.
+# (0,0), (0,1), ... (3,3), from the cut table of the des_cluster project.
 XIP_MIN = np.array([
     2.9697,
     4.7066,
@@ -150,6 +190,9 @@ XIM_MIN = np.array([
     148.8366,
     118.2251,
 ])
+# Kind codes, the first column of each layout row: xi+, xi-, tangential
+# shear (galaxy-galaxy lensing or cluster lensing) and clustering (w_gg,
+# w_cg or w_cc). The field IDs of the row tell the probes of a kind apart.
 KIND_XI_PLUS = 0
 KIND_XI_MINUS = 1
 KIND_GAMMA_T = 2
@@ -157,7 +200,20 @@ KIND_CLUSTERING = 3
 
 
 def analytic_catalogs():
-    """Build galaxy n(z) and the absolute cluster assignment probabilities."""
+    """Build galaxy n(z) and the absolute cluster assignment probabilities.
+
+    Returns:
+      (lens, source, cluster):
+        lens    = array [618, 7]: true redshift, then six normalized lens
+                  n(z) selected with the photometric edges LENS_EDGES;
+        source  = array [618, 5]: true redshift, then four normalized source
+                  n(z) with equal galaxy counts;
+        cluster = array [1142, 4]: true redshift from 0.15 to 0.7205, then
+                  the probability that a cluster at that redshift is
+                  observed in each of the three cluster redshift bins. These
+                  columns are not normalized: the counts depend on them.
+      Every redshift column holds sample positions (zmid_convention 1).
+    """
     # The smallest true redshift must exceed the magnitude of the negative
     # fiducial source shift so each shifted distribution is zero at z=0.
     # The covariance's lensing-efficiency integral requires this endpoint.
@@ -191,10 +247,16 @@ def analytic_catalogs():
         0.721,
         0.0005,
     )
+    # [:, None] makes a column, so each array below has shape
+    # [n_redshift, n_cluster_bin]: true redshift by observed bin.
     lower_edges, upper_edges = CLUSTER_EDGES[:-1], CLUSTER_EDGES[1:]
     sigma = 0.006*(1 + cluster_redshifts[:, None])
     left = (lower_edges - cluster_redshifts[:, None])/sigma
     right = (upper_edges - cluster_redshifts[:, None])/sigma
+    # The probability is Phi(right) - Phi(left), with ndtr the Gaussian
+    # cumulative distribution Phi. Below a bin (left > 0) both values are
+    # close to 1 and the difference loses its digits; the equal form
+    # Phi(-left) - Phi(-right) subtracts two small upper tails instead.
     phi = np.where(
         0 < left,
         ndtr(-left) - ndtr(-right),
@@ -356,6 +418,10 @@ def prepare_catalogs(
         area=AREA_DEG2,
         sigma_e=float(SIGMA_E[0]),
     )
+    # The covariance always installs all six probes, because both scripts
+    # project the same joint covariance. galaxy_bias_evolution is the code
+    # of the b3 slot of init_bias below: 1 derives b3 = b1 - 1 for the
+    # mean, 0 reads the per-bin zeros.
     if covariance:
         probes = "6x2pt_N"
         use_limber = 1
@@ -373,7 +439,8 @@ def prepare_catalogs(
 
     # The analytic tables contain sample positions (Z_MID). The likelihood
     # files store left edges (Z_LOW), which locate the sample at a half-cell
-    # offset. Both models use cubic interpolation.
+    # offset. Both models use cubic interpolation (interpolation_type 0)
+    # of the sample points, without the histogram and Akima reader.
     raw.init_photoz_histogram_akima(enabled=0)
     raw.init_photoz_conventions(interpolation_type=0, zmid_convention=1)
     raw.init_lens_sample_size(Ntomo=len(LENS_DENSITY))
@@ -383,6 +450,10 @@ def prepare_catalogs(
     raw.init_ntomo_powerspectra()
     raw.init_adopt_limber_gg(adopt_limber_gg=use_limber)
     raw.init_adopt_limber_gs(adopt_limber_gs=1)
+    # Perturbative galaxy bias (no HOD galaxy power) and no halo-model
+    # alignment term. NLA with one power law in redshift, evaluated with
+    # the C FAST-PT. Bias codes: b1, b2, bs2, b3 and magnification bias,
+    # 0 reading one value per lens bin.
     raw.init_include_HOD_GX(include_HOD_GX=0)
     raw.init_include_halo_IA(include_halo_IA=0)
     raw.init_IA(
@@ -438,6 +509,13 @@ def finish_catalogs(
     # The mean uses the DES volume-only window, scale-dependent selection
     # correction and magnification. The joint covariance uses abundance-
     # weighted windows with zero selection and magnification.
+    # Native codes of init_cluster_model:
+    #   - mor_model 0: the lognormal mass-observable relation;
+    #   - kernel_mode 0 volume only, 1 abundance weighted (int(True) = 1);
+    #   - selection_model 0 none, 2 the DES Y6 correction of SELECTION;
+    #   - ytransform 1: cluster lensing as the localized Y statistic;
+    #   - include_ia 1: intrinsic shapes in the two-halo cluster lensing,
+    #     with the optical NLA amplitude A1 (0 leaves them out);
     if covariance:
         selection_model = 0
         include_ia = 0
@@ -454,6 +532,11 @@ def finish_catalogs(
         include_ia=include_ia,
         magnification=cluster_magnification,
     )
+    # hmf_alpha_mode 0 fixes the amplitude of the Tinker et al. (2010) mass
+    # function at 0.368, as in the DES cluster analyses. Each slice of edges
+    # is copied (.copy()), so the native calls receive owned contiguous
+    # arrays rather than views of the module constants. The cluster table
+    # holds sample positions (zmid_convention 1).
     raw.init_cluster_hmf_alpha_mode(hmf_alpha_mode=0)
     raw.init_cluster_richness_bins(lambda_min=RICHNESS_EDGES[:-1].copy(),
                                    lambda_max=RICHNESS_EDGES[1:].copy())
@@ -508,7 +591,40 @@ def native_signal(
     layout,  # common observable row order
     n_probes,  # four or six two-point probes
 ):
-    """Read the same native real-space observables as the MCMC likelihood."""
+    """Read the same native real-space observables as the MCMC likelihood.
+
+    Each layout row is filled from the native wrapper of its probe, found
+    from the kind code and the two field IDs. The counts go to the count
+    positions. With four probes the shear and galaxy-shear rows stay zero;
+    package_archive removes them.
+
+    Arguments:
+      layout   = dictionary of build_observable_layout.
+      n_probes = 4 or 6.
+
+    Returns:
+      Array [n_data], n_data = n_row x 20 angles + 12 counts: the mean in
+      the layout order. Correlations are dimensionless; Y_cs is the
+      localized cluster lensing; counts are absolute expected numbers.
+
+    shape flow:
+      w_gg_tomo  [n_theta, n_lens, n_lens]            -> lens autos
+      w_cg_tomo  [n_theta, n_richness, n_cluster_z, n_lens]
+                 x selection [n_cluster_z, n_theta]
+      w_cc_tomo  [n_theta, n_richness, n_richness, n_cluster_z]
+                 x selection^2
+      w_sigma_cluster_tomo [n_theta, n_richness, n_cluster_z, n_source]
+      xi_pm_tomo, w_gammat_tomo (six probes only)
+      N_cluster_tomo [n_richness, n_cluster_z] -> transposed and flattened
+          to [n_cluster_z * n_richness], richness fastest
+
+    legend: n_theta = 20 angular bins, n_lens = 6, n_source = 4,
+            n_cluster_z = 3 cluster redshift bins, n_richness = 4.
+
+    Raises:
+      ValueError for n_probes other than 4 or 6, a field ID outside the
+      catalog, a cluster pair across redshift bins or an unknown row.
+    """
     if n_probes not in (4, 6):
         raise ValueError(f"n_probes={n_probes!r} must be 4 or 6")
     raw = cl.raw
@@ -602,14 +718,35 @@ def native_signal(
                 f"Unexpected forecast row {(kind, first_field, second_field)}. "
                 "Rebuild the layout with the same lens and source bins."
             )
+    # N_cluster_tomo is [richness, cluster redshift]. The transpose makes it
+    # [cluster redshift, richness], and ravel lists it row by row, so entry
+    # redshift_bin * 4 + richness_bin matches the cluster category order.
     signal[layout["count_positions"]] = raw.N_cluster_tomo().T.ravel()
     return signal
 
 
 def forecast_settings(cluster):
-    """Use the independent production covariance resolution and halo model."""
+    """Use the independent production covariance resolution and halo model.
+
+    Arguments:
+      cluster = cluster selection table [1142, 4] of analytic_catalogs.
+
+    Returns:
+      The settings dictionary of the cluster compute_forecast: the
+      resolution of cov.covariance_accuracy, the massless covariance
+      cosmology, the area, the noise inputs (densities per square arcminute
+      and shape dispersion per component), the lens bias, the angular edges
+      in arcminutes, the radial panels a_edges, the halo-mass edges, the
+      Gaussian model (non-Limber, with redshift-space distortions, no
+      intrinsic alignment), the matched lens bins, no excluded galaxy-shear
+      pair, the cluster halo-mass range (ln M for M from 1e12 to 1e16
+      Msun/h), and the localized Y statistic for cluster lensing.
+    """
     # Integrate each radial panel separately. Place boundaries at the
     # cluster bin edges and support edges to resolve the narrow selection.
+    # support marks redshifts with a positive selection in any bin; [[0, -1]]
+    # takes its first and last redshift. np.r_ joins the numbers and arrays
+    # into one array, and [::-1] orders the panels from high to low z.
     support = np.any(0 < cluster[:, 1:], axis=1)
     survey_edges = cluster[support, 0][[0, -1]]
     z_panels = np.sort(np.r_[1e-5, 0.1, survey_edges, CLUSTER_EDGES,
@@ -634,20 +771,48 @@ def forecast_settings(cluster):
 
 
 def mean_redshift(table):
-    """Mean true redshift of each galaxy distribution on the uniform grid."""
+    """Mean true redshift of each galaxy distribution on the uniform grid.
+
+    On a uniform grid the integral ratio int z n(z) dz / int n(z) dz
+    reduces to a ratio of sums, so the grid spacing cancels.
+
+    Arguments:
+      table = array [n_z, n_bin + 1]: redshift, then one n(z) per bin.
+
+    Returns:
+      Array [n_bin] of mean redshifts.
+    """
     redshifts, density = table[:, 0], table[:, 1:]
     return (redshifts[:, None]*density).sum(axis=0)/density.sum(axis=0)
 
 
 def mask_geometry(redshifts):
-    """DES mask-generator fiducial geometry, with lengths in Mpc/h."""
+    """DES mask-generator fiducial geometry, with lengths in Mpc/h.
+
+    The scale cuts are a fixed analysis choice. The DES mask generator
+    computes them once in a flat model with matter, photons and a
+    cosmological constant at the fiducial point. This function repeats
+    that calculation instead of calling CAMB or CosmoLike, so the cuts
+    stay the same whatever cosmology the model is evaluated at.
+
+    Arguments:
+      redshifts = array of nonnegative redshifts.
+
+    Returns:
+      (chi, E): the comoving distance in Mpc/h and the dimensionless
+      expansion rate E(z) = H(z)/H0, each with the shape of redshifts.
+    """
     omega_m = MEAN_COSMOLOGY["omegam"]
+    # Photon density today, Omega_gamma h^2 = 2.473e-5.
     omega_gamma = 2.473e-5/(MEAN_COSMOLOGY["H0"]/100)**2
 
     def hubble(redshift_grid):
+        """E(z) of the flat model; the cosmological constant fills the rest."""
         return np.sqrt(omega_m*(1+redshift_grid)**3 + omega_gamma*(1+redshift_grid)**4 +
                        1-omega_m-omega_gamma)
 
+    # chi(z) = (c/H0) int_0^z dz'/E(z'), with c/H0 = 2997.92458 Mpc/h, by
+    # the trapezoid rule on 20001 points; initial=0 makes chi(0) = 0.
     zfine = np.linspace(
         0.,
         np.max(redshifts),
@@ -671,7 +836,39 @@ def scale_mask(
     source,  # source redshift samples
     cluster,  # cluster selection samples
 ):
-    """Label all entries and apply the Y6 likelihood's physical scale cuts."""
+    """Label all entries and apply the Y6 likelihood's physical scale cuts.
+
+    Most cuts convert an angle to a comoving separation, chi(zbar) theta,
+    at the mean redshift zbar of the sample. An entry is kept when
+      - xi+ and xi-: theta exceeds the angle of XIP_MIN or XIM_MIN for its
+        source pair;
+      - galaxy-galaxy lensing: chi theta > 6 Mpc/h at the lens bin;
+      - w_gg and w_cg: chi theta > 8 Mpc/h at the lens or cluster bin;
+      - w_cc: chi theta > 16 Mpc/h at the cluster bin;
+      - cluster lensing Y_cs: the source bin lies behind the cluster bin
+        (mean source redshift above its upper edge) and chi theta > 2
+        Mpc/h; the last angle, where Y is zero by construction, is always
+        removed;
+      - counts: always.
+    The cluster mean redshift weights the selection by the comoving volume,
+    chi^2/E(z) per unit redshift.
+
+    Arguments:
+      layout  = dictionary of build_observable_layout.
+      lens    = lens n(z) table [618, 7].
+      source  = source n(z) table [618, 5].
+      cluster = cluster selection table [1142, 4].
+
+    Returns:
+      (mask, probe, coordinate, bins), one entry per data-vector element:
+        mask       = boolean [n_data]; True keeps the entry;
+        probe      = names [n_data]: xi_plus, xi_minus, gamma_t_gs, w_gg,
+                     w_cg, w_cc, Y_cs or N;
+        coordinate = area-weighted angular bin centers in arcminutes, 0 for
+                     counts;
+        bins       = int [n_data, 2]: the two global field IDs; a count has
+                     its cluster field ID and -1.
+    """
     lens_count = lens.shape[1]-1
     source_count = source.shape[1]-1
     richness_count = len(RICHNESS_EDGES)-1
@@ -690,6 +887,7 @@ def scale_mask(
     lens_distance, _ = mask_geometry(lens_mean_z)
     cluster_distance, _ = mask_geometry(cluster_mean_z)
     # Use the area-weighted theta centers of DES real-space measurements.
+    # pi/10800 = pi/(180 x 60) converts arcminutes to radians.
     lo, hi = THETA_EDGES[:-1], THETA_EDGES[1:]
     theta = (2/3)*(hi**3 - lo**3)/(hi**2 - lo**2)
     theta_rad = theta*np.pi/10800
@@ -709,6 +907,8 @@ def scale_mask(
     )
     angle_count = len(theta)
     positions = layout["two_point_positions"].reshape(-1, angle_count)
+    # Map each source pair (i, j), i <= j, to its position in XIP_MIN and
+    # XIM_MIN; np.triu_indices lists the pairs in that order.
     source_first, source_second = np.triu_indices(source_count)
     pair_index = {}
     for index, (first, second) in enumerate(zip(source_first, source_second)):
@@ -716,7 +916,7 @@ def scale_mask(
     # Convert an angular separation to a comoving length with chi*theta.
     # The lengths 6, 8, 16 and 2 below are all in Mpc/h.
     # Native forecast field IDs are [galaxies, clusters, sources].
-    # Cluster category ID is redshift_bin * nr + richness_bin.
+    # Cluster category ID is redshift_bin * richness_count + richness_bin.
     for (kind, first_field, second_field), indices in zip(
         layout["rows"],
         positions,
@@ -772,7 +972,19 @@ def build_observable_layout(
     lens,  # lens redshift samples
     source,  # source redshift samples
 ):
-    """Build the common row order for the mean and covariance."""
+    """Build the common row order for the mean and covariance.
+
+    Arguments:
+      lens   = lens n(z) table [618, 7]; its columns set the lens count.
+      source = source n(z) table [618, 5]; its columns set the source count.
+
+    Returns:
+      The observable_layout dictionary of cosmolike_notebook_utils: rows
+      int32 [n_row, 3] (kind, field A, field B), two_point_positions
+      [n_row x 20], the positions of the 12 counts and of the cluster
+      lensing rows. Positions refer to the full data vector, counts
+      included.
+    """
     lens_count = lens.shape[1]-1
     source_count = source.shape[1]-1
     richness_count = len(RICHNESS_EDGES)-1
@@ -858,6 +1070,8 @@ def covariance_observables(
     )
     for key in ("rows", "two_point_positions", "count_positions"):
         np.testing.assert_array_equal(layout[key], joint[key])
+    # valid_indices leaves out the last angle of each Y row, where Y and its
+    # variance are zero; a kept entry there would make the matrix singular.
     valid = np.zeros(len(mask), dtype=bool)
     valid[joint["valid_indices"]] = True
     if np.any(mask & ~valid):
@@ -894,6 +1108,9 @@ def package_archive(
 
     # CL+GC retains the three matched lens bins for w_gg. CL+3x2pt uses all
     # six lens bins and both optical shear observables.
+    # slice(None) is the index [:] and np.s_[:, :] the index [:, :]: with
+    # six probes every row and both matrix axes are kept. np.ix_ selects
+    # the same rows on both axes.
     selected = slice(None)
     covariance_slice = np.s_[:, :]
     if 4 == n_probes:

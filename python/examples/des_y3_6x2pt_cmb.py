@@ -5,7 +5,7 @@ clustering in real space. Galaxy-CMB convergence and shear-CMB convergence
 are also in real space. CMB convergence auto-power is measured in Fourier
 bands. All catalog redshift distributions and CMB reconstruction noise
 are synthetic. The tomographic bin counts, angular binning and scale
-cuts match the DES Y3 × Planck PR4 baseline. The number densities are
+cuts match the DES Y3 x Planck PR4 baseline. The number densities are
 rounded DES Y3 values. The CMB pixel window and bandpower response
 are synthetic approximations with the project's multipole support.
 
@@ -24,6 +24,26 @@ The MCMC angular mean uses the native LMAX=75000 tables. The covariance
 uses integer multipoles from 2 through 100000 and independent CMB factors
 (2, 2, 4). The synthetic CMB noise uses no measured map or covariance.
 The scale-cut covariance is the matrix intended for inversion.
+
+compute() runs redshift_distributions and initialize_model, then the four
+numbered stages of its body:
+  1. the measurement operators: bin-averaged real-space operators, the
+     CMB pixel and beam windows and band operator (cmb_windows), and the
+     filtered cross-correlation operators (cmb_operators);
+  2. signal_prediction: the mean of all seven probes;
+  3. the covariance spectra (optical_spectra, cmb_spectra and
+     joint_spectra) at the covariance accuracy;
+  4. the covariance: the native optical Gaussian block, then every block
+     with a CMB observable (joint_covariance).
+scale_cuts then labels each entry and applies the cuts. Field IDs count
+the 6 lens bins, then the 4 source bins, then the CMB convergence kappa
+(CMB_FIELD = 10).
+
+Run from the repository root:
+
+    python python/examples/des_y3_6x2pt_cmb.py --threads 4 --output des_cmb.npz
+
+Add --plots DIRECTORY to draw the figures; --help lists every option.
 """
 
 import numpy as np
@@ -46,6 +66,24 @@ from _common import (
 
 
 raw = cl.raw
+# The survey: 6 lens and 4 source bins over 4143 square degrees, linear
+# bias and magnification-bias coefficient per lens bin, NLA [amplitude,
+# redshift slope], and 30 logarithmic angular bins from 0.25 to 250
+# arcminutes.
+#   - SIGNAL_LMAX: largest multipole of the native tables of the mean;
+#   - COVARIANCE_ELL_MAX: the covariance sums the integer multipoles from
+#     2 to this value;
+#   - COVARIANCE_NQUAD: quadrature nodes of the bin average of each
+#     real-space operator.
+# The CMB measurement:
+#   - CMB_CROSS_ELL_MIN, CMB_CROSS_ELL_MAX: multipoles kept in the filtered
+#     map of the two cross-correlations;
+#   - CMB_ELL_MIN, CMB_ELL_MAX: the multipole grid of the CMB blocks;
+#   - CMB_NSIDE: HEALPix resolution of the pixel window;
+#   - CMB_BAND_FIRST, CMB_BAND_LAST: the nine PR4 bands of the kappa auto
+#     power, from 8 to 400;
+#   - CMB_FWHM_ARCMIN: full width at half maximum of the Gaussian beam;
+#   - CMB_FIELD: the field ID of kappa, after the lens and source bins.
 NLENS = 6
 NSOURCE = 4
 AREA_DEG2 = 4143.0
@@ -106,7 +144,14 @@ CMB_FIELD = NLENS + NSOURCE
 
 
 def redshift_distributions():
-    """Generate true-redshift densities from analytic photometric samples."""
+    """Generate true-redshift densities from analytic photometric samples.
+
+    Returns:
+      (lens_nz, source_nz): arrays [700, 7] and [700, 5], redshift at each
+      sample point, then one normalized n(z) per bin. The lenses use the
+      photometric edges of the six MagLim bins; the sources have equal
+      counts.
+    """
     z = np.linspace(
         0.005,
         3.5,
@@ -183,6 +228,10 @@ def initialize_model(
     raw.set_source_sample(nofz=source_nz)
     raw.init_ntomo_powerspectra()
 
+    # NLA (ia_model 0) with one power law in redshift (ia_redshift_evolution
+    # 3) and the C FAST-PT (ia_code 0). Bias codes, in the order b1, b2,
+    # bs2, b3 and magnification bias: 0 reads one value per lens bin and 1
+    # in the b3 slot derives b3 = b1 - 1.
     raw.init_IA(
         ia_model=0,
         ia_redshift_evolution=3,
@@ -212,7 +261,7 @@ def initialize_model(
         B3nl=zero,
         BK=zero,
     )
-    # The analytic catalogs define our fiducial calibration and redshift
+    # The analytic catalogs define the fiducial calibration and redshift
     # distributions, and the example sets these nuisance shifts to zero.
     raw.set_nuisance_clustering_photoz(bias=zero, stretch=np.ones(NLENS))
     raw.set_nuisance_shear_photoz(bias=np.zeros(NSOURCE))
@@ -220,10 +269,24 @@ def initialize_model(
 
 
 def optical_spectra(ell):
-    """Return every optical field pair, including unmeasured lens crosses."""
+    """Return every optical field pair, including unmeasured lens crosses.
+
+    Arguments:
+      ell = float array [n_ell] of multipoles >= 2.
+
+    Returns:
+      Array [n_ell, 10, 10] of dimensionless spectra between the 10
+      optical fields (lens bins first, then source bins), symmetric in the
+      two field indices, with the extra factor of observed_spectra on each
+      source leg.
+
+    Side effects:
+      Registers every lens cross pair with the native library.
+    """
     # The measured vector contains lens autos only. Wick contractions
     # nonetheless require all lens crosses. Evaluate those with the native
     # FKEM/Limber hybrid, which includes magnification and RSD.
+    # The native call takes the lens pairs i < j flattened: i, j, i, j, ...
     cross_pairs = []
     for first in range(NLENS):
         for second in range(first + 1, NLENS):
@@ -260,11 +323,21 @@ def optical_spectra(ell):
 
 
 def cmb_spectra(ell):
-    """Read the native CMB convergence spectra (no map filters yet)."""
+    """Read the native CMB convergence spectra, before the map filters.
+
+    Arguments:
+      ell = float array [n_ell] of multipoles >= 2.
+
+    Returns:
+      (gk, ks, kk): Limber spectra [n_ell, 6] of galaxy-kappa, [n_ell, 4]
+      of kappa-shear and [n_ell] of the kappa auto power, dimensionless.
+    """
     gk = raw.C_gk_tomo_limber(ell)
     ks = raw.C_ks_tomo_limber(ell)
     kk = np.asarray(raw.C_kk_limber(ell)).reshape(-1)
-    # Same conversion as observed_spectra, on the single shear leg of ks.
+    # Same conversion as observed_spectra, on the single shear leg of ks:
+    # one factor R = sqrt((ell-1)(ell+2)/(ell(ell+1))), the extra factor
+    # that the core's real-space kernels contain per source leg.
     source_factor = np.sqrt((ell-1)*(ell+2)/(ell*(ell+1)))
     return gk, ks*source_factor[:, None], kk
 
@@ -273,7 +346,15 @@ def joint_spectra(
     ell,                    # multipoles on the CMB grid
     optical,                # optical spectra by multipole and field pair
 ):
-    """Pack the CMB and optical spectra into a single symmetric field matrix."""
+    """Pack the CMB and optical spectra into a single symmetric field matrix.
+
+    Arguments:
+      ell     = float array [n_ell] of the CMB multipole grid.
+      optical = array [n_ell, 10, 10] of optical_spectra on the same grid.
+
+    Returns:
+      Array [n_ell, 11, 11]: the optical block, then kappa as field 10.
+    """
     (
         gk,
         ks,
@@ -290,7 +371,14 @@ def joint_spectra(
 
 
 def cmb_reconstruction_noise(ell):
-    """Illustrative convergence noise power, dimensionless C_ell units."""
+    """Illustrative convergence noise power, dimensionless C_ell units.
+
+    Arguments:
+      ell = float array of multipoles > 0.
+
+    Returns:
+      N_ell^kk with the shape of ell.
+    """
     # A broad minimum on intermediate scales and rising noise at high ell.
     # This analytic curve stands in for a reconstructed map's N_ell^kk.
     return 1.5e-7 * ((ell/100.0)**(-0.25) + (ell/750.0)**2)
@@ -310,7 +398,14 @@ NAMES = np.array([
 
 
 def measured_pairs():
-    """Keep all three sets of cross-correlations with the optical survey."""
+    """Keep all three sets of cross-correlations with the optical survey.
+
+    Returns:
+      (optical, rows): the optical rows of observable_rows and the rows of
+      all seven probes, int32 [n_row, 3] (kind, field A, field B). Kinds
+      index NAMES: 4 galaxy-kappa, 5 kappa-shear, 6 kappa-kappa. The rows
+      add one gk row per lens bin, one ks row per source bin and one kk.
+    """
     # Field IDs first count lens bins, then source bins, then kappa.
     optical = cov.observable_rows(nlens=NLENS, nsource=NSOURCE)
     gk = [(4, lens, CMB_FIELD) for lens in range(NLENS)]
@@ -323,11 +418,23 @@ def scale_cuts(
     rows,                   # observable code and two field IDs per row
     band_centers,           # mode-weighted CMB multipoles
 ):
-    """Assign a physical scale and a pair of catalog bins to each entry."""
+    """Assign a physical scale and a pair of catalog bins to each entry.
+
+    Arguments:
+      rows         = int32 [n_row, 3] of measured_pairs; the last row is kk.
+      band_centers = float [9] mode-weighted centers of the kk bands.
+
+    Returns:
+      Dictionary with one entry per measurement: probe (NAMES), bins
+      [n_data, 2] (local lens or source bins, -1 for kappa), mask (True
+      keeps the entry; every kk band is kept), theta_arcmin (NaN for the
+      bands) and ell (NaN for the angular entries).
+    """
     theta = np.asarray(raw.get_binning_real_space()).reshape(-1)
     # The zero-based first retained angular bin per lens bin reproduces
-    # DESY3xPlanckR4_6x2pt_Maglim_baseline_archive.mask exactly.
-    # A first bin of 30 removes the entire lens bin.
+    # the mask of the DES Y3 x Planck PR4 6x2pt MagLim baseline exactly.
+    # A first bin of 30 removes the entire lens bin. Kappa-shear keeps the
+    # bins from 18, and xi+ and xi- the bins from 10.
     galaxy_cuts = {
         "gamma_t": [
             20,
@@ -363,6 +470,8 @@ def scale_cuts(
             minimum.append(18)
         else:
             minimum.append(10)
+    # Broadcasting [1, n_theta] against [n_row - 1, 1] compares every angle
+    # index with the first kept bin of every angular row.
     angular_mask = np.arange(len(theta))[None, :] >= np.asarray(minimum)[:, None]
 
     # Repeat each pair for all its scales. Record local bin numbers and
@@ -391,7 +500,20 @@ def scale_cuts(
 
 
 def cmb_windows(cmb_ell):
-    """Set up the synthetic measurement response for the CMB probes."""
+    """Set up the synthetic measurement response for the CMB probes.
+
+    Arguments:
+      cmb_ell = float array [n_cmb_ell] of the multipoles 2 to 2500.
+
+    Returns:
+      (pixel_window, cross_filter, bands, offsets):
+        pixel_window = [n_cmb_ell] Gaussian approximation of the HEALPix
+                       pixel response;
+        cross_filter = [n_cmb_ell] pixel window times the beam, zero outside
+                       multipoles 8 to 2048;
+        bands        = [9, n_cmb_ell] mode-weighted band operator;
+        offsets      = [9] additive band corrections, zero here.
+    """
     # Approximate the HEALPix pixel window by a Gaussian with the same
     # small-angle second moment as a square pixel of area 4pi/(12 Nside^2).
     pixel_area = 4*np.pi / (12*CMB_NSIDE**2)
@@ -418,7 +540,19 @@ def cmb_operators(
     operators,              # spin-dependent angular projection matrices
     cross_filter,           # map filter on the CMB leg
 ):
-    """Apply the single-map filter once to each angular cross-correlation."""
+    """Apply the single-map filter once to each angular cross-correlation.
+
+    The real-space operators are ordered xi+, xi-, gamma_t, w. Galaxy-kappa
+    pairs two spin-0 fields and uses the w operator; kappa-shear pairs a
+    spin-0 field with a spin-2 field and uses the gamma_t operator.
+
+    Arguments:
+      operators    = array [4, n_theta, n_cmb_ell] of real-space operators.
+      cross_filter = array [n_cmb_ell] of cmb_windows.
+
+    Returns:
+      (gk_operator, ks_operator), each [n_theta, n_cmb_ell].
+    """
     gk_operator = operators[3] * cross_filter
     ks_operator = operators[2] * cross_filter
     return gk_operator, ks_operator
@@ -431,7 +565,22 @@ def signal_prediction(
     cmb_ell,                # multipoles of the synthetic CMB map
     pixel_window,           # dimensionless pixel response per multipole
 ):
-    """Evaluate the native configuration's unmasked six-probe mean."""
+    """Evaluate the native configuration's unmasked six-probe mean.
+
+    Arguments:
+      rows         = int32 [n_row, 3] of measured_pairs.
+      bands        = [9, n_cmb_ell] band operator of cmb_windows.
+      offsets      = [9] additive band corrections.
+      cmb_ell      = float [n_cmb_ell] multipoles 2 to 2500.
+      pixel_window = [n_cmb_ell] pixel response of cmb_windows.
+
+    Returns:
+      Array [n_data]: 30 angles for each angular row, then the nine kk
+      bands, in the order of rows; dimensionless.
+
+    Side effects:
+      Installs the CMB cross-correlation filter in the native library.
+    """
     raw.init_cmb_cross_correlation(
         lmin=CMB_CROSS_ELL_MIN,
         lmax=CMB_CROSS_ELL_MAX,
@@ -450,6 +599,9 @@ def signal_prediction(
     # band offset, which is zero for these synthetic bands.
     kk = np.add.accumulate(bands*kk, axis=1)[:, -1] - offsets
 
+    # kind indexes NAMES. For xi+ and xi- (kind 0 or 1) the tuple picks the
+    # matching table; subtracting NLENS turns a source field ID into its
+    # source bin.
     signals = []
     for kind, first, second in rows:
         if 2 > kind:
@@ -476,7 +628,21 @@ def joint_covariance(
     noise,                  # white optical noise per field
     cmb_noise,              # CMB reconstruction noise per multipole
 ):
-    """Complete the optical covariance with every CMB cross-block."""
+    """Complete the optical covariance with every CMB cross-block.
+
+    Arguments:
+      rows         = int32 [n_row, 3] of measured_pairs.
+      kernels      = one projection operator per row, [n_scale_row,
+                     n_cmb_ell] (30 angles, or 9 bands for kk).
+      optical_cov  = native Gaussian covariance of the optical rows.
+      full_spectra = [n_cmb_ell, 11, 11] of joint_spectra.
+      cmb_ell      = float [n_cmb_ell] multipoles 2 to 2500.
+      noise        = [10] white noise power per optical field, steradians.
+      cmb_noise    = [n_cmb_ell] reconstruction noise of kappa.
+
+    Returns:
+      Symmetric array [n_data, n_data] in the order of the mean.
+    """
     # All remaining blocks have at least one CMB observable. Only its
     # finite multipole range contributes. Include colored and optical white
     # noise in the spectra used for both Wick contractions. No CMB noise
@@ -494,6 +660,9 @@ def joint_covariance(
     optical_end = offsets[cmb_start]
     covariance[:optical_end, :optical_end] = optical_cov
 
+    # Number of modes per multipole on the footprint: (2 ell + 1) f_sky.
+    # Only the blocks with a CMB row are computed here; each block fills
+    # both of its mirror positions.
     modes = (2*cmb_ell+1) * cov.footprint_area(AREA_DEG2)/(4*np.pi)
     for right in range(cmb_start, len(rows)):
         (
@@ -512,6 +681,10 @@ def joint_covariance(
             # Cov(C_AB,C_CD) = ((C_AC+N_AC)(C_BD+N_BD)
             #                  + (C_AD+N_AD)(C_BC+N_BC))/N_modes.
             wick = (total[:, a, c]*total[:, b, d] + total[:, a, d]*total[:, b, c])/modes
+            # Project the multipole covariance with the two operators:
+            # [n_left, n_ell] x [n_ell] -> [n_left, n_ell], then
+            # @ [n_ell, n_right] -> [n_left, n_right]. A diagonal block is
+            # symmetrized against rounding.
             block = (kernels[left]*wick) @ kernels[right].T
             if left == right:
                 block = (block + block.T)/2
@@ -551,6 +724,8 @@ def compute(
         ell_max=COVARIANCE_ELL_MAX,
         nquad=COVARIANCE_NQUAD,
     )
+    # Drop the columns of ell = 0 and 1, so the operators start at 2 like
+    # ell; del frees the full array at once.
     operators = np.ascontiguousarray(full_operators[:, :, 2:])
     del full_operators
     (
@@ -616,6 +791,9 @@ def compute(
         area_sr=area_sr,
         pair_area_sr2=pair_area,
     )
+    # overlap[kind] is the operator of each kind on the CMB grid: the four
+    # real-space operators, then gk, ks and the kk bands. kernels lists
+    # the operator of every row.
     overlap = list(operators[:, :, cmb_range])
     overlap.extend((gk, ks, bands))
     kernels = [overlap[kind] for kind in rows[:, 0]]

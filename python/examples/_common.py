@@ -1,7 +1,23 @@
 """Shared physics setup and the last step of each synthetic survey.
 
-Read the survey script first. Come here to see how the analytic samples
-enter CosmoLike and how to apply one scale cut to both axes of a matrix.
+How to read this module
+-----------------------
+Read the survey script first. Each script builds its forecast in a
+function compute(threads) and passes that function to run_example, which
+owns the command line, the final checks, the archive and the figures.
+Come here to see:
+  - COSMOLOGY, MCMC_COSMOLOGY and TAU: the fiducial parameters of the
+    covariance and of the likelihood mean;
+  - Y3_LENS_DENSITY, Y3_SOURCE_DENSITY and Y3_SIGMA_E: the shared noise
+    inputs of the two DES Y3-like scripts (CMB lensing and aperture mass);
+  - apply_mask: one scale cut applied to the vector and both matrix axes;
+  - run_example: parse the options, compute or reload a forecast, check
+    it, then save the archive and draw the figures.
+
+The scripts import this module; it does not run on its own. Run a
+script from the repository root, for example:
+
+    python python/examples/roman_fourier_3x2pt.py --threads 4 --output roman.npz
 """
 
 import argparse
@@ -26,18 +42,27 @@ COSMOLOGY = dict(
     wa=0.0,
 )
 
+# Optical depth to reionization of the projects' evaluation yamls. The
+# CAMB helper default is 0.06, so the MCMC runs pass this value instead.
 TAU = 0.0697186
 
 # The likelihood uses one massive species. The halo covariance code
 # assumes massless neutrinos, so it receives its own fiducial tables.
+# dict(COSMOLOGY, mnu=..., tau=...) copies COSMOLOGY and then replaces
+# or adds the named keys; COSMOLOGY itself is unchanged.
 MCMC_COSMOLOGY = dict(
     COSMOLOGY,
     mnu=0.06,
     tau=TAU,
 )
 
-# Rounded DES Y3 MagLim and source densities per square arcminute. Each
-# normalized n_i(z) fixes a shape. These numbers set the amount of noise.
+# Shared noise inputs of the DES Y3-like scripts: rounded DES Y3 MagLim
+# lens and source densities per square arcminute, and the shape
+# dispersion per ellipticity component of each source bin.
+#   - des_y3_6x2pt_cmb.py builds its white noise from all three;
+#   - des_3pcf.py records the source values in its archive.
+# Each normalized n_i(z) fixes a shape. These numbers set the amount of
+# noise.
 Y3_LENS_DENSITY = np.array([
     0.150,
     0.107,
@@ -77,6 +102,7 @@ def mcmc_camb_parameters(
     kmax=10.,               # maximum CAMB wavenumber in 1/Mpc
 ):
     """Keep the CAMB hierarchy independent of the projection tables."""
+    # In a dict literal a later key wins, so a tau in cosmology replaces TAU.
     parameters = {"tau": TAU, **cosmology}
     return dict(
         **parameters,
@@ -128,11 +154,17 @@ def initialize_optical(
 
     # A1 has a constant amplitude and zero redshift slope. The quadratic
     # tidal terms vanish. Set A1 to zero to switch off intrinsic alignments.
+    # Native codes: ia_model 0 = NLA (1 = TATT); ia_redshift_evolution 3 =
+    # one power law in (1+z) for all source bins, with A1 = [amplitude,
+    # slope]; ia_code 0 = the C implementation of FAST-PT.
     raw.init_IA(
         ia_model=0,
         ia_redshift_evolution=3,
         ia_code=0,
     )
+    # One code per bias term, in the order b1, b2, bs2, b3 and magnification
+    # bias. Code 0 reads one value per lens bin. The sixth term (bK) is not
+    # listed and keeps its current code.
     raw.init_bias(bias_model=np.zeros(5, dtype=np.int32))
     raw.init_adopt_limber_gg(adopt_limber_gg=1)
     raw.init_adopt_limber_gs(adopt_limber_gs=1)
@@ -172,7 +204,17 @@ def apply_mask(
     covariance,             # matrix in signal order
     mask,                   # True for measurements kept
 ):
-    """Keep the same measurements in the prediction and both matrix axes."""
+    """Keep the same measurements in the prediction and both matrix axes.
+
+    Arguments:
+      signal     = 1D array [n_data], the full prediction.
+      covariance = 2D array [n_data, n_data] in the order of signal.
+      mask       = boolean array [n_data]; True keeps a measurement.
+
+    Returns:
+      (signal[mask], covariance[mask][:, mask]) as new arrays of sizes
+      [n_kept] and [n_kept, n_kept], in the original row order.
+    """
     # np.ix_ selects every pair of retained rows. Indexing C[mask, mask]
     # instead would pick only the diagonal and discard the correlations.
     return signal[mask], covariance[np.ix_(mask, mask)]
@@ -328,6 +370,9 @@ def run_example(
     add_debug_argument(parser)
     args = parser.parse_args()
     debug = debug_archive(parser, args)
+    # The survey scripts pass no case, so the name of the running file is
+    # used (sys.argv[0] without its folder and .py, e.g. lsst_y1_3x2pt).
+    # Another caller can name the survey explicitly.
     if case is None:
         case = Path(sys.argv[0]).stem
     if 1 > args.threads:
@@ -359,6 +404,8 @@ def run_example(
             parser.error("choose a directory without existing plots for this survey")
 
     if args.from_npz:
+        # allow_pickle=False refuses object arrays, so loading an archive
+        # never runs code stored in the file. dict() reads every array.
         with np.load(args.from_npz, allow_pickle=False) as saved:
             result = dict(saved)
         # LSST Y1 and Roman Real share probe names but use different bins.
@@ -375,6 +422,8 @@ def run_example(
                     f"Invalid source_nz in {args.from_npz}. Run {case} again "
                     f"to save redshift and {expected} source density columns."
                 )
+        # dict.fromkeys keeps the first occurrence of each probe name in
+        # order, which gives the probe sequence of the archive.
         probes = list(dict.fromkeys(result.get("probe", [])))
         expected_probes = SURVEYS[case][1].split()
         if probes != expected_probes:
@@ -426,6 +475,7 @@ def run_example(
                 f"Invalid {case} covariance of shape {covariance.shape}. "
                 f"Regenerate a finite {expected_shape} matrix before scale cuts."
             )
+        # The matrix must equal its transpose to a relative 1e-10.
         np.testing.assert_allclose(
             covariance,
             covariance.T,
@@ -434,6 +484,8 @@ def run_example(
         )
         # Some measurements can be redundant before cuts. Check precisely
         # the submatrix a likelihood would use, without a diagonal offset.
+        # The Cholesky factorization raises LinAlgError unless that
+        # submatrix is positive definite.
         kept, cov_kept = apply_mask(
             signal=signal,
             covariance=covariance,
@@ -447,6 +499,8 @@ def run_example(
 
     # Save the uncut arrays. This lets a student try another selection
     # without recomputing CAMB or projecting the covariance a second time.
+    # COSMOLOGY is recorded only for a forecast that saved no parameters.
+    # Mode "xb" creates the file and fails if it exists.
     if args.output:
         result["survey_script"] = case
         if "cosmology_parameter" not in result:

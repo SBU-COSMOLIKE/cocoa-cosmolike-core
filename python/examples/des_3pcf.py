@@ -6,7 +6,23 @@ supplies the lensing mean using the finite side-angle-side triangle
 selection and numerical settings of the DES likelihood. The example
 produces the data vector and its plots.
 
-Run with python python/examples/des_3pcf.py after installing cosmolike-core[camb].
+compute() shows the stages in order:
+  1. smail_tomographic_nz: four analytic source samples with equal counts;
+  2. make_des_model: one CAMB run, the BiHalofit variance fit and the
+     native matter-bispectrum table, assembled into a native 3PCF model;
+  3. finite_sas_mean: the DES finite side-angle-side (SAS) projection of
+     the 20 source triplets (i <= j <= k) at the four aperture radii;
+  4. the archive: the 80 moments with their triplets and radii, and the
+     grids that define the calculation.
+The triangle selection acts inside the projection, so mask keeps all 80
+moments. The example saves no covariance: a full-aperture covariance
+would integrate over triangles that the DES measurement excludes.
+
+Run from the repository root after installing cosmolike-core[camb]:
+
+    python python/examples/des_3pcf.py --threads 4 --output aperture.npz
+
+Add --plots DIRECTORY to draw the figure; --help lists every option.
 """
 
 from itertools import combinations_with_replacement
@@ -25,6 +41,8 @@ from _common import (
 )
 
 
+# Four source bins over 4143 square degrees. The aperture radii are in
+# arcminutes, equal on all three legs of the third moment.
 NSOURCE = 4
 AREA_DEG2 = 4143.0
 RADII_ARCMIN = np.array([
@@ -35,12 +53,31 @@ RADII_ARCMIN = np.array([
 ])
 ARCMIN_TO_RAD = np.pi / (180.0 * 60.0)
 
-# Pure gravitational lensing with zero IA and feedback.
+# Pure gravitational lensing with zero IA and feedback. power_mode 2 reads
+# the full nonlinear P(k, z) table in the alignment terms (0 scales the
+# linear power by D^2, 1 the z = 0 nonlinear power). The parameters left
+# out keep their native defaults: zero alignment amplitudes and no
+# baryonic feedback.
 PARAMETERS = {"power_mode": 2}
 
 
 # Numerical settings from DES 3PCF's likelihood/joint_shear.yaml and
 # mcmc/EXAMPLE_EMUL2_MCMC3.yaml. Use CAMB in this standalone example.
+#   - ZMAX, POWER_NZ, POWER_NK: 125 redshifts from 0 to 3.1 and 256
+#     wavenumbers from 1e-5 to 1e3 h/Mpc for the matter power;
+#   - SOURCE_NZ: redshift samples of the source n(z) from 0 to ZMAX;
+#   - SAS_EDGES_ARCMIN: 20 logarithmic bins of the two measured triangle
+#     sides, from 0.5 to 80 arcminutes, kept from a lower edge of 8;
+#   - PHI_BINS: opening-angle cells between 0 and pi;
+#   - MAP_LMAX, MAP_MMAX: largest multipole indices of the angular
+#     expansion of the three-point function.
+# PROJECTION_SETTINGS sets the projected-bispectrum grids: the multipole
+# range (ell_min, ell_max), the node counts of the triangle grid (nr, nu,
+# nv, np, npu_*, nshape), of the multipole stage (nell, npsi_*, npsi) and
+# of the angular integration (nmu_*), their refinement factors, and the
+# four interpolation options (signed_baseline, residual_scaling,
+# shape_stretch, psi_scale). cosmolike/3pcf/README.md and NUMERICS.md
+# define each key.
 DES_COSMOLOGY = MCMC_COSMOLOGY.copy()
 ZMAX = 3.1
 POWER_NZ = 125
@@ -206,6 +243,7 @@ def make_des_model(
             label="mean",
             radial=model.radial(),
         )
+    # Node count of the bispectrum table along each of its four axes.
     axes = ("z", "logk", "logu", "v")
     grid_shape = [baseline["native"][axis].size for axis in axes]
     return model, dict(
@@ -219,12 +257,34 @@ def finite_sas_mean(
     model,                  # native matter and projection tables
     triplets,               # ordered source-bin triples
 ):
-    """Project the finite side-angle-side triangle estimator of DES Y3."""
+    """Project the finite side-angle-side triangle estimator of DES Y3.
+
+    A triangle has two measured sides in logarithmic bins and the opening
+    angle phi between them. The transform plan maps the projected
+    bispectrum to the natural shear components on these triangles, and
+    the aperture weights integrate them against the compensated filter of
+    each radius.
+
+    Arguments:
+      model    = native model of make_des_model.
+      triplets = int32 array [20, 3] of source bins (i <= j <= k).
+
+    Returns:
+      (signal, grids): the moments [80], four radii per triplet with the
+      radius fastest (dimensionless), and the dictionary fft_ell (the FFT
+      multipole grid), phi (opening angles in radians) and
+      sas_theta_lower_arcmin (the kept lower side edges).
+
+    Side effects:
+      Prints one progress line.
+    """
     threepcf = cl.raw.threepcf
     notebook = threepcf.notebook
     # Apply the same cut as the DES likelihood to the lower edges of
     # the two measured triangle sides. Their third side follows from
     # the opening angle. Keep every one of the four aperture radii.
+    # theta: kept lower edges in radians; dlnt: the logarithmic bin width;
+    # phi: the centers of the 63 opening-angle cells, inside (0, pi).
     lower = SAS_EDGES_ARCMIN[:-1]
     theta = lower[lower >= SAS_LOWER_CUT_ARCMIN] * ARCMIN_TO_RAD
     dlnt = np.log(SAS_EDGES_ARCMIN[1] / SAS_EDGES_ARCMIN[0])
@@ -253,6 +313,8 @@ def finite_sas_mean(
         projection="centroid",
         ordered_legs=True,
     )
+    # sides: the geometric center of each kept side bin. filters [4, 3]:
+    # each aperture radius in radians, repeated on the three legs.
     sides = theta * np.exp(0.5 * dlnt)
     filters = np.repeat(
         (RADII_ARCMIN * ARCMIN_TO_RAD)[:, None],
@@ -301,6 +363,7 @@ def compute(
     debug=None,  # optional CAMB and radial tables
 ):
     """Return the finite-SAS prediction using DES MCMC numerical settings."""
+    # Stage 1: four source bins with equal counts on 9601 redshifts.
     source_nz = smail_tomographic_nz(
         z_grid=np.linspace(
             0.0,
@@ -312,12 +375,16 @@ def compute(
         sigma_z0=0.05,
         n_equal_bins=NSOURCE,
     )
+    # Stage 2: the native physics model.
     cl.initialize(n_threads=threads)
     model, physics_grids = make_des_model(
         source_nz=source_nz,
         threads=threads,
         debug=debug,
     )
+    # combinations_with_replacement yields the 20 triplets i <= j <= k of
+    # the four bins in increasing order; each row of bins repeats its
+    # triplet once per radius, and theta_arcmin cycles through the radii.
     combinations = combinations_with_replacement(range(NSOURCE), 3)
     triplets = np.array(list(combinations), dtype=np.int32)
     bins = np.repeat(
@@ -326,6 +393,7 @@ def compute(
         axis=0,
     )
     theta_arcmin = np.tile(RADII_ARCMIN, triplets.shape[0])
+    # Stage 3: the finite-SAS projection.
     signal, transform_grids = finite_sas_mean(model=model, triplets=triplets)
     if signal.shape != theta_arcmin.shape or not np.isfinite(signal).all():
         raise ValueError(
@@ -333,8 +401,9 @@ def compute(
             f"Check the triangle cuts and request one finite moment per "
             f"triplet and radius, with shape {theta_arcmin.shape}."
         )
-    # All eighty DES Map3 rows survive. The triangle selection was
-    # performed inside the projection rather than by rejecting radii.
+    # Stage 4: the archive. All eighty DES Map3 rows survive. The triangle
+    # selection was performed inside the projection rather than by
+    # rejecting radii.
     return dict(
         signal=signal,
         mask=np.ones(signal.size, dtype=bool),

@@ -8,9 +8,33 @@ with zero IA and linear galaxy bias. The Gaussian signal includes IA and
 can use non-Limber corrections. No survey files or external priors are
 needed.
 
-Run with `python python/examples/lsst_y1_fourier_cl_and_fisher.py
---mode spectra` (or `--mode gaussian` or `--mode full`). Full covariance
-includes G, SSC and cNG and can be computationally expensive.
+How to read this module
+-----------------------
+  - setup_lsst_y1_analytic: install the analytic survey, its samples and
+    one CAMB cosmology. _set_cosmology and _set_bias_ia replace one part
+    of that state.
+  - run_lsst_y1_spectra: direct native spectra at 40 multipoles
+    (--mode spectra).
+  - make_log_fourier_bands, _all_pair_spectra and pack_fourier_3x2pt: the
+    bandpowers of the forecast, computed with the covariance's own signal
+    settings.
+  - run_lsst_y1_fisher: the covariance, five-point derivatives of ten
+    parameters, the Fisher matrix and the dark-energy figure of merit
+    (--mode gaussian or --mode full). When a derivative fails, the
+    fiducial cosmology, bias and IA are installed again before the error
+    reaches the caller.
+  - main: the command line.
+This is a Fourier-space demonstration. lsst_y1_3x2pt.py evaluates the
+real-space observable of the project's MCMC likelihood.
+
+Run from the repository root, one mode at a time:
+
+    python python/examples/lsst_y1_fourier_cl_and_fisher.py --mode spectra
+    python python/examples/lsst_y1_fourier_cl_and_fisher.py --mode gaussian
+    python python/examples/lsst_y1_fourier_cl_and_fisher.py --mode full
+
+Full covariance includes G, SSC and cNG and can be computationally
+expensive.
 """
 
 import argparse
@@ -87,15 +111,15 @@ def _set_bias_ia(
     eta1=0.0,  # linear tidal-alignment redshift slope
     A2=0.0,  # tidal-torque amplitude
     eta2=0.0,  # tidal-torque redshift slope
-    B_TA=0.0,  # mixed tidal-alignment amplitude
+    B_TA=0.0,  # TATT density-weighting amplitude
 ):
     """Install lens bias and intrinsic-alignment nuisance parameters.
 
     Arguments:
-        b1: Five dimensionless linear galaxy biases.
-        A1, eta1: Linear tidal-alignment amplitude and redshift slope.
-        A2, eta2: Tidal-torque amplitude and redshift slope.
-        B_TA: Mixed tidal-alignment amplitude.
+        b1       = five dimensionless linear galaxy biases.
+        A1, eta1 = linear tidal-alignment amplitude and redshift slope.
+        A2, eta2 = tidal-torque amplitude and redshift slope.
+        B_TA     = density-weighting amplitude b_TA of TATT.
 
     Returns:
         None.
@@ -346,8 +370,8 @@ def make_log_fourier_bands(
     """Construct contiguous inclusive integer multipole bands.
 
     Arguments:
-        ell_min, ell_max: First and last dimensionless multipoles.
-        n_bands: Number of logarithmically spaced bands.
+        ell_min, ell_max = first and last dimensionless multipoles.
+        n_bands          = number of logarithmically spaced bands.
 
     Returns:
         First and last int32 multipoles per band and their geometric
@@ -361,6 +385,9 @@ def make_log_fourier_bands(
         ("ell_max", ell_max),
         ("n_bands", n_bands),
     ):
+        # bool is a subclass of int and np.timedelta64 a subclass of
+        # np.signedinteger, so both would pass the integer test; they are
+        # refused first, with np.bool_.
         if isinstance(value, (bool, np.bool_, np.timedelta64)) or not isinstance(
             value, (int, np.integer),
         ):
@@ -411,7 +438,7 @@ def _all_pair_spectra(settings):
     """Compute all field-pair C_ell with the covariance's signal settings.
 
     Arguments:
-        settings: Resolved covariance accuracy and Gaussian-model mapping.
+        settings = resolved covariance accuracy and Gaussian-model mapping.
 
     Returns:
         Dimensionless spectra with shape (nell, nfield, nfield), including
@@ -422,6 +449,8 @@ def _all_pair_spectra(settings):
         int(np.max(settings["band_last"])) + 1,
         dtype=float,
     )
+    # The Limber quadrature uses limber_nquad when the settings define it,
+    # and the radial node count otherwise.
     args = {
         "a_edges": settings["a_edges"],
         "nquad": settings.get("limber_nquad", settings["radial_nquad"]),
@@ -435,6 +464,8 @@ def _all_pair_spectra(settings):
         ell=ell,
         **args,
     )["spectra"]
+    # Below the non-Limber cap the all-pairs non-Limber spectra replace the
+    # Limber values.
     if settings["gaussian"]["nonlimber"]:
         cutoff = min(settings["nonlimber_lmax"], int(ell[-1]))
         selected = ell <= cutoff
@@ -456,9 +487,9 @@ def pack_fourier_3x2pt(
     """Average pair spectra into covariance-ordered Fourier bandpowers.
 
     Arguments:
-        spectra: All field-pair C_ell, shape (nell, nfield, nfield).
-        rows: Observable rows with (probe, field A, field B).
-        band_operators: Mode weights with shape (nband, nell).
+        spectra        = all field-pair C_ell, shape (nell, nfield, nfield).
+        rows           = observable rows with (probe, field A, field B).
+        band_operators = mode weights with shape (nband, nell).
 
     Returns:
         One dimensionless vector with consecutive bands per observable.
@@ -516,6 +547,8 @@ def run_lsst_y1_fisher(
         then restores the fiducial state. Vary h and accuracy_boost to
         assess numerical convergence for a scientific analysis.
     """
+    # --- 1. BANDS, COVARIANCE SETTINGS AND SCALE CUTS ---
+
     (
         first,
         last,
@@ -526,6 +559,8 @@ def run_lsst_y1_fisher(
         n_bands=n_bands,
     )
     numerical = cov.covariance_accuracy(accuracy_boost=accuracy_boost)
+    # a_edges: boundaries of the radial integration panels of the halo
+    # terms, from z = 3.5 down to z = 1e-5, as scale factors a = 1/(1+z).
     settings = {
         **numerical,
         "area_sr": cov.footprint_area(AREA_DEG2),
@@ -566,11 +601,15 @@ def run_lsst_y1_fisher(
             "The forecast needs at least ten including galaxy bands "
             "ending by ell=300. Widen the range or reduce n_bands."
         )
+    # White noise: 18 lens and 10 source galaxies per square arcminute in
+    # total, an equal share per bin, and SIGMA_E per component.
     noise = cov.noise_powers(
         lens_density=np.full(NLENS, 18.0/NLENS),
         source_density=np.full(NSOURCE, 10.0/NSOURCE),
         sigma_component=np.full(NSOURCE, SIGMA_E),
     )
+
+    # --- 2. FIDUCIAL MODEL, SIGNAL AND COVARIANCE ---
 
     setup_lsst_y1_analytic(
         cosmo_params=FIDUCIAL_COSMOLOGY,
@@ -609,7 +648,7 @@ def run_lsst_y1_fisher(
             noise=noise,
             progress=progress,
         )
-        # Confirm that our direct mean and Gaussian calculation use the
+        # Confirm that the direct mean and Gaussian calculation use the
         # same signal and ordering as the full covariance assembler.
         np.testing.assert_allclose(
             result["signal"].ravel(),
@@ -628,6 +667,8 @@ def run_lsst_y1_fisher(
     # Cholesky fails if a retained covariance is not positive definite.
     np.linalg.cholesky(cov_kept)
 
+    # --- 3. FIVE-POINT DERIVATIVES AND THE FISHER MATRIX ---
+
     # NLA amplitude and all five biases are varied jointly with four
     # cosmological parameters. The mean uses no noise contribution.
     cosmology_names = [
@@ -638,11 +679,14 @@ def run_lsst_y1_fisher(
     ]
     names = cosmology_names + ["A1"] + [f"b1_{i}" for i in range(NLENS)]
     fiducial_cosmo = [FIDUCIAL_COSMOLOGY[name] for name in cosmology_names]
+    # The * unpacks each sequence in place: four cosmology values, A1,
+    # then the five biases.
     fiducial = np.array([
         *fiducial_cosmo,
         FIDUCIAL_A1,
         *FIDUCIAL_BIAS,
     ])
+    # last_cosmo records the cosmology installed in the native library.
     fiducial_cosmo_key = tuple(fiducial_cosmo)
     last_cosmo = fiducial_cosmo_key
 
@@ -653,8 +697,8 @@ def run_lsst_y1_fisher(
         """Return retained mean bands at one ten-parameter stencil point.
 
         Arguments:
-            param: Four cosmology values, A1, then five lens biases.
-            AccuracyBoost: CAMB accuracy passed through the Fisher helper.
+            param         = four cosmology values, A1, then five lens biases.
+            AccuracyBoost = CAMB accuracy passed through the Fisher helper.
 
         Returns:
             Dimensionless retained bandpower vector.
@@ -668,6 +712,9 @@ def run_lsst_y1_fisher(
         nonlocal last_cosmo
         raw.reset_cache()
         key = tuple(param[:4])
+        # A step in A1 or a bias keeps the cosmology, so CAMB runs only when
+        # one of the four cosmology values changes. zip pairs each varied
+        # name with its value; strict=True raises if the lengths differ.
         if key != last_cosmo:
             parameters = {
                 **FIDUCIAL_COSMOLOGY,
@@ -695,6 +742,8 @@ def run_lsst_y1_fisher(
 
     # get_ddv evaluates +/-h and +/-2h and uses the five-point weights.
     # wa has fiducial zero, so h=0.01 is an absolute wa step.
+    # The try block holds every step that changes the native state or can
+    # fail after it changed. Its finally block always restores the state.
     try:
         derivative_columns = []
         for index in range(len(names)):
@@ -731,6 +780,11 @@ def run_lsst_y1_fisher(
             print(f"  {name:8s} = {value:8.4f} +/- {sigma:.4f}")
         print(f"Dark energy FoM (w, wa) = {fom:.2f}")
     finally:
+        # --- 4. RESTORE THE FIDUCIAL STATE ---
+
+        # The cosmology is installed again only if a derivative changed it.
+        # The inner finally restores bias and IA even when that CAMB run
+        # fails.
         try:
             if last_cosmo != fiducial_cosmo_key:
                 _set_cosmology(
@@ -742,6 +796,8 @@ def run_lsst_y1_fisher(
                 last_cosmo = fiducial_cosmo_key
         finally:
             _set_bias_ia(b1=FIDUCIAL_BIAS, A1=FIDUCIAL_A1)
+
+    # --- 5. CHECK THE RESTORED MEAN ---
 
     # Verify the normal path after restoration; an earlier error propagates.
     restored = dv(fiducial, AccuracyBoost=settings["core_accuracyboost"])
@@ -848,8 +904,8 @@ def _print_progress(
     """Print the full-covariance stage and its elapsed wall time.
 
     Arguments:
-        step: Name of the completed covariance stage.
-        elapsed: Wall time in seconds.
+        step    = name of the completed covariance stage.
+        elapsed = wall time in seconds.
 
     Returns:
         None.

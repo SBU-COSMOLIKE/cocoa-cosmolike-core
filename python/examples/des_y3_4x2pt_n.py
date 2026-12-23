@@ -5,9 +5,15 @@ cluster-cluster correlations, localized cluster lensing and richness counts.
 The mean uses the native des_cluster likelihood physics and accuracy, with
 analytic redshift distributions. An independent halo covariance calculation
 provides Gaussian, super-sample and connected non-Gaussian contributions in
-the same observable layout, using its supported massless-neutrino model
-with abundance-weighted cluster kernels, zero magnification and no
+the same observable layout, using its massless-neutrino model with
+abundance-weighted cluster kernels, zero magnification and no
 scale-dependent selection correction. See _clusters.py for the model limits.
+
+Run from the repository root:
+
+    python python/examples/des_y3_4x2pt_n.py --threads 4 --output des_4x2pt.npz
+
+Add --plots DIRECTORY to draw the figures; --help lists every option.
 """
 
 import cosmolike_core as cl

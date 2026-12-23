@@ -1,4 +1,11 @@
-"""LSST Y1-like real-space 3x2pt with separate lens and source samples."""
+"""LSST Y1-like real-space 3x2pt with separate lens and source samples.
+
+Run from the repository root:
+
+    python python/examples/lsst_y1_3x2pt.py --threads 4 --output lsst_y1.npz
+
+Add --plots DIRECTORY to draw the figures; --help lists every option.
+"""
 
 import numpy as np
 import cosmolike_core as cl
@@ -12,9 +19,22 @@ from _optical import (
 
 
 def survey_inputs():
-    """Generate both catalogs and set the five-bin example parameter point."""
+    """Generate both catalogs and set the five-bin example parameter point.
+
+    Returns:
+      Survey dictionary of _optical.py: 12300 square degrees, sigma_e =
+      0.26 per component, lens and source n(z) tables [700, 6], totals of
+      18 lens and 10 source galaxies per square arcminute, and the values
+      of the project's evaluation point: linear bias b1 per lens bin, NLA
+      A1 = [amplitude, redshift slope], photo-z shifts dz_lens and
+      dz_source, and shear calibration m per source bin. cov_radial,
+      zmax and lmax set the covariance radial boost, its largest redshift
+      and the largest multipole of the real-space sums.
+    """
     # The first column contains cell centers. Both distributions have
     # equal-width true-z cells and distinct photometric scatter.
+    # Lenses: five bins with photometric edges 0.2, 0.4, ..., 1.2.
+    # Sources: five bins with equal galaxy counts.
     z = np.arange(
         0.0025,
         3.5,
@@ -84,6 +104,7 @@ def survey_inputs():
 def compute(threads=4, *, debug=None):
     """Build the 1,560 entries, then apply the LSST Y1 M1 angular cuts."""
     survey = survey_inputs()
+    # 27 edges: 26 logarithmic angular bins from 2.5 to 900 arcminutes.
     edges = np.geomspace(
         2.5,
         900.,
@@ -125,6 +146,11 @@ def compute(threads=4, *, debug=None):
     )
     # Each pair has 26 angles, ordered from small to large. The M1
     # mask drops whole foreground source pairs as well as small angles.
+    #   - xi_plus keeps every angle and xi_minus the angles from index 5;
+    #   - w and gamma_t keep the angles from index first[lens bin];
+    #   - gamma_t also needs a source bin at or above the first source bin
+    #     allowed behind that lens bin.
+    # Indexing a small array with lens_bin gives one value per entry.
     probe = data["probe"]
     lens_bin, source_bin = data["bins"].T
     angles = np.arange(len(probe)) % 26

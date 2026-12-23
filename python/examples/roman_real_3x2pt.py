@@ -1,4 +1,11 @@
-"""Roman-like real-space 3x2pt with a physical scale cut for each lens bin."""
+"""Roman-like real-space 3x2pt with a physical scale cut for each lens bin.
+
+Run from the repository root:
+
+    python python/examples/roman_real_3x2pt.py --threads 4 --output roman_real.npz
+
+Add --plots DIRECTORY to draw the figures; --help lists every option.
+"""
 
 import numpy as np
 import cosmolike_core as cl
@@ -13,7 +20,14 @@ from _optical import (
 
 
 def survey_inputs():
-    """Define the analytic sample, bias and measured lens-source pairs."""
+    """Define the analytic sample, bias and measured lens-source pairs.
+
+    Returns:
+      (survey, excluded): the Roman survey dictionary of roman_survey
+      (_optical.py), with eight linear biases, and the (lens, source) pairs,
+      counted from 0, left out of the measured gamma_t rows because their
+      sources sit mostly in front of the lenses.
+    """
     nz = roman_sample(
         z0=0.181,
         alpha=0.740,
@@ -87,6 +101,10 @@ def compute(threads=4, *, debug=None):
 
     # Convert each angle to a proper separation using the angular diameter
     # distance at the mean redshift of its lens sample. Keep all shear pairs.
+    #   - mean_z: int z n(z) dz per lens bin (each n(z) integrates to one);
+    #   - distance: D_A = chi/(1+z), with chi in Mpc/h interpolated from
+    #     the CAMB distance table;
+    #   - keep: D_A theta > 1.5 Mpc/h for gamma_t and w, theta in radians.
     nz = survey["lens"]
     z = nz[:, 0]
     mean_z = trapezoid(

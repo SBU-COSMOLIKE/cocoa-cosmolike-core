@@ -1,10 +1,26 @@
 """C-FAST-PT, halo-model and lensing three-point demonstration.
 
-Run with python python/examples/lsst_y1_cfastpt_and_3pcf.py.
+The example prints C-FAST-PT tables and halo-model diagnostics, builds a
+native BiHalofit matter-bispectrum grid and evaluates one source-bin
+triplet: the projected bispectrum, the four natural shear components and
+a finite-bin aperture moment. It demonstrates the transform; des_3pcf.py
+computes the DES aperture-mass data vector with the likelihood's
+triangle selection.
+
+How to read this module
+-----------------------
+  - cfastpt_and_halo: FAST-PT tables and halo diagnostics of the active
+    native model;
+  - make_threepcf_model: the BiHalofit baseline and the owning native
+    three-point model;
+  - run_lsst_y1_threepcf: the setup, the two steps above, the projections
+    and the printed samples, in numbered sections.
+
 Requires the optional CAMB dependency and the native BiHalofit extension.
-The analytic LSST Y1 redshift samples are shared with the Fourier example.
-This example prepares a full native matter-bispectrum grid and evaluates
-one source-bin triplet, so it can take time and memory.
+This example prepares a full native matter-bispectrum grid, so it can
+take time and memory. Run from the repository root:
+
+    python python/examples/lsst_y1_cfastpt_and_3pcf.py --threads 4
 """
 
 import argparse
@@ -22,6 +38,8 @@ from _common import (
     record_comparison,
     save_debug,
 )
+# Python puts the folder of the running script first on sys.path, so this
+# import finds the sibling file in python/examples/.
 from lsst_y1_fourier_cl_and_fisher import (
     FIDUCIAL_A1,
     FIDUCIAL_COSMOLOGY,
@@ -45,8 +63,8 @@ def cfastpt_and_halo():
         None. The active native cosmology and lens samples are used.
 
     Returns:
-        Dictionary of IA/bias FAST-PT tables and 40-point halo arrays.
-        ``k_hmpc`` is in h/Mpc, ``mass_msun_h`` in solar masses/h,
+        Dictionary of IA/bias FAST-PT tables and 40-point halo arrays at
+        z = 0.3. k_hmpc is in h/Mpc, mass_msun_h in solar masses/h,
         powers in (Mpc/h)^3, and the other arrays are dimensionless.
 
     Side effects:
@@ -55,6 +73,8 @@ def cfastpt_and_halo():
     """
     ia = raw.get_cfastpt_IA_table()
     bias = raw.get_cfastpt_bias_table()
+    # Scale factor of redshift 0.3; 40 wavenumbers from 0.01 to 10 h/Mpc
+    # and 40 halo masses from 1e11 to 1e15 Msun/h.
     a = 1.0 / 1.3
     kh = np.geomspace(
         0.01,
@@ -75,6 +95,7 @@ def cfastpt_and_halo():
     )).ravel()
     # Peak height is the collapse threshold divided by the rms contrast.
     nu = 1.686 / np.sqrt(variance)
+    # One representative halo of 1e13 Msun/h for the NFW profile.
     mass = 1e13
     concentration = raw.conc(mass, a)
 
@@ -123,18 +144,24 @@ def make_threepcf_model(
     """Build a native BiHalofit baseline and an owning 3PCF model.
 
     Arguments:
-        source_nz: Array with redshift in column 0 and five normalized
-            source-bin distributions in the remaining columns.
-        camb_tables: CAMB arrays from the same cosmology and power sampling.
-        n_threads: Optional OpenMP thread count for BiHalofit.
-        cosmology: Parameters used for ``camb_tables`` and the active
-            native state; the default preserves the worked fiducial
-            example. ``mnu`` must be zero because the matter-fraction
-            expression below assumes pressureless matter scales as
-            (1+z)^3.
+        source_nz   = array with redshift in column 0 and five normalized
+                      source-bin distributions in the remaining columns.
+        camb_tables = CAMB arrays from the same cosmology and power
+                      sampling.
+        n_threads   = optional OpenMP thread count for BiHalofit.
+        cosmology   = parameters used for camb_tables and the active
+                      native state; the default preserves the worked
+                      fiducial example. mnu must be zero because the
+                      matter-fraction expression below assumes
+                      pressureless matter scales as (1+z)^3.
 
     Returns:
         Owning native model with the nonlinear matter and source tables.
+
+    Raises:
+        ValueError for nonzero mnu or a nonzero CAMB neutrino density,
+        before any table is read. RuntimeError when the native BiHalofit
+        table builder is missing.
 
     Side effects:
         Reads the active native cosmology and builds a BiHalofit grid.
@@ -257,6 +284,8 @@ def run_lsst_y1_threepcf(
     Side effects:
         Resets the native model, builds 3PCF tables, and prints samples.
     """
+    # --- 1. THE ANALYTIC SURVEY AND THE C-FAST-PT AND HALO DIAGNOSTICS ---
+
     _, source_nz = prepare_lsst_catalogs(
         n_threads=n_threads,
         accuracy_boost=1.0,
@@ -296,12 +325,17 @@ def run_lsst_y1_threepcf(
         unit = "(Mpc/h)^3" if name.startswith("p_") else "dimensionless"
         print(f"{name} [{unit}]: {diagnostics[name][0]:.8g}", flush=True)
 
+    # --- 2. THE NATIVE THREE-POINT MODEL AND TWO BISPECTRA ---
+
     model = make_threepcf_model(
         source_nz=source_nz,
         camb_tables=camb_tables,
         n_threads=n_threads,
         cosmology=FIDUCIAL_COSMOLOGY,
     )
+    # NLA amplitude of the Fourier example; bins puts the highest source
+    # bin (index 4) on all three legs. The matter bispectrum uses sides of
+    # 0.1 h/Mpc at z = 0.5; the projected one has three multipoles of 100.
     ia = {"a1": FIDUCIAL_A1}
     bins = np.full(
         3,
@@ -318,8 +352,13 @@ def run_lsst_y1_threepcf(
         parameters=ia,
     )
 
+    # --- 3. NATURAL COMPONENTS AND THE APERTURE MOMENT ---
+
     # One ordered source triplet uses the native projected interpolation
     # grid. Multipoles ell are dimensionless; angular sides use radians.
+    # The plan keeps the sides between 0.5 and 80 arcminutes, 63 opening
+    # angles, multipoles up to 20 and the TreeCorr sign convention; the
+    # filter is 10 arcminutes on each leg.
     ell = np.geomspace(
         0.1,
         1e5,
@@ -370,6 +409,9 @@ def run_lsst_y1_threepcf(
         weights_real=weights_real,
         weights_imag=weights_imag,
     )
+
+    # --- 4. CHECK AND PRINT ONE VALUE OF EACH RESULT ---
+
     for name, value in (
         ("BiHalofit B_m [redshift 0.5, k=0.1 h/Mpc, (Mpc/h)^6]", matter),
         ("Projected B_EEE [ell=100, dimensionless]", projected),
@@ -388,6 +430,8 @@ def run_lsst_y1_threepcf(
     return diagnostics, matter, projected, real, imag, aperture
 
 
+# Command line: --threads N sets the native and BiHalofit OpenMP workers
+# (4 if absent).
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(

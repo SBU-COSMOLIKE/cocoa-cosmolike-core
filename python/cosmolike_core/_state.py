@@ -2,6 +2,15 @@
 
 Validate requests before resetting the model. A bad notebook cell should
 leave the previous survey, cosmology and thread count available for use.
+
+How to read this module:
+  initialize       = check every setting, then reset the native model
+                     (raw.initial_setup) and install the accuracy settings
+                     (raw.init_accuracy_boost).
+  set_omp_threads  = change the OpenMP thread count without a reset.
+  _thread_count    = check a thread count against the native signed int.
+  _positive_factor = check a finite positive multiplier. analytic_nz.py
+                     uses it for its distribution parameters too.
 """
 
 from math import isfinite
@@ -15,6 +24,8 @@ from . import raw
 # The two letters name the fields being correlated. The symbols are
 # s = source shear, g = lens galaxies, c = clusters and k = CMB convergence.
 # The single n is the count of clusters in a redshift and richness bin.
+# These ten names are the per-probe keywords of raw.init_accuracy_boost.
+# A frozenset is a set that cannot change after it is built.
 _PROBE_FACTORS = frozenset((
     "integration_accuracy_ss",  # shear auto-spectrum
     "integration_accuracy_gs",  # galaxy-shear cross-spectrum
@@ -27,6 +38,7 @@ _PROBE_FACTORS = frozenset((
     "integration_accuracy_ks",  # CMB-shear cross-spectrum
     "integration_accuracy_kk",  # CMB auto-spectrum
 ))
+# The largest 32-bit C int: the native type of thread and node counts.
 _INT_MAX = 2**31 - 1
 _requested_threads: int | None = None
 
@@ -35,7 +47,17 @@ def _thread_count(n_threads):
     """Return a positive count representable by the native signed int.
 
     Python counts True as the integer one. A Boolean switch would silently
-    select one OpenMP worker, so refuse it explicitly.
+    select one OpenMP worker, so refuse it explicitly. NumPy registers
+    np.timedelta64 as an integer type, so a time interval is refused too.
+
+    Arguments:
+      n_threads = candidate OpenMP thread count.
+
+    Returns:
+      The count as a Python int in [1, 2**31 - 1].
+
+    Raises:
+      ValueError if the count is not an integer or is out of range.
     """
     if isinstance(n_threads, (bool, np.bool_, np.timedelta64)) or not isinstance(
         n_threads, Integral,
@@ -45,6 +67,7 @@ def _thread_count(n_threads):
             "OpenMP thread count."
         )
     n_threads = int(n_threads)
+    # A chained comparison lo <= x <= hi holds when both bounds hold.
     if not 1 <= n_threads <= _INT_MAX:
         raise ValueError(
             f"n_threads={n_threads} is outside [1, {_INT_MAX}]. "
@@ -60,6 +83,19 @@ def _positive_factor(
     """Convert a positive real multiplier to the native double precision.
 
     Reject Boolean switches and nonfinite values before computing any sizes.
+    The type test refuses bool and np.timedelta64 for the reasons given in
+    _thread_count. float() raises OverflowError for an integer beyond the
+    double range.
+
+    Arguments:
+      value = candidate multiplier, dimensionless.
+      name  = setting printed in an error.
+
+    Returns:
+      The multiplier as a finite positive Python float.
+
+    Raises:
+      ValueError if the value is not a finite positive real number.
     """
     if isinstance(value, (bool, np.bool_, np.timedelta64)) or not isinstance(
         value, Real,
@@ -84,7 +120,20 @@ def _positive_factor(
 
 
 def set_omp_threads(n_threads):
-    """Set the OpenMP workers for subsequent native calculations in this process."""
+    """Set the OpenMP workers for subsequent native calculations in this process.
+
+    The current model, cosmology and tables stay in place. initialize with
+    n_threads also sets the count, but it resets the model first.
+
+    Arguments:
+      n_threads = positive integer thread count.
+
+    Raises:
+      ValueError if the count is not an integer in [1, 2**31 - 1].
+
+    Side effects:
+      Sets the OpenMP thread count of later native calculations.
+    """
     global _requested_threads
     requested = _thread_count(n_threads)
     raw.set_omp_threads(requested)
@@ -113,21 +162,40 @@ def initialize(
     An owning three-point PhysicsModel retains its own tables. Install fresh
     samples and cosmology through raw before evaluating the new model.
 
+    Every check below runs before raw.initial_setup, so a request refused
+    here leaves the previous model, cosmology and thread count in place.
+
     Arguments:
-      n_threads = positive integer, or None to leave the team size unchanged.
-      accuracy_boost = global grid multiplier between 1 and 1024.
-      integration_accuracy = integer level from -126 to 126. The sign is passed
-          to the native integrators, which choose the rule for each probe.
-      accuracy = integration_accuracy_<probe> multiplies that probe's node
-          count. internal_accuracyboost sets the internal FAST-PT grid fraction
-          before global scaling. None preserves the native default.
+      n_threads            = positive integer, or None to leave the team size
+                             unchanged.
+      accuracy_boost       = global grid multiplier between 1 and 1024, the
+                             range that raw.init_accuracy_boost accepts.
+      integration_accuracy = integer quadrature level from -126 to 126. The
+                             native quadratures read its absolute value, so
+                             -1 and 1 select the same rules. Most rules reach
+                             their 8192-node cap at level 7. The galaxy
+                             cross-bin pair rule grows by 64 nodes per level
+                             and reaches it at 126.
+      accuracy             = optional keywords, each checked before use.
+                             integration_accuracy_<probe> multiplies the
+                             node count of one probe: ss, gs, gg, cg, cc, cs,
+                             n, gk, ks or kk (see _PROBE_FACTORS). The factor
+                             times 8192, the largest unscaled rule, must fit
+                             in a C int. internal_accuracyboost sets the
+                             internal FAST-PT grid fraction before global
+                             scaling. None preserves the native default.
 
     Raises:
       TypeError for an unknown setting or ValueError for an invalid size.
+
+    Side effects:
+      Resets the native model, sets the thread count when n_threads is
+      given, and installs the accuracy settings.
     """
     if n_threads is not None:
         n_threads = _thread_count(n_threads)
     accuracy_boost = _positive_factor(accuracy_boost, "accuracy_boost")
+    # Refuse bool and np.timedelta64 for the reasons given in _thread_count.
     invalid_type = isinstance(
         integration_accuracy, (bool, np.bool_, np.timedelta64),
     )
@@ -137,6 +205,7 @@ def initialize(
             "Supply a signed quadrature level from -126 to 126."
         )
     integration_accuracy = int(integration_accuracy)
+    # The bounds of raw.init_accuracy_boost, checked before the reset below.
     if not 1.0 <= accuracy_boost <= 1024.0 or not -126 <= integration_accuracy <= 126:
         raise ValueError(
             f"accuracy_boost={accuracy_boost} or integration_accuracy="
@@ -156,12 +225,17 @@ def initialize(
                 )
             validated_accuracy[name] = factor
         elif "internal_accuracyboost" == name:
+            # raw.init_accuracy_boost reads None as "keep the native default".
             if value is None:
                 validated_accuracy[name] = None
                 continue
             factor = _positive_factor(value, name)
             # Reuse the native size checks, including FFT padding. A fresh
             # setup has refinement one, regardless of the model being replaced.
+            # The FAST-PT output grid has 1100 + 200 boost nodes, with boost
+            # the whole units of accuracy_boost above one. int() truncates
+            # toward zero like the C cast in raw.init_accuracy_boost, and the
+            # fraction is scaled by accuracy_boost there too.
             if not raw._valid_fpt_grid(
                 fraction=factor * accuracy_boost,
                 boost=int(accuracy_boost - 1.0),
@@ -174,14 +248,17 @@ def initialize(
                 )
             validated_accuracy[name] = factor
         else:
+            # Python raises TypeError for an unexpected keyword argument too.
             raise TypeError(
                 f"Unknown accuracy control {name!r}. Use a supported "
                 "integration_accuracy_<probe> or internal_accuracyboost name."
             )
 
+    # Every check has passed. From here on the previous model is replaced.
     raw.initial_setup()
     if n_threads is not None:
         set_omp_threads(n_threads)
+    # ** passes each validated entry as a keyword argument.
     raw.init_accuracy_boost(
         accuracy_boost=accuracy_boost,
         integration_accuracy=integration_accuracy,

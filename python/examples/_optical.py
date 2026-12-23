@@ -3,6 +3,35 @@
 The project's MCMC settings govern the prediction. The covariance is a
 separate calculation at a fixed fiducial model. They share the survey's
 redshift samples, measurement order and bin boundaries.
+
+The noise inputs (per-bin densities and shape dispersion)
+come from one helper, _noise_inputs, so the covariance and the archive
+hold the same values.
+
+A survey is a dictionary that the script builds (roman_survey builds the
+Roman ones). Its keys:
+  name, area                = survey label and area in square degrees;
+  sigma_e                   = shape dispersion per ellipticity component;
+  lens, sources             = n(z) tables [n_z, n_bin + 1] with cell-center
+                              redshifts in column 0;
+  bias                      = linear galaxy bias b1 per lens bin; its length
+                              sets the number of lens and source bins;
+  A1                        = NLA [amplitude, redshift slope];
+  lens_density,
+  source_density            = total densities per square arcminute;
+  cov_radial                = non-Limber radial boost of the covariance;
+  zmax                      = largest redshift of the covariance integrals;
+  lmax                      = largest multipole of the real-space sums;
+  dz_lens, dz_source,
+  calibration               = optional photo-z shifts and shear calibration
+                              m per bin (zero when absent).
+
+theta_edges selects the space: angular bin edges in arcminutes for real
+space, or None for Fourier bandpowers.
+
+Run a script from the repository root, for example:
+
+    python python/examples/lsst_y1_3x2pt.py --threads 4 --output lsst_y1.npz
 """
 
 from dataclasses import asdict, dataclass, replace
@@ -18,8 +47,9 @@ from _common import (
 )
 
 
-# EXAMPLE_EVALUATE2 in all three projects gives a point at which to
-# evaluate the MCMC model. The synthetic histograms are generated locally.
+# The parameter point of the three projects' evaluation examples, where
+# the MCMC model is evaluated (H0 in km/s/Mpc, mnu in eV, As_1e9 =
+# 10^9 A_s). The synthetic histograms are generated locally.
 POINT = dict(
     omegam=0.30,
     omegab=0.04,
@@ -130,7 +160,19 @@ def roman_sample(
     alpha,  # high-redshift cutoff exponent
     scatter,  # photometric redshift scatter
 ):
-    """Split an analytic galaxy population into eight equal photo-z bins."""
+    """Split an analytic galaxy population into eight photo-z bins of equal counts.
+
+    Arguments:
+      z0      = positive scale redshift of the Smail parent distribution
+                z^2 exp[-(z/z0)^alpha].
+      alpha   = positive exponent of its high-redshift cutoff.
+      scatter = photo-z scatter sigma_z0; the width at redshift z is
+                sigma_z0 (1 + z).
+
+    Returns:
+      Array [400, 9]: the cell centers z = 0.005, 0.015, ..., 3.995, then
+      eight n(z) columns, each normalized to integrate to one.
+    """
     return cl.analytic_nz.smail_tomographic_nz(
         z_grid=np.arange(
             0.005,
@@ -145,7 +187,25 @@ def roman_sample(
 
 
 def _left_edges(sample):
-    """The project likelihoods expect left edges for the same bin heights."""
+    """Convert cell-center redshifts to the left edges the likelihoods read.
+
+    The analytic tables list each density at its cell center z_mid. The
+    prediction reads n(z) as the project likelihoods do (zmid_convention
+    0): the first column holds the left edge z_low of each cell, with the
+    same density. The grid must be uniform and start at dz/2, so the left
+    edges start at z = 0. The second check confirms that z_low + dz/2
+    recovers every center.
+
+    Arguments:
+      sample = array [n_z, n_bin + 1] with cell centers in column 0.
+
+    Returns:
+      A copy with the same densities and the left edges in column 0.
+
+    Raises:
+      AssertionError when the spacing is not uniform to a relative 1e-11
+      or the first center is not dz/2.
+    """
     result = sample.copy()
     dz = np.diff(sample[:, 0])
     np.testing.assert_allclose(
@@ -190,6 +250,9 @@ def prepare_prediction(
         sigma_e=survey["sigma_e"],
     )
     raw.init_cosmo_runmode(is_linear=False)
+    # Fourier space: 15 logarithmic multipole bins from 30 to 4000, with
+    # the same upper limit for shear. Real space: logarithmic angular bins
+    # and the largest multipole of the native Legendre sums.
     if fourier:
         raw.init_binning_fourier(
             nells=15,
@@ -216,8 +279,12 @@ def prepare_prediction(
     )
     raw.init_adopt_limber_gg(adopt_limber_gg=0)
     raw.init_adopt_limber_gs(adopt_limber_gs=0)
+    # The likelihoods read n(z) with a cubic spline (interpolation_type 0)
+    # and left cell edges (zmid_convention 0); _left_edges converts the
+    # analytic tables to that convention.
     raw.init_photoz_conventions(interpolation_type=0, zmid_convention=0)
     if excluded:
+        # The native call takes the pairs flattened: lens, source, lens, ...
         excluded_pairs = np.asarray(excluded, dtype=np.int32).ravel()
         raw.init_ggl_exclude(excluded_pairs)
     bin_count = len(survey["bias"])
@@ -226,11 +293,16 @@ def prepare_prediction(
     raw.set_lens_sample(nofz=_left_edges(survey["lens"]))
     raw.set_source_sample(nofz=_left_edges(survey["sources"]))
     raw.init_ntomo_powerspectra()
+    # NLA (ia_model 0) with one power law in redshift for all source bins
+    # (ia_redshift_evolution 3), evaluated with the C FAST-PT (ia_code 0).
     raw.init_IA(
         ia_model=0,
         ia_redshift_evolution=3,
         ia_code=0,
     )
+    # One code per bias term: b1, b2, bs2, b3, magnification bias and bK.
+    # Code 0 reads one value per lens bin; code 1 in the b3 slot derives
+    # b3 = b1 - 1.
     raw.init_bias(bias_model=[
         0,
         0,
@@ -261,6 +333,8 @@ def prediction_observables(
         A2=np.zeros(2),
         B_TA=np.zeros(1),
     )
+    # dict.get returns the zero array when the survey omits a shift or
+    # calibration.
     raw.set_nuisance_clustering_photoz(bias=survey.get("dz_lens", zero))
     raw.set_nuisance_shear_photoz(bias=survey.get("dz_source", zero))
     calibration = survey.get("calibration", zero)
@@ -275,13 +349,20 @@ def prediction_observables(
         galaxy_shear = raw.C_gs_tomo(scale)
         galaxy_clustering = raw.C_gg_tomo(scale)
     else:
+        # Area-weighted center of each annulus: the mean angle over the
+        # annulus area, (2/3)(t2^3 - t1^3)/(t2^2 - t1^2) for edges t1, t2.
         scale = (2./3.) * np.diff(theta_edges**3) / np.diff(theta_edges**2)
         shear = raw.xi_pm_tomo()
         galaxy_shear = raw.w_gammat_tomo()
         galaxy_clustering = raw.w_gg_tomo()
+    # np.triu_indices lists the source pairs i <= j row by row, the order
+    # of the shear rows. gs_bins lists the measured (lens, source) pairs
+    # after the exclusions; .T splits its two columns.
     source_first, source_second = np.triu_indices(bin_count)
     lens_bin, source_bin = np.asarray(raw.gs_bins(), dtype=int).T
     galaxy_bin = np.arange(bin_count)
+    # Indexing [:, first, second] picks one column per bin pair; .T then
+    # makes one row per pair with the scale index running along the row.
     blocks = []
     for shear_spectrum in shear:
         blocks.append((shear_spectrum[:, source_first, source_second]
@@ -319,7 +400,21 @@ def prediction(
 
 
 def _noise_inputs(survey):
-    """Assign the same per-bin number densities to the covariance and archive."""
+    """Assign the same per-bin number densities to the covariance and archive.
+
+    Each bin receives an equal share of the survey's total lens or
+    source density, a simplification of these synthetic surveys, and every
+    source bin has the survey's shape dispersion.
+
+    Arguments:
+      survey = survey dictionary (module docstring).
+
+    Returns:
+      (lens_density, source_density, sigma): three arrays [n_bin], the
+      densities in galaxies per square arcminute and the shape dispersion
+      per ellipticity component. n_bin = len(survey["bias"]) for both
+      samples.
+    """
     bin_count = len(survey["bias"])
     lens_density = np.full(bin_count, survey["lens_density"] / bin_count)
     source_density = np.full(bin_count, survey["source_density"] / bin_count)
@@ -377,9 +472,14 @@ def covariance_observables(
         source_density,
         sigma,
     ) = _noise_inputs(survey)
+    # Boundaries of the radial integration panels of the halo terms, from
+    # the survey's largest redshift down to z = 1e-5, just above the
+    # observer. a_edges converts them to scale factors a = 1/(1+z).
     redshifts = np.array([
         survey["zmax"], 2., 1.5, 1., 0.7, 0.4, 0.2, 1.e-5,
     ])
+    # The Gaussian term uses non-Limber galaxy spectra, no intrinsic
+    # alignment and no redshift-space distortions.
     settings = dict(
         **accuracy,
         **binning,
@@ -461,6 +561,9 @@ def package_archive(
 
     # One row denotes an entire spectrum. Scale runs fastest within a
     # row. Global source IDs start just after the n lens fields.
+    # labels[code] names the probe code of a row: 0 shear, 1 xi_minus,
+    # 2 galaxy-shear, 3 clustering. Fourier space has no code-1 rows, so
+    # its slot 1 is an empty placeholder.
     if fourier:
         labels = [
             "EE",
@@ -475,6 +578,9 @@ def package_archive(
             "gamma_t",
             "w",
         ]
+    # np.repeat copies each row once per scale, giving one (probe, field
+    # A, field B) triple per measurement. np.where maps a global source ID
+    # back to its local source bin.
     pairs = np.repeat(
         rows,
         len(scale),
@@ -502,6 +608,7 @@ def package_archive(
         sigma_e_component=sigma,
         cosmology_parameter=np.array(list(POINT)),
         cosmology_value=np.array(list(POINT.values())),
+        # The covariance fiducial, read in the key order of POINT.
         covariance_cosmology_value=np.array([COSMOLOGY[k] for k in POINT]),
         A1=survey["A1"],
         calibration=survey.get("calibration", np.zeros(bin_count)),
@@ -567,7 +674,18 @@ def roman_survey(
     nz,  # galaxy redshift distribution shared by lenses and sources
     bias,  # linear galaxy bias by redshift bin
 ):
-    """The same Roman galaxy population supplies both lens and source samples."""
+    """The same Roman galaxy population supplies both lens and source samples.
+
+    Arguments:
+      nz   = n(z) table [400, 9] of roman_sample, used for both samples.
+      bias = eight linear galaxy biases, one per lens bin.
+
+    Returns:
+      Survey dictionary (module docstring) with the Roman settings: 2415
+      square degrees, sigma_e = 0.30 per component, NLA amplitude 0.6 with
+      redshift slope -1.5, a total of 41.3 galaxies per square arcminute in
+      each sample, covariance non-Limber boost 2, zmax = 4 and lmax = 100000.
+    """
     return dict(
         name="Synthetic Roman",
         area=2415.,
