@@ -107,6 +107,7 @@ from shared_test_units.suites import (
     _check_focused_distances,
 )
 from shared_test_units.terminal_output import _terminal_lines, scan_lines, show_step
+from shared_test_units.terminal_output import nmodels_lines
 from shared_test_units.w0wa_accuracy import W0waAccuracyCore
 from shared_test_units.w0wa_scoring import W0waAccuracyDriver, old_record_rows
 from shared_test_units.worker_process import run_worker
@@ -4083,6 +4084,120 @@ def test_mpi_pytest_summary(capsys):
     assert "WARNING" in output
     assert "1 failed" in output
     assert "0 failed" not in output
+
+
+def test_nmodels_hour_clock_summary_with_interleaved_banners():
+    """A long pytest summary survives MPI progress marks and closing banners."""
+    lines = ["=.. [100%] 2 passed, 3 deselected in 75.32s (0:01:15) ===\n",
+             "..2 passed, 3 deselected in 76.01s (0:01:16)\n"]
+    result = list(nmodels_lines(lines, ranks=2))
+    assert result == ["      2 checked, 2 passed, 0 failed in 76.01 s"]
+
+
+def test_fom_folder_prefers_run_and_rejects_incomplete_stage(tmp_path):
+    """Published Fisher records serve only when the run has no FoM folder."""
+    reference = tmp_path / "tests/fisher_reference/forecast_shear/fisher"
+    reference.mkdir(parents=True)
+    (reference / "fom_accuracy.tsv").write_text("reference")
+    records = record_finder(tmp_path)
+    assert table_rules._fom_folder(records, "shear") == \
+        "fisher_reference/forecast_shear/fisher"
+    run_folder = tmp_path / "fom_shear"
+    run_folder.mkdir()
+    stale = tmp_path / "tests/fom_shear/fisher"
+    stale.mkdir(parents=True)
+    (stale / "fom_accuracy.tsv").write_text("stale")
+    with pytest.raises(FileNotFoundError, match="fom_shear/fisher/fom_accuracy.tsv"):
+        table_rules._fom_folder(records, "shear")
+    (run_folder / "fisher").mkdir()
+    (run_folder / "fisher/fom_accuracy.tsv").write_text("run")
+    assert table_rules._fom_folder(records, "shear") == str(run_folder / "fisher")
+    relative_records = record_finder(os.path.relpath(tmp_path))
+    assert table_rules._fom_folder(relative_records, "shear") == str(run_folder / "fisher")
+
+
+def test_write_tables_records_decimal_failure_and_continues(tmp_path):
+    """An invalid decimal in one table leaves later tables available."""
+    from decimal import InvalidOperation
+
+    def invalid_table(records):
+        """Raise the decimal failure produced by a nonfinite table value."""
+        raise InvalidOperation("nonfinite")
+
+    def valid_table(records):
+        """Return a second table after the first one failed."""
+        return "valid"
+
+    texts, failures = write_tables(
+        tables=[Table("bad", invalid_table), Table("good", valid_table)], run=tmp_path)
+    assert texts == {"good": "valid"}
+    assert "InvalidOperation" in failures["bad"]
+
+
+def test_covariance_profile_table_shows_camb_angular_boost(tmp_path):
+    """Table 1 prints the CAMB angular control of each saved profile."""
+    from shared_test_units.readme_results import table_profile_settings
+
+    trials = {}
+    profiles = {}
+    for index, name in enumerate(("mcmc", "midpoint", "postprocessing"), 1):
+        trials[name] = {
+            "core_accuracyboost": 1, "integration_accuracy_limber": 1,
+            "limber_nquad": 16, "integration_accuracy": 1, "ell_max": 100,
+            "nonlimber_lmax": 50, "nonlimber_nchi": 20,
+            "accuracy_parameters": {"nonlimber_accuracyboost": 1},
+        }
+        profiles[name] = {
+            "lmax_nonlimber": 50, "nonlimber_accuracyboost": 1,
+            "AccuracyBoost": 1, "lAccuracyBoost": index,
+            "k_per_logint": 10, "kmax": 10, "kmax_boltzmann": 5,
+            "effective_kmax": 10,
+        }
+    (tmp_path / "plan.json").write_text(json.dumps({"trials": trials, "profiles": profiles}))
+    table = table_profile_settings(record_finder(tmp_path))
+    assert "CAMB `lAccuracyBoost`" in table
+    assert "| 1 | 2 | 3 |" in table
+
+
+def test_fom_ladder_shows_camb_angular_boost(tmp_path):
+    """The FoM table reads each rung's applied angular CAMB control."""
+    columns = "\t".join(table_rules.FOM_COLUMNS + ("numerical_settings_file",))
+    rows = ("A\tBase\tbase\t1\t1\t1\t10\t0\tnumerical_settings.txt",
+            "A\tHigh\thigh\t2\t2\t2\t20\t0.01\thigh/numerical_settings.txt")
+    for probe in ("shear", "3x2pt"):
+        folder = tmp_path / "tests/fisher_reference" / f"forecast_{probe}" / "fisher"
+        (folder / "high").mkdir(parents=True)
+        (folder / "fom_accuracy.tsv").write_text(
+            "# selected Fisher setting: High (high)\n" + columns + "\n" + "\n".join(rows) + "\n")
+        (folder / "numerical_settings.txt").write_text(
+            "likelihood={'accuracyboost': 1, 'kmax_boltzmann': 5}\n"
+            "CAMB={'kmax': 10, 'lAccuracyBoost': 1}\n")
+        (folder / "high/numerical_settings.txt").write_text(
+            "likelihood={'accuracyboost': 2, 'kmax_boltzmann': 5}\n"
+            "CAMB={'kmax': 10, 'lAccuracyBoost': 2}\n")
+    table = table_rules.table_fom_ladder(record_finder(tmp_path))
+    assert "CAMB `lAccuracyBoost`" in table
+    assert "**2**" in table
+    yaml_folder = tmp_path / "yamls"
+    yaml_folder.mkdir()
+    likelihoods = {"shear": "shear", "3x2pt": "combo"}
+    for probe, filename in (("shear", "EXAMPLE_EVALUATE1.yaml"),
+                            ("3x2pt", "EXAMPLE_EVALUATE2.yaml")):
+        model = {"likelihood": {likelihoods[probe]: {
+            "accuracyboost": 1, "integration_accuracy": 1,
+            "nonlimber_accuracyboost": 1, "nonlimber_tolerance_gg": 0.1,
+            "nonlimber_tolerance_gs": 0.1}},
+            "theory": {"camb": {"extra_args": {
+                "AccuracyBoost": 1, "lAccuracyBoost": 1, "k_per_logint": 10}}}}
+        (yaml_folder / filename).write_text(json.dumps(model))
+    controls = table_rules.table_fisher_controls(
+        record_finder(tmp_path), likelihoods=likelihoods)
+    assert "CAMB `lAccuracyBoost`" in controls
+    assert "| 1 | 2 |" in controls
+    mismatch = tmp_path / "tests/fisher_reference/forecast_shear/fisher/high/numerical_settings.txt"
+    mismatch.write_text(mismatch.read_text().replace("'lAccuracyBoost': 2", "'lAccuracyBoost': 3"))
+    with pytest.raises(ValueError, match="different CAMB lAccuracyBoost"):
+        table_rules.table_fom_ladder(record_finder(tmp_path))
 
 
 def test_stage_five_costs(capsys):

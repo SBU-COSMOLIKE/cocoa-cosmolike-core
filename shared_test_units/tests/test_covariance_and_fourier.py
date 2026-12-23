@@ -1154,10 +1154,12 @@ def test_table1_endpoints_and_halo_trials():
         "standard_neutrino_neff": 3.046,
         "lens_potential_accuracy": 1,
         "AccuracyBoost": 1.05,
+        "lAccuracyBoost": 1,
         "k_per_logint": 10,
         "kmax": 10,
     }
     start = driver.table1_controls(native=native, camb=camb)
+    assert start["lAccuracyBoost"] == 1
     higher_native = dict(native, accuracyboost=3, lmax=200000, lmax_nonlimber=400,
                          kmax_boltzmann=40)
     higher_camb = dict(camb, AccuracyBoost=2, k_per_logint=50, kmax=50)
@@ -1192,6 +1194,52 @@ def test_table1_endpoints_and_halo_trials():
             native=native,
             camb=dict(camb, halofit_version="takahashi"),
         )
+
+
+def test_covariance_plan_rejects_python_and_camb_changes(tmp_path):
+    """A resumed covariance plan rejects changed source bytes and CAMB metadata."""
+    from types import SimpleNamespace
+
+    core = tmp_path / "core"
+    project = tmp_path / "project"
+    package = core / "cosmolike_notebook_utils"
+    covariance = package / "covariance"
+    covariance.mkdir(parents=True)
+    (core / "shared_test_units").mkdir()
+    (project / "tests/covariance").mkdir(parents=True)
+    (project / "likelihood").mkdir()
+    for path in (covariance / "survey.py", package / "__init__.py",
+                 package / "camb_cosmology.py", package / "fisher.py",
+                 core / "shared_test_units/covariance_fom_and_checks.py",
+                 project / "tests/covariance/check_accuracy.py",
+                 project / "likelihood/cosmic_shear.yaml"):
+        path.write_text("original\n")
+    camb_dir = tmp_path / "camb"
+    camb_dir.mkdir()
+    (camb_dir / "__init__.py").write_text("original\n")
+    (camb_dir / "camblib.so").write_bytes(b"original")
+    camb = SimpleNamespace(__file__=str(camb_dir / "__init__.py"), __version__="1")
+
+    def plan():
+        """Build the input fields read by the covariance resume guard."""
+        return {"python_covariance": driver._python_covariance_hashes(core, project),
+                "camb": driver._camb_hashes(camb)}
+
+    saved = plan()
+    plan_file = tmp_path / "plan.json"
+    driver._save_or_verify_plan(plan_file, saved)
+    driver._save_or_verify_plan(plan_file, plan())
+    (covariance / "survey.py").write_text("changed\n")
+    with pytest.raises(ValueError, match="Run inputs changed"):
+        driver._save_or_verify_plan(plan_file, plan())
+    (covariance / "survey.py").write_text("original\n")
+    camb.__version__ = "2"
+    with pytest.raises(ValueError, match="Run inputs changed"):
+        driver._save_or_verify_plan(plan_file, plan())
+    camb.__version__ = "1"
+    (camb_dir / "camblib.so").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="Run inputs changed"):
+        driver._save_or_verify_plan(plan_file, plan())
 
 
 def test_profile_grids():

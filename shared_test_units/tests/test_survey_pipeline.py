@@ -52,6 +52,7 @@ from shared_test_units.figures import plot_accuracy
 from shared_test_units.native_integration import _native_postprocessing_choice
 from shared_test_units.terminal_output import show_w0wa_accuracy_line
 from shared_test_units.survey_driver import (
+    _cold_preflight,
     Case,
     baseline_for_case,
     check_root_phase,
@@ -70,6 +71,7 @@ from shared_test_units.survey_driver import (
     verify_thread_checks,
     COUNT,
 )
+
 from shared_test_units.survey_points_and_blocks import (
     _inside_test_region,
     draw_points,
@@ -239,6 +241,43 @@ def _info():
             "kmax": 10,
         }}},
     }
+
+
+
+def test_cold_preflight_uses_one_thread_and_restores_team():
+    """The independent point starts cold at one thread and restores the team."""
+    class ThreadInterface:
+        """Record the native thread limit requested by the check."""
+
+        def __init__(self):
+            """Begin before the single-thread model is constructed."""
+            self.calls = []
+
+        def set_omp_threads(self, n):
+            """Record each native thread limit."""
+            self.calls.append(n)
+
+    ci = ThreadInterface()
+    environment = {"OMP_NUM_THREADS": "4"}
+
+    def measure(**kwargs):
+        """Check the new model sees one thread before its first point."""
+        assert environment["OMP_NUM_THREADS"] == "1"
+        assert ci.calls[-1] == 1
+        assert kwargs["points"] == ["first"]
+        assert kwargs["mode"] == "preflight_single"
+        return [{"vector": np.array([2.0])}], "survey", None
+
+    _cold_preflight(ci, environment, measure, Path("project"), None, None,
+                    None, "first", np.array([2.0]), "survey")
+    assert environment["OMP_NUM_THREADS"] == "4"
+    assert ci.calls == [1, 4]
+
+    with pytest.raises(AssertionError):
+        _cold_preflight(ci, environment, measure, Path("project"), None, None,
+                        None, "first", np.array([3.0]), "survey")
+    assert environment["OMP_NUM_THREADS"] == "4"
+    assert ci.calls == [1, 4, 1, 4]
 
 
 def test_nonlinear_tolerances_are_preserved():

@@ -57,6 +57,7 @@ from shared_test_units.emulator import (
     draw_matter_emulator_focused_points,
 )
 from shared_test_units import projection_suites
+from shared_test_units import emulator as emulator_check
 from shared_test_units.projection_suites import (
     _print_focused_native_summary,
     _print_native_broad_summary,
@@ -65,6 +66,62 @@ from shared_test_units.cost_and_memory import _array_bytes, _lens_width, estimat
 from shared_test_units import native_integration
 from shared_test_units import reference_store
 from shared_test_units import w0wa_scoring as w0wa_jobs
+
+
+def test_route_checkpoint_retries_only_failed_points(tmp_path):
+    """A failed evaluation stays pending while excluded and successful rows finish."""
+    from io import StringIO
+
+    class RouteModel:
+        """Return one good posterior and raise at the requested failed point."""
+
+        def logposterior(self, params_values, cached):
+            """Evaluate the synthetic point or expose its failure."""
+            if params_values["fail"]:
+                raise RuntimeError("transient failure")
+            return SimpleNamespace(loglike=-2.0)
+
+    class RouteLikelihood:
+        """Provide the saved vector and its matching log likelihood."""
+
+        def __init__(self):
+            """Store a one-element synthetic prediction."""
+            self.last_datavector = np.array([4.0])
+
+        def compute_logp(self, datavector):
+            """Return the likelihood of the stored synthetic prediction."""
+            assert np.array_equal(datavector, self.last_datavector)
+            return -2.0
+
+    settings = SimpleNamespace(select_vector=None, sigma8_window=None, mpi_comm=None)
+    run = SimpleNamespace(n_models=4, points=[{"fail": False}, {"fail": False},
+                                             {"fail": True}, {"fail": False}],
+                          output=tmp_path, rank=0)
+    likelihood = RouteLikelihood()
+    gathered = []
+    for index in range(4):
+        gathered.append(emulator_check._evaluate_route_point(
+            settings, run, "candidate", RouteModel(), likelihood, 1,
+            np.array([False, True, True, True]), [["support"], [], [], []],
+            np.array([False, True, False, False]), np.ones(4), (index,)))
+    rows = np.full((4, 1), np.nan)
+    loglikes = np.full(4, np.nan)
+    sigma8 = np.full(4, np.nan)
+    done = np.zeros(4, dtype=bool)
+    emulator_check._save_route_round(settings, run, "candidate", gathered,
+                                     rows, loglikes, sigma8, done, StringIO())
+    np.testing.assert_array_equal(done, [True, True, False, True])
+    np.testing.assert_array_equal(np.load(tmp_path / "candidate_done.npy"), done)
+    assert np.isnan(rows[2, 0])
+
+
+def test_resume_mismatch_names_first_changed_line(tmp_path):
+    """A changed provenance line identifies the saved and current values."""
+    detail = emulator_check._provenance_difference("same\nold\n", "same\nnew\n")
+    message = emulator_check._resume_mismatch(tmp_path, detail)
+    assert "line 2" in message and "old" in message and "new" in message
+    assert str(tmp_path) in message and "--output DIR" in message
+    assert "run_end_to_end.sh --resume" in message
 
 # ---------------------------------------------------------------------------
 # hybrid sampling

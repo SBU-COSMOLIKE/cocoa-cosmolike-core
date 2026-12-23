@@ -944,6 +944,7 @@ def table1_controls(
         "nonlimber_accuracyboost": native["nonlimber_accuracyboost"],
         "kmax_boltzmann": native["kmax_boltzmann"],
         "AccuracyBoost": camb["AccuracyBoost"],
+        "lAccuracyBoost": camb["lAccuracyBoost"],
         "k_per_logint": camb["k_per_logint"],
         "kmax": camb["kmax"],
     }
@@ -2568,6 +2569,41 @@ def _derivatives(
         })
 
 
+def _python_covariance_hashes(core, project):
+    """Hash the Python files that define covariance inputs and forecasts."""
+    paths = list((core / "cosmolike_notebook_utils/covariance").glob("*.py"))
+    paths += [core / "cosmolike_notebook_utils" / name
+              for name in ("__init__.py", "camb_cosmology.py", "fisher.py")]
+    paths.append(core / "shared_test_units/covariance_fom_and_checks.py")
+    paths.extend((project / "covariance").glob("*.py"))
+    paths += [path for path in (project / "tests/covariance").glob("*.py")
+              if not path.name.startswith("test_") and path.name != "conftest.py"]
+    for pattern in ("*.py", "*.yaml"):
+        paths += list((project / "likelihood").glob(pattern))
+    return {str(path.relative_to(core) if path.is_relative_to(core)
+                else Path("project") / path.relative_to(project)): _hash(path)
+            for path in sorted(paths)}
+
+
+def _camb_hashes(camb_module):
+    """Hash the imported CAMB package and its native library when present."""
+    folder = Path(camb_module.__file__).parent
+    paths = list(folder.glob("*.py"))
+    if (folder / "camblib.so").is_file():
+        paths.append(folder / "camblib.so")
+    return {"version": camb_module.__version__,
+            "files": {path.name: _hash(path) for path in sorted(paths)}}
+
+
+def _save_or_verify_plan(plan_file, plan):
+    """Reject a resumed run when any saved covariance input has changed."""
+    if plan_file.exists():
+        if _fingerprint(json.loads(plan_file.read_text())) != _fingerprint(plan):
+            raise ValueError("Run inputs changed. Start a new covariance run.")
+    else:
+        _save(plan_file, plan)
+
+
 def _check_inputs(
     project,  # project root
     run,  # current run
@@ -2639,6 +2675,11 @@ def _check_inputs(
             plan["data_vector_inputs"]["mask_override"] = _hash(mask)
     plan["model_sha256"] = _fingerprint(model)
     plan["covariance_sha256"] = _fingerprint(settings)
+    core = Path(__file__).resolve().parents[1]
+    plan["python_covariance"] = _python_covariance_hashes(core, project)
+    import camb as camb_module
+
+    plan["camb"] = _camb_hashes(camb_module)
     plan["nz"] = {}
     for key in ("lens_file", "source_file", "cluster_file"):
         if key in settings:
@@ -2647,11 +2688,7 @@ def _check_inputs(
         f"cosmolike_{project.name}_interface").__file__))
     run.mkdir(parents=True, exist_ok=True)
     plan_file = run / "plan.json"
-    if plan_file.exists():
-        if _fingerprint(json.loads(plan_file.read_text())) != _fingerprint(plan):
-            raise ValueError("Run inputs changed. Start a new covariance run.")
-    else:
-        _save(plan_file, plan)
+    _save_or_verify_plan(plan_file, plan)
     print(f"  {project.name}    {len(center)} derivatives at Highest {plan['highest']}")
     print(f"  Covariance inputs    {len(predictions)} checked, {len(predictions)} passed, 0 failed")
     if profiles is not None:

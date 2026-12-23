@@ -882,6 +882,10 @@ def evaluate(
             if threads < 2:
                 raise ValueError("The thread comparison needs two or more OpenMP threads")
             like.set_cache_size(0)
+        if preflight or mode == "preflight_single":
+            # The wrapper cached its original team size at module import.
+            # Override that value before the first likelihood call too.
+            like._cosmolike_omp_threads = threads
         ci.set_omp_threads(n=threads)
         warm = model.logposterior(warmup, cached=preflight)
         if not np.isfinite(warm.logpost):
@@ -901,7 +905,8 @@ def evaluate(
         identity_hash = sha256(physical_inputs(project=project, info=info).encode())
         for array in (mask, precision, data):
             identity_hash.update(array.tobytes())
-        for attribute in ("lens_file", "source_file", "nz_cluster_file"):
+        for attribute in ("lens_file", "source_file", "nz_cluster_file",
+                          "source_modes_file", "lens_modes_file", "cluster_area_file"):
             path = getattr(like, attribute, None)
             if path:
                 identity_hash.update(Path(path).read_bytes())
@@ -932,18 +937,13 @@ def evaluate(
         # Reuse the live likelihood, checking its mask and metric after each evaluation.
         for index, point in enumerate(points):
             ci.set_omp_threads(n=threads)
-            team = threads
-            if preflight:
-                if index == len(points) - 1:
-                    team = 1
-                like._cosmolike_omp_threads = team
             try:
                 before = like.timer.time_sum
                 camb_before = sum(part.timer.time_sum for part in theory)
                 result = model.logposterior(point, cached=preflight)
                 times = [like.timer.time_sum - before,
                          sum(part.timer.time_sum for part in theory) - camb_before]
-                _check_native_threads(ci=ci, expected=team)
+                _check_native_threads(ci=ci, expected=threads)
                 if getattr(like, "use_baryon_pca", False):
                     prefix = declarations.get("baryon_prefix")
                     if prefix is None:
@@ -1030,8 +1030,6 @@ def evaluate(
                 np.testing.assert_array_equal(rows[0]["vector"], rows[index]["vector"])
             if np.array_equal(rows[0]["vector"], rows[2]["vector"]):
                 raise ValueError("Changing the cosmology left the prediction unchanged")
-            np.testing.assert_allclose(rows[0]["vector"], rows[4]["vector"],
-                                       rtol=1.e-10, atol=1.e-12)
     return rows, identity, precision
 
 
@@ -1306,6 +1304,26 @@ def baseline_for_case(
     return _read_selection(path=out / case.lcdm / "results.json", label=case.lcdm)
 
 
+def _cold_preflight(ci, environment, measure, project, case, info, setting,
+                    first, reference, identity):
+    """Compare a fresh one-thread model with the cached full-team prediction."""
+    prior_threads = environment["OMP_NUM_THREADS"]
+    try:
+        environment["OMP_NUM_THREADS"] = "1"
+        ci.set_omp_threads(n=1)
+        cold_rows, cold_identity, _ = measure(
+            project=project, case=case, info=info, setting=setting,
+            points=[first], warmup=first, mode="preflight_single",
+        )
+        if cold_identity != identity:
+            raise ValueError("Cold survey identity differs")
+        np.testing.assert_allclose(reference, cold_rows[0]["vector"],
+                                   rtol=1.e-10, atol=1.e-12)
+    finally:
+        environment["OMP_NUM_THREADS"] = prior_threads
+        ci.set_omp_threads(n=int(prior_threads))
+
+
 def check_preflight(
     comm,  # optional MPI communicator
     project,  # project root
@@ -1343,10 +1361,14 @@ def check_preflight(
             case=case,
             info=info,
             setting=setting,
-            points=[first, first, other, first, first],
+            points=[first, first, other, first],
             warmup=first,
             mode="preflight",
         )
+        ci = importlib.import_module(f"cosmolike_{project.name}_interface")
+        # A new model initializes the native state after the thread limit changes.
+        _cold_preflight(ci, os.environ, evaluate, project, case, info, setting,
+                        first, rows[0]["vector"], identity)
         print(f"MPI work for {label} {name} rank {rank}: {perf_counter() - start:.3f} s")
         local.append((index, {
             "label": label, "setting": name, "survey": identity,

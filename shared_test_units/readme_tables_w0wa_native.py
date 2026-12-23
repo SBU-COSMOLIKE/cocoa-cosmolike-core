@@ -18,6 +18,7 @@ import math
 import re
 import copy
 import json
+from pathlib import Path
 
 import numpy as np
 
@@ -1365,6 +1366,30 @@ def read_fom_ladder(
 RUNG_BLOCKS = ("likelihood", "CAMB")
 
 
+def _fom_folder(records, probe):
+    """Choose the run's FoM record when present, otherwise its published reference."""
+    folder = f"fom_{probe}"
+    root = getattr(records, "run_root", None)
+    if root is None:
+        # Direct formatter calls may use their own record lookup.
+        try:
+            records(folder)
+        except FileNotFoundError:
+            return f"fisher_reference/forecast_{probe}/fisher"
+        records(f"{folder}/fisher/fom_accuracy.tsv")
+        return f"{folder}/fisher"
+
+    # Only absence of the stage permits a published fallback. A partial
+    # run must never silently borrow its predecessor's measurement.
+    stage = Path(root).resolve() / folder
+    if not stage.exists() and not stage.is_symlink():
+        return f"fisher_reference/forecast_{probe}/fisher"
+    path = stage / "fisher/fom_accuracy.tsv"
+    if not path.is_file():
+        raise FileNotFoundError(f"{path} is missing from this run")
+    return str(path.parent)
+
+
 def fom_rung_settings(
     records,  # lookup of the ladder
     probe,  # shear or 3x2pt
@@ -1388,7 +1413,7 @@ def fom_rung_settings(
       FileNotFoundError from records; ValueError naming the file when a
       column or a line is missing, or one setting names two files.
     """
-    folder = f"fom_{probe}/fisher"
+    folder = _fom_folder(records, probe)
     lines, path = read_text(records, f"{folder}/fom_accuracy.tsv")
     body = []
     for line in lines:
@@ -1494,7 +1519,7 @@ def table_fom_ladder(
     ladders = {}
     for probe in PROBES:
         ladders[probe] = read_fom_ladder(records,
-                                         f"fom_{probe}/fisher/fom_accuracy.tsv")
+                                         f"{_fom_folder(records, probe)}/fom_accuracy.tsv")
     shear = ladders["shear"]
     combo = ladders["3x2pt"]
     if shear["settings"] != combo["settings"] or shear["columns"] != combo["columns"]:
@@ -1508,11 +1533,11 @@ def table_fom_ladder(
 
     # Step 2: the largest wavenumber of each rung; one column needs the
     # same value for both probes
+    rungs = {}
+    for probe in PROBES:
+        rungs[probe] = fom_rung_settings(records=records, probe=probe)
     limits = {}
     if power_column:
-        rungs = {}
-        for probe in PROBES:
-            rungs[probe] = fom_rung_settings(records=records, probe=probe)
         for setting in shear["settings"]:
             values = set()
             for probe in PROBES:
@@ -1530,8 +1555,15 @@ def table_fom_ladder(
     first = shear["settings"][0]
     for setting in shear["settings"]:
         boost, level, camb_boost, per_logint = shear["columns"][setting]
+        angular = set()
+        for probe in PROBES:
+            angular.add(field(rungs[probe][setting]["CAMB"], "lAccuracyBoost",
+                              f"fom_{probe} rung {setting}"))
+        if len(angular) != 1:
+            raise ValueError(f"the probes have different CAMB lAccuracyBoost at {setting}")
         cells = [setting_text(boost), setting_text(level),
-                 f"{setting_text(camb_boost)}/{setting_text(per_logint)}"]
+                 f"{setting_text(camb_boost)}/{setting_text(per_logint)}",
+                 setting_text(angular.pop())]
         if power_column:
             cells.append(setting_text(limits[setting]))
         for probe in PROBES:
@@ -1546,7 +1578,8 @@ def table_fom_ladder(
             cells = bolded
         rows.append(cells)
 
-    header = ["CosmoLike `accuracyboost`", "Integration level", "CAMB"]
+    header = ["CosmoLike `accuracyboost`", "Integration level", "CAMB",
+              "CAMB `lAccuracyBoost`"]
     if power_column:
         header.append("Matter power up to (Mpc⁻¹)")
     header += ["Shear, largest FoM change", "3×2pt, largest FoM change"]
@@ -1681,7 +1714,7 @@ def example_controls(
         for key in ("accuracyboost", "integration_accuracy", "nonlimber_accuracyboost",
                     "nonlimber_tolerance_gg", "nonlimber_tolerance_gs"):
             values[key] = field(block, key, f"{path} likelihood {name}")
-        for key in ("AccuracyBoost", "k_per_logint"):
+        for key in ("AccuracyBoost", "lAccuracyBoost", "k_per_logint"):
             values[key] = field(camb, key, f"{path} CAMB extra_args")
         controls[probe] = values
     return controls
@@ -1827,7 +1860,7 @@ def table_fisher_controls(
     for probe in PROBES:
         ladders[probe] = read_fom_ladder(
             records=records,
-            relative=f"fom_{probe}/fisher/fom_accuracy.tsv",
+            relative=f"{_fom_folder(records, probe)}/fom_accuracy.tsv",
             read_radial=radial_from_ladder,
         )
     shear = ladders["shear"]
@@ -1843,6 +1876,12 @@ def table_fisher_controls(
                              f"{shear['radial']} and {combo['radial']}")
         radial = setting_text(combo["radial"])
     boost, level, camb_boost, per_logint = combo["columns"][combo["selected"]]
+    angular = {}
+    for probe in PROBES:
+        rung = fom_rung_settings(records=records, probe=probe)[ladders[probe]["selected"]]
+        angular[probe] = field(rung["CAMB"], "lAccuracyBoost", f"fom_{probe} selected rung")
+    if angular["shear"] != angular["3x2pt"]:
+        raise ValueError("the probes select different CAMB lAccuracyBoost")
     exits = []
     for probe in FISHER_PROBES:
         gg = setting_text(controls[probe]["nonlimber_tolerance_gg"])
@@ -1861,6 +1900,8 @@ def table_fisher_controls(
          radial],
         ["CAMB `AccuracyBoost`", probes_text(controls, "AccuracyBoost"),
          setting_text(camb_boost)],
+        ["CAMB `lAccuracyBoost`", probes_text(controls, "lAccuracyBoost"),
+         setting_text(angular["3x2pt"])],
         ["CAMB `k_per_logint`", probes_text(controls, "k_per_logint"),
          setting_text(per_logint)],
         ["Non-Limber early exit (`nonlimber_tolerance_gg`, `_gs`)", "; ".join(exits),
@@ -3278,7 +3319,7 @@ def fisher_setting(
       the Fisher setting, in the layout of mcmc.
     """
     ladder = read_fom_ladder(records=records,
-                             relative=f"fom_{probe}/fisher/fom_accuracy.tsv",
+                             relative=f"{_fom_folder(records, probe)}/fom_accuracy.tsv",
                              read_radial=read_radial)
     boost, level, camb_boost, per_logint = ladder["columns"][ladder["selected"]]
     setting = copy.deepcopy(mcmc)

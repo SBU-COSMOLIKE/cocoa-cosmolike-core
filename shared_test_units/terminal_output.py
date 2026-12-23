@@ -421,7 +421,10 @@ def scan_lines(
         yield raw
 
 
-_SUMMARY = re.compile(r"((?:\d+ [a-z]+(?:, )?)+|no tests ran) in (\d+(?:\.\d+)?)s")
+_SUMMARY = re.compile(
+    r"((?:\d+ [a-z]+(?:, )?)+|no tests ran) in (\d+(?:\.\d+)?)s"
+    r"(?: \(\d+:\d{2}:\d{2}\))?"
+)
 _COUNT = re.compile(r"(\d+) ([a-z]+)")
 _PROGRESS = re.compile(r"(?:[.\s]|\[\s*100%\s*\])*")
 
@@ -431,7 +434,8 @@ def nmodels_lines(lines, ranks):
     summaries = []
     for line in lines:
         plain = re.sub(r"\x1b\[[0-9;]*m", "", line).strip("\r\n")
-        clean = re.sub(r"^(?:[.\s]|\[\s*100%\s*\])+", "", plain)
+        clean = re.sub(r"^(?:[.sFxXE=\s]|\[\s*\d+%\])+", "", plain)
+        clean = re.sub(r"[ =]*$", "", clean)
         match = _SUMMARY.fullmatch(clean)
         if match:
             counts = dict((name, int(count)) for count, name in _COUNT.findall(match[1]))

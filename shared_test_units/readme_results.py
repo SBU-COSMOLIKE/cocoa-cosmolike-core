@@ -18,6 +18,7 @@ results into rows. Skip the rounding rules when tracing input paths.
 
 from decimal import (
     Decimal,
+    InvalidOperation,
     ROUND_HALF_UP,
     ROUND_UP,
 )
@@ -436,6 +437,7 @@ def record_finder(run):
                 return path
         raise FileNotFoundError(f"the run has no {relative} (looked in "
                                 f"{run}/tests and {run})")
+    records.run_root = run
     return records
 
 
@@ -536,7 +538,7 @@ def write_tables(
     for table in tables:
         try:
             texts[table.key] = table.formatter(records, **table.options)
-        except (FileNotFoundError, KeyError, ValueError) as error:
+        except (FileNotFoundError, KeyError, ValueError, InvalidOperation) as error:
             failures[table.key] = f"{type(error).__name__}: {error}"
     return texts, failures
 
@@ -1758,6 +1760,7 @@ def table_profile_settings(records):
         ("Effective FFTLog distance factor", "accuracy", "nonlimber_accuracyboost"),
         ("FFTLog distance samples", "trial", "nonlimber_nchi"),
         ("CAMB `AccuracyBoost`", "profile", "AccuracyBoost"),
+        ("CAMB `lAccuracyBoost`", "profile", "lAccuracyBoost"),
         ("CAMB `k_per_logint`", "profile", "k_per_logint"),
         ("CAMB input `kmax` in inverse Mpc", "profile", "kmax"),
         ("Likelihood `kmax_boltzmann` in inverse Mpc", "profile", "kmax_boltzmann"),

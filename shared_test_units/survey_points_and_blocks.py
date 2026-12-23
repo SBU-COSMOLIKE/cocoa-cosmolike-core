@@ -1544,7 +1544,8 @@ def reference_identity(
     signature = sha256(precision.tobytes())
     signature.update(np.asarray(mask()).tobytes())
     signature.update(np.asarray(data()).tobytes())
-    for key in ("lens_file", "source_file", "nz_cluster_file"):
+    for key in ("lens_file", "source_file", "nz_cluster_file",
+                "source_modes_file", "lens_modes_file", "cluster_area_file"):
         path = getattr(likelihood, key, None)
         if path:
             signature.update(Path(path).read_bytes())

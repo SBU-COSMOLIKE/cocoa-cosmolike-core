@@ -2370,6 +2370,24 @@ def _cocoa_relative_label(
     return os.path.relpath(Path(path).resolve(), root.resolve())
 
 
+def _resume_mismatch(output, detail):
+    """Name the incompatible step and the two ways to rebuild its checkpoints."""
+    return (f"{output}: {detail}. Pass a new --output DIR, or remove this step "
+            "folder and rerun the step (run_end_to_end.sh --resume).")
+
+
+def _provenance_difference(saved, current):
+    """Report the first line whose saved bytes differ from the current record."""
+    saved_lines = saved.splitlines(keepends=True)
+    current_lines = current.splitlines(keepends=True)
+    for index in range(max(len(saved_lines), len(current_lines))):
+        old = saved_lines[index:index + 1]
+        new = current_lines[index:index + 1]
+        if old != new:
+            return f"provenance.txt line {index + 1} differs: saved {old!r}; current {new!r}"
+    return "provenance.txt differs"
+
+
 def _write_comparison_metadata(
     settings,  # MatterEmulatorCheckSettings of this call
     run,  # _PriorCheckRun with the point fields and output filled
@@ -2412,9 +2430,7 @@ def _write_comparison_metadata(
 
                 saved_source = yaml_load_file(str(output / "source.yaml"))
                 if saved_source != yaml_load_file(str(run.source)):
-                    raise ValueError(
-                        "Saved YAML differs; choose a new --output directory.",
-                    )
+                    raise ValueError(_resume_mismatch(output, "source.yaml differs"))
             columns = sorted(points[0])
             table = []
             for point in points:
@@ -2425,9 +2441,7 @@ def _write_comparison_metadata(
                     previous,
                     table,
                 ):
-                    raise ValueError(
-                        "Saved points differ; choose a new output directory.",
-                    )
+                    raise ValueError(_resume_mismatch(output, "points.txt differs"))
             np.savetxt(
                 fname=output / "points.txt",
                 X=table,
@@ -2449,16 +2463,13 @@ def _write_comparison_metadata(
             marker = "# record only, not compared on resume:\n"
             previous_provenance = output / "provenance.txt"
             if not previous_provenance.exists() and any(output.glob("*_vectors.npy")):
-                raise ValueError(
-                    "Missing checkpoint provenance; use a fresh output directory.",
-                )
+                raise ValueError(_resume_mismatch(output, "provenance.txt is missing"))
             if previous_provenance.exists():
                 # partition splits at the first marker: (before, marker, after)
                 saved = previous_provenance.read_text().partition(marker)[0]
                 if saved != provenance:
-                    raise ValueError(
-                        "Saved model provenance differs; choose a new output directory.",
-                    )
+                    raise ValueError(_resume_mismatch(
+                        output, _provenance_difference(saved, provenance)))
             previous_provenance.write_text(provenance + marker + receipt_text)
 
         except Exception as error:
@@ -3153,7 +3164,7 @@ def _evaluate_route_point(
       job             = one-tuple of point index.
 
     Returns:
-      (index, vector or None, log-likelihood, status, sigma8);
+      (index, vector or None, log-likelihood, status, sigma8, completed);
       sigma8 is read on CAMB with a window, else NaN.
     """
     import numpy as np
@@ -3172,6 +3183,7 @@ def _evaluate_route_point(
             f"{route} cosmology {index + 1}/{n_models}: outside emulator "
             f"support ({', '.join(support_reasons[index])}), not scored",
             sigma8,
+            True,
         )
     if "candidate" == route and outside_window[index]:
         return (
@@ -3181,7 +3193,9 @@ def _evaluate_route_point(
             f"{route} cosmology {index + 1}/{n_models}: outside the sigma8 "
             f"window (CAMB sigma8 {camb_sigma8[index]:.6g}), not scored",
             sigma8,
+            True,
         )
+    completed = True
     try:
         posterior = model.logposterior(params_values=point, cached=False)
         if not np.isfinite(posterior.loglike):
@@ -3241,12 +3255,14 @@ def _evaluate_route_point(
         # Keep the failed row as NaN. Never reuse a previous
         # vector, redraw a point, or count a rejection as a pass.
         message = f"{route} cosmology {index + 1}/{n_models}: FAILED {type(error).__name__}: {error}"
+        completed = False
     return (
         index,
         vector,
         loglike,
         message,
         sigma8,
+        completed,
     )
 
 
@@ -3303,20 +3319,21 @@ def _save_route_round(
                     loglike,
                     message,
                     sigma8,
+                    completed,
                 ) = item
                 if vector is not None:
                     rows[index] = vector
                     loglike_rows[index] = loglike
                     sigma8_rows[index] = sigma8
-                done[index] = True
+                done[index] = bool(completed)
                 print(message, flush=True)
                 status.write(message + "\n")
             status.flush()
             np.save(output / f"{route}_vectors.npy", rows)
             np.save(output / f"{route}_loglikes.npy", loglike_rows)
-            np.save(output / f"{route}_done.npy", done)
             if "camb" == route:
                 np.save(output / "camb_sigma8.npy", sigma8_rows)
+            np.save(output / f"{route}_done.npy", done)
         except Exception as error:
             checkpoint_error = f"{type(error).__name__}: {error}"
     # Checkpoint errors must reach every rank before the next collective.
