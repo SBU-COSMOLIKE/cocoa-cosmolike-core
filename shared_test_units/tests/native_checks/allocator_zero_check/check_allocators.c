@@ -15,6 +15,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef CHECK_CANDIDATE_ONLY
+#include <gsl/gsl_errno.h>
+#include <gsl/gsl_sf_gamma.h>
+#endif
 
 static void check_owner(
   const void* owner // one block returned by a core allocator
@@ -250,6 +254,140 @@ static void check_page_stride(void)
   free(a3);
   free(a2);
 }
+
+// xorshift64* has defined unsigned wraparound and gives the same test
+// coordinates on macOS and Linux. Use the upper 53 bits for doubles.
+static double gamma_unit_coordinate(uint64_t* state)
+{
+  *state ^= *state >> 12;
+  *state ^= *state << 25;
+  *state ^= *state >> 27;
+  const uint64_t bits = (*state * UINT64_C(2685821657736338717)) >> 11;
+  return (double)bits * 0x1.0p-53;
+}
+
+static void check_gamma_point(const double re, const double im,
+                              const double limit)
+{
+  fftw_complex z = {re, im}, g;
+  gsl_sf_result ln, phase;
+  const int status = gsl_sf_lngamma_complex_e(re, im, &ln, &phase);
+  assert(GSL_SUCCESS == status);
+  cdgamma(z, &g);
+  assert(isfinite(g[0]) && isfinite(g[1]));
+  assert(isfinite(ln.val) && isfinite(phase.val));
+  const double scale = exp(-ln.val);
+  const double c = cos(phase.val), s = sin(phase.val);
+  const double d = hypot((g[0]*c + g[1]*s)*scale - 1.0,
+                         (g[1]*c - g[0]*s)*scale);
+  assert(isfinite(d) && d < limit);
+}
+
+static void check_hankel_point(const double x, const double q,
+                               const double mu)
+{
+  double args[2] = {q, mu};
+  fftw_complex kernel;
+  hankel_kernel_FT_3D(x, &kernel, args, 2);
+  assert(isfinite(kernel[0]) && isfinite(kernel[1]));
+  gsl_sf_result ln1, ln2, phase1, phase2;
+  const int first = gsl_sf_lngamma_complex_e(
+    0.5*(1.0 + mu + q), 0.5*x, &ln1, &phase1);
+  const int second = gsl_sf_lngamma_complex_e(
+    0.5*(1.0 + mu - q), -0.5*x, &ln2, &phase2);
+  assert(GSL_SUCCESS == first && GSL_SUCCESS == second);
+  assert(isfinite(ln1.val) && isfinite(ln2.val));
+  assert(isfinite(phase1.val) && isfinite(phase2.val));
+  const double magnitude = exp(ln1.val - ln2.val + q*M_LN2);
+  const double phase = x*M_LN2 + phase1.val - phase2.val;
+  assert(isfinite(magnitude) && magnitude > 0.0 && isfinite(phase));
+  const double d = hypot(kernel[0]/magnitude - cos(phase),
+                         kernel[1]/magnitude - sin(phase));
+  assert(isfinite(d) && d < 3.e-12);
+}
+
+static void check_equal_hankel_bits(const double x, const double q,
+                                    const int mu)
+{
+  double args[2] = {q, (double)mu};
+  fftw_complex k2, k3;
+  hankel_kernel_FT(x, &k2, args, 2);
+  hankel_kernel_FT_3D(x, &k3, args, 2);
+  assert(isfinite(k2[0]) && isfinite(k2[1]));
+  assert(isfinite(k3[0]) && isfinite(k3[1]));
+  assert(0 == memcmp(&k2, &k3, sizeof(k2)));
+}
+
+static void check_cdgamma(void)
+{
+  gsl_error_handler_t* previous = gsl_set_error_handler_off();
+  uint64_t state = UINT64_C(20261222);
+
+  // Direct branch near the positive real axis, including both Im signs.
+  check_gamma_point(0.02, 0.0, 5.e-14);
+  check_gamma_point(6.0, 0.0, 5.e-14);
+  check_gamma_point(0.02, 0.999, 5.e-14);
+  check_gamma_point(0.02, -0.999, 5.e-14);
+  for (int i=0; i<2048; i++) {
+    const double re = 0.02 + 5.98*gamma_unit_coordinate(&state);
+    const double im = (i % 2 ? 1.0 : -1.0)*gamma_unit_coordinate(&state);
+    check_gamma_point(re, im, 5.e-14);
+  }
+
+  // Direct branch through the largest imaginary argument used by Hankel.
+  for (int sign=-1; sign<=1; sign+=2) {
+    check_gamma_point(0.02, sign*200.0, 2.e-12);
+    check_gamma_point(6.0, sign*200.0, 2.e-12);
+  }
+  for (int i=0; i<2048; i++) {
+    const double re = 0.02 + 5.98*gamma_unit_coordinate(&state);
+    const double im = (i % 2 ? 1.0 : -1.0)*
+      (1.0 + 199.0*gamma_unit_coordinate(&state));
+    check_gamma_point(re, im, 2.e-12);
+  }
+
+  // Reflection branch, away from the poles at negative integers.
+  for (int sign=-1; sign<=1; sign+=2) {
+    check_gamma_point(-8.0, sign*100.0, 2.e-12);
+    check_gamma_point(-1.0, sign*0.5, 2.e-12);
+    check_gamma_point(-0.1, sign*0.5, 2.e-12);
+  }
+  for (int i=0; i<2048; i++) {
+    const double re = -8.0 + 7.9*gamma_unit_coordinate(&state);
+    const double im = (i % 2 ? 1.0 : -1.0)*
+      (0.5 + 99.5*gamma_unit_coordinate(&state));
+    check_gamma_point(re, im, 2.e-12);
+  }
+
+  // The 3D kernel uses cdgamma through |x| = 400, including that edge.
+  for (int sign=-1; sign<=1; sign+=2) {
+    for (int qsign=-1; qsign<=1; qsign+=2) {
+      check_hankel_point(sign*400.0, qsign*0.95, 0.0);
+      check_hankel_point(sign*400.0, qsign*0.95, 5.0);
+    }
+  }
+  for (int i=0; i<2048; i++) {
+    const double x = -400.0 + 800.0*gamma_unit_coordinate(&state);
+    const double q = -0.95 + 1.9*gamma_unit_coordinate(&state);
+    const double mu = 5.0*gamma_unit_coordinate(&state);
+    check_hankel_point(x, q, mu);
+  }
+
+  // Integer orders must select the same helper on both sides of the switch.
+  const double edges[] = {0.0, -400.0, 400.0, -400.1, 400.1,
+                          -500.0, 500.0};
+  for (int mu=0; mu<=4; mu++) {
+    for (size_t i=0; i<sizeof(edges)/sizeof(edges[0]); i++) {
+      check_equal_hankel_bits(edges[i], 0.5, mu);
+    }
+  }
+  for (int i=0; i<3000; i++) {
+    const double x = -600.0 + 1200.0*gamma_unit_coordinate(&state);
+    const double q = -0.95 + 1.9*gamma_unit_coordinate(&state);
+    check_equal_hankel_bits(x, q, i % 5);
+  }
+  gsl_set_error_handler(previous);
+}
 #endif
 
 int main(
@@ -300,6 +438,7 @@ int main(
     fftw_complex kernel;
     hankel_kernel_FT(500., &kernel, args, 2);
     assert(fabs(hypot(kernel[0], kernel[1]) - 1.) < 1.e-12);
+    check_cdgamma();
   }
 #endif
 #ifdef CHECK_CANDIDATE_ONLY
