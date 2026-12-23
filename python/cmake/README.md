@@ -50,8 +50,8 @@ for finding development packages. Check the versions on your system.
 | Armadillo | C++ matrices, cubes and dense solvers | Armadillo | `libarmadillo-dev` | SDK source at `12.8.4` | SDK source at `12.8.4` |
 | FFTW3 | FFTLog, non-Limber, covariance and 3PCF transforms | FFTW | `libfftw3-dev` | `fftw-devel` | `fftw` |
 | GSL and GSL CBLAS | Quadrature, splines, special functions and CBLAS | GSL | `libgsl-dev` | `gsl-devel` | `gsl` |
-| HDF5 | Serial baryon power-ratio input | HDF5 | `libhdf5-dev` | `hdf5-devel` | `hdf5` |
-| spdlog | C++ diagnostics and formatted errors | spdlog | `libspdlog-dev` | SDK source at `1.15.3` | SDK source at `1.15.3` |
+| HDF5 | Serial baryon power-ratio input | HDF5 | `libhdf5-dev` | SDK source at `1.14.6` | SDK source at `1.14.6` |
+| spdlog | C++ diagnostics and formatted errors | spdlog | `libspdlog-dev` | static SDK source at `1.15.3` | static SDK source at `1.15.3` |
 | CARMA | Armadillo and NumPy array ownership | Cocoa's patched `v0.7.0` | SDK headers at `v0.7.0` | pinned header download | pinned header download |
 | SIMDe | Portable vector operations in kernels and BiHalofit | checked-out SIMDe | SDK source at `v0.8.2` | pinned header download | pinned header download |
 | LAPACK | SVD and Armadillo linear algebra | LAPACK | `liblapack-dev` | `lapack-devel` | `lapack` |
@@ -146,6 +146,8 @@ supplies its compiled-library settings and any external `fmt` dependency.
 Without that target, the finder can use spdlog's header-only mode and links
 `libspdlog` when it finds one. Matching the headers and compiled library
 matters when spdlog was built with an external `fmt` library.
+The wheel workflow builds spdlog 1.15.3 as a static library with its
+bundled `fmt`, so the wheel carries no spdlog shared library.
 
 ### Where does CMake find serial HDF5? <a name="hdf5"></a>
 
@@ -153,6 +155,9 @@ Debian and Ubuntu commonly place `hdf5.h` under `include/hdf5/serial/` so
 serial and MPI installations can coexist. The finder checks that directory
 suffix. Homebrew can place the header directly under `include/`.
 The native link search accepts `hdf5` and `hdf5_serial` library names.
+The wheel workflow builds serial HDF5 1.14.6 from its release archive,
+checked by SHA-256, with the system zlib and without SZIP, remote-file
+drivers or the C++, Fortran and high-level libraries.
 
 ### What do the header adapters create? <a name="adapters"></a>
 

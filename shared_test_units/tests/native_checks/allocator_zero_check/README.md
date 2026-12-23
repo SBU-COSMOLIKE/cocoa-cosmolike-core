@@ -55,6 +55,26 @@ The candidate-only checks also cover these numerical and layout edges.
 | `hankel_kernel_FT` at zero tilt | Has unit complex modulus within `1e-12`. |
 | `check_page_stride` | Adds 128 bytes to rows of 4096, 8192 and 16384 bytes while keeping 64-byte alignment. |
 
+### Complex gamma and Hankel kernels
+
+The candidate build also compares `cdgamma` and the two Hankel kernels of
+`basics.c` with GSL's `gsl_sf_lngamma_complex_e`. Each point measures the
+complex relative difference |value/reference - 1|. A fixed generator
+gives the same points on macOS and Linux.
+
+| Group | Points | Domain | Limit |
+| --- | --- | --- | --- |
+| 1. `cdgamma` near the real axis | 2,048 plus edge points | 0.02 ≤ Re(z) ≤ 6, \|Im(z)\| < 1 | 5e-14 |
+| 2. `cdgamma` up to the Hankel range | 2,048 plus edge points | 0.02 ≤ Re(z) ≤ 6, 1 ≤ \|Im(z)\| ≤ 200 | 2e-12 |
+| 3. `cdgamma` reflection branch | 2,048 plus edge points | -8 ≤ Re(z) ≤ -0.1, 0.5 ≤ \|Im(z)\| ≤ 100 | 2e-12 |
+| 4. `hankel_kernel_FT_3D` | 2,048 plus edge points | \|x\| ≤ 400, -0.95 ≤ q ≤ 0.95, order 0 to 5 | 3e-12 |
+| 5. `hankel_kernel_FT` against `hankel_kernel_FT_3D` | 600 per order plus 7 edges per order | \|x\| ≤ 600, integer orders 0 to 4 | equal bits |
+
+Group 5 crosses the switch at \|x\| = 400, where both kernels move from
+`cdgamma` to GSL's log-gamma: the two must return the same bits on both
+sides. The limits of `cdgamma` outside these domains are described in
+the comment above it in `basics.h`.
+
 Two cases are outside this check:
 
 - Array-count overflow and negative dimensions. Callers must supply
@@ -123,7 +143,8 @@ The [saved validation record](validation_20261119.json) contains five
 successful runs in each of the strict, UBSan and ASan modes. In the
 recorded runs, positive layouts match the reference implementation, and
 the candidate's empty and positive cases give identical output at one and
-six OpenMP workers.
+six OpenMP workers. The record predates the complex gamma and Hankel
+groups; run the driver to check them.
 
 The record pins the exact `basics.c`, driver sources, compiler commands,
 executables and outputs it tested by SHA-256. Compare those hashes with

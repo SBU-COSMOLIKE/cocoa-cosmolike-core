@@ -55,7 +55,7 @@ def check_gsl_akima(
       curve  = SciPy Akima interpolator evaluated at those coordinates.
 
     Returns:
-      Dictionary with the loaded library path and maximum absolute value
+      Dictionary with the loaded library filename and maximum absolute value
       and derivative differences from GSL.
 
     Raises:

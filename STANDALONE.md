@@ -131,9 +131,12 @@ do not reproduce a released survey likelihood.
 
 ### State and units
 
-1. Use `cl.initialize(n_threads=4)` at the start of each independent setup.
-   It resets the two-point, CMB, cluster, one-loop and three-point state.
-   Supply grid and quadrature controls here before loading the samples.
+1. Call `cl.initialize()` before every new survey, and again after an
+   error interrupts a setup. Otherwise the new survey keeps the accuracy
+   and model options of the previous one. It resets the two-point, CMB,
+   cluster, one-loop and three-point state. Supply grid and quadrature
+   controls here before loading the samples. Without `n_threads`, the
+   thread count stays as it is.
 2. Configure the survey and probes on `cl.raw`. Set each sample size before
    passing its matrix with redshift in column zero and one density per
    subsequent column. Shear-only signals, shear scale cuts, CMB-shear and
@@ -151,6 +154,19 @@ do not reproduce a released survey likelihood.
    wavenumber k × (c/H₀) and return power in units of (c/H₀)³.
    `raw.chi(a)` returns distance in units of c/H₀. Use c/H₀ = 2997.92458 Mpc/h.
    The FAST-PT table readers label their own units.
+
+Within one installed survey, `cl.raw.reset_cache()` makes every table
+recompute at its next use. It keeps the model, the accuracy settings, the
+FAST-PT tables supplied from Python and the 3PCF baseline. Only the pip
+package has this function; the Cocoa survey interfaces do not.
+
+The cluster-galaxy functions `raw.w_cg_tomo` and `raw.C_cg_tomo_limber`
+need a valid pairing of cluster and lens bins from
+`raw.init_cluster_pairs`. A cluster bin without a lens match is allowed
+when another cluster bin has a valid pair. After the lens sample shrinks,
+call `raw.init_cluster_pairs` again if a match points past the last lens
+bin. Cluster counts and the cluster-cluster and cluster-shear spectra
+need no pairing.
 
 One Python process has one active two-point configuration. Keep setters
 and calculations sequential within a process. Use OpenMP inside a calculation
