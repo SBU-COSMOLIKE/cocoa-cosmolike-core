@@ -3682,6 +3682,12 @@ def table1_setting(
     CosmoLike postprocessing scan; every other CosmoLike key of that row must
     already equal the one of "high".
 
+    CAMB must supply the same physical k range as for "high". When the row's
+    accuracyboost differs from that of "high", kmax_boltzmann is rescaled so
+    that kmax_boltzmann x accuracyboost stays that of "high". Example:
+    kmax_boltzmann 40 at accuracyboost 3 (product 120) becomes
+    kmax_boltzmann 60 for a row with accuracyboost 2.
+
     Arguments:
       probe       = 'shear' or '3x2pt'.
       ladder      = (name, setting) pairs from accuracy.candidates().
@@ -3692,7 +3698,8 @@ def table1_setting(
       row_label = the label of the selected row in the scan record.
 
     Raises:
-      ValueError when another key of the selected row differs from "high".
+      ValueError when another key of the selected row differs from "high",
+      or when an accuracyboost is not finite and positive.
     """
     path = output_root / probe / "cosmolike_postprocessing.json"
     record = json.loads(path.read_text())

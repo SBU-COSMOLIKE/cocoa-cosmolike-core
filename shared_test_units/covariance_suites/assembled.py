@@ -308,7 +308,11 @@ def check_assembled_survey_amplitudes(ci, tmp_path, lens_stretch=None):
 
 
 def check_project_fourier_forecast_area_and_signal(ci, survey, expected_area_sr):
-    """Check the forecast area and spectrum normalization independently."""
+    """Check the forecast area and spectrum normalization independently.
+
+    The calling project test supplies expected_area_sr; the survey settings
+    under test never supply it, so a wrong area there cannot pass.
+    """
     settings = survey.configuration(gaussian={"nonlimber": False})
     settings["ell_max"] = 50
     settings["ng_ell"] = np.geomspace(2.5, 50.5, 6) - 0.5
@@ -433,6 +437,12 @@ def check_assembled_cluster_amplitudes(ci, survey, expected_area_sr):
     The cap and constant count footprint make the count/two-point SSC
     geometrically consistent, including on DES Y6. The assembled forecast
     does not supply any covariance component to this reference calculation.
+
+    This is a controlled geometry: the measured mask, its pair correlation
+    and the cluster area table are removed. It does not test the DES Y6
+    survey with its two footprints (cluster counts and galaxy mask). The
+    joint covariance has no input for their cross-spectrum and stops there
+    with a Cauchy-bound error.
     """
     settings = survey.configuration(
         ytransform=False, gaussian={"nonlimber": False, "ia": "none"},

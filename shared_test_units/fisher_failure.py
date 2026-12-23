@@ -4,6 +4,29 @@ from pathlib import Path
 
 
 def fisher_reference_complete(output, kind="contours"):
+    """Return True for a finished Fisher output whose FoM verdict failed.
+
+    The Python twin of fisher_reference_complete in fisher_resume.sh.
+    A failed verdict still counts as a failed test. This function only
+    decides whether a failed step left a finished output that a run may
+    keep, instead of a partial one.
+
+    Arguments:
+      output = the output folder of one Fisher step.
+      kind   = "contours" for a contour calibration (--save-fisher-contours),
+               which also writes reference/; "nmodels" for a summary
+               without reference/.
+
+    Returns:
+      True when every expected file exists and is not empty, and
+      fisher/fom_accuracy.tsv holds a tab-separated "failed" verdict.
+      The expected files are fisher/fisher.npz, fisher/fom_accuracy.tsv,
+      wall_time.txt and, for "contours", reference/reference.json,
+      reference/bounded_covariance.txt and reference/fisher.txt.
+
+    Raises:
+      ValueError for another kind.
+    """
     output = Path(output)
     files = ["fisher/fisher.npz", "fisher/fom_accuracy.tsv", "wall_time.txt"]
     if kind == "contours":

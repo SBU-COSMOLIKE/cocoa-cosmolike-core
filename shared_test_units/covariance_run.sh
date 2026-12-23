@@ -341,6 +341,11 @@
         --ranks "${MATRIX_RANKS}" --threads "${MATRIX_THREADS}" --directory "${RUN_DIR}" \
         || { covariance_finish 1; return 1; }
     fi
+    # The matrix step and the Fourier cap scan fail in different ways:
+    #   - a failed matrices step stops the run here, before Stage 3;
+    #   - a failed fourier_caps scan sets FINAL_STATUS=1 only, so the
+    #     Stage 3 comparison still runs on the saved matrices and the run
+    #     still ends with status 1.
     local MATRICES_STATUS=0
     covariance_step matrices mpi "${MATRIX_RANKS}" "${MATRIX_THREADS}" \
       "${SCRIPT}" matrices --mpi --run "${RUN_DIR}" || MATRICES_STATUS=1

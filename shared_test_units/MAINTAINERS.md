@@ -94,7 +94,8 @@ The script:
 - copies the FoM screens (`fom_<probe>/`): in lsst_y1, roman_real and
   des_y3 their text records into `tests/fisher_reference/forecast_<probe>/`;
   in the other four every file into `tests/fisher_reference/fom_<probe>/`,
-  together with `survey_fisher/` into `tests/fisher_reference/survey_fisher/`;
+  together with `survey_fisher/` into `tests/fisher_reference/survey_fisher/`
+  (each case's `point_reference/` and `fom_summary/` folders);
 - copies the run's working yamls into `tests/baseline_yamls/`;
 - lists the changed files.
 
@@ -330,6 +331,13 @@ banks the tests read. Table 4 lists the scripts that write there.
 | `data_vector/test_w0wa_accuracy.py` | `--points --fisher-input FILE --probe P --install` | the w0wa focused and broad point banks in `fisher_reference/mcmc_w0wa/<probe>/` | lsst_y1, roman_real, des_y3 |
 | `fisher_reference/prepare_native_banks.py` | `--install` | the native-integration point banks | des_y3 |
 | `fisher_reference/prepare_native_integration_points.py` | `--install` | the native-integration point banks | desy1xplanck, des_cluster |
+
+A failed 1% FoM verdict changes what `fisher_region.py compute
+--install` writes. Inside an end-to-end run, a complete failed E5,
+N-models or TATT reference goes into the run's copy, `RUN/tests/`, and
+the command still exits with a nonzero status. Outside a run, the
+command stops before `--install` writes anything, so a manual failed
+calculation cannot replace a committed reference.
 
 A candidate contour calibration (`check_fom_convergence.py
 --save-fisher-contours`, in every project with `publish_run.sh`) is

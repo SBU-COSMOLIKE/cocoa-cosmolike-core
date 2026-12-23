@@ -463,7 +463,7 @@ file or folder and what it holds.
 | `yamls/` | The working copies of the baseline yamls. |
 | `tests/` | The run's copy of the committed records. |
 | `recommended_settings.tsv` | The settings in which the working copies end up differing from the baseline copies. |
-| `incomplete/` | Only after a resume: the folder that an unfinished Fisher or FoM step left, moved here as `<step>_<YYYYMMDD>T<HHMMSS>` before the step ran again ([FAQ: How do I resume a run or repeat a step?](#dv_resume)). No publish step reads this folder. |
+| `incomplete/` | Only after a resume: the folder that an unfinished Fisher or FoM step left, moved here as `<step>_<YYYYMMDD>T<HHMMSS>` before the step ran again ([FAQ: How do I resume a run or repeat a step?](#dv_resume)). A complete Fisher output with a failed FoM verdict is not moved. No publish step reads this folder. |
 
 A failed test is recorded in `summary.txt` and the run goes on. A failed
 setup step, one whose output later steps read (such as the run's yaml
@@ -615,6 +615,17 @@ settings one family at a time, to keep `accuracyboost` low in the MCMC
 and the post settings. A reference counts as converged only when a
 finer reference stays far below $`\Delta\chi^2 = 0.2`$ from it; each
 check reports that distance.
+
+**No selection.** In the grid checks and the radial grid density scan,
+when no candidate passes, or the reference has not converged, the scan
+selects nothing and says so in its record: the selection line names
+`none` and gives the reason in parentheses, for example
+`none (unconverged reference)`. The record still holds every measured
+distance, so the README tables, and the figures of the grid checks,
+show the measurements with `none` as the choice. A focused record that
+does not name exactly one candidate is never written into the yaml
+copies: the step that would apply it stops, and the focused scan must
+run again.
 
 ## Native integration accuracy <a name="survey_native"></a>
 
@@ -1066,6 +1077,33 @@ and the project guide gives each one under the same name:
   `lmax_nonlimber` of the scan's reference, and the second high value
   that the scan scores against the reference to check its convergence.
 
+**A study seeded from the published Fisher matrix.** Without
+`--with-fisher`, the end-to-end run skips the Fisher stage and copies
+the published study's inputs into the run, `fisher.npz` and
+`fisher_config.yaml` among them. The copied `fisher_config.yaml` stays
+unchanged: it records the settings with which that Fisher matrix was
+actually computed.
+
+Before the copy, and again in each later stage, the run compares its
+own Fisher configuration with the saved one:
+
+- a difference only in the declared numerical accuracy controls is
+  accepted: the CosmoLike `accuracyboost`, `internal_accuracyboost`,
+  `nonlimber_accuracyboost`, `nonlimber_zmax`, `lmax_nonlimber`, the
+  four `integration_accuracy` keys, the four grid refinements and the
+  two non-Limber tolerances, and the CAMB `AccuracyBoost`,
+  `k_per_logint`, `kmax`, `lSampleBoost`, `lAccuracyBoost`,
+  `lens_potential_accuracy`, `lens_margin`, `k_eta_fac` and
+  `lens_k_eta_reference`;
+- any other difference stops the study and asks for a new run with
+  `--with-fisher`, for example in the center, the parameters and
+  priors, the data and mask files, the alignment and bias models,
+  `lmax`, `skip_unused_cb_power: true` or any other CAMB setting.
+
+`numerical_settings.txt` then reports the settings and the SHA-256
+hash of the saved `fisher_config.yaml`, that is, of the Fisher matrix
+the points come from.
+
 <!-- results: bias_study_fisher -->
 **Table 4.** The Fisher stage of the quadratic-bias study, which
 computes the derivative steps and the Fisher matrix of the point draw:
@@ -1174,6 +1212,22 @@ It selects in the order 1, 2, 4 with [the selection
 rule](#survey_points), with the held points required for the post
 setting. The early-exit tolerances stay at their MCMC values at every
 boost, and the script stops if they differ.
+
+The broad scan starts its post search at the MCMC boost of the focused
+record in the same folder. Only a missing focused record falls back to
+the example's own `nonlimber_accuracyboost`. A focused record that does
+not name exactly one of the boosts 1, 2 or 4 stops the broad scan;
+repeat the focused scan.
+
+When the reference has not converged, or no boost passes at every broad
+point, the broad record states it:
+`# selected postprocessing setting: nonlimber_accuracyboost none`,
+followed by the reason in parentheses. An unconverged reference also
+makes the broad step fail. The README tables show `none` for the post
+boost, and the terminal prints this line without a "Selected
+postprocessing setting" heading. The 3×2pt w0waCDM checks stop on such
+a record: they read the post boost as part of the ΛCDM postprocessing
+setting, their lower bound.
 
 Before scoring, the script evaluates boost 1, then 8, then 1 again at
 the first point: the two boost-1 predictions must be identical, so no
@@ -1925,12 +1979,23 @@ earlier candidate) and prints a warning that lists the broad points
 still at or above 0.2.
 
 The w0waCDM post setting of the project guide's settings table joins
-two checks: its integration and non-Limber keys come from
-[Native integration accuracy in w0waCDM](#survey_w0wa_native); its CAMB
-keys, `kmax_boltzmann` and the other CosmoLike keys come from the last
-candidate of this check (all raised). Raising the other settings
-together with the integration closes the broad tail that integration
-alone leaves open.
+two checks. Its CosmoLike numerical keys come from the selected row of
+[Native integration accuracy in w0waCDM](#survey_w0wa_native): the
+integration and non-Limber keys (`nonlimber_accuracyboost` and
+`nonlimber_zmax` included), `accuracyboost`, `internal_accuracyboost`,
+`lmax` and the grid refinements. Its CAMB keys and `kmax_boltzmann`
+come from the last candidate of this check (all raised), except CAMB's
+`lAccuracyBoost`, which comes from this check's post setting. Raising the
+other settings together with the integration closes the broad tail
+that integration alone leaves open.
+
+The selected row can be cheaper than the last candidate, for example
+with a lower `accuracyboost`. CAMB must still supply the same physical
+k range. When the two `accuracyboost` values differ, `kmax_boltzmann`
+is therefore rescaled so that the product `kmax_boltzmann` ×
+`accuracyboost` stays that of the last candidate. Any other CosmoLike
+key in which the row differs from the last candidate stops the scorer
+with an error.
 
 ### Running the w0waCDM checks <a name="survey_w0wa_running"></a>
 
@@ -2512,7 +2577,13 @@ the MCMC settings are never used for derivatives. The quick screen runs the defa
 ladder for each probe, with `nonlimber_accuracyboost` fixed.
 
 In `fom_accuracy.tsv`, the verdict compares the last two ladder rungs for
-each target using the configured relative tolerance. The project
+each target using the configured relative tolerance. A `failed` verdict
+is a test failure even when the driver wrote every output file: it
+exits with a nonzero status. The terminal summary of an end-to-end run
+then shows the verdict line, which ends in `; failed.`, and does not
+report an interrupted calculation. [FAQ: How do I resume a run or
+repeat a step?](#dv_resume) explains how a run continues after such a
+failure. The project
 driver's `--validate-fisher-steps`, where it has the option, runs the
 separate full audit at spacings $`h`$ and $`h/2`$ and higher numerical
 settings. The project's `--ladder` option selects settings for the
@@ -3637,6 +3708,10 @@ halo checks. To include those checks in the standalone pytest, run
 | 2 | `fourier_caps` | Scans the non-Limber cap of the Gaussian term, in projects whose guide describes this scan. |
 | 3 | `compare` | Computes the forecasts and the goodness-of-fit statistics of every covariance and the changes between them. |
 
+A failed `matrices` step stops the run before the comparison. A failed
+`fourier_caps` scan does not: `compare` still runs on the matrices that
+the `matrices` step built, and the run still ends with status 1.
+
 The quick check of Step 2 computes no derivative and no matrix. In the
 full run the matrix ranks build their covariances at the same time, so
 the recorded times give the cost under that allocation. Measure the cost
@@ -3851,25 +3926,63 @@ the comparison that catches it.
 | A command-line setting seems to be ignored | Explicit YAML overrides, independent grid controls, Gaussian choices, and rejection of unsupported physics and misspelled options | `test_command_line.py` |
 | A notebook helper or plot gives a wrong value | The covariance functions and plots of the covariance notebook against direct NumPy sums, analytic polynomials and explicit Wick contractions | `test_notebook_tools.py` |
 | The project's covariance adapter builds a wrong survey | The [project forecast check](../README.md#cov_forecast_check): layout lengths, refinement, components, threads, positivity and the saved archive | `test_forecast.py` |
-| A retained likelihood row lacks a covariance measurement | The project's likelihood mask, excluded galaxy–shear pairs and row identities; in LSST Y1 also the assembled-amplitude test below | `test_fom_mask.py` |
+| A retained likelihood row lacks a covariance measurement | The project's likelihood mask, excluded galaxy–shear pairs and row identities, and the assembled-amplitude tests below (in DES Y6 they are in `test_components.py`) | `test_fom_mask.py` |
 | An apparently stable FoM hides a bad calculation | Permuted labels, wrong totals, indefinite covariances, incorrect marginalization and a change visible only after joint refinement | `test_fom_accuracy.py` |
 
 **The assembled amplitudes.** The rows of Table 12 check single terms.
-In LSST Y1, `test_fom_mask.py` also checks how
+The assembled-amplitude tests check how
 `cosmolike_notebook_utils/covariance/survey.py` puts the terms together.
 [covariance_suites/assembled.py](covariance_suites/assembled.py) rebuilds
 the Gaussian, SSC and cNG matrices, their total and the signal from
 independently written sums, and compares them with the production
-calls:
+calls. All eight two-point projects run these tests: lsst_y1, des_y3,
+desy1xplanck, des_cluster, roman_real, roman_fourier and roman_kl in
+`test_fom_mask.py`, des_y6 in `test_components.py`.
 
-- in Fourier and real space, with $`\xi_-`$ rows in real space;
-- for SSC, with the shell response and its mean-density subtraction
-  written out in Python, as `survey.py` computes them.
+- **The assembled survey.** A small two-bin survey on a spherical cap,
+  built with the project's compiled interface and its lens stretch, in
+  Fourier and real space, with $`\xi_-`$ rows in real space. SSC uses
+  the shell response and its mean-density subtraction written out in
+  Python, as `survey.py` computes them.
+- **The project's Fourier forecast.** A shear row, a galaxy–shear row
+  and a clustering row of the project's own survey adapter: the area,
+  the signal and the Gaussian matrix. The project test supplies the
+  expected area; the test does not read it from the survey settings it
+  checks. In des_y6 this area is the area of the measured mask.
+- **The DES Y6 measured mask and pair correlation.** One real-space
+  clustering row of the des_y6 adapter. The measured pair correlation
+  $`w_W`$ of an angular bin is the fraction of galaxy pairs at that
+  separation that the footprint keeps. The test freezes $`w_W`$ of
+  every bin, reads the measured mask spectrum, and requires the adapter
+  to use both unchanged. It then rebuilds G, SSC, cNG and the total
+  with that mask spectrum, and the noise pair area of each bin: the
+  survey area times the solid angle of the bin's annulus times its
+  $`w_W`$.
+- **The cluster blocks** (des_cluster and des_y6). Selected
+  cluster–galaxy, cluster–cluster and cluster–shear rows and one
+  cluster count: G, SSC, cNG, the total, the mean signal and the mean
+  count, rebuilt from shell quantities. No covariance component of the
+  assembled forecast enters this reference.
+
+The cluster test is a controlled test. It removes the measured mask,
+the pair correlation and the cluster area table, and puts the counts and
+the two-point functions on one common spherical cap. Counts and
+two-point functions then see the same footprint, so their SSC is
+geometrically consistent.
+
+This does not solve the pending two-footprint issue of the DES Y6
+survey. There the cluster counts have their own footprint, which
+changes with redshift, and the two-point functions use the galaxy
+mask. The SSC model has no input for the cross-spectrum of two masks.
+For this geometry its approximation of the count/two-point cross
+variance breaks the Cauchy bound,
+$`\mathrm{Cov}(X,Y)^2 \le \mathrm{Var}(X)\,\mathrm{Var}(Y)`$, so the
+joint covariance stops with an error. The project's
+`test_joint_profiles.py` requires that error.
 
 The spectra, the matter power and the halo moments still come from the
-compiled interface, so this test checks the assembly, not those inputs.
-A second test checks the area, the signal and the Gaussian matrix of
-the LSST Y1 Fourier forecast in the same way.
+compiled interface, so these tests check the assembly, not those
+inputs.
 
 ## Reading a run and resuming it <a name="cov_records"></a>
 
@@ -3894,6 +4007,14 @@ inside the run folder and what to look for in it.
 | `matrices/` | G, SSC, cNG, total, coordinates and controls for each covariance. |
 | `convergence.tsv` and `convergence.md` | FoMs, mean $`\chi^2`$, PTE fractions and separate setup and construction times. |
 | `convergence.json` | Signed changes and variance ratios for the six pairs, the paired noise tests and the ten component replacements. |
+
+The text records are written atomically: `plan.json`,
+`derivatives/inputs.json`, the JSON receipt next to each matrix in
+`matrices/`, `convergence.json`, `convergence.tsv`, `convergence.md` and
+the records of the Fourier cap scan. The run first writes the new text
+to a temporary file in the same folder, then renames it over the old
+file. An interrupted write therefore leaves the earlier complete file,
+or no file, never a truncated one.
 
 An interrupted run continues in its own folder. A step whose last line in
 `progress.txt` ends in `1` is done. The runner skips a finished pytest
@@ -4231,6 +4352,8 @@ modules that implement the checks and handle their saved outputs.
 | [survey_reporting.py](survey_reporting.py) | Selected settings written into the run folder's working yaml copies, and the accuracy and cost reports of a survey run. |
 | [verify_survey_draws.sh](verify_survey_draws.sh) | The sourced check that stops a resumed run when its saved survey points no longer match the current joint Fisher matrix. |
 | [archive_incomplete_step.sh](archive_incomplete_step.sh) | The sourced resume helpers: one moves the output folder of an unfinished Fisher or FoM step into the run's `incomplete/` folder, the other marks a finished install or plot step to run again when one of its input steps is unfinished. |
+| [fisher_resume.sh](fisher_resume.sh) | The sourced Fisher step of stage 1: it keeps a complete output with a failed FoM verdict, without moving or recomputing it, records the failure and lets the run go on; a partial output moves to `incomplete/` ([FAQ: How do I resume a run or repeat a step?](#dv_resume)). |
+| [fisher_failure.py](fisher_failure.py) | The same completeness test in Python, which `fisher_region.py` uses before it installs a complete failed reference into a run's copy. |
 | [w0wa_accuracy.py](w0wa_accuracy.py) | The w0wa checks: the candidate settings, the evaluation at fixed w0wa points and the records of their inputs. |
 | [w0wa_scoring.py](w0wa_scoring.py) | Distributing and scoring the w0wa calculations over MPI ranks, with CAMB shared within compatible integration trials. |
 | [plot_nz_akima_preparation.py](plot_nz_akima_preparation.py) | Figure 1 of the n(z) study: the original cubic and the Akima preparations of a toy histogram, checked against the GSL Akima interpolation. |
@@ -4298,13 +4421,13 @@ python -m pytest shared_test_units/tests/test_*.py
 
 | Test module | What it exercises |
 | --- | --- |
-| [test_reference_and_output.py](tests/test_reference_and_output.py) | Sections 1–9 cover reference identity and reuse, saved settings, terminal output, diagnostic records and setting tables. Section 10 checks redshift figure bars and labels. Section 11 checks notebook cache comparability and plotting. Section 12 checks publication output and `run_options.sh` resume. |
+| [test_reference_and_output.py](tests/test_reference_and_output.py) | Sections 1–9 cover reference identity and reuse, saved settings, terminal output, diagnostic records and setting tables. Section 10 checks redshift figure bars and labels. Section 11 checks notebook cache comparability and plotting. Section 12 checks publication output and `run_options.sh` resume. The tests after Section 12 check README tables and the terminal for a broad scan that selects `none`, the stored-reference check (a row check after source edits, NOT TESTED for a missing entry or a Git LFS pointer), FoM failure lines that survive an MPI shutdown, and the DES Y3 w0wa Fisher yamls kept out of the ΛCDM selections. |
 | [test_emulator_and_native.py](tests/test_emulator_and_native.py) | Hybrid-theory selection, sampler outputs and checkpoint handling. Eligibility of sampled cosmologies and the accuracy settings used to evaluate them. Check MPI assignment, common warm-ups and ordering with one, two and 18 ranks. Native integration trials assigned across MPI ranks. The focused native selection summary from selected score arrays. The integration imports used by existing survey test scripts. Allocation sizes for the Limber, FKEM and SVD paths. |
 | [test_workers_and_distribution.py](tests/test_workers_and_distribution.py) | No test driver or script launches the Conda interpreter (`$CONDA_PREFIX/bin/python`) instead of the `.local` virtual environment's `python`. Thread settings in fresh Python processes and serial access to independent utilities. Complete timing records and collective root failures without model builds. Rank-sized EE2 timing labels and records without running the emulator. MPI job boundaries without constructing cosmological models. Order, completeness and setup ownership in the MPI accuracy checks. Per-node budgets, lens parameters, band centers and simultaneous allocations. Wrong worker placement, separate probe files on resume and failed builds. Worker launches preserving rank affinity and subprocess behavior. Subprocess creation kept in one place so new tests inherit rank affinity. |
-| [test_fisher_and_nonlimber.py](tests/test_fisher_and_nonlimber.py) | Bias-study MPI placement with small, deterministic model stand-ins. FAST-PT MPI assembly and record ownership with synthetic sweeps. Work distribution and numerical order of the MPI Fisher refinements. Fisher window handling under pytest and under `mpirun`. Joint settings, boundary points and split scores without a model. Reject incomplete or mismatched joint records before publication. Check that the final settings reach the joint step before Stage 4. The file each example resolves to inside and outside a run, and, in a fresh process per two-point project, that the joint refinement reads the run's working yamls. |
-| [test_covariance_and_fourier.py](tests/test_covariance_and_fourier.py) | Covariance convergence records without evaluating a cosmological model. Profile selection, shared derivative inputs and saved forecast reports. Applied CAMB controls and transfer ranges. Paired noise and component substitutions with small covariances. Covariance forecasts with small analytic Gaussian models. |
+| [test_fisher_and_nonlimber.py](tests/test_fisher_and_nonlimber.py) | Bias-study MPI placement with small, deterministic model stand-ins. FAST-PT MPI assembly and record ownership with synthetic sweeps. Work distribution and numerical order of the MPI Fisher refinements. Fisher window handling under pytest and under `mpirun`. Joint settings, boundary points and split scores without a model. Reject incomplete or mismatched joint records before publication. Check that the final settings reach the joint step before Stage 4. The file each example resolves to inside and outside a run, and, in a fresh process per two-point project, that the joint refinement reads the run's working yamls. A seeded bias study that keeps the saved Fisher configuration, accepts changes of numerical accuracy only and refuses physics changes. A focused radial-boost record that must name exactly one known boost, and unconverged focused grid and boost records that are never applied. |
+| [test_covariance_and_fourier.py](tests/test_covariance_and_fourier.py) | Covariance convergence records without evaluating a cosmological model. Profile selection, shared derivative inputs and saved forecast reports. Applied CAMB controls and transfer ranges. Paired noise and component substitutions with small covariances. Covariance forecasts with small analytic Gaussian models. Atomic report writes that keep the last complete file after an interrupted write. |
 | [test_notebook_fisher_cache.py](tests/test_notebook_fisher_cache.py) | The Fisher and cache helpers of the notebooks, `cosmolike_notebook_utils/fisher.py` and `caches.py`. Inverse covariances with roundoff-level asymmetry, while a covariance still needs strict symmetry, and invalid symmetry tolerances. Ordered parameter names given as lists, NumPy arrays or iterators in the named Fisher and plot helpers. Numeric result keys of a saved cache, invalid or nonfinite keys that never write a cache, and key collisions that keep the earlier archive. |
-| [test_survey_pipeline.py](tests/test_survey_pipeline.py) | Independent project settings and missing declarations. Native block checks with small deterministic masked vectors. Live projection trials with a deterministic in-memory survey. Paired survey table arithmetic and score reconciliation without models. Survey accuracy decisions with fixed synthetic records and no model runs. Diagnostic control coverage and fixed-point scoring without model runs. The saved survey accuracy figure rendered from synthetic point records. Joint Fisher and prior draws without a likelihood evaluation. Independent grid decisions and fixed-CAMB native postprocessing trials. |
+| [test_survey_pipeline.py](tests/test_survey_pipeline.py) | Independent project settings and missing declarations. Native block checks with small deterministic masked vectors. Live projection trials with a deterministic in-memory survey. Paired survey table arithmetic and score reconciliation without models. Survey accuracy decisions with fixed synthetic records and no model runs. Diagnostic control coverage and fixed-point scoring without model runs. The saved survey accuracy figure rendered from synthetic point records. Joint Fisher and prior draws without a likelihood evaluation. Independent grid decisions and fixed-CAMB native postprocessing trials. A cheaper w0wa Table 1 row that keeps the CAMB k range of the high candidate. |
 
 **Step :four:**: To check native FFT lengths, run the standalone driver
 with the Cocoa compiler, GSL and FFTW available.
@@ -4691,6 +4814,25 @@ thread.
 python projects/${COCOA_PROJECT:?}/tests/data_vector/test_accuracy.py --check-reference-store
 ```
 
+The command looks up the entry with today's four-part key. After a
+source change it still compares a matching entry: it recomputes the
+first point and prints the $`\Delta\chi^2`$. A difference of at least
+$`10^{-4}`$, or a stored entry with another precision or mask, makes it
+fail with status 1.
+
+When no entry can be used, for example in a new project, after a
+change to a yaml key, or when the file is only a Git LFS pointer, the
+command prints
+
+`WARNING: reference store agreement NOT TESTED for <name> (<reason>; nothing to compare)`
+
+and exits with status 0; the terminal summary of an end-to-end run
+shows this line in yellow. Status 0 here means only that nothing
+failed: missing data is not a successful comparison, and no number was
+compared. The command also lists, without failing, every manifest entry
+whose file cannot be reused. A fresh clone without its Git LFS files
+therefore reports NOT TESTED instead of failing.
+
 **Receipts.** A receipt is a small file, `receipt.json`, that some steps
 write next to their records: the checksums of the code, settings, points
 and inputs the result was computed from, so a committed result says what
@@ -4835,7 +4977,9 @@ The job does not compute two inputs unless `--with-fisher` is given:
   with `tests/data_vector/run_fisher_summaries.sh` in the others
   ([Running the hybrid-emulator comparison](#emulator_running));
 - the Fisher matrix of the quadratic-bias study: without the option, the
-  run draws the study's points from the committed Fisher matrix.
+  run draws the study's points from the committed Fisher matrix and
+  keeps the committed record of its settings
+  ([Low-rank clustering](#survey_lowrank)).
 
 ## FAQ: How do I run the data-vector tests on a cluster? <a name="dv_cluster"></a>
 
@@ -5078,12 +5222,14 @@ To repeat a finished step:
    [Running the end-to-end tests](#dv_end_to_end).
 
 **A step that crashed or was stopped** is unfinished, and the next
-resume runs it again. Some Fisher and FoM steps refuse an output folder
-that already exists:
+resume runs it again. Several Fisher and FoM steps refuse an output
+folder that already exists, so the run moves their old folders aside
+first:
 
-- the Fisher summaries of stage 1 in lsst_y1, roman_real and des_y3;
-- the Fisher summaries of stage 1 and the FoM screens of stage 8 in
-  des_y6.
+- the Fisher summaries of stage 1 in all eight two-point projects:
+  lsst_y1, roman_real, des_y3, des_y6, des_cluster, desy1xplanck,
+  roman_fourier and roman_kl;
+- the FoM screens of stage 8 in des_y6.
 
 Before such a step runs again, the run moves the folder it left into
 `incomplete/` inside the run folder, as `<step>_<YYYYMMDD>T<HHMMSS>`
@@ -5091,6 +5237,54 @@ Before such a step runs again, the run moves the folder it left into
 publish step reads it. The same happens to the folder of a finished
 step of this list that you set back to `0`. For any other step that
 crashed, delete the output folder it left before the resume.
+
+**Where the stage 1 Fisher outputs go.** In des_y6, des_cluster,
+desy1xplanck, roman_fourier and roman_kl, each case `<label>` keeps two
+separate folders:
+
+- `survey_fisher/<label>/point_reference/`: the joint Fisher fit
+  behind the case's bank of focused and broad points;
+- `survey_fisher/<label>/fom_summary/`: the separate FoM check of
+  `run_fisher_summaries.sh`, computed with `--with-fisher`.
+
+Moving an unfinished `fom_summary/` to `incomplete/` therefore never
+moves the point reference. The Fisher references of des_y3's
+`run_fisher_summaries.sh` also go to `survey_fisher/<label>/fom_summary/`.
+
+**A complete Fisher output with a failed verdict.** A stage 1 Fisher
+step can write every output file and still fail its 1% FoM verdict
+([Checking a Fisher figure of merit](#fisher)). This verdict counts as
+a failure: `summary.txt` records the step with status 1, the step stays
+unfinished in `progress.txt`, and the run ends with status 1. The later
+steps that read this reference use the finished files, so the run goes
+on. A Fisher step that fails without a complete output stops the run.
+
+The shared helper `fisher_resume.sh` treats an output as complete when
+these files exist and are not empty, and `fisher/fom_accuracy.tsv`
+holds a `failed` verdict:
+
+- `fisher/fisher.npz`, `fisher/fom_accuracy.tsv` and `wall_time.txt`;
+- for a contour calibration also `reference/reference.json`,
+  `reference/bounded_covariance.txt` and `reference/fisher.txt`.
+
+On a resume, such a complete output is reused as it is: it is neither
+moved to `incomplete/` nor computed again. The step keeps a failed line
+in `summary.txt`; the helper adds one when the earlier attempt stopped
+before writing it. Any other unfinished output is partial and still
+moves to `incomplete/`.
+
+**Failed verdicts and the committed references.** In lsst_y1,
+roman_real and des_y3, `fisher_region.py compute` with `--install`
+installs a complete failed E5, N-models or TATT reference only inside
+an end-to-end run, into the run's copy `RUN/tests/`, and then still
+exits with a nonzero status. A manual run outside an end-to-end run
+installs nothing after a failed verdict, so it cannot replace the
+committed reference in `tests/fisher_reference/`.
+
+**A failed N-random-models check.** In lsst_y1, roman_real and des_y3,
+the `nmodels` step of stage 4 writes its records and figure before it
+checks the focused distances. A failure there is a test failure: the
+later stages run, and the run ends with status 1.
 
 **Steps that use the results of a repeated step.** In lsst_y1,
 roman_real and des_y3,

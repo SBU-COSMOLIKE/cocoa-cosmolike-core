@@ -3308,13 +3308,19 @@ class NativeAccuracy:
         AGREEMENT_FAMILY is evaluated again and
         delta chi2 = (v_new - v_stored)^T C^-1 (v_new - v_stored) is printed.
 
+        The lookup accepts an entry whose sources changed (check=True), so a
+        source edit leads to a real comparison of this row. Manifest entries
+        that cannot be reused, such as Git LFS pointers, are listed only.
+
         Arguments:
           dry_run = True checks the stored files only.
 
         Returns:
           0 when the row agrees to delta chi2 < AGREEMENT_LIMIT, when the
-          store holds no entry with today's key, or with dry_run; 1 when the
-          row differs by more.
+          store holds no usable entry with today's key, or with dry_run; 1
+          when the row differs by more. Without a usable entry the command
+          prints a NOT TESTED warning: nothing was compared, so this 0 is no
+          evidence of agreement.
 
         Raises:
           ValueError when the manifest cannot be read or the stored entry
