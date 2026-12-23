@@ -537,6 +537,46 @@ def _differences(
     return out
 
 
+def _text_keys(value):
+    """Copy nested result dictionaries with unambiguous text keys."""
+    if not isinstance(value, dict):
+        return value
+    converted = {}
+    original_keys = {}
+    for key, child in value.items():
+        if isinstance(key, (bool, np.bool_, np.timedelta64)):
+            raise ValueError(
+                f"Invalid cache result key {key!r}. "
+                "Use a text key or finite integer or floating-point number."
+            )
+        if isinstance(key, str):
+            text_key = str(key)
+        elif isinstance(key, (int, np.integer)):
+            text_key = str(int(key))
+        elif isinstance(key, (float, np.floating)):
+            if not np.isfinite(key):
+                raise ValueError(
+                    f"Invalid cache result key {key!r}. "
+                    "Use a finite numeric key."
+                )
+            text_key = str(key)
+        else:
+            raise ValueError(
+                f"Invalid cache result key {key!r}. "
+                "Use a text key or finite integer or floating-point number."
+            )
+        if text_key in converted:
+            previous = original_keys[text_key]
+            raise ValueError(
+                f"Cache result keys {previous!r} ({type(previous).__name__}) "
+                f"and {key!r} ({type(key).__name__}) both become {text_key!r}. "
+                "Use distinct text keys."
+            )
+        original_keys[text_key] = key
+        converted[text_key] = _text_keys(child)
+    return converted
+
+
 def _check_result_keys(result):
     """Check that joining nested result keys with '/' is reversible.
 
@@ -648,6 +688,7 @@ def write_fisher_cache(
     # The two JSON texts are stored as np.array(text), a zero-dimensional
     # array holding one string; read_fisher_cache gets the string back with
     # .item().
+    result = _text_keys(result)
     _check_result_keys(result)
     arrays = {}
     values = {}

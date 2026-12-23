@@ -141,8 +141,11 @@ priors, and covariance in thin wrappers
 from contextlib import contextmanager
 from types import MappingProxyType
 import itertools
+import warnings
 
 import numpy as np
+
+_PRECISION_SYMMETRY_TOLERANCE = 1.0e-6
 
 # The five-point stencil, the one definition every derivative of this
 # package (get_ddv, get_stencil_noise, differentiate, five_point) and of
@@ -478,6 +481,7 @@ def fisher_from_derivatives(
     checked_invcov = symmetric_matrix(
         invcov,
         name="fisher_from_derivatives invcov",
+        tolerance=_PRECISION_SYMMETRY_TOLERANCE,
     )
     fisher = D.T @ (checked_invcov @ D)
     return 0.5 * (fisher + fisher.T)
@@ -490,7 +494,11 @@ def _check_fisher_inputs(CV, invcov, priors, caller):
     fiducial = np.asarray(CV, dtype=np.float64)
     if 1 != fiducial.ndim or 0 == len(fiducial) or not np.all(np.isfinite(fiducial)):
         raise ValueError(f"{caller} CV must be a nonempty finite 1D vector.")
-    symmetric_matrix(invcov, name=f"{caller} invcov")
+    symmetric_matrix(
+        invcov,
+        name=f"{caller} invcov",
+        tolerance=_PRECISION_SYMMETRY_TOLERANCE,
+    )
     if priors is not None:
         _prior_precisions(priors, len(fiducial))
 
@@ -942,7 +950,11 @@ def get_stencil_noise(
             "get_stencil_noise: invcov has a nonfinite entry; pass a finite "
             "inverse covariance",
         )
-    symmetric_matrix(inverse_covariance, name="get_stencil_noise invcov")
+    inverse_covariance = symmetric_matrix(
+        inverse_covariance,
+        name="get_stencil_noise invcov",
+        tolerance=_PRECISION_SYMMETRY_TOLERANCE,
+    )
     n_data = inverse_covariance.shape[0]
 
     def evaluate(param):
@@ -1396,6 +1408,32 @@ def _draws_inside_boxes(
     )
 
 
+def _name_list(
+    names,  # ordered parameter labels
+    label,  # argument named in a failure
+):
+    """Return one ordered list of parameter labels."""
+    if isinstance(names, (str, bytes, set, frozenset)):
+        raise ValueError(
+            f"{label} has type {type(names).__name__}. "
+            "Pass an ordered sequence of parameter names."
+        )
+    if isinstance(names, np.ndarray):
+        if 1 != names.ndim:
+            raise ValueError(
+                f"{label} has shape {names.shape}. Pass a one-dimensional "
+                "array of parameter names."
+            )
+        return names.tolist()
+    try:
+        return list(names)
+    except TypeError as error:
+        raise ValueError(
+            f"{label} has type {type(names).__name__}. "
+            "Pass an ordered sequence of parameter names."
+        ) from error
+
+
 def plot_Fisher(
     F,  # Fisher matrix, or a list of them
     mu,  # fiducial vector (the Gaussian mean), full length
@@ -1472,6 +1510,8 @@ def plot_Fisher(
     full_size = len(mu)
     if names is None:
         names = [f"p{k}" for k in range(len(mu))]
+    else:
+        names = _name_list(names, "names")
     if labels is None:
         labels = list(names)
     if (len(names) != len(mu) or len(labels) != len(mu)
@@ -1667,12 +1707,30 @@ def _forecast_panels(
 ):
     """Match each forecast by parameter name before opening the figure."""
     matrices = list(F) if isinstance(F, (list, tuple)) else [F]
+    shown = _name_list(shown, "shown")
     if not matrices or 0 == len(shown) or len(shown) != len(set(shown)):
         raise ValueError("Supply Fisher matrices and distinct parameters to display.")
-    if 0 < len(names) and isinstance(names[0], (list, tuple)):
-        name_lists = [list(n) for n in names]
+    if isinstance(names, (str, bytes, set, frozenset)):
+        raise ValueError("Pass ordered parameter names for the Fisher matrices.")
+    if isinstance(names, np.ndarray):
+        if 2 == names.ndim:
+            name_lists = [row.tolist() for row in names]
+        elif 1 == names.ndim:
+            shared_names = _name_list(names, "names")
+            name_lists = [shared_names for _ in matrices]
+        else:
+            raise ValueError(
+                f"names has shape {names.shape}. Pass one parameter name array "
+                "or a two-dimensional array of names for each Fisher matrix."
+            )
     else:
-        name_lists = [list(names) for _ in matrices]
+        raw_names = _name_list(names, "names")
+        if raw_names and isinstance(raw_names[0], (list, tuple, np.ndarray)):
+            name_lists = []
+            for block_names in raw_names:
+                name_lists.append(_name_list(block_names, "matrix names"))
+        else:
+            name_lists = [raw_names for _ in matrices]
     if len(name_lists) != len(matrices):
         raise ValueError("Pass one parameter list for all matrices or one per matrix.")
     if chain_names is None:
@@ -1782,7 +1840,8 @@ def plot_Fisher_amplitude_cut(
     from matplotlib.colors import ListedColormap
     from matplotlib.lines import Line2D
     from matplotlib.patches import Patch
-    shown = [amplitude] + list(biases)
+    biases = _name_list(biases, "biases")
+    shown = [amplitude] + biases
     if not np.isfinite(cut) or not 0 < cut:
         raise ValueError(f"cut = {cut}: the amplitude cut must be positive")
     if labels is None:
@@ -2099,8 +2158,11 @@ def plot_Fisher_prior_walls(
         boxes = {}
     if walls is None:
         walls = []
+    else:
+        walls = list(walls)
     if labels is None:
         labels = {}
+    params = _name_list(params, "params")
     covariances, center, chain_names = _forecast_panels(
         F=F,
         names=names,
@@ -2129,6 +2191,15 @@ def plot_Fisher_prior_walls(
                     f"the wall on {sorted(coefficients)} names {name!r}, "
                     f"which is not shown (params {params})",
                 )
+    for coefficients, _, _ in walls:
+        if 2 != len(coefficients):
+            warnings.warn(
+                f"Skipped wall on {list(coefficients)}. plot_Fisher_prior_walls "
+                "draws only two-parameter linear walls. Use boxes for "
+                "one-parameter bounds.",
+                UserWarning,
+                stacklevel=2,
+            )
 
     def outside_box(
         name,  # name of the bounded parameter
@@ -2339,6 +2410,7 @@ def symmetric_matrix(
     values,  # finite square numerical array
     name,  # quantity named in failure messages
     positive=False,  # require a Cholesky factorization when True
+    tolerance=None,  # optional dimensionless entry-wise asymmetry bound
 ):
     """Check a covariance-like matrix before a statistical contraction.
 
@@ -2363,6 +2435,27 @@ def symmetric_matrix(
     Raises:
       ValueError when shape, finiteness, symmetry or positivity fails.
     """
+    limit = 64.0 * np.finfo(np.float64).eps
+    if tolerance is not None:
+        if isinstance(tolerance, (bool, np.bool_, np.timedelta64)) or not isinstance(
+            tolerance, (int, float, np.integer, np.floating),
+        ):
+            raise ValueError(
+                f"{name} symmetry tolerance {tolerance!r} is not a real number. "
+                "Pass a finite nonnegative tolerance."
+            )
+        try:
+            limit = float(tolerance)
+        except (TypeError, ValueError, ArithmeticError) as error:
+            raise ValueError(
+                f"{name} symmetry tolerance {tolerance!r} cannot be represented "
+                "as a double. Pass a finite nonnegative tolerance."
+            ) from error
+        if not np.isfinite(limit) or 0.0 > limit:
+            raise ValueError(
+                f"{name} symmetry tolerance {tolerance!r} is invalid. "
+                "Pass a finite nonnegative tolerance."
+            )
     matrix = np.array(
         values,
         dtype=np.float64,
@@ -2374,19 +2467,23 @@ def symmetric_matrix(
         raise ValueError(f"{name} must contain finite values and at least one row.")
     # the scale of entry (i, j): sqrt(|A_ii A_jj|), or the largest entry
     # where a diagonal is zero. np.outer(d, d)[i, j] = d_i d_j. The
-    # tolerance, 64 machine epsilons (about 1.4e-14), admits the round-off
+    # default tolerance, 64 machine epsilons (about 1.4e-14), admits the round-off
     # of assembling the matrix; np.where divides by 1 where the scale is
     # zero (an all-zero matrix), so no division by zero occurs.
     diagonal = np.sqrt(np.abs(np.diag(matrix)))
     scale = np.outer(diagonal, diagonal)
     scale[0.0 == scale] = np.max(np.abs(matrix))
-    tolerance = 64.0 * np.finfo(np.float64).eps
-    if np.max(np.abs(matrix - matrix.T) / np.where(
+    asymmetry = np.max(np.abs(matrix - matrix.T) / np.where(
         0.0 < scale,
         scale,
         1.0,
-    )) > tolerance:
-        raise ValueError(f"{name} is asymmetric; check its row ordering.")
+    ))
+    if asymmetry > limit:
+        raise ValueError(
+            f"{name} is asymmetric (scaled difference {asymmetry:.3g}, "
+            f"tolerance {limit:.3g}). Check its row ordering. If forming a "
+            "covariance inverse, use invert_symmetric_positive(cov)."
+        )
     matrix = 0.5 * (matrix + matrix.T)
     if positive:
         try:
@@ -2751,6 +2848,7 @@ def fisher_matrix(
     """
     from scipy.linalg import solve_triangular
 
+    names = _name_list(names, "names")
     jacobian = np.asarray(derivatives, dtype=np.float64)
     if (2 != jacobian.ndim or jacobian.shape[1] != len(names)
             or not np.all(np.isfinite(jacobian)) or len(set(names)) != len(names)):
@@ -2777,6 +2875,7 @@ def fisher_matrix(
             precision,
             name="Precision",
             positive=True,
+            tolerance=_PRECISION_SYMMETRY_TOLERANCE,
         )
         if matrix.shape[0] != jacobian.shape[0]:
             raise ValueError("Precision rows do not match derivative rows.")
@@ -2827,6 +2926,7 @@ def resolved_fisher(
       entry <= 0 (a parameter with no information), or has a numerically
       unresolved eigenmode.
     """
+    names = _name_list(names, "names")
     matrix = symmetric_matrix(fisher, name="Fisher matrix")
     if matrix.shape[0] != len(names):
         raise ValueError("Fisher dimensions do not match parameter names.")
@@ -2907,6 +3007,8 @@ def figure_of_merit(
     Raises:
       ValueError for an unknown/repeated pair or unresolved Fisher matrix.
     """
+    names = _name_list(names, "names")
+    pair = _name_list(pair, "pair")
     if 2 != len(pair) or pair[0] == pair[1]:
         raise ValueError("The FoM requires two distinct parameter names.")
     indices = []
@@ -3071,9 +3173,7 @@ def make_offset_predictor(
     """
     if not callable(predict):
         raise ValueError("The physical prediction must be callable.")
-    if isinstance(names, str):
-        raise ValueError("Parameter names must be a sequence, not one string.")
-    ordered_names = tuple(names)
+    ordered_names = tuple(_name_list(names, "Parameter names"))
     if not ordered_names or len(set(ordered_names)) != len(ordered_names):
         raise ValueError("Differentiated parameter names must be nonempty and distinct.")
     physical_reference = dict(reference)
@@ -3174,6 +3274,7 @@ def compare_information(
       matrices, and for simulations given with a precision.
     """
     from scipy.linalg import solve_triangular
+    names = _name_list(names, "names")
     jacobian = np.asarray(derivatives, dtype=np.float64)
     kinds = np.asarray(kind)
     first_labels = ((two_point_labels,) if isinstance(two_point_labels, str)
@@ -3219,6 +3320,7 @@ def compare_information(
             values=precision,
             name="Precision",
             positive=True,
+            tolerance=_PRECISION_SYMMETRY_TOLERANCE,
         )
         factor = np.linalg.cholesky(inverse)
         inverse_factor = solve_triangular(
@@ -3303,6 +3405,7 @@ def marginalized_errors(
       arrays dictionary containing only resolved parameter covariances and
       sigmas, and a separate dictionary of human-readable rank statuses.
     """
+    names = _name_list(names, "names")
     arrays = {}
     statuses = {}
     for probe in ("two_point", "joint"):
@@ -3414,6 +3517,7 @@ def fisher_bias(
     Returns:
       {name: delta_p} over names, in the units of each parameter.
     """
+    names = _name_list(names, "names")
     if len(names) != len(set(names)):
         raise ValueError("Fisher parameter names must be unique.")
     # The row of each name in F.
@@ -3427,6 +3531,7 @@ def fisher_bias(
     # Add each block's numerator into the rows of its parameters.
     B = np.zeros(len(names))
     for b, block_names in shifts:
+        block_names = _name_list(block_names, "bias block names")
         if len(block_names) != len(set(block_names)):
             raise ValueError("Bias block parameter names must be unique.")
         values = np.asarray(b, dtype=float)
@@ -3469,13 +3574,16 @@ def combine(*blocks):
       first appearance.
     """
     names = []
+    normalized_blocks = []
     for F, block_names in blocks:
+        block_names = _name_list(block_names, "Fisher block names")
         matrix = np.asarray(F, dtype=float)
         if matrix.shape != (len(block_names), len(block_names)):
             raise ValueError("Fisher block must be square and match its names")
         symmetric_matrix(matrix, name="Fisher block")
         if len(block_names) != len(set(block_names)):
             raise ValueError("Fisher block parameter names must be unique.")
+        normalized_blocks.append((F, block_names))
         for name in block_names:
             if name not in names:
                 names.append(name)
@@ -3485,7 +3593,7 @@ def combine(*blocks):
         index[names[k]] = k
 
     total = np.zeros((len(names), len(names)))
-    for F, block_names in blocks:
+    for F, block_names in normalized_blocks:
         where = []
         for name in block_names:
             where.append(index[name])
@@ -3516,6 +3624,8 @@ def marginalized_sigma(
     Returns:
       {name: sigma} over keep, in the units of each parameter.
     """
+    names = _name_list(names, "names")
+    keep = _name_list(keep, "keep")
     if len(names) != len(set(names)) or np.shape(F) != (len(names), len(names)):
         raise ValueError("Fisher names must be unique and match matrix rows")
     # The inverse of the symmetric part of F, which removes round-off asymmetry.
