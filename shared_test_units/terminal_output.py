@@ -1170,7 +1170,7 @@ def _show_survey_inputs(lines):
         elif (samples and samples[-1][-1] == "–"
               and line.startswith("Proposal uses ")
               and line.endswith("with this example's priors.")):
-            source = re.search(r"survey_fisher/(\w+)/reference", line)
+            source = re.search(r"survey_fisher/(\w+)/(?:point_reference|(?:fom_summary/)?reference)\b", line)
             if source:
                 samples[-1][-1] = _survey_case(source[1])
             elif "fisher_reference/w0wa " in line:

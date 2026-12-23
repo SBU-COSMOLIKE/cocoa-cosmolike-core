@@ -31,17 +31,30 @@ run_fisher_step() {
       ' "$SUMMARY"; then
       printf '%s\t%s\t1\t0\n' "${STAGE_NUMBER:?}" "$step" >> "$SUMMARY" || return 1
     fi
-    warning "TEST FAILED: ${step}; reusing complete FoM-failed reference at ${output}"
-    return 0
+  else
+    archive_incomplete_step "${step}" "${output}" || return 1
+    if run_step "${step}" "$@"; then
+      return 0
+    fi
+    if ! fisher_reference_complete "${output}" "${kind}"; then
+      error "STEP FAILED: ${step}"
+      return 1
+    fi
   fi
-  archive_incomplete_step "${step}" "${output}" || return 1
-  if run_step "${step}" "$@"; then
-    return 0
+  # Reinstall from the saved result: an interruption may have happened
+  # after wall_time.txt but before the run-local reference was copied.
+  local -a reinstall=("$@")
+  local requested_install= arg
+  for arg in "${reinstall[@]}"; do
+    if [ "$arg" = --install ]; then requested_install=1; fi
+  done
+  if [ "${reinstall[2]:-}" = compute ] && [ -n "$requested_install" ]; then
+    reinstall[2]=install-complete
+    if ! ( step_environment && "${PYTHON:?}" "${reinstall[@]:1}" ); then
+      error "STEP FAILED: ${step}; complete reference installation failed"
+      return 1
+    fi
   fi
-  if fisher_reference_complete "${output}" "${kind}"; then
-    warning "TEST FAILED: ${step}; complete FoM-failed reference retained at ${output}"
-    return 0
-  fi
-  error "STEP FAILED: ${step}"
-  return 1
+  warning "TEST FAILED: ${step}; retaining the complete failed FoM result at ${output}"
+  return 0
 }

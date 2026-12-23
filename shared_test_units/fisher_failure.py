@@ -38,3 +38,20 @@ def fisher_reference_complete(output, kind="contours"):
            for file in files):
         return False
     return b"\tfailed\t" in (output / "fisher/fom_accuracy.tsv").read_bytes()
+
+
+def complete_failed_install_output(output, kind, run_folder, chains_folder, reference):
+    """Validate a run-local failed reference before installing its saved result."""
+    if not run_folder:
+        raise ValueError("A complete failed install requires COCOA_TEST_RUN")
+    run = Path(run_folder).resolve()
+    chains = Path(chains_folder).resolve()
+    output = Path(output).resolve()
+    target = Path(reference).resolve()
+    if chains not in run.parents or run not in output.parents:
+        raise ValueError("Complete failed install requires an output inside the run's chains folder")
+    if target != run / "tests" / "fisher_reference":
+        raise ValueError("Complete failed install requires the run-local fisher_reference folder")
+    if not fisher_reference_complete(output, kind):
+        raise ValueError(f"{output}: complete failed Fisher result is missing")
+    return output

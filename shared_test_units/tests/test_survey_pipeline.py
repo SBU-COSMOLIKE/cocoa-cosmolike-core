@@ -4866,14 +4866,15 @@ def test_projection_table_and_worker_diagnostics(capsys):
     assert "signal 9" in output and "RuntimeError: invalid redshift grid" in output
 
 
-def test_survey_points_keep_the_source_probe(capsys):
+@pytest.mark.parametrize("folder", ["reference", "point_reference", "fom_summary/reference"])
+def test_survey_points_keep_the_source_probe(capsys, folder):
     """The 2×2pt TATT draw uses the 3×2pt TATT proposal with its own priors."""
     # The 2x2pt draw borrows a 3x2pt proposal but retains its own likelihood priors.
     show_step(
         stage=1, name="survey_draws", ranks=1,
         lines=[
             "  2x2pt_tatt   25 focused and 25 broad points   blocks gs, gg",
-            "    Proposal uses survey_fisher/3x2pt_tatt/reference with this example's priors.",
+            f"    Proposal uses survey_fisher/3x2pt_tatt/{folder} with this example's priors.",
             "  Survey inputs    1 checked, 1 passed, 0 failed",
         ],
     )
