@@ -7772,6 +7772,19 @@ void C_gg_cross_tomo_limber_work(
   if (1 == rsd) {
     KG = (double****) malloc4d(2, npairs, width, npts_max);
   }
+  double*** RSD0 = (1 == rsd) ?
+      (double***) malloc3d(4, npairs, npts_max) : NULL;
+  double** rsd_coeff = (1 == rsd) ?
+      (double**) malloc2d(2, nell) : NULL;
+  if (1 == rsd) {
+    for (int i=0; i<nell; i++) {
+      const double ell = lx[i] + 0.5;
+      rsd_coeff[0][i] = (1 + 8. * ell) /
+          ((2. * ell + 1.) * (2. * ell + 1.));
+      rsd_coeff[1][i] = 4. / (2 * ell + 3.) *
+          sqrt((2 * ell + 1.) / (2 * ell + 3.));
+    }
+  }
   double*** KP = (double***) malloc3d(npairs, width, npts_max);
   double*** KL = NULL;
   if (NULL != table_lin || NULL != table_dd_lin) {
@@ -7802,10 +7815,8 @@ void C_gg_cross_tomo_limber_work(
   #pragma omp parallel
   {
     // --- 1. lens weights and biases of both sides at the pair nodes ---
-    // nowait: stage 2 writes disjoint tables and reads nothing this
-    // stage writes, so a thread done here starts on it at once; the
-    // barrier at the end of stage 2 protects stage 3, which reads both.
-    #pragma omp for collapse(2) schedule(static) nowait
+    // Stage 2 reads RSD0, so all stage-1 writes must finish first.
+    #pragma omp for collapse(2) schedule(static)
     for (int n=0; n<npairs; n++) {
       for (int p=0; p<npts_max; p++) {
         const cosmo_nodes* cn = &cn_all[n];
@@ -7814,12 +7825,23 @@ void C_gg_cross_tomo_limber_work(
         }
         const double a = cn->data[CN_A][p];
         const double z = 1.0/a - 1.0;
-        const double hoverh0 = cn->data[CN_HOVERH0][p];
+        if (1 == rsd && cn->data[CN_FK][p] <= chi_a_min) {
+          const double a_0 = a_chi(cn->data[CN_FK][p]);
+          if (!(a_0 > 0.0) || !(a_0 < 1.0)) {
+            log_fatal("a>0 and a<1 not true");
+            exit(1);
+          }
+          RSD0[2][n][p] = hoverh0(a_0);
+          RSD0[3][n][p] = f_rsd(a_0);
+          RSD0[0][n][p] = nz_lens_photoz(1. / a_0 - 1., gg_cross_i[n]);
+          RSD0[1][n][p] = nz_lens_photoz(1. / a_0 - 1., gg_cross_j[n]);
+        }
+        const double h_at_node = cn->data[CN_HOVERH0][p];
         const int bins[2] = {gg_cross_i[n], gg_cross_j[n]};
 
         // side 0 is bin i, side 1 is bin j
         for (int side=0; side<2; side++) {
-          WB[0][side][n][p] = W_gal(a, bins[side], hoverh0);
+          WB[0][side][n][p] = W_gal(a, bins[side], h_at_node);
           WB[1][side][n][p] = gb1(z, bins[side]);
           if (1 == mag) {
             WB[2][side][n][p] = W_mag(a, cn->data[CN_FK][p], bins[side]);
@@ -7867,7 +7889,6 @@ void C_gg_cross_tomo_limber_work(
             }
             double maskp = 1.0;
             if (1 == rsd) {
-              const double chi_0 = fK;
               const double chi_1 = (ell + 1.0)/k;
               // stage 3 reads KG at every node and multiplies it by the
               // mask, so even a masked node must hold a defined value:
@@ -7879,16 +7900,35 @@ void C_gg_cross_tomo_limber_work(
                 maskp = 0.0;
               }
               else {
-                const double a_0 = a_chi(chi_0);
+                if (!(fK <= chi_a_min)) {
+                  log_fatal("RSD first radius exceeds distance table");
+                  exit(1);
+                }
                 const double a_1 = a_chi(chi_1);
-                KG[0][n][i][p] = W_RSD(ell, a_0, a_1, gg_cross_i[n]);
-                KG[1][n][i][p] = W_RSD(ell, a_0, a_1, gg_cross_j[n]);
+                if (!(a_1 > 0.0) || !(a_1 < 1.0)) {
+                  log_fatal("a>0 and a<1 not true");
+                  exit(1);
+                }
+                const double h1 = hoverh0(a_1);
+                const double f1 = f_rsd(a_1);
+                const double c0 = rsd_coeff[0][offset+i];
+                const double c1 = rsd_coeff[1][offset+i];
+                const int bins[2] = {gg_cross_i[n], gg_cross_j[n]};
+                const double nz1[2] = {
+                  nz_lens_photoz(1./a_1 - 1., bins[0]),
+                  nz_lens_photoz(1./a_1 - 1., bins[1])
+                };
+                for (int side=0; side<2; side++) {
+                  double w = c0*RSD0[side][n][p]*RSD0[2][n][p]*RSD0[3][n][p];
+                  w -= c1*nz1[side]*h1*f1;
+                  KG[side][n][i][p] = w;
+                }
                 if (1 == sel) {
-                  // the selection's mu^2 part rides each RSD kernel
-                  KG[0][n][i][p] += gsel(gg_cross_i[n])*
-                      W_RSD_unit(ell, a_0, a_1, gg_cross_i[n]);
-                  KG[1][n][i][p] += gsel(gg_cross_j[n])*
-                      W_RSD_unit(ell, a_0, a_1, gg_cross_j[n]);
+                  for (int side=0; side<2; side++) {
+                    double u = c0*RSD0[side][n][p]*RSD0[2][n][p];
+                    u -= c1*nz1[side]*h1;
+                    KG[side][n][i][p] += gsel(bins[side])*u;
+                  }
                 }
               }
             }
@@ -8160,6 +8200,8 @@ void C_gg_cross_tomo_limber_work(
     }
   }
 
+  free((void*) RSD0);
+  free((void*) rsd_coeff);
   free((void*) WB);
   if (NULL != WO) {
     free((void*) WO);
