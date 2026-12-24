@@ -1,3 +1,4 @@
+#include <string_view>
 #include "cosmolike/standalone/bindings_standalone.hpp"
 #include "cosmolike/standalone/checks_standalone.hpp"
 #include "cosmolike/basics.h"
@@ -20,7 +21,11 @@ namespace cosmolike_interface
 {
 namespace
 {
-void choice(int value, int lo, int hi, const char* name)
+void choice(
+    int value,
+    int lo,
+    int hi,
+    const std::string_view name)
 {
   if (value < lo || value > hi) {
     throw py::value_error(std::string(name) + " is outside the supported range");
@@ -30,17 +35,17 @@ void choice(int value, int lo, int hi, const char* name)
 void cluster_zdist()
 {
   standalone::accuracy();
-  if (Ntable.nz_fine_sampling_factor < 1) {
+  if (1 > Ntable.nz_fine_sampling_factor) {
     throw std::runtime_error("Initialize the redshift grid first");
   }
-  if (cluster.zdist_nbin <= 0 || !cluster.zdist_table) {
+  if (0 >= cluster.zdist_nbin || !cluster.zdist_table) {
     throw std::runtime_error("Install the cluster redshift selection first");
   }
 }
 
 void cluster_mor()
 {
-  if (cluster.richness_nbin <= 0 || !(cluster.mor[2] > 0.0)) {
+  if (0 >= cluster.richness_nbin || !(0.0 < cluster.mor[2])) {
     throw std::runtime_error("Initialize cluster richness bins and mass-observable relation first");
   }
 }
@@ -54,7 +59,9 @@ void cluster_projection()
   standalone::variance(1.0, 1);
 }
 
-void cluster_shear(bool realspace = false, bool ytransform = false)
+void cluster_shear(
+    bool realspace = false,
+    bool ytransform = false)
 {
   cluster_projection();
   standalone::source();
@@ -100,7 +107,7 @@ void cluster_galaxy(bool realspace = false)
   const int* paired = cluster.cg_lens_bin;
   const int* end = paired + cluster.zdist_nbin;
   if (std::any_of(paired, end, [](int lens) { return lens >= redshift.clustering_nbin; }) ||
-      std::all_of(paired, end, [](int lens) { return lens < 0; })) {
+      std::all_of(paired, end, [](int lens) { return 0 > lens; })) {
     throw std::runtime_error("Call init_cluster_pairs after the cluster and lens samples");
   }
   if (realspace) {
@@ -108,17 +115,21 @@ void cluster_galaxy(bool realspace = false)
   }
 }
 
-void cluster_bin(int ni, int nl)
+void cluster_bin(
+    int ni,
+    int nl)
 {
   standalone::bin(ni, cluster.zdist_nbin);
   standalone::bin(nl, cluster.richness_nbin);
 }
 
-void valid_scales(const arma::Col<double>& a, bool strict = false)
+void valid_scales(
+    const arma::Col<double>& a,
+    bool strict = false)
 {
   for (double value : a) {
     standalone::scale(value);
-    if (strict && value == 1.0) {
+    if (strict && 1.0 == value) {
       throw py::value_error("a must satisfy 0 < a < 1");
     }
   }
@@ -127,15 +138,15 @@ void valid_scales(const arma::Col<double>& a, bool strict = false)
 void valid_redshift(double z)
 {
   standalone::finite(z, "z");
-  if (z < 0.0) {
+  if (0.0 > z) {
     throw py::value_error("z must be nonnegative");
   }
 }
 
 void increasing_redshift(const arma::Mat<double>& table)
 {
-  if (table.n_rows < 2 || table.n_rows > INT_MAX ||
-      table.col(0).min() < 0.0 || arma::any(arma::diff(table.col(0)) <= 0.0)) {
+  if (2 > table.n_rows || INT_MAX < table.n_rows ||
+      0.0 > table.col(0).min() || arma::any(arma::diff(table.col(0)) <= 0.0)) {
     throw py::value_error("The redshift column must be nonnegative and strictly increasing");
   }
 }
@@ -167,8 +178,8 @@ void bind_standalone_clusters(py::module_& target)
      "No effect in this module, which has no cluster data vector: pass "
      "limber to w_cc_tomo and w_cg_tomo.");
   m.mutate("init_cluster_richness_bins", [](py::object lower, py::object upper) {
-    auto lo = owned_column(lower,"lambda_min");
-    auto hi = owned_column(upper,"lambda_max");
+    arma::Col<double> lo = owned_column(lower,"lambda_min");
+    arma::Col<double> hi = owned_column(upper,"lambda_max");
     if (lo.n_elem > INT_MAX || hi.n_elem > INT_MAX) {
       throw py::value_error("Richness edge array exceeds the supported length");
     }
@@ -177,15 +188,15 @@ void bind_standalone_clusters(py::module_& target)
   m.mutate("set_cluster_zdist", [](py::object nofz, py::object lower,
       py::object upper, int convention) {
     standalone::accuracy();
-    if (Ntable.nz_fine_sampling_factor < 1) {
+    if (1 > Ntable.nz_fine_sampling_factor) {
       throw std::runtime_error("Initialize the redshift grid first");
     }
-    const auto table = owned_matrix(nofz,"nofz");
-    const auto lo = owned_column(lower,"zbin_min");
-    const auto hi = owned_column(upper,"zbin_max");
+    const arma::Mat<double> table = owned_matrix(nofz,"nofz");
+    const arma::Col<double> lo = owned_column(lower,"zbin_min");
+    const arma::Col<double> hi = owned_column(upper,"zbin_max");
     choice(convention,0,1,"zmid_convention");
     if (table.n_cols != lo.n_elem+1 || lo.n_elem != hi.n_elem ||
-        lo.n_elem > MAX_SIZE_ARRAYS || lo.min() < 0.0 || arma::any(hi <= lo)) {
+        MAX_SIZE_ARRAYS < lo.n_elem || 0.0 > lo.min() || arma::any(hi <= lo)) {
       throw py::value_error("Require z and selection columns matching the cluster redshift edges");
     }
     increasing_redshift(table);
@@ -201,7 +212,7 @@ void bind_standalone_clusters(py::module_& target)
     }
     for (arma::uword col=1; col<table.n_cols; ++col) {
       const arma::uvec positive = arma::find(table.col(col) > 0.0);
-      if (table.col(col).min() < 0.0 || positive.is_empty() ||
+      if (0.0 > table.col(col).min() || positive.is_empty() ||
           z(std::min(positive(positive.n_elem-1)+1,z.n_elem-1)) <= std::max(z(0),1e-5)) {
         throw py::value_error("Each cluster selection kernel needs nonnegative values and positive support");
       }
@@ -216,7 +227,7 @@ void bind_standalone_clusters(py::module_& target)
       set_cluster_area(arma::Mat<double>());
       return;
     }
-    const auto values = owned_matrix(area,"area");
+    const arma::Mat<double> values = owned_matrix(area,"area");
     if (values.n_rows > INT_MAX || values.n_cols > INT_MAX) {
       throw py::value_error("Area table dimensions exceed the supported range");
     }
@@ -224,10 +235,10 @@ void bind_standalone_clusters(py::module_& target)
   }, py::arg("area")=py::none());
   m.mutate("init_cluster_pairs", [](py::object cg) {
     cluster_zdist();
-    if (cluster.richness_nbin <= 0) {
+    if (0 >= cluster.richness_nbin) {
       throw std::runtime_error("Initialize richness bins first");
     }
-    const auto values = owned_column(cg,"cg_lens_bin");
+    const arma::Col<double> values = owned_column(cg,"cg_lens_bin");
     if (values.n_elem != static_cast<arma::uword>(cluster.zdist_nbin) ||
         arma::any(values < -1) || arma::any(values >= redshift.clustering_nbin) ||
         arma::any(values != arma::floor(values))) {
@@ -236,14 +247,14 @@ void bind_standalone_clusters(py::module_& target)
     init_cluster_pairs(arma::conv_to<arma::Col<int>>::from(values));
   }, py::arg("cg_lens_bin"));
   m.mutate("set_nuisance_cluster_mor", [](py::object mor) {
-    const auto values = owned_column(mor,"MOR");
+    const arma::Col<double> values = owned_column(mor,"MOR");
     if (values.n_elem > INT_MAX) {
       throw py::value_error("MOR array exceeds the supported length");
     }
     set_nuisance_cluster_mor(values);
   }, py::arg("MOR"));
   m.mutate("set_nuisance_cluster_selection", [](py::object sel) {
-    const auto values = owned_column(sel,"SEL");
+    const arma::Col<double> values = owned_column(sel,"SEL");
     if (values.n_elem > INT_MAX) {
       throw py::value_error("Selection array exceeds the supported length");
     }
@@ -289,7 +300,7 @@ void bind_standalone_clusters(py::module_& target)
   }, py::arg("z"), py::arg("ni"));
   m.def("phi_cluster", [](py::object z) {
     cluster_zdist();
-    const auto values = owned_column(z,"z");
+    const arma::Col<double> values = owned_column(z,"z");
     valid_redshift(values.min());
     return phi_cluster_cpp(values);
   }, py::arg("z"), "Cluster selection probabilities [z, cluster bin].");
@@ -302,7 +313,7 @@ void bind_standalone_clusters(py::module_& target)
   }, py::arg("lnM"), py::arg("z"), py::arg("nl"));
   m.def("prob_richness_bin_given_m", [](py::object lnM, py::object z) {
     cluster_mor();
-    const auto redshifts = owned_column(z,"z");
+    const arma::Col<double> redshifts = owned_column(z,"z");
     valid_redshift(redshifts.min());
     return prob_richness_bin_given_m_cpp(owned_column(lnM,"lnM"),redshifts);
   }, py::arg("lnM"), py::arg("z"), "Richness probabilities [lnM, z, richness bin]; M in Msun/h.");
@@ -314,7 +325,7 @@ void bind_standalone_clusters(py::module_& target)
   }, py::arg("a"), py::arg("nl"));
   m.def("ncl_richness", [](py::object a) {
     cluster_projection();
-    const auto values = owned_column(a,"a");
+    const arma::Col<double> values = owned_column(a,"a");
     valid_scales(values);
     return ncl_richness_cpp(values);
   }, py::arg("a"), "Cluster abundance [(c/H0)^-3], rows a and richness bins.");
@@ -326,86 +337,95 @@ void bind_standalone_clusters(py::module_& target)
   }, py::arg("a"), py::arg("nl"));
   m.def("bcl_richness", [](py::object a) {
     cluster_projection();
-    const auto values = owned_column(a,"a");
+    const arma::Col<double> values = owned_column(a,"a");
     valid_scales(values);
     return bcl_richness_cpp(values);
   }, py::arg("a"));
   m.def("pcm_1h_richness", [](double k, double a, int nl) {
     cluster_projection();
     standalone::bin(nl,cluster.richness_nbin);
-    standalone::wavenumber(k); standalone::scale(a);
+    standalone::wavenumber(k);
+    standalone::scale(a);
     return pcm_1h_richness_cpp(k,a,nl);
   }, py::arg("k"), py::arg("a"), py::arg("nl"));
   m.def("pcm_1h_richness", [](py::object k, py::object a) {
     cluster_projection();
-    const auto scales = owned_column(a,"a");
-    const auto waves = positive_column(k,"k");
+    const arma::Col<double> scales = owned_column(a,"a");
+    const arma::Col<double> waves = positive_column(k,"k");
     valid_scales(scales);
     return pcm_1h_richness_cpp(waves,scales);
   }, py::arg("k"), py::arg("a"), "One-halo cluster-matter power [k, a, richness bin], k in (c/H0)^-1.");
   m.def("nz_cluster", [](double z, int ni, int nl) {
     cluster_projection();
-    cluster_bin(ni,nl); valid_redshift(z);
+    cluster_bin(ni,nl);
+    valid_redshift(z);
     return nz_cluster_cpp(z,ni,nl);
   }, py::arg("z"), py::arg("ni"), py::arg("nl"));
   m.def("nz_cluster", [](py::object z) {
     cluster_projection();
-    const auto values = owned_column(z,"z");
+    const arma::Col<double> values = owned_column(z,"z");
     valid_redshift(values.min());
     return nz_cluster_cpp(values);
   }, py::arg("z"), "Normalized n(z) [z, cluster bin, richness bin].");
   m.def("g_cluster", [](double a, int ni, int nl) {
     cluster_projection();
-    cluster_bin(ni,nl); standalone::scale(a);
+    cluster_bin(ni,nl);
+    standalone::scale(a);
     return g_cluster_cpp(a,ni,nl);
   }, py::arg("a"), py::arg("ni"), py::arg("nl"));
   m.def("g_cluster", [](py::object a) {
     cluster_projection();
-    const auto values = owned_column(a,"a");
+    const arma::Col<double> values = owned_column(a,"a");
     valid_scales(values,false);
     return g_cluster_cpp(values);
   }, py::arg("a"));
   m.def("W_cluster", [](double a, int ni, int nl) {
     cluster_projection();
-    cluster_bin(ni,nl); standalone::scale(a);
-    if (a == 1.0) { throw py::value_error("a must be less than 1"); }
+    cluster_bin(ni,nl);
+    standalone::scale(a);
+    if (1.0 == a) {
+      throw py::value_error("a must be less than 1");
+    }
     return W_cluster_cpp(a,ni,nl);
   }, py::arg("a"), py::arg("ni"), py::arg("nl"));
   m.def("W_cluster", [](py::object a) {
     cluster_projection();
-    const auto values = owned_column(a,"a");
+    const arma::Col<double> values = owned_column(a,"a");
     valid_scales(values,true);
     return W_cluster_cpp(values);
   }, py::arg("a"));
   m.def("W_mag_cluster", [](double a, int ni, int nl) {
     cluster_projection();
-    cluster_bin(ni,nl); standalone::scale(a);
-    if (a == 1.0) { throw py::value_error("a must be less than 1"); }
+    cluster_bin(ni,nl);
+    standalone::scale(a);
+    if (1.0 == a) {
+      throw py::value_error("a must be less than 1");
+    }
     return W_mag_cluster_cpp(a,ni,nl);
   }, py::arg("a"), py::arg("ni"), py::arg("nl"));
   m.def("W_mag_cluster", [](py::object a) {
     cluster_projection();
-    const auto values = owned_column(a,"a");
+    const arma::Col<double> values = owned_column(a,"a");
     valid_scales(values,true);
     return W_mag_cluster_cpp(values);
   }, py::arg("a"));
   m.def("get_cs_redshift_bins", []() {
     cluster_zdist();
-    if (cluster.richness_nbin <= 0) {
+    if (0 >= cluster.richness_nbin) {
       throw std::runtime_error("Initialize cluster richness bins first");
     }
     return cs_bins();
   });
   m.def("get_cg_redshift_bins", []() {
     cluster_zdist();
-    if (cluster.richness_nbin <= 0) {
+    if (0 >= cluster.richness_nbin) {
       throw std::runtime_error("Initialize cluster richness bins first");
     }
     return cg_bins();
   });
   m.def("get_cc_richness_bins", []() {
     cluster_zdist();
-    if (cluster.richness_nbin <= 0) {
+    if (0 >= cluster.richness_nbin) {
       throw std::runtime_error("Initialize cluster richness bins first");
     }
     return cc_richness_bins();
@@ -422,7 +442,8 @@ void bind_standalone_clusters(py::module_& target)
     return w_sigma_cluster_tomo_cpp();
   }, "Cluster shear with configured Y transform, selection and shear calibration.");
   m.def("w_cc_tomo", [](int limber) {
-    cluster_projection(); check_theta();
+    cluster_projection();
+    check_theta();
     choice(limber,0,1,"limber");
     return w_cc_tomo_cpp(limber);
   }, py::arg("limber")=1);
@@ -433,7 +454,7 @@ void bind_standalone_clusters(py::module_& target)
   }, py::arg("limber")=1);
   m.def("N_cluster_tomo", []() {
     cluster_projection();
-    if (cluster.area_nz == 0) {
+    if (0 == cluster.area_nz) {
       standalone::positive(survey.area,"survey area");
     } else if (cluster.area_table[0][0] > cluster.zdist_zall[RANGE_MIN] ||
                cluster.area_table[0][cluster.area_nz-1] < cluster.zdist_zall[RANGE_MAX]) {
@@ -444,39 +465,42 @@ void bind_standalone_clusters(py::module_& target)
   m.def("C_cs_tomo_limber", [](double l, int nl, int ni, int ns) {
     cluster_shear();
     standalone::positive(l,"l");
-    cluster_bin(ni,nl); standalone::bin(ns,redshift.shear_nbin);
+    cluster_bin(ni,nl);
+    standalone::bin(ns,redshift.shear_nbin);
     return C_cs_tomo_limber_cpp(l,nl,ni,ns);
   }, py::kw_only(),
       py::arg("l"), py::arg("nl"), py::arg("ni"), py::arg("ns"));
   m.def("C_cs_tomo_limber", [](py::object l) {
     cluster_shear();
-    auto ell = owned_column(l,"l");
+    arma::Col<double> ell = owned_column(l,"l");
     standalone::multipoles(ell);
     return C_cs_tomo_limber_cpp(ell);
   }, py::arg("l"));
   m.def("C_cc_tomo_limber", [](double l, int nl1, int nl2, int ni) {
     cluster_projection();
     standalone::positive(l,"l");
-    cluster_bin(ni,nl1); standalone::bin(nl2,cluster.richness_nbin);
+    cluster_bin(ni,nl1);
+    standalone::bin(nl2,cluster.richness_nbin);
     return C_cc_tomo_limber_cpp(l,nl1,nl2,ni);
   }, py::kw_only(),
       py::arg("l"), py::arg("nl1"), py::arg("nl2"), py::arg("ni"));
   m.def("C_cc_tomo_limber", [](py::object l) {
     cluster_projection();
-    auto ell = owned_column(l,"l");
+    arma::Col<double> ell = owned_column(l,"l");
     standalone::multipoles(ell);
     return C_cc_tomo_limber_cpp(ell);
   }, py::arg("l"));
   m.def("C_cg_tomo_limber", [](double l, int nl, int ni, int ng) {
     cluster_galaxy();
     standalone::positive(l,"l");
-    cluster_bin(ni,nl); standalone::bin(ng,redshift.clustering_nbin);
+    cluster_bin(ni,nl);
+    standalone::bin(ng,redshift.clustering_nbin);
     return C_cg_tomo_limber_cpp(l,nl,ni,ng);
   }, py::kw_only(),
       py::arg("l"), py::arg("nl"), py::arg("ni"), py::arg("ng"));
   m.def("C_cg_tomo_limber", [](py::object l) {
     cluster_galaxy();
-    auto ell = owned_column(l,"l");
+    arma::Col<double> ell = owned_column(l,"l");
     standalone::multipoles(ell);
     return C_cg_tomo_limber_cpp(ell);
   }, py::arg("l"));

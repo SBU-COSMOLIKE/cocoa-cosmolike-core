@@ -1,3 +1,4 @@
+#include <string_view>
 #include "cosmolike/standalone/bindings_standalone.hpp"
 #include "cosmolike/standalone/checks_standalone.hpp"
 #include "cosmolike/cosmo3D_wrapper.hpp"
@@ -20,6 +21,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <variant>
 
 namespace py = pybind11;
 namespace cosmolike_interface
@@ -30,26 +32,41 @@ namespace
 {
 bool is_scalar(py::handle value)
 {
-  const auto array = py::array::ensure(value);
-  return array && array.ndim() == 0;
+  const py::array array = py::array::ensure(value);
+  return array && 0 == array.ndim();
 }
 
-double scalar(py::handle value, const char* name)
+double scalar(
+    py::handle value,
+    const std::string_view name
+  )
 {
-  auto array = real_numeric_array(value, name);
-  if (array.ndim() != 0) {
+  py::array_t<double, py::array::forcecast> array =
+      real_numeric_array(value, name);
+  if (0 != array.ndim()) {
     throw py::type_error(std::string(name) + " must be a real scalar");
   }
+
   double result;
   std::memcpy(&result, array.data(), sizeof(result));
   standalone::finite(result, name);
   return result;
 }
 
-template<class ScalarFunction, class VectorFunction>
-py::object scalar_or_vector(py::handle input, const char* name,
-                            ScalarFunction scalar_function,
-                            VectorFunction vector_function)
+using Column = const arma::Col<double>&;
+using ScalarOne = double(*)(double);
+using VectorOne = arma::Col<double>(*)(Column);
+using ScalarAtA = double(*)(double, double);
+using VectorAtA = arma::Col<double>(*)(Column, double);
+using ScalarAtBin = double(*)(double, int);
+using VectorAtBin = arma::Col<double>(*)(Column, int);
+
+py::object scalar_or_vector(
+    py::handle input,
+    const std::string_view name,
+    ScalarOne scalar_function,
+    VectorOne vector_function
+  )
 {
   if (is_scalar(input)) {
     return py::float_(scalar_function(scalar(input, name)));
@@ -57,39 +74,80 @@ py::object scalar_or_vector(py::handle input, const char* name,
   return array_result(vector_function(owned_column(input, name)));
 }
 
-template<class Module, class ScalarFunction, class VectorFunction>
-void bind_one(Module& m, const char* name, const char* axis,
-              const char* description, ScalarFunction sf, VectorFunction vf)
+py::object scalar_or_vector_at_a(
+    py::handle input,
+    const std::string_view name,
+    double a,
+    ScalarAtA scalar_function,
+    VectorAtA vector_function
+  )
+{
+  if (is_scalar(input)) {
+    return py::float_(scalar_function(scalar(input, name), a));
+  }
+  return array_result(vector_function(owned_column(input, name), a));
+}
+
+py::object scalar_or_vector_at_bin(
+    py::handle input,
+    const std::string_view name,
+    int ni,
+    ScalarAtBin scalar_function,
+    VectorAtBin vector_function
+  )
+{
+  if (is_scalar(input)) {
+    return py::float_(scalar_function(scalar(input, name), ni));
+  }
+  return array_result(vector_function(owned_column(input, name), ni));
+}
+
+void bind_one(
+    standalone::guarded_scope& m,
+    const char* name,
+    const char* axis,
+    const char* description,
+    ScalarOne sf,
+    VectorOne vf
+  )
 {
   m.def(name, [axis, sf, vf](py::handle x) {
     return scalar_or_vector(x, axis, sf, vf);
   }, py::arg(axis).none(false), description);
 }
 
-template<class Module, class ScalarFunction, class VectorFunction>
-void bind_at_a(Module& m, const char* name, const char* axis,
-               const char* description, ScalarFunction sf, VectorFunction vf)
+void bind_at_a(
+    standalone::guarded_scope& m,
+    const char* name,
+    const char* axis,
+    const char* description,
+    ScalarAtA sf,
+    VectorAtA vf
+  )
 {
   m.def(name, [axis, sf, vf](py::handle x, py::handle a_input) {
     const double a = scalar(a_input, "a");
-    return scalar_or_vector(x, axis, [=](double y) { return sf(y, a); },
-        [=](const arma::Col<double>& y) { return vf(y, a); });
+    return scalar_or_vector_at_a(x, axis, a, sf, vf);
   }, py::arg(axis).none(false), py::arg("a"), description);
 }
 
-template<class Module, class ScalarFunction, class VectorFunction>
-void bind_at_bin(Module& m, const char* name, const char* axis,
-                 const char* description, ScalarFunction sf, VectorFunction vf)
+void bind_at_bin(
+    standalone::guarded_scope& m,
+    const char* name,
+    const char* axis,
+    const char* description,
+    ScalarAtBin sf,
+    VectorAtBin vf
+  )
 {
   m.def(name, [axis, sf, vf](py::handle x, int ni) {
-    return scalar_or_vector(x, axis, [=](double y) { return sf(y, ni); },
-        [=](const arma::Col<double>& y) { return vf(y, ni); });
+    return scalar_or_vector_at_bin(x, axis, ni, sf, vf);
   }, py::arg(axis).none(false), py::arg("ni").noconvert(), description);
 }
 
 void fourier_binning()
 {
-  if (!like.ell || like.Ncl <= 0) {
+  if (!like.ell || 0 >= like.Ncl) {
     throw std::runtime_error("Initialize Fourier band centers first");
   }
 }
@@ -97,7 +155,8 @@ void fourier_binning()
 void source_pairs()
 {
   standalone::source();
-  if (tomo.shear_Npowerspectra != redshift.shear_nbin*(redshift.shear_nbin+1)/2) {
+  if (tomo.shear_Npowerspectra !=
+      redshift.shear_nbin*(redshift.shear_nbin+1)/2) {
     throw std::runtime_error("Initialize tomographic power spectra first");
   }
 }
@@ -114,7 +173,7 @@ void lens_source_pairs()
 {
   lens_pairs();
   source_pairs();
-  if (tomo.ggl_Npowerspectra < 0 ||
+  if (0 > tomo.ggl_Npowerspectra ||
       tomo.ggl_Npowerspectra > redshift.clustering_nbin*redshift.shear_nbin) {
     throw std::runtime_error("Initialize tomographic power spectra first");
   }
@@ -125,9 +184,9 @@ void check_ia_halo()
   standalone::source();
   standalone::variance(1.0, 1);
   standalone::power_redshift(zmax_source_photoz());
-  if (!(nuisance.ia_hod[0] >= 10.0 && nuisance.ia_hod[0] <= 16.0) ||
-      !(nuisance.ia_hod[1] > 0.0) || !(nuisance.ia_red[1] > 0.0) ||
-      !(nuisance.ia_red[3] > 0.0)) {
+  if (!(10.0 <= nuisance.ia_hod[0] && 16.0 >= nuisance.ia_hod[0]) ||
+      !(0.0 < nuisance.ia_hod[1]) || !(0.0 < nuisance.ia_red[1]) ||
+      !(0.0 < nuisance.ia_red[3])) {
     throw std::runtime_error("Install halo-model IA and IA HOD parameters first");
   }
 }
@@ -142,7 +201,8 @@ void check_hod()
 
 void check_limber(bool limber)
 {
-  if (!limber && (Ntable.LMAX_NOLIMBER < 2 || Ntable.LMAX_NOLIMBER > INT_MAX/2)) {
+  if (!limber && (2 > Ntable.LMAX_NOLIMBER ||
+                  INT_MAX/2 < Ntable.LMAX_NOLIMBER)) {
     throw py::value_error("Invalid non-Limber multipole cap");
   }
 }
@@ -170,7 +230,7 @@ void galaxy_shear_projection(bool limber)
   galaxy_projection(limber);
   shear_projection();
   lens_source_pairs();
-  if (include_HOD_GX && nuisance.IA_MODEL != IA_MODEL_NLA) {
+  if (include_HOD_GX && IA_MODEL_NLA != nuisance.IA_MODEL) {
     throw py::value_error("HOD galaxy-shear requires NLA");
   }
   if (include_halo_IA && (include_HOD_GX || !limber)) {
@@ -191,65 +251,81 @@ void shear_response(bool realspace = false)
 
 arma::Col<double> multipoles(py::handle input)
 {
-  auto ell = owned_column(input, "l");
+  arma::Col<double> ell = owned_column(input, "l");
   standalone::multipoles(ell);
   return ell;
 }
 
-void check_window(double kmax, int keep_ir, bool gg, bool ia)
+void check_window(
+    double kmax,
+    int keep_ir,
+    bool gg,
+    bool ia
+  )
 {
   standalone::finite(kmax, "kmax");
-  if (keep_ir != 0 && keep_ir != 1) {
+  if (0 != keep_ir && 1 != keep_ir) {
     throw py::value_error("keep_ir must be 0 or 1");
   }
-  if (kmax > 0.0 && ((gg && include_HOD_GX) || (ia && include_halo_IA))) {
+  if (0.0 < kmax && ((gg && include_HOD_GX) || (ia && include_halo_IA))) {
     throw py::value_error("The k window requires perturbative galaxy bias or IA for the selected probe");
   }
 }
 
 void check_gg_cross()
 {
-  if (include_HOD_GX && gg_cross_npairs > 0) {
+  if (include_HOD_GX && 0 < gg_cross_npairs) {
     throw py::value_error("HOD clustering supports auto spectra only");
   }
 }
 
-arma::Col<double> bounded_positive_column(py::handle input, const char* name)
+arma::Col<double> bounded_positive_column(
+    py::handle input,
+    const std::string_view name
+  )
 {
-  auto values = positive_column(input, name);
-  if (values.n_elem > INT_MAX) {
+  arma::Col<double> values = positive_column(input, name);
+  if (INT_MAX < values.n_elem) {
     throw py::value_error(std::string(name) + " must be positive");
   }
   return values;
 }
 
-arma::Col<double> scale_cut_grid(py::handle input, double alpha)
+arma::Col<double> scale_cut_grid(
+    py::handle input,
+    double alpha
+  )
 {
-  auto kmax = bounded_positive_column(input, "kmax");
-  if (!kmax.is_sorted("strictascend") || !(alpha > 0.0 && alpha < 1.0)) {
+  arma::Col<double> kmax = bounded_positive_column(input, "kmax");
+  if (!kmax.is_sorted("strictascend") || !(0.0 < alpha && 1.0 > alpha)) {
     throw py::value_error("Require strictly increasing kmax and 0 < alpha < 1");
   }
   return kmax;
 }
 
-template<class ScalarFunction, class ArrayFunction>
-py::object positive_scalar_or_vector(py::handle value, const char* name,
-                                     ScalarFunction scalar, ArrayFunction vector)
+using PositiveInput = std::variant<double, arma::Col<double>>;
+
+PositiveInput positive_input(
+    py::handle value,
+    const std::string_view name
+  )
 {
-  const auto input = real_numeric_array(value, name);
-  if (input.ndim() == 0) {
+  const py::array_t<double, py::array::forcecast> input =
+      real_numeric_array(value, name);
+  if (0 == input.ndim()) {
     double x;
     std::memcpy(&x, input.data(), sizeof(x));
     standalone::positive(x, name);
-    return py::float_(scalar(x));
+    return x;
   }
-  return array_result(vector(bounded_positive_column(input, name)));
+
+  return bounded_positive_column(input, name);
 }
 
 void cmb_projection()
 {
   standalone::projection();
-  if (cosmology.chi[0][Ntable.chi_nz-1] < 1090.0) {
+  if (1090.0 > cosmology.chi[0][Ntable.chi_nz-1]) {
     throw std::runtime_error("CMB lensing requires distances through z=1090");
   }
 }
@@ -257,7 +333,7 @@ void cmb_projection()
 void check_cmb_filter()
 {
   check_theta();
-  if (cmb.lk_wxk[RANGE_MAX] <= 0) {
+  if (0 >= cmb.lk_wxk[RANGE_MAX]) {
     throw std::runtime_error("Initialize the CMB cross-correlation filters first");
   }
 }
@@ -289,33 +365,41 @@ void cmb_shear(bool realspace = false)
 void cmb_multipole(double ell)
 {
   standalone::finite(ell, "l");
-  if (ell < 0.0) {
+  if (0.0 > ell) {
     throw py::value_error("l must be nonnegative");
   }
 }
 
 arma::Col<double> cmb_multipoles(py::handle values)
 {
-  auto ell = owned_column(values, "l");
-  if (ell.min() < 0.0 || ell.n_elem > INT_MAX) {
+  arma::Col<double> ell = owned_column(values, "l");
+  if (0.0 > ell.min() || INT_MAX < ell.n_elem) {
     throw py::value_error("Multipoles must be nonnegative");
   }
   return ell;
 }
 
-void set_cmb_filters(int lmin, int lmax, double fwhm, py::object window)
+void set_cmb_filters(
+    int lmin,
+    int lmax,
+    double fwhm,
+    py::object window
+  )
 {
   standalone::finite(fwhm, "fwhm");
-  if (lmin < 0 || lmax < lmin || lmax >= INT_MAX || fwhm < 0.0) {
+  if (0 > lmin || lmax < lmin || INT_MAX <= lmax || 0.0 > fwhm) {
     throw py::value_error("Require 0 <= lmin <= lmax and a nonnegative beam FWHM");
   }
+
   arma::Col<double> values;
   if (!window.is_none()) {
     values = owned_column(window, "pixel_window");
-    if (values.n_elem > INT_MAX || values.n_elem <= static_cast<arma::uword>(lmax)) {
+    if (INT_MAX < values.n_elem ||
+        values.n_elem <= static_cast<arma::uword>(lmax)) {
       throw py::value_error("The pixel window must cover multipoles 0 through lmax");
     }
   }
+
   double* copy = nullptr;
   if (!values.is_empty()) {
     copy = static_cast<double*>(std::malloc(values.n_elem*sizeof(double)));
@@ -324,6 +408,7 @@ void set_cmb_filters(int lmin, int lmax, double fwhm, py::object window)
     }
     std::copy_n(values.memptr(), values.n_elem, copy);
   }
+
   std::free(cmb.healpixwin);
   cmb.healpixwin = copy;
   cmb.healpixwin_ncls = static_cast<int>(values.n_elem);
@@ -344,13 +429,16 @@ void standalone::shear_projection(bool limber)
     throw py::value_error("Non-Limber shear requires include_halo_IA=0");
   }
   if (include_halo_IA) {
-    if (nuisance.IA_MODEL != IA_MODEL_NLA) {
+    if (IA_MODEL_NLA != nuisance.IA_MODEL) {
       throw py::value_error("Halo-model IA requires NLA");
     }
     check_ia_halo();
   }
-  if (limber) return;
-  if (Ntable.LMAX_NOLIMBER < 2 || Ntable.LMAX_NOLIMBER > INT_MAX/2 ||
+  if (limber) {
+    return;
+  }
+
+  if (2 > Ntable.LMAX_NOLIMBER || INT_MAX/2 < Ntable.LMAX_NOLIMBER ||
       Ntable.LMAX_NOLIMBER > Ntable.LMAX) {
     throw py::value_error("Invalid non-Limber shear multipole cap");
   }
@@ -364,11 +452,11 @@ void standalone::shear_projection(bool limber)
   }
   for (int b = 0; b < redshift.shear_nbin; ++b) {
     const double mean = zmean_source(b);
-    if (!std::isfinite(mean) || mean < 0.) {
+    if (!std::isfinite(mean) || 0. > mean) {
       throw py::value_error("Invalid mean source redshift");
     }
   }
-  if (gg_kwin.active != 0) {
+  if (0 != gg_kwin.active) {
     throw py::value_error("Non-Limber shear requires the k window to be off");
   }
 }
@@ -379,16 +467,22 @@ void bind_standalone_physics(py::module_& target)
   using Column = const arma::Col<double>&;
 
   bind_one(m, "growfac", "a", "Linear growth factor D(a), dimensionless.",
-      [](double a) { standalone::growth(); standalone::scale(a); return growfac_cpp(a); },
+      [](double a) {
+        standalone::growth();
+        standalone::scale(a);
+        return growfac_cpp(a);
+      },
       growfac_vec_cpp);
-  bind_at_a(m, "p_lin", "k", "Linear matter power. k in (c/H0)^-1, P in (c/H0)^3.",
+  bind_at_a(m, "p_lin", "k",
+      "Linear matter power. k in (c/H0)^-1, P in (c/H0)^3.",
       [](double k, double a) {
         standalone::linear_power();
         standalone::scale(a);
         standalone::wavenumber(k);
         return p_lin_cpp(k, a);
       }, p_lin_vec_cpp);
-  bind_at_a(m, "Pdelta", "k", "Run-mode matter power. k in (c/H0)^-1, P in (c/H0)^3.",
+  bind_at_a(m, "Pdelta", "k",
+      "Run-mode matter power. k in (c/H0)^-1, P in (c/H0)^3.",
       [](double k, double a) {
         standalone::power();
         standalone::scale(a);
@@ -397,25 +491,32 @@ void bind_standalone_physics(py::module_& target)
       }, Pdelta_vec_cpp);
   bind_one(m, "chi", "a", "Comoving distance in c/H0 units.",
       py::overload_cast<double>(&chi_cpp), py::overload_cast<Column>(&chi_cpp));
-  bind_one(m, "a_chi", "chi", "Scale factor at comoving distance chi in c/H0 units.",
-      py::overload_cast<double>(&a_chi_cpp), py::overload_cast<Column>(&a_chi_cpp));
+  bind_one(m, "a_chi", "chi",
+      "Scale factor at comoving distance chi in c/H0 units.",
+      py::overload_cast<double>(&a_chi_cpp),
+      py::overload_cast<Column>(&a_chi_cpp));
   bind_one(m, "f_K", "chi", "Comoving angular diameter distance in c/H0 units.",
       py::overload_cast<double>(&f_K_cpp), py::overload_cast<Column>(&f_K_cpp));
   bind_one(m, "hoverh0", "a", "H(a)/H0.",
-      py::overload_cast<double>(&hoverh0_cpp), py::overload_cast<Column>(&hoverh0_cpp));
+      py::overload_cast<double>(&hoverh0_cpp),
+      py::overload_cast<Column>(&hoverh0_cpp));
 
-  const auto variance_binding = [](py::handle M, py::handle a_input, int field) {
+  const auto variance_binding = [](
+      py::handle M, py::handle a_input, int field) {
     const double a = scalar(a_input, "a");
-    return scalar_or_vector(M, "M",
-        [=](double x) { return sigma2_field_cpp(x, a, field); },
-        [=](Column x) { return sigma2_field_cpp(x, a, field); });
+    if (is_scalar(M)) {
+      return py::object(py::float_(sigma2_field_cpp(scalar(M, "M"), a, field)));
+    }
+    return py::object(array_result(
+        sigma2_field_cpp(owned_column(M, "M"), a, field)));
   };
   for (const char* name : {"sigma2_field", "sigma2"}) {
     m.def(name, variance_binding, py::arg("M").none(false), py::arg("a") = 1.0,
         py::arg("field") = 0,
         "Top-hat variance, mass in M_sun/h, field 0 = matter, 1 = cb.");
   }
-  bind_at_a(m, "sigma2_gauss", "R", "Gaussian-window variance, radius R in Mpc/h.",
+  bind_at_a(m, "sigma2_gauss", "R",
+      "Gaussian-window variance, radius R in Mpc/h.",
       py::overload_cast<double, double>(&sigma2_gauss_cpp),
       py::overload_cast<Column, double>(&sigma2_gauss_cpp));
   m.def("bihalofit_background", [](py::handle a) {
@@ -424,17 +525,18 @@ void bind_standalone_physics(py::module_& target)
       "Return (R_NL in Mpc/h, n_eff, sigma8) at scale factor a.");
 
   m.def("get_binning_fourier_space", []() {
-    if (!like.ell || like.Ncl <= 0) {
+    if (!like.ell || 0 >= like.Ncl) {
       throw std::runtime_error("Initialize Fourier binning first");
     }
     return array_result(get_binning_fourier_space());
   }, "Fourier bin centers.");
   m.def("C_gs_tomo", [](py::handle l) {
-    auto values = C_gs_tomo_cpp(owned_column(l, "l"));
+    arma::Cube<double> values = C_gs_tomo_cpp(owned_column(l, "l"));
     return carma::cube_to_arr(values);
-  }, py::arg("l"), "C_l^gs (ell, lens, source), including the non-Limber correction.");
+  }, py::arg("l"),
+      "C_l^gs (ell, lens, source), including the non-Limber correction.");
   m.def("C_gg_cross_tomo", [](py::handle l) {
-    auto values = C_gg_cross_tomo_cpp(owned_column(l, "l"));
+    arma::Cube<double> values = C_gg_cross_tomo_cpp(owned_column(l, "l"));
     return carma::cube_to_arr(values);
   }, py::arg("l"),
      "C_l^gg (ell, lens, lens), autos and selected symmetric cross pairs. "
@@ -443,7 +545,8 @@ void bind_standalone_physics(py::module_& target)
   bind_at_a(m, "hb1nu", "nu", "Linear halo bias at peak height nu.",
       py::overload_cast<double,double>(&hb1nu_cpp),
       py::overload_cast<Column,double>(&hb1nu_cpp));
-  bind_at_a(m, "fnu", "nu", "Halo multiplicity function at peak height nu, 0 < a < 1.",
+  bind_at_a(m, "fnu", "nu",
+      "Halo multiplicity function at peak height nu, 0 < a < 1.",
       py::overload_cast<double,double>(&fnu_cpp),
       py::overload_cast<Column,double>(&fnu_cpp));
   bind_at_a(m, "conc", "m", "Halo concentration, mass m in M_sun/h.",
@@ -451,18 +554,25 @@ void bind_standalone_physics(py::module_& target)
       py::overload_cast<Column,double>(&conc_cpp));
   m.def("dlognudlogm", [](py::handle M, py::handle a_input) {
     const double a = scalar(a_input, "a");
-    return scalar_or_vector(M, "M", [=](double x) { return dlognudlogm_cpp(x, a); },
-        [=](Column x) { return dlognudlogm_cpp(x, a); });
-  }, py::arg("M"), py::arg("a") = 1.0, "Peak height log mass slope, M in M_sun/h.");
+    return scalar_or_vector_at_a(M, "M", a,
+        py::overload_cast<double, double>(&dlognudlogm_cpp),
+        py::overload_cast<Column, double>(&dlognudlogm_cpp));
+  }, py::arg("M"), py::arg("a") = 1.0,
+      "Peak height log mass slope, M in M_sun/h.");
   bind_one(m, "bias_norm", "a", "Bias-weighted halo multiplicity integral.",
-      py::overload_cast<double>(&bias_norm_cpp), py::overload_cast<Column>(&bias_norm_cpp));
-  m.def("u_nfw_c", [](py::handle c_input, py::handle k, py::handle mass, py::handle a_input) -> py::object {
+      py::overload_cast<double>(&bias_norm_cpp),
+      py::overload_cast<Column>(&bias_norm_cpp));
+  m.def("u_nfw_c", [](
+      py::handle c_input, py::handle k, py::handle mass,
+      py::handle a_input) -> py::object {
     const double c = scalar(c_input, "c");
     const double a = scalar(a_input, "a");
     if (is_scalar(mass)) {
       const double M = scalar(mass, "m");
-      return scalar_or_vector(k, "k", [=](double x) { return u_nfw_c_cpp(c, x, M, a); },
-          [=](Column x) { return u_nfw_c_cpp(c, x, M, a); });
+      if (is_scalar(k)) {
+        return py::float_(u_nfw_c_cpp(c, scalar(k, "k"), M, a));
+      }
+      return array_result(u_nfw_c_cpp(c, owned_column(k, "k"), M, a));
     }
     const double wave = scalar(k, "k");
     return array_result(u_nfw_c_cpp(c, wave, owned_column(mass, "m"), a));
@@ -470,12 +580,17 @@ void bind_standalone_physics(py::module_& target)
       py::arg("c"), py::arg("k"), py::arg("m"), py::arg("a"),
       "NFW Fourier transform, k in (c/H0)^-1 and m in M_sun/h. Vectorize over k or m.");
   m.def("ngal", [](int ni, py::handle a) {
-    return scalar_or_vector(a, "a", [=](double x) { return ngal_cpp(ni, x); },
-        [=](Column x) { return ngal_cpp(ni, x); });
-  }, py::arg("ni").noconvert(), py::arg("a"), "HOD galaxy density in (c/H0)^-3.");
+    if (is_scalar(a)) {
+      return py::object(py::float_(ngal_cpp(ni, scalar(a, "a"))));
+    }
+    return py::object(array_result(ngal_cpp(ni, owned_column(a, "a"))));
+  }, py::arg("ni").noconvert(), py::arg("a"),
+      "HOD galaxy density in (c/H0)^-3.");
   m.def("bgal", [](int ni, py::handle a) {
-    return scalar_or_vector(a, "a", [=](double x) { return bgal_cpp(ni, x); },
-        [=](Column x) { return bgal_cpp(ni, x); });
+    if (is_scalar(a)) {
+      return py::object(py::float_(bgal_cpp(ni, scalar(a, "a"))));
+    }
+    return py::object(array_result(bgal_cpp(ni, owned_column(a, "a"))));
   }, py::arg("ni").noconvert(), py::arg("a"), "HOD galaxy bias.");
 
   bind_at_bin(m, "zdistr_photoz", "z", "Source n(z) per unit redshift.",
@@ -488,7 +603,8 @@ void bind_standalone_physics(py::module_& target)
       py::overload_cast<double,int>(&g_tomo_cpp),
       py::overload_cast<Column,int>(&g_tomo_cpp));
   bind_one(m, "g_cmb", "a", "CMB lensing efficiency.",
-      py::overload_cast<double>(&g_cmb_cpp), py::overload_cast<Column>(&g_cmb_cpp));
+      py::overload_cast<double>(&g_cmb_cpp),
+      py::overload_cast<Column>(&g_cmb_cpp));
   m.def("zmean_source", []() { return array_result(zmean_source_cpp()); },
       "Mean redshift of each source bin with the current photo-z shifts: "
       "the shifted first moment divided by the shifted normalization, "
@@ -503,14 +619,15 @@ void bind_standalone_physics(py::module_& target)
   m.def("baryon_ratio", [](py::handle k, py::handle a) -> py::object {
     if (is_scalar(a)) {
       const double scale = scalar(a, "a");
-      return scalar_or_vector(k, "k", [=](double x) { return baryon_ratio_cpp(x, scale); },
-          [=](Column x) { return baryon_ratio_cpp(x, scale); });
+      return scalar_or_vector_at_a(k, "k", scale,
+          py::overload_cast<double, double>(&baryon_ratio_cpp),
+          py::overload_cast<Column, double>(&baryon_ratio_cpp));
     }
-    const auto scales = owned_column(a, "a");
+    const arma::Col<double> scales = owned_column(a, "a");
     if (is_scalar(k)) {
       return array_result(baryon_ratio_cpp(scalar(k, "k"), scales));
     }
-    auto values = baryon_ratio_cpp(owned_column(k, "k"), scales);
+    arma::Mat<double> values = baryon_ratio_cpp(owned_column(k, "k"), scales);
     return carma::mat_to_arr(values);
   }, py::arg("k"), py::arg("a"),
       "P_hydro/P_DMO, k in (c/H0)^-1. For two vectors returns (len(k), len(a)).");
@@ -528,7 +645,8 @@ void bind_standalone_optical(py::module_& target)
     lens_source_pairs();
     return gs_bins();
   };
-  m.def("get_gs_redshift_bins", gs_pairs, "Galaxy-shear pairs [lens bin, source bin].");
+  m.def("get_gs_redshift_bins", gs_pairs,
+      "Galaxy-shear pairs [lens bin, source bin].");
   m.def("gs_bins", gs_pairs, "Galaxy-shear pairs [lens bin, source bin].");
 
   m.def("xi_pm_tomo", []() {
@@ -558,7 +676,8 @@ void bind_standalone_optical(py::module_& target)
   m.def("C_ss_tomo_limber", [](py::handle l) {
     shear_projection();
     return C_ss_tomo_limber_cpp(multipoles(l));
-  }, py::arg("l"), "Shear EE and BB [ell, source bin, source bin], upper triangle.");
+  }, py::arg("l"),
+      "Shear EE and BB [ell, source bin, source bin], upper triangle.");
   m.def("get_shear_quadrature_nodes", &get_shear_quadrature_nodes,
         "Number of nodes used for the last full shear quadrature.");
   m.def("C_ss_tomo", [](py::handle l) {
@@ -572,15 +691,15 @@ void bind_standalone_optical(py::module_& target)
     standalone::positive(l, "l");
     standalone::bin(nl, redshift.clustering_nbin);
     standalone::bin(ns, redshift.shear_nbin);
-    if (tomo.ggl_Npowerspectra == 0) {
+    if (0 == tomo.ggl_Npowerspectra) {
       return 0.0;
     }
     return C_gs_tomo_limber_cpp(l, nl, ns);
   }, py::arg("l"), py::arg("nl").noconvert(), py::arg("ns").noconvert());
   m.def("C_gs_tomo_limber", [](py::handle l) {
     galaxy_shear_projection(true);
-    auto ell = multipoles(l);
-    if (tomo.ggl_Npowerspectra == 0) {
+    arma::Col<double> ell = multipoles(l);
+    if (0 == tomo.ggl_Npowerspectra) {
       return arma::Cube<double>(ell.n_elem, redshift.clustering_nbin,
                                 redshift.shear_nbin, arma::fill::zeros);
     }
@@ -609,7 +728,8 @@ void bind_standalone_optical(py::module_& target)
   }, py::arg("k"), "Logarithmic xi response to power at k [h/Mpc].");
   m.def("dlnxi_dlnk_pm_tomo_limber", [](py::handle k) {
     shear_response(true);
-    return dlnxi_dlnk_pm_tomo_limber_cpp(bounded_positive_column(k, "k [h/Mpc]"));
+    return dlnxi_dlnk_pm_tomo_limber_cpp(
+        bounded_positive_column(k, "k [h/Mpc]"));
   }, py::arg("k"));
   m.def("rf_xi_tomo_limber", [](double k, int nt, int ni, int nj) {
     shear_response(true);
@@ -620,7 +740,8 @@ void bind_standalone_optical(py::module_& target)
     return RF_xi_tomo_limber_cpp(k, nt, ni, nj);
   }, py::kw_only(),
       py::arg("k"), py::arg("nt").noconvert(), py::arg("ni").noconvert(),
-     py::arg("nj").noconvert(), "Cumulative absolute xi response up to k [h/Mpc].");
+     py::arg("nj").noconvert(),
+         "Cumulative absolute xi response up to k [h/Mpc].");
   m.def("rf_xi_tomo_limber", [](py::handle k) {
     shear_response(true);
     return RF_xi_tomo_limber_cpp(bounded_positive_column(k, "k [h/Mpc]"));
@@ -634,11 +755,14 @@ void bind_standalone_optical(py::module_& target)
     standalone::bin(nj, redshift.shear_nbin);
     return dlnC_ss_dlnk_tomo_limber_cpp(k, l, ni, nj);
   }, py::kw_only(),
-      py::arg("k"), py::arg("l"), py::arg("ni").noconvert(), py::arg("nj").noconvert());
+      py::arg("k"), py::arg("l"), py::arg("ni").noconvert(),
+      py::arg("nj").noconvert());
   m.def("dlnC_ss_dlnk_tomo_limber", [](py::handle k, py::handle l) {
     shear_response();
-    return dlnC_ss_dlnk_tomo_limber_cpp(bounded_positive_column(k,"k [h/Mpc]"), multipoles(l));
-  }, py::arg("k"), py::arg("l"), "Logarithmic shear E/B power response on k and ell grids.");
+    return dlnC_ss_dlnk_tomo_limber_cpp(
+        bounded_positive_column(k,"k [h/Mpc]"), multipoles(l));
+  }, py::arg("k"), py::arg("l"),
+      "Logarithmic shear E/B power response on k and ell grids.");
   m.def("rf_C_ss_tomo_limber", [](double k, double l, int ni, int nj) {
     shear_response();
     standalone::positive(k, "k [h/Mpc]");
@@ -647,11 +771,14 @@ void bind_standalone_optical(py::module_& target)
     standalone::bin(nj, redshift.shear_nbin);
     return RF_C_ss_tomo_limber_cpp(k, l, ni, nj);
   }, py::kw_only(),
-      py::arg("k"), py::arg("l"), py::arg("ni").noconvert(), py::arg("nj").noconvert());
+      py::arg("k"), py::arg("l"), py::arg("ni").noconvert(),
+      py::arg("nj").noconvert());
   m.def("rf_C_ss_tomo_limber", [](py::handle k, py::handle l) {
     shear_response();
-    return RF_C_ss_tomo_limber_cpp(bounded_positive_column(k,"k [h/Mpc]"), multipoles(l));
-  }, py::arg("k"), py::arg("l"), "Cumulative absolute shear E/B power response.");
+    return RF_C_ss_tomo_limber_cpp(
+        bounded_positive_column(k,"k [h/Mpc]"), multipoles(l));
+  }, py::arg("k"), py::arg("l"),
+      "Cumulative absolute shear E/B power response.");
 
   m.def("C_gg_kwindow_tomo", [](double kmax, int keep_ir) {
     galaxy_projection(like.adopt_limber[0]);
@@ -668,8 +795,10 @@ void bind_standalone_optical(py::module_& target)
     standalone::positive(kmax, "kmax");
     check_window(kmax, 1, true, false);
     return C_gg_kwindow_white_noise_cpp(kmax);
-  }, py::arg("kmax"), "Low-rank galaxy clustering white-noise window correction.");
-  m.def("C_gg_kwindow_tomo_ells", [](double kmax, int keep_ir, py::handle ells) {
+  }, py::arg("kmax"),
+      "Low-rank galaxy clustering white-noise window correction.");
+  m.def("C_gg_kwindow_tomo_ells", [](
+      double kmax, int keep_ir, py::handle ells) {
     galaxy_projection(like.adopt_limber[0]);
     check_gg_cross();
     check_window(kmax, keep_ir, true, false);
@@ -698,7 +827,7 @@ void bind_standalone_optical(py::module_& target)
   m.def("C_gs_kwindow_tomo", [](double kmax, int keep_ir) {
     galaxy_shear_projection(like.adopt_limber[1]);
     fourier_binning();
-    if (tomo.ggl_Npowerspectra == 0) {
+    if (0 == tomo.ggl_Npowerspectra) {
       throw std::runtime_error("No galaxy-shear pairs selected");
     }
     check_window(kmax, keep_ir, true, true);
@@ -708,7 +837,7 @@ void bind_standalone_optical(py::module_& target)
   m.def("gs_scale_cuts_tomo", [](py::handle kmax, double alpha) {
     galaxy_shear_projection(like.adopt_limber[1]);
     fourier_binning();
-    if (tomo.ggl_Npowerspectra == 0) {
+    if (0 == tomo.ggl_Npowerspectra) {
       throw std::runtime_error("No galaxy-shear pairs selected");
     }
     check_window(1.0, 1, true, true);
@@ -719,7 +848,8 @@ void bind_standalone_optical(py::module_& target)
     check_theta();
     check_window(kmax, keep_ir, true, false);
     return w_gg_kwindow_tomo_cpp(kmax, keep_ir);
-  }, py::arg("kmax"), py::arg("keep_ir")=1, "Windowed galaxy correlations [lens bin, theta].");
+  }, py::arg("kmax"), py::arg("keep_ir")=1,
+      "Windowed galaxy correlations [lens bin, theta].");
   m.def("w_gg_scale_cuts_tomo", [](py::handle kmax, double alpha) {
     galaxy_projection(like.adopt_limber[0]);
     check_theta();
@@ -730,15 +860,15 @@ void bind_standalone_optical(py::module_& target)
   m.mutate("set_HOD", [](int ni) {
     standalone::lens();
     standalone::variance(1.0, 1);
-    standalone::power_redshift(std::max(redshift.clustering_zdist_zall[RANGE_MAX],
-                                        zmax_lens_photoz()));
+    standalone::power_redshift(std::max(
+        redshift.clustering_zdist_zall[RANGE_MAX], zmax_lens_photoz()));
     set_HOD_cpp(ni);
   }, py::arg("ni").noconvert(),
      "Install the built-in Coupon et al. 2012 HOD for lens bins 0-4. This "
      "also sets the concentration factor of the bin to 1 and replaces its "
      "linear bias b1 with the mean bias of the HOD.");
   m.mutate("set_nuisance_hod", [](int ni, py::handle hod, double gc) {
-    auto params = owned_column(hod,"hod");
+    arma::Col<double> params = owned_column(hod,"hod");
     set_nuisance_hod_cpp(ni, params, gc);
   }, py::arg("ni").noconvert(), py::arg("hod"), py::arg("gc"),
      "Install HOD {lgMmin, sigma_lgM, lgM1, lgM0, alpha, f_c} and satellite concentration factor gc.");
@@ -748,9 +878,12 @@ void bind_standalone_optical(py::module_& target)
     check_hod();
     standalone::scale(a);
     standalone::bin(ni, redshift.clustering_nbin);
-    return positive_scalar_or_vector(k, "k",
-        [=](double x) { return p_gm_cpp(x,a,ni); },
-        [=](const arma::Col<double>& x) { return p_gm_cpp(x,a,ni); });
+    const PositiveInput input = positive_input(k, "k");
+    if (std::holds_alternative<double>(input)) {
+      return py::object(py::float_(p_gm_cpp(std::get<double>(input), a, ni)));
+    }
+    return py::object(array_result(
+        p_gm_cpp(std::get<arma::Col<double>>(input), a, ni)));
   }, py::arg("k"), py::arg("a"), py::arg("ni").noconvert(),
      "Halo galaxy-matter power. k in (c/H0)^-1 and P in (c/H0)^3.");
   m.def("p_gg", [](py::handle k, double a, int ni, int nj) {
@@ -762,17 +895,23 @@ void bind_standalone_optical(py::module_& target)
     if (ni != nj) {
       throw py::value_error("The halo galaxy auto-spectrum requires ni == nj");
     }
-    return positive_scalar_or_vector(k, "k",
-        [=](double x) { return p_gg_cpp(x,a,ni,nj); },
-        [=](const arma::Col<double>& x) { return p_gg_cpp(x,a,ni,nj); });
+    const PositiveInput input = positive_input(k, "k");
+    if (std::holds_alternative<double>(input)) {
+      return py::object(py::float_(
+          p_gg_cpp(std::get<double>(input), a, ni, nj)));
+    }
+    return py::object(array_result(
+        p_gg_cpp(std::get<arma::Col<double>>(input), a, ni, nj)));
   }, py::kw_only(),
-      py::arg("k"), py::arg("a"), py::arg("ni").noconvert(), py::arg("nj").noconvert(),
+      py::arg("k"), py::arg("a"), py::arg("ni").noconvert(),
+      py::arg("nj").noconvert(),
      "Halo galaxy auto-power. k in (c/H0)^-1 and P in (c/H0)^3.");
 
-  m.mutate("set_nuisance_ia_halo", [](py::handle halo, py::handle red, py::handle hod) {
-    auto h = owned_column(halo,"ia_halo");
-    auto r = owned_column(red,"ia_red");
-    auto o = owned_column(hod,"ia_hod");
+  m.mutate("set_nuisance_ia_halo", [](
+      py::handle halo, py::handle red, py::handle hod) {
+    arma::Col<double> h = owned_column(halo,"ia_halo");
+    arma::Col<double> r = owned_column(red,"ia_red");
+    arma::Col<double> o = owned_column(hod,"ia_hod");
     set_nuisance_ia_halo_cpp(h,r,o);
   }, py::arg("ia_halo"), py::arg("ia_red"), py::arg("ia_hod"));
   m.def("ia_f_red_central", [](double a) {
@@ -781,30 +920,42 @@ void bind_standalone_optical(py::module_& target)
     return ia_f_red_central_cpp(a);
   }, py::arg("a"), "Red-central fraction of the source IA sample.");
   m.def("ia_window_2h", [](py::handle k) {
-    return positive_scalar_or_vector(k, "k",
-        [](double x) { return ia_window_2h_cpp(x); },
-        [](const arma::Col<double>& x) { return ia_window_2h_cpp(x); });
+    const PositiveInput input = positive_input(k, "k");
+    if (std::holds_alternative<double>(input)) {
+      return py::object(py::float_(ia_window_2h_cpp(std::get<double>(input))));
+    }
+    return py::object(array_result(
+        ia_window_2h_cpp(std::get<arma::Col<double>>(input))));
   }, py::arg("k"), "Two-halo IA NLA window at k in (c/H0)^-1.");
   m.def("ia_p1h_dI", [](py::handle k, double a) {
     check_ia_halo();
     standalone::scale(a);
-    return positive_scalar_or_vector(k,"k",
-        [=](double x) { return ia_p1h_dI_cpp(x,a); },
-        [=](const arma::Col<double>& x) { return ia_p1h_dI_cpp(x,a); });
-  }, py::arg("k"), py::arg("a"), "One-halo matter-intrinsic power signed with a_1h.");
+    const PositiveInput input = positive_input(k, "k");
+    if (std::holds_alternative<double>(input)) {
+      return py::object(py::float_(ia_p1h_dI_cpp(std::get<double>(input), a)));
+    }
+    return py::object(array_result(
+        ia_p1h_dI_cpp(std::get<arma::Col<double>>(input), a)));
+  }, py::arg("k"), py::arg("a"),
+      "One-halo matter-intrinsic power signed with a_1h.");
   m.def("ia_p1h_II", [](py::handle k, double a) {
     check_ia_halo();
     standalone::scale(a);
-    return positive_scalar_or_vector(k,"k",
-        [=](double x) { return ia_p1h_II_cpp(x,a); },
-        [=](const arma::Col<double>& x) { return ia_p1h_II_cpp(x,a); });
+    const PositiveInput input = positive_input(k, "k");
+    if (std::holds_alternative<double>(input)) {
+      return py::object(py::float_(ia_p1h_II_cpp(std::get<double>(input), a)));
+    }
+    return py::object(array_result(
+        ia_p1h_II_cpp(std::get<arma::Col<double>>(input), a)));
   }, py::arg("k"), py::arg("a"), "One-halo intrinsic-intrinsic power.");
 
   m.def("rept_spectra", [](py::handle redshifts, py::handle k_velocity,
        py::handle p_velocity, py::handle k_observed, double ns, double rdrag) {
     auto result = rept_spectra_wrapper(
-      owned_column(redshifts,"redshifts"), owned_column(k_velocity,"k_velocity_h"),
-      owned_matrix(p_velocity,"p_velocity"), owned_column(k_observed,"k_observed_h"),
+      owned_column(redshifts,"redshifts"),
+      owned_column(k_velocity,"k_velocity_h"),
+      owned_matrix(p_velocity,"p_velocity"),
+      owned_column(k_observed,"k_observed_h"),
       ns,rdrag);
     py::dict output;
     for (auto& [name, values] : result) {
@@ -820,9 +971,11 @@ void bind_standalone_optical(py::module_& target)
 void bind_standalone_cmb(py::module_& target)
 {
   standalone::guarded_scope m{target};
-  m.mutate("reset_cmb", &reset_cmb_struct, "Reset CMB settings and their cached filters.");
+  m.mutate("reset_cmb", &reset_cmb_struct,
+      "Reset CMB settings and their cached filters.");
   m.mutate("init_accuracy_boost_cmb", &init_accuracy_boost_cmb,
-     py::arg("integration_accuracy_gk")=1.0, py::arg("integration_accuracy_ks")=1.0,
+     py::arg("integration_accuracy_gk")=1.0,
+     py::arg("integration_accuracy_ks")=1.0,
      py::arg("integration_accuracy_kk")=1.0);
   m.mutate("init_probes_cmb", &init_probes_cmb,
            py::arg("possible_probes"));
@@ -871,7 +1024,7 @@ void bind_standalone_cmb(py::module_& target)
   m.def("C_kk_limber_table", [](py::object l) {
     cmb_projection();
     standalone::active_power_redshift(cmb.kk_zmax);
-    const auto ell = cmb_multipoles(l);
+    const arma::Col<double> ell = cmb_multipoles(l);
     if (ell.max() > Ntable.LMAX) {
       throw py::value_error("Requested multipole exceeds the configured table");
     }
@@ -879,10 +1032,12 @@ void bind_standalone_cmb(py::module_& target)
     double* power = result.mutable_data();
     for (arma::uword i = 0; i < ell.n_elem; ++i) {
       const double x = ell(i);
-      power[i] = x <= Ntable.LMIN_tab ? C_kk_limber_nointerp(x, 0) : C_kk_limber(x);
+      power[i] = x <= Ntable.LMIN_tab
+          ? C_kk_limber_nointerp(x, 0) : C_kk_limber(x);
     }
     return result;
-  }, py::arg("l"), "CMB convergence auto-power using the likelihood interpolation.");
+  }, py::arg("l"),
+      "CMB convergence auto-power using the likelihood interpolation.");
   m.def("w_gk_tomo", []() {
     cmb_galaxy();
     check_cmb_filter();
@@ -907,7 +1062,8 @@ void bind_standalone_cmb(py::module_& target)
   }, py::arg("k"), py::arg("l"), py::arg("ni"));
   m.def("dlnC_ks_dlnk_tomo_limber", [](py::object k, py::object l) {
     cmb_shear();
-    return dlnC_ks_dlnk_tomo_limber_cpp(positive_column(k, "k [h/Mpc]"), cmb_multipoles(l));
+    return dlnC_ks_dlnk_tomo_limber_cpp(
+        positive_column(k, "k [h/Mpc]"), cmb_multipoles(l));
   }, py::arg("k"), py::arg("l"));
   m.def("rf_C_ks_tomo_limber", [](double k, double l, int ni) {
     cmb_shear();
@@ -918,7 +1074,8 @@ void bind_standalone_cmb(py::module_& target)
   }, py::arg("k"), py::arg("l"), py::arg("ni"));
   m.def("rf_C_ks_tomo_limber", [](py::object k, py::object l) {
     cmb_shear();
-    return RF_C_ks_tomo_limber_cpp(positive_column(k, "k [h/Mpc]"), cmb_multipoles(l));
+    return RF_C_ks_tomo_limber_cpp(
+        positive_column(k, "k [h/Mpc]"), cmb_multipoles(l));
   }, py::arg("k"), py::arg("l"));
   m.def("dlnw_ks_dlnk_tomo", [](double k) {
     cmb_shear(true);

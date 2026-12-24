@@ -1056,6 +1056,48 @@ and an inner `*/` ends that outer comment early.
 // 4. Integrate the weighted bias contribution over the mass function.
 ```
 
+### C++ interfaces and wrappers
+
+- Follow `apply_cosmo2D_accuracy_boost` and `init_include_RSD_GG` for
+  interface setters. Validate the entire request before changing the model
+  or its cache tags. Frame setters with `debug` and the entry and exit
+  markers `errbegins` and `errends`. Use `fail_interactive` for invalid
+  requests before entering an OpenMP region. A standalone call raises
+  `ValueError`. A project module logs the error and exits.
+- Name the calling function in diagnostics. Use `std::string_view` for
+  borrowed text within C++ and retain C strings at boundaries that need
+  them. Use explicit types for simple values. Structured bindings and
+  long iterator or lambda types may use `auto`. Put constants first in
+  equality tests. For functions with two or more parameters, put each on
+  its own line with a trailing comment explaining its meaning.
+- **Arrays.** In notebook wrappers, follow the ownership rules above and
+  `C_ss_tomo_limber_cubes`. Validate dimensions and allocate the result
+  before requesting a C workspace. Keep raw numerical workspace pointers
+  local to the function that calls C. Copy the result and free the workspace
+  before converting the notebook result to Python. Use `memptr()` for
+  unmodified input columns passed as `const double*` and for preallocated
+  output columns.
+  Production covariance and 3PCF bindings may borrow validated
+  `py::array_t` storage through `std::span<const double>` for the duration
+  of a call, as in `require_scale_edges_cov`. They may write directly into
+  NumPy-owned outputs. Opaque C handles such as `physics_model_3pcf*`
+  are distinct from numerical buffers.
+- Use arrays of `std::pair` for short fixed lists searched by iteration.
+- Prefer ordinary functions. For a callback with a fixed signature, pass
+  a const reference to `std::function`, as `evaluate` does. Its loop runs
+  serially so that the first evaluation can initialize caches.
+- Do not use templates or `if constexpr` unless **both** conditions hold.
+  The argument, return or element types vary in a way a single concrete
+  signature or `std::function` cannot express. The template enforces a
+  shared safety rule that individual callers could otherwise forget.
+  Keep compile-time selection inside such a helper limited to the type
+  differences that matter for that rule. For example, `guarded_scope`
+  attaches the thread guard to the pip functions. Only `mutate` also
+  invalidates tables after a successful call.
+- Run `python3 .claude/skills/cosmolike-dev/references/check_cpp_style.py`
+  from the core root. Review the findings by hand. The report is
+  informational and its exit status does not certify the code.
+
 ### Cognitive Complexity Limits (the "physics student" standard)
 
 Assume the reader is a physics student who knows the math and needs

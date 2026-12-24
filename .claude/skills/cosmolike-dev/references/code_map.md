@@ -210,6 +210,20 @@ Physics: `cosmolike/3pcf/README.md`, with `NUMERICS.md`, `COVARIANCE.md`,
 | `cosmolike/3pcf/*_interface.cpp`, `.hpp` (threepcf, physics, transform, covariance) | pybind submodules `production` and `notebook` | `bind_threepcf`, `bind_threepcf_physics`, `bind_threepcf_transform`, `bind_threepcf_covariance`, `reset_threepcf_state` |
 | `cosmolike/3pcf/*_wrapper.cpp`, `.hpp` (same four) | Notebook copies into Armadillo | `aperture_apply_cpp_3pcf`, `physics_multipoles_cpp_3pcf`, `bessel_forward_cpp_3pcf`, `covariance_physical_cpp_3pcf` |
 
+### 6.7 Standalone Python bindings (`cosmolike/standalone/`)
+
+| File | Purpose | Main names |
+|---|---|---|
+| `cosmolike/standalone/module_standalone.cpp` | Module registration, survey samples and nuisance parameters | `bind_standalone_samples`, `bind_nuisance`, `set_cosmology` |
+| `cosmolike/standalone/projections_standalone.cpp` | Matter, optical and CMB projections | `bind_standalone_physics`, `bind_standalone_optical`, `bind_standalone_cmb` |
+| `cosmolike/standalone/clusters_standalone.cpp` | Cluster observables | `bind_standalone_clusters` |
+| `cosmolike/standalone/bindings_standalone.hpp` | Owning input copies and binding declarations | `owned_column`, `owned_matrix`, `array_result` |
+| `cosmolike/standalone/checks_standalone.hpp` | Input checks, thread settings and cache invalidation | `guarded_scope`, `team_guard`, `reset_after`, `evaluate` |
+| `cosmolike/interactive_failure.hpp` | Standalone exceptions and project diagnostics | `fail_interactive` |
+
+The informational C++ review script is
+`references/check_cpp_style.py` in this skill.
+
 ## 7. Outside `cosmolike/`
 
 | Path | Holds | Main names |

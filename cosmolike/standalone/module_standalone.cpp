@@ -1,7 +1,7 @@
+#include <string_view>
 // Standalone Python entry point. All surveys share one set of C tables.
 // Only the notebook registration functions below publish predictions.
 #include <carma.h>
-#include <string_view>
 #include <hdf5.h>
 #include <algorithm>
 #include <array>
@@ -11,7 +11,7 @@
 #include <optional>
 #include <set>
 #include <span>
-#include <sstream>
+#include <spdlog/spdlog.h>
 #include <string>
 #include <boost/algorithm/string.hpp>
 #include "cosmolike/redshift_spline_interface.hpp"
@@ -43,6 +43,11 @@ namespace py = pybind11;
 namespace ci = cosmolike_interface;
 namespace check = ci::standalone;
 namespace {
+std::string display_number(double value)
+{
+  return spdlog::fmt_lib::format("{:.6g}", value);
+}
+
 void reset_model()
 {
   ci::initial_setup();
@@ -55,14 +60,25 @@ void reset_model()
 
 // All factors refer to the same setup. Publish the new cache tag only
 // once every probe has received its resolution.
-void set_accuracy(double boost, int level, double ss, double gs, double gg,
-                  double cg, double cc, double cs, double n, double gk,
-                  double ks, double kk, std::optional<double> internal)
+void set_accuracy(
+    double boost,
+    int level,
+    double ss,
+    double gs,
+    double gg,
+    double cg,
+    double cc,
+    double cs,
+    double n,
+    double gk,
+    double ks,
+    double kk,
+    std::optional<double> internal)
 {
   check::accuracy();
   check::positive(boost, "accuracy_boost");
-  if (boost < 1.0 || boost > 1024.0 || boost*Ntable.NL_Nchi_boost > 1024.0 ||
-      level < -126 || level > 126) {
+  if (1.0 > boost || 1024.0 < boost || 1024.0 < boost*Ntable.NL_Nchi_boost ||
+      -126 > level || 126 < level) {
     throw py::value_error("Expected a boost in [1,1024] and a level in [-126,126]");
   }
   // Validate all ten factors before the first grid or cache key changes.
@@ -99,9 +115,12 @@ void set_accuracy(double boost, int level, double ss, double gs, double gg,
 
 // The interpolator indexes uniform pieces directly. Reject a malformed
 // axis before a setter replaces any part of the previous cosmology.
-void check_grid(const arma::vec& x, const char* name, bool logk = false)
+void check_grid(
+    const arma::vec& x,
+    const std::string_view name,
+    bool logk = false)
 {
-  if (x.n_elem < 5 || x.n_elem > INT_MAX || (!logk && 0.0 != x[0])) {
+  if (5 > x.n_elem || INT_MAX < x.n_elem || (!logk && 0.0 != x[0])) {
     throw py::value_error(std::string(name) +
         (logk ? " needs at least five nodes" : " needs at least five nodes starting at z = 0"));
   }
@@ -109,12 +128,12 @@ void check_grid(const arma::vec& x, const char* name, bool logk = false)
   int pieces = 1;
   for (arma::uword i = 1; i < x.n_elem; ++i) {
     const double dx = x[i] - x[i-1];
-    if (!(dx > 0.0) || !std::isfinite(dx) || !std::isfinite(1.0/dx)) {
+    if (!(0.0 < dx) || !std::isfinite(dx) || !std::isfinite(1.0/dx)) {
       throw py::value_error(std::string(name) + " must be strictly increasing");
     }
     if (std::abs(dx - step) > 1.e-9 * step) {
       step = dx;
-      if (logk || ++pieces > MAX_GRID_SEGMENTS) {
+      if (logk || MAX_GRID_SEGMENTS < ++pieces) {
         throw py::value_error(std::string(name) +
             (logk ? " must be uniform" : " has too many distinct spacings"));
       }
@@ -122,10 +141,12 @@ void check_grid(const arma::vec& x, const char* name, bool logk = false)
   }
 }
 
-void check_distances(const arma::vec& z, const arma::vec& chi)
+void check_distances(
+    const arma::vec& z,
+    const arma::vec& chi)
 {
   check_grid(z, "z_1D");
-  if (z.n_elem != chi.n_elem || chi[0] < 0.0 ||
+  if (z.n_elem != chi.n_elem || 0.0 > chi[0] ||
       !chi.is_sorted("strictascend")) {
     throw py::value_error("chi must increase with z and match z_1D in length");
   }
@@ -136,74 +157,88 @@ std::span<const double> view(const arma::vec& values)
   return {values.memptr(), values.n_elem};
 }
 
-arma::vec power_table(py::handle value, const char* name,
-                      arma::uword nk, arma::uword nz)
+arma::vec power_table(
+    py::handle value,
+    const std::string_view name,
+    arma::uword nk,
+    arma::uword nz)
 {
   // Native row i holds all redshifts at k_i. Armadillo stores columns
   // consecutively, so transpose a 2-D input before flattening.
-  if (ci::real_numeric_array(value, name).ndim() == 2) {
-    const auto table = ci::owned_matrix(value, name);
+  if (2 == ci::real_numeric_array(value, name).ndim()) {
+    const arma::mat table = ci::owned_matrix(value, name);
     if (table.n_rows != nk || table.n_cols != nz) {
       throw py::value_error(std::string(name) + " needs shape (nk, nz)");
     }
     return arma::vectorise(table.t());
   }
-  auto flat = ci::owned_column(value, name);
+  arma::vec flat = ci::owned_column(value, name);
   if (flat.n_elem != nk * nz) {
     throw py::value_error(std::string(name) + " needs nk * nz entries");
   }
   return flat;
 }
 
-void set_cosmology(double om, double h0, py::handle k, py::handle z,
-                   py::handle linear, py::handle nonlinear, py::handle G,
-                   py::handle zd, py::handle chi, double ob, py::handle zg,
-                   double onu, py::handle cb, bool allow_narrow_k_range)
+void set_cosmology(
+    double om,
+    double h0,
+    py::handle k,
+    py::handle z,
+    py::handle linear,
+    py::handle nonlinear,
+    py::handle G,
+    py::handle zd,
+    py::handle chi,
+    double ob,
+    py::handle zg,
+    double onu,
+    py::handle cb,
+    bool allow_narrow_k_range)
 {
   check::positive(om, "omegam");
   check::positive(h0, "H0");
   check::finite(ob, "omegab");
   check::finite(onu, "omegan2");
-  if (ob < 0.0 || onu < 0.0 || !(onu / std::pow(h0/100., 2) < om)) {
+  if (0.0 > ob || 0.0 > onu || !(onu / std::pow(h0/100., 2) < om)) {
     throw py::value_error("Expected nonnegative densities with Omega_nu < Omega_m");
   }
-  const auto logk = ci::owned_column(k, "log10k_2D");
-  const auto zpower = ci::owned_column(z, "z_2D");
+  const arma::vec logk = ci::owned_column(k, "log10k_2D");
+  const arma::vec zpower = ci::owned_column(z, "z_2D");
   check_grid(logk, "log10k_2D", true);
   check_grid(zpower, "z_2D");
   const double logh = std::log10(h0/100.);
   if (!allow_narrow_k_range &&
       (logk.front() > -4.99-logh+1.e-12 || logk.back() < 2.0-logh-1.e-12)) {
-    std::ostringstream error;
-    error << "log10k_2D spans [" << logk.front() << ", " << logk.back()
-          << "]. Supply log10(k in h/Mpc) covering [" << -4.99-logh
-          << ", " << 2.0-logh << "] or set allow_narrow_k_range=True.";
-    if (logk.front() >= 0.0) {
-      error << " Did you supply linear k instead of log10(k)?";
+    std::string error = "log10k_2D spans [" + display_number(logk.front()) +
+        ", " + display_number(logk.back()) +
+        "]. Supply log10(k in h/Mpc) covering [" +
+        display_number(-4.99-logh) + ", " + display_number(2.0-logh) +
+        "] or set allow_narrow_k_range=True.";
+    if (0.0 <= logk.front()) {
+      error += " Did you supply linear k instead of log10(k)?";
     }
-    throw py::value_error(error.str());
+    throw py::value_error(error);
   }
-  auto table = [&](py::handle x, const char* name) {
-    return power_table(x, name, logk.n_elem, zpower.n_elem);
-  };
-  const auto plin = table(linear, "lnP_linear");
-  const auto pnl = table(nonlinear, "lnP_nonlinear");
+  const arma::vec plin = power_table(linear, "lnP_linear",
+      logk.n_elem, zpower.n_elem);
+  const arma::vec pnl = power_table(nonlinear, "lnP_nonlinear",
+      logk.n_elem, zpower.n_elem);
   arma::vec pcb;
   if (!cb.is_none()) {
-    const auto input = ci::real_numeric_array(cb, "lnP_linear_cb");
-    if (input.ndim() != 1 || input.size() != 0) {
-      pcb = table(input, "lnP_linear_cb");
+    const py::array_t<double, py::array::forcecast> input = ci::real_numeric_array(cb, "lnP_linear_cb");
+    if (1 != input.ndim() || 0 != input.size()) {
+      pcb = power_table(input, "lnP_linear_cb", logk.n_elem, zpower.n_elem);
     }
   }
-  const auto growth = ci::owned_column(G, "G");
-  const auto zgrowth = (zg.is_none() || py::len(zg) == 0)
+  const arma::vec growth = ci::owned_column(G, "G");
+  const arma::vec zgrowth = (zg.is_none() || 0 == py::len(zg))
       ? zpower : ci::owned_column(zg, "z_G");
   check_grid(zgrowth, "z_G");
-  if (zgrowth.n_elem != growth.n_elem || growth.min() <= 0.0) {
+  if (zgrowth.n_elem != growth.n_elem || 0.0 >= growth.min()) {
     throw py::value_error("G must be positive with one value per growth redshift");
   }
-  const auto zdist = ci::owned_column(zd, "z_1D");
-  const auto distance = ci::owned_column(chi, "chi");
+  const arma::vec zdist = ci::owned_column(zd, "z_1D");
+  const arma::vec distance = ci::owned_column(chi, "chi");
   check_distances(zdist, distance);
 
   ci::set_cosmological_parameters(om, ob, h0, onu);
@@ -253,7 +288,7 @@ PYBIND11_MODULE(_cosmolike_core, target)
     check::accuracy();
     check::positive(x, "nonlimber_boost");
     const double factor = x*Ntable.accuracy_boost;
-    if (factor > 1024. || factor*512 < 32.) {
+    if (1024. < factor || factor*512 < 32.) {
       throw py::value_error("Invalid non-Limber grid size");
     }
     ci::init_nonlimber_accuracy_boost(x);
@@ -271,8 +306,8 @@ PYBIND11_MODULE(_cosmolike_core, target)
         py::arg("omegan2") = 0., py::arg("lnP_linear_cb") = py::none(),
         py::arg("allow_narrow_k_range") = false);
   m.mutate("set_distances", [](py::handle z, py::handle chi) {
-    const auto x = ci::owned_column(z, "z");
-    const auto y = ci::owned_column(chi, "chi");
+    const arma::vec x = ci::owned_column(z, "z");
+    const arma::vec y = ci::owned_column(chi, "chi");
     check_distances(x, y);
     ci::set_distances(view(x), view(y));
   }, py::arg("z"), py::arg("chi"));
@@ -287,7 +322,7 @@ PYBIND11_MODULE(_cosmolike_core, target)
   ci::bind_covariance_gaussian_notebook(target);
   ci::bind_covariance_nongaussian_notebook(target);
   ci::bind_covariance_cluster_notebook(target);
-  auto three = target.def_submodule("threepcf");
+  py::module_ three = target.def_submodule("threepcf");
   ci::bind_threepcf_notebook(three);
   ci::bind_threepcf_physics_notebook(three);
   ci::bind_threepcf_transform_notebook(three);
@@ -301,37 +336,46 @@ namespace py = pybind11;
 using py::arg;
 
 namespace {
-void require(bool valid, const char* message)
+void require(
+    bool valid,
+    const char* message)
 {
   if (!valid) {
     throw py::value_error(message);
   }
 }
 
-arma::vec per_bin(py::handle input, const char* name, int bins)
+arma::vec per_bin(
+    py::handle input,
+    const std::string_view name,
+    int bins)
 {
-  auto x = owned_column(input, name);
-  if (bins < 1 || x.n_elem != static_cast<arma::uword>(bins)) {
+  arma::vec x = owned_column(input, name);
+  if (1 > bins || x.n_elem != static_cast<arma::uword>(bins)) {
     throw py::value_error(std::string(name) + " needs one value per tomographic bin");
   }
   return x;
 }
 
-arma::vec lens_values(py::handle input, const char* name)
+arma::vec lens_values(
+    py::handle input,
+    const std::string_view name)
 {
   return per_bin(input, name, redshift.clustering_nbin);
 }
 
-arma::mat histogram(py::handle input, bool source)
+arma::mat histogram(
+    py::handle input,
+    bool source)
 {
   int bins = source ? redshift.shear_nbin : redshift.clustering_nbin;
-  auto data = owned_matrix(input, "nofz");
-  require(bins > 0 && data.n_cols == static_cast<arma::uword>(bins + 1) &&
+  arma::mat data = owned_matrix(input, "nofz");
+  require(0 < bins && data.n_cols == static_cast<arma::uword>(bins + 1) &&
           data.n_rows <= INT_MAX,
           "Set the sample size first, then supply columns z, n_1(z), ..., n_B(z)");
-  require(data.n_rows >= 3, "n(z) needs at least three redshift rows");
+  require(3 <= data.n_rows, "n(z) needs at least three redshift rows");
   const arma::vec z = data.col(0);
-  require(z.min() >= 0.0 && z.is_sorted("strictascend"),
+  require(0.0 <= z.min() && z.is_sorted("strictascend"),
           "Redshifts must be nonnegative and strictly increasing");
   if (0 == Ntable.photoz_histogram_akima) {
     require(first_uneven_redshift_row(z.memptr(), z.n_elem) == z.n_elem,
@@ -340,11 +384,11 @@ arma::mat histogram(py::handle input, bool source)
             "before you declare the bin count");
   }
   for (int j = 1; j <= bins; ++j) {
-    const auto density = data.col(j);
+    const arma::subview_col<double> density = data.col(j);
     // Use the same support threshold as validate_redshift_table.
     const arma::uvec support = arma::find(density > 0.999e-8 * density.max());
-    require(density.min() >= 0.0 && support.n_elem >= 2 &&
-            (!source || z[support.back()] > 1.001e-5),
+    require(0.0 <= density.min() && 2 <= support.n_elem &&
+            (!source || 1.001e-5 < z[support.back()]),
             "Each n(z) needs nonnegative values and support of positive width");
   }
   return data;
@@ -352,12 +396,12 @@ arma::mat histogram(py::handle input, bool source)
 
 arma::Col<int> pairs(py::handle input)
 {
-  auto a = real_numeric_array(input, "pairs");
-  require(a.ndim() == 1 && a.size() % 2 == 0 && a.size() <= INT_MAX,
+  py::array_t<double, py::array::forcecast> a = real_numeric_array(input, "pairs");
+  require(1 == a.ndim() && a.size() % 2 == 0 && a.size() <= INT_MAX,
           "Expected a flat list of bin pairs");
   if (!a.size()) return {};
-  const auto x = owned_column(a, "pairs");
-  require(x.min() >= 0 && x.max() < MAX_SIZE_ARRAYS &&
+  const arma::vec x = owned_column(a, "pairs");
+  require(0 <= x.min() && x.max() < MAX_SIZE_ARRAYS &&
           arma::all(x == arma::floor(x)), "Invalid bin index");
   return arma::conv_to<arma::Col<int>>::from(x);
 }
@@ -456,10 +500,10 @@ void bind_samples(py::module_& target)
     set_nuisance_shear_calib(per_bin(x, "M", redshift.shear_nbin));
   }, arg("M"));
   m.mutate("set_nuisance_clustering_photoz", [](py::handle bias, py::handle stretch) {
-    auto b = lens_values(bias, "bias");
+    arma::vec b = lens_values(bias, "bias");
     if (!stretch.is_none()) {
-      auto s = lens_values(stretch, "stretch");
-      require(s.min() > 0, "Photo-z stretches must be positive");
+      arma::vec s = lens_values(stretch, "stretch");
+      require(0 < s.min(), "Photo-z stretches must be positive");
       set_nuisance_clustering_photoz_stretch(s);
     }
     set_nuisance_clustering_photoz(b);
@@ -477,9 +521,9 @@ void bind_nuisance(py::module_& target)
   m.mutate("init_IA", &init_IA_fastpt,
       arg("ia_model"), arg("ia_redshift_evolution"), arg("ia_code"));
   m.mutate("set_nuisance_ia", [](py::handle a1, py::handle a2, py::handle bta) {
-    auto x = owned_column(a1, "A1");
-    auto y = owned_column(a2, "A2");
-    auto b = owned_column(bta, "B_TA");
+    arma::vec x = owned_column(a1, "A1");
+    arma::vec y = owned_column(a2, "A2");
+    arma::vec b = owned_column(bta, "B_TA");
     set_nuisance_IA(x, y, b);
   }, arg("A1"), arg("A2"), arg("B_TA"));
   m.mutate("init_bias", [](py::handle model) {
@@ -487,11 +531,11 @@ void bind_nuisance(py::module_& target)
   }, arg("bias_model"));
   m.mutate("set_nuisance_bias", [](py::handle b1, py::handle b2, py::handle mag,
                                py::handle b3, py::handle k) {
-    const auto linear = lens_values(b1, "B1");
-    const auto quadratic = lens_values(b2, "B2");
-    const auto magnification = lens_values(mag, "B_MAG");
-    const auto third = lens_values(b3, "B3nl");
-    const auto nonlocal = lens_values(k, "BK");
+    const arma::vec linear = lens_values(b1, "B1");
+    const arma::vec quadratic = lens_values(b2, "B2");
+    const arma::vec magnification = lens_values(mag, "B_MAG");
+    const arma::vec third = lens_values(b3, "B3nl");
+    const arma::vec nonlocal = lens_values(k, "BK");
     set_nuisance_bias_fastpt(linear, quadratic, magnification, third, nonlocal);
   }, py::kw_only(),
       arg("B1"), arg("B2"), arg("B_MAG"), arg("B3nl"), arg("BK"),
@@ -505,12 +549,12 @@ void bind_nuisance(py::module_& target)
      "amplitude and B1[1] the exponent.");
   m.mutate("set_nuisance_bias_tidal", [](py::handle b1, py::handle b2, py::handle s2,
                                      py::handle mag, py::handle b3, py::handle k) {
-    const auto linear = lens_values(b1, "B1");
-    const auto quadratic = lens_values(b2, "B2");
-    const auto tidal = lens_values(s2, "BS2");
-    const auto magnification = lens_values(mag, "B_MAG");
-    const auto third = lens_values(b3, "B3nl");
-    const auto nonlocal = lens_values(k, "BK");
+    const arma::vec linear = lens_values(b1, "B1");
+    const arma::vec quadratic = lens_values(b2, "B2");
+    const arma::vec tidal = lens_values(s2, "BS2");
+    const arma::vec magnification = lens_values(mag, "B_MAG");
+    const arma::vec third = lens_values(b3, "B3nl");
+    const arma::vec nonlocal = lens_values(k, "BK");
     set_nuisance_bias_fastpt_tidal(linear, quadratic, tidal,
                                   magnification, third, nonlocal);
   }, py::kw_only(),
@@ -527,10 +571,13 @@ void bind_nuisance(py::module_& target)
 
 // Imported FAST-PT spectra use row-major storage. The final two rows
 // contain k and the linear spectrum in each table.
-arma::vec spectra(py::handle input, int rows, int n)
+arma::vec spectra(
+    py::handle input,
+    int rows,
+    int n)
 {
-  if (real_numeric_array(input, "PS").ndim() == 2) {
-    auto a = owned_matrix(input, "PS");
+  if (2 == real_numeric_array(input, "PS").ndim()) {
+    arma::mat a = owned_matrix(input, "PS");
     require(a.n_rows == rows && a.n_cols == n, "Incorrect FAST-PT matrix shape");
     return arma::vectorise(a.t());
   }
@@ -542,10 +589,13 @@ arma::vec spectra(py::handle input, int rows, int n)
 // Each open HDF5 handle is closed even when a Python exception is raised.
 class BaryonH5Handle {
 public:
-  BaryonH5Handle(hid_t id, herr_t (*close)(hid_t), const std::string& what)
+  BaryonH5Handle(
+      hid_t id,
+      herr_t (*close)(hid_t),
+      const std::string& what)
       : id_(id), close_(close)
   {
-    if (id_ < 0) {
+    if (0 > id_) {
       throw py::value_error("Cannot open HDF5 " + what);
     }
   }
@@ -562,8 +612,8 @@ class BaryonH5Errors {
 public:
   BaryonH5Errors()
   {
-    saved_ = H5Eget_auto2(H5E_DEFAULT, &handler_, &data_) >= 0 &&
-             H5Eset_auto2(H5E_DEFAULT, nullptr, nullptr) >= 0;
+    saved_ = 0 <= H5Eget_auto2(H5E_DEFAULT, &handler_, &data_) &&
+             0 <= H5Eset_auto2(H5E_DEFAULT, nullptr, nullptr);
   }
   ~BaryonH5Errors()
   {
@@ -579,8 +629,10 @@ private:
   bool saved_ = false;
 };
 
-int baryon_axis_count(hid_t dataset, const char* attribute,
-                       const std::string& name)
+int baryon_axis_count(
+    hid_t dataset,
+    const char* attribute,
+    const std::string& name)
 {
   const BaryonH5Handle count_attr(H5Aopen(dataset, attribute, H5P_DEFAULT),
       H5Aclose, name + "/" + attribute);
@@ -588,10 +640,10 @@ int baryon_axis_count(hid_t dataset, const char* attribute,
       name + " count dataspace");
   int count = 0;
   double exact = 0.0;
-  if (H5Sget_simple_extent_npoints(space) != 1 ||
-      H5Aread(count_attr, H5T_NATIVE_INT, &count) < 0 ||
-      H5Aread(count_attr, H5T_NATIVE_DOUBLE, &exact) < 0 ||
-      count < 2 || exact != static_cast<double>(count)) {
+  if (1 != H5Sget_simple_extent_npoints(space) ||
+      0 > H5Aread(count_attr, H5T_NATIVE_INT, &count) ||
+      0 > H5Aread(count_attr, H5T_NATIVE_DOUBLE, &exact) ||
+      2 > count || exact != static_cast<double>(count)) {
     throw py::value_error("Invalid HDF5 axis count in " + name);
   }
   return count;
@@ -600,20 +652,25 @@ int baryon_axis_count(hid_t dataset, const char* attribute,
 // Read using the same float conversion as baryons.c, in bounded blocks
 // rather than retaining a second full grid. In particular, a finite
 // double that overflows on conversion to float must be rejected here.
-template<class Check>
-void validate_baryon_values(hid_t dataset, int rows, int columns,
-                           const std::string& name, Check check)
+enum class BaryonValueKind { redshift, logk, ratio };
+
+void validate_baryon_values(
+    hid_t dataset,
+    int rows,
+    int columns,
+    const std::string& name,
+    BaryonValueKind kind)
 {
   const BaryonH5Handle space(H5Dget_space(dataset), H5Sclose, name + " dataspace");
-  const int rank = columns == 0 ? 1 : 2;
+  const int rank = 0 == columns ? 1 : 2;
   hsize_t dims[2] = {};
   if (H5Sget_simple_extent_ndims(space) != rank ||
       H5Sget_simple_extent_dims(space, dims, nullptr) != rank ||
       dims[0] != static_cast<hsize_t>(rows) ||
-      (rank == 2 && dims[1] != static_cast<hsize_t>(columns))) {
+      (2 == rank && dims[1] != static_cast<hsize_t>(columns))) {
     throw py::value_error("Invalid HDF5 dataset shape for " + name);
   }
-  const hsize_t width = rank == 1 ? 1 : dims[1];
+  const hsize_t width = 1 == rank ? 1 : dims[1];
   const size_t max_points = std::numeric_limits<size_t>::max()/sizeof(double);
   if (width > max_points || dims[0] > max_points/width) {
     throw py::value_error("HDF5 dataset is too large for the native interpolation grid");
@@ -623,6 +680,7 @@ void validate_baryon_values(hid_t dataset, int rows, int columns,
   std::array<float, block> values;
   const hsize_t column_block = std::min(width, block);
   const hsize_t row_block = block/column_block;
+  double previous = -std::numeric_limits<double>::infinity();
   for (hsize_t row = 0; row < dims[0]; row += row_block) {
     for (hsize_t column = 0; column < width; column += column_block) {
       const hsize_t offset[2] = {row, column};
@@ -642,45 +700,57 @@ void validate_baryon_values(hid_t dataset, int rows, int columns,
         throw py::value_error("Cannot read HDF5 " + name);
       }
       for (hsize_t i = 0; i < size; ++i) {
-        check(values[i]);
+        const float value = values[i];
+        if (BaryonValueKind::ratio == kind) {
+          if (!std::isfinite(value)) {
+            throw py::value_error("Nonfinite baryon log-power ratio in HDF5 " + name);
+          }
+          continue;
+        }
+        const bool redshift = BaryonValueKind::redshift == kind;
+        if (!std::isfinite(value) || (redshift && !(value > -1.0f))) {
+          throw py::value_error("Nonfinite or invalid coordinate in HDF5 " + name);
+        }
+        const double coordinate = redshift ?
+            1.0/(1.0 + static_cast<double>(value)) : static_cast<double>(value);
+        if (!std::isfinite(coordinate) || !(coordinate > previous)) {
+          throw py::value_error(redshift ?
+              "Baryon snapshot redshifts must strictly decrease" :
+              "Baryon log-k grid must strictly increase");
+        }
+        previous = coordinate;
       }
     }
   }
 }
 
-int validate_baryon_axis(hid_t file, const std::string& name,
-                         const char* count_name, bool redshift)
+int validate_baryon_axis(
+    hid_t file,
+    const std::string& name,
+    const char* count_name,
+    bool redshift)
 {
   const BaryonH5Handle dataset(H5Dopen2(file, name.c_str(), H5P_DEFAULT),
       H5Dclose, name);
   const int count = baryon_axis_count(dataset, count_name, name);
-  double previous = -std::numeric_limits<double>::infinity();
-  validate_baryon_values(dataset, count, 0, name, [&](float value) {
-    if (!std::isfinite(value) || (redshift && !(value > -1.0f))) {
-      throw py::value_error("Nonfinite or invalid coordinate in HDF5 " + name);
-    }
-    const double coordinate = redshift ? 1.0/(1.0 + static_cast<double>(value)) :
-                                         static_cast<double>(value);
-    if (!std::isfinite(coordinate) || !(coordinate > previous)) {
-      throw py::value_error(redshift ? "Baryon snapshot redshifts must strictly decrease" :
-                                       "Baryon log-k grid must strictly increase");
-    }
-    previous = coordinate;
-  });
+  validate_baryon_values(dataset, count, 0, name,
+      redshift ? BaryonValueKind::redshift : BaryonValueKind::logk);
   return count;
 }
 
-void initialize_baryon_scenario(std::string sim, py::object path)
+void initialize_baryon_scenario(
+    std::string sim,
+    py::object path)
 {
   require(sim.find('\0') == std::string::npos, "Invalid simulation label");
-  const auto [name, tag] = get_baryon_sim_name_and_tag(std::move(sim), true);
-  require(!name.empty() && tag >= 0, "Expected simulation name and nonnegative tag");
+  const auto& [name, tag] = get_baryon_sim_name_and_tag(std::move(sim), true);
+  require(!name.empty() && 0 <= tag, "Expected simulation name and nonnegative tag");
   const std::string canonical = name + "-" + std::to_string(tag);
   if (path.is_none()) {
     static const std::set<std::string> models = {"TNG100", "HzAGN", "mb2",
       "illustris", "eagle", "owls_AGN", "BAHAMAS"};
-    require(models.contains(name) && tag >= 1 &&
-            tag <= (name == "owls_AGN" || name == "BAHAMAS" ? 3 : 1),
+    require(models.contains(name) && 1 <= tag &&
+            tag <= ("owls_AGN" == name || "BAHAMAS" == name ? 3 : 1),
             "Unknown built-in baryon scenario");
     init_baryons_contamination(canonical);
     return;
@@ -705,11 +775,7 @@ void initialize_baryon_scenario(std::string sim, py::object path)
   const int nk = validate_baryon_axis(h5file, k_name, "Nk_bins", false);
   const BaryonH5Handle ratio(H5Dopen2(h5file, r_name.c_str(), H5P_DEFAULT),
       H5Dclose, r_name);
-  validate_baryon_values(ratio, nk, na, r_name, [&](float value) {
-    if (!std::isfinite(value)) {
-      throw py::value_error("Nonfinite baryon log-power ratio in HDF5 " + r_name);
-    }
-  });
+  validate_baryon_values(ratio, nk, na, r_name, BaryonValueKind::ratio);
   init_baryons_contamination(canonical, file);
 }
 } // namespace
