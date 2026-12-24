@@ -1660,9 +1660,12 @@ The settings fall into four groups (Table 18):
   integrand at fixed Gauss–Legendre nodes in comoving distance. These
   settings set the number of nodes.
 - **Non-Limber projection.** At low multipoles, galaxy clustering and
-  galaxy–galaxy lensing use the exact (non-Limber) projection. These
-  settings set its multipole range, its distance grid and its early exit
-  to Limber ([non-Limber guide](cosmolike/nonlimber/README.md#controls)).
+  galaxy–galaxy lensing use the exact (non-Limber) projection. Cosmic
+  shear can use it too: `adopt_limber_ss: 0` turns on its FKEM split
+  ([Non-Limber checks](#dv_nonlimber)), and the default, `1`, keeps
+  Limber at every multipole. These settings set its multipole range,
+  its distance grid and its early exit to Limber
+  ([non-Limber guide](cosmolike/nonlimber/README.md#controls)).
 - **Cutoffs.** The highest multipole of the real-space transforms and the
   highest wavenumber of the input power spectrum.
 
@@ -1678,10 +1681,11 @@ The settings fall into four groups (Table 18):
 | `fastpt_refinement` | Tables | An integer multiplier of the C-FAST-PT output wavenumber grid. |
 | `integration_accuracy` | Quadrature | The quadrature level. Each integral family takes its base number of nodes from a ladder of levels; [Accuracy checks](#dv_accuracy) gives the ladders. |
 | `integration_accuracy_ss`, `_gs`, `_gg`, … | Quadrature | A multiplier of the nodes of one probe's radial integral, rounded up. Table 15 lists the probes. |
-| `lmax_nonlimber` | Non-Limber | The multipole below which galaxy clustering and galaxy–galaxy lensing use the non-Limber projection. Limber applies from it upward. |
+| `lmax_nonlimber` | Non-Limber | The multipole below which galaxy clustering, galaxy–galaxy lensing and, with `adopt_limber_ss: 0`, cosmic shear use the non-Limber projection. The three observables share this cap. Limber applies from it upward. |
 | `nonlimber_tolerance_gg`, `nonlimber_tolerance_gs` | Non-Limber | The early exit. A lens bin (gg) or a lens–source pair (gs) switches to Limber below `lmax_nonlimber` once its non-Limber $`C_\ell`$ agrees with Limber within the tolerance. Zero turns the exit off. Fourier-space data vectors never take it. |
-| `nonlimber_accuracyboost` | Non-Limber | The density of the comoving-distance grid on which the non-Limber $`C_\ell`$ sample the galaxy kernels before the FFTLog transform, times `accuracyboost`. Thin lens bins need a finer grid. |
-| `nonlimber_zmax` | Non-Limber | The upper redshift of that grid. Every kernel must end below it, or its non-Limber $`C_\ell`$ is truncated. |
+| `nonlimber_tolerance_ss` | Non-Limber | The early exit of cosmic shear, used only with `adopt_limber_ss: 0`. A pair of source bins switches to Limber below `lmax_nonlimber` once its non-Limber $`C_\ell`$ agrees with Limber within the tolerance. Zero turns the exit off. Only the real-space shear correlation functions $`\xi_\pm(\theta)`$ take it; the Fourier-space shear spectra always run with 0. Its core default is 0 (`cosmolike/structs.c`). The lsst_y1 and roman_real likelihoods set 0.0002, in their likelihood YAMLs and as the fallback of `likelihood/_cosmolike_prototype_base.py`; with `adopt_limber_ss: 1` this value changes nothing. |
+| `nonlimber_accuracyboost` | Non-Limber | The density of the comoving-distance grid on which the non-Limber $`C_\ell`$ sample the radial kernels before the FFTLog transform, times `accuracyboost`. Thin lens bins need a finer grid. |
+| `nonlimber_zmax` | Non-Limber | The upper redshift of that grid. Every kernel must end below it, or its non-Limber $`C_\ell`$ is truncated. With `adopt_limber_ss: 0`, a source bin that ends above it stops the run with an error. |
 | `nonlimber_lowrank_rank` | Non-Limber | The number of terms that the low-rank clustering method keeps per lens bin. It applies only with `nonlimber_lowrank_gg: 1`. |
 | `nonlimber_lowrank_lmax` | Non-Limber | The multipole below which the low-rank method is exact. Limber applies from it upward. |
 | `lmax` | Cutoffs | The highest multipole of the Legendre sums that turn $`C_\ell`$ into real-space correlation functions. Smaller angles need a larger value. |
@@ -1696,7 +1700,9 @@ Cobaya runs CAMB at least to that wavenumber.
 Some keys look like accuracy settings but choose a model or an input
 convention:
 
-- `adopt_limber_gg` and `adopt_limber_gs` choose the projection;
+- `adopt_limber_gg`, `adopt_limber_gs` and `adopt_limber_ss` choose the
+  projection of galaxy clustering, galaxy–galaxy lensing and cosmic
+  shear;
 - `nonlimber_lowrank_gg` chooses the non-Limber clustering method;
 - `photoz_interpolation_type`, `photoz_histogram_akima` and
   `photoz_histogram_akima_factor` choose how CosmoLike reconstructs the

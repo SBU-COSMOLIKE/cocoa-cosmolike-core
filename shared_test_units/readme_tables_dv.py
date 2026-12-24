@@ -921,15 +921,24 @@ def table_limber_everywhere(records):
     """Return the table `limber_every_multipole` for one observable.
 
     Records read: nonlimber_limber_scan_focused.txt (the MCMC decision)
-    and nonlimber_limber_scan.txt (the post decision). Each lists the
-    delta chi2 of every point when one switch (adopt_limber_gs or
-    adopt_limber_gg) is set to 1, against the MCMC prediction.
+    and nonlimber_limber_scan.txt (the post decision). For each switch
+    that a record scores, it lists the delta chi2 of every point when that
+    switch is set to 1, against the MCMC prediction. A record has columns
+    only for the switches its scan tested, so it may lack some of the three.
 
-    Rows: per observable (galaxy-galaxy lensing, then clustering), the
-    focused points, then the broad and held points. Columns: observable,
-    points, largest delta chi2, points at or above 0.2, and the decision
-    ("MCMC: yes" when the focused record keeps the non-Limber calculation,
-    "Post: yes" for the broad record; "no" when Limber suffices).
+    Rows: the switches in the order of LIMBER_OBSERVABLES, adopt_limber_ss
+    (cosmic shear), adopt_limber_gs (galaxy-galaxy lensing) and
+    adopt_limber_gg (galaxy clustering):
+      - a switch that neither record scores gives no row;
+      - any other switch gives two rows, the focused points and then the
+        broad and held points;
+      - when only one record scores it, the row of the other record has
+        "not recorded" in the two value columns and "MCMC not recorded"
+        or "Post not recorded" as its decision.
+    Columns: observable, points, largest delta chi2, points at or above
+    0.2, and the decision ("MCMC: yes" when the focused record keeps the
+    non-Limber calculation, "Post: yes" for the broad record; "no" when
+    Limber suffices).
 
     Arguments:
       records = function(relative) -> absolute path of an existing file;
