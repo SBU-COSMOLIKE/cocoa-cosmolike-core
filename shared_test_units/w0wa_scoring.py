@@ -1042,18 +1042,20 @@ class W0waAccuracyDriver(W0waAccuracyCore):
             setting['likelihood'][keys[index]] = float(row[index])
 
     def nonlimber_controls(self, cap):
-        """Return the non-Limber controls of one cap with both early exits off.
+        """Return FKEM controls of one cap with every early exit off.
 
         Arguments:
           cap = lmax_nonlimber, the largest multipole of the non-Limber projection.
 
         Returns:
           {'lmax_nonlimber': cap, 'nonlimber_tolerance_gg': 0.0,
-           'nonlimber_tolerance_gs': 0.0}: a zero tolerance never takes the
+           'nonlimber_tolerance_gs': 0.0, 'nonlimber_tolerance_ss': 0.0,
+           'adopt_limber_ss': 0}: a zero tolerance never takes the
           early exit.
         """
         return {'lmax_nonlimber': cap, 'nonlimber_tolerance_gg': 0.0,
-                'nonlimber_tolerance_gs': 0.0}
+                'nonlimber_tolerance_gs': 0.0, 'nonlimber_tolerance_ss': 0.0,
+                'adopt_limber_ss': 0}
 
     def selected_post_line(self, path):
         """Return {key: text value} of the "# selected postprocessing setting" line.
@@ -1101,8 +1103,9 @@ class W0waAccuracyDriver(W0waAccuracyCore):
             integration selection (one choice for every likelihood);
           - 3x2pt only: lmax_nonlimber, nonlimber_tolerance_gg and
             nonlimber_tolerance_gs from the non-Limber settings scan, and
-            nonlimber_accuracyboost from the radial-density scan. Cosmic
-            shear has no non-Limber term, so its floor has no non-Limber key.
+            nonlimber_accuracyboost from the radial-density scan. Optional
+            FKEM shear controls in new records are read for either probe;
+            legacy four-key integration records remain valid.
 
         Arguments:
           probe   = 'shear' or '3x2pt'.
@@ -1154,6 +1157,19 @@ class W0waAccuracyDriver(W0waAccuracyCore):
                 raise ValueError(f'{records[0]}: the table has no column {key}')
             floor[key] = float(rows[0][columns.index(key)])
         floor[suites.NATIVE_KEYS[0]] = abs(int(floor[suites.NATIVE_KEYS[0]]))
+        def shear_value(key, text, record):
+            try:
+                value = float(text)
+            except ValueError as exc:
+                raise ValueError(f'{record}: invalid {key} = {text!r}') from exc
+            if not math.isfinite(value) or (key == 'adopt_limber_ss' and
+                    value not in (0.0, 1.0)) or (key == 'nonlimber_tolerance_ss' and
+                    value < 0.0):
+                raise ValueError(f'{record}: invalid {key} = {text!r}')
+            return int(value) if key == 'adopt_limber_ss' else value
+        for key in ('adopt_limber_ss', 'nonlimber_tolerance_ss'):
+            if key in columns:
+                floor[key] = shear_value(key, rows[0][columns.index(key)], records[0])
         # Step 2 (3x2pt): the non-Limber keys of the two scans
         if '3x2pt' == probe:
             nonlimber = self.selected_post_line(records[1])
@@ -1164,6 +1180,9 @@ class W0waAccuracyDriver(W0waAccuracyCore):
                     raise ValueError(f'{records[1]} and {records[2]} select no {key}')
                 floor[key] = float(nonlimber[key])
             floor['lmax_nonlimber'] = int(floor['lmax_nonlimber'])
+            for key in ('adopt_limber_ss', 'nonlimber_tolerance_ss'):
+                if key in nonlimber:
+                    floor[key] = shear_value(key, nonlimber[key], records[1])
         return floor
 
     def lcdm_post_floor(
@@ -1198,15 +1217,16 @@ class W0waAccuracyDriver(W0waAccuracyCore):
             for relative in self.LCDM_POST_RECORDS:
                 records.append(self.test_input(relative))
         floor = self.lcdm_post_record_values(probe, records)
-        # every other key at its LCDM example value (shear: no non-Limber key)
+        # Every other key keeps its resolved LCDM example value.
         example = self.verify_lcdm_start(probe, path)['native']
         for key in self.NATIVE_NUMERICAL:
             if key in floor or key not in example:
                 continue
-            if 'shear' == probe and 'nonlimber' in key:
+            if 'shear' == probe and key in ('nonlimber_tolerance_gg',
+                                           'nonlimber_tolerance_gs'):
                 continue
             floor[key] = float(example[key])
-            if key in ('lmax', 'pk_z_refinement'):
+            if key in ('lmax', 'pk_z_refinement', 'lmax_nonlimber', 'adopt_limber_ss'):
                 floor[key] = int(example[key])
         return floor
 
@@ -1217,8 +1237,8 @@ class W0waAccuracyDriver(W0waAccuracyCore):
     ):
         """List the keys in which a setting is looser than the LCDM floor.
 
-        A larger value is stricter, except for the two early-exit tolerances,
-        where a smaller value is stricter (0, the exit off, is the strictest).
+        A larger value is stricter, except for early-exit tolerances and
+        adopt_limber_ss, where a smaller value is stricter.
         The integration level is compared as an absolute value, as cosmo2D.c
         reads it. kmax_boltzmann is compared as the k range asked of CAMB,
         kmax_boltzmann x accuracyboost: the scan lowers kmax_boltzmann where it
@@ -1245,7 +1265,7 @@ class W0waAccuracyDriver(W0waAccuracyCore):
                 value = value * float(likelihood['accuracyboost'])
                 limit = limit * float(floor['accuracyboost'])
             loose = value < limit
-            if key.startswith('nonlimber_tolerance'):
+            if key.startswith(('nonlimber_tolerance', 'adopt_limber_')):
                 loose = value > limit
             if loose:
                 problems.append(f'{key} {likelihood[key]} (floor {floor[key]})')
@@ -1263,7 +1283,7 @@ class W0waAccuracyDriver(W0waAccuracyCore):
         Every setting starts from the MCMC setting of the w0wa example, with CAMB
         the same in every row: the 20 grid rows of the native scan, the rungs
         (accuracyboost 2, the boosts and lmax of finer, then "all three"),
-        "all three" with each grid row, and for 3x2pt the non-Limber caps of
+        "all three" with each grid row, and the non-Limber caps of
         POST_NONLIMBER_CAPS alone and combined.
 
         The reference raises every CosmoLike control to finer with
@@ -1285,17 +1305,18 @@ class W0waAccuracyDriver(W0waAccuracyCore):
         keys = suites.NATIVE_KEYS
         mcmc = {'likelihood': deepcopy(info['likelihood'][like]),
                 'camb': deepcopy(info['theory']['camb']['extra_args'])}
+        mcmc['likelihood'].setdefault('adopt_limber_ss', 1)
+        mcmc['likelihood'].setdefault('nonlimber_tolerance_ss', 0.0002)
         raised = {}
         for key in self.NATIVE_NUMERICAL:
-            raised[key] = finer['likelihood'][key]
-        # 3x2pt: the non-Limber caps of the scan (none below the MCMC cap) and
-        # the reference cap, the largest, both with the early exits off
-        caps = []
-        if '3x2pt' == probe:
-            for cap in self.POST_NONLIMBER_CAPS:
-                if cap >= mcmc['likelihood']['lmax_nonlimber']:
-                    caps.append(cap)
-            raised.update(self.nonlimber_controls(max(self.POST_NONLIMBER_CAPS)))
+            raised[key] = finer['likelihood'].get(key, mcmc['likelihood'][key])
+        # A reference cannot lower the user's cap. Both probes can test FKEM
+        # shear at the listed caps; omit only caps below the MCMC setting.
+        start_cap = mcmc['likelihood']['lmax_nonlimber']
+        caps = [cap for cap in self.POST_NONLIMBER_CAPS if cap >= start_cap]
+        reference_cap = max(start_cap, raised['lmax_nonlimber'],
+                            *self.POST_NONLIMBER_CAPS)
+        raised.update(self.nonlimber_controls(reference_cap))
         settings = {}
         for label, row in [('reference', self.NATIVE_REFERENCE), ('finer_reference', self.NATIVE_FINER)]:
             setting = self.post_rung(mcmc, raised)
@@ -1303,10 +1324,12 @@ class W0waAccuracyDriver(W0waAccuracyCore):
             # value is stricter, except for the early-exit tolerances
             for key in ('lmax', 'accuracyboost', 'internal_accuracyboost',
                         'nonlimber_accuracyboost', 'pk_z_refinement', 'nonlimber_zmax',
-                        'lmax_nonlimber', 'nonlimber_tolerance_gg', 'nonlimber_tolerance_gs'):
+                        'lmax_nonlimber', 'nonlimber_tolerance_gg',
+                        'nonlimber_tolerance_gs', 'nonlimber_tolerance_ss',
+                        'adopt_limber_ss'):
                 value = setting['likelihood'][key]
                 loose = value > mcmc['likelihood'][key]
-                if not key.startswith('nonlimber_tolerance'):
+                if not key.startswith(('nonlimber_tolerance', 'adopt_limber_')):
                     loose = value < mcmc['likelihood'][key]
                 if loose:
                     raise ValueError(f'{label}: {key} = {value} is looser than the MCMC value '
@@ -1340,7 +1363,7 @@ class W0waAccuracyDriver(W0waAccuracyCore):
             self.set_integration(setting, row)
             combined.append(('all three + ' + suites._native_setting_text(setting=row),
                              setting))
-        # 3x2pt: each non-Limber cap alone, then with "all three" on every grid
+        # Each non-Limber cap alone, then with "all three" on every grid
         # setting, cap by cap
         nonlimber = []
         nonlimber_combined = []
@@ -1360,11 +1383,13 @@ class W0waAccuracyDriver(W0waAccuracyCore):
         for label, setting in rungs + combined + nonlimber + nonlimber_combined:
             for key in ('lmax', 'accuracyboost', 'internal_accuracyboost',
                         'nonlimber_accuracyboost', 'pk_z_refinement', 'nonlimber_zmax',
-                        'lmax_nonlimber', 'nonlimber_tolerance_gg', 'nonlimber_tolerance_gs'):
+                        'lmax_nonlimber', 'nonlimber_tolerance_gg',
+                        'nonlimber_tolerance_gs', 'nonlimber_tolerance_ss',
+                        'adopt_limber_ss'):
                 value = setting['likelihood'][key]
                 limit = settings['reference']['likelihood'][key]
                 strict = value < limit
-                if not key.startswith('nonlimber_tolerance'):
+                if not key.startswith(('nonlimber_tolerance', 'adopt_limber_')):
                     strict = value > limit
                 if strict:
                     raise ValueError(f'row {label}: {key} = {value} is stricter than the '
@@ -2088,6 +2113,8 @@ class W0waAccuracyDriver(W0waAccuracyCore):
                       'nonlimber_accuracyboost': 1.0, 'nonlimber_tolerance_gg': 0.001,
                       'nonlimber_tolerance_gs': 0.0002, 'lmax_nonlimber': 225,
                       'lmax': 50000, 'kmax_boltzmann': 5.0, 'pk_z_refinement': 1,
+                      'pk_k_refinement': 1, 'fastpt_refinement': 1,
+                      'lensing_efficiency_refinement': 1,
                       'nonlimber_zmax': 4.5}
         info = {'likelihood': {'like': likelihood},
                 'theory': {'camb': {'extra_args': {'kmax': 10}}}}
@@ -2117,7 +2144,10 @@ class W0waAccuracyDriver(W0waAccuracyCore):
                    'delta_chi2': distance, 'eligible': True, 'passes': False}
             if index >= len(scan['grid']):
                 row['control'] = layout['labels'][index]
-            record[layout['row_keys'][index]].append(row)
+            row_kind = layout['row_keys'][index]
+            if row_kind.startswith('nonlimber'):
+                row['cap'] = layout['settings'][index]['likelihood']['lmax_nonlimber']
+            record[row_kind].append(row)
         path = tmp_path / 'cosmolike_postprocessing.json'
         path.write_text(json.dumps(record))
         result = self.cosmolike_post_reselect('shear', scan, points, path)
@@ -2128,6 +2158,12 @@ class W0waAccuracyDriver(W0waAccuracyCore):
         with pytest.raises(ValueError):
             self.cosmolike_post_reselect('shear', scan, points[:1], path)
         # another threshold, or another setting of the stored choice: refused
+        # Reject a stale cap even if the stored distances still match.
+        removed_cap = record['nonlimber'][0].pop('cap')
+        path.write_text(json.dumps(record))
+        with pytest.raises(ValueError, match='expected cap'):
+            self.cosmolike_post_reselect('shear', scan, points, path)
+        record['nonlimber'][0]['cap'] = removed_cap
         record['threshold'] = 0.1
         path.write_text(json.dumps(record))
         with pytest.raises(ValueError):
@@ -2265,14 +2301,15 @@ class W0waAccuracyDriver(W0waAccuracyCore):
         assert 7 == chosen and 'the non-Limber caps (2 rows)' in warning
 
     def test_cosmolike_post_settings_nonlimber_caps(self):
-        """3x2pt: reference cap 800 with the exits off; caps below the MCMC cap left out."""
-        import pytest
+        """Both probes preserve the larger cap and use exact FKEM references."""
         likelihood = {'accuracyboost': 1.0, 'internal_accuracyboost': 1.0,
                       'integration_accuracy': 0, 'integration_accuracy_ss': 1.0,
                       'integration_accuracy_gs': 1.0, 'integration_accuracy_gg': 1.0,
                       'nonlimber_accuracyboost': 1.0, 'nonlimber_tolerance_gg': 0.001,
                       'nonlimber_tolerance_gs': 0.0002, 'lmax_nonlimber': 500,
                       'lmax': 65000, 'kmax_boltzmann': 5.0, 'pk_z_refinement': 1,
+                      'pk_k_refinement': 1, 'fastpt_refinement': 1,
+                      'lensing_efficiency_refinement': 1,
                       'nonlimber_zmax': 4.5}
         info = {'likelihood': {'like': likelihood},
                 'theory': {'camb': {'extra_args': {'kmax': 10}}}}
@@ -2290,14 +2327,20 @@ class W0waAccuracyDriver(W0waAccuracyCore):
         assert len(caps) == len(scan['nonlimber'])
         assert len(caps) * len(scan['grid']) == len(scan['nonlimber_combined'])
         assert 0.0 == scan['nonlimber'][0][1]['likelihood']['nonlimber_tolerance_gg']
-        # shear: no non-Limber rows, the reference keeps the MCMC cap
+        # Shear also scans FKEM caps and keeps the same strict reference.
         shear = self.cosmolike_post_settings(info, 'like', 'shear', finer)
-        assert [] == shear['caps'] and [] == shear['nonlimber_combined']
-        assert 500 == shear['reference']['likelihood']['lmax_nonlimber']
-        # an MCMC cap above the reference cap: the reference would be looser
+        assert caps == shear['caps']
+        assert len(caps) * len(shear['grid']) == len(shear['nonlimber_combined'])
+        assert max(self.POST_NONLIMBER_CAPS) == shear['reference']['likelihood']['lmax_nonlimber']
+        assert 0 == shear['reference']['likelihood']['adopt_limber_ss']
+        assert 0.0 == shear['reference']['likelihood']['nonlimber_tolerance_ss']
+        # A user cap above the scan caps remains in both references.
         likelihood['lmax_nonlimber'] = max(self.POST_NONLIMBER_CAPS) + 200
-        with pytest.raises(ValueError):
-            self.cosmolike_post_settings(info, 'like', '3x2pt', finer)
+        for probe in ('shear', '3x2pt'):
+            scan = self.cosmolike_post_settings(info, 'like', probe, finer)
+            assert [] == scan['caps']
+            for label in ('reference', 'finer_reference'):
+                assert likelihood['lmax_nonlimber'] == scan[label]['likelihood']['lmax_nonlimber']
 
     def lcdm_record(self):
         """Build a plot record of the saved LCDM 3x2pt accuracy scores.

@@ -1350,7 +1350,8 @@ def _zero_nonlimber_early_exit(
       Nothing; stage_settings is changed in place.
     """
     options = stage_settings["likelihood"][likelihood_name]
-    for key in ("nonlimber_tolerance_gg", "nonlimber_tolerance_gs"):
+    for key in ("nonlimber_tolerance_gg", "nonlimber_tolerance_gs",
+                "nonlimber_tolerance_ss"):
         if key in native_defaults:
             options[key] = 0.0
 
@@ -1396,11 +1397,17 @@ def _fisher_derivative_mode(
             "was not found, so its non-Limber early exit cannot "
             "be switched off",
         )
+    if hasattr(native, "init_nonlimber_tolerance_ss") != hasattr(
+            native, "get_nonlimber_tolerance_ss"):
+        raise ValueError("Fisher stencils need both native shear tolerance setter and getter")
     if not hasattr(native, "init_nonlimber_tolerance"):
+        if hasattr(native, "get_nonlimber_tolerance_ss"):
+            raise ValueError("Fisher stencils cannot control the native shear early exit")
         return contextlib.nullcontext()
     # ExitStack runs the final check before restoring production values.
     mode = contextlib.ExitStack()
     can_report = hasattr(native, "get_nonlimber_tolerance")
+    can_report_ss = hasattr(native, "get_nonlimber_tolerance_ss")
     mode.enter_context(
         cf.nonlimber_derivative_mode(
             interface=native,
@@ -1414,33 +1421,25 @@ def _fisher_derivative_mode(
                 "nonlimber_tolerance_gs",
                 0.01,
             ),
+            production_ss=(float(getattr(likelihood, "nonlimber_tolerance_ss", 0.0002))
+                           if can_report_ss else None),
         ),
     )
     try:
-        if can_report:
-            in_use = tuple(float(x) for x in native.get_nonlimber_tolerance())
-            if in_use != (0.0, 0.0):
-                raise ValueError(
-                    "Fisher stencils need the non-Limber early "
-                    "exit off; the interface reports tolerances "
-                    f"{in_use}",
-                )
+        def check_zero(phase):
+            """Read native tolerances while the derivative context is active."""
+            if can_report:
+                values = tuple(float(x) for x in native.get_nonlimber_tolerance())
+                if values != (0.0, 0.0):
+                    raise ValueError(f"{phase}: non-Limber early-exit tolerances {values}")
+            if can_report_ss:
+                value = float(native.get_nonlimber_tolerance_ss())
+                if value != 0.0:
+                    raise ValueError(f"{phase}: shear early-exit tolerance {value}")
 
-            # runs on exit before the production values return,
-            # so it reads the tolerances the last stencil used
-            def check_after_stencils():
-                """Refuse a stencil that changed the early-exit tolerances."""
-                after = tuple(
-                    float(x)
-                    for x in native.get_nonlimber_tolerance()
-                )
-                if after != (0.0, 0.0):
-                    raise ValueError(
-                        "A Fisher stencil changed the non-Limber "
-                        f"early-exit tolerances to {after}",
-                    )
-
-            mode.callback(check_after_stencils)
+        check_zero("Fisher stencils need early exits off")
+        # ExitStack callbacks run before the context restores production bases.
+        mode.callback(check_zero, "A Fisher stencil changed early exits")
     except BaseException:
         mode.close()
         raise

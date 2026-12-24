@@ -4,8 +4,8 @@ How to read this module
 -----------------------
 Read cap_setting and scan_point before run: they raise the projection cap
 at fixed model points and retain the full survey precision. score_components
-splits the resulting Delta chi^2 into galaxy clustering, galaxy-shear and
-signed cross terms; run checks the model settings, distributes points over
+splits the resulting Delta chi^2 into active probe blocks and signed cross
+terms; run checks the model settings, distributes points over
 MPI ranks and writes the vector scan against the cap-5000 reference.
 The second section begins at _caps and run_scan. It tests a separate
 covariance metric and keeps its own source checks, derivatives and report.
@@ -67,10 +67,11 @@ REFERENCE_CAP = 5000
 # The same resolved 3x2pt model and saved point bank supply every cap. CAMB is
 # evaluated once at each point; native projection controls change only after
 # that evaluation. Scores retain the full survey precision, including signed
-# cross terms between galaxy clustering and galaxy-shear.
+# cross terms between active probes.
 
 SCAN_CAPS = CAPS + (REFERENCE_CAP,)
 SCORE_NAMES = ("full", "gg", "gs", "cross")
+SHEAR_SCORE_NAMES = ("full", "gg", "gs", "ss", "cross_all")
 DISTANCE_LIMIT = 0.2
 
 
@@ -247,13 +248,32 @@ def cap_setting(
 def apply_setting(
     ci,  # compiled project interface
     controls,  # native cap, SVD cap, engine, rank tuple
-    tolerances,  # raw gg and gs early-exit tolerances
+    tolerances,  # raw gg, gs and optional ss early-exit tolerances
 ):
     """Set and read back the complete controls of one projection evaluation."""
+    if len(tolerances) not in (2, 3):
+        raise ValueError("Expected gg, gs and optional ss tolerances.")
+    ss_tol = tolerances[2] if len(tolerances) == 3 else 0.0
+    if not np.isfinite(ss_tol) or ss_tol < 0.0:
+        raise ValueError("The shear tolerance must be finite and nonnegative.")
+    if len(tolerances) == 3 and not (
+        hasattr(ci, "init_nonlimber_tolerance_ss") and
+        hasattr(ci, "get_nonlimber_tolerance_ss")
+    ):
+        raise RuntimeError("The native interface needs shear tolerance controls.")
     fk_cap, gg_cap, engine, rank = controls
     if engine:
         ci.init_lowrank_nonlimber_gg(flag=engine, nrank=rank, lmax=gg_cap)
     ci.init_nonlimber_tolerance(gg_tol=tolerances[0], gs_tol=tolerances[1])
+    if len(tolerances) == 3:
+        ci.init_nonlimber_tolerance_ss(ss_tol=ss_tol)
+        actual_ss = float(ci.get_nonlimber_tolerance_ss())
+        if not np.isfinite(actual_ss) or not (0.0 <= actual_ss <= ss_tol):
+            raise AssertionError(f"Invalid native shear tolerance {actual_ss}.")
+        if ss_tol == 0.0 and actual_ss != 0.0:
+            raise AssertionError("Native shear early exit is still enabled.")
+        if ss_tol > 0.0 and actual_ss == 0.0:
+            raise AssertionError("Native shear early exit did not restore.")
     ci.init_lmax_nonlimber(lmax=fk_cap)
     actual = native_projection_controls(ci)
     if actual != controls:
@@ -267,8 +287,9 @@ def score_components(
     differences,  # shape (point, candidate, full vector), candidate minus reference
     precision,  # full masked inverse covariance
     sizes,  # shear, galaxy-shear and clustering block lengths
+    shear_active=False,  # True when the cap can change non-Limber shear
 ):
-    """Return full, gg, gs and signed cross distances on one survey metric."""
+    """Return full and probe distances with their signed covariance cross terms."""
 
     # The first two axes identify points and cutoffs; the last indexes vector rows.
     differences = np.asarray(differences, dtype=np.float64)
@@ -285,12 +306,14 @@ def score_components(
     # Split shear, galaxy-shear and clustering at the saved block boundaries.
     shear_stop = sizes[0]
     gs_stop = shear_stop + sizes[1]
-    if np.any(differences[:, :, :shear_stop]):
+    if not shear_active and np.any(differences[:, :, :shear_stop]):
         raise AssertionError("A non-Limber cap changed cosmic shear.")
-    gs = differences.copy()
-    gs[:, :, gs_stop:] = 0.
-    gg = differences.copy()
-    gg[:, :, :gs_stop] = 0.
+    ss = np.zeros_like(differences)
+    ss[:, :, :shear_stop] = differences[:, :, :shear_stop]
+    gs = np.zeros_like(differences)
+    gs[:, :, shear_stop:gs_stop] = differences[:, :, shear_stop:gs_stop]
+    gg = np.zeros_like(differences)
+    gg[:, :, gs_stop:] = differences[:, :, gs_stop:]
 
     # The cross term is signed; full chi-square must equal the block decomposition.
     full_score = np.einsum(
@@ -299,16 +322,22 @@ def score_components(
     gg_score = np.einsum("pki,ij,pkj->pk", gg, precision, gg, optimize=True)
     gs_score = np.einsum("pki,ij,pkj->pk", gs, precision, gs, optimize=True)
     cross = 2. * np.einsum("pki,ij,pkj->pk", gs, precision, gg, optimize=True)
-    scores = np.stack((full_score, gg_score, gs_score, cross), axis=-1)
+    if shear_active:
+        ss_score = np.einsum("pki,ij,pkj->pk", ss, precision, ss, optimize=True)
+        cross += 2. * np.einsum("pki,ij,pkj->pk", ss, precision, gs, optimize=True)
+        cross += 2. * np.einsum("pki,ij,pkj->pk", ss, precision, gg, optimize=True)
+        scores = np.stack((full_score, gg_score, gs_score, ss_score, cross), axis=-1)
+    else:
+        scores = np.stack((full_score, gg_score, gs_score, cross), axis=-1)
     np.testing.assert_allclose(
         scores[:, :, 0],
-        scores[:, :, 1] + scores[:, :, 2] + scores[:, :, 3],
+        np.sum(scores[:, :, 1:], axis=-1),
         rtol=1.e-10,
         atol=1.e-10,
     )
 
     # Negative self-block scores beyond rounding indicate an invalid precision.
-    if np.min(scores[:, :, :3]) < -1.e-8:
+    if np.min(scores[:, :, :-1]) < -1.e-8:
         raise AssertionError("A covariance distance is negative beyond roundoff.")
     return scores
 
@@ -339,7 +368,7 @@ def scan_point(
     ci,  # compiled interface
     read_vector,  # masked Fourier vector getter
     production,  # native controls loaded by the likelihood
-    raw_tolerances,  # likelihood gg and gs tolerances
+    raw_tolerances,  # likelihood gg, gs and ss tolerances
     index,  # global point index, used for fixed rotation
     u,  # project test harness
 ):
@@ -370,7 +399,7 @@ def scan_point(
             cap = SCAN_CAPS[position]
             controls = cap_setting(production=production, cap=cap)
             readbacks[position] = apply_setting(
-                ci=ci, controls=controls, tolerances=(0., 0.)
+                ci=ci, controls=controls, tolerances=(0., 0., 0.)
             )
             vectors[position + 1] = np.asarray(
                 read_vector(), dtype=np.float64
@@ -436,6 +465,7 @@ def _prepare_mean_scan(
     raw_tolerances = (
         float(like.nonlimber_tolerance_gg),
         float(like.nonlimber_tolerance_gs),
+        float(getattr(like, "nonlimber_tolerance_ss", 0.0002)),
     )
     precision = np.asarray(ci.get_inv_cov_masked(), dtype=np.float64)
     # The precision, block lengths and Fourier bands must describe
@@ -465,6 +495,8 @@ def _prepare_mean_scan(
         ).hexdigest(),
         "raw_tolerances": raw_tolerances,
     }
+    if not getattr(like, "adopt_limber_ss", 1):
+        metadata["shear_active"] = True
     return {
         "ci": ci,
         "read_vector": read_vector,
@@ -630,12 +662,16 @@ def _save_mean_scan(
         differences=differences,
         precision=precision,
         sizes=metadata["sizes"],
+        shear_active=metadata.get("shear_active", False),
     )
     stability = score_components(
         differences=(vectors[:, -2:-1, :] - reference),
         precision=precision,
         sizes=metadata["sizes"],
+        shear_active=metadata.get("shear_active", False),
     )
+    score_names = (SHEAR_SCORE_NAMES if metadata.get("shear_active", False)
+                   else SCORE_NAMES)
     summary = summarize_scores(scores=scores, groups=groups)
     first_cap = None
     for position, cap in enumerate(CAPS, start=1):
@@ -654,7 +690,7 @@ def _save_mean_scan(
         ],
         "settings": metadata,
         "sources": inputs["sources"],
-        "score_names": SCORE_NAMES,
+        "score_names": score_names,
         "vs_5000": summary,
         "4800_vs_5000": summarize_scores(scores=stability, groups=groups),
         "coverage": (
@@ -678,7 +714,7 @@ def _save_mean_scan(
         vectors=vectors,
         precision=precision,
         scores=scores,
-        score_names=SCORE_NAMES,
+        score_names=score_names,
         settings=json.dumps(metadata, sort_keys=True),
         sources=json.dumps(inputs["sources"], sort_keys=True),
         configuration=yaml_dump(inputs["info"]),

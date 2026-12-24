@@ -329,7 +329,7 @@ def estimate(
             nlens, fine_nodes,
         )
 
-    if any(key in ("gg", "gs") for key in active):
+    if any(key in ("gg", "gs", "ss") for key in active):
         nl_boost = _positive(native=native, key="nonlimber_accuracyboost")
         factor = boost * nl_boost
         if factor > 1:
@@ -462,6 +462,51 @@ def estimate(
         # allocation when the caller did not specify the IA prescription.
         spectra = 1 if native.get("IA_model") == 0 else 11
         scratch["ss_limber_table"] = _array_bytes(spectra, coarse_ell, nodes)
+        shear_limber = native.get("adopt_limber_ss", 1)
+        if isinstance(shear_limber, bool) or shear_limber not in (0, 1):
+            raise ValueError("Resolve adopt_limber_ss to 0 or 1")
+        if 0 == shear_limber:
+            batch = _batch_size(cap=cap, centers=centers)
+            if batch:
+                pairs = nsource * (nsource + 1) // 2
+                # C_ss_tomo_core owns these arrays per call. The GGL-shaped
+                # 3-slot FFTLog pool is shared over 16 multipoles, while the
+                # pair residual and pointer views reach the full cap.
+                pad = ceil(500 * nchi / 512)
+                nfft_upper = 2 * (2 * pad + nchi)
+                modes_rows = nsource * 3
+                modes = (_aligned(modes_rows * 8)
+                         + modes_rows * _data_row_bytes((nfft_upper // 2 + 1) * 16))
+                core = (
+                    _fkem_block_pools(cap=cap, radial=nchi, rows=nsource)
+                    + _aligned(nchi * 8)  # x
+                    + _aligned(cap * 8)  # requested integer ells
+                    + _array_bytes(pairs, batch)  # linear Limber subtraction
+                    + _array_bytes(nsource, 16, nchi)  # pivot power rows
+                    + _array_bytes(16, nchi)  # inverse-k^2 rows
+                    + _array_bytes(3, nfft_upper // 2 + 1)  # eta
+                    + modes
+                    + _aligned(nsource * 8)  # y pointer aliases
+                    + _aligned(pairs * 4)  # pair pivots
+                    + _aligned(nsource * 8) + nsource * _data_row_bytes(3 * 4)
+                    + _array_bytes(pairs, cap)  # outer correction buffer
+                    + _aligned(2 * cap * 4) + _aligned(pairs * 4)
+                )
+                scratch["ss_fkem_core"] = core
+                # The matched Limber pass runs before the FFTLog arrays are
+                # allocated, but while its pair residual is live. Count its
+                # source-by-node weights and streaming per-source ell rows.
+                shear_nodes_upper = min(32768, 2 * nodes)
+                scratch["ss_nonlimber_limber_batch"] = (
+                    scratch["ss_limber_table"]
+                    + _array_bytes(pairs, batch)
+                    + _array_bytes(nsource, shear_nodes_upper)
+                    + 2 * _array_bytes(nsource, batch)
+                )
+                notes.append(
+                    "SS FKEM pools are per-call scratch (3 FFTLog slots, 16 ell rows); "
+                    "FFTW plans and worker-local temporary buffers remain excluded."
+                )
     if "gk" in active:
         nodes = _quadrature_nodes(native=native, block="gk", panels=panels)
         # The fixed RSD-off CMB kernel has one P_delta plane and three

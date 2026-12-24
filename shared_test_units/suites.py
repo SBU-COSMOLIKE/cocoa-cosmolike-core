@@ -30,6 +30,7 @@ the checks.
 import os
 import re
 import unittest
+from copy import deepcopy
 
 from .worker_process import run_worker
 from .additive_points import KINDS, point_key, registered_example, run_frozen_point
@@ -2185,6 +2186,7 @@ def cache_ladder_suite(
     *,
     evaluate_inputs=None,  # inputs needed to initialize the Evaluate configuration
     interface=None,  # the compiled survey module when evaluate_inputs is supplied
+    shear_fkem=False,  # add independent FKEM shear ladders on copied inputs
 ):
     """Build the sector-wise cache-invalidation class (the ladder).
 
@@ -2220,6 +2222,8 @@ def cache_ladder_suite(
                          returning a Cobaya configuration and fiducial. Supply this for a
                          ladder on live Evaluate inputs.
       interface        = the compiled survey module when evaluate_inputs is supplied.
+      shear_fkem       = add NLA and TATT ladders on copied inputs with FKEM shear
+                         and zero shear early exit; the ordinary ladders stay intact.
 
     Returns:
       a unittest.TestCase subclass named `name`.
@@ -2352,7 +2356,7 @@ def cache_ladder_suite(
                         k += 1
             return fac, sizes
 
-        def _run_ladder(self, tatt):
+        def _run_ladder(self, tatt, fkem_shear=False):
             """Walk the forward and mirrored ladders; assert checks 1-5.
 
             Each order builds its own model in this process (the two
@@ -2374,19 +2378,34 @@ def cache_ladder_suite(
                 if evaluate_inputs is None:
                     lk_name = u.EXAMPLES[example]["likelihood"]
                     info = u.load_frozen_info(example, tatt=tatt)
+                    if fkem_shear:
+                        info = deepcopy(info)
+                        info["likelihood"][lk_name]["adopt_limber_ss"] = 0
+                        info["likelihood"][lk_name]["nonlimber_tolerance_ss"] = 0.0
                     model = u.make_model(info)
+                    if fkem_shear and hasattr(model, "close"):
+                        self.addCleanup(model.close)
                     fid = dict(u.build_point(
                         model,
                         example,
                         tatt=tatt,
                     ))
                 else:
+                    loader = evaluate_inputs
+                    if fkem_shear:
+                        def loader(*, example, tatt):
+                            info, point = evaluate_inputs(example=example, tatt=tatt)
+                            info = deepcopy(info)
+                            lk_name, = info["likelihood"]
+                            info["likelihood"][lk_name]["adopt_limber_ss"] = 0
+                            info["likelihood"][lk_name]["nonlimber_tolerance_ss"] = 0.0
+                            return info, point
                     (
                         model,
                         lk_name,
                         fid,
                     ) = _make_evaluate_model(
-                        evaluate_inputs=evaluate_inputs,
+                        evaluate_inputs=loader,
                         example=example,
                         tatt=tatt,
                     )
@@ -2456,6 +2475,8 @@ def cache_ladder_suite(
                 mask = np.asarray(ci.get_mask()).reshape(-1).astype(bool)
                 self.assertEqual(mask.size, prev.size)
                 self.assertEqual(spans["ggx"][1], prev.size)
+                if fkem_shear and not np.any(mask[:int(sizes[0])]):
+                    self.skipTest("the selected data vector has no active shear rows")
                 needs = {
                     "cosmo": ("ss", "gs", "gg", "gk", "ks", "kk", "ggx"),
                     "ia": ("ss", "gs", "ks"),
@@ -2615,6 +2636,22 @@ def cache_ladder_suite(
                 self.skipTest(
                     "the project declares no TATT parameters")
             self._run_ladder(tatt=True)
+
+    if shear_fkem:
+        def test_cache_consistency_nla_fkem_shear(self):
+            """Run the NLA cache ladder with exact FKEM shear on copied inputs."""
+            self._run_ladder(tatt=False, fkem_shear=True)
+
+        def test_cache_consistency_tatt_fkem_shear(self):
+            """Run the TATT cache ladder with exact FKEM shear on copied inputs."""
+            if evaluate_inputs is None and not getattr(u, "TATT_POINT", None):
+                self.skipTest("the project declares no TATT parameters")
+            self._run_ladder(tatt=True, fkem_shear=True)
+
+        TestCacheLadder.test_cache_consistency_nla_fkem_shear = (
+            test_cache_consistency_nla_fkem_shear)
+        TestCacheLadder.test_cache_consistency_tatt_fkem_shear = (
+            test_cache_consistency_tatt_fkem_shear)
 
     TestCacheLadder.__name__ = name
     TestCacheLadder.__qualname__ = name
@@ -2906,6 +2943,7 @@ def common_sequences(
     rebuild_example=None,  # the EXAMPLES key S10 builds after lens_example
     baryons=None,  # baryonic-feedback choices for the checks
     lens_bins=True,  # False skips S2
+    nonlimber_shear=False,  # add independent FKEM shear setting round trips
 ):
     """The setting sequences every project with these examples can run.
 
@@ -2932,6 +2970,8 @@ def common_sequences(
                         S10, or None.
       lens_bins       = False skips S2 (a gg cross-pair list names lens bins, so the lens
                         count cannot change under it).
+      nonlimber_shear = add separate shear projection and tolerance round trips;
+                         ordinary sequence configurations are unchanged.
 
     Returns:
       a list of sequence dictionaries (setting_sequence_suite).
@@ -2974,6 +3014,42 @@ def common_sequences(
                 "expect": "bitwise",
             },
         )
+        if nonlimber_shear:
+            sequences.append(
+                {
+                    "name": "S_limber_ss_round_trip",
+                    "base": shear_example,
+                    "overrides": {"adopt_limber_ss": 0,
+                                  "nonlimber_tolerance_ss": 0.0},
+                    "steps": [
+                        [("call", {"name": "init_adopt_limber_ss",
+                                     "adopt_limber_ss": 1})],
+                        [("call", {"name": "init_adopt_limber_ss",
+                                     "adopt_limber_ss": 0})],
+                    ],
+                    "evaluate": "masked",
+                    "compare": [1, 2],
+                    "must_change": True,
+                    "expect": "bitwise",
+                },
+            )
+            sequences.append(
+                {
+                    "name": "S_shear_tolerance_round_trip",
+                    "base": shear_example,
+                    "overrides": {"adopt_limber_ss": 0,
+                                  "nonlimber_tolerance_ss": 0.0002},
+                    "steps": [
+                        [("call", {"name": "init_nonlimber_tolerance_ss",
+                                     "ss_tol": 0.0})],
+                        [("call", {"name": "init_nonlimber_tolerance_ss",
+                                     "ss_tol": 0.0002})],
+                    ],
+                    "evaluate": "masked",
+                    "compare": [1, 2],
+                    "expect": "bitwise",
+                },
+            )
         if tatt:
             sequences.append(
                 {

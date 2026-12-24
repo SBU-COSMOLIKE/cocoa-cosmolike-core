@@ -177,6 +177,7 @@ BOUNDED_BIAS_METHOD = "prior_bounded_joint_fisher_sobol"
 STUDY_TOLERANCES = {
     "nonlimber_tolerance_gg": 0.,
     "nonlimber_tolerance_gs": 0.,
+    "nonlimber_tolerance_ss": 0.,
 }
 # The SVD configurations a study can evaluate, by name, with the rank of
 # the low-rank decomposition (nonlimber_lowrank_rank); the comprehension
@@ -350,6 +351,7 @@ def _check_seed_settings(
         "pk_z_refinement", "pk_k_refinement", "fastpt_refinement",
         "lensing_efficiency_refinement", "lmax_nonlimber",
         "nonlimber_tolerance_gg", "nonlimber_tolerance_gs",
+        "adopt_limber_ss", "nonlimber_tolerance_ss",
     }
     camb_accuracy = {
         "AccuracyBoost", "k_per_logint", "kmax", "lSampleBoost",
@@ -977,8 +979,9 @@ class BiasStudy:
                     "nonlimber_lowrank_gg", "nonlimber_lowrank_lmax",
                     "nonlimber_lowrank_rank", "nonlimber_accuracyboost",
                     "nonlimber_tolerance_gg", "nonlimber_tolerance_gs",
+                    "adopt_limber_ss", "nonlimber_tolerance_ss",
                     "IA_model", "bias_model",
-                )}, sort_keys=True,
+                ) if key in info["likelihood"][self.likelihood]}, sort_keys=True,
             )
             tables[mode + "_camb_settings_json"] = json.dumps(
                 info["theory"]["camb"]["extra_args"], sort_keys=True,
@@ -1179,6 +1182,8 @@ class BiasStudy:
             nonlimber_lowrank_lmax=self.cap,
             nonlimber_tolerance_gg=STUDY_TOLERANCES["nonlimber_tolerance_gg"],
             nonlimber_tolerance_gs=STUDY_TOLERANCES["nonlimber_tolerance_gs"],
+            adopt_limber_ss=0,
+            nonlimber_tolerance_ss=STUDY_TOLERANCES["nonlimber_tolerance_ss"],
             nonlimber_lowrank_gg=int(mode in svd_ranks),
             nonlimber_lowrank_rank=svd_ranks.get(mode, 5),
         )
@@ -1257,6 +1262,9 @@ class BiasStudy:
         Return one survey mean including zero entries for discarded survey entries.
         """
         result = model.logposterior(params_values=point, cached=True)
+        if (hasattr(ci, "get_nonlimber_tolerance_ss")
+                and float(ci.get_nonlimber_tolerance_ss()) != 0.0):
+            raise ValueError(f"Shear early exit is active at study point {point}")
         vector = np.array(ci.compute_data_vector_masked())
         native = model.likelihood[self.likelihood].compute_logp(datavector=vector)
         if not np.isfinite(result.logpost) or not np.isfinite(vector).all():
@@ -1293,6 +1301,9 @@ class BiasStudy:
         # Verify thread count and disabled exits before accepting the center prediction.
         _check_native_threads(ci=ci, expected=int(os.environ["OMP_NUM_THREADS"]))
         np.testing.assert_array_equal(ci.get_nonlimber_tolerance(), [0., 0.])
+        if (hasattr(ci, "get_nonlimber_tolerance_ss")
+                and float(ci.get_nonlimber_tolerance_ss()) != 0.0):
+            raise ValueError("Shear early exit must be zero in the bias study")
 
         # Compare native FKEM and SVD controls with the resolved likelihood settings.
         controls = native_projection_controls(ci)
@@ -3089,6 +3100,7 @@ class BiasStudy:
                         "nonlimber_accuracyboost", "nonlimber_lowrank_gg",
                         "nonlimber_lowrank_lmax", "nonlimber_lowrank_rank",
                         "nonlimber_tolerance_gg", "nonlimber_tolerance_gs",
+                        "adopt_limber_ss", "nonlimber_tolerance_ss",
                         "IA_model", "bias_model", "lmax", "skip_unused_cb_power",
                     ) if key in like},
                     "camb": fisher_info["theory"]["camb"]["extra_args"],

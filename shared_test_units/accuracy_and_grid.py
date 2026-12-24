@@ -153,8 +153,10 @@ RECORDED_KEYS = (
     "internal_accuracyboost",
     "nonlimber_accuracyboost",
     "lmax_nonlimber",
+    "adopt_limber_ss",
     "nonlimber_tolerance_gg",
     "nonlimber_tolerance_gs",
+    "nonlimber_tolerance_ss",
     "nonlimber_zmax",
     "pk_z_refinement",
     "pk_k_refinement",
@@ -1557,6 +1559,13 @@ def _native_setting(
     return f"native L{level}({factor_label})", changes, kind
 
 
+def _is_lower_stricter(key):
+    """Whether a smaller value makes this projection control stricter."""
+    return key.startswith((
+        "adopt_limber_", "cluster_adopt_limber_", "nonlimber_tolerance_",
+    ))
+
+
 def _settings(
     u,  # project's pushed native accuracy controls
     info,  # resolved ordinary model (never mutated)
@@ -1590,7 +1599,10 @@ def _settings(
     post_angular = post_angular_boost(mcmc_angular=angular)
     for group, options in high.items():
         for key, value in options.items():
-            options[key] = max(normal[group][key], value)
+            if _is_lower_stricter(key):
+                options[key] = min(normal[group][key], value)
+            else:
+                options[key] = max(normal[group][key], value)
     for group, options in overrides.items():
         if group not in high or not isinstance(options, dict):
             raise ValueError("Reference overrides use likelihood and camb mappings.")
@@ -1604,12 +1616,23 @@ def _settings(
                 raise ValueError(f"{group}.{key} requires a numerical value.")
             if key in ("lmax", "integration_accuracy", "k_per_logint") and type(value) != int:
                 raise ValueError(f"{group}.{key} requires an integer.")
+            if not np.isfinite(value):
+                raise ValueError(f"{group}.{key} must be finite.")
             if "integration_accuracy" == key:
                 if not 0 <= value <= 126:
                     raise ValueError("The reference integration level must be in [0, 126].")
+            elif key.startswith(("adopt_limber_", "cluster_adopt_limber_")):
+                if type(value) is not int or value not in (0, 1):
+                    raise ValueError(f"{group}.{key} must be 0 or 1.")
+            elif key.startswith("nonlimber_tolerance_"):
+                if value < 0:
+                    raise ValueError(f"{group}.{key} must be nonnegative.")
             elif value <= 0:
                 raise ValueError(f"{group}.{key} must be positive.")
-            if not np.isfinite(value) or value < normal[group][key]:
+            if _is_lower_stricter(key):
+                if value > normal[group][key]:
+                    raise ValueError(f"{group}.{key} must keep or lower the ordinary setting.")
+            elif value < normal[group][key]:
                 raise ValueError(f"{group}.{key} must keep or raise the ordinary setting.")
             if "lAccuracyBoost" == key and value != CAMB_ANGULAR_FINE:
                 raise ValueError(
@@ -1638,12 +1661,15 @@ def _settings(
             if key == "accuracyboost":
                 values = [min(1.5, stop), min(2, stop), stop]
             for value in values:
-                if value <= base:
+                if (_is_lower_stricter(key) and value >= base) or (
+                    not _is_lower_stricter(key) and value <= base
+                ):
                     continue
                 changes = deepcopy(base_changes)
                 changes.setdefault(group, {})[key] = value
                 candidates[f"{base_name} + {group}.{key}={value:g}"] = changes
-            if stop > base and key != "lAccuracyBoost":
+            if ((stop < base if _is_lower_stricter(key) else stop > base)
+                    and key != "lAccuracyBoost"):
                 raised.setdefault(group, {})[key] = stop
     # The combined fallback raises the remaining controls at the same
     # postprocessing angular level. The isolated trial above varies angle.
@@ -1891,8 +1917,10 @@ def _measure(
             *_local_keys(u=u),
             "lmax_nonlimber",
             "nonlimber_accuracyboost",
+            "adopt_limber_ss",
             "nonlimber_tolerance_gg",
             "nonlimber_tolerance_gs",
+            "nonlimber_tolerance_ss",
             "nonlimber_zmax",
             "nonlimber_lowrank_gg",
             "nonlimber_lowrank_rank",
@@ -2647,8 +2675,10 @@ def _main(
             *_local_keys(u=u),
             "lmax_nonlimber",
             "nonlimber_accuracyboost",
+            "adopt_limber_ss",
             "nonlimber_tolerance_gg",
             "nonlimber_tolerance_gs",
+            "nonlimber_tolerance_ss",
             "nonlimber_zmax",
             "nonlimber_lowrank_gg",
             "nonlimber_lowrank_rank",

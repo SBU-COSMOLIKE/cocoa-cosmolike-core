@@ -123,9 +123,9 @@ def format_number(value):
 
 def apply_setting(
     ci,  # the project's compiled interface
-    setting,  # {"cap", "gs_tol", "gg_tol"}
+    setting,  # {"cap", "gs_tol", "gg_tol", optionally "ss_tol"}
 ):
-    """Send one cap and one tolerance pair to cosmolike.
+    """Send one cap and the early-exit tolerances to cosmolike.
 
     The cap goes last on purpose: init_lmax_nonlimber draws a new table
     nonce (Ntable.random), so every cosmolike table rebuilds at the next
@@ -145,6 +145,10 @@ def apply_setting(
         gg_tol=setting["gg_tol"],
         gs_tol=setting["gs_tol"],
     )
+    if "ss_tol" in setting:
+        if not hasattr(ci, "init_nonlimber_tolerance_ss"):
+            raise ValueError("Active shear tolerance row needs the native shear setter")
+        ci.init_nonlimber_tolerance_ss(ss_tol=setting["ss_tol"])
     ci.init_lmax_nonlimber(lmax=setting["cap"])
 
 
@@ -170,7 +174,8 @@ def parse_selection(
     for item in text.split(","):
         # each item is "<key> <value>"; split() drops the spaces around it
         words = item.split()
-        if 2 != len(words) or words[0] not in SHIPPED_KEYS or words[0] in values:
+        allowed = set(SHIPPED_KEYS) | {"nonlimber_tolerance_ss"}
+        if 2 != len(words) or words[0] not in allowed or words[0] in values:
             raise ValueError(
                 f"cannot read the setting {text!r}: one '<key> <value>' item "
                 f"per key of {SHIPPED_KEYS} is required")
@@ -178,7 +183,8 @@ def parse_selection(
             values[words[0]] = int(words[1])
         else:
             values[words[0]] = float(words[1])
-    if len(values) != len(SHIPPED_KEYS):
+    required = set(SHIPPED_KEYS) - {"nonlimber_tolerance_ss"}
+    if not required.issubset(values):
         raise ValueError(f"the setting {text!r} lacks a key of {SHIPPED_KEYS}")
     return values
 
@@ -217,11 +223,14 @@ def example_setting(shipped):
     Returns:
       dict {"cap", "gg_tol", "gs_tol"}, the form of build_settings.
     """
-    return {
+    setting = {
         "cap": shipped["lmax_nonlimber"],
         "gg_tol": shipped["nonlimber_tolerance_gg"],
         "gs_tol": shipped["nonlimber_tolerance_gs"],
     }
+    if "nonlimber_tolerance_ss" in shipped:
+        setting["ss_tol"] = shipped["nonlimber_tolerance_ss"]
+    return setting
 
 
 def scan_local_points(
@@ -337,6 +346,8 @@ def build_settings(
     *,
     SCAN_SETTINGS,  # candidate grid
     REFERENCE_CAP,  # reference multipole limit
+    shear_active=False,  # retained real-space ss with FKEM selected
+    ss_tolerances=(),  # additional shear-only early-exit choices
 ):
     """List the scanned settings, the reference included.
 
@@ -354,14 +365,32 @@ def build_settings(
             f"projection space {space!r} is unsupported; use 'real' or 'fourier'"
         )
     settings = []
-    for cap, gg_tol, gs_tol in SCAN_SETTINGS:
-        if space == "real" or (gg_tol == 0.0 and gs_tol == 0.0):
-            settings.append({"cap": cap, "gg_tol": gg_tol, "gs_tol": gs_tol})
+    for row in SCAN_SETTINGS:
+        if len(row) not in (3, 4):
+            raise ValueError(f"scan row {row!r} needs cap, gg, gs and optional ss tolerance")
+        cap, gg_tol, gs_tol = row[:3]
+        if space == "real" or (gg_tol == 0.0 and gs_tol == 0.0
+                               and (len(row) == 3 or row[3] == 0.0)):
+            setting = {"cap": cap, "gg_tol": gg_tol, "gs_tol": gs_tol}
+            if space == "real" and shear_active:
+                setting["ss_tol"] = float(row[3]) if len(row) == 4 else 0.0
+            if setting not in settings:
+                settings.append(setting)
     reference = {"cap": REFERENCE_CAP, "gg_tol": 0.0, "gs_tol": 0.0}
+    if space == "real" and shear_active:
+        reference["ss_tol"] = 0.0
+        cap = min(row[0] for row in SCAN_SETTINGS if row[1] == row[2] == 0.0)
+        for value in ss_tolerances:
+            value = float(value)
+            if not np.isfinite(value) or value <= 0.0:
+                raise ValueError(f"shear tolerance candidate {value} must be finite and positive")
+            setting = {"cap": cap, "gg_tol": 0.0, "gs_tol": 0.0, "ss_tol": value}
+            if setting not in settings:
+                settings.append(setting)
     return settings, settings.index(reference)
 
 
-def scan_point(
+def _scan_point_impl(
     model,  # the Cobaya model of the example
     ci,  # the project's compiled interface
     read_vector,  # zero-argument function returning the masked theory vector
@@ -491,6 +520,14 @@ def scan_point(
     return deltas, seconds, reference
 
 
+def scan_point(**kwargs):
+    """Evaluate one row and restore production controls even on failure."""
+    try:
+        return _scan_point_impl(**kwargs)
+    finally:
+        apply_setting(ci=kwargs["ci"], setting=kwargs["production"])
+
+
 def reference_stability(
     settings,  # the list of build_settings
     deltas,  # (n_points, n_settings) delta chi2 against the reference
@@ -518,6 +555,8 @@ def reference_stability(
     # The zero-tolerance high-cap row measures whether the reference itself has
     # stabilized.
     row = {"cap": STABILITY_CAP, "gg_tol": 0.0, "gs_tol": 0.0}
+    if any("ss_tol" in setting for setting in settings):
+        row["ss_tol"] = 0.0
     if row not in settings:
         raise ValueError(
             f"the scan has no row (cap {STABILITY_CAP}, both exits off); "
@@ -586,7 +625,9 @@ def eligible_positions(
         setting = settings[index]
         if (setting["cap"] >= example["cap"]
                 and setting["gg_tol"] <= example["gg_tol"]
-                and setting["gs_tol"] <= example["gs_tol"]):
+                and setting["gs_tol"] <= example["gs_tol"]
+                and ("ss_tol" not in setting or setting["ss_tol"]
+                     <= example.get("ss_tol", 0.0))):
             eligible.append(index)
     if 0 == len(eligible):
         raise ValueError(
@@ -643,6 +684,8 @@ def selection_order(settings):
             zeros += 1
         if 0.0 == setting["gs_tol"]:
             zeros += 1
+        if "ss_tol" in setting and 0.0 == setting["ss_tol"]:
+            zeros += 1
         # the position goes last: it only separates two identical rows, so
         # it never changes the order the four cost entries give
         key = (
@@ -650,6 +693,7 @@ def selection_order(settings):
             setting["cap"],
             -setting["gg_tol"],
             -setting["gs_tol"],
+            -setting.get("ss_tol", 0.0),
             index,
         )
         keys.append(key)
@@ -767,7 +811,9 @@ def choose_setting(
             f"at every one of the {n_points} points; selected the {statistic}, at "
             f"lmax_nonlimber {setting['cap']}, nonlimber_tolerance_gs "
             f"{setting['gs_tol']:g}, nonlimber_tolerance_gg "
-            f"{setting['gg_tol']:g}",
+            f"{setting['gg_tol']:g}" +
+            (f", nonlimber_tolerance_ss {setting['ss_tol']:g}"
+             if "ss_tol" in setting else ""),
         )
         warning.append(
             f"WARNING: points with delta chi2 >= {DELTA_CHI2_LIMIT} at the "
@@ -1071,14 +1117,15 @@ def scan_local_points_joint(
 def compared_keys(
     space,  # "real" or "fourier"
     likelihood_values,  # the recorded likelihood settings
+    active_probes=None,  # measured blocks, if the layout is known
 ):
     """Return the shipped keys whose value reaches the data vector.
 
     Arguments:
       space             = "real" or "fourier".
       likelihood_values = the recorded likelihood settings; their
-                          adopt_limber_gg and adopt_limber_gs say which
-                          tolerance is in use.
+                          projection switches say which tolerances are in use.
+      active_probes     = measured blocks, when the layout is known.
 
     Returns:
       (keys, notes): the SHIPPED_KEYS the check compares, and one sentence
@@ -1105,6 +1152,14 @@ def compared_keys(
         notes.append(
             "nonlimber_tolerance_gg is not compared: w(theta) is Limber "
             "(adopt_limber_gg 1), so it does not reach the data vector")
+    if active_probes is not None and "ss" not in active_probes:
+        notes.append("nonlimber_tolerance_ss is not compared: no shear block is measured")
+    elif 0 == int(likelihood_values.get("adopt_limber_ss", 1)):
+        keys.append("nonlimber_tolerance_ss")
+    else:
+        notes.append(
+            "nonlimber_tolerance_ss is not compared: cosmic shear is Limber "
+            "(adopt_limber_ss 1), so it does not reach the data vector")
     return keys, notes
 
 
@@ -1601,10 +1656,12 @@ MCMC_KEYS = (
     "lmax_nonlimber",
     "nonlimber_tolerance_gg",
     "nonlimber_tolerance_gs",
+    "nonlimber_tolerance_ss",
     "nonlimber_accuracyboost",
     "nonlimber_lowrank_gg",
     "adopt_limber_gg",
     "adopt_limber_gs",
+    "adopt_limber_ss",
 )
 # The reference refines the level and the cap together: level 7 lies far
 # above every MCMC level of the projects (0 or 1), and cap 400 above every
@@ -1637,6 +1694,7 @@ SHIPPED_KEYS = (
     "lmax_nonlimber",
     "nonlimber_tolerance_gs",
     "nonlimber_tolerance_gg",
+    "nonlimber_tolerance_ss",
 )
 
 # The rows of the joint table: (score name, setting a, setting b), with
@@ -1728,11 +1786,12 @@ class JointRefinement:
 # and outside a run the committed baseline copy. A missing copy is an error.
 
 
-def selected_split(native):
+def selected_split(native, active_probes=None):
     """Return the optical blocks whose selected projection uses the cap.
 
     Arguments:
       native = resolved likelihood controls from the selected working YAML.
+      active_probes = measured blocks; None considers all optical blocks.
 
     Returns:
       Tuple of active non-Limber blocks in vector order.
@@ -1743,16 +1802,19 @@ def selected_split(native):
     """
     split = []
     for block, key in (
+        ("ss", "adopt_limber_ss"),
         ("gs", "adopt_limber_gs"),
         ("gg", "adopt_limber_gg"),
     ):
-        flag = native[key]
+        if active_probes is not None and block not in active_probes:
+            continue
+        flag = native.get(key, 1) if block == "ss" else native[key]
         if flag not in (0, 1):
             raise ValueError(f"{key}={flag!r} must be 0 or 1")
         if 0 == flag:
             split.append(block)
     if not split:
-        raise ValueError("gg and gs are both Limber; no non-Limber cap is active")
+        raise ValueError("gg, gs and ss use Limber; no non-Limber cap is active")
     return tuple(split)
 
 
@@ -2050,9 +2112,11 @@ def check_record(
     refine_svd = getattr(study, "refine_svd_cap", False)
     evaluated = resolve_settings(
         mcmc=controls, adaptive_caps=adaptive, refine_svd_cap=refine_svd,
+        active_probes=getattr(study, "blocks", None),
     )
     names = setting_names(
         mcmc=controls, adaptive_caps=adaptive, refine_svd_cap=refine_svd,
+        active_probes=getattr(study, "blocks", None),
     )
     settings = record["settings"]
     if settings["likelihood_read_back"] != controls:
@@ -2321,12 +2385,13 @@ def edge_points_text():
 # ---- the settings ------------------------------------------------------------
 
 
-def effective_nonlimber_cap(mcmc, *, refine_svd_cap=False):
+def effective_nonlimber_cap(mcmc, *, refine_svd_cap=False, active_probes=None):
     """Return the cap used by the selected clustering projection.
 
     Arguments:
       mcmc           = resolved likelihood controls, including the projection flag.
       refine_svd_cap = whether this study also refines SVD clustering.
+      active_probes  = measured blocks; None considers all optical blocks.
 
     Returns:
       The FKEM or SVD clustering transition multipole.
@@ -2334,23 +2399,31 @@ def effective_nonlimber_cap(mcmc, *, refine_svd_cap=False):
     cap = int(mcmc["lmax_nonlimber"])
     if not refine_svd_cap:
         return cap
+    if active_probes is not None and "gg" not in active_probes:
+        return cap
     if 1 == int(mcmc["adopt_limber_gg"]):
         return cap
     if 1 == int(mcmc["nonlimber_lowrank_gg"]):
         lowrank_cap = int(mcmc["nonlimber_lowrank_lmax"])
-        if 0 == int(mcmc["adopt_limber_gs"]):
+        gs_active = (active_probes is None or "gs" in active_probes) and 0 == int(
+            mcmc["adopt_limber_gs"])
+        ss_active = (active_probes is None or "ss" in active_probes) and 0 == int(
+            mcmc.get("adopt_limber_ss", 1))
+        if gs_active or ss_active:
             return max(cap, lowrank_cap)
         return lowrank_cap
     return cap
 
 
-def joint_cap_plan(mcmc, *, adaptive_caps=False, refine_svd_cap=False):
+def joint_cap_plan(mcmc, *, adaptive_caps=False, refine_svd_cap=False,
+                   active_probes=None):
     """Choose a strict cap ladder above the selected active projection.
 
     Arguments:
-      mcmc           = resolved MCMC controls, including both Limber flags.
+      mcmc           = resolved MCMC controls, including the Limber flags.
       adaptive_caps  = allow the 800 reference when the selected cap reaches 400.
       refine_svd_cap = include SVD clustering's cap in the plan.
+      active_probes  = measured blocks; None considers all optical blocks.
 
     Returns:
       (reference cap, three increasing detail caps).
@@ -2359,12 +2432,18 @@ def joint_cap_plan(mcmc, *, adaptive_caps=False, refine_svd_cap=False):
       ValueError when no non-Limber block is active or the selected cap
       reaches the supported 800-multipole reference.
     """
+    active = ("ss", "gs", "gg") if active_probes is None else tuple(
+        probe for probe in ("ss", "gs", "gg") if probe in active_probes)
+    if not active or all(1 == int(mcmc.get(f"adopt_limber_{probe}",
+                                      1 if probe == "ss" else 0))
+                         for probe in active):
+        raise ValueError("gg, gs and ss use Limber; a non-Limber cap has no effect")
+    cap = effective_nonlimber_cap(mcmc=mcmc, refine_svd_cap=refine_svd_cap,
+                                  active_probes=active)
     if not adaptive_caps:
+        if cap >= REFERENCE_CAP:
+            raise ValueError(f"selected non-Limber cap {cap} needs a higher reference")
         return REFERENCE_CAP, DETAIL_CAPS
-    if (1 == int(mcmc["adopt_limber_gg"])
-            and 1 == int(mcmc["adopt_limber_gs"])):
-        raise ValueError("gg and gs both use Limber; a non-Limber cap has no effect")
-    cap = effective_nonlimber_cap(mcmc=mcmc, refine_svd_cap=refine_svd_cap)
     if cap < REFERENCE_CAP:
         return REFERENCE_CAP, DETAIL_CAPS
     if cap < ADAPTIVE_REFERENCE_CAP:
@@ -2375,7 +2454,8 @@ def joint_cap_plan(mcmc, *, adaptive_caps=False, refine_svd_cap=False):
     )
 
 
-def setting_names(mcmc, *, adaptive_caps=False, refine_svd_cap=False):
+def setting_names(mcmc, *, adaptive_caps=False, refine_svd_cap=False,
+                  active_probes=None):
     """Return the names of the evaluated settings, by role.
 
     The names give the vector keys of the npz (row<N>_<name>): bB_cL is
@@ -2391,9 +2471,11 @@ def setting_names(mcmc, *, adaptive_caps=False, refine_svd_cap=False):
       {role: name} with roles "candidate", "reference", "level7_mcmc_cap",
       "mcmc_level_reference_cap".
     """
-    cap = effective_nonlimber_cap(mcmc=mcmc, refine_svd_cap=refine_svd_cap)
+    cap = effective_nonlimber_cap(mcmc=mcmc, refine_svd_cap=refine_svd_cap,
+                                  active_probes=active_probes)
     reference_cap, unused_detail_caps = joint_cap_plan(
         mcmc=mcmc, adaptive_caps=adaptive_caps, refine_svd_cap=refine_svd_cap,
+        active_probes=active_probes,
     )
     return {
         "candidate": f"b1_c{cap}",
@@ -2403,7 +2485,8 @@ def setting_names(mcmc, *, adaptive_caps=False, refine_svd_cap=False):
     }
 
 
-def resolve_settings(mcmc, *, adaptive_caps=False, refine_svd_cap=False):
+def resolve_settings(mcmc, *, adaptive_caps=False, refine_svd_cap=False,
+                     active_probes=None):
     """Build every evaluated setting from the read-back MCMC values.
 
     The settings, in order: the MCMC setting (the candidate); the caps of
@@ -2427,12 +2510,15 @@ def resolve_settings(mcmc, *, adaptive_caps=False, refine_svd_cap=False):
 
     # Use the read-back MCMC controls as the baseline for every comparison.
     level = int(mcmc["integration_accuracy"])
-    cap = effective_nonlimber_cap(mcmc=mcmc, refine_svd_cap=refine_svd_cap)
+    cap = effective_nonlimber_cap(mcmc=mcmc, refine_svd_cap=refine_svd_cap,
+                                  active_probes=active_probes)
     reference_cap, detail_caps = joint_cap_plan(
         mcmc=mcmc, adaptive_caps=adaptive_caps, refine_svd_cap=refine_svd_cap,
+        active_probes=active_probes,
     )
     gg_tol = float(mcmc["nonlimber_tolerance_gg"])
     gs_tol = float(mcmc["nonlimber_tolerance_gs"])
+    ss_tol = float(mcmc["nonlimber_tolerance_ss"]) if "nonlimber_tolerance_ss" in mcmc else None
     boost = float(mcmc["nonlimber_accuracyboost"])
 
     # The detail cap list must match the names used by the saved scan records.
@@ -2500,10 +2586,15 @@ def resolve_settings(mcmc, *, adaptive_caps=False, refine_svd_cap=False):
             else:
                 setting["gg_cap"] = setting["cap"]
                 setting["gs_cap"] = setting["cap"]
+    if ss_tol is not None:
+        selected = {f"b1_c{cap}", f"l{REFERENCE_LEVEL}_b1_c{cap}"}
+        for name, setting in settings.items():
+            setting["ss_tol"] = ss_tol if name in selected else 0.0
     return settings
 
 
-def detail_pairs(mcmc, *, adaptive_caps=False, refine_svd_cap=False):
+def detail_pairs(mcmc, *, adaptive_caps=False, refine_svd_cap=False,
+                 active_probes=None):
     """Return the pairs of the detail rows, all at the MCMC level.
 
     The MCMC setting against each higher cap, consecutive higher caps,
@@ -2520,9 +2611,11 @@ def detail_pairs(mcmc, *, adaptive_caps=False, refine_svd_cap=False):
     """
     # Detail pairs isolate cap changes from radial-grid changes while retaining the
     # production anchor.
-    cap = effective_nonlimber_cap(mcmc=mcmc, refine_svd_cap=refine_svd_cap)
+    cap = effective_nonlimber_cap(mcmc=mcmc, refine_svd_cap=refine_svd_cap,
+                                  active_probes=active_probes)
     unused_reference_cap, caps = joint_cap_plan(
         mcmc=mcmc, adaptive_caps=adaptive_caps, refine_svd_cap=refine_svd_cap,
+        active_probes=active_probes,
     )
     first, middle, last = caps
     return (
@@ -2539,7 +2632,8 @@ def detail_pairs(mcmc, *, adaptive_caps=False, refine_svd_cap=False):
     )
 
 
-def stored_names(mcmc, *, adaptive_caps=False, refine_svd_cap=False):
+def stored_names(mcmc, *, adaptive_caps=False, refine_svd_cap=False,
+                 active_probes=None):
     """Return the settings kept in the reference store: the two at level 7.
 
     Arguments:
@@ -2552,6 +2646,7 @@ def stored_names(mcmc, *, adaptive_caps=False, refine_svd_cap=False):
     """
     names = setting_names(
         mcmc=mcmc, adaptive_caps=adaptive_caps, refine_svd_cap=refine_svd_cap,
+        active_probes=active_probes,
     )
     return (names["level7_mcmc_cap"], names["reference"])
 
@@ -2599,6 +2694,8 @@ def apply_joint_setting(
         gg_tol=setting["gg_tol"],
         gs_tol=setting["gs_tol"],
     )
+    if "ss_tol" in setting:
+        ci.init_nonlimber_tolerance_ss(ss_tol=setting["ss_tol"])
     ci.init_lmax_nonlimber(lmax=setting.get("gs_cap", setting["cap"]))
     if "gg_cap" in setting:
         ci.init_lowrank_nonlimber_gg(
@@ -2941,6 +3038,8 @@ def reference_key(
         block["nonlimber_lowrank_lmax"] = setting["gg_cap"]
     block["nonlimber_tolerance_gg"] = setting["gg_tol"]
     block["nonlimber_tolerance_gs"] = setting["gs_tol"]
+    if "ss_tol" in setting:
+        block["nonlimber_tolerance_ss"] = setting["ss_tol"]
     block["nonlimber_accuracyboost"] = setting["boost"]
     physics = reference_store.physics_digest(
         info=resolved,
@@ -3875,21 +3974,25 @@ def main(
             mcmc=recorded,
             adaptive_caps=study.adaptive_caps,
             refine_svd_cap=study.refine_svd_cap,
+            active_probes=study.blocks,
         )
         names = setting_names(
             mcmc=recorded,
             adaptive_caps=study.adaptive_caps,
             refine_svd_cap=study.refine_svd_cap,
+            active_probes=study.blocks,
         )
         pairs = detail_pairs(
             mcmc=recorded,
             adaptive_caps=study.adaptive_caps,
             refine_svd_cap=study.refine_svd_cap,
+            active_probes=study.blocks,
         )
         stored_settings = stored_names(
             mcmc=recorded,
             adaptive_caps=study.adaptive_caps,
             refine_svd_cap=study.refine_svd_cap,
+            active_probes=study.blocks,
         )
         (
             ci,

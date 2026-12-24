@@ -564,6 +564,8 @@ def inputs(
     camb.update(camb_controls)
     options["nonlimber_tolerance_gg"] = 0.0
     options["nonlimber_tolerance_gs"] = 0.0
+    if "nonlimber_tolerance_ss" in options:
+        options["nonlimber_tolerance_ss"] = 0.0
     if (options["accuracyboost"] < ordinary_boost
             or options["integration_accuracy"] < ordinary_integration
             or options["nonlimber_accuracyboost"] < ordinary_radial
@@ -629,6 +631,10 @@ def instantiate(
         early_exit = tuple(native.get_nonlimber_tolerance())
         if early_exit != (0.0, 0.0):
             raise ValueError(f"Native derivative early exits must be zero; got {early_exit}.")
+        shear_exit = (float(native.get_nonlimber_tolerance_ss())
+                      if hasattr(native, "get_nonlimber_tolerance_ss") else None)
+        if shear_exit is not None and shear_exit != 0.0:
+            raise ValueError(f"Native shear derivative early exit must be zero; got {shear_exit}.")
         # Copy native buffers before another call can replace their backing storage.
         cluster = bool(getattr(likelihood, "has_clusters", False))
         if cluster:
@@ -662,6 +668,8 @@ def instantiate(
             "native_layout": "cluster" if cluster else "optical_3x2pt",
             "requested_openmp": int(os.environ["OMP_NUM_THREADS"]),
         }
+        if shear_exit is not None:
+            readback["native_early_exit_ss"] = shear_exit
         return model, likelihood, precision, mask, readback
     except Exception:
         model.close()
@@ -2452,6 +2460,7 @@ def _derivative_inputs(project):
     native = model["likelihood"][key]
     camb = model["theory"]["camb"]["extra_args"]
     if (native["nonlimber_tolerance_gg"] != 0 or native["nonlimber_tolerance_gs"] != 0
+            or native.get("nonlimber_tolerance_ss", 0.0) != 0.0
             or camb["nnu"] != 3.046 or camb["standard_neutrino_neff"] != 3.046
             or camb["halofit_version"] != "mead2020"):
         raise ValueError("Fisher inputs changed the neutrino, nonlinear or early-exit settings")
@@ -2505,6 +2514,9 @@ def _derivatives(
         from .projection_suites import _check_native_threads
 
         _check_native_threads(ci=ci, expected=int(os.environ["OMP_NUM_THREADS"]))
+        if (hasattr(ci, "get_nonlimber_tolerance_ss")
+                and float(ci.get_nonlimber_tolerance_ss()) != 0.0):
+            raise ValueError("Shear early exit must be zero before derivative stencils")
 
         # Confirm CAMB applied the requested boost, transfer sampling, neutrino and
         # nonlinear controls.
@@ -2540,25 +2552,42 @@ def _derivatives(
 
         # Compute one full Jacobian; later covariance trials reuse these identical
         # derivatives.
-        compute_matter_emulator_fisher(
-            model=model,
-            likelihood=like,
-            center=center,
-            precision=precision,
-            params=model.info()["params"],
-            parameters=list(center) if "survey_case" in covariance else None,
-            output=directory,
-            steps=steps,
-            amplitude_bias_cuts=declared_amplitude_bias_cuts(model_input.get("prior")),
-            mpi_comm=comm,
-            sample=False,
-            single_step=True,
-        )
+        production_ss = (float(getattr(like, "nonlimber_tolerance_ss", 0.0))
+                         if hasattr(ci, "get_nonlimber_tolerance_ss") else None)
+        with fisher_helpers.nonlimber_derivative_mode(
+            interface=ci,
+            production_gg=float(getattr(like, "nonlimber_tolerance_gg", 0.0)),
+            production_gs=float(getattr(like, "nonlimber_tolerance_gs", 0.0)),
+            production_ss=production_ss,
+        ):
+            if (hasattr(ci, "get_nonlimber_tolerance_ss")
+                    and float(ci.get_nonlimber_tolerance_ss()) != 0.0):
+                raise ValueError("Shear early exit is active before derivative stencils")
+            compute_matter_emulator_fisher(
+                model=model,
+                likelihood=like,
+                center=center,
+                precision=precision,
+                params=model.info()["params"],
+                parameters=list(center) if "survey_case" in covariance else None,
+                output=directory,
+                steps=steps,
+                amplitude_bias_cuts=declared_amplitude_bias_cuts(model_input.get("prior")),
+                mpi_comm=comm,
+                sample=False,
+                single_step=True,
+            )
+            if (hasattr(ci, "get_nonlimber_tolerance_ss")
+                    and float(ci.get_nonlimber_tolerance_ss()) != 0.0):
+                raise ValueError("Shear early exit changed during derivative stencils")
 
         # Early non-Limber exits must stay disabled throughout every finite-difference
         # evaluation.
         if tuple(ci.get_nonlimber_tolerance()) != (0., 0.):
             raise ValueError("Early exit changed during the derivative stencils")
+        if (hasattr(ci, "get_nonlimber_tolerance_ss")
+                and float(ci.get_nonlimber_tolerance_ss()) != 0.0):
+            raise ValueError("Shear early exit did not restore to zero after derivative stencils")
     finally:
         model.close()
 

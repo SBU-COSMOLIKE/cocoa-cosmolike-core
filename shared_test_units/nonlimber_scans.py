@@ -119,7 +119,9 @@ class RealSettingsScan:
         self.STABILITY_CAP = STABILITY_CAP
         self.REQUIRED_CAMB_PHYSICS = REQUIRED_CAMB_PHYSICS
         self.SHIPPED_KEYS = SHIPPED_KEYS
-        self.RECORDED_LIKELIHOOD_KEYS = RECORDED_LIKELIHOOD_KEYS
+        self.RECORDED_LIKELIHOOD_KEYS = tuple(dict.fromkeys((
+            *RECORDED_LIKELIHOOD_KEYS, "adopt_limber_ss", "nonlimber_tolerance_ss",
+        )))
         self.SCAN_OUTPUT = SCAN_OUTPUT
         self.RECORD_FILES = RECORD_FILES
         self.SELECTION_PREFIXES = SELECTION_PREFIXES
@@ -566,6 +568,9 @@ class RealSettingsScan:
         for key in self.SHIPPED_KEYS:
             if key in source:
                 values[key] = source[key]
+        if "nonlimber_tolerance_ss" in declared:
+            values["nonlimber_tolerance_ss"] = source.get(
+                "nonlimber_tolerance_ss", declared["nonlimber_tolerance_ss"])
         # the committed name of the yaml (a run's working copy is labelled as
         # its baseline yaml), so the record does not name a job folder;
         # realpath: stable_path resolves symbolic links
@@ -576,12 +581,45 @@ class RealSettingsScan:
         return values, self.project_relative(path) + " + " + source_label
 
 
-    def build_settings(self, space):
+    @staticmethod
+    def active_real_shear(like, ci, precision, space):
+        """Detect retained FKEM shear rows without activating masked galaxy subsets."""
+        if space != "real" or int(getattr(like, "adopt_limber_ss", 1)) != 0:
+            return False
+        sizes_method = ("compute_data_vector_cluster_sizes"
+                        if getattr(like, "has_clusters", False)
+                        else "compute_data_vector_3x2pt_real_sizes")
+        if not hasattr(ci, sizes_method):
+            raise ValueError(f"Cannot identify retained shear rows without {sizes_method}")
+        sizes = tuple(int(x) for x in getattr(ci, sizes_method)())
+        if not sizes or sum(sizes) != len(precision) or sizes[0] < 0:
+            raise ValueError(f"Native shear layout {sizes} differs from precision rows")
+        matrix = np.asarray(precision)
+        if matrix.ndim != 2 or matrix.shape[0] != matrix.shape[1]:
+            raise ValueError("Mask selection requires a square precision matrix")
+        retained = bool(np.any(matrix.diagonal()[:sizes[0]] > 0.0))
+        if retained and not hasattr(like, "nonlimber_tolerance_ss"):
+            raise ValueError("Active FKEM shear needs a declared production shear tolerance")
+        if retained and not (hasattr(ci, "init_nonlimber_tolerance_ss")
+                             and hasattr(ci, "get_nonlimber_tolerance_ss")):
+            raise ValueError("Active FKEM shear needs both native shear tolerance methods")
+        return retained
+
+
+    def build_settings(self, space, shear_active=False, production_ss=None):
         """Pair each multipole cap with the requested stopping tolerances."""
+        levels = ()
+        if space == "real" and shear_active:
+            levels = {float(production_ss)} if production_ss is not None else set()
+            levels.update(float(value) for row in self.SCAN_SETTINGS
+                          for value in row[1:3] if value > 0.0)
+            levels = tuple(sorted(value for value in levels if value > 0.0))
         return scan_helpers.build_settings(
             space=space,
             SCAN_SETTINGS=self.SCAN_SETTINGS,
             REFERENCE_CAP=self.REFERENCE_CAP,
+            shear_active=shear_active,
+            ss_tolerances=levels,
         )
 
 
@@ -623,6 +661,8 @@ class RealSettingsScan:
         block["lmax_nonlimber"] = self.REFERENCE_CAP
         block["nonlimber_tolerance_gg"] = self.REFERENCE_PAIR[1]
         block["nonlimber_tolerance_gs"] = self.REFERENCE_PAIR[0]
+        if "nonlimber_tolerance_ss" in block:
+            block["nonlimber_tolerance_ss"] = 0.0
         key = reference_store.reference_key(
             context=store,
             name=(f"nonlimber_settings_scan/{inputs['example']}/"
@@ -816,13 +856,17 @@ class RealSettingsScan:
         for line in header:
             lines.append("# " + line)
         lines.append("")
+        shear_rows = any("ss_tol" in setting for setting in settings)
+        shear_heading = "| tol ss " if shear_rows else ""
         lines.append(
-            "| cap | tol gs | tol gg | tol in use gg/gs "
+            "| cap | tol gs | tol gg " + shear_heading +
+            ("| tol in use gg/gs/ss " if shear_rows else "| tol in use gg/gs ") +
             "| held: max / median / >= 0.2 "
             "| drawn: max / median / >= 0.2 "
             "| all: max | time [ms] | passes | note |",
         )
-        lines.append("|---|---|---|---|---|---|---|---|---|---|")
+        lines.append("|---|---|---|" + ("---|" if shear_rows else "")
+                     + "---|---|---|---|---|---|")
 
         # Each row compares one cap and tolerance pair against the same reference.
         for index in range(len(settings)):
@@ -866,7 +910,7 @@ class RealSettingsScan:
             if in_use is None:
                 in_use_text = "-"
             else:
-                in_use_text = f"{in_use[index][0]:g}/{in_use[index][1]:g}"
+                in_use_text = "/".join(f"{value:g}" for value in in_use[index])
             notes = []
 
             # Mark ineligible and chosen settings without changing measured scores.
@@ -881,7 +925,9 @@ class RealSettingsScan:
                 passes = "yes"
             lines.append(
                 f"| {setting['cap']} | {setting['gs_tol']:g} | "
-                f"{setting['gg_tol']:g} | {in_use_text} | {held_text} | "
+                f"{setting['gg_tol']:g} | " +
+                (f"{setting['ss_tol']:g} | " if shear_rows else "") +
+                f"{in_use_text} | {held_text} | "
                 f"{drawn_text} | {format_number(all_stats[0])} | {time_text} | "
                 f"{passes} | {', '.join(notes)} |",
             )
@@ -1062,13 +1108,16 @@ class RealSettingsScan:
         shipped_text = []
         for key in self.SHIPPED_KEYS:
             shipped_text.append(f"{key} {shipped[key]}")
+        if "nonlimber_tolerance_ss" in shipped:
+            shipped_text.append(f"nonlimber_tolerance_ss {shipped['nonlimber_tolerance_ss']}")
         # the eligible settings in the order the selection walks them, written
         # in the order of a SCAN_SETTINGS row: (cap, gg tolerance, gs tolerance)
         order_text = []
         for index in selection["order"]:
             setting = settings[index]
             order_text.append(
-                f"({setting['cap']}, {setting['gg_tol']:g}, {setting['gs_tol']:g})",
+                f"({setting['cap']}, {setting['gg_tol']:g}, {setting['gs_tol']:g}" +
+                (f", {setting['ss_tol']:g}" if "ss_tol" in setting else "") + ")",
             )
         if "focused" == bank:
             purpose = [
@@ -1092,7 +1141,10 @@ class RealSettingsScan:
             ]
             eligible_text = (
                 f"eligible: cap >= {shipped_setting['cap']}, tol gg <= "
-                f"{shipped_setting['gg_tol']:g}, tol gs <= {shipped_setting['gs_tol']:g} "
+                f"{shipped_setting['gg_tol']:g}, tol gs <= {shipped_setting['gs_tol']:g}" +
+                (f", tol ss <= {shipped_setting['ss_tol']:g}"
+                 if "ss_tol" in settings[reference_index] and "ss_tol" in shipped_setting
+                 else "") + " "
                 "(at least as strict as the Lambda-CDM example)")
             chosen_label = "selected postprocessing setting"
         header = purpose + [
@@ -1112,8 +1164,9 @@ class RealSettingsScan:
             f"refresh, mean +- standard error over the {n_points} points; "
             "reported only, the selection does not read it",
             eligible_text,
-            "selection order of the eligible rows, cheapest first, as "
-            "(cap, tol gg, tol gs): " + ", ".join(order_text),
+            "selection order of the eligible rows, cheapest first, as " +
+            ("(cap, tol gg, tol gs, tol ss): " if "ss_tol" in settings[reference_index]
+             else "(cap, tol gg, tol gs): ") + ", ".join(order_text),
         ]
         # every CosmoLike and CAMB setting of the scanned configuration, class
         # defaults included, before the trial setters change the cap and the
@@ -1134,7 +1187,9 @@ class RealSettingsScan:
             f"{fallback} and warn",
             f"{chosen_label}: lmax_nonlimber "
             f"{chosen['cap']}, nonlimber_tolerance_gs {chosen['gs_tol']:g}, "
-            f"nonlimber_tolerance_gg {chosen['gg_tol']:g}",
+            f"nonlimber_tolerance_gg {chosen['gg_tol']:g}" +
+            (f", nonlimber_tolerance_ss {chosen['ss_tol']:g}"
+             if "ss_tol" in chosen else ""),
         ]
         # the warning of choose_setting (empty when a setting passes) goes into
         # the record right after the selected setting it explains
@@ -1416,6 +1471,8 @@ class RealSettingsScan:
             recorded = {}
             for key in self.RECORDED_LIKELIHOOD_KEYS:
                 if not hasattr(like, key):
+                    if key in ("adopt_limber_ss", "nonlimber_tolerance_ss"):
+                        continue
                     raise AttributeError(
                         f"the likelihood {inputs['likelihood']} has no {key}; "
                         f"declare it in {class_yaml}",
@@ -1426,6 +1483,8 @@ class RealSettingsScan:
                 "gs_tol": float(recorded["nonlimber_tolerance_gs"]),
                 "gg_tol": float(recorded["nonlimber_tolerance_gg"]),
             }
+            if "nonlimber_tolerance_ss" in recorded:
+                production["ss_tol"] = float(recorded["nonlimber_tolerance_ss"])
             (
                 ci,
                 read_vector,
@@ -1435,7 +1494,11 @@ class RealSettingsScan:
             (
                 settings,
                 reference_index,
-            ) = self.build_settings(space=space)
+            ) = self.build_settings(
+                space=space,
+                shear_active=self.active_real_shear(like, ci, precision, space),
+                production_ss=production.get("ss_tol"),
+            )
             # stop before the hours of scanning when no row could be chosen;
             # every MPI process raises here alike, so none waits in the gather
             eligible_positions(
@@ -1461,13 +1524,16 @@ class RealSettingsScan:
             in_use = None
             if "real" == space:
                 in_use = []
-                for setting in settings:
-                    apply_setting(
-                        ci=ci,
-                        setting=setting,
-                    )
-                    effective = ci.get_nonlimber_tolerance()
-                    in_use.append((float(effective[0]), float(effective[1])))
+                try:
+                    for setting in settings:
+                        apply_setting(ci=ci, setting=setting)
+                        effective = ci.get_nonlimber_tolerance()
+                        row = (float(effective[0]), float(effective[1]))
+                        if "ss_tol" in setting:
+                            row += (float(ci.get_nonlimber_tolerance_ss()),)
+                        in_use.append(row)
+                finally:
+                    apply_setting(ci=ci, setting=production)
 
             try:
                 local = self.scan_local_points(
@@ -1581,9 +1647,11 @@ REFERENCE_RECORDED_KEYS = (
     "nonlimber_lowrank_gg",
     "adopt_limber_gg",
     "adopt_limber_gs",
+    "adopt_limber_ss",
     "lmax_nonlimber",
     "nonlimber_tolerance_gg",
     "nonlimber_tolerance_gs",
+    "nonlimber_tolerance_ss",
     "nonlimber_zmax",
     "lmax",
 )
@@ -1811,6 +1879,10 @@ class ReferenceConvergence:
             gg_tol=0.0,
             gs_tol=0.0,
         )
+        if hasattr(ci, "init_nonlimber_tolerance_ss"):
+            ci.init_nonlimber_tolerance_ss(ss_tol=0.0)
+            if ci.get_nonlimber_tolerance_ss() != 0.0:
+                raise AssertionError("Reference cell retained a shear early exit")
         ci.init_nonlimber_accuracy_boost(nonlimber_boost=cell[1])
         ci.init_lmax_nonlimber(lmax=cell[0])
 
@@ -1833,6 +1905,8 @@ class ReferenceConvergence:
             gg_tol=production["gg_tol"],
             gs_tol=production["gs_tol"],
         )
+        if "ss_tol" in production and hasattr(ci, "init_nonlimber_tolerance_ss"):
+            ci.init_nonlimber_tolerance_ss(ss_tol=production["ss_tol"])
         ci.init_nonlimber_accuracy_boost(nonlimber_boost=production["boost"])
         ci.init_lmax_nonlimber(lmax=production["cap"])
 
@@ -1869,6 +1943,7 @@ class ReferenceConvergence:
     def check_tolerances(self,
         ci,  # the project's compiled interface
         cells,  # list of (cap, boost)
+        production=None,  # restore these controls after the readback sweep
     ):
         """Read back the early-exit tolerances in use at every cell.
 
@@ -1885,18 +1960,22 @@ class ReferenceConvergence:
         Raises:
           AssertionError naming the cell whose tolerances are not 0.
         """
-        for cell in cells:
-            self.apply_cell(
-                ci=ci,
-                cell=cell,
-            )
-            gg_tol, gs_tol = ci.get_nonlimber_tolerance()
-            if 0.0 != float(gg_tol) or 0.0 != float(gs_tol):
-                raise AssertionError(
-                    f"{self.cell_text(cell)}: tolerances in use (gg, gs) = ({gg_tol}, "
-                    f"{gs_tol}), required (0, 0)",
-                )
-        return "early-exit tolerances in use (gg, gs) = (0, 0) at every cell, read back"
+        try:
+            for cell in cells:
+                self.apply_cell(ci=ci, cell=cell)
+                gg_tol, gs_tol = ci.get_nonlimber_tolerance()
+                if 0.0 != float(gg_tol) or 0.0 != float(gs_tol):
+                    raise AssertionError(
+                        f"{self.cell_text(cell)}: tolerances in use (gg, gs) = "
+                        f"({gg_tol}, {gs_tol}), required (0, 0)",
+                    )
+                if (hasattr(ci, "get_nonlimber_tolerance_ss")
+                        and float(ci.get_nonlimber_tolerance_ss()) != 0.0):
+                    raise AssertionError(f"{self.cell_text(cell)}: shear early exit stayed on")
+        finally:
+            if production is not None:
+                self.apply_production(ci=ci, production=production)
+        return "early-exit tolerances in use (gg, gs, ss when exposed) = 0 at every cell, read back"
 
 
     def check_leftover_state(self,
@@ -1993,7 +2072,7 @@ class ReferenceConvergence:
         camb_physics["N_eff applied"] = round(neff, 6)
 
 
-    def scan_point(self,
+    def _scan_point_impl(self,
         model,  # the Cobaya model of the example
         ci,  # the project's compiled interface
         read_vector,  # zero-argument function returning the masked theory vector
@@ -2084,6 +2163,16 @@ class ReferenceConvergence:
         return vectors, seconds, abba
 
 
+    def scan_point(self, model, ci, read_vector, point, cells, production,
+            threads, first, stored):
+        """Restore the likelihood's controls after any failed reference cell."""
+        try:
+            return self._scan_point_impl(model, ci, read_vector, point,
+                cells, production, threads, first, stored)
+        finally:
+            self.apply_production(ci=ci, production=production)
+
+
     def delta_chi2(self,
         first,  # float64 (n_data,)
         second,  # float64 (n_data,)
@@ -2138,6 +2227,8 @@ class ReferenceConvergence:
         block["nonlimber_accuracyboost"] = cell[1]
         block["nonlimber_tolerance_gg"] = 0.0
         block["nonlimber_tolerance_gs"] = 0.0
+        if "nonlimber_tolerance_ss" in block:
+            block["nonlimber_tolerance_ss"] = 0.0
         setting = {
             "likelihood": block,
             "camb": resolved["theory"]["camb"]["extra_args"],
@@ -2495,7 +2586,7 @@ class ReferenceConvergence:
             print(f"  {self.cell_text(cell)}: {1000.0 * np.nanmean(times):.1f}", flush=True)
 
 
-    def dry_run(self,
+    def _dry_run_impl(self,
         model,  # the Cobaya model of the example
         ci,  # the project's compiled interface
         read_vector,  # zero-argument function returning the masked theory vector
@@ -2599,6 +2690,16 @@ class ReferenceConvergence:
         print(f"peak resident memory of this process: {self.peak_memory_gb():.2f} GB "
               "(the corner sets it; each MPI process needs about as much)", flush=True)
         print("dry run: nothing written", flush=True)
+
+
+    def dry_run(self, model, ci, read_vector, point, cells, production,
+            threads, camb_physics, n_selected):
+        """Restore the likelihood's controls after a failed dry-run cell."""
+        try:
+            return self._dry_run_impl(model, ci, read_vector, point, cells,
+                production, threads, camb_physics, n_selected)
+        finally:
+            self.apply_production(ci=ci, production=production)
 
 
     def main(self):
@@ -2733,6 +2834,7 @@ class ReferenceConvergence:
                 "boost": float(recorded["nonlimber_accuracyboost"]),
                 "gg_tol": float(recorded["nonlimber_tolerance_gg"]),
                 "gs_tol": float(recorded["nonlimber_tolerance_gs"]),
+                "ss_tol": float(recorded["nonlimber_tolerance_ss"]),
             }
             # the settings scan's reference: cap REFERENCE_CAP at the example's
             # own boost (it scans only the cap and the tolerances)
@@ -2765,6 +2867,7 @@ class ReferenceConvergence:
             tolerance_line = self.check_tolerances(
                 ci=ci,
                 cells=cells,
+                production=production,
             )
             cell_list = []
             for cell in cells:
@@ -2911,9 +3014,11 @@ BOOST_RECORDED_KEYS = (
     "nonlimber_lowrank_gg",
     "adopt_limber_gg",
     "adopt_limber_gs",
+    "adopt_limber_ss",
     "lmax_nonlimber",
     "nonlimber_tolerance_gg",
     "nonlimber_tolerance_gs",
+    "nonlimber_tolerance_ss",
     "nonlimber_zmax",
 )
 BOOST_RECORD_NAMES = {
@@ -2946,6 +3051,25 @@ class BoostScan:
         self.project_name = project_name
         self.source_file = source_file
         self.module_doc = module_doc
+
+    @staticmethod
+    def zero_exits(ci, production_tolerances):
+        """Hold every available non-Limber exit at zero and restore its base."""
+        from contextlib import nullcontext
+        from cosmolike_notebook_utils.fisher import nonlimber_derivative_mode
+
+        # Legacy callers without early-exit controls vary only the boost.
+        # A live interface must supply its unscaled production settings.
+        if production_tolerances is None:
+            if hasattr(ci, "get_nonlimber_tolerance_ss"):
+                raise ValueError("Supply the production early-exit tolerances")
+            return nullcontext()
+        return nonlimber_derivative_mode(
+            interface=ci,
+            production_gg=production_tolerances["gg_tol"],
+            production_gs=production_tolerances["gs_tol"],
+            production_ss=production_tolerances.get("ss_tol"),
+        )
 
     def vector_at(self,
         ci,  # the project's compiled interface
@@ -3013,7 +3137,7 @@ class BoostScan:
                 f"identical bit for bit; boost {REFERENCE:g} differs from them")
 
 
-    def scan_point(self,
+    def _scan_point_impl(self,
         model,  # the Cobaya model of the example
         ci,  # the project's compiled interface
         read_vector,  # zero-argument function returning the masked theory vector
@@ -3103,6 +3227,13 @@ class BoostScan:
         finally:
             if not restored:
                 ci.init_nonlimber_accuracy_boost(nonlimber_boost=production)
+
+    def scan_point(self, model, ci, read_vector, point, boosts, production,
+            rotation, threads, first, stored, production_tolerances=None):
+        """Compare boosts with fixed exits and restore production on failure."""
+        with self.zero_exits(ci, production_tolerances):
+            return self._scan_point_impl(model, ci, read_vector, point,
+                boosts, production, rotation, threads, first, stored)
 
 
     def select_boost(self,
@@ -3233,6 +3364,10 @@ class BoostScan:
         resolved = update_info(deepcopy(inputs["info"]))
         block = resolved["likelihood"][inputs["likelihood"]]
         block["nonlimber_accuracyboost"] = boost
+        block["nonlimber_tolerance_gg"] = 0.0
+        block["nonlimber_tolerance_gs"] = 0.0
+        if "nonlimber_tolerance_ss" in block:
+            block["nonlimber_tolerance_ss"] = 0.0
         setting = {
             "likelihood": block,
             "camb": resolved["theory"]["camb"]["extra_args"],
@@ -3520,7 +3655,7 @@ class BoostScan:
         return status
 
 
-    def dry_run(self,
+    def _dry_run_impl(self,
         model,  # the Cobaya model of the example
         ci,  # the project's compiled interface
         read_vector,  # zero-argument function returning the masked theory vector
@@ -3565,6 +3700,13 @@ class BoostScan:
             print("dry run: nothing written", flush=True)
         finally:
             ci.init_nonlimber_accuracy_boost(nonlimber_boost=production)
+
+    def dry_run(self, model, ci, read_vector, point, production,
+            production_tolerances=None):
+        """Time boosts with fixed exits and restore production on failure."""
+        with self.zero_exits(ci, production_tolerances):
+            return self._dry_run_impl(model, ci, read_vector, point,
+                production)
 
 
     def main(self):
@@ -3676,8 +3818,17 @@ class BoostScan:
             like = model.likelihood[inputs["likelihood"]]
             recorded = {}
             for key in BOOST_RECORDED_KEYS:
-                recorded[key] = getattr(like, key)
+                if hasattr(like, key):
+                    recorded[key] = getattr(like, key)
+                elif key not in ("adopt_limber_ss", "nonlimber_tolerance_ss"):
+                    raise AttributeError(f"{inputs['likelihood']} has no {key}")
             production = float(recorded["nonlimber_accuracyboost"])
+            production_tolerances = {
+                "gg_tol": float(recorded["nonlimber_tolerance_gg"]),
+                "gs_tol": float(recorded["nonlimber_tolerance_gs"]),
+            }
+            if "nonlimber_tolerance_ss" in recorded:
+                production_tolerances["ss_tol"] = float(recorded["nonlimber_tolerance_ss"])
             (
                 ci,
                 read_vector,
@@ -3698,10 +3849,16 @@ class BoostScan:
             # rows would differ in more than the radial grid
             tolerances = {}
             try:
-                for boost in list(CANDIDATES) + [REFERENCE, FINER]:
-                    ci.init_nonlimber_accuracy_boost(nonlimber_boost=boost)
-                    gg_tol, gs_tol = ci.get_nonlimber_tolerance()
-                    tolerances[boost] = (float(gg_tol), float(gs_tol))
+                with self.zero_exits(ci, production_tolerances):
+                    for boost in list(CANDIDATES) + [REFERENCE, FINER]:
+                        ci.init_nonlimber_accuracy_boost(nonlimber_boost=boost)
+                        gg_tol, gs_tol = ci.get_nonlimber_tolerance()
+                        row = (float(gg_tol), float(gs_tol))
+                        if "ss_tol" in production_tolerances:
+                            row += (float(ci.get_nonlimber_tolerance_ss()),)
+                        if any(value != 0.0 for value in row):
+                            raise AssertionError(f"Boost {boost:g} kept an early exit {row}")
+                        tolerances[boost] = row
             finally:
                 ci.init_nonlimber_accuracy_boost(nonlimber_boost=production)
             if 1 != len(set(tolerances.values())):
@@ -3709,7 +3866,8 @@ class BoostScan:
                     f"the tolerances in use change with the boost: {tolerances}; "
                     "the rows would not differ only in the radial grid",
                 )
-            tolerance_line = (f"early-exit tolerances in use (gg, gs) "
+            tolerance_line = (f"early-exit tolerances in use (gg, gs"
+                              f"{', ss' if 'ss_tol' in production_tolerances else ''}) "
                               f"{tolerances[REFERENCE]} at every boost, read back")
             print(f"plan: {args.bank} sample, {len(points)} points ({inputs['archive']}), "
                   f"{space} space, boosts {boosts}, {threads} OpenMP threads x "
@@ -3724,6 +3882,7 @@ class BoostScan:
                     read_vector=read_vector,
                     point=points[0],
                     production=production,
+                    production_tolerances=production_tolerances,
                 )
                 return 0
 
@@ -3749,6 +3908,7 @@ class BoostScan:
                         point=points[index],
                         boosts=boosts,
                         production=production,
+                        production_tolerances=production_tolerances,
                         rotation=index % len(boosts),
                         threads=threads,
                         first=(0 == len(local)),
@@ -3846,9 +4006,11 @@ LIMBER_RECORDED_KEYS = (
     "nonlimber_lowrank_gg",
     "adopt_limber_gg",
     "adopt_limber_gs",
+    "adopt_limber_ss",
     "lmax_nonlimber",
     "nonlimber_tolerance_gg",
     "nonlimber_tolerance_gs",
+    "nonlimber_tolerance_ss",
 )
 # The record of each sample, in --output-dir and in figures/.
 LIMBER_RECORD_NAMES = {
@@ -3860,6 +4022,30 @@ SELECTION_PREFIXES = {
     "focused": "# selected MCMC setting: ",
     "broad": "# selected postprocessing setting: ",
 }
+
+
+
+SHEAR_SWITCH = ("adopt_limber_ss", "cosmic shear")
+
+
+def limber_observables(probe):
+    """Select only spectra present in the prediction, in record order."""
+    from .survey_driver import BLOCKS
+
+    kind = probe.rsplit(".", 1)[-1]
+    extra = {
+        "shear": ("ss",), "3x2pt": ("ss", "gs", "gg"),
+        "2x2pt": ("gs", "gg"), "combo_xi_gg": ("ss", "gg"),
+        "combo_xi_ggl": ("ss", "gs"), "combo_2x2pt_ss_sg": ("ss", "gs"),
+        "combo_2x2pt_ss_sk": ("ss",), "combo_3x2pt_ss_sk_sk": ("ss",),
+    }
+    blocks = BLOCKS.get(kind, extra.get(kind))
+    if not blocks:
+        raise ValueError(f"No optical projection layout for {probe!r}")
+    return tuple(
+        item for item in (*OBSERVABLES, SHEAR_SWITCH)
+        if item[0].removeprefix("adopt_limber_") in blocks
+    )
 
 
 class LimberScan:
@@ -3884,6 +4070,10 @@ class LimberScan:
         self.project_name = project_name
         self.source_file = source_file
         self.module_doc = module_doc
+        # Older published decisions contain gg and gs only. A model
+        # run resolves its actual likelihood before taking any measurements.
+        self.observables = OBSERVABLES
+        self.shear_tolerance = 0.0
 
     def set_limber(self,
         ci,  # the project's compiled interface
@@ -3907,11 +4097,13 @@ class LimberScan:
         """
         if "adopt_limber_gs" == key:
             ci.init_adopt_limber_gs(adopt_limber_gs=value)
+        elif "adopt_limber_ss" == key:
+            ci.init_adopt_limber_ss(adopt_limber_ss=value)
         elif "adopt_limber_gg" == key:
             ci.init_adopt_limber_gg(adopt_limber_gg=value)
         else:
             raise ValueError(f"unknown Limber switch {key!r}; use adopt_limber_gs "
-                             "or adopt_limber_gg")
+                             "adopt_limber_ss or adopt_limber_gg")
 
 
     def scan_point(self,
@@ -3944,38 +4136,89 @@ class LimberScan:
           baseline flags, restored, do not give back the Cobaya vector bit for
           bit.
         """
-        # the full evaluation (CAMB, then the likelihood) at the baseline; it
-        # loads the cosmology the Limber rows reuse
-        for key, unused_name in OBSERVABLES:
-            self.set_limber(ci=ci, key=key, value=0)
+        from itertools import product
+
+        keys = tuple(key for key, _ in self.observables)
+        shear = "adopt_limber_ss" in keys
+
+        def configure(flags, ss_tol):
+            for key, flag in zip(keys, flags):
+                self.set_limber(ci=ci, key=key, value=flag)
+            if shear:
+                ci.init_nonlimber_tolerance_ss(ss_tol=ss_tol)
+                if ss_tol == 0.0 and ci.get_nonlimber_tolerance_ss() != 0.0:
+                    raise AssertionError("Shear reference retained an early exit")
+
+        # The cap stays fixed across the comparison. No CAMB recalculation
+        # is needed when changing only projection switches and tolerances.
+        exact = (0,) * len(keys)
+        configure(exact, 0.0)
         self.scan.evaluate_point(model=model, point=point)
         baseline = np.array(read_vector(), dtype="float64")
+        if not np.isfinite(baseline).all():
+            raise AssertionError(f"Non-finite FKEM reference at {point}")
+
+        def distance(flags, ss_tol):
+            configure(flags, ss_tol)
+            difference = np.asarray(read_vector(), dtype="float64") - baseline
+            score = float(difference @ precision @ difference)
+            if not np.isfinite(score):
+                raise AssertionError(f"Non-finite projection score at {point}")
+            return score, bool(np.any(difference))
+
         deltas = {}
-        for key, name in OBSERVABLES:
-            self.set_limber(ci=ci, key=key, value=1)
-            limber = np.array(read_vector(), dtype="float64")
-            self.set_limber(ci=ci, key=key, value=0)
-            if not np.isfinite(limber).all():
-                raise AssertionError(f"{key} 1: non-finite vector at {point}")
-            if np.array_equal(limber, baseline):
-                raise AssertionError(
-                    f"{key} 1 gave the baseline vector bit for bit at {point}: the "
-                    f"flag did not reach the C code, or the {name} cache did not "
-                    "rebuild",
-                )
-            difference = limber - baseline
-            deltas[key] = float(difference @ precision @ difference)
-        # both switches are back at 0: the vector must be the Cobaya one, or a
-        # row leaked into the next point
+        joint = {}
+        try:
+            # Vary one switch at a time for the individual decisions.
+            for index, (key, name) in enumerate(self.observables):
+                flags = tuple(int(j == index) for j in range(len(keys)))
+                score, changed = distance(flags, 0.0)
+                if not changed:
+                    raise AssertionError(
+                        f"{key} 1 gave the baseline vector bit for bit at "
+                        f"{point}. Check the {name} switch and cache.",
+                    )
+                deltas[key] = score
+                joint[flags] = score
+
+            # The bank-wide selection is unknown until MPI gathers the
+            # scores. Save the full masked distance for each combination,
+            # including cross terms, while this cosmology is still loaded.
+            if shear:
+                for flags in product((0, 1), repeat=len(keys)):
+                    tol = 0.0 if flags[-1] else self.shear_tolerance
+                    if flags not in joint or tol != 0.0:
+                        joint[flags], _ = distance(flags, tol)
+                deltas["joint"] = joint
+        finally:
+            configure(exact, 0.0)
         returned = np.array(read_vector(), dtype="float64")
         if not np.array_equal(returned, baseline):
             largest = float(np.max(np.abs(returned - baseline)))
             raise AssertionError(
-                f"after the Limber rows the baseline vector differs by up to "
-                f"{largest:.3e} at {point}: a cache kept the Limber state",
+                f"After restoring FKEM the vector changed by {largest:.3e} "
+                f"at {point}. Check the projection caches.",
             )
         return deltas
 
+    def joint_scores(self, results, selected, bank):
+        """Reject a failed joint selection even if individual scores passed."""
+        flags = tuple(selected[key] for key, _ in self.observables)
+        exact = (0,) * len(flags)
+        values = []
+        for i in range(len(results)):
+            scores = results[i]["joint"]
+            for setting in dict.fromkeys((exact, flags)):
+                score = float(scores[setting])
+                if not np.isfinite(score) or score >= self.scan.DELTA_CHI2_LIMIT:
+                    label = "FKEM" if setting == exact else "combined projection"
+                    raise AssertionError(
+                        f"{bank} point {i + 1}: {label} {setting} has "
+                        f"delta chi2 {score:.8g}, required < "
+                        f"{self.scan.DELTA_CHI2_LIMIT}",
+                    )
+            values.append(scores[flags])
+        return np.asarray(values)
 
     def decide(self,
         deltas,  # {likelihood key: float array (n_points,) of delta chi2}
@@ -4008,7 +4251,7 @@ class LimberScan:
         if bank not in ("focused", "broad"):
             raise ValueError(f"unknown test sample {bank!r}; use focused or broad")
         selected = {}
-        for key, unused_name in OBSERVABLES:
+        for key, unused_name in self.observables:
             column = np.asarray(deltas[key], dtype="float64")
             if 0 == column.size:
                 raise ValueError(f"{key}: no delta chi2; every point needs a result")
@@ -4038,8 +4281,9 @@ class LimberScan:
           the keys in OBSERVABLES order, each followed by its value.
         """
         parts = []
-        for key, unused_name in OBSERVABLES:
-            parts.append(f"{key} {selected[key]}")
+        for key, unused_name in (*OBSERVABLES, SHEAR_SWITCH):
+            if key in selected:
+                parts.append(f"{key} {selected[key]}")
         return ", ".join(parts)
 
 
@@ -4067,11 +4311,12 @@ class LimberScan:
                                  "be a unique '<key> 0' or '<key> 1'; correct "
                                  "the record selection")
             selected[words[0]] = int(words[1])
-        expected = []
-        for key, unused_name in OBSERVABLES:
-            expected.append(key)
-        if sorted(expected) != sorted(selected):
-            raise ValueError(f"the decision {text!r} must name {expected} once each")
+        # Installation can run without a model. Accept the two-key
+        # historical format and exactly the supported optical layouts.
+        gs, gg = (item[0] for item in OBSERVABLES)
+        ss = SHEAR_SWITCH[0]
+        if set(selected) not in ({gs, gg}, {gs, gg, ss}, {ss}, {gg}, {gs, ss}, {gg, ss}):
+            raise ValueError(f"Unexpected projection switches in {text!r}")
         return selected
 
 
@@ -4164,8 +4409,11 @@ class LimberScan:
         path = os.path.join(output_dir, LIMBER_RECORD_NAMES["focused"])
         selected = self.recorded_selection(path=path, bank="focused")
         if selected is not None:
+            if SHEAR_SWITCH in self.observables:
+                # No old score can certify the Limber shear approximation.
+                selected.setdefault("adopt_limber_ss", 0)
             return selected, f"the MCMC decision of {LIMBER_RECORD_NAMES['focused']}"
-        default = {key: 0 for key, unused_name in OBSERVABLES}
+        default = {key: 0 for key, unused_name in self.observables}
         return default, f"non-Limber, the default: {LIMBER_RECORD_NAMES['focused']} is absent"
 
 
@@ -4205,10 +4453,10 @@ class LimberScan:
 
         # The first table preserves each point and observable in its original order.
         titles = []
-        for key, name in OBSERVABLES:
+        for key, name in self.observables:
             titles.append(f"{name} ({key} 1)")
         lines.append(f"| point | sample | {' | '.join(titles)} |")
-        lines.append("|---" * (2 + len(OBSERVABLES)) + "|")
+        lines.append("|---" * (2 + len(self.observables)) + "|")
 
         # Each row labels whether the point was held or newly drawn.
         for index in range(len(held)):
@@ -4218,7 +4466,7 @@ class LimberScan:
                 if held[index]:
                     sample = "held"
             cells = []
-            for key, unused_name in OBSERVABLES:
+            for key, unused_name in self.observables:
                 cells.append(f"{deltas[key][index]:.4g}")
             lines.append(f"| {index + 1} | {sample} | {' | '.join(cells)} |")
         lines.append("")
@@ -4233,7 +4481,7 @@ class LimberScan:
         lines.append("|---" * (2 + len(groups)) + "|")
 
         # Each observable gets a row of statistics over the same selected groups.
-        for key, name in OBSERVABLES:
+        for key, name in self.observables:
             cells = []
             for unused_group, selected in groups:
                 (
@@ -4292,7 +4540,7 @@ class LimberScan:
             raise RuntimeError(f"{len(points) - len(results)} points have no result")
         # Step 1: one column of delta chi2 per observable, in point order.
         deltas = {}
-        for key, unused_name in OBSERVABLES:
+        for key, unused_name in self.observables:
             column = np.zeros(len(points))
             for index in range(len(points)):
                 column[index] = results[index][key]
@@ -4308,6 +4556,9 @@ class LimberScan:
             bound_line = f"bound: {self.format_selection(mcmc)} ({source})"
             rule_tail = ", or when the bound sets its key to 0"
         selected = self.decide(deltas=deltas, bank=bank, mcmc=mcmc)
+        joint = None
+        if SHEAR_SWITCH in self.observables:
+            joint = self.joint_scores(results, selected, bank)
         # Step 3: the record.
         camb_text = []
         for key in context["camb_physics"]:
@@ -4324,7 +4575,7 @@ class LimberScan:
             f"points: {inputs['archive']} (sha256 {inputs['archive_sha256']}), "
             f"{len(points)} points: {len(points) - n_held} drawn, {n_held} held",
             "CAMB: " + ", ".join(camb_text),
-            "baseline likelihood (MCMC settings, both switches 0): "
+            "baseline likelihood (active projection switches 0): "
             + ", ".join(likelihood_text),
             f"the example ships {self.format_selection(context['shipped'])}",
             f"threads: {context['threads']} OpenMP per process, {context['size']} "
@@ -4341,7 +4592,7 @@ class LimberScan:
             f"points{rule_tail}",
             bound_line,
         ]
-        for key, name in OBSERVABLES:
+        for key, name in self.observables:
             above = int(np.sum(self.scan.DELTA_CHI2_LIMIT <= deltas[key]))
             verdict = "Limber suffices"
             if 0 == selected[key]:
@@ -4350,6 +4601,11 @@ class LimberScan:
                           f"{self.scan.DELTA_CHI2_LIMIT}; {label}: {verdict} ({key} "
                           f"{selected[key]})")
         # the prefix without its leading "# ", which write_record adds back
+        if joint is not None:
+            footer.append(f"combined selection: max delta chi2 {max(joint):.8g} "
+                          f"at {bank} point {int(np.argmax(joint)) + 1}")
+            for i, score in enumerate(joint):
+                footer.append(f"combined {bank} point {i + 1}: {score:.8g}")
         footer.append(SELECTION_PREFIXES[bank][2:] + self.format_selection(selected))
         self.write_record(
             header=header,
@@ -4429,8 +4685,14 @@ class LimberScan:
 
         resolved = update_info(deepcopy(inputs["info"]))
         block = inputs["info"]["likelihood"][inputs["likelihood"]]
+        self.observables = limber_observables(inputs["likelihood"])
+        options = resolved["likelihood"][inputs["likelihood"]]
+        if SHEAR_SWITCH in self.observables:
+            self.shear_tolerance = float(options["nonlimber_tolerance_ss"])
+            block["nonlimber_tolerance_ss"] = 0.0
+            block["lmax_nonlimber"] = max(400, options["lmax_nonlimber"])
         shipped = {}
-        for key, unused_name in OBSERVABLES:
+        for key, unused_name in self.observables:
             shipped[key] = int(resolved["likelihood"][inputs["likelihood"]][key])
             block[key] = 0
 
@@ -4441,7 +4703,14 @@ class LimberScan:
             like = model.likelihood[inputs["likelihood"]]
             recorded = {}
             for key in LIMBER_RECORDED_KEYS:
+                if key.endswith("_ss") and SHEAR_SWITCH not in self.observables:
+                    continue
                 recorded[key] = getattr(like, key)
+            for key, _ in self.observables:
+                if recorded[key] != 0:
+                    raise AssertionError(f"Reference retained {key} = {recorded[key]}")
+            if SHEAR_SWITCH in self.observables and recorded["nonlimber_tolerance_ss"] != 0.0:
+                raise AssertionError("Shear reference retained an early exit")
             (
                 ci,
                 read_vector,
@@ -4464,7 +4733,7 @@ class LimberScan:
                     precision=precision,
                     point=points[0],
                 )
-                for key, name in OBSERVABLES:
+                for key, name in self.observables:
                     print(f"first point: {name} ({key} 1): delta chi2 {deltas[key]:.4g}")
                 print("dry run: nothing written", flush=True)
                 return 0

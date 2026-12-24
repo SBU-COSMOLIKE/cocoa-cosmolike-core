@@ -337,6 +337,20 @@ def _post_trials(trials):
     return post
 
 
+def _check_exact_shear_reference(case, trials, label):
+    """Require FKEM with zero shear early exit in both accuracy targets."""
+    if "ss" not in case.active:
+        return
+    for name in ("reference", "finer"):
+        native = trials[name]["native"]
+        if (native.get("adopt_limber_ss") != 0
+                or native.get("nonlimber_tolerance_ss") != 0.0):
+            raise ValueError(
+                f"{label} {name} requires exact FKEM shear: "
+                "adopt_limber_ss=0 and nonlimber_tolerance_ss=0.0"
+            )
+
+
 def settings(
     info,  # resolved input
     case,  # active probe blocks
@@ -344,6 +358,9 @@ def settings(
     local=None,  # control minima of the one-at-a-time focused checks
 ):
     """Construct cumulative trials, then two independent accuracy targets."""
+
+    if case.probe == "combo_2x2pt" and "ss" in case.active:
+        raise ValueError("combo_2x2pt has no active cosmic-shear block")
 
     # Start from this case's pinned controls or the matching LCDM selection.
     current = controls(info)
@@ -353,6 +370,11 @@ def settings(
         current["camb"].update(requested)
     native = current["native"]
     camb = current["camb"]
+    active_nonlimber = any(block in case.active for block in ("gg", "gs", "ss", "cg", "cc"))
+    if "ss" in case.active:
+        # Older resolved inputs omit these Step 2 class defaults.
+        native.setdefault("adopt_limber_ss", 1)
+        native.setdefault("nonlimber_tolerance_ss", 0.0002)
 
     # Only active observable blocks contribute local integration controls.
     local_keys = []
@@ -370,17 +392,21 @@ def settings(
     if native != trials["ordinary"]["native"]:
         trials["local_grids"] = deepcopy(current)
 
-    # Non-Limber clustering trials remove early exits before raising the cap.
-    if "gg" in case.active:
+    # Active non-Limber projections remove early exits before raising the cap.
+    if active_nonlimber:
         native["nonlimber_tolerance_gg"] = 0.0
         native["nonlimber_tolerance_gs"] = 0.0
+        if "ss" in case.active:
+            native["nonlimber_tolerance_ss"] = 0.0
         if current != list(trials.values())[-1]:
             trials["no_early_exit"] = deepcopy(current)
         native["lmax_nonlimber"] = max(400, native["lmax_nonlimber"])
         if current != list(trials.values())[-1]:
             trials["higher_multipoles"] = deepcopy(current)
-        for block in case.active:
-            if block not in ("gg", "gs", "cg", "cc"):
+        # Keep the galaxy approximation ladder in order. Add shear last
+        # among the optical probes so its trial is also the joint FKEM row.
+        for block in ("gg", "gs", "ss", "cg", "cc"):
+            if block not in case.active:
                 continue
             key = f"adopt_limber_{block}"
             if block in ("cg", "cc"):
@@ -395,9 +421,9 @@ def settings(
         trials["kmax10"] = deepcopy(current)
     for key in local_keys:
         native[key] = max(native[key], 2.0)
-    if "gg" in case.active:
+    if active_nonlimber:
         native["nonlimber_accuracyboost"] = max(2, native["nonlimber_accuracyboost"])
-        if native["nonlimber_lowrank_gg"]:
+        if "gg" in case.active and native.get("nonlimber_lowrank_gg", 0):
             native["nonlimber_accuracyboost"] = max(8, native["nonlimber_accuracyboost"])
     if current != list(trials.values())[-1]:
         trials["denser_integrals"] = deepcopy(current)
@@ -418,10 +444,10 @@ def settings(
     native.update(accuracyboost=max(3, native["accuracyboost"]),
                   internal_accuracyboost=max(2, native["internal_accuracyboost"]),
                   integration_accuracy=max(10, native["integration_accuracy"]),
-                  kmax_boltzmann=40.0)
+                  kmax_boltzmann=max(40.0, native["kmax_boltzmann"]))
     if "lmax" in native:
         native["lmax"] = max(native["lmax"], 200000)
-    if "gg" in case.active:
+    if active_nonlimber:
         if case.fourier_bands:
             from .fourier_scans import REFERENCE_CAP
 
@@ -429,13 +455,14 @@ def settings(
             # a band from Limber to FKEM between them can dominate Delta chi^2 even
             # when CAMB and the radial integrals have converged. SVD uses its
             # own clustering cutoff while FKEM still covers galaxy-shear.
-            native["lmax_nonlimber"] = REFERENCE_CAP
-            if native["nonlimber_lowrank_gg"]:
-                native["nonlimber_lowrank_lmax"] = REFERENCE_CAP
+            native["lmax_nonlimber"] = max(REFERENCE_CAP, native["lmax_nonlimber"])
+            if "gg" in case.active and native.get("nonlimber_lowrank_gg", 0):
+                native["nonlimber_lowrank_lmax"] = max(
+                    REFERENCE_CAP, native["nonlimber_lowrank_lmax"])
         else:
             native["lmax_nonlimber"] = max(native["lmax_nonlimber"], 800)
         native["nonlimber_accuracyboost"] = max(4, native["nonlimber_accuracyboost"])
-        if native["nonlimber_lowrank_gg"]:
+        if "gg" in case.active and native.get("nonlimber_lowrank_gg", 0):
             native["nonlimber_lowrank_rank"] = max(8, native["nonlimber_lowrank_rank"])
     for key in GRID_KEYS:
         native[key] = max(native[key], 4)
@@ -445,12 +472,12 @@ def settings(
     trials["reference"] = deepcopy(current)
 
     # The finer target is stricter than the reference on both routes.
-    native["kmax_boltzmann"] = 60.0
-    if "gg" in case.active:
+    native["kmax_boltzmann"] = max(60.0, native["kmax_boltzmann"])
+    if active_nonlimber:
         if not case.fourier_bands:
             native["lmax_nonlimber"] *= 2
         native["nonlimber_accuracyboost"] *= 2
-        if native["nonlimber_lowrank_gg"]:
+        if "gg" in case.active and native.get("nonlimber_lowrank_gg", 0):
             native["nonlimber_lowrank_rank"] = 16
     for key in GRID_KEYS:
         native[key] = max(native[key], 8)
@@ -458,6 +485,7 @@ def settings(
         native[key] = max(4.0, native[key])
     camb.update(reference_camb(case=case, finer=True))
     trials["finer"] = current
+    _check_exact_shear_reference(case=case, trials=trials, label=case.probe)
     return trials
 
 
@@ -2029,18 +2057,36 @@ def _subset_choices(label, ladder, scores, parent):
     The subset has no shear-shear rows. All other controls must match
     the parent. Keep the first focused pass for the cost comparison.
     """
-    selected = parent["selected"]
-    post = parent["postprocessing"]
-    if (selected.startswith("post_") or not post.startswith("post_")
-            or selected not in scores or post not in scores):
-        raise ValueError(f"{label} cannot reproduce the shared 3×2pt choices")
+    inactive = {"integration_accuracy_ss", "adopt_limber_ss",
+                "nonlimber_tolerance_ss"}
+
+    def active(setting):
+        return {key: value for key, value in setting["native"].items()
+                if key not in inactive}
+
+    def matching_stage(name, post):
+        if name.startswith("post_") != post:
+            raise ValueError(f"{label} cannot reproduce the shared 3×2pt choices")
+        shared = parent["settings"][name]
+        if name in scores:
+            if shared["camb"] != ladder[name]["camb"]:
+                raise ValueError(f"{label} differs from 3×2pt in {name} CAMB controls")
+            if active(shared) != active(ladder[name]):
+                raise ValueError(f"{label} differs from 3×2pt in {name} native controls")
+            return name
+        # Switching the shear approximation has no 2x2pt counterpart.
+        # Use an existing measured row only when every active setting matches.
+        if name.removeprefix("post_") in ("nonlimber_ss", "no_early_exit"):
+            for other in scores:
+                if (other.startswith("post_") == post
+                        and shared["camb"] == ladder[other]["camb"]
+                        and active(shared) == active(ladder[other])):
+                    return other
+        raise ValueError(f"{label} cannot reproduce the shared 3×2pt choice {name}")
+
+    selected = matching_stage(parent["selected"], False)
+    post = matching_stage(parent["postprocessing"], True)
     for stage in (selected, post):
-        shared = parent["settings"][stage]
-        if shared["camb"] != ladder[stage]["camb"]:
-            raise ValueError(f"{label} differs from 3×2pt in {stage} CAMB controls")
-        for key, value in ladder[stage]["native"].items():
-            if key != "integration_accuracy_ss" and shared["native"].get(key) != value:
-                raise ValueError(f"{label} differs from 3×2pt in {key}")
         if max(scores[stage][:COUNT]) >= LIMIT:
             raise ValueError(f"{label} fails with the shared 3×2pt setting {stage}")
     for name, values in scores.items():

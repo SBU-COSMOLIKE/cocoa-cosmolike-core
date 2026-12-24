@@ -1097,8 +1097,15 @@ def _active_key(
         return block in {name.upper() for name in case.active}
     if key.startswith("cluster_"):
         return "N" in case.active
+    active = set(case.active)
+    for suffix, block in (("_ss", "ss"), ("_gs", "gs"), ("_gg", "gg")):
+        if key.endswith(suffix) and (key.startswith("nonlimber_") or
+                                     key.startswith("adopt_limber_")):
+            return block in active
+    if key.startswith("nonlimber_lowrank_"):
+        return "gg" in active
     if key.startswith("nonlimber_") or key == "lmax_nonlimber":
-        return "gg" in case.active
+        return bool(active & {"ss", "gs", "gg"})
     return True
 
 

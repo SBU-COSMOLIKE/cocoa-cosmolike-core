@@ -175,6 +175,8 @@ NATIVE_NONLIMBER_KEYS = (
     "lmax_nonlimber",
     "nonlimber_tolerance_gg",
     "nonlimber_tolerance_gs",
+    "adopt_limber_ss",
+    "nonlimber_tolerance_ss",
 )
 NATIVE_RUN_SELECTED_KEYS = (
     *NATIVE_NONLIMBER_KEYS,

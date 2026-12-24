@@ -240,8 +240,9 @@ class W0waAccuracyCore:
 
         Each rung keeps the changes of the rung before it:
           - base: the CosmoLike controls of the LCDM example, and LCDM_CAMB;
-          - zero_early_exit (3x2pt): non-Limber tolerances 0;
-          - cap400 (3x2pt): lmax_nonlimber 400;
+          - zero_early_exit: turn off early exits for active FKEM projections;
+          - nonlimber_ss: enable FKEM shear if the example uses Limber;
+          - cap400: refine to at least 400 for either probe;
           - kmax<value>: kmax_boltzmann, only when PRE_CAMB_KMAX is set;
           - camb2: AccuracyBoost 2, lAccuracyBoost 2, k_per_logint 50, kmax 50;
           - mcmc_high: accuracyboost 3, internal_accuracyboost 2,
@@ -274,12 +275,19 @@ class W0waAccuracyCore:
         # deepcopy snapshots both nested dictionaries. Later changes to base must
         # leave every earlier rung intact.
         ladder = [('base', deepcopy(base))]
-        if '3x2pt' == probe:
-            base['likelihood']['nonlimber_tolerance_gg'] = 0.0
-            base['likelihood']['nonlimber_tolerance_gs'] = 0.0
+        native = base['likelihood']
+        if '3x2pt' == probe or native['adopt_limber_ss'] == 0:
+            if '3x2pt' == probe:
+                native['nonlimber_tolerance_gg'] = 0.0
+                native['nonlimber_tolerance_gs'] = 0.0
+            native['nonlimber_tolerance_ss'] = 0.0
             ladder.append(('zero_early_exit', deepcopy(base)))
-            base['likelihood']['lmax_nonlimber'] = 400
-            ladder.append(('cap400', deepcopy(base)))
+        if native['adopt_limber_ss'] == 1:
+            native['adopt_limber_ss'] = 0
+            native['nonlimber_tolerance_ss'] = 0.0
+            ladder.append(('nonlimber_ss', deepcopy(base)))
+        native['lmax_nonlimber'] = max(400, native['lmax_nonlimber'])
+        ladder.append(('cap400', deepcopy(base)))
 
         if self.PRE_CAMB_KMAX is not None:
             base['likelihood']['kmax_boltzmann'] = self.PRE_CAMB_KMAX
@@ -296,6 +304,8 @@ class W0waAccuracyCore:
             base['likelihood']['integration_accuracy_' + key] = 1.0
         ladder.append(('mcmc_high', deepcopy(base)))
         base['camb']['lAccuracyBoost'] = CAMB_ANGULAR_FINE
+        base['likelihood']['adopt_limber_ss'] = 0
+        base['likelihood']['nonlimber_tolerance_ss'] = 0.0
         ladder.append(('high', deepcopy(base)))
 
         # Keep the stricter reference outside the candidate list. It checks the last
@@ -1126,6 +1136,7 @@ class W0waAccuracyCore:
                         'integration_accuracy_gg', 'lmax', 'kmax_boltzmann',
                         *self.EXTRA_READBACK_KEYS,
                         'nonlimber_tolerance_gg', 'nonlimber_tolerance_gs',
+                        'adopt_limber_ss', 'nonlimber_tolerance_ss',
                         'lmax_nonlimber', 'use_emulator', 'non_linear_emul', 'IA_model',
                         'data_file', 'path')
             for key in controls:
@@ -2299,9 +2310,11 @@ class W0waAccuracyCore:
         selected = record['selected_controls']
         differences = []
         for key in self.NATIVE_NUMERICAL:
-            if current[key] != selected['likelihood'][key]:
-                differences.append(('likelihood: ' + like, key, current[key],
-                                    selected['likelihood'][key]))
+            if key not in current and key not in selected['likelihood']:
+                continue
+            if current.get(key) != selected['likelihood'].get(key):
+                differences.append(('likelihood: ' + like, key, current.get(key, '<missing>'),
+                                    selected['likelihood'].get(key, '<missing>')))
         for key in self.LCDM_CAMB:
             shipped = info['theory']['camb']['extra_args'][key]
             saved = selected['camb'][key]

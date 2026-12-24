@@ -221,8 +221,10 @@ def _info():
         "nonlimber_lowrank_rank": 8,
         "nonlimber_tolerance_gg": 0.1,
         "nonlimber_tolerance_gs": 0.1,
+        "nonlimber_tolerance_ss": 0.0002,
         "adopt_limber_gg": 1,
         "adopt_limber_gs": 1,
+        "adopt_limber_ss": 1,
         "cluster_adopt_limber_cg": 1,
         "cluster_adopt_limber_cc": 1,
         "pk_z_refinement": 1,
@@ -538,6 +540,77 @@ def test_settings_raise_only_active_integration_controls(
     assert trials["finer"]["native"]["pk_z_refinement"] >= 8
 
 
+@pytest.mark.parametrize("probe", ("cosmic_shear", "combo_3x2pt", "combo_2x2pt"))
+def test_shear_ladder_uses_fkem_only_on_active_shear(probe):
+    """The combined ladder exposes Limber and FKEM shear only when ss is active."""
+    case = Case(1, probe, ".")
+    ladder = settings(info=_info(), case=case)
+    ordinary = ladder["ordinary"]["native"]
+    assert ordinary["adopt_limber_ss"] == 1
+    assert ordinary["nonlimber_tolerance_ss"] == 0.0002
+    assert not any("svd_ss" in name.lower() or "ss_svd" in name.lower()
+                   for name in ladder)
+    if "ss" not in case.active:
+        assert "nonlimber_ss" not in ladder
+        assert ladder["reference"]["native"]["adopt_limber_ss"] == 1
+        assert ladder["reference"]["native"]["nonlimber_tolerance_ss"] == 0.0002
+        return
+    assert "nonlimber_ss" in ladder
+    assert ladder["nonlimber_ss"]["native"]["adopt_limber_ss"] == 0
+    assert ladder["nonlimber_ss"]["native"]["nonlimber_tolerance_ss"] == 0.0
+    if "gg" in case.active:
+        assert "nonlimber_gg" in ladder and "nonlimber_gs" in ladder
+        assert ladder["nonlimber_ss"]["native"]["adopt_limber_gg"] == 0
+        assert ladder["nonlimber_ss"]["native"]["adopt_limber_gs"] == 0
+    for name in ("reference", "finer"):
+        assert ladder[name]["native"]["adopt_limber_ss"] == 0
+        assert ladder[name]["native"]["nonlimber_tolerance_ss"] == 0.0
+    altered = deepcopy(ladder)
+    altered["reference"]["native"]["adopt_limber_ss"] = 1
+    with pytest.raises(ValueError, match=f"{probe} reference requires exact FKEM shear"):
+        survey_accuracy._check_exact_shear_reference(case, altered, probe)
+    altered = deepcopy(ladder)
+    altered["finer"]["native"]["nonlimber_tolerance_ss"] = 0.0002
+    with pytest.raises(ValueError, match=f"{probe} finer requires exact FKEM shear"):
+        survey_accuracy._check_exact_shear_reference(case, altered, probe)
+
+
+def test_shear_ladder_handles_legacy_keys_and_preserves_caps():
+    """Missing shear defaults resolve only for active ss; reference caps never fall."""
+    info = _info()
+    block, = info["likelihood"].values()
+    del block["adopt_limber_ss"]
+    del block["nonlimber_tolerance_ss"]
+    block["lmax_nonlimber"] = 6000
+    block["kmax_boltzmann"] = 70.0
+    shear = settings(info=info, case=Case(1, "cosmic_shear", ".", fourier_bands=True))
+    assert shear["ordinary"]["native"]["adopt_limber_ss"] == 1
+    assert shear["ordinary"]["native"]["nonlimber_tolerance_ss"] == 0.0002
+    assert shear["reference"]["native"]["lmax_nonlimber"] >= 6000
+    assert shear["finer"]["native"]["lmax_nonlimber"] >= 6000
+    assert shear["reference"]["native"]["kmax_boltzmann"] >= 70.0
+    assert shear["finer"]["native"]["kmax_boltzmann"] >= 70.0
+    subset = settings(info=info, case=Case(1, "combo_2x2pt", "."))
+    assert "nonlimber_ss" not in subset
+    assert "adopt_limber_ss" not in subset["reference"]["native"]
+    assert "nonlimber_tolerance_ss" not in subset["reference"]["native"]
+    invalid = Case(1, "combo_2x2pt", ".", retained_blocks=("ss", "gs", "gg"))
+    with pytest.raises(ValueError, match="no active cosmic-shear block"):
+        settings(info=_info(), case=invalid)
+
+
+def test_existing_fkem_shear_is_kept_in_mcmc_and_reference():
+    """A chosen FKEM shear setting remains active without an artificial new rung."""
+    info = _info()
+    block, = info["likelihood"].values()
+    block["adopt_limber_ss"] = 0
+    ladder = settings(info=info, case=Case(1, "cosmic_shear", "."))
+    assert ladder["ordinary"]["native"]["adopt_limber_ss"] == 0
+    assert "nonlimber_ss" not in ladder
+    assert ladder["reference"]["native"]["adopt_limber_ss"] == 0
+    assert ladder["finer"]["native"]["adopt_limber_ss"] == 0
+
+
 @pytest.mark.parametrize("refined", [False, True])
 def test_angular_accuracy_is_measured_before_selection(refined):
     """A broad improvement must come from a scored postprocessing trial."""
@@ -630,7 +703,9 @@ def test_installed_fourier_surveys_use_full_band_references(pytestconfig):
             ladder = settings(info=_info(), case=case)
             for name in ("reference", "finer"):
                 native = ladder[name]["native"]
-                assert REFERENCE_CAP == native["lmax_nonlimber"], (project, label)
+                assert native["lmax_nonlimber"] >= max(
+                    REFERENCE_CAP, ladder["ordinary"]["native"]["lmax_nonlimber"]
+                ), (project, label)
             checked += 1
     if checked == 0:
         pytest.skip("No installed Fourier galaxy survey was selected")
@@ -707,6 +782,25 @@ def test_masked_pair_inherits_parent_even_if_another_post_trial_fails():
     with pytest.raises(ValueError, match="CAMB controls"):
         survey_accuracy._subset_choices(label="2x2pt", ladder=ladder,
                                          scores=scores, parent=parent)
+
+
+def test_subset_maps_only_inactive_shear_changes_to_a_measured_row():
+    """A shear-only rung can be shared without relaxing any galaxy control."""
+    ladder = settings(info=_info(), case=Case(1, "combo_2x2pt", "3x2pt"))
+    scores = {k: [0.01] * (2 * COUNT) for k in ("ordinary", "post_ordinary")}
+    shared = {}
+    for prefix in ("", "post_"):
+        row = deepcopy(ladder[prefix + "ordinary"])
+        row["native"].update(adopt_limber_ss=0, nonlimber_tolerance_ss=0.)
+        shared[prefix + "nonlimber_ss"] = row
+    parent = {"selected": "nonlimber_ss", "postprocessing": "post_nonlimber_ss",
+              "settings": shared}
+    check = survey_accuracy._subset_choices
+    assert check("2x2pt", ladder, scores, parent) == (
+        "ordinary", "ordinary", "post_ordinary")
+    shared["nonlimber_ss"]["native"]["integration_accuracy_gg"] *= 2.
+    with pytest.raises(ValueError, match="cannot reproduce"):
+        check("2x2pt", ladder, scores, parent)
 
 
 def test_combined_setting_requires_same_mcmc_and_broad_choices(tmp_path):
@@ -3194,7 +3288,7 @@ def _cluster_projection_inputs(active):
             if multiplier != 4:
                 trial[starts[index]] = multiplier
             vectors[f"{key}={multiplier}"] = trial
-        if name in ("gg", "gs", "cc", "cg"):
+        if name in ("gg", "gs", "ss", "cc", "cg"):
             vectors[f"{name}:non-Limber; matched"] = np.zeros(14)
             limber = np.zeros(14)
             limber[starts[index]] = 1
@@ -3221,7 +3315,7 @@ def test_projected_controls_cover_active_cluster_blocks(active):
         assert counts[f"{key}=2"] == 1
         assert counts[f"{key}=4"] == 0
         assert counts[f"{key}=8"] == 1
-    for name in ("gg", "cg", "cc"):
+    for name in ("gg", "cg", "cc") + (("ss",) if "ss" in active else ()):
         assert counts[f"{name}:Limber; matched"] == 1
     assert counts["gg:SVD; matched"] == 1
 
@@ -3271,7 +3365,7 @@ def test_roundoff_across_different_probe_units():
     assert terms["cross"]["ss:gg"] == pytest.approx(2.0 * (2.e-5 + 1.e-5))
 
 
-@pytest.mark.parametrize("pair", ["cc:Limber", "gg:SVD", "cg:non-Limber"])
+@pytest.mark.parametrize("pair", ["cc:Limber", "gg:SVD", "cg:non-Limber", "ss:Limber"])
 def test_missing_engine_trial_is_not_a_pass(pair):
     """Every supported engine pair must be present at a shared resolution."""
     # An absent matched engine vector cannot establish that the two projection methods agree.
@@ -3298,6 +3392,8 @@ def _model():
                 "nonlimber_accuracyboost": 1,
                 "nonlimber_tolerance_gg": 0.002,
                 "nonlimber_tolerance_gs": 0.01,
+                "nonlimber_tolerance_ss": 0.0002,
+                "adopt_limber_ss": 1,
                 "IA_model": 0,
             },
         },
@@ -3342,6 +3438,7 @@ def test_free_bias_is_an_independent_fisher_column():
     likelihood, = derivative["likelihood"].values()
     assert 0 == likelihood["nonlimber_tolerance_gg"]
     assert 0 == likelihood["nonlimber_tolerance_gs"]
+    assert 0 == likelihood["nonlimber_tolerance_ss"]
     with pytest.raises(ValueError, match="fixed zero"):
         survey_accuracy.free_bias_model(info)
 
@@ -3655,8 +3752,10 @@ class FakeLike:
         self.lmax_nonlimber = 150
         self.nonlimber_tolerance_gg = 0.002
         self.nonlimber_tolerance_gs = 0.01
+        self.nonlimber_tolerance_ss = 0.0002
         self.adopt_limber_gg = 0
         self.adopt_limber_gs = 1
+        self.adopt_limber_ss = 1
 
         # Keep optical and cluster projection switches as separate state.
         self.cluster_adopt_limber_cc = 0
@@ -3718,9 +3817,11 @@ class FakeInterface:
             "nonlimber_boost": 1.0,
             "gg_tol": 0.002,
             "gs_tol": 0.01,
+            "ss_tol": 0.0002,
             "lmax_nonlimber": 150,
             "adopt_gg": 0,
             "adopt_gs": 1,
+            "adopt_ss": 1,
             "lowrank_flag": 0,
             "lowrank_rank": 5,
             "lowrank_lmax": 150,
@@ -3767,6 +3868,9 @@ class FakeInterface:
         self.state["gg_tol"] = gg_tol
         self.state["gs_tol"] = gs_tol
 
+    def init_nonlimber_tolerance_ss(self, ss_tol):
+        self.state["ss_tol"] = ss_tol
+
     def init_lmax_nonlimber(self, lmax):
         """Store the non-Limber multipole cap (a positive integer)."""
         self.state["lmax_nonlimber"] = lmax
@@ -3778,6 +3882,9 @@ class FakeInterface:
     def init_adopt_limber_gs(self, adopt_limber_gs):
         """Store the galaxy-shear Limber flag (zero or one)."""
         self.state["adopt_gs"] = adopt_limber_gs
+
+    def init_adopt_limber_ss(self, adopt_limber_ss):
+        self.state["adopt_ss"] = adopt_limber_ss
 
     def init_lowrank_nonlimber_gg(self, flag, nrank, lmax):
         """Store the gg engine choice (0 FKEM, 1 SVD), the SVD rank and its cap."""
@@ -3879,6 +3986,9 @@ class TestSurveyProjections(unittest.TestCase):
         self.assertTrue(any(key.startswith("gg:non-Limber;") for key in results))
         self.assertTrue(any(key.startswith("gg:FKEM;") for key in results))
         self.assertTrue(any(key.startswith("gg:SVD;") for key in results))
+        self.assertTrue(any(key.startswith("ss:Limber;") for key in results))
+        self.assertTrue(any(key.startswith("ss:non-Limber;") for key in results))
+        self.assertFalse(any(key.startswith("ss:SVD;") for key in results))
 
         # Every variant must restore the original native state.
         self.assertTrue(np.array_equal(ci.read_vector(), start))
@@ -3894,6 +4004,22 @@ class TestSurveyProjections(unittest.TestCase):
             "lensing_efficiency_refinement", "fastpt_refinement",
         ):
             self.assertIn(control, scores)
+
+    def test_legacy_interface_omits_unavailable_shear_pair(self):
+        """A legacy native stub can still run grid trials without pretending to test FKEM."""
+        class LegacyInterface(FakeInterface):
+            def __getattribute__(self, name):
+                if name in ("init_adopt_limber_ss", "init_nonlimber_tolerance_ss"):
+                    raise AttributeError(name)
+                return super().__getattribute__(name)
+
+        like = FakeLike()
+        ci = LegacyInterface(like)
+        start = ci.read_vector().copy()
+        results = variants(like, ci, ci.read_vector, ("ss",))
+        self.assertFalse(any(name.startswith("ss:Limber;") for name in results))
+        self.assertFalse(any(name.startswith("ss:non-Limber;") for name in results))
+        np.testing.assert_array_equal(ci.read_vector(), start)
 
     def test_cluster_pairs(self):
         """Check that the cluster blocks get their own pairs and controls.
@@ -4086,8 +4212,10 @@ def test_each_joint_refinement_stays_in_its_own_block():
         vectors[f"grid:{KEY}={n}"] = np.array([float(n), 0.0])
         if n <= 32:
             vectors[f"grid:{KS_KEY}={n}"] = np.array([0.0, float(n)])
+    vectors["ss:non-Limber; matched"] = np.zeros(2)
+    vectors["ss:Limber; matched"] = np.array([1.0, 0.0])
     counts = projection_responses(vectors=vectors, layout=layout, mask=mask)
-    assert len(counts) == 13
+    assert len(counts) == 14
     assert all(count == 1 for count in counts.values())
     vectors[f"grid:{KEY}=256"][1] = 0.5
     with pytest.raises(AssertionError, match="changed a later block"):

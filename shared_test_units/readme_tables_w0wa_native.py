@@ -312,7 +312,8 @@ def mcmc_grid_row(
 
 # The early-exit tolerances; a reference that sets both to 0 reads "with
 # both early exits off".
-EARLY_EXIT_KEYS = ("nonlimber_tolerance_gg", "nonlimber_tolerance_gs")
+EARLY_EXIT_KEYS = ("nonlimber_tolerance_gg", "nonlimber_tolerance_gs",
+                   "nonlimber_tolerance_ss")
 
 
 def raised_controls(
@@ -384,10 +385,8 @@ def controls_text(controls):
       the text, for example "`lmax_nonlimber` 800 with both early exits
       off"; each other key is written "`key` value".
     """
-    exits_off = True
-    for key in EARLY_EXIT_KEYS:
-        if key not in controls or 0 != controls[key]:
-            exits_off = False
+    present_exits = [key for key in EARLY_EXIT_KEYS if key in controls]
+    exits_off = bool(present_exits) and all(controls[key] == 0 for key in present_exits)
     parts = []
     for key, value in controls.items():
         if exits_off and key in EARLY_EXIT_KEYS:
@@ -395,7 +394,11 @@ def controls_text(controls):
         parts.append(f"`{key}` {setting_text(value)}")
     text = ", ".join(parts)
     if exits_off:
-        text += " with both early exits off"
+        if len(present_exits) == 1:
+            text += " with its early exit off"
+        else:
+            count = "all three" if len(present_exits) == 3 else "both"
+            text += f" with {count} early exits off"
     return text
 
 
@@ -693,6 +696,7 @@ def table_native_w0wa(
 # reference is the record's finer_setting.
 LADDER = (("base", "ΛCDM setting"),
           ("zero_early_exit", "Non-Limber early exits off"),
+          ("nonlimber_ss", "FKEM cosmic shear"),
           ("cap400", "Non-Limber $`\\ell_{\\max}`$"),
           ("camb2", "CAMB accuracy"),
           ("mcmc_high", "Raised sampler setting"),
@@ -707,6 +711,8 @@ SCAN_SETTING_ROWS = (
     "**Integration**",
     ("`integration_accuracy`", "likelihood", "integration_accuracy", PROBES),
     ("`integration_accuracy_ss`", "likelihood", "integration_accuracy_ss", PROBES),
+    ("`adopt_limber_ss`", "likelihood", "adopt_limber_ss", PROBES),
+    ("`nonlimber_tolerance_ss`", "likelihood", "nonlimber_tolerance_ss", PROBES),
     "**CAMB, k range, `lmax` and boosts**",
     ("`accuracyboost`", "likelihood", "accuracyboost", PROBES),
     ("`internal_accuracyboost`", "likelihood", "internal_accuracyboost", PROBES),
@@ -716,10 +722,10 @@ SCAN_SETTING_ROWS = (
     ("CAMB `lAccuracyBoost`", "camb", "lAccuracyBoost", PROBES),
     ("CAMB `k_per_logint`", "camb", "k_per_logint", PROBES),
     ("CAMB `kmax`", "camb", "kmax", PROBES),
+    ("`lmax_nonlimber`", "likelihood", "lmax_nonlimber", PROBES),
     "**3×2pt only**",
     ("`integration_accuracy_gs`", "likelihood", "integration_accuracy_gs", ("3x2pt",)),
     ("`integration_accuracy_gg`", "likelihood", "integration_accuracy_gg", ("3x2pt",)),
-    ("`lmax_nonlimber`", "likelihood", "lmax_nonlimber", ("3x2pt",)),
     ("`nonlimber_tolerance_gg`", "likelihood", "nonlimber_tolerance_gg", ("3x2pt",)),
     ("`nonlimber_tolerance_gs`", "likelihood", "nonlimber_tolerance_gs", ("3x2pt",)),
 )
@@ -731,10 +737,9 @@ def ladder_settings(
 ):
     """Return the setting of every `w0wa_scan_settings` column for one probe.
 
-    The cosmic-shear ladder has no zero_early_exit or cap400 candidate:
-    those two only change 3x2pt keys (test_w0wa_accuracy.py
-    candidates()), so its setting at those columns is the candidate
-    before them. This is the only value the table derives.
+    Legacy shear scans omitted the galaxy early-exit and cap changes.
+    Those columns retain the previous setting. The optional FKEM shear
+    row is shown only when the record explicitly includes it.
 
     Arguments:
       result = the content of one probe's results.json.
@@ -755,7 +760,7 @@ def ladder_settings(
             settings[name] = field(result, "finer_setting", path)
         elif name in candidates:
             settings[name] = candidates[name]
-        elif name == "mcmc_high":
+        elif name in ("mcmc_high", "nonlimber_ss"):
             continue
         elif previous is None:
             raise KeyError(f"{path} candidate_settings has no {name!r} and no "
@@ -820,6 +825,9 @@ def table_w0wa_scan_settings(records):
                     continue
                 setting = field(settings[probe][name], block,
                                 f"{paths[probe]} {name}")
+                if key in ("adopt_limber_ss", "nonlimber_tolerance_ss") and key not in setting:
+                    texts.append("legacy record")
+                    continue
                 value = field(setting, key, f"{paths[probe]} {name}.{block}")
                 texts.append(setting_text(value))
             # one value when every probe agrees, else shear / 3x2pt
@@ -1935,11 +1943,11 @@ GRID_EFFECTS = ("pk_z", "pk_k", "lensing_efficiency", "fastpt")
 NATIVE_KEYS = ("integration_accuracy", "integration_accuracy_ss",
                "integration_accuracy_gs", "integration_accuracy_gg")
 
-# The non-Limber keys; cosmic shear has no galaxy clustering and never reads
-# them, so its cells say n/a.
+# The non-Limber controls of either probe. Legacy records can omit the new
+# FKEM shear keys; those cells identify the missing record explicitly.
 NONLIMBER_KEYS = ("lmax_nonlimber", "nonlimber_tolerance_gg", "nonlimber_tolerance_gs",
                   "nonlimber_accuracyboost", "nonlimber_zmax", "adopt_limber_gg",
-                  "adopt_limber_gs")
+                  "adopt_limber_gs", "adopt_limber_ss", "nonlimber_tolerance_ss")
 
 # README names of the probes and alignment models of a record family
 PROBE_NAMES = {"shear": "Cosmic shear", "2x2pt": "2×2pt", "3x2pt": "3×2pt"}
@@ -3087,6 +3095,8 @@ EXTENDED_TABLE1_ROWS = (
     ("`internal_accuracyboost`", "likelihood", "internal_accuracyboost"),
     ("`integration_accuracy`", "likelihood", "integration_accuracy"),
     ("`integration_accuracy_ss`", "likelihood", "integration_accuracy_ss"),
+    ("`adopt_limber_ss`", "likelihood", "adopt_limber_ss"),
+    ("`nonlimber_tolerance_ss`", "likelihood", "nonlimber_tolerance_ss"),
     ("`integration_accuracy_gs`", "likelihood", "integration_accuracy_gs"),
     ("`integration_accuracy_gg`", "likelihood", "integration_accuracy_gg"),
     ("`lmax`", "likelihood", "lmax"),
@@ -3113,7 +3123,9 @@ OMITTED_INTEGRATION = (
     "integration_accuracy_gg",
 )
 TABLE1_ROWS = tuple(row for row in EXTENDED_TABLE1_ROWS if row[2] not in OMITTED_INTEGRATION)
-SHEAR_UNUSED = NONLIMBER_KEYS + ("integration_accuracy_gs", "integration_accuracy_gg")
+SHEAR_UNUSED = ("nonlimber_tolerance_gg", "nonlimber_tolerance_gs",
+                "adopt_limber_gg", "adopt_limber_gs",
+                "integration_accuracy_gs", "integration_accuracy_gg")
 
 GRID_KEYS = {"pk_z": "pk_z_refinement", "pk_k": "pk_k_refinement",
              "lensing_efficiency": "lensing_efficiency_refinement",
@@ -3289,6 +3301,9 @@ def w0wa_post(
     for _, block, key in rows:
         if "shear" == probe and key in SHEAR_UNUSED:
             continue
+        if key in ("adopt_limber_ss", "nonlimber_tolerance_ss") and (
+                key not in base.get(block, {}) or key not in mcmc.get(block, {})):
+            continue
         first = setting_value(setting=base, block=block, key=key, where=results_path)
         second = setting_value(setting=mcmc, block=block, key=key, where=EXAMPLE_YAMLS[probe])
         if first != second:
@@ -3334,6 +3349,8 @@ def fisher_setting(
     setting["likelihood"]["integration_accuracy"] = level
     setting["likelihood"]["nonlimber_tolerance_gg"] = 0
     setting["likelihood"]["nonlimber_tolerance_gs"] = 0
+    if "nonlimber_tolerance_ss" in setting["likelihood"]:
+        setting["likelihood"]["nonlimber_tolerance_ss"] = 0
     if read_radial:
         setting["likelihood"]["nonlimber_accuracyboost"] = ladder["radial"]
     setting["camb"]["AccuracyBoost"] = camb_boost
@@ -3366,7 +3383,7 @@ def check_rows(
     missing = []
     for block in ("likelihood", "camb"):
         for key, value in post[block].items():
-            if "shear" == probe and key in NONLIMBER_KEYS:
+            if "shear" == probe and key in NONLIMBER_KEYS and key in SHEAR_UNUSED:
                 continue
             if mcmc[block].get(key) == value or (block, key) in keys:
                 continue
@@ -3567,6 +3584,10 @@ def table_recommended_settings(
         for probe, setting, unselected in columns:
             if "shear" == probe and key in SHEAR_UNUSED:
                 row.append("n/a")
+                continue
+            if key in ("adopt_limber_ss", "nonlimber_tolerance_ss") and (
+                    key not in setting.get(block, {})):
+                row.append("legacy record")
                 continue
             if key in unselected:
                 row.append("none")

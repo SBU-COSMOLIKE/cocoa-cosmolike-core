@@ -1109,10 +1109,12 @@ def _experiment(tmp_path):
         "lmax_nonlimber": 225,
         "nonlimber_tolerance_gg": 0.001,
         "nonlimber_tolerance_gs": 0.0002,
+        "nonlimber_tolerance_ss": 0.0002,
         "nonlimber_accuracyboost": 4.0,
         "nonlimber_lowrank_gg": 0,
         "adopt_limber_gg": 0,
         "adopt_limber_gs": 0,
+        "adopt_limber_ss": 1,
         "internal_accuracyboost": 1.0,
         "pk_z_refinement": 2,
         "integration_accuracy_gs": 1,
@@ -1745,6 +1747,41 @@ def test_boost_scan_restores_production_after_failed_vector():
 # The sourced script must dispatch the selected MCMC controls in order and
 # invalidate an out-of-date joint record before scheduling a replacement.
 COCOA = Path(__file__).resolve().parents[5]
+
+
+@pytest.mark.parametrize("project", ("lsst_y1", "roman_real", "des_y3"))
+@pytest.mark.parametrize("probe", ("shear", "3x2pt"))
+def test_fisher_support_distinguishes_fkem_from_legacy_limber(tmp_path, project, probe):
+    """An explicit Limber default must not conceal a real projection change."""
+    import runpy
+    from cobaya.yaml import yaml_dump, yaml_load_file
+
+    folder = COCOA / "projects" / project / "tests"
+    script = folder / "mcmc_w0wa_fisher.py"
+    if not script.is_file():
+        pytest.skip(f"{project} is not installed")
+    study = runpy.run_path(str(script))
+    index = study["MATCHED_MCMC"][probe]
+    path = folder / "baseline_yamls" / "mcmc" / f"EXAMPLE_MCMC{index}.yaml"
+    info = yaml_load_file(str(path))
+    options, = info["likelihood"].values()
+
+    # Only the inactive early-exit control may vary here. The switch itself
+    # distinguishes a projection that the original Fisher never evaluated.
+    work = tmp_path / path.name
+    support = study["mcmc_support_hash"]
+    options["adopt_limber_ss"] = 1
+    options["nonlimber_tolerance_ss"] = 0.0002
+    work.write_text(yaml_dump(info))
+    limber = support(probe, mcmc=work)
+    options["nonlimber_tolerance_ss"] = 0.0
+    work.write_text(yaml_dump(info))
+    assert support(probe, mcmc=work) == limber
+    options["adopt_limber_ss"] = 0
+    work.write_text(yaml_dump(info))
+    assert support(probe, mcmc=work) != limber
+
+
 STAGE_TWO = r"""
 PROJECT_DIR=$1
 CORE_DIR=$2

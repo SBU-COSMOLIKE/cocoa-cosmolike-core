@@ -533,6 +533,11 @@ def lmax_text(cap):
 # the records.
 RECOMMENDED_ROWS = (
     (
+        "adopt_limber_ss",
+        "cosmic shear: Limber everywhere (1) or FKEM below the cap (0)",
+        "[Limber at every multipole](#nonlimber_fiducial)",
+    ),
+    (
         "adopt_limber_gs",
         "galaxy–galaxy lensing: Limber everywhere (1) or FKEM until the switch (0)",
         "[Limber at every multipole](#nonlimber_fiducial)",
@@ -555,6 +560,11 @@ RECOMMENDED_ROWS = (
     (
         "nonlimber_tolerance_gs",
         "early exit of galaxy–galaxy lensing",
+        "[Transition](#nonlimber_projection)",
+    ),
+    (
+        "nonlimber_tolerance_ss",
+        "early exit of FKEM cosmic shear",
         "[Transition](#nonlimber_projection)",
     ),
     (
@@ -635,11 +645,13 @@ def add_settings(
 
 
 NONLIMBER_ROWS = (
+    ("Cosmic shear", "adopt_limber_ss"),
     ("Galaxy–galaxy lensing", "adopt_limber_gs"),
     ("Galaxy clustering", "adopt_limber_gg"),
     ("FKEM cap", "lmax_nonlimber"),
     ("Clustering engine", "nonlimber_lowrank_gg"),
     ("Radial grid boost", "nonlimber_accuracyboost"),
+    ("Shear early exit", "nonlimber_tolerance_ss"),
     ("Radial grid end (redshift)", "nonlimber_zmax"),
 )
 
@@ -669,6 +681,9 @@ def table_nonlimber_defaults(
     # One absent native key would silently turn a missing setting into a default.
     for observable, key in NONLIMBER_ROWS:
         if key not in block:
+            if key in ("adopt_limber_ss", "nonlimber_tolerance_ss"):
+                rows.append([observable, f"`{key}`", "legacy record (not recorded)"])
+                continue
             raise ValueError(f"{path}: missing non-Limber control {key}")
         value = block[key]
         cell = f"`{setting_text(value)}`"
@@ -716,6 +731,8 @@ def table_recommended_nonlimber(records):
     """
     mcmc = {}
     post = {}
+    selected_mcmc = {}
+    selected_post = {}
     # Step 1: the selections, one pair of records per check.
     for focused_name, broad_name, keys in RECOMMENDED_SOURCES:
         focused, focused_path = read_text(
@@ -736,6 +753,8 @@ def table_recommended_nonlimber(records):
             prefix="selected postprocessing setting: ",
             path=broad_path,
         )
+        selected_mcmc.update(mcmc_setting)
+        selected_post.update(post_setting)
         add_settings(
             target=mcmc,
             source=mcmc_setting,
@@ -770,6 +789,11 @@ def table_recommended_nonlimber(records):
         keys=UNSELECTED_KEYS,
         path=boost_path,
     )
+    # New selections may carry FKEM shear controls. An older record does not
+    # imply their values, so report its omission instead of inventing one.
+    for key in ("adopt_limber_ss", "nonlimber_tolerance_ss"):
+        mcmc[key] = selected_mcmc.get(key, example.get(key, "not recorded"))
+        post[key] = selected_post.get(key, example.get(key, "not recorded"))
     # Step 3: the rows.
     rows = []
     for key, controls, tested in RECOMMENDED_ROWS:
@@ -797,6 +821,7 @@ def table_recommended_nonlimber(records):
 # switch, the README label),
 # in the README row order.
 LIMBER_OBSERVABLES = (
+    ("adopt_limber_ss", "Cosmic shear"),
     ("adopt_limber_gs", "Galaxy–galaxy lensing"),
     ("adopt_limber_gg", "Galaxy clustering"),
 )
@@ -843,7 +868,17 @@ def limber_results(
         path=path,
     )
     result = {}
+    # Older records have only galaxy columns. Reject partial or broken
+    # new records instead of treating a missing column as a measured zero.
+    present = {key for key, _ in LIMBER_OBSERVABLES
+               if any(title.endswith(f"({key} 1)") for title in table[0])}
+    if not present or (len(present) == 1 and "adopt_limber_gs" in present):
+        raise ValueError(f"{path}: incomplete Limber decision columns")
     for key, unused_label in LIMBER_OBSERVABLES:
+        if key not in present:
+            if any(f"({key} " in line for line in lines if "points at or above" in line):
+                raise ValueError(f"{path}: missing column for {key}")
+            continue
         # the per-point column of this switch: its title ends "(<key> 1)"
         titles = []
         for title in table[0]:
@@ -919,10 +954,16 @@ def table_limber_everywhere(records):
     )
     rows = []
     for key, label in LIMBER_OBSERVABLES:
+        if key not in focused and key not in broad:
+            continue
         for points, results, role in (
             (focused_label, focused, "MCMC"),
             (broad_label, broad, "Post"),
         ):
+            if key not in results:
+                rows.append([label, points, "not recorded", "not recorded",
+                             f"{role} not recorded"])
+                continue
             largest, count, needed = results[key]
             answer = "no"
             if needed:

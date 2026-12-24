@@ -1077,6 +1077,8 @@ def nonlimber_tolerance_suite(
     evaluate_inputs=None,  # inputs needed to initialize the Evaluate configuration
     interface=None,  # the compiled survey module when evaluate_inputs is supplied
     stencil_pair="w:wa",  # the two non-bias stencil columns, "x:y" (resolve_pairs)
+    shear_checks=False,  # opt in to separate FKEM cosmic-shear checks
+    shear_noise_bound=None,  # optional measured bound on the shear-only stencil
 ):
     """Build the class of the non-Limber early-exit and hand-off checks.
 
@@ -1194,6 +1196,10 @@ def nonlimber_tolerance_suite(
       stencil_pair      = "x:y" text of the two non-bias columns, resolved on the sampled
                           names of the point (for example "w_growth:w_geometry" for a
                           growth-geometry split); default "w:wa".
+      shear_checks      = add separate FKEM shear checks on this model without changing
+                          its production projection or frozen reference.
+      shear_noise_bound = optional bound on the shear-only tolerance-zero stencil;
+                          None records finite values without setting a new threshold.
 
     Returns:
       a unittest.TestCase subclass named `name`.
@@ -1207,6 +1213,9 @@ def nonlimber_tolerance_suite(
 
     if (evaluate_inputs is None) != (interface is None):
         raise ValueError("supply evaluate_inputs and interface together")
+    if shear_noise_bound is not None and not (
+            math.isfinite(shear_noise_bound) and shear_noise_bound > 0.0):
+        raise ValueError("shear_noise_bound must be finite and positive")
     if 2 != len(expected_defaults):
         raise ValueError(
             f"nonlimber_tolerance_suite: expected_defaults = "
@@ -1331,6 +1340,16 @@ def nonlimber_tolerance_suite(
                     "nonlimber_tolerance_gs",
                     0.01,
                 )),
+                "ss_tol": float(getattr(
+                    cls.like,
+                    "nonlimber_tolerance_ss",
+                    0.0002,
+                )),
+                "adopt_limber_ss": int(getattr(
+                    cls.like,
+                    "adopt_limber_ss",
+                    1,
+                )),
                 "lmax_nonlimber": int(getattr(
                     cls.like,
                     "lmax_nonlimber",
@@ -1439,12 +1458,36 @@ def nonlimber_tolerance_suite(
                 gg_tol=production["gg_tol"],
                 gs_tol=production["gs_tol"],
             )
+            if hasattr(cls.ci, "init_adopt_limber_ss"):
+                cls.ci.init_adopt_limber_ss(
+                    adopt_limber_ss=production["adopt_limber_ss"])
+            if hasattr(cls.ci, "init_nonlimber_tolerance_ss"):
+                cls.ci.init_nonlimber_tolerance_ss(ss_tol=production["ss_tol"])
             cls.ci.init_lmax_nonlimber(lmax=production["lmax_nonlimber"])
             cls.ci.init_lowrank_nonlimber_gg(
                 flag=production["lowrank_flag"],
                 nrank=production["lowrank_rank"],
                 lmax=production["lowrank_lmax"],
             )
+
+        def _shear_ready(self, *, real=False):
+            """Skip an opt-in shear check when this model cannot exercise it."""
+            if not shear_checks:
+                self.skipTest("FKEM cosmic-shear checks were not requested")
+            if int(getattr(self.like, "include_halo_IA", 0)) == 1:
+                self.skipTest("FKEM cosmic shear does not support halo IA")
+            for name in ("init_adopt_limber_ss", "init_nonlimber_tolerance_ss",
+                         "get_nonlimber_tolerance_ss"):
+                if not hasattr(self.ci, name):
+                    self.skipTest(f"the project interface has no {name}")
+            if real and self.space != "real":
+                self.skipTest("shear early exit is used only in real space")
+            sizes = (self.ci.compute_data_vector_3x2pt_real_sizes()
+                     if self.space == "real" else
+                     self.ci.compute_data_vector_3x2pt_fourier_sizes())
+            if int(sizes[0]) <= 0:
+                self.skipTest("the selected data vector has no shear block")
+            return int(sizes[0])
 
         @classmethod
         def _vector_at(
@@ -2330,6 +2373,139 @@ def nonlimber_tolerance_suite(
                 "before it: a setting was not restored",
             )
 
+        def test_10_shear_fkem_tolerance_round_trip(self):
+            """An FKEM shear tolerance and projection detour restores the vector."""
+            import numpy as np
+
+            shear_end = self._shear_ready(real=True)
+            production = self._fiducial_vector()
+            try:
+                self.ci.init_adopt_limber_ss(adopt_limber_ss=0)
+                self.ci.init_nonlimber_tolerance_ss(ss_tol=self.production["ss_tol"])
+                nonlimber = np.array(self.masked_vector())
+                self.ci.init_nonlimber_tolerance_ss(ss_tol=0.0)
+                zero = np.array(self.masked_vector())
+                np.testing.assert_array_equal(zero, self.masked_vector())
+                self.assertEqual(float(self.ci.get_nonlimber_tolerance_ss()), 0.0)
+                self.ci.init_nonlimber_tolerance_ss(ss_tol=self.production["ss_tol"])
+                np.testing.assert_array_equal(nonlimber, self.masked_vector())
+                self.ci.init_adopt_limber_ss(adopt_limber_ss=1)
+                self.masked_vector()
+                self.ci.init_adopt_limber_ss(adopt_limber_ss=0)
+                np.testing.assert_array_equal(nonlimber, self.masked_vector())
+                np.testing.assert_array_equal(
+                    production[shear_end:], zero[shear_end:])
+            finally:
+                self._restore_production()
+            np.testing.assert_array_equal(production, self._fiducial_vector())
+
+        def test_11_shear_zero_tolerance_stencil(self):
+            """Measure the shear-only stencil noise with FKEM early exit off."""
+            import numpy as np
+            from cosmolike_notebook_utils.fisher import get_stencil_noise
+
+            shear_end = self._shear_ready(real=True)
+            transform = self.plane["transform"]
+            first = self.point[self.plane_names[0]]
+            second = self.point[self.plane_names[1]]
+            fiducial = np.array([
+                transform[0, 0] * first + transform[0, 1] * second,
+                transform[1, 0] * first + transform[1, 1] * second,
+                self.point[bias_parameter],
+            ], dtype=np.float64)
+            production = self._fiducial_vector()
+
+            def shear_vector(param, AccuracyBoost=1.0):
+                return self._vector_at(param, AccuracyBoost)[:shear_end]
+
+            try:
+                self.ci.init_adopt_limber_ss(adopt_limber_ss=0)
+                self.ci.init_nonlimber_tolerance_ss(ss_tol=0.0)
+                sigma = {}
+                for index, column in enumerate(columns):
+                    result = get_stencil_noise(
+                        shear_vector, index=index, h=NONLIMBER_TOL_STEP,
+                        CV=fiducial, AccuracyBoost=1.0,
+                        invcov=self.icov[:shear_end, :shear_end],
+                    )
+                    sigma[column] = float(result["sigma"])
+                    self.assertTrue(np.isfinite(sigma[column]) and sigma[column] >= 0.0)
+                    if shear_noise_bound is not None:
+                        self.assertLess(sigma[column], shear_noise_bound)
+                print(f"  FKEM shear stencil noise at tolerance 0: {sigma}", flush=True)
+            finally:
+                self._restore_production()
+            np.testing.assert_array_equal(production, self._fiducial_vector())
+
+        def test_12_shear_fkem_handoff(self):
+            """The Fourier shear splice and BB mode meet Limber at the cap."""
+            import numpy as np
+
+            self._shear_ready()
+            if not hasattr(self.ci, "C_ss_tomo"):
+                self.skipTest("the project interface has no C_ss_tomo batch binding")
+            cap = self.production["lmax_nonlimber"]
+            if cap < 4:
+                self.skipTest("the selected FKEM cap has no interior shear multipole")
+            ell = np.array([cap - 2.0, cap - 1.0, float(cap)])
+            production = self._fiducial_vector()
+            try:
+                self.ci.init_adopt_limber_ss(adopt_limber_ss=0)
+                self.ci.init_nonlimber_tolerance_ss(ss_tol=0.0)
+                nonlimber = self.ci.C_ss_tomo(l=ell)
+                limber = self.ci.C_ss_tomo_limber(l=ell)
+                for mode in (0, 1):
+                    full = np.asarray(nonlimber[mode])
+                    base = np.asarray(limber[mode])
+                    self.assertTrue(np.isfinite(full).all())
+                    np.testing.assert_array_equal(full[1:], base[1:])
+                np.testing.assert_array_equal(nonlimber[1], limber[1])
+                correction = np.max(np.abs(np.asarray(nonlimber[0])[0] -
+                                           np.asarray(limber[0])[0]))
+                print(f"  FKEM shear correction at ell {cap - 2}: "
+                      f"max |C_EE - C_EE^Limber| = {correction:.3e}", flush=True)
+            finally:
+                self._restore_production()
+            np.testing.assert_array_equal(production, self._fiducial_vector())
+
+        def test_13_shear_accuracy_boost_divides_tolerance(self):
+            """The shear readback follows the same boost divisor as gg and gs."""
+            self._shear_ready()
+            production = self.production
+            setting = 0.0002
+            try:
+                for boost in (1.0, 2.0, 3.0):
+                    self.ci.init_accuracy_boost(
+                        accuracy_boost=boost,
+                        integration_accuracy=production["integration_accuracy"],
+                        **production["probe_integration_factors"],
+                    )
+                    self.ci.init_nonlimber_tolerance_ss(ss_tol=setting)
+                    divisor = 1.0 if boost <= 1.0 else 1.0 + 2.0*(boost - 1.0)
+                    self.assertAlmostEqual(
+                        float(self.ci.get_nonlimber_tolerance_ss()),
+                        setting/divisor, delta=1.0e-15*setting)
+                    self.ci.init_nonlimber_tolerance_ss(ss_tol=0.0)
+                    self.assertEqual(float(self.ci.get_nonlimber_tolerance_ss()), 0.0)
+            finally:
+                self._restore_production()
+
+        def test_14_shear_production_state_restored(self):
+            """The opt-in shear checks leave the original vector bitwise."""
+            import numpy as np
+
+            self._shear_ready()
+            np.testing.assert_array_equal(self._fiducial_vector(), self.vector)
+
+    if not shear_checks:
+        for method in (
+            "test_10_shear_fkem_tolerance_round_trip",
+            "test_11_shear_zero_tolerance_stencil",
+            "test_12_shear_fkem_handoff",
+            "test_13_shear_accuracy_boost_divides_tolerance",
+            "test_14_shear_production_state_restored",
+        ):
+            delattr(TestNonLimberTolerance, method)
     TestNonLimberTolerance.__name__ = name
     TestNonLimberTolerance.__qualname__ = name
     return TestNonLimberTolerance

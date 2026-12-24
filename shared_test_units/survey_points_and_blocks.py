@@ -677,7 +677,7 @@ PROBE_FACTORS = ("ss", "gs", "gg", "gk", "ks", "kk", "cg", "n", "cc", "cs")
 
 # These are the projections with a live Limber switch in the native binding.
 # CMB-lensing and cluster-lensing projections have no such switch here.
-LIMBER_PROBES = ("gg", "gs", "cc", "cg")
+LIMBER_PROBES = ("gg", "gs", "ss", "cc", "cg")
 
 
 STANDARD_GRID = (2, 4, 8)
@@ -767,7 +767,7 @@ def variants(
       OrderedDict mapping descriptive setting labels to copied float64
       full-length masked vectors. Matched pair keys begin with
       ``gg:Limber``, ``gg:non-Limber``, ``gg:FKEM`` or ``gg:SVD`` and
-      analogous Limber keys for gs, cc and cg; text after a semicolon lists
+      analogous Limber keys for gs, ss, cc and cg; text after a semicolon lists
       their common numeric settings. ``grid:<control>=<value>`` keys give
       independent x2, x4 and x8 trials and any finer shear references.
       ``ordinary`` is the starting vector.
@@ -806,8 +806,10 @@ def variants(
         "lmax_nonlimber": int(getattr(like, "lmax_nonlimber", 150)),
         "gg_tol": float(getattr(like, "nonlimber_tolerance_gg", 0.002)),
         "gs_tol": float(getattr(like, "nonlimber_tolerance_gs", 0.01)),
+        "ss_tol": float(getattr(like, "nonlimber_tolerance_ss", 0.0002)),
         "adopt_gg": int(getattr(like, "adopt_limber_gg", 0)),
         "adopt_gs": int(getattr(like, "adopt_limber_gs", 1)),
+        "adopt_ss": int(getattr(like, "adopt_limber_ss", 1)),
         "adopt_cc": int(getattr(like, "cluster_adopt_limber_cc", 0)),
         "adopt_cg": int(getattr(like, "cluster_adopt_limber_cg", 0)),
         "lowrank_flag": int(getattr(like, "nonlimber_lowrank_gg", 0)),
@@ -879,9 +881,13 @@ def variants(
             gg_tol=state["gg_tol"],
             gs_tol=state["gs_tol"],
         )
+        if hasattr(ci, "init_nonlimber_tolerance_ss"):
+            ci.init_nonlimber_tolerance_ss(ss_tol=state["ss_tol"])
         ci.init_lmax_nonlimber(lmax=state["lmax_nonlimber"])
         ci.init_adopt_limber_gg(adopt_limber_gg=state["adopt_gg"])
         ci.init_adopt_limber_gs(adopt_limber_gs=state["adopt_gs"])
+        if hasattr(ci, "init_adopt_limber_ss"):
+            ci.init_adopt_limber_ss(adopt_limber_ss=state["adopt_ss"])
         ci.init_lowrank_nonlimber_gg(
             flag=state["lowrank_flag"],
             nrank=state["lowrank_rank"],
@@ -1021,8 +1027,8 @@ def variants(
     strict_lmax = 2 * base["lmax_nonlimber"]
     label = f"nonlimber_accuracyboost={strict_boost:g}"
     results[label] = measure(label, {"nonlimber_boost": strict_boost})
-    label = "nonlimber_tolerance_gg=0; nonlimber_tolerance_gs=0"
-    results[label] = measure(label, {"gg_tol": 0.0, "gs_tol": 0.0})
+    label = "nonlimber_tolerance_gg=0; nonlimber_tolerance_gs=0; nonlimber_tolerance_ss=0"
+    results[label] = measure(label, {"gg_tol": 0.0, "gs_tol": 0.0, "ss_tol": 0.0})
     label = f"lmax_nonlimber={strict_lmax}"
     results[label] = measure(label, {"lmax_nonlimber": strict_lmax})
 
@@ -1033,10 +1039,16 @@ def variants(
         "lmax_nonlimber": strict_lmax,
         "gg_tol": 0.0,
         "gs_tol": 0.0,
+        "ss_tol": 0.0,
         "lowrank_flag": 0,
     }
     for probe in LIMBER_PROBES:
         if probe not in active_names:
+            continue
+        if probe == "ss" and not (
+            hasattr(ci, "init_adopt_limber_ss")
+            and hasattr(ci, "init_nonlimber_tolerance_ss")
+        ):
             continue
         field = f"adopt_{probe}"
         opposite = 1 - base[field]
@@ -1047,7 +1059,7 @@ def variants(
 
         suffix = (
             f"; lmax_nonlimber={strict_lmax}"
-            f"; nonlimber_accuracyboost={strict_boost:g}; tolerances=0,0"
+            f"; nonlimber_accuracyboost={strict_boost:g}; tolerances=0,0,0"
         )
         for engine, flag in (("Limber", 1), ("non-Limber", 0)):
             pair_label = f"{probe}:{engine}{suffix}"
@@ -1370,6 +1382,8 @@ def refined(info):
     block["nonlimber_accuracyboost"] = max(block["nonlimber_accuracyboost"], 16.0)
     block["nonlimber_tolerance_gg"] = 0.0
     block["nonlimber_tolerance_gs"] = 0.0
+    if "nonlimber_tolerance_ss" in block:
+        block["nonlimber_tolerance_ss"] = 0.0
     camb = derivative["theory"]["camb"]["extra_args"]
     camb["AccuracyBoost"] = max(camb["AccuracyBoost"], 2.0)
     camb["k_per_logint"] = max(camb["k_per_logint"], 50)
@@ -1429,6 +1443,8 @@ def fisher_inputs(info):
     options = model_info["likelihood"][name]
     options["nonlimber_tolerance_gg"] = 0.0
     options["nonlimber_tolerance_gs"] = 0.0
+    if "nonlimber_tolerance_ss" in options:
+        options["nonlimber_tolerance_ss"] = 0.0
     return model_info, center, cuts
 
 
