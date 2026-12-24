@@ -22,8 +22,6 @@ static void check_defaults()
   check(0 == like.adopt_limber[0] && 1 == like.adopt_limber[1],
         "changed galaxy projection defaults");
   check(1 == get_adopt_limber_ss(), "shear must start in Limber");
-  check(0 == get_use_lowrank_SS() && 8 == get_lowrank_SS_nrank(),
-        "wrong shear engine or rank after reset");
   check(0.0 == Ntable.NL_tol_ss && 0.0 == ci::get_nonlimber_tolerance_ss(),
         "shear early exit must be off after reset");
 }
@@ -33,13 +31,8 @@ static void change_shear()
   const auto tag = Ntable.random;
   const int cap = Ntable.LMAX_NOLIMBER;
   ci::init_adopt_limber_ss(0);
-  ci::init_lowrank_nonlimber_ss(0, 1);
-  check(1 == get_lowrank_SS_nrank(), "minimum rank was lost");
-  ci::init_lowrank_nonlimber_ss(1, 16);
-  ci::init_lowrank_nonlimber_ss(1, 16);
   ci::init_nonlimber_tolerance_ss(0.015);
-  check(0 == get_adopt_limber_ss() && 1 == get_use_lowrank_SS() &&
-        16 == get_lowrank_SS_nrank(), "shear switches did not stick");
+  check(0 == get_adopt_limber_ss(), "FKEM shear switch did not stick");
   check(tag == Ntable.random && cap == Ntable.LMAX_NOLIMBER,
         "a shear-only change altered the grid or the shared cap");
 }
@@ -54,10 +47,6 @@ int main(int argc, char** argv)
       ci::init_adopt_limber_ss(std::atoi(argv[2]));
     } else if ("tolerance" == mode && 3 == argc) {
       ci::init_nonlimber_tolerance_ss(std::strtod(argv[2], nullptr));
-    } else if ("rank" == mode && 4 == argc) {
-      ci::init_lowrank_nonlimber_ss(std::atoi(argv[2]), std::atoi(argv[3]));
-    } else if ("c-rank" == mode && 4 == argc) {
-      set_lowrank_SS(std::atoi(argv[2]), std::atoi(argv[3]));
     } else if ("xi" == mode && 2 == argc) {
       ci::init_adopt_limber_ss(0);
       (void) xi_pm_tomo(1, 0, 0, 0, get_adopt_limber_ss());

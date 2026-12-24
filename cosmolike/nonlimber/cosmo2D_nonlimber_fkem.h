@@ -19,6 +19,19 @@ void C_gg_tomo_ells(
     double** out         // out: C_l^gg at the band centers [NSIZE][nell]
   );
 
+// Check shared FKEM constraints before consulting a warm xi cache.
+void require_ss_fkem(const int real_space);
+
+// Cosmic shear at integer multipoles below the shared cap.
+// Cl[0] contains EE and Cl[1] contains BB, indexed by pair and ell.
+void C_ss_tomo(double*** const Cl, double tol);
+
+// At Fourier band centres, interpolate only the non-Limber EE correction.
+void C_ss_tomo_ells(
+    const double* ells, const int nell, const int NSIZE,
+    double** out_EE, double** out_BB
+  );
+
 // Non-Limber galaxy-galaxy lensing below Ntable.LMAX_NOLIMBER, per
 // lens-source pair; tol <= 0 disables the per-pair early exit.
 void C_gs_tomo(

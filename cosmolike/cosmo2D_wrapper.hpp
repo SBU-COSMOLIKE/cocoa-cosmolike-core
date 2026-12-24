@@ -120,6 +120,10 @@ pybind11::tuple C_ss_tomo_limber_cpp(
     const arma::Col<double> l
   );
 
+// FKEM cosmic shear at arbitrary multipoles; the BB mode stays Limber.
+// Same array shape and enumerated pair ordering as C_ss_tomo_limber_cpp.
+pybind11::tuple C_ss_tomo_cpp(const arma::Col<double>& l);
+
 // ---------------------------------------------------------------------------
 // Fourier-space C_l: galaxy-galaxy lensing
 // ---------------------------------------------------------------------------

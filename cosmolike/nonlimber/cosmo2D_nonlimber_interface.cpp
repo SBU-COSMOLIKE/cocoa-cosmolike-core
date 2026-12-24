@@ -415,22 +415,4 @@ void init_lowrank_nonlimber_gg(
   return;
 }
 
-// Select FKEM or SVD shear at the shared non-Limber multipole cap.
-void init_lowrank_nonlimber_ss(const int flag, const int nrank)
-{
-  static constexpr std::string_view fname = "init_lowrank_nonlimber_ss"sv;
-  debug("{}: {}", fname, errbegins);
-  if ((0 != flag && 1 != flag) || nrank < 1 || nrank > 16) {
-    critical("{}: invalid flag = {} or nrank = {} (1..16)",
-             fname, flag, nrank);
-    exit(1);
-  }
-  if (get_use_lowrank_SS() == flag && get_lowrank_SS_nrank() == nrank) {
-    debug("{}: {}", fname, errends);
-    return;
-  }
-  set_lowrank_SS(flag, nrank);
-  debug("{}: {}", fname, errends);
-}
-
 } // namespace cosmolike_interface

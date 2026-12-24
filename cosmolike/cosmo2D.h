@@ -97,13 +97,13 @@ int has_b2_galaxies(void);
 // ----------------------------------------------------------------------------
 
 // xi_+ or xi_- of the source pair (ni, nj) in angular bin nt: the
-// bin-averaged Legendre sum over the cached C_ss (Limber only).
+// bin-averaged Legendre sum over the cached EE and BB spectra.
 double xi_pm_tomo(
     const int pm,     // positive = xi_+, zero or negative = xi_-
     const int nt,     // angular bin index (0..Ntheta-1)
     const int ni,     // first source redshift bin
     const int nj,     // second source redshift bin
-    const int limber  // 1 = Limber (required), 0 = not implemented
+    const int limber  // 1 = Limber, 0 = FKEM at low ell
   );
 
 // gamma_t of lens bin ni and source bin nj in angular bin nt (0 for a
@@ -198,8 +198,7 @@ void unset_gg_kwindow(void);
 
 // Point diagnostic on the batch engine: one C_ss_tomo_limber_nointerp_ells
 // call at a single multipole, so it pays the whole-tomography batch cost
-// per call - never loop it over (l, ni, nj). It is the exact
-// per-multipole entry point a future non-Limber computation needs.
+// per call - never loop it over (l, ni, nj).
 double C_ss_tomo_limber_nointerp(
     const double l,  // multipole moment
     const int ni,    // first source redshift bin
@@ -215,6 +214,15 @@ void C_ss_tomo_limber_nointerp_ells(
     const int NSIZE,     // number of tomo shear power spectra
     double** out_EE,     // output EE [NSIZE][nell]
     double** out_BB      // output BB [NSIZE][nell]
+  );
+
+// A source bin supplies one linear spectrum at its pivot. Both FKEM
+// projections use the same pivot for each pair, including massive neutrinos.
+void ss_fkem_pivots(double* apiv, double* invgf2, int* pair_piv_bin);
+double ss_fkem_amax(void);
+void C_ss_tomo_limber_nl_lin_nointerp_ells(
+    const double* ells, int nell, double*** full, double** linear,
+    const double* apiv, const double* invgf2, const int* pair_piv_bin
   );
 
 // Batch computation at integer multipoles lmin..lmax-1.

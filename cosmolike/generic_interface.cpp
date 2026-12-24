@@ -2072,16 +2072,16 @@ void fill_3x2pt_blocks(
       }
     }
     else {
-      if (0 == like.adopt_limber[2]) [[unlikely]] {
-        critical("non-Limber Fourier cosmic shear (adopt_limber_ss = 0) "
-                 "is not implemented yet");
-        exit(1);
-      }
       // One batch returns EE and BB for every pair and band; only EE
       // enters, in the bands below like.lmax_shear.
       double** ee = (double**) malloc2d(pairs, bins);
       double** bb = (double**) malloc2d(pairs, bins);
-      C_ss_tomo_limber_nointerp_ells(like.ell, bins, pairs, ee, bb);
+      if (1 == like.adopt_limber[2]) {
+        C_ss_tomo_limber_nointerp_ells(like.ell, bins, pairs, ee, bb);
+      }
+      else {
+        C_ss_tomo_ells(like.ell, bins, pairs, ee, bb);
+      }
       for (int nz=0; nz<pairs; nz++) {
         for (int i=0; i<bins; i++) {
           const int index = ss.offset + bins*nz + i;

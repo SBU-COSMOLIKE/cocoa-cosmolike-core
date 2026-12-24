@@ -1096,7 +1096,9 @@ void legendre_sums_xipm(
 // an exact bin average (the closed forms of Friedrich et al. 2021,
 // arXiv:2012.08568, appendix on bin averaging).
 //
-// The C_l array is filled in two stages:
+// With FKEM, the low-ell EE spectra also include the difference between
+// the full and Limber projections of the same linear field. The BB
+// spectrum stays Limber. The standard Limber array is filled in two stages:
 //   1. Low-ell (l = 1..LMIN_tab-1): batch quadrature via
 //      C_ss_tomo_limber_nointerp_batch
 //   2. High-ell (l = LMIN_tab..LMAX-1): fast interpolation from the cached
@@ -1114,14 +1116,14 @@ void legendre_sums_xipm(
 //   - C_l and the Legendre sums: cosmology.random,
 //     nuisance.random_photoz_shear, nuisance.random_ia,
 //     redshift.random_shear, Ntable.random, NSIZE, include_halo_IA,
-//     limber, low-rank shear choice and rank, and non-Limber tolerance.
+//     limber and the non-Limber shear tolerance.
 //
 // Parameters:
 //   pm     - 1 for xi_+, 0 for xi_-
 //   nt     - angular bin index (0..Ntable.Ntheta-1)
 //   ni     - first source redshift bin
 //   nj     - second source redshift bin
-//   limber - 1 for full Limber (only supported option; 0 exits with error)
+//   limber - 1 for full Limber, 0 for FKEM below the shared cap
 //
 // Returns:
 //   xi_+(theta_nt) or xi_-(theta_nt) for the (ni, nj) tomographic pair
@@ -1131,12 +1133,13 @@ double xi_pm_tomo(
     const int nt,     // angular bin index (0..Ntheta-1)
     const int ni,     // first source redshift bin
     const int nj,     // second source redshift bin
-    const int limber  // 1 = Limber (required), 0 = not implemented
+    const int limber  // 1 = Limber, 0 = FKEM at low ell
   )
 {
-  if (1 != limber) {
-    log_fatal("xi_pm_tomo: non-Limber cosmic shear (adopt_limber_ss = 0) "
-              "is not implemented yet");
+  if (0 == limber) {
+    require_ss_fkem(1);
+  } else if (1 != limber) {
+    log_fatal("xi_pm_tomo: invalid adopt_limber_ss = %d", limber);
     exit(1);
   }
   require_unwindowed_spectrum(__func__);
@@ -1155,8 +1158,6 @@ double xi_pm_tomo(
   static uint64_t cache[MAX_SIZE_ARRAYS];
   static int cached_hm[4] = {-1, -1, -1, -1};
   static int cache_limber = -1;
-  static int cache_lowrank_ss = -1;
-  static int cache_lowrank_ss_nrank = -1;
   static double cache_tol_ss = -1.0;
 
   if (0 == Ntable.Ntheta) {
@@ -1398,8 +1399,6 @@ double xi_pm_tomo(
       cache[5] != (uint64_t) NSIZE ||
       fdiff2(cache[6], (uint64_t) include_halo_IA) ||
       cache_limber != limber ||
-      cache_lowrank_ss != get_use_lowrank_SS() ||
-      cache_lowrank_ss_nrank != get_lowrank_SS_nrank() ||
       cache_tol_ss != nonlimber_tolerance_ss() ||
       0 != memcmp(cached_hm, like.halo_model, sizeof cached_hm))
   {
@@ -1416,13 +1415,23 @@ double xi_pm_tomo(
     // bins; N_shear(ni, nj) below is the inverse map.
     (void) C_ss_tomo_limber((double) Ntable.LMIN_tab+1, Z1(0), Z2(0), 1);
     
-    // C_l at every integer l: the batch quadrature below LMIN_tab, the
-    // interpolation table from there to Ntable.LMAX
-    C_ss_tomo_limber_nointerp_batch(lmin, Ntable.LMIN_tab, NSIZE, Cl);
-    #pragma omp parallel for schedule(static)
-    for (int nz = 0; nz < NSIZE; nz++) {
-      C_ss_tomo_limber_fill(nz, Ntable.LMIN_tab, Ntable.LMAX,
-                            lnell, Cl[0][nz], Cl[1][nz]);
+    // Direct quadrature covers multipoles below the interpolation table.
+    // A small FKEM cap may end before the first tabulated multipole.
+    int first = lmin;
+    if (0 == limber) {
+      C_ss_tomo(Cl, nonlimber_tolerance_ss());
+      first = Ntable.LMAX_NOLIMBER;
+    }
+    if (first < Ntable.LMIN_tab) {
+      C_ss_tomo_limber_nointerp_batch(first, Ntable.LMIN_tab, NSIZE, Cl);
+      first = Ntable.LMIN_tab;
+    }
+    if (first < Ntable.LMAX) {
+      #pragma omp parallel for schedule(static)
+      for (int nz = 0; nz < NSIZE; nz++) {
+        C_ss_tomo_limber_fill(nz, first, Ntable.LMAX,
+                              lnell, Cl[0][nz], Cl[1][nz]);
+      }
     }
 
     // the Hankel sums of every pair and theta bin, then the cache keys
@@ -1436,8 +1445,6 @@ double xi_pm_tomo(
     cache[5] = (uint64_t) NSIZE;
     cache[6] = (uint64_t) include_halo_IA;
     cache_limber = limber;
-    cache_lowrank_ss = get_use_lowrank_SS();
-    cache_lowrank_ss_nrank = get_lowrank_SS_nrank();
     cache_tol_ss = nonlimber_tolerance_ss();
     memcpy(cached_hm, like.halo_model, sizeof cached_hm);
   }
@@ -3106,6 +3113,186 @@ static void C_ss_tomo_limber_work(
   }
 }
 
+static const gsl_integration_glfixed_table* ss_direct_rule(void)
+{
+  static gsl_integration_glfixed_table* w = NULL;
+  static uint64_t cache[MAX_SIZE_ARRAYS];
+  if (NULL == w || fdiff2(cache[0], Ntable.random))
+  {
+    // Ntable.high_def_integration is the quadrature-accuracy knob the
+    // interface writes from the yaml integration_accuracy key
+    // (init_accuracy_boost). Its magnitude picks the fixed
+    // Gauss-Legendre order in the ladder below; only abs() is ever
+    // read - here and in every other ladder of this form.
+    //
+    // The probe multiplier then refines that order for this probe alone:
+    // malloc_gslint_glfixed_scaled allocates ceil(gl_order*factor) nodes,
+    // with factor = Ntable.integration_accuracy_ss (1 keeps gl_order). Its
+    // third argument is the number of panels that share the rule in one
+    // integral, here 1: shear integrates each source range with a single
+    // rule. Every other ladder of this form calls it the same way, with
+    // its own probe's factor and panel count.
+    const int hdi_level = abs(Ntable.high_def_integration);
+    const int gl_order = ss_gl_order(hdi_level);
+    if (NULL != w) {
+      gsl_integration_glfixed_table_free(w);
+    }
+    w = malloc_gslint_glfixed_scaled(gl_order, Ntable.integration_accuracy_ss,
+        1, "integration_accuracy_ss");
+    cache[0] = Ntable.random;
+  }
+  return w;
+}
+
+// The nearer source sets the redshift at which both projections read
+// P_lin. Sharing this pivot is essential for scale-dependent growth.
+// Source means build a cache, so choose every pivot before threading.
+void ss_fkem_pivots(double* apiv, double* invgf2, int* pair_piv_bin)
+{
+  for (int b = 0; b < redshift.shear_nbin; b++) {
+    const double zm = zmean_source(b);
+    if (!isfinite(zm) || zm < 0.) {
+      log_fatal("invalid mean redshift for source bin %d", b);
+      exit(1);
+    }
+#ifdef COSMO2D_FKEM_PIVOT_Z0
+    apiv[b] = 1.;
+#else
+    apiv[b] = 1./(1. + 0.5*zm);
+#endif
+    const double D = growfac(apiv[b]);
+    if (!(D > 0.) || !isfinite(D)) {
+      log_fatal("invalid growth at shear pivot for bin %d", b);
+      exit(1);
+    }
+    invgf2[b] = 1./(D*D);
+  }
+  for (int k = 0; k < tomo.shear_Npowerspectra; k++) {
+    const int b1 = Z1(k);
+    const int b2 = Z2(k);
+    pair_piv_bin[k] = apiv[b1] >= apiv[b2] ? b1 : b2;
+  }
+}
+
+static double ss_limber_amax(void)
+{
+  const double zmin = redshift.shear_zdist_zall[RANGE_MIN];
+  return 1./(1. + fmin(fmax(zmin, 1e-6), 0.01));
+}
+
+double ss_fkem_amax(void)
+{
+  return fmin(ss_limber_amax(), 1./1.002);
+}
+
+// Subtract only the linear EE contribution represented in the two FFTLog
+// source rows. The nonlinear Limber result retains all TATT and BB terms.
+// Each pivot owns disjoint pairs. Sum nodes in their original order and
+// keep a single row of power per thread, independent of the pair count.
+static void ss_linear_limber(
+    const cosmo_nodes* cn, const double* ells, int nell, double** linear,
+    const double* apiv, const double* invgf2, const int* pair_piv_bin
+  )
+{
+  const int ns = redshift.shear_nbin;
+  const int pairs = tomo.shear_Npowerspectra;
+  const int np = cn->npts;
+  const double* a = cn->data[CN_A];
+  const double* fk = cn->data[CN_FK];
+  const double* D = cn->data[CN_GROWFAC];
+  double** source = (double**) malloc2d(ns, np);
+  double* logell = limber_log_ell(ells, nell);
+
+  (void) p_lin(0.1, apiv[0]);
+  for (int b = 0; b < ns; b++) {
+    (void) W_kappa(a[0], fk[0], b);
+    (void) W_source(a[0], b, cn->data[CN_HOVERH0][0]);
+    (void) IA_A1_Z1(a[0], D[0], b);
+  }
+  #pragma omp parallel for schedule(static)
+  for (int p = 0; p < np; p++) {
+    for (int b = 0; b < ns; b++) {
+      const double wk = W_kappa(a[p], fk[p], b);
+      const double ws = W_source(a[p], b, cn->data[CN_HOVERH0][p]);
+      source[b][p] = wk - ws*IA_A1_Z1(a[p], D[p], b);
+    }
+  }
+
+  #pragma omp parallel
+  {
+    double* kn = (double*) malloc1d(nell);
+    double* pl = (double*) malloc1d(nell);
+    #pragma omp for schedule(static)
+    for (int b = 0; b < ns; b++) {
+      int rows[ns];
+      int count = 0;
+      for (int nz = 0; nz < pairs; nz++) {
+        if (pair_piv_bin[nz] == b) {
+          rows[count++] = nz;
+          memset(linear[nz], 0, (size_t) nell*sizeof(double));
+        }
+      }
+      for (int p = 0; p < np; p++) {
+        for (int i = 0; i < nell; i++) {
+          kn[i] = (ells[i] + 0.5)/fk[p];
+        }
+        limber_power_row(apiv[b], kn, nell, pl, logell, fk[p], 1);
+        const double wt = cn->data[CN_WT][p]*cn->data[CN_DCHIDA][p]
+                          *D[p]*D[p]*invgf2[b]/(fk[p]*fk[p]);
+        for (int j = 0; j < count; j++) {
+          const int nz = rows[j];
+          const double weight = wt*source[Z1(nz)][p]*source[Z2(nz)][p];
+          for (int i = 0; i < nell; i++) {
+            linear[nz][i] += weight*pl[i];
+          }
+        }
+      }
+      for (int i = 0; i < nell; i++) {
+        const double l = ells[i];
+        const double v = l + 0.5;
+        const double spin = (l - 1.)*l*(l + 1.)*(l + 2.)/(v*v*v*v);
+        for (int j = 0; j < count; j++) {
+          linear[rows[j]][i] *= spin;
+        }
+      }
+    }
+    free(pl);
+    free(kn);
+  }
+  free(logell);
+  free(source);
+}
+
+// Real space uses both terms here. Fourier space needs only the linear
+// subtraction at the integer neighbours of each band centre. Its full
+// nonlinear EE and BB were computed at the centres themselves.
+void C_ss_tomo_limber_nl_lin_nointerp_ells(
+    const double* ells, int nell, double*** full, double** linear,
+    const double* apiv, const double* invgf2, const int* pair_piv_bin
+  )
+{
+  const gsl_integration_glfixed_table* w = ss_direct_rule();
+  const double amax = ss_limber_amax();
+  const double match = ss_fkem_amax();
+  // If the source table reaches the observer, FKEM begins farther out.
+  // Use that shorter interval only for the linear subtraction. Leave the
+  // reported quadrature order set by the full Limber integral.
+  if (match < amax) {
+    cosmo_nodes short_rule = shear_nodes(match, w);
+    ss_linear_limber(&short_rule, ells, nell, linear,
+                     apiv, invgf2, pair_piv_bin);
+    free_cosmo_nodes(&short_rule);
+  }
+  cosmo_nodes cn = shear_nodes(amax, w);
+  if (match == amax) {
+    ss_linear_limber(&cn, ells, nell, linear, apiv, invgf2, pair_piv_bin);
+  }
+  if (NULL != full) {
+    C_ss_tomo_limber_work(&cn, ells, nell, tomo.shear_Npowerspectra, full);
+  }
+  free_cosmo_nodes(&cn);
+}
+
 // ---------------------------------------------------------------------------
 // Batch computation of shear-shear C_l at arbitrary multipole values.
 //
@@ -3144,37 +3331,10 @@ void C_ss_tomo_limber_nointerp_ells(
     double** out_BB      // output BB [NSIZE][nell]
   )
 {
-  static gsl_integration_glfixed_table* w = NULL;
-  static uint64_t cache[MAX_SIZE_ARRAYS];
-  if (NULL == w || fdiff2(cache[0], Ntable.random))
-  {
-    // Ntable.high_def_integration is the quadrature-accuracy knob the
-    // interface writes from the yaml integration_accuracy key
-    // (init_accuracy_boost). Its magnitude picks the fixed
-    // Gauss-Legendre order in the ladder below; only abs() is ever
-    // read - here and in every other ladder of this form.
-    //
-    // The probe multiplier then refines that order for this probe alone:
-    // malloc_gslint_glfixed_scaled allocates ceil(gl_order*factor) nodes,
-    // with factor = Ntable.integration_accuracy_ss (1 keeps gl_order). Its
-    // third argument is the number of panels that share the rule in one
-    // integral, here 1: shear integrates each source range with a single
-    // rule. Every other ladder of this form calls it the same way, with
-    // its own probe's factor and panel count.
-    const int hdi_level = abs(Ntable.high_def_integration);
-    const int gl_order = ss_gl_order(hdi_level);
-    if (NULL != w) {
-      gsl_integration_glfixed_table_free(w);
-    }
-    w = malloc_gslint_glfixed_scaled(gl_order, Ntable.integration_accuracy_ss,
-        1, "integration_accuracy_ss");
-    cache[0] = Ntable.random;
-  }
-
+  const gsl_integration_glfixed_table* w = ss_direct_rule();
   // Akima establishes the source support during the serial warm-up.
   (void) nz_source_photoz(0., 0);
-  const double amax = 1./(1. +
-      fmin(fmax(redshift.shear_zdist_zall[RANGE_MIN], 1e-6), 0.01));
+  const double amax = ss_limber_amax();
 
   cosmo_nodes cn = shear_nodes(amax, w);
 

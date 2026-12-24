@@ -1638,6 +1638,364 @@ void C_gs_tomo_ells(
   free(runs);
 }
 
+
+// Cosmic shear uses the same FKEM split as galaxy-galaxy lensing. The
+// correction replaces the linear EE projection only. The full Limber
+// calculation supplies the remaining EE terms and all of BB.
+void require_ss_fkem(const int real_space)
+{
+  halo_IA_unsupported(__func__);
+  if (0 != gg_kwin.active) {
+    log_fatal("FKEM shear cannot be used with an active k window");
+    exit(1);
+  }
+  const int cap = Ntable.LMAX_NOLIMBER;
+  if (cap < 2 || cap > INT_MAX/2 || (real_space && cap > Ntable.LMAX)) {
+    log_fatal("invalid FKEM shear cap %d (LMAX = %d)", cap, Ntable.LMAX);
+    exit(1);
+  }
+  const int ns = redshift.shear_nbin;
+  if (ns <= 0 || (long long) ns*(ns + 1LL)/2 != tomo.shear_Npowerspectra) {
+    log_fatal("FKEM shear pair count must match source bins");
+    exit(1);
+  }
+  (void) nz_source_photoz(0., 0);
+  const double zhi = zmax_ss_limber();
+  if (!isfinite(zhi) || !(zhi <= Ntable.NL_zmax) ||
+      1./(1. + zhi) >= ss_fkem_amax()) {
+    log_fatal("invalid shear support zmax = %.12g for nonlimber_zmax = "
+              "%.12g. Check the source sample or raise nonlimber_zmax "
+              "with init_nonlimber_zmax", zhi, Ntable.NL_zmax);
+    exit(1);
+  }
+}
+
+// The two shear legs each supply j_l(k chi)/(k chi)^2. Put chi^-2 in
+// the radial kernel and k^-2 in the final sum, just as on the source
+// side of C_gs_tomo_core. x is in Mpc and fx in Mpc^-2.
+static void ss_radial_rows(
+    double* x, double*** fx, const int ns, const int nchi,
+    const double scale, const double xmin, const double dx
+  )
+{
+  const double amin = 1./(1. + zmax_ss_limber());
+  const double amax = ss_fkem_amax();
+  (void) a_chi(xmin/scale);
+  #pragma omp parallel for schedule(static)
+  for (int j = 0; j < nchi; j++) {
+    x[j] = xmin*exp(dx*j);
+    const double fk = x[j]/scale;
+    // Keep the first point at its known redshift. Inverting the distance
+    // spline there can otherwise move the point just outside the support.
+    const double a = (0 == j) ? 1./1.002 : a_chi(fk);
+    const int inside = a >= amin && a <= amax;
+    const double D = inside ? growfac_all(a).D : 0.;
+    const double H = inside ? hoverh0(a) : 0.;
+    for (int b = 0; b < ns; b++) {
+      fx[b][0][j] = 0.;
+      fx[b][1][j] = 0.;
+      fx[b][2][j] = 0.;
+      if (inside) {
+        const double wk = W_kappa(a, fk, b);
+        const double ws = W_source(a, b, H);
+        const double c1 = IA_A1_Z1(a, D, b);
+        fx[b][2][j] = ((wk - ws*c1)/fk/(scale*scale))*D;
+      }
+    }
+  }
+}
+
+enum { SS_BLOCK = 16, SS_SLOTS = 3 };
+
+// Real space requests each integer below the cap and passes Cl for
+// the full spectra. Fourier space passes NULL for Cl and requests only
+// integers adjacent to its band centres. In both cases delta[nz][l]
+// receives the correction. stop[nz] is the first uncorrected multipole.
+static void C_ss_tomo_core(
+    double*** Cl, double** delta, int* stop, const double tol,
+    const int* runs, const int nruns
+  )
+{
+  const int ns = redshift.shear_nbin;
+  const int pairs = tomo.shear_Npowerspectra;
+  const int cap = Ntable.LMAX_NOLIMBER;
+  const int nchi = Ntable.NL_Nchi;
+  if (nchi < 2 || !isfinite(tol) || tol < 0.) {
+    log_fatal("invalid shear FKEM grid or tolerance");
+    exit(1);
+  }
+  double apiv[ns], invgf2[ns];
+  int* pivot = (int*) malloc1d_int(pairs);
+  ss_fkem_pivots(apiv, invgf2, pivot);
+
+  // Pack the requested multipoles for one direct quadrature call.
+  int nell = 0;
+  double* ell = (double*) malloc1d(cap);
+  for (int r = 0; r < nruns; r++) {
+    for (int l = runs[2*r]; l < runs[2*r+1]; l++) {
+      ell[nell++] = (double) l;
+    }
+  }
+  double** linear = (double**) malloc2d(pairs, nell);
+  C_ss_tomo_limber_nl_lin_nointerp_ells(ell, nell, Cl, linear,
+                                         apiv, invgf2, pivot);
+  free(ell);
+
+  const double scale = cosmology.coverH0/cosmology.h0;
+  const double xmin = chi(1./1.002)*scale;
+  const double xmax = chi(1./(1. + Ntable.NL_zmax))*scale;
+  const double dx = log(xmax/xmin)/(nchi - 1.);
+  double* x = (double*) malloc1d(nchi);
+  double*** fx = (double***) malloc3d(ns, SS_SLOTS, nchi);
+  ss_radial_rows(x, fx, ns, nchi, scale, xmin, dx);
+
+  // Preserve the GGL layout, including inactive density and RSD slots,
+  // so successive probes reuse FFTW plans, radial powers and gamma rows.
+  const long pad = (long) ceil(500.*nchi/512.);
+  config cfg[SS_SLOTS] = {
+    {1.,   0.25, 0, (long) ceil(200.*nchi/512.), 0, 0},
+    {1.01, 0.25, 2, pad, 0, 0},
+    {1.,   0.25, 0, pad, 0, 0}
+  };
+  int lengths[SS_SLOTS][3];
+  int nmax = 0;
+  for (int j = 0; j < SS_SLOTS; j++) {
+    const long nfft = next_even_fft_size_radix7(2L*cfg[j].N_pad + nchi);
+    if (nfft > INT_MAX) {
+      log_fatal("FKEM shear FFT length %ld exceeds INT_MAX", nfft);
+      exit(1);
+    }
+    lengths[j][0] = (int) cfg[j].N_pad;
+    lengths[j][1] = nchi;
+    lengths[j][2] = (int) nfft;
+    if (nfft > nmax) {
+      nmax = (int) nfft;
+    }
+  }
+  int** active = (int**) malloc2d_int(ns, SS_SLOTS);
+  for (int b = 0; b < ns; b++) {
+    active[b][0] = 0;
+    active[b][1] = 0;
+    active[b][2] = 1;
+  }
+  fftw_complex** modes =
+      (fftw_complex**) malloc2d_fftwc(ns*SS_SLOTS, nmax/2 + 1);
+  double** eta = (double**) malloc2d(SS_SLOTS, nmax/2 + 1);
+  cfftlog_ells_p1(x, (double* const* const*) fx, nchi, cfg,
+                  modes, eta, lengths, nmax,
+                  (const int* const*) active, ns, SS_SLOTS);
+  free(fx);
+
+  // All sources share y. The backward transform writes even the inactive
+  // slots. Give every slot a valid row, but store just one block at a time.
+  double** grids = (double**) malloc2d(SS_BLOCK, nchi);
+  double** rows = (double**) malloc1d_generic(cap, sizeof(*rows));
+  double*** y = (double***) malloc1d_generic(ns, sizeof(*y));
+  double**** fy = (double****) malloc3d_ptr(ns, SS_SLOTS, cap);
+  double**** pool = (double****) malloc4d(ns, SS_SLOTS, SS_BLOCK, nchi);
+  double*** power = (double***) malloc3d(ns, SS_BLOCK, nchi);
+  double** iy2 = (double**) malloc2d(SS_BLOCK, nchi);
+  for (int b = 0; b < ns; b++) {
+    y[b] = rows;
+  }
+  for (int nz = 0; nz < pairs; nz++) {
+    stop[nz] = cap;
+  }
+  int offset = 0;
+  for (int r = 0; r < nruns; r++) {
+    const int start = runs[2*r];
+    const int end = runs[2*r+1];
+    int done[ns];
+    for (int b = 0; b < ns; b++) {
+      done[b] = 1;
+    }
+    int any = 0;
+    for (int nz = 0; nz < pairs; nz++) {
+      if (stop[nz] > start) {
+        done[Z1(nz)] = 0;
+        done[Z2(nz)] = 0;
+        any = 1;
+      }
+    }
+    if (!any) {
+      break;
+    }
+    for (int l = start; l < end; l++) {
+      rows[l] = grids[l-start];
+      for (int b = 0; b < ns; b++) {
+        for (int j = 0; j < SS_SLOTS; j++) {
+          fy[b][j][l] = pool[b][j][l-start];
+        }
+      }
+    }
+    cfftlog_ells_p2(x, nchi, cfg, cap, (double* const* const*) y,
+                    (double* const* const* const*) fy,
+                    modes, eta, lengths, nmax,
+                    start, end, done, (const int* const*) active,
+                    ns, SS_SLOTS);
+
+    // P_lin is the total matter spectrum at the nearer source's pivot.
+    // The two D factors in the radial rows account for the other times.
+    #pragma omp parallel for collapse(2) schedule(static)
+    for (int l = start; l < end; l++) {
+      for (int q = 0; q < nchi; q++) {
+        const double k = rows[l][q];
+        iy2[l-start][q] = 1./(k*k);
+      }
+    }
+    #pragma omp parallel for collapse(2) schedule(static)
+    for (int b = 0; b < ns; b++) {
+      for (int l = start; l < end; l++) {
+        if (done[b]) {
+          continue;
+        }
+        for (int q = 0; q < nchi; q++) {
+          const double k = rows[l][q]*scale;
+          power[b][l-start][q] = k*k*k*p_lin(k, apiv[b])*invgf2[b];
+        }
+      }
+    }
+
+    #pragma omp parallel for schedule(static)
+    for (int nz = 0; nz < pairs; nz++) {
+      if (stop[nz] <= start) {
+        continue;
+      }
+      const int i = Z1(nz);
+      const int j = Z2(nz);
+      for (int l = start; l < end; l++) {
+        if (l < 2) {
+          delta[nz][l] = 0.;
+          continue;
+        }
+        // Convert before multiplying. This spin factor exceeds INT_MAX
+        // by ell = 216.
+        const double ld = (double) l;
+        const double spin = (ld - 1.)*ld*(ld + 1.)*(ld + 2.);
+        const double* f1 = fy[i][2][l];
+        const double* f2 = fy[j][2][l];
+        const double* pk = power[pivot[nz]][l-start];
+        const double* inv = iy2[l-start];
+        double sum = 0.;
+        for (int q = 0; q < nchi; q++) {
+          sum += f1[q]*f2[q]*(inv[q]*inv[q])*pk[q];
+        }
+        delta[nz][l] = spin*sum*dx*(2./M_PI) - linear[nz][offset+l-start];
+      }
+      if (NULL != Cl && tol > 0.) {
+        const double base = Cl[0][nz][end-1];
+        if (fabs(base) > 1.e-300 &&
+            fabs(delta[nz][end-1]/base) < tol) {
+          stop[nz] = end;
+        }
+      }
+    }
+    offset += end - start;
+  }
+  free(iy2);
+  free(power);
+  free(pool);
+  free(fy);
+  free(y);
+  free(rows);
+  free(grids);
+  free(eta);
+  free(modes);
+  free(active);
+  free(x);
+  free(linear);
+  free(pivot);
+}
+
+// Every pair starts with the complete direct Limber spectra. Replace
+// the high-ell BB part by the same interpolated BB as the default path.
+// EE uses that table only after a pair meets its stopping criterion.
+void C_ss_tomo(double*** const Cl, double tol)
+{
+  require_ss_fkem(1);
+  const int cap = Ntable.LMAX_NOLIMBER;
+  const int pairs = tomo.shear_Npowerspectra;
+  const int nruns = (cap + SS_BLOCK - 1)/SS_BLOCK;
+  int* runs = (int*) malloc1d_int(2*nruns);
+  for (int r = 0; r < nruns; r++) {
+    runs[2*r] = r*SS_BLOCK;
+    const int end = (r + 1)*SS_BLOCK;
+    runs[2*r+1] = end < cap ? end : cap;
+  }
+  int* stop = (int*) malloc1d_int(pairs);
+  double** delta = (double**) malloc2d(pairs, cap);
+  C_ss_tomo_core(Cl, delta, stop, tol, runs, nruns);
+  free(runs);
+
+  const int first = Ntable.LMIN_tab;
+  double* lnell = (double*) malloc1d(cap);
+  if (first < cap) {
+    (void) C_ss_tomo_limber((double) first + 1., Z1(0), Z2(0), 1);
+    for (int l = first; l < cap; l++) {
+      lnell[l] = log((double) l);
+    }
+  }
+  #pragma omp parallel
+  {
+    double* limber = (double*) malloc1d(cap);
+    #pragma omp for schedule(static)
+    for (int nz = 0; nz < pairs; nz++) {
+      for (int l = 0; l < 2; l++) {
+        Cl[0][nz][l] = Cl[1][nz][l] = 0.;
+      }
+      for (int l = 2; l < stop[nz]; l++) {
+        Cl[0][nz][l] += delta[nz][l];
+      }
+      if (first < cap) {
+        C_ss_tomo_limber_fill(nz, first, cap, lnell, limber, Cl[1][nz]);
+        for (int l = stop[nz] > first ? stop[nz] : first; l < cap; l++) {
+          Cl[0][nz][l] = limber[l];
+        }
+      }
+    }
+    free(limber);
+  }
+  free(lnell);
+  free(delta);
+  free(stop);
+}
+
+// Evaluate the full Limber spectra at the supplied band centres, even
+// when none needs a low-ell correction. Never interpolate the BB term.
+void C_ss_tomo_ells(
+    const double* ells, const int nell, const int NSIZE,
+    double** out_EE, double** out_BB
+  )
+{
+  require_ss_fkem(0);
+  if (NSIZE != tomo.shear_Npowerspectra || nell < 1) {
+    log_fatal("invalid FKEM shear dimensions %d x %d", NSIZE, nell);
+    exit(1);
+  }
+  const int cap = Ntable.LMAX_NOLIMBER;
+  C_ss_tomo_limber_nointerp_ells(ells, nell, NSIZE, out_EE, out_BB);
+  int* runs = (int*) malloc1d_int(2*cap);
+  const int nruns = nonlimber_ell_runs(ells, nell, 2, cap, SS_BLOCK, runs);
+  if (nruns > 0) {
+    double** delta = (double**) malloc2d(NSIZE, cap);
+    int* stop = (int*) malloc1d_int(NSIZE);
+    C_ss_tomo_core(NULL, delta, stop, 0., runs, nruns);
+    for (int nz = 0; nz < NSIZE; nz++) {
+      for (int i = 0; i < nell; i++) {
+        if (ells[i] >= 2. && ells[i] < cap - 1.) {
+          const int l = (int) floor(ells[i]);
+          const double t = ells[i] - l;
+          const double d = delta[nz][l];
+          out_EE[nz][i] += t > 0. ? (1. - t)*d + t*delta[nz][l+1] : d;
+        }
+      }
+    }
+    free(stop);
+    free(delta);
+  }
+  free(runs);
+}
+
 // ============================================================================
 // FKEM WITH CROSS PAIRS: the thin-bin twin of C_cl_tomo_core
 // ============================================================================

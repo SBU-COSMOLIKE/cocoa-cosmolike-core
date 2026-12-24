@@ -2175,8 +2175,8 @@ void gg_scale_cuts_tomo_ells_work(
 //
 // Where each engine applies the step:
 //
-//   C_ss (Limber only; the core has no non-Limber shear engine) - per
-//     line-of-sight node, at the node's own kmax/D(a), on P_delta and,
+//   C_ss (always Limber for this scale cut) - per line-of-sight node,
+//     at the node's own kmax/D(a), on P_delta and,
 //     under TATT, on the one-loop IA kernels. Under NLA the GG, GI and II
 //     terms all multiply P_delta at the node's k, so one step splits them
 //     coherently.
@@ -2194,10 +2194,10 @@ void gg_scale_cuts_tomo_ells_work(
 // No white-noise correction exists for these probes (the one-loop gs
 // kernels carry no sigma4 constant, ss has none) and neither has a
 // low-rank engine, so UV = full - IR is exact by the window being a
-// partition. Running the cut never changes the engine the likelihood
-// selected. The BB part of shear is not cut: the data vector carries EE
-// only, and the NLA BB spectrum vanishes identically (a BB criterion
-// under TATT is outside the scope of these drivers).
+// partition. The shear cut always uses Limber, including when the
+// likelihood uses FKEM shear. The BB part of shear is not cut: the data
+// vector carries EE only, and the NLA BB spectrum vanishes identically
+// (a BB criterion under TATT is outside the scope of these drivers).
 // ---------------------------------------------------------------------------
 
 // Shear uses the growth factor at each integration node. It needs
@@ -2219,10 +2219,9 @@ static void set_ss_kwindow(const double kmax, const int keep_ir)
 
 // ---------------------------------------------------------------------------
 // The Fourier cosmic-shear EE spectra of every source pair with or
-// without the k window. It runs the call of the data-vector assembly
-// (C_ss_tomo_limber_nointerp_ells, Limber), so with kmax <= 0 it returns
-// the data vector's own spectra, before the shear calibration and the
-// mask. The BB output of the engine goes into scratch and is discarded.
+// without the k window. Scale cuts use node-by-node Limber through
+// C_ss_tomo_limber_nointerp_ells even when adopt_limber_ss = 0. The BB
+// output of the engine goes into scratch and is discarded.
 //
 // Side effects: for kmax > 0 it turns the global k window gg_kwin on
 // (set_ss_kwindow above) around the engine calls; the window is

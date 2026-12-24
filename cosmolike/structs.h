@@ -217,8 +217,6 @@ extern int use_lowrank_DD_GG;       // 1 = low-rank non-Limber gg engine
 extern int lowrank_DD_GG_nrank;     // its rank, 1 .. 16 (default 5)
 extern int lowrank_DD_GG_lmax;      // its multipole cap, 32 .. Ntable.LMAX
                                     // (default 150)
-extern int use_lowrank_SS;          // 0 = FKEM (default), 1 = low-rank shear
-extern int lowrank_SS_nrank;        // shear rank, 1 .. 16 (default 8)
 
 extern int use_nonlinear_kaiser_GG; // 1 = one-loop velocity spectra in the
                                     // RSD rows of the non-Limber gg
@@ -249,9 +247,6 @@ int get_use_lowrank_DD_GG(void);
 int get_lowrank_DD_GG_nrank(void);
 
 int get_adopt_limber_ss(void);
-int get_use_lowrank_SS(void);
-int get_lowrank_SS_nrank(void);
-void set_lowrank_SS(int flag, int nrank);
 
 // Multipole cap of the FKEM non-Limber calculation (Ntable.LMAX_NOLIMBER).
 // Set independently by init_lmax_nonlimber.

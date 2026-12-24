@@ -57,7 +57,4 @@ void init_lowrank_nonlimber_gg(
     const int lmax   // last multipole in the selected range
   );
 
-// Non-Limber shear: 0 = FKEM (default), 1 = SVD; 1 <= nrank <= 16.
-void init_lowrank_nonlimber_ss(const int flag, const int nrank);
-
 } // namespace cosmolike_interface

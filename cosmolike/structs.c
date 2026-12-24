@@ -853,8 +853,6 @@ int include_halo_IA = 0; // 0 or 1
 int use_lowrank_DD_GG = 0;    // 0 or 1
 int lowrank_DD_GG_nrank = 5;  // 1..16
 int lowrank_DD_GG_lmax = 150; // 32..Ntable.LMAX
-int use_lowrank_SS = 0;       // 0 = FKEM, 1 = SVD
-int lowrank_SS_nrank = 8;     // 1..16
 int use_nonlinear_kaiser_GG = 0; // 0 or 1
 
 // Temporary wavenumber window used when constructing scale cuts.
@@ -899,27 +897,6 @@ int get_lowrank_DD_GG_nrank(void)
 int get_adopt_limber_ss(void)
 {
   return like.adopt_limber[2];
-}
-
-int get_use_lowrank_SS(void)
-{
-  return use_lowrank_SS;
-}
-
-int get_lowrank_SS_nrank(void)
-{
-  return lowrank_SS_nrank;
-}
-
-void set_lowrank_SS(int flag, int nrank)
-{
-  if ((0 != flag && 1 != flag) || nrank < 1 || nrank > 16) {
-    log_fatal("invalid low-rank shear settings: flag = %d (0 or 1), "
-              "nrank = %d (1..16)", flag, nrank);
-    exit(1);
-  }
-  use_lowrank_SS = flag;
-  lowrank_SS_nrank = nrank;
 }
 
 // Report the FKEM cap from init_lmax_nonlimber without exposing Ntab.
@@ -993,8 +970,7 @@ void reset_gg_cross_pairs(void)
 // galaxy bias, the redshift-space distortion term in galaxy clustering
 // (include_RSD_GG = 1), no halo-model IA, the standard FKEM non-Limber
 // engine and linear Kaiser redshift-space distortions. Also restore the
-// rank and multipole cap for the optional low-rank GG path, and the
-// default FKEM switch and rank for shear.
+// rank and multipole cap for the optional low-rank GG path.
 // Call serially outside OpenMP.
 // ---------------------------------------------------------------------------
 void reset_cosmo2D_switches(void)
@@ -1005,8 +981,6 @@ void reset_cosmo2D_switches(void)
   use_lowrank_DD_GG = 0;
   lowrank_DD_GG_nrank = 5;
   lowrank_DD_GG_lmax = 150;
-  use_lowrank_SS = 0;
-  lowrank_SS_nrank = 8;
   use_nonlinear_kaiser_GG = 0;
 }
 

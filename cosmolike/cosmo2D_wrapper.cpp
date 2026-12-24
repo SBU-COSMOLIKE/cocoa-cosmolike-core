@@ -101,9 +101,8 @@ arma::Col<double> get_binning_fourier_space()
 // both bin orderings filled (xi is symmetric in ni <-> nj).
 //
 // Engine: xi_pm_tomo with like.adopt_limber[2] over the enumerated pairs
-// (Z1(nz), Z2(nz)); non-Limber shear currently exits until implemented. The
-// engine tests pm > 0, so the -1 below selects xi-. Serial loop: the
-// first engine call computes and caches the whole (pair, theta) table.
+// (Z1(nz), Z2(nz)). The engine tests pm > 0, so the -1 below selects xi-.
+// Serial loop: the first engine call caches the whole (pair, theta) table.
 //
 // Parameters:
 //   none (reads Ntable.Ntheta, redshift.shear_nbin,
@@ -354,6 +353,68 @@ py::tuple C_ss_tomo_limber_cpp(
   const int zmin = (ni < nj) ? ni : nj;
   const int zmax = (ni < nj) ? nj : ni;
   return py::make_tuple(EE(0, zmin, zmax), BB(0, zmin, zmax));
+}
+
+py::tuple C_ss_tomo_cpp(const arma::Col<double>& l)
+{
+  standalone::multipoles(l);
+  standalone::projection();
+  standalone::source();
+  standalone::ia_tables();
+
+  const int nbin = redshift.shear_nbin;
+  const long long expected_spectra =
+      static_cast<long long>(nbin) * (static_cast<long long>(nbin) + 1) / 2;
+  if (Ntable.shear_nzbins < 2 || expected_spectra > INT_MAX ||
+      tomo.shear_Npowerspectra != expected_spectra) {
+    throw std::runtime_error("Initialize tomographic shear power spectra first");
+  }
+  if (include_halo_IA) {
+    throw std::invalid_argument("Halo IA requires C_ss_tomo_limber_cpp");
+  }
+  if (gg_kwin.active != 0) {
+    throw std::invalid_argument("Non-Limber cosmic shear requires the k window to be off");
+  }
+  if (Ntable.LMAX_NOLIMBER < 2 || Ntable.LMAX_NOLIMBER > INT_MAX / 2) {
+    throw std::invalid_argument("Invalid non-Limber multipole cap");
+  }
+
+  (void) nz_source_photoz(0., 0);
+  const double zmax = zmax_ss_limber();
+  if (!std::isfinite(zmax) || 1./(1. + zmax) >= ss_fkem_amax() ||
+      !std::isfinite(Ntable.NL_zmax) || zmax > Ntable.NL_zmax) {
+    throw std::invalid_argument(
+        "Shear support exceeds nonlimber_zmax; raise it with init_nonlimber_zmax");
+  }
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  standalone::projection_redshift(zmax);
+  standalone::projection_redshift(Ntable.NL_zmax);
+  for (int b = 0; b < nbin; ++b) {
+    const double mean = zmean_source(b);
+    if (!std::isfinite(mean) || mean < 0.) {
+      throw std::invalid_argument("Invalid mean source redshift");
+    }
+  }
+#endif
+
+  const int n_spectra = tomo.shear_Npowerspectra;
+  arma::Cube<double> EE(l.n_elem, nbin, nbin, arma::fill::zeros);
+  arma::Cube<double> BB(l.n_elem, nbin, nbin, arma::fill::zeros);
+  arma::Mat<double> spectra_EE(l.n_elem, n_spectra, arma::fill::none);
+  arma::Mat<double> spectra_BB(l.n_elem, n_spectra, arma::fill::none);
+  std::vector<double*> rows_EE(n_spectra);
+  std::vector<double*> rows_BB(n_spectra);
+  for (int nz = 0; nz < n_spectra; ++nz) {
+    rows_EE[nz] = spectra_EE.colptr(nz);
+    rows_BB[nz] = spectra_BB.colptr(nz);
+  }
+  C_ss_tomo_ells(l.memptr(), static_cast<int>(l.n_elem), n_spectra,
+                 rows_EE.data(), rows_BB.data());
+  for (int nz = 0; nz < n_spectra; ++nz) {
+    EE.slice(Z2(nz)).col(Z1(nz)) = spectra_EE.col(nz);
+    BB.slice(Z2(nz)).col(Z1(nz)) = spectra_BB.col(nz);
+  }
+  return py::make_tuple(carma::cube_to_arr(EE), carma::cube_to_arr(BB));
 }
 
 // ---------------------------------------------------------------------------
