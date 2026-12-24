@@ -141,6 +141,9 @@ void set_accuracy(
       -126 > level || 126 < level) {
     throw py::value_error("Expected a boost in [1,1024] and a level in [-126,126]");
   }
+  if (32.0 > 512.0 * (boost * Ntable.NL_Nchi_boost)) {
+    throw py::value_error("Invalid non-Limber grid size");
+  }
   // Validate all ten factors before the first grid or cache key changes.
   static constexpr std::string_view fname = "init_accuracy_boost";
   ci::require_quadrature_factor(ss, 1, "ss", fname);

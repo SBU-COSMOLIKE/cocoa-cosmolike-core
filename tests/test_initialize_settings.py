@@ -90,6 +90,30 @@ def test_native_fastpt_refinement_rejects_invalid_values():
     cl.raw.init_fastpt_refinement(1)
 
 
+@pytest.mark.parametrize("rejected_level", [0, 1])
+def test_small_radial_grid_rejection_preserves_optical_sampling(rejected_level):
+    from test_standalone_projection_ranges import cosmology_tables, optical_samples
+
+    def evaluate(reject):
+        optical_samples()
+        raw = cl.raw
+        raw.init_accuracy_boost(accuracy_boost=2.0, integration_accuracy=1)
+        raw.init_nonlimber_accuracy_boost(nonlimber_boost=0.03125)
+        if reject:
+            with pytest.raises(ValueError, match="grid size"):
+                raw.init_accuracy_boost(
+                    accuracy_boost=1.0, integration_accuracy=rejected_level
+                )
+        raw.set_cosmology(**cosmology_tables())
+        ee, _ = raw.C_ss_tomo_limber(l=[80.0, 120.0])
+        return raw.get_shear_quadrature_nodes(), np.array(ee, copy=True)
+
+    nodes, reference = evaluate(False)
+    after_nodes, after = evaluate(True)
+    assert after_nodes == nodes > 0
+    np.testing.assert_array_equal(after, reference)
+
+
 def test_raw_accuracy_boost_rejects_fastpt_grid_before_mutating_other_grids():
     raw = cl.raw
     raw.initial_setup()
