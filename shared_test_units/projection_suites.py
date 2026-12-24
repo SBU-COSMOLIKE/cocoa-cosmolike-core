@@ -1588,6 +1588,18 @@ def nonlimber_tolerance_suite(
             try:
                 cls.ci.init_nonlimber_tolerance(gg_tol=tolerance[0],
                                                 gs_tol=tolerance[1])
+                if hasattr(cls.ci, "init_nonlimber_tolerance_ss"):
+                    ss_tol = (
+                        0.0
+                        if 0.0 == tolerance[0] and 0.0 == tolerance[1]
+                        else production["ss_tol"]
+                    )
+                    cls.ci.init_nonlimber_tolerance_ss(ss_tol=ss_tol)
+                    if 0.0 == ss_tol and hasattr(cls.ci, "get_nonlimber_tolerance_ss"):
+                        if 0.0 != float(cls.ci.get_nonlimber_tolerance_ss()):
+                            raise AssertionError(
+                                "shear early-exit tolerance did not become zero"
+                            )
                 if "FKEM" == engine:
                     cls.ci.init_lowrank_nonlimber_gg(
                         flag=0,
@@ -1716,6 +1728,12 @@ def nonlimber_tolerance_suite(
                     "svd_margin": svd_margin,
                 },
             }
+            if hasattr(self.ci, "init_nonlimber_tolerance_ss"):
+                record["configuration"].update({
+                    "adopt_limber_ss": int(production["adopt_limber_ss"]),
+                    "ordinary_early_exit_ss": float(production["ss_tol"]),
+                    "stencil_early_exit_ss": 0.0,
+                })
             path = record_path(
                 tests_dir=u.TESTS_DIR,
                 name=f"nonlimber_stencil_level{level}.json",
