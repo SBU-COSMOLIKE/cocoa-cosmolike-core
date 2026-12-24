@@ -117,7 +117,7 @@ void notebook_quadrature_cov(const int nquad)
 static void angles_cov(const arma::Col<double>& edges)
 {
   vector_cov(edges, "edges_rad");
-  require_angle_edges_cov(edges.memptr(), edges.n_elem);
+  require_angle_edges_cov({edges.memptr(), edges.n_elem});
 }
 
 // Supply the same GSL Gauss-Legendre rule to Python-prepared integrals as
@@ -481,7 +481,7 @@ void raw_mask_cov(
   )
 {
   vector_cov(mask, "mask_cl");
-  require_raw_mask_cov(mask.memptr(), mask.n_elem, area);
+  require_raw_mask_cov({mask.memptr(), mask.n_elem}, area);
 }
 
 // ---------------------------------------------------------------------------

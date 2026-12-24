@@ -188,7 +188,7 @@ py::dict covariance_limber_spectra_cpp(
   // Each consecutive pair of edges is one Gauss-Legendre panel in scale
   // factor. Strictly increasing edges inside (0,1) give panels of positive
   // width between the far boundary and the observer at a=1.
-  require_scale_edges_cov(a_edges.memptr(), a_edges.n_elem, limits.a_min,
+  require_scale_edges_cov({a_edges.memptr(), a_edges.n_elem}, limits.a_min,
     "covariance_limber_spectra_cpp");
 
   // radial_inputs_cov places nquad nodes in each of the npanel panels,

@@ -439,7 +439,7 @@ py::dict covariance_cluster_nonlimber_cpp(
 
   // Each consecutive pair of edges is one Gauss-Legendre panel in scale
   // factor, of positive width between the far boundary and a=1.
-  require_scale_edges_cov(a_edges.memptr(), a_edges.n_elem, limits.a_min,
+  require_scale_edges_cov({a_edges.memptr(), a_edges.n_elem}, limits.a_min,
     "covariance_cluster_nonlimber_cpp");
 
   // radial_inputs_cov places nquad nodes in each panel, and that node

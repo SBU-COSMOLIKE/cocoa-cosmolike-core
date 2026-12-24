@@ -437,7 +437,7 @@ arma::Mat<double> covariance_power_logk_cpp(
   // Two finite addends can still overflow: every shifted log
   // wavenumber log10k + shift must itself be finite.
   require_finite_shift_cov(
-      log10k.memptr(), log10k.n_elem, shift, "covariance_power_logk_cpp");
+      {log10k.memptr(), log10k.n_elem}, shift, "covariance_power_logk_cpp");
   checked_count_cov(log10k.n_rows, "log10k rows");
   checked_count_cov(log10k.n_cols, "log10k columns");
 
@@ -538,7 +538,7 @@ arma::Mat<double> covariance_tree_averages_logk_cpp(
 
   // Two finite addends can still overflow: every shifted log
   // wavenumber log10s + shift must itself be finite.
-  require_finite_shift_cov(log10s.memptr(), log10s.n_elem, shift,
+  require_finite_shift_cov({log10s.memptr(), log10s.n_elem}, shift,
     "covariance_tree_averages_logk_cpp");
 
   // Contiguous copies for the C driver: pair inputs, the log table and
@@ -637,7 +637,7 @@ arma::Mat<double> covariance_tree_averages_ratio_cpp(
   if (std::fabs(normalization - 1.0) > 1.e-10) {
     fail_interactive("{}: angular weights must sum to one", caller);
   }
-  require_finite_shift_cov(log10s.memptr(), log10s.n_elem, shift, caller);
+  require_finite_shift_cov({log10s.memptr(), log10s.n_elem}, shift, caller);
 #endif
 
   // Each column of these transposes holds one original row.
@@ -647,7 +647,9 @@ arma::Mat<double> covariance_tree_averages_ratio_cpp(
   const double* k_rows[2] = {k_storage.colptr(0), k_storage.colptr(1)};
   const double* pk_rows[2] = {pk_storage.colptr(0), pk_storage.colptr(1)};
   const double* modes = k_rows[1];
-  const auto mode_log10k = ratio_mode_logs_cov(modes, nk, caller);
+  const std::span<const double> mode_prefix{
+      modes, static_cast<std::size_t>(nk)};
+  const auto mode_log10k = ratio_mode_logs_cov(mode_prefix, caller);
   int pair = 0;
   for (int first=0; first<nk; first++) {
     for (int second=first; second<nk; second++, pair++) {
@@ -670,7 +672,8 @@ arma::Mat<double> covariance_tree_averages_ratio_cpp(
       fail_interactive("{}: ratio_geometry has incorrect mode or angle "
           "dimensions", caller);
     }
-    validate_ratio_modes_cov(modes, nk, ratios.memptr(), caller);
+    validate_ratio_modes_cov(mode_prefix,
+        {ratios.memptr(), ratios.n_elem}, caller);
     const arma::Mat<double> a_storage = coeff_a.t();
     const arma::Mat<double> sum_storage = coeff_sum.t();
     std::vector<const double*> log_rows(nk), a_rows(nk), sum_rows(nk);

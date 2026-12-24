@@ -7,6 +7,7 @@
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 #include <spdlog/spdlog.h>
+#include "cosmolike/interactive_failure.hpp"
 #include <vector>
 
 namespace cosmolike_interface
@@ -52,8 +53,7 @@ inline pybind11::array_t<double,pybind11::array::f_style> to_np4d(
     const int current_slices = static_cast<int>(current_cube.n_slices);
     if (current_rows != n_rows || current_cols != n_cols ||
         current_slices != n_slices) {
-      spdlog::critical("{}: incompatible array structure", "to_np4d");
-      exit(1);
+      fail_interactive("{}: incompatible array structure", "to_np4d");
     }
   }
 

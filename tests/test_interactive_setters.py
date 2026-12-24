@@ -179,7 +179,35 @@ def _case_hod_bin_five():
     _assert_same_spectra(raw, baseline)
 
 
+def _case_response_dimensions():
+    """Reject a large grid product before allocating the response cube."""
+    import numpy as np
+
+    raw = _setup_optical()
+    raw.init_adopt_limber_gg(1)
+    raw.init_adopt_limber_gs(1)
+    raw.init_adopt_limber_ss(1)
+    raw.init_binning(3, 10.0, 120.0)
+    raw.init_binning_fourier_ells([8.0, 20.0, 35.0])
+    raw.init_cmb_cross_correlation(lmin=2, lmax=95, fwhm=7.0,
+                                   pixel_window=np.ones(97))
+    baseline = _spectra(raw)
+
+    # Both input vectors are small. Their Cartesian product exceeds INT_MAX.
+    k = np.linspace(0.03, 0.45, 46341)
+    ell = np.arange(1.0, 46342.0)
+    _expect_value_error(lambda: raw.dlnC_ks_dlnk_tomo_limber(k, ell), "INT_MAX")
+    _expect_value_error(lambda: raw.dlnC_ss_dlnk_tomo_limber(k, ell), "int range")
+
+    for cuts in (raw.gg_scale_cuts_tomo, raw.gs_scale_cuts_tomo,
+                 raw.ss_scale_cuts_tomo, raw.w_gg_scale_cuts_tomo):
+        _expect_value_error(lambda: cuts([0.1, 0.1]), "kmax")
+        _expect_value_error(lambda: cuts([0.1, 0.2], 1.0), "alpha")
+    _assert_same_spectra(raw, baseline)
+
+
 _CASES = {
+    "response_dimensions": _case_response_dimensions,
     "nuisance_and_models": _case_nuisance_and_models,
     "lowrank_and_hod_conflict": _case_lowrank_and_hod_conflict,
     "gg_cross_pairs": _case_gg_cross_pairs,

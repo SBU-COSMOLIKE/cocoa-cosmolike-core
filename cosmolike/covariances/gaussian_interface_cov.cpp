@@ -169,7 +169,8 @@ void quadrature_cov(const int nquad)
 static void angles_cov(const cov_array& edges)
 {
   vector_cov(edges, "edges_rad");
-  require_angle_edges_cov(edges.data(), edges.size());
+  require_angle_edges_cov(
+      {edges.data(), static_cast<std::size_t>(edges.size())});
 }
 
 // Supply the same GSL Gauss-Legendre rule to Python-prepared integrals as to
@@ -526,7 +527,8 @@ void raw_mask_cov(
   )
 {
   vector_cov(mask, "mask_cl");
-  require_raw_mask_cov(mask.data(), mask.size(), area);
+  require_raw_mask_cov(
+      {mask.data(), static_cast<std::size_t>(mask.size())}, area);
 }
 
 // ---------------------------------------------------------------------------

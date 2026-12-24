@@ -1363,7 +1363,8 @@ Model:
             "covariance_cluster_nonlimber");
           exit(1);
         }
-        require_scale_edges_cov(a_edges.data(), a_edges.size(), limits.a_min,
+        require_scale_edges_cov(
+          {a_edges.data(), static_cast<std::size_t>(a_edges.size())}, limits.a_min,
           "covariance_cluster_nonlimber");
 
         // The correction starts at ell = 2, and FFTLog needs a power-of-two

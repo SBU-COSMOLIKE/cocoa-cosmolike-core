@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <cstdlib>
 #include <limits>
+#include <span>
+#include <string_view>
 #include <vector>
 #include <spdlog/spdlog.h>
 namespace cosmolike_interface {
@@ -20,8 +22,8 @@ namespace cosmolike_interface {
 //   argument into an owning Armadillo container
 //   (covariances/notebook_bindings_cov.hpp).
 //
-// Both routes hand a raw pointer and an element count to these helpers,
-// so one rule serves both and the two routes cannot drift apart.
+// Both routes hand a borrowed span to these helpers, so one rule serves
+// both and the two routes cannot drift apart.
 //
 // Every helper calls fail_interactive at the first invalid value
 // (interactive_failure.hpp: a project module logs and exits, the pip
@@ -40,7 +42,7 @@ namespace cosmolike_interface {
 // accuracy ladder.
 inline void require_quadrature_cov(
     const int nquad,    // quadrature node count
-    const char* context // diagnostic context for invalid input
+    const std::string_view context // diagnostic context for invalid input
   )
 {
   if (64 != nquad && 96 != nquad && 128 != nquad && 256 != nquad &&
@@ -54,10 +56,10 @@ inline void require_quadrature_cov(
 // last <= pi (the separations possible on the sphere), strictly
 // increasing so that every bin has positive width.
 inline void require_angle_edges_cov(
-    const double* edges,    // angular-bin boundaries [radians]
-    const std::size_t count // number of entries in the input array
+    const std::span<const double> edges // angular-bin boundaries [radians]
   )
 {
+  const std::size_t count = edges.size();
   if (count < 2 || edges[0] < 0.0 || edges[count-1] > M_PI) {
     fail_interactive("angles_cov: need at least two angle edges inside [0,pi]");
   }
@@ -74,12 +76,12 @@ inline void require_angle_edges_cov(
 // Each pair of neighbors is one panel of positive width between the far
 // boundary and the observer at a = 1.
 inline void require_scale_edges_cov(
-    const double* edges,     // radial-panel scale-factor boundaries
-    const std::size_t count, // number of entries in the input array
-    const double a_min,      // earliest scale factor in core tables
-    const char* context      // diagnostic context for invalid input
+    const std::span<const double> edges, // radial-panel scale-factor boundaries
+    const double a_min,                  // earliest scale factor in core tables
+    const std::string_view context       // diagnostic context for invalid input
   )
 {
+  const std::size_t count = edges.size();
   if (count < 2) {
     fail_interactive("{}: a_edges needs at least two nodes", context);
   }
@@ -98,13 +100,12 @@ inline void require_scale_edges_cov(
 // log10k + shift must be finite. Two finite addends can still overflow
 // to infinity, so the sum itself is tested.
 inline void require_finite_shift_cov(
-    const double* logk,      // base-10 log wavenumber nodes
-    const std::size_t count, // number of entries in the input array
-    const double shift,      // additive shift in log10 wavenumber
-    const char* context      // diagnostic context for invalid input
+    const std::span<const double> logk, // base-10 log wavenumber nodes
+    const double shift,                 // additive shift in log10 wavenumber
+    const std::string_view context      // diagnostic context for invalid input
   )
 {
-  for (std::size_t entry=0; entry<count; entry++) {
+  for (std::size_t entry=0; entry<logk.size(); entry++) {
     if (!std::isfinite(logk[entry] + shift)) {
       fail_interactive("{}: shifted log wavenumbers must be finite", context);
     }
@@ -124,11 +125,11 @@ inline void require_finite_shift_cov(
 // and the monopole > 0 term rejects an area so small that area^2
 // underflows to zero.
 inline void require_raw_mask_cov(
-    const double* mask,      // raw survey-mask angular power spectrum
-    const std::size_t count, // number of entries in the input array
-    const double area        // survey solid angle [sr]
+    const std::span<const double> mask, // raw survey-mask angular power spectrum
+    const double area                  // survey solid angle [sr]
   )
 {
+  const std::size_t count = mask.size();
   if (0 == count ||
       !std::isfinite(area) ||
       area <= 0.0 ||
@@ -149,17 +150,18 @@ inline void require_raw_mask_cov(
 // Uniform log-k mode coordinates are common to every pair sharing a
 // separation. Validate the original grid before constructing those views.
 inline std::vector < double> ratio_mode_logs_cov(
-    const double* modes, int nk, const char* caller)
+    const std::span<const double> modes, const std::string_view caller)
 {
+  const std::size_t nk = modes.size();
   std::vector < double> mode_log10k(nk);
-  for (int mode = 0; mode < nk; mode++) {
+  for (std::size_t mode = 0; mode < nk; mode++) {
     mode_log10k[mode] = std::log10(modes[mode]);
   }
   // Check the actual repeated K,Q values and the logarithmic axis before
   // interpreting pair j-i as a shared ratio. A rectangular or permuted
   // array may have the same size as the triangle but different physics.
   const double step = nk > 1 ? (mode_log10k[nk-1]-mode_log10k[0])/(nk-1) : 0.0;
-  for (int mode = 1; mode < nk; mode++) {
+  for (std::size_t mode = 1; mode < nk; mode++) {
     const double interval = mode_log10k[mode]-mode_log10k[mode-1];
     const double scale = std::fmax(1.0, std::fmax(std::fabs(mode_log10k[mode]),
                                                std::fabs(mode_log10k[mode-1])));
@@ -176,9 +178,14 @@ inline std::vector < double> ratio_mode_logs_cov(
 
 // Check canonical separations against one physical shell's mode axis.
 inline void validate_ratio_modes_cov(
-    const double* modes, int nk, const double* ratios, const char* caller)
+    const std::span<const double> modes,
+    const std::span<const double> ratios,
+    const std::string_view caller)
 {
-  for (int mode = 0; mode < nk; mode++) {
+  if (modes.size() != ratios.size()) {
+    fail_interactive("{}: ratio and mode dimensions disagree", caller);
+  }
+  for (std::size_t mode = 0; mode < modes.size(); mode++) {
     const double ratio = ratios[mode];
     const double expected = modes[mode]/modes[0];
     if (!std::isfinite(expected) || !(ratio >= 1.0)
@@ -196,7 +203,7 @@ inline void validate_ratio_modes_cov(
 // would wrap to a wrong (often negative) size, so it is refused.
 inline int checked_count_cov(
     const std::uint64_t count, // count to narrow to a C int
-    const char* name           // input name used in validation errors
+    const std::string_view name // input name used in validation errors
   )
 {
   if (count > INT_MAX) {

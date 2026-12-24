@@ -469,7 +469,8 @@ static cov_array covariance_power_logk(
   // Two finite addends can still overflow: every shifted log
   // wavenumber log10k + shift must itself be finite.
   require_finite_shift_cov(
-      log10k.data(), log10k.size(), shift, "covariance_power_logk");
+      {log10k.data(), static_cast<std::size_t>(log10k.size())}, shift,
+      "covariance_power_logk");
   const int nrow = checked_count_cov(log10k.shape(0), "log10k rows");
   const int ncol = checked_count_cov(log10k.shape(1), "log10k columns");
   cov_array output(log10k.request().shape);
@@ -587,8 +588,10 @@ static cov_array covariance_tree_averages(
 // Geometry owners remain alive across the native call. The same canonical
 // ratios and coefficients are shared by every pair of a separation.
 static void ratio_geometry_cov(
-    const py::object& raw_ratio_geometry, int nk, int nangle, const double* modes,
-    const char* caller, cov_array& ratios, cov_array& coeff_a, cov_array& coeff_sum)
+    const py::object& raw_ratio_geometry, int nk, int nangle,
+    const std::span<const double> modes,
+    const char* caller, cov_array& ratios, cov_array& coeff_a,
+    cov_array& coeff_sum)
 {
   if (!py::isinstance < py::tuple > (raw_ratio_geometry)) {
     critical("{}: ratio_geometry must be a tuple (ratio, A, A+B)", caller);
@@ -613,7 +616,8 @@ static void ratio_geometry_cov(
     critical("{}: ratio_geometry has incorrect mode or angle dimensions", caller);
     exit(1);
   }
-  validate_ratio_modes_cov(modes, nk, ratios.data(), caller);
+  validate_ratio_modes_cov(modes,
+      {ratios.data(), static_cast<std::size_t>(ratios.size())}, caller);
 }
 
 // ---------------------------------------------------------------------------
@@ -749,7 +753,9 @@ static cov_array covariance_tree_averages_logk(
     const int nk = static_cast<int>(log10s.shape(0));
     // Upper-triangle row zero lists the distinct Q modes exactly.
     const double* modes = k_rows[1];
-    const auto mode_log10k = ratio_mode_logs_cov(modes, nk, caller);
+    const std::span<const double> mode_prefix{
+        modes, static_cast<std::size_t>(nk)};
+    const auto mode_log10k = ratio_mode_logs_cov(mode_prefix, caller);
 
     // Check the physical pair order before grouping by separation. The
     // supplied pk pairs stay untouched, including pair-specific values.
@@ -765,7 +771,7 @@ static cov_array covariance_tree_averages_logk(
 
     if (!raw_ratio_geometry.is_none()) {
       cov_array ratios, coeff_a, coeff_sum;
-      ratio_geometry_cov(raw_ratio_geometry, nk, nangle, modes, caller,
+      ratio_geometry_cov(raw_ratio_geometry, nk, nangle, mode_prefix, caller,
           ratios, coeff_a, coeff_sum);
       // Each row belongs to a separation, not a pair. Avoid building
       // any npair-element pointer or log/ratio expansion on this path.
@@ -865,6 +871,8 @@ static cov_array covariance_tree_averages_ratio_batch(
   for (int shell = 0; shell < na; shell++) {
     const double scale = a.data()[shell];
     const double* modes = k.data(shell, 0);
+    const std::span<const double> mode_prefix{
+        modes, static_cast<std::size_t>(nk)};
     if (scale < limits.a_min || scale >= 1.0) {
       critical("{}: use a_min<=a<1 for every shell", caller);
       exit(1);
@@ -875,13 +883,14 @@ static cov_array covariance_tree_averages_ratio_batch(
         exit(1);
       }
     }
-    mode_logs[shell] = ratio_mode_logs_cov(modes, nk, caller);
+    mode_logs[shell] = ratio_mode_logs_cov(mode_prefix, caller);
     mode_rows[shell] = mode_logs[shell].data();
     if (0 == shell) {
-      ratio_geometry_cov(raw_ratio_geometry, nk, nangle, modes, caller,
-                         ratios, coeff_a, coeff_sum);
+      ratio_geometry_cov(raw_ratio_geometry, nk, nangle, mode_prefix, caller,
+          ratios, coeff_a, coeff_sum);
     } else {
-      validate_ratio_modes_cov(modes, nk, ratios.data(), caller);
+      validate_ratio_modes_cov(mode_prefix,
+          {ratios.data(), static_cast<std::size_t>(ratios.size())}, caller);
     }
   }
 
