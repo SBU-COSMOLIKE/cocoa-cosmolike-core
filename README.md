@@ -422,7 +422,7 @@ files under `tests/frozen/`.
 | [redshift_spline.c](cosmolike/redshift_spline.c) | Lens/source redshift distributions, photo-z changes and allowed tomographic pairs. |
 | [radial_weights.c](cosmolike/radial_weights.c) | Galaxy-density and lensing weights along the line of sight. |
 | [cosmo2D.c](cosmolike/cosmo2D.c) | Limber angular spectra, the choice between the Limber and non-Limber routes, full-sky real-space transforms and angular-bin averages. Includes the cross-bin galaxy pair spectra of the [thin-bin clustering extensions](cosmolike/README.md#thin_bins). |
-| [nonlimber/](cosmolike/nonlimber/README.md) | The non-Limber galaxy clustering and galaxy–galaxy-lensing spectra: the shared FFTLog transforms, the FKEM split and the low-rank clustering engine of the thin-bin extensions. |
+| [nonlimber/](cosmolike/nonlimber/README.md) | The non-Limber galaxy clustering and galaxy–galaxy-lensing spectra, and the optional non-Limber cosmic-shear spectra (`adopt_limber_ss: 0`): the shared FFTLog transforms, the FKEM split and the low-rank clustering engine of the thin-bin extensions. |
 | [bias.c](cosmolike/bias.c) | Galaxy-bias parameters and redshift dependence, including the redshift-space counterterm $`\alpha_2`$ and the orientation-dependent selection $`A_{\rm sel}`$. |
 | [IA.c](cosmolike/IA.c) | Intrinsic-alignment amplitudes and their redshift parameterizations. |
 | [pt_cfastpt.c](cosmolike/pt_cfastpt.c) | Perturbation-theory and intrinsic-alignment tables built with the shared C FAST-PT engine. |
@@ -1324,6 +1324,10 @@ from the FKEM split of Fang, Krause, Eifler & MacCrann
 (arXiv:1911.11947), and `1` uses the Limber approximation at every
 multipole.
 
+Cosmic shear has an optional path of its own. Its key,
+`adopt_limber_ss`, has the default `1`, Limber at every multipole. With
+`0`, the shear E-mode spectra below the same cap take the FKEM split.
+
 In the FKEM split, a spherical-Bessel FFTLog integral projects the
 separable linear power spectrum without the Limber approximation, and
 what linear theory misses is added in Limber. The hybrid is not exact:
@@ -1332,8 +1336,10 @@ its Limber part carries the nonlinear remainder, which is why the
 second clustering route. The [non-Limber guide](cosmolike/nonlimber/README.md)
 describes both routes, their files and their controls.
 
-Each test evaluates the frozen 3x2pt fiducial with the default, the
-other setting, and the default again in one process and reports
+The fiducial tests cover two switches, `adopt_limber_gg` and
+`adopt_limber_gs`, one test each. Each test evaluates the frozen 3x2pt
+fiducial with the default, the other setting, and the default again in
+one process and reports
 $`\Delta\chi^2 = \delta^T C^{-1} \delta`$ of the non-Limber minus the
 Limber vector, with per-bin (clustering) or per-pair (lensing)
 contributions.
@@ -1343,7 +1349,27 @@ entries change, a bit-identical round trip back to the default,
 agreement with the project's recorded measurement to 5%, and the
 frozen-reference check on the default evaluation. The lens distributions
 are narrow, so Limber fails at low multipoles for the clustering auto
-spectra; each project records its measured deltas.
+spectra; each project records its measured deltas for these two
+switches.
+
+Cosmic shear has no fiducial test of this kind, so these recorded deltas
+do not include it. Separate comparisons check its FKEM path:
+
+- The early-exit tests of `test_nonlimber.py` (`TestNonLimberTolerance`)
+  can add shear checks (`shear_checks=True`). They use the model of
+  those tests and leave its production projection unchanged:
+  - in real space, a switch to FKEM shear changes only the shear block,
+    each return to an earlier setting gives its vector bit for bit, and
+    the stencil noise is measured with the shear early exit off;
+  - the Fourier shear spectra meet Limber at the cap;
+  - `accuracyboost` divides the shear tolerance.
+- The shared
+  [Limber at every multipole](shared_test_units/README.md#survey_limber)
+  check scores `adopt_limber_ss` for every likelihood with a
+  cosmic-shear block.
+- The
+  [w0waCDM N-random-models check](shared_test_units/README.md#survey_w0wa_nmodels)
+  can add FKEM cosmic shear as one step of its ladder.
 
 ### Thin-bin clustering checks <a name="dv_thin_bins"></a>
 

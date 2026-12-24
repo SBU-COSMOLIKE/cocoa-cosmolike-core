@@ -208,6 +208,9 @@ void init_nonlimber_zmax(
 // Set Ntable.LMAX_NOLIMBER, the multipole cap of the FKEM non-Limber
 // paths: below it C_gg is the FKEM split (autos, and the cross pairs of
 // a survey that installs them) and C_gs too; above it both are Limber.
+// FKEM cosmic shear (adopt_limber_ss = 0) shares this cap: below it
+// C_ss_tomo and C_ss_tomo_ells add the FKEM correction to the shear EE
+// spectra, and above it the shear spectra are Limber.
 // The yaml key lmax_nonlimber of a likelihood that binds it; structs.c
 // sets the default, 150. The low-rank gg engine has its own cap and
 // ignores this one.
@@ -251,6 +254,12 @@ void init_lmax_nonlimber(const int lmax)
 // Ntable.NL_tol_gg for w(theta) (w_gg_tomo: C_cl_tomo and
 // C_cl_tomo_lowrank) and Ntable.NL_tol_gs for gamma_t (w_gammat_tomo:
 // C_gs_tomo).
+//
+// This setter controls gg and gs only. The cosmic-shear tolerance,
+// Ntable.NL_tol_ss for xi_+/- (xi_pm_tomo: C_ss_tomo), has its own
+// setter, init_nonlimber_tolerance_ss below, and its own getter,
+// get_nonlimber_tolerance_ss. The accuracy-boost division described
+// below applies to it too.
 //
 // After each block of 16 multipoles, a lens bin (gg) or a lens-source
 // pair (gs) whose C_l at the block's last multipole agrees with the
