@@ -1816,6 +1816,10 @@ class JointRefinement:
 def selected_split(native, active_probes=None):
     """Return the optical blocks whose selected projection uses the cap.
 
+    The blocks are checked in the order ss, gs, gg, after the active_probes
+    filter. A block uses the cap when its switch adopt_limber_<block> is 0
+    (non-Limber). An absent adopt_limber_ss counts as 1 (Limber).
+
     Arguments:
       native = resolved likelihood controls from the selected working YAML.
       active_probes = measured blocks; None considers all optical blocks.
@@ -1824,7 +1828,10 @@ def selected_split(native, active_probes=None):
       Tuple of active non-Limber blocks in vector order.
 
     Raises:
-      ValueError when both blocks are Limber or a flag is outside {0, 1}.
+      ValueError when a checked switch is not 0 or 1, or when no checked
+      block uses the cap (every checked switch is 1, or active_probes
+      leaves no optical block). KeyError when native lacks
+      adopt_limber_gs or adopt_limber_gg for a checked block.
     Side effects: none.
     """
     split = []
@@ -2696,16 +2703,25 @@ def apply_joint_setting(
     like,  # the initialized likelihood (its accuracyboost and multipliers)
     setting,  # one value of resolve_settings
 ):
-    """Send one setting to cosmolike; the cap goes last (new table nonce).
+    """Send one setting to cosmolike; the caps go last (new table nonce).
 
     init_accuracy_boost gets the likelihood's accuracyboost, the setting's
     level and every probe multiplier the likelihood reads, with the same
     default 1.0 the likelihood uses when its yaml has no such key.
 
+    The radial boost and the gg and gs tolerances follow. Then come the
+    optional keys of resolve_settings:
+      - "ss_tol", the cosmic-shear tolerance, is sent before the cap.
+      - "gs_cap", when present, is the common cap (lmax_nonlimber) in
+        place of "cap".
+      - "gg_cap", when present, is the separate cap of the low-rank
+        clustering engine, sent last with that engine on.
+
     Arguments:
       ci      = the project's compiled interface.
       like    = the initialized likelihood.
-      setting = {"level", "cap", "gg_tol", "gs_tol", "boost"}.
+      setting = {"level", "cap", "gg_tol", "gs_tol", "boost"}, and
+                optionally "ss_tol", "gs_cap" and "gg_cap".
 
     Returns:
       nothing; cosmolike's global settings change.
@@ -2757,7 +2773,8 @@ def vector_of(
       ci, like    = as in apply_joint_setting.
       read_vector = zero-argument function returning the masked theory vector of
                     the state loaded in cosmolike.
-      setting     = {"level", "cap", "gg_tol", "gs_tol", "boost"}.
+      setting     = one value of resolve_settings, as in apply_joint_setting
+                    (the optional "ss_tol", "gs_cap" and "gg_cap" included).
 
     Returns:
       float64 array (n_data,), masked entries 0.

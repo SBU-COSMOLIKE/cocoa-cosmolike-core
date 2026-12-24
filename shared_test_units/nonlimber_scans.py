@@ -1912,14 +1912,19 @@ class ReferenceConvergence:
 
     def apply_production(self,
         ci,  # the project's compiled interface
-        production,  # {"cap", "boost", "gg_tol", "gs_tol"} of the likelihood
+        production,  # {"cap", "boost", "gg_tol", "gs_tol"}, optional "ss_tol"
     ):
         """Send the likelihood's own cap, boost and tolerances back to cosmolike.
+
+        The gg and gs tolerances are always restored. The cosmic-shear
+        tolerance is restored only when production has "ss_tol" and the
+        compiled interface has init_nonlimber_tolerance_ss. The cap goes last.
 
         Arguments:
           ci         = the project's compiled interface.
           production = dict with "cap", "boost", "gg_tol" and "gs_tol", the
-                       likelihood's own values.
+                       likelihood's own values, and optionally "ss_tol", its
+                       cosmic-shear tolerance.
 
         Returns:
           nothing; cosmolike's global non-Limber settings change.

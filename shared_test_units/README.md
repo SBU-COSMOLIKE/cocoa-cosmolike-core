@@ -1766,9 +1766,14 @@ The check reports every failing point with its distance. Every setting
 changes at once, so the check cannot say which setting caused a
 discrepancy. Its global `accuracyboost` also tightens the non-Limber
 calculation, although the reference keeps the non-Limber keys at their
-MCMC values: it divides both early-exit tolerances and makes the
-non-Limber radial grid denser. The non-Limber checks study those keys
-one at a time.
+MCMC values:
+
+- above 1, it divides each of the three real-space early-exit
+  tolerances (galaxy clustering, galaxy–galaxy lensing and cosmic
+  shear) by 1 + 2 (`accuracyboost` − 1); a tolerance of 0 stays 0;
+- it makes the non-Limber radial grid denser.
+
+The non-Limber checks study those keys one at a time.
 
 **The postprocessing search.** The native integration check already
 chose the post integration setting. The search finds which of the other
@@ -2685,9 +2690,22 @@ cheap screen.
 **Projection settings for derivatives.** A small parameter change can make
 an adaptive non-Limber projection stop at a different multipole. The resulting
 jump can enter a finite difference and bias a Fisher column. Every derivative
-stage therefore sets both early-exit tolerances to zero and uses the
-configured non-Limber multipole cap. Outside derivative stages, E5
-comparisons use the benchmark's production tolerances.
+stage therefore turns the early exits off and uses the configured
+non-Limber multipole cap. The context manager `nonlimber_derivative_mode`
+of the [notebook Fisher helpers](../cosmolike_notebook_utils/fisher.py)
+does this:
+
+- it always sets the galaxy clustering and galaxy–galaxy lensing
+  tolerances to zero;
+- when the caller provides the cosmic-shear tolerance
+  (`production_ss`), it also sets that one to zero and reads it back;
+- without `production_ss`, it stops with an error before it changes
+  anything if CosmoLike reports a nonzero cosmic-shear tolerance;
+- on exit, also after an error, it restores the production tolerances
+  it set to zero.
+
+Outside derivative stages, E5 comparisons use the benchmark's
+production tolerances.
 
 The likelihood requests the matter power up to `accuracyboost` ×
 `kmax_boltzmann`, and the larger of this request and the CAMB `kmax`,
