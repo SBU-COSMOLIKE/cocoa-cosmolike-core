@@ -150,6 +150,8 @@ void calibrate_cmb_blocks(
   );
 
 void reset_cmb();
+void init_cmb_kk_zmax(double zmax);
+double get_cmb_kk_zmax();
 // The gk, ks and kk quadrature factors. A project's init_accuracy_boost
 // binding calls apply_cmb_accuracy_boost before the cache update
 // draws the new cache key; init_accuracy_boost_cmb is the standalone

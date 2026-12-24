@@ -103,8 +103,8 @@ EFFECTS = {
         "candidates": ((1,), (2,), (4,)),
         "reference": (8,),
         "finer": (16,),
-        "grid": "the z nodes of the P(k, z) tables: 175 r nodes in [0, 5) and "
-                "34 r + 1 in [5, 49.99] (set_pk_grids)",
+        "grid": "P(k, z) has 175 r intervals through z = 5 and a uniform "
+                "tail if the chosen endpoint exceeds 5 (set_pk_grids)",
     },
     "pk_k": {
         "keys": ("pk_k_refinement",),
@@ -145,6 +145,8 @@ EFFECTS = {
 # The likelihood settings of the record, read back from the initialized
 # likelihood: everything the rows share.
 RECORDED_KEYS = (
+    "pk_zmax_camb",
+    "pk_zmax_emulator",
     "accuracyboost",
     "integration_accuracy",
     "integration_accuracy_ss",

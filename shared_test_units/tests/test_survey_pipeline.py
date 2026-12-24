@@ -4009,6 +4009,16 @@ class TestSurveyProjections(unittest.TestCase):
                     np.linspace(5.0, 49.99, 34 * factor + 1),
                 )
 
+    def test_shorter_power_grids_keep_each_input_node(self):
+        for end, tail in ((4., 0), (5., 0), (8., 3), (15., 8)):
+            dense = np.linspace(0., min(end, 5.), int(min(end, 5.) * 35) + 1)
+            grid = np.concatenate((dense, np.linspace(5., end, tail + 1)[1:]))
+            for factor in (1, 2, 4):
+                refined = _refine_redshift_grid(grid, factor)
+                self.assertEqual(len(refined), (len(grid) - 1) * factor + 1)
+                np.testing.assert_array_equal(refined[::factor], grid)
+                self.assertTrue(np.all(np.diff(refined) > 0.))
+
     def test_redshift_refinement_rejects_three_join(self):
         """Refuse a legacy grid whose spacing changes at z = 3."""
         legacy_grid = np.concatenate(

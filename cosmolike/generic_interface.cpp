@@ -93,6 +93,28 @@ std::span<const double> cosmology_column(
   return std::span<const double>(data, count);
 }
 
+void require_power_redshift(const double required, const char* where)
+{
+  if (!std::isfinite(required) || required < 0.0) {
+    critical("{}: invalid required power redshift {}", where, required);
+    exit(1);
+  }
+  if (!cosmology.lnPL || Ntable.lnPL_nk < 2 || Ntable.lnPL_nz < 2 ||
+      !std::isfinite(cosmology.lnPL[Ntable.lnPL_nk][Ntable.lnPL_nz-1]) ||
+      cosmology.lnPL[Ntable.lnPL_nk][Ntable.lnPL_nz-1] < required) {
+    critical("{}: linear P(k,z) table must reach z = {}", where, required);
+    exit(1);
+  }
+  if (!pdelta_is_linear() &&
+      (!cosmology.lnP || Ntable.lnP_nk < 2 || Ntable.lnP_nz < 2 ||
+       !std::isfinite(cosmology.lnP[Ntable.lnP_nk][Ntable.lnP_nz-1]) ||
+       cosmology.lnP[Ntable.lnP_nk][Ntable.lnP_nz-1] < required)) {
+    critical("{}: active nonlinear P(k,z) table must reach z = {}",
+             where, required);
+    exit(1);
+  }
+}
+
 
 // ---------------------------------------------------------------------------
 // INIT FUNCTIONS
@@ -2050,6 +2072,22 @@ void fill_3x2pt_blocks(
   const auto& ss = layout.block("ss");
   const auto& gs = layout.block("gs");
   const auto& gg = layout.block("gg");
+
+  const bool source = (ss.enabled && ss.size > 0) ||
+                      (gs.enabled && gs.size > 0);
+  const bool lens = (gg.enabled && gg.size > 0) ||
+                    (gs.enabled && gs.size > 0);
+  if (source) {
+    require_power_redshift(zmax_source_photoz(), "fill_3x2pt_blocks source");
+  }
+  if (lens) {
+    require_power_redshift(zmax_lens_photoz(), "fill_3x2pt_blocks lens");
+  }
+  if ((ss.enabled && ss.size > 0 && !like.adopt_limber[2]) ||
+      (gs.enabled && gs.size > 0 && !like.adopt_limber[1]) ||
+      (gg.enabled && gg.size > 0 && !like.adopt_limber[0])) {
+    require_power_redshift(Ntable.NL_zmax, "fill_3x2pt_blocks non-Limber");
+  }
 
   // ss: the two spaces fill the shear block differently.
   if (ss.enabled && ss.size > 0) {

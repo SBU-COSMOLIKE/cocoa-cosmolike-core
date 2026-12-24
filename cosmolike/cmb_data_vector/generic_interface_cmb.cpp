@@ -466,6 +466,12 @@ void fill_cmb_blocks(
   const auto& gk = layout.block("gk");
   const auto& ks = layout.block("ks");
   const auto& kk = layout.block("kk");
+  if (gk.enabled && gk.size > 0) {
+    require_power_redshift(zmax_lens_photoz(), "fill_cmb_blocks gk");
+  }
+  if (ks.enabled && ks.size > 0) {
+    require_power_redshift(zmax_source_photoz(), "fill_cmb_blocks ks");
+  }
   if ((gk.enabled || ks.enabled) && space != Space::real) {
     critical("fill_cmb_blocks: gk and ks need a real-space layout");
     exit(1);
@@ -863,6 +869,30 @@ void reset_cmb()
   IPCMB::get_instance().reset();
   Ntable.random = RandomNumber::get_instance().get();
   cmb.random = RandomNumber::get_instance().get();
+}
+
+void init_cmb_kk_zmax(const double zmax)
+{
+  if (!std::isfinite(zmax) || zmax <= 0.0) {
+    critical("init_cmb_kk_zmax: zmax = {} must be finite and positive", zmax);
+    exit(1);
+  }
+  const double amin = 1.0 / (1.0 + zmax);
+  if (!(amin * (1.0 + 1.e-5) < 0.99999) ||
+      !(amin >= limits.a_min)) {
+    critical("init_cmb_kk_zmax: zmax = {} must be <= 40 "
+             "and leave a nonempty integration interval", zmax);
+    exit(1);
+  }
+  if (cmb.kk_zmax != zmax) {
+    cmb.kk_zmax = zmax;
+    cmb.random = RandomNumber::get_instance().get();
+  }
+}
+
+double get_cmb_kk_zmax()
+{
+  return cmb.kk_zmax;
 }
 
 // ---------------------------------------------------------------------------

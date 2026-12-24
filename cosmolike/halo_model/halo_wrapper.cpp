@@ -435,7 +435,7 @@ double dlognudlogm_cpp(double M, double a)
 double bias_norm_cpp(double a)
 {
   standalone::scale(a);
-  standalone::variance(1.0, 1);
+  standalone::variance(a, 1);
   return bias_norm(a);
 }
 

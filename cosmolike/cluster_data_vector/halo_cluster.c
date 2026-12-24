@@ -892,8 +892,21 @@ static void cluster_mass_tables(void)
     }
     const double h = (a_hi - a_lo)/((double) n_a - 1.0);
 
+    if (NULL == cosmology.lnPL || Ntable.lnPL_nk < 2 ||
+        Ntable.lnPL_nz < 2) {
+      log_fatal("cluster halo table needs an installed linear power table");
+      exit(1);
+    }
+    const double z_max_pk =
+        cosmology.lnPL[Ntable.lnPL_nk][Ntable.lnPL_nz-1];
+    if (!isfinite(z_max_pk) || !(z_max_pk > 0.0)) {
+      log_fatal("cluster halo table has invalid final power redshift");
+      exit(1);
+    }
+    const double a_min_pk = fmax(limits.a_min, 1.0/(1.0+z_max_pk));
+
     int pad_lo = cl_.pad;
-    while (pad_lo > 0 && !(a_lo - pad_lo*h >= limits.a_min)) {
+    while (pad_lo > 0 && !(a_lo - pad_lo*h >= a_min_pk)) {
       pad_lo--;
     }
     int pad_hi = cl_.pad;

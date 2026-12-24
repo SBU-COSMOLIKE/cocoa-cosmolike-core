@@ -735,27 +735,22 @@ def grid_levels(control, count):
 
 
 def _refine_redshift_grid(grid, factor=2):
-    """Multiply each interval in the two-segment internal P(k,z) table grid.
+    """Refine each power-table interval without moving the supplied endpoints.
 
-    The internal table uses a uniform [0, 5) segment with its upper endpoint
-    excluded, followed by an inclusive [5, 49.99] segment. Refining both
-    segments preserves every original node and the interpolation endpoints.
-
-    Arguments:
-      grid   = the initialized one-dimensional redshift array, from 0 to
-               49.99.
-      factor = positive integer multiplier of the original intervals.
-
-    Returns:
-      A float array with factor times as many intervals in each segment.
-
-    Raises:
-      ValueError if the grid does not have the likelihood's two segments.
-
-    Side effects: none.
+    The dense grid is uniform until z = 5 or the end of the table. A
+    higher endpoint adds a second uniform segment starting at z = 5.
     """
     if int(factor) != factor or factor < 1:
         raise ValueError("P(k,z) redshift refinement must be a positive integer")
+    grid = np.asarray(grid)
+    if (grid.ndim != 1 or len(grid) < 5 or grid[0] != 0.
+            or not np.isfinite(grid).all() or np.any(np.diff(grid) <= 0.)):
+        raise ValueError("Expected an increasing P(k,z) redshift grid starting at zero")
+    if grid[-1] <= 5.:
+        if not np.allclose(np.diff(grid), grid[-1] / (len(grid) - 1),
+                           rtol=1.e-10, atol=1.e-14):
+            raise ValueError("The dense P(k,z) redshift grid must be uniform")
+        return np.linspace(0., grid[-1], int(factor) * (len(grid) - 1) + 1)
     low_count = int(np.count_nonzero(grid < 5.0))
     if low_count < 2 or low_count + 2 > len(grid):
         raise ValueError("P(k,z) redshift grid must contain both survey segments")
@@ -764,6 +759,7 @@ def _refine_redshift_grid(grid, factor=2):
             f"P(k,z) redshift grid joins at {grid[low_count]}, but must "
             "join at z=5; pass the internal z_interp_2D table grid"
         )
+    factor = int(factor)
     low = np.linspace(grid[0], 5.0, factor * low_count, endpoint=False)
     high_intervals = len(grid) - low_count - 1
     high = np.linspace(5.0, grid[-1], factor * high_intervals + 1)

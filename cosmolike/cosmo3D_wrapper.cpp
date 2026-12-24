@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <stdexcept>
 #include "cosmolike/structs.h"
 #include <spdlog/spdlog.h>
 #include "cosmolike/cosmo3D.h"
@@ -288,8 +289,18 @@ std::tuple<double, double, double> bihalofit_background_cpp(double a)
   // Warm the Gaussian table using its public reader. Check both rows
   // consulted by rnl_gauss before asking the core for the unit crossing.
   (void) sigma2_gauss_cpp(1.0, a);
+  if (!std::isfinite(a) || a < cosmology.sigma_gauss_data_a_min_pk ||
+      a > 1.0) {
+    throw std::invalid_argument("BiHalofit scale factor is outside the power table");
+  }
+  const int first = cosmology.sigma_gauss_data_first_row;
+  const double first_a = limits.a_min
+      + first*cosmology.sigma_gauss_data_da;
   const double position = (a-limits.a_min)/cosmology.sigma_gauss_data_da;
-  const int lower = std::min(static_cast<int>(position), Ntable.sigma_gauss_na-2);
+  int lower = cosmology.sigma_gauss_data_has_partial_row && a < first_a ?
+      cosmology.sigma_gauss_data_start_row : static_cast<int>(position);
+  lower = std::max(lower, cosmology.sigma_gauss_data_start_row);
+  lower = std::min(lower, Ntable.sigma_gauss_na-2);
   for (int row = lower; row <= lower + 1; ++row) {
     const double ymin = cosmology.sigma_gauss_data_inverse_y[row][0];
     const double dy = cosmology.sigma_gauss_data_inverse_y[row][1];

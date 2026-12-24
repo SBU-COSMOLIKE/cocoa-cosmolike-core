@@ -168,7 +168,13 @@ double threepcf_core_variance_snapshot(
   }
   const double mass_factor = 0.0 == reference_rho
     ? 1.0 : core_rho/reference_rho;
-  const double zmax = 1.0/limits.a_min - 1.0;
+  const double z_max_pk =
+      cosmology.lnPL[Ntable.lnPL_nk][Ntable.lnPL_nz-1];
+  if (!isfinite(z_max_pk) || !(z_max_pk > 0.0)) {
+    log_fatal("threepcf variance snapshot has invalid final power redshift");
+    exit(1);
+  }
+  const double zmax = fmin(1.0/limits.a_min - 1.0, z_max_pk);
   for (int iz=0; iz<nz; iz++) {
     if (!isfinite(z[iz])
         || 0.0 > z[iz]

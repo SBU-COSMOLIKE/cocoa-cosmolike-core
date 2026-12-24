@@ -63,6 +63,7 @@ void check_ia_halo()
 {
   standalone::source();
   standalone::variance(1.0, 1);
+  standalone::power_redshift(zmax_source_photoz());
   if (!(nuisance.ia_hod[0] >= 10.0 && nuisance.ia_hod[0] <= 16.0) ||
       !(nuisance.ia_hod[1] > 0.0) || !(nuisance.ia_red[1] > 0.0) ||
       !(nuisance.ia_red[3] > 0.0)) {
@@ -455,6 +456,8 @@ void bind_standalone_optical(py::module_& target)
     standalone::bin(ni, redshift.clustering_nbin);
     standalone::bin(ni, 5);
     standalone::variance(1.0, 1);
+    standalone::power_redshift(std::max(redshift.clustering_zdist_zall[RANGE_MAX],
+                                        zmax_lens_photoz()));
     set_HOD_cpp(ni);
   }, py::arg("ni").noconvert(),
      "Install the built-in Coupon et al. 2012 HOD for lens bins 0-4. This "

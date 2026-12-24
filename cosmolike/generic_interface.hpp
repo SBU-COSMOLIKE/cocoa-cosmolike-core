@@ -110,6 +110,10 @@ std::span<const double> cosmology_column(
     const char* name             // column name for validation errors
   );
 
+// Check the linear and run-mode power tables at a line-of-sight boundary.
+// Call serially before filling a data vector.
+void require_power_redshift(double required, const char* where);
+
 // ---------------------------------------------------------------------------
 // Struct DataVectorBlock and Class DataVectorLayout
 // ---------------------------------------------------------------------------

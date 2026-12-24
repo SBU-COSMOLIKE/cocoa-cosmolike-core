@@ -43,6 +43,7 @@ typedef struct
   double integration_accuracy_gk;
   double integration_accuracy_ks;
   double integration_accuracy_kk;
+  double kk_zmax;       // highest redshift integrated for C_kk (default 40)
   // ---------------------------------------------------
   // ---------------------------------------------------
   // Settings of the real-space cross-correlations w_xk (x = galaxy

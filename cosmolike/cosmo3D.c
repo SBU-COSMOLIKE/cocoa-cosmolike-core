@@ -1184,6 +1184,11 @@ static inline int pdelta_dispatch(void)
   return cosmology.pdelta_dispatch_type;
 }
 
+int pdelta_is_linear(void)
+{
+  return 3 == pdelta_dispatch();
+}
+
 // ---------------------------------------------------------------------------
 // Matter power spectrum dispatch: p_lin when cosmology.pdelta_runmode is
 // "linear", p_nonlin otherwise. The linear choice is stored in cosmology
@@ -2124,6 +2129,35 @@ static void sigma2_fields_build(void)
   const fftw_plan inverse_plan =
       (fftw_plan) cosmology.sigma_fields_data_plan_inverse;
 
+  // Keep every original interior node. Only the first supported cell
+  // can have a shorter width when the power table ends between nodes.
+  const double z_max_pk = cosmology.lnPL[nk][nz-1];
+  if (!isfinite(z_max_pk) || !(z_max_pk > 0.0)) {
+    log_fatal("sigma2_fields: invalid final linear-power redshift");
+    exit(1);
+  }
+  const double a_min_pk = fmax(limits.a_min, 1.0/(1.0+z_max_pk));
+  const double da = cosmology.sigma_fields_data_da;
+  if (!(a_min_pk < 1.0-da)) {
+    log_fatal("sigma2_fields: linear power leaves fewer than two a rows");
+    exit(1);
+  }
+  int first_row = 0;
+  while (first_row < na-1 && limits.a_min+first_row*da < a_min_pk) {
+    first_row++;
+  }
+  if (first_row >= na-1) {
+    log_fatal("sigma2_fields: linear power leaves fewer than two a rows");
+    exit(1);
+  }
+  const int has_partial_row = first_row > 0 &&
+      limits.a_min+first_row*da != a_min_pk;
+  const int start_row = first_row-has_partial_row;
+  cosmology.sigma_fields_data_a_min_pk = a_min_pk;
+  cosmology.sigma_fields_data_first_row = first_row;
+  cosmology.sigma_fields_data_start_row = start_row;
+  cosmology.sigma_fields_data_has_partial_row = has_partial_row;
+
   // --- 2. THIS COSMOLOGY: MASS-RADIUS MAPS AND THE TWO KERNELS ---
 
   const int nfields = (NULL == cosmology.lnPL_cb) ? 1 : 2;
@@ -2197,7 +2231,7 @@ static void sigma2_fields_build(void)
   int bad_row = INT_MAX;
   #pragma omp parallel for collapse(2) schedule(static) reduction(min:bad_row)
   for (int field=0; field<nfields; field++) {
-    for (int row=0; row<na; row++) {
+    for (int row=start_row; row<na; row++) {
       const int thread = omp_get_thread_num();
 
       // Each work/output row occupies a separate region of memory.
@@ -2231,8 +2265,11 @@ static void sigma2_fields_build(void)
 
       // --- 3a. READ THE POWER SPECTRUM AT THIS SCALE FACTOR ---
 
-      const double a = limits.a_min+row*cosmology.sigma_fields_data_da;
-      const double redshift = 1.0/a-1.0;
+      const double a = has_partial_row && row == start_row ?
+          a_min_pk : limits.a_min+row*cosmology.sigma_fields_data_da;
+      const double redshift = first_row > 0 && row == start_row &&
+          a == a_min_pk ?
+          z_max_pk : 1.0/a-1.0;
 
       // Locate the two input redshifts surrounding this scale factor.
       // The setter records the few uniform segments of the z grid.
@@ -2424,6 +2461,7 @@ static void sigma2_fields_build(void)
   free(tail_slope);
   if (INT_MAX != bad_row) {
     log_fatal("sigma2_fields: invalid FFTLog variance at a=%g",
+              has_partial_row && bad_row == start_row ? a_min_pk :
               limits.a_min+bad_row*cosmology.sigma_fields_data_da);
     exit(1);
   }
@@ -2460,10 +2498,10 @@ static double sigma2_field_read(
     const int derivative // 0: ln(sigma^2/a^2), 1: dln sigma/dlnM
   )
 {
-  if (!isfinite(M) || M <= 0.0 || !isfinite(a) || a < limits.a_min || a > 1.0
+  if (!isfinite(M) || M <= 0.0 || !isfinite(a) || a > 1.0
       || (field != HALO_FIELD_MATTER && field != HALO_FIELD_CB)) {
     log_fatal("sigma2_field: M=%g a=%g field=%d; require positive M, "
-              "a in [%g,1], field 0 or 1", M, a, field, limits.a_min);
+              "a <= 1, field 0 or 1", M, a, field);
     exit(1);
   }
   if (field == HALO_FIELD_CB && NULL == cosmology.lnPL_cb) {
@@ -2473,6 +2511,11 @@ static double sigma2_field_read(
   }
 
   sigma2_fields_build();
+  if (a < cosmology.sigma_fields_data_a_min_pk) {
+    log_fatal("sigma2_field: a=%g; require a in [%g,1]", a,
+              cosmology.sigma_fields_data_a_min_pk);
+    exit(1);
+  }
 
   // --- 1. LOCATE THE MASS AND SCALE FACTOR IN THE TABLE ---
 
@@ -2492,12 +2535,18 @@ static double sigma2_field_read(
   // applies to a, whose valid range was checked above.
   const double mass_position = (lnM-cosmology.sigma_fields_data_lnm0)
       /cosmology.sigma_fields_data_dlnm;
+  const int first_row = cosmology.sigma_fields_data_first_row;
+  const double first_a = limits.a_min
+      + first_row*cosmology.sigma_fields_data_da;
+  const int partial = cosmology.sigma_fields_data_has_partial_row
+      && a < first_a;
   const double a_position = (a-limits.a_min)/cosmology.sigma_fields_data_da;
 
   // Both positions are nonnegative, so conversion to int takes their
   // integer part: the node on the left of the interpolation interval.
   int mass_node = (int) mass_position;
-  int a_node = (int) a_position;
+  int a_node = partial ? cosmology.sigma_fields_data_start_row
+      : (int) a_position;
 
   // A table with N nodes has intervals starting at 0,...,N-2. At the
   // final node, position N-1 must use interval [N-2,N-1]; there is no
@@ -2509,11 +2558,17 @@ static double sigma2_field_read(
   if (a_node >= Ntable.N_a-1) {
     a_node = Ntable.N_a-2;
   }
+  if (a_node < cosmology.sigma_fields_data_start_row) {
+    a_node = cosmology.sigma_fields_data_start_row;
+  }
 
   // These are distances from the left nodes, measured as fractions of
   // one interval: 0 selects the left endpoint, 1 the right endpoint.
   const double mass_fraction = mass_position-mass_node;
-  const double a_fraction = a_position-a_node;
+  const double a_fraction = partial ?
+      (a-cosmology.sigma_fields_data_a_min_pk)
+        /(first_a-cosmology.sigma_fields_data_a_min_pk) :
+      a_position < a_node ? 0.0 : a_position-a_node;
 
 
   // --- 2. SELECT THE PHYSICAL QUANTITY AND DENSITY FIELD ---
@@ -2969,6 +3024,33 @@ static void sigma2_gauss_build(void)
   const fftw_plan inverse_plan =
       (fftw_plan) cosmology.sigma_gauss_data_plan_inverse;
 
+  const double z_max_pk = cosmology.lnPL[nk][nz-1];
+  if (!isfinite(z_max_pk) || !(z_max_pk > 0.0)) {
+    log_fatal("sigma2_gauss: invalid final linear-power redshift");
+    exit(1);
+  }
+  const double a_min_pk = fmax(limits.a_min, 1.0/(1.0+z_max_pk));
+  const double da = cosmology.sigma_gauss_data_da;
+  if (!(a_min_pk < 1.0-da)) {
+    log_fatal("sigma2_gauss: linear power leaves fewer than two a rows");
+    exit(1);
+  }
+  int first_row = 0;
+  while (first_row < na-1 && limits.a_min+first_row*da < a_min_pk) {
+    first_row++;
+  }
+  if (first_row >= na-1) {
+    log_fatal("sigma2_gauss: linear power leaves fewer than two a rows");
+    exit(1);
+  }
+  const int has_partial_row = first_row > 0 &&
+      limits.a_min+first_row*da != a_min_pk;
+  const int start_row = first_row-has_partial_row;
+  cosmology.sigma_gauss_data_a_min_pk = a_min_pk;
+  cosmology.sigma_gauss_data_first_row = first_row;
+  cosmology.sigma_gauss_data_start_row = start_row;
+  cosmology.sigma_gauss_data_has_partial_row = has_partial_row;
+
   // --- 2. TRANSFORM AND INVERT EACH SCALE-FACTOR ROW INDEPENDENTLY ---
 
   const double lnkin = lnk0+first*dlnk;
@@ -2991,7 +3073,7 @@ static void sigma2_gauss_build(void)
   }
   int bad_row = INT_MAX;
   #pragma omp parallel for schedule(static) reduction(min:bad_row)
-  for (int row=0; row<na; row++) {
+  for (int row=start_row; row<na; row++) {
     const int thread = omp_get_thread_num();
 
     // Local restrict pointers, as in the top-hat build: each row
@@ -3023,8 +3105,11 @@ static void sigma2_gauss_build(void)
 
     // --- 2a. READ THE TOTAL-MATTER SPECTRUM AT THIS SCALE FACTOR ---
 
-    const double a = limits.a_min+row*cosmology.sigma_gauss_data_da;
-    const double redshift = 1.0/a-1.0;
+    const double a = has_partial_row && row == start_row ?
+        a_min_pk : limits.a_min+row*cosmology.sigma_gauss_data_da;
+    const double redshift = first_row > 0 && row == start_row &&
+        a == a_min_pk ?
+        z_max_pk : 1.0/a-1.0;
 
     // The z bracket and the k continuation repeat the top-hat build's
     // stage 3a (its comments explain the edge-bracket rule and the
@@ -3215,7 +3300,7 @@ static void sigma2_gauss_build(void)
     }
   }
 
-  for (int row=0; row<na; row++) {
+  for (int row=start_row; row<na; row++) {
     if (0 != gauss_tail_problem[row]) {
       log_fatal("sigma2: low-k power law has Delta^2 slope %g; "
                 "the infinite variance requires a finite positive slope",
@@ -3227,6 +3312,7 @@ static void sigma2_gauss_build(void)
   free(gauss_tail_slope);
   if (INT_MAX != bad_row) {
     log_fatal("sigma2_gauss: invalid FFTLog variance at a=%g",
+              has_partial_row && bad_row == start_row ? a_min_pk :
               limits.a_min+bad_row*cosmology.sigma_gauss_data_da);
     exit(1);
   }
@@ -3238,6 +3324,32 @@ static void sigma2_gauss_build(void)
 
 
 // ---------------------------------------------------------------------------
+// Select the two populated Gaussian rows surrounding a. The first cell
+// may begin at the exact power-table endpoint instead of a grid node.
+static void sigma2_gauss_a_bracket(
+    const double a, int* a_node, double* a_fraction)
+{
+  const int first_row = cosmology.sigma_gauss_data_first_row;
+  const double first_a = limits.a_min
+      + first_row*cosmology.sigma_gauss_data_da;
+  if (cosmology.sigma_gauss_data_has_partial_row && a < first_a) {
+    *a_node = cosmology.sigma_gauss_data_start_row;
+    *a_fraction = (a-cosmology.sigma_gauss_data_a_min_pk)
+        /(first_a-cosmology.sigma_gauss_data_a_min_pk);
+    return;
+  }
+  const double position = (a-limits.a_min)/cosmology.sigma_gauss_data_da;
+  *a_node = (int) position;
+  if (*a_node >= Ntable.sigma_gauss_na-1) {
+    *a_node = Ntable.sigma_gauss_na-2;
+  }
+  if (*a_node < cosmology.sigma_gauss_data_start_row) {
+    *a_node = cosmology.sigma_gauss_data_start_row;
+  }
+  *a_fraction = position < *a_node ? 0.0 : position-*a_node;
+}
+
+
 // Read a Gaussian variance or slope from the cached (lnR, a) tables.
 //
 // Bilinear interpolation, exactly as sigma2_field_read: first in lnR
@@ -3261,14 +3373,19 @@ static double sigma2_gauss_read(
     const int derivative // 0: ln(sigma_G^2/a^2), 1: dln sigma_G^2/dlnR
   )
 {
-  if (!isfinite(R) || R <= 0.0 || !isfinite(a) || a < limits.a_min
+  if (!isfinite(R) || R <= 0.0 || !isfinite(a)
       || a > 1.0) {
     log_fatal("sigma2_gauss: R=%g a=%g; require positive R and "
-              "a in [%g,1]", R, a, limits.a_min);
+              "a <= 1", R, a);
     exit(1);
   }
 
   sigma2_gauss_build();
+  if (a < cosmology.sigma_gauss_data_a_min_pk) {
+    log_fatal("sigma2_gauss: a=%g; require a in [%g,1]", a,
+              cosmology.sigma_gauss_data_a_min_pk);
+    exit(1);
+  }
 
   // Clamp out-of-window radii to the nearest tabulated endpoint, the
   // top-hat reader's convention for masses.
@@ -3286,21 +3403,16 @@ static double sigma2_gauss_read(
   // through the same arithmetic with a worked example).
   const double radius_position = (lnR-cosmology.sigma_gauss_data_lnr0)
       /cosmology.sigma_gauss_data_dlnr;
-  const double a_position = (a-limits.a_min)/cosmology.sigma_gauss_data_da;
-
   int radius_node = (int) radius_position;
-  int a_node = (int) a_position;
+  int a_node;
+  double a_fraction;
+  sigma2_gauss_a_bracket(a, &a_node, &a_fraction);
 
   // The final node reads its interval from the left (fraction 1).
   if (radius_node >= Ntable.sigma_gauss_nr-1) {
     radius_node = Ntable.sigma_gauss_nr-2;
   }
-  if (a_node >= Ntable.sigma_gauss_na-1) {
-    a_node = Ntable.sigma_gauss_na-2;
-  }
-
   const double radius_fraction = radius_position-radius_node;
-  const double a_fraction = a_position-a_node;
 
   double** values = cosmology.sigma_gauss_data_table[0];
   if (derivative) {
@@ -3373,6 +3485,9 @@ static double rnl_gauss_row(
   if (!(ymin <= 0.0 && 0.0 <= ymax)) {
     log_fatal("rnl_gauss: sigma_G(R) never reaches 1 at a=%g "
               "(ln sigma_G^2 spans [%g,%g] over the tabulated radii)",
+              cosmology.sigma_gauss_data_has_partial_row &&
+              row == cosmology.sigma_gauss_data_start_row ?
+              cosmology.sigma_gauss_data_a_min_pk :
               limits.a_min+row*cosmology.sigma_gauss_data_da, ymin, ymax);
     exit(1);
   }
@@ -3408,19 +3523,21 @@ double rnl_gauss(
     const double a // scale factor
   )
 {
-  if (!isfinite(a) || a < limits.a_min || a > 1.0) {
-    log_fatal("rnl_gauss: a=%g; require a in [%g,1]", a, limits.a_min);
+  if (!isfinite(a) || a > 1.0) {
+    log_fatal("rnl_gauss: a=%g; require finite a <= 1", a);
     exit(1);
   }
 
   sigma2_gauss_build();
-
-  const double a_position = (a-limits.a_min)/cosmology.sigma_gauss_data_da;
-  int a_node = (int) a_position;
-  if (a_node >= Ntable.sigma_gauss_na-1) {
-    a_node = Ntable.sigma_gauss_na-2;
+  if (a < cosmology.sigma_gauss_data_a_min_pk) {
+    log_fatal("rnl_gauss: a=%g; require a in [%g,1]", a,
+              cosmology.sigma_gauss_data_a_min_pk);
+    exit(1);
   }
-  const double a_fraction = a_position-a_node;
+
+  int a_node;
+  double a_fraction;
+  sigma2_gauss_a_bracket(a, &a_node, &a_fraction);
 
   const double lower = rnl_gauss_row(a_node);
   const double upper = rnl_gauss_row(a_node+1);
@@ -3445,19 +3562,21 @@ double neff_gauss(
     const double a // scale factor
   )
 {
-  if (!isfinite(a) || a < limits.a_min || a > 1.0) {
-    log_fatal("neff_gauss: a=%g; require a in [%g,1]", a, limits.a_min);
+  if (!isfinite(a) || a > 1.0) {
+    log_fatal("neff_gauss: a=%g; require finite a <= 1", a);
     exit(1);
   }
 
   sigma2_gauss_build();
-
-  const double a_position = (a-limits.a_min)/cosmology.sigma_gauss_data_da;
-  int a_node = (int) a_position;
-  if (a_node >= Ntable.sigma_gauss_na-1) {
-    a_node = Ntable.sigma_gauss_na-2;
+  if (a < cosmology.sigma_gauss_data_a_min_pk) {
+    log_fatal("neff_gauss: a=%g; require a in [%g,1]", a,
+              cosmology.sigma_gauss_data_a_min_pk);
+    exit(1);
   }
-  const double a_fraction = a_position-a_node;
+
+  int a_node;
+  double a_fraction;
+  sigma2_gauss_a_bracket(a, &a_node, &a_fraction);
 
   double neff[2]; // the two bracketing rows' effective slopes
   for (int side=0; side<2; side++) {

@@ -819,6 +819,10 @@ double bias_norm(
   static int n_gauss = 0;          // number of Gauss-Legendre nodes
   static double* gl_node = NULL;   // [n_gauss] nodes x_q on [-1, 1]
   static double* gl_weight = NULL; // [n_gauss] weights w_q on [-1, 1]
+  static double a_min_pk = 0.0;
+  static int start_row = 0;
+  static int first_row = 0;
+  static int has_partial_row = 0;
   const int rebuilt = (NULL == table || fdiff2(cache[1], Ntable.random));
 
   // --- 1. NTABLE REBUILD: THE a GRID AND THE GAUSS-LEGENDRE RULE ---
@@ -830,6 +834,10 @@ double bias_norm(
     }
     if (NULL != agrid) {
       free(agrid);
+    }
+    if (Ntable.N_a < 2) {
+      log_fatal("bias_norm: at least two a nodes are required");
+      exit(1);
     }
     table = (double*) malloc1d(Ntable.N_a);
     agrid = (double*) malloc1d(Ntable.N_a);
@@ -869,10 +877,37 @@ double bias_norm(
   if (rebuilt || fdiff2(cache[0], cosmology.random) ||
       fdiff2(cache[1], Ntable.random) ||
       0 != memcmp(cached_hm, like.halo_model, sizeof cached_hm)) {
+    if (NULL == cosmology.lnPL || Ntable.lnPL_nk < 2 ||
+        Ntable.lnPL_nz < 2) {
+      log_fatal("bias_norm needs an installed linear power table");
+      exit(1);
+    }
+    const double z_max_pk =
+        cosmology.lnPL[Ntable.lnPL_nk][Ntable.lnPL_nz-1];
+    if (!isfinite(z_max_pk) || !(z_max_pk > 0.0)) {
+      log_fatal("bias_norm: invalid final linear-power redshift");
+      exit(1);
+    }
+    a_min_pk = fmax(limits.a_min, 1.0/(1.0+z_max_pk));
+    if (!(a_min_pk < lim[1]-lim[2])) {
+      log_fatal("bias_norm: linear power leaves fewer than two a rows");
+      exit(1);
+    }
+    first_row = 0;
+    while (first_row < Ntable.N_a-1 && agrid[first_row] < a_min_pk) {
+      first_row++;
+    }
+    if (first_row >= Ntable.N_a-1) {
+      log_fatal("bias_norm: linear power leaves fewer than two a rows");
+      exit(1);
+    }
+    has_partial_row = first_row > 0 && agrid[first_row] != a_min_pk;
+    start_row = first_row-has_partial_row;
+
     // Warm both lazy tables before the row loop. The nu bounds depend
     // on a because neutrino growth depends on halo mass.
-    (void) fnu(1.0, agrid[0]);
-    (void) sigma2(limits.halo_m[RANGE_MIN], agrid[0]);
+    (void) fnu(1.0, a_min_pk);
+    (void) sigma2(limits.halo_m[RANGE_MIN], a_min_pk);
 
     const double* restrict x = gl_node;
     const double* restrict gl_w = gl_weight;
@@ -882,16 +917,18 @@ double bias_norm(
     // onto its own [nu_min, nu_max] and writes table[i] only, so the
     // table does not depend on the thread count.
     #pragma omp parallel for schedule(static)
-    for (int i=0; i<Ntable.N_a; i++) {
+    for (int i=start_row; i<Ntable.N_a; i++) {
+      const double a_row = has_partial_row && i == start_row ?
+          a_min_pk : agrid[i];
       // Peak-height endpoints and nu-independent coefficients at a_i
       const double numin =
-          delta_c/sqrt(sigma2(limits.halo_m[RANGE_MIN], agrid[i]));
+          delta_c/sqrt(sigma2(limits.halo_m[RANGE_MIN], a_row));
       const double numax =
-          delta_c/sqrt(sigma2(limits.halo_m[RANGE_MAX], agrid[i]));
+          delta_c/sqrt(sigma2(limits.halo_m[RANGE_MAX], a_row));
       const double numid = 0.5*(numax+numin);
       const double nuhalf = 0.5*(numax-numin);
-      const hb1nu_params bias_par = hb1nu_params_at(agrid[i]);
-      const fnu_params fnu_par = fnu_params_at(agrid[i]);
+      const hb1nu_params bias_par = hb1nu_params_at(a_row);
+      const fnu_params fnu_par = fnu_params_at(a_row);
 
       // sum_q w_q b(nu_q) f(nu_q, a_i),   nu_q = numid + nuhalf x_q
       double sum = 0.0;
@@ -908,6 +945,17 @@ double bias_norm(
     memcpy(cached_hm, like.halo_model, sizeof cached_hm);
   }
 
+  if (!isfinite(a) || a < a_min_pk || a > 1.0) {
+    log_fatal("bias_norm: a=%g; require a in [%g,1]", a, a_min_pk);
+    exit(1);
+  }
+  if (has_partial_row && a < agrid[first_row]) {
+    const double fraction = (a-a_min_pk)/(agrid[first_row]-a_min_pk);
+    return table[start_row]+fraction*(table[first_row]-table[start_row]);
+  }
+  if ((a-lim[0])/lim[2] < start_row) {
+    return table[start_row];
+  }
   return interpol1d(table, Ntable.N_a, lim[0], lim[1], lim[2], a);
 }
 

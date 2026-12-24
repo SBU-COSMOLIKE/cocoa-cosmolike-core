@@ -493,16 +493,45 @@ def test_cmb_cross_spectra_need_lens_and_source_support(short_axis):
         assert np.isfinite(evaluate(l=[20.])).all()
 
 
-def test_halo_variance_needs_the_full_power_redshift_range():
+@pytest.mark.parametrize("end", [5., 15., 39.9, 40., 45.])
+def test_halo_variance_respects_last_linear_redshift(end):
     cl.initialize(n_threads=1)
-    raw.set_cosmology(**cosmology_tables(power_end=39.9))
+    raw.set_cosmology(**cosmology_tables(power_end=end))
+    first = 1. / (1. + min(40., end))
+    for evaluate in (
+        lambda a: raw.sigma2(M=1.e13, a=a),
+        lambda a: raw.sigma2(M=1.e13, a=a, field=1),
+        lambda a: raw.sigma2_gauss(R=8., a=a),
+        lambda a: raw.bias_norm(a=a),
+    ):
+        for a in (first, np.nextafter(first, 1.), .8):
+            assert 0. < evaluate(a) < np.inf
+        with pytest.raises(ValueError, match="power grid z_2D|minimum scale factor"):
+            evaluate(np.nextafter(first, 0.))
+
+
+def test_cmb_transition_range_and_cache():
+    optical_samples()
+    assert raw.get_cmb_kk_zmax() == 40.
+    for bad in (0., -1., 1.e-7, 40.1, np.inf, np.nan):
+        with pytest.raises(ValueError, match="zmax"):
+            raw.init_cmb_kk_zmax(zmax=bad)
+        assert raw.get_cmb_kk_zmax() == 40.
+    raw.set_cosmology(**cosmology_tables(power_end=15.))
+    ell = [2., 30., 200., 1500.]
     with pytest.raises(ValueError, match="power grid z_2D"):
-        raw.sigma2(M=1.e13, a=.8)
-    with pytest.raises(ValueError, match="power grid z_2D"):
-        raw.sigma2_gauss(R=8., a=.8)
-    raw.set_cosmology(**cosmology_tables())
-    assert 0. < raw.sigma2(M=1.e13, a=.8) < np.inf
-    assert 0. < raw.sigma2_gauss(R=8., a=.8) < np.inf
+        raw.C_kk_limber_table(l=ell)
+    results = []
+    for z in (15., 5., 15.):
+        raw.init_cmb_kk_zmax(zmax=z)
+        assert raw.get_cmb_kk_zmax() == z
+        values = raw.C_kk_limber_table(l=ell)
+        assert np.all(np.isfinite(values)) and np.all(values > 0.)
+        results.append(np.array(values, copy=True))
+    np.testing.assert_array_equal(results[0], results[2])
+    assert not np.array_equal(results[0], results[1])
+    cl.initialize(n_threads=1)
+    assert raw.get_cmb_kk_zmax() == 40.
 
 
 @pytest.mark.parametrize("short_axis", ["distance_end", "growth_end"])

@@ -867,10 +867,11 @@ def _check_camb(params, like, camb, name, physics):
     if (accuracy.IntTolBoost != camb["Accuracy.IntTolBoost"]
             or accuracy.neutrino_q_boost != camb["Accuracy.neutrino_q_boost"]
             or params.DoLateRadTruncation != camb["DoLateRadTruncation"]
-            or transfer.kmax != expected or count != 210
+            or transfer.kmax != expected or count != len(like.z_interp_2D_camb)
             or not np.array_equal(redshifts, like.z_interp_2D_camb)):
         raise ValueError(f"CAMB solver or transfer grid differs for {name}: "
-                         f"expected {camb}, 210 redshifts and kmax={expected}")
+                         f"expected {camb}, {len(like.z_interp_2D_camb)} redshifts "
+                         f"and kmax={expected}")
 
 
 def evaluate(

@@ -478,9 +478,9 @@ class TableGrids:
             if value <= 0.0:
                 raise ValueError(f"{name}={value}. Supply a positive number.")
             object.__setattr__(self, name, value)
-        if not self.z_dense_max < self.z_power_max:
+        if self.z_dense_max > self.z_power_max:
             raise ValueError(
-                "z_dense_max must be below z_power_max. Adjust the endpoints."
+                "z_dense_max must not exceed z_power_max. Adjust the endpoints."
             )
         if not (
             self.z_dense_max < self.z_distance_mid_max
@@ -511,8 +511,8 @@ class TableGrids:
                 f"max_dyadic_refinement={dyadic}. Supply a positive power of two."
             )
         # CAMB stores at most 256 transfer redshifts.
-        if (self.z_camb is None
-                and 256 < self.z_dense_intervals + self.z_tail_intervals + 1):
+        tail = 0 if self.z_dense_max == self.z_power_max else self.z_tail_intervals
+        if self.z_camb is None and 256 < self.z_dense_intervals + tail + 1:
             raise ValueError(
                 "The default CAMB transfer grid exceeds 256 nodes. Reduce "
                 "z_dense_intervals or z_tail_intervals."
@@ -1376,60 +1376,38 @@ def _build_redshift_grids(
     else:
         z_1D = grids.z_1D.copy()
 
-    if grids.z_2D is None:
-        # A dyadic increase retains the original power-table nodes. m rounds
-        # power_boost up to a power of two, at most max_dyadic_refinement;
-        # pk_z_refinement then multiplies it.
-        m = int(min(
-            2**np.ceil(np.log2(max(1.0, power_boost))),
-            grids.max_dyadic_refinement,
-        ))
-        m = m * pk_z_refinement
-        count = (grids.z_dense_intervals + grids.z_tail_intervals)*m + 1
+    def power_nodes(m):
+        # The join belongs to the tail, or to the dense grid when there is
+        # no tail. A repeated redshift would make interpolation singular.
+        dense = grids.z_dense_intervals * m
+        tail = (0 if grids.z_dense_max == grids.z_power_max
+                else grids.z_tail_intervals * m)
+        count = dense + tail + 1
         if not 5 <= count <= 2**31 - 1:
             raise ValueError(
                 f"Power redshift grid has {count} nodes. Adjust its refinement."
             )
-        z_2D = np.concatenate(
-            (
-                np.linspace(
-                    0,
-                    grids.z_dense_max,
-                    grids.z_dense_intervals*m,
-                    endpoint=False,
-                ),
-                np.linspace(
-                    grids.z_dense_max,
-                    grids.z_power_max,
-                    grids.z_tail_intervals*m + 1,
-                ),
-            ),
-            axis=0,
-        )
+        if not tail:
+            return np.linspace(0., grids.z_power_max, dense + 1)
+        return np.concatenate((
+            np.linspace(0., grids.z_dense_max, dense, endpoint=False),
+            np.linspace(grids.z_dense_max, grids.z_power_max, tail + 1),
+        ))
+
+    if grids.z_2D is None:
+        m = int(min(
+            2**np.ceil(np.log2(max(1.0, power_boost))),
+            grids.max_dyadic_refinement,
+        ))
+        z_2D = power_nodes(m * pk_z_refinement)
     else:
         z_2D = grids.z_2D.copy()
 
     if grids.z_camb is not None:
         z_camb = grids.z_camb.copy()
     else:
-        # CAMB uses its own grid through the power redshift range, independent
-        # of the extra internal interpolation nodes introduced by refinement.
-        z_camb = np.concatenate(
-            (
-                np.linspace(
-                    0,
-                    grids.z_dense_max,
-                    grids.z_dense_intervals,
-                    endpoint=False,
-                ),
-                np.linspace(
-                    grids.z_dense_max,
-                    grids.z_power_max,
-                    grids.z_tail_intervals + 1,
-                ),
-            ),
-            axis=0,
-        )
+        # Only the internal table refines. CAMB keeps its base sampling.
+        z_camb = power_nodes(1)
         # A user z_2D beyond the default range gets a uniform tail of CAMB
         # redshifts, up to the CAMB limit of 256 transfer redshifts.
         if z_2D[-1] > z_camb[-1]:

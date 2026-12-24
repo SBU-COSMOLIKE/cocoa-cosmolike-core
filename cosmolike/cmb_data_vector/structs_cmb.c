@@ -18,6 +18,7 @@ CMBparams cmb =
   .integration_accuracy_gk = 1.0,
   .integration_accuracy_ks = 1.0,
   .integration_accuracy_kk = 1.0,
+  .kk_zmax = 40.0,
   .fwhm = 0.0,
   .healpixwin_ncls = 0,
   .healpixwin = NULL,
@@ -47,6 +48,7 @@ void reset_cmb_struct(void)
   cmb.integration_accuracy_gk = 1.0;
   cmb.integration_accuracy_ks = 1.0;
   cmb.integration_accuracy_kk = 1.0;
+  cmb.kk_zmax = 40.0;
   cmb.fwhm = 0.0;
   cmb.healpixwin_ncls = 0;
   cmb.lk_wxk[RANGE_MIN] = 0;

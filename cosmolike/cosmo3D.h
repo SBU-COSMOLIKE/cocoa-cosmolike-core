@@ -113,6 +113,7 @@ double Pdelta(
 
 // forget the run-mode latch of Pdelta (init_cosmo_runmode, initial_setup)
 void reset_pdelta_dispatch(void);
+int pdelta_is_linear(void);
 
 // at one scale factor a and n wavenumbers: out[m] = p_lin(k[m], a),
 // p_nonlin(k[m], a), Pdelta(k[m], a), bitwise the per-call functions (the

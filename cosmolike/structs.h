@@ -833,6 +833,10 @@ typedef struct
   double sigma_fields_data_lnm1;          // last ln M
   double sigma_fields_data_dlnm;          // spacing in ln M
   double sigma_fields_data_da;            // spacing in scale factor
+  double sigma_fields_data_a_min_pk;      // first supported scale factor
+  int sigma_fields_data_start_row;        // first populated row
+  int sigma_fields_data_first_row;        // first original grid node
+  int sigma_fields_data_has_partial_row;  // start row lies at a_min_pk
 
   // ---------------------------------------------------
   // ---------------------------------------------------
@@ -938,6 +942,10 @@ typedef struct
   double sigma_gauss_data_lnr0;           // first ln R
   double sigma_gauss_data_dlnr;           // spacing in ln R
   double sigma_gauss_data_da;             // spacing in scale factor
+  double sigma_gauss_data_a_min_pk;       // first supported scale factor
+  int sigma_gauss_data_start_row;         // first populated row
+  int sigma_gauss_data_first_row;         // first original grid node
+  int sigma_gauss_data_has_partial_row;   // start row lies at a_min_pk
 
   // ---------------------------------------------------
   // ---------------------------------------------------

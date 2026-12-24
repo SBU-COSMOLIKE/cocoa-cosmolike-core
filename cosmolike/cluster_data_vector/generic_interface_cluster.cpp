@@ -1629,11 +1629,24 @@ void fill_cluster_blocks(
   // Check the shape before constructing the expensive cluster tables.
   check_cluster_state("fill_cluster_blocks");
   check_cluster_layout(dv, layout);
-  cluster_warmup();
   const DataVectorBlock& cg = layout.block("cg");
   const DataVectorBlock& counts = layout.block("N");
   const DataVectorBlock& cc = layout.block("cc");
   const DataVectorBlock& cs = layout.block("cs");
+
+  require_power_redshift(cluster.zdist_zall[RANGE_MAX],
+                         "fill_cluster_blocks cluster");
+  if (cg.enabled && cg.size > 0) {
+    require_power_redshift(zmax_lens_photoz(), "fill_cluster_blocks cg");
+  }
+  if (cs.enabled && cs.size > 0) {
+    require_power_redshift(zmax_source_photoz(), "fill_cluster_blocks cs");
+  }
+  if ((cg.enabled && cg.size > 0 && !cluster_adopt_limber_cg) ||
+      (cc.enabled && cc.size > 0 && !cluster_adopt_limber_cc)) {
+    require_power_redshift(Ntable.NL_zmax, "fill_cluster_blocks non-Limber");
+  }
+  cluster_warmup();
 
   if (cg.enabled) {
     compute_cg_block_masked(dv, cg.offset);

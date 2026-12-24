@@ -2451,16 +2451,14 @@ def build_rf_xi_test(check_xm_bounds):
 # The node counts with every refinement key at its default 1, at
 # accuracyboost 1, 2 and 3: N_a = (256 - 1) m + 1 with m the boost rounded
 # up to a power of two; the FAST-PT output grid 1100 + 200 int(boost - 1);
-# the internal P(k, z) z nodes 175 m + 34 m + 1; the k nodes
-# int(1250 + 250 boost). CAMB keeps the 210 redshifts of the base grid.
+# the k nodes int(1250 + 250 boost). Only the internal table refines
+# its redshift grid. CAMB keeps the unboosted grid for the chosen endpoint.
 BOOST_COUNTS = {
-    1.0: {"n_a": 256, "fastpt": 1100, "pk_z": 210, "pk_k": 1500},
-    2.0: {"n_a": 511, "fastpt": 1300, "pk_z": 419, "pk_k": 1750},
-    3.0: {"n_a": 1021, "fastpt": 1500, "pk_z": 837, "pk_k": 2000},
+    1.0: {"n_a": 256, "fastpt": 1100, "pk_k": 1500},
+    2.0: {"n_a": 511, "fastpt": 1300, "pk_k": 1750},
+    3.0: {"n_a": 1021, "fastpt": 1500, "pk_k": 2000},
 }
-# At accuracyboost 2 with r = 2 each grid doubles the intervals of the
-# boost-2 grid (for pk_z this is the boost-4 count).
-BOOST2_R2_COUNTS = {"n_a": 1021, "fastpt": 2600, "pk_z": 837, "pk_k": 3499}
+BOOST2_R2_COUNTS = {"n_a": 1021, "fastpt": 2600, "pk_k": 3499}
 
 
 def _set_boost(
@@ -2526,6 +2524,7 @@ def build_grid_tests(
         boost,  # accuracyboost
         z_refinement,  # pk_z_refinement
         k_refinement,  # pk_k_refinement
+        end=15.,  # power-table endpoint for this test
     ):
         """Return (z nodes, k nodes) of set_pk_grids for these settings.
 
@@ -2550,6 +2549,9 @@ def build_grid_tests(
 
         like = SimpleNamespace(
             accuracyboost=boost,
+            use_emulator=2 if end in (5., 8.) else 0,
+            pk_zmax_camb=15. if end in (5., 8.) else end,
+            pk_zmax_emulator=end if end in (5., 8.) else 8.,
             pk_z_refinement=z_refinement,
             pk_k_refinement=k_refinement,
             log=get_logger("test_grid_refinements"),
@@ -2565,55 +2567,32 @@ def build_grid_tests(
                 f"k grid declares {like.len_log10k_interp_2D} nodes but has "
                 f"{len(like.log10k_interp_2D)}; counts must agree. Check set_pk_grids."
             )
+        # Count intervals independently of the setter. The full table has
+        # 34 intervals above z = 5 and the z = 15 table has eight.
+        intervals = {5.: 0, 8.: 3, 15.: 8, 49.99: 34}[end]
+        m = int(min(2**np.ceil(np.log2(max(1.0, boost))), 16)) * z_refinement
         camb = np.concatenate((
-            np.linspace(0.0, 5.0, 175, endpoint=False),
-            np.linspace(5.0, 49.99, 35),
+            np.linspace(0., 5., 175, endpoint=False),
+            np.linspace(5., end, intervals + 1),
         ))
         np.testing.assert_array_equal(like.z_interp_2D_camb, camb)
-
         redshifts = like.z_interp_2D
-        # m = the boost rounded up to a power of two (at most 16), times the
-        # z refinement, as set_pk_grids computes it; join = index of z = 5,
-        # where the dense block (dz = 1/(35 m)) ends
-        m = int(min(2**np.ceil(np.log2(max(1.0, boost))), 16)) * z_refinement
-        join = 175 * m
-        # Every CAMB redshift remains an internal node. When m is not a
-        # power of two, the two step sizes can round slightly differently.
+        assert len(redshifts) == (175 + intervals) * m + 1
         np.testing.assert_allclose(redshifts[::m], camb, rtol=1.e-14, atol=0.)
-        if not (redshifts[0] == 0.0 and redshifts[join] == 5.0):
-            raise ValueError(
-                f"z grid endpoints are {redshifts[0]} and {redshifts[join]}; "
-                "expected 0 and 5 at the dense-grid join. Check z refinement."
-            )
-        if not (redshifts[-1] == 49.99):
-            raise ValueError(
-                f"z grid ends at {redshifts[-1]}; expected 49.99. "
-                "Check set_pk_grids."
-            )
-        np.testing.assert_allclose(np.diff(redshifts[:join + 1]), 1.0 / (35 * m))
-        np.testing.assert_allclose(np.diff(redshifts[join:]), 44.99 / (34 * m))
+        assert redshifts[0] == 0. and redshifts[175 * m] == 5. and redshifts[-1] == end
+        np.testing.assert_allclose(np.diff(redshifts[:175 * m + 1]), 1. / (35 * m))
+        if intervals:
+            np.testing.assert_allclose(np.diff(redshifts[175 * m:]), (end - 5.) / (intervals * m))
         return like.len_z_interp_2D, like.len_log10k_interp_2D
 
 
-    @pytest.mark.parametrize("boost, refinement, expected", [
-        (1.0, 1, 210), (2.0, 1, 419), (3.0, 1, 837), (2.0, 2, 837),
-        (1.0, 3, 628),
+    @pytest.mark.parametrize("end, intervals", [(5., 175), (8., 178), (15., 183), (49.99, 209)])
+    @pytest.mark.parametrize("boost, refinement, multiplier", [
+        (1., 1, 1), (2., 1, 2), (3., 1, 4), (2., 2, 4), (1., 3, 3),
     ])
-    def test_python_pk_z_grid_transition(
-        boost,  # overall accuracy multiplier
-        refinement,  # grid multiplier
-        expected,  # expected grid dimensions
-    ):
-        """Both grids change spacing at z = 5. Only the internal grid refines.
-
-        Arguments:
-          boost      = accuracyboost.
-          refinement = pk_z_refinement.
-          expected   = the number of internal z nodes.
-
-        pytest runs the function once per tuple of the parametrize list.
-        """
-        assert _pk_counts(boost, refinement, 1)[0] == expected
+    def test_python_pk_z_grid_transition(boost, refinement, multiplier, end, intervals):
+        """Retain each solver redshift and exactly one node at the join."""
+        assert _pk_counts(boost, refinement, 1, end)[0] == intervals * multiplier + 1
 
 
     def test_boost_still_raises_every_grid():
@@ -2623,7 +2602,7 @@ def build_grid_tests(
         # Step 1: r = 1 at boosts 1, 2 and 3, with the setters before and after
         # the boost call
         for boost, counts in BOOST_COUNTS.items():
-            assert (counts["pk_z"], counts["pk_k"]) == _pk_counts(boost, 1, 1), boost
+            assert counts["pk_k"] == _pk_counts(boost, 1, 1)[1], boost
             for setter_first in (True, False):
                 assert (counts["n_a"], counts["fastpt"]) == _c_counts(
                     ci=ci,
@@ -2632,8 +2611,8 @@ def build_grid_tests(
                     setter_first=setter_first,
                 ), (boost, setter_first)
         # Step 2: r = 2 on top of boost 2
-        assert (BOOST2_R2_COUNTS["pk_z"], BOOST_COUNTS[2.0]["pk_k"]) == _pk_counts(2.0, 2, 1)
-        assert (BOOST_COUNTS[2.0]["pk_z"], BOOST2_R2_COUNTS["pk_k"]) == _pk_counts(2.0, 1, 2)
+        assert BOOST_COUNTS[2.0]["pk_k"] == _pk_counts(2.0, 2, 1)[1]
+        assert BOOST2_R2_COUNTS["pk_k"] == _pk_counts(2.0, 1, 2)[1]
         for setter_first in (True, False):
             assert (BOOST2_R2_COUNTS["n_a"], BOOST2_R2_COUNTS["fastpt"]) == _c_counts(
                 ci=ci,

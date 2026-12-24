@@ -116,6 +116,22 @@ def _cosmology():
     }
 
 
+@pytest.mark.parametrize("end, tail", [(5., 0), (8., 3), (15., 8), (49.99, 34)])
+def test_explicit_power_endpoint_and_transfer_grid(end, tail):
+    from cosmolike_notebook_utils.camb_cosmology import TableGrids, _build_redshift_grids
+
+    grids = TableGrids(z_power_max=end, z_tail_intervals=tail or 34)
+    for m in (1, 2, 4):
+        distance, power, transfer, growth = _build_redshift_grids(grids, 1, m, 1)
+        assert power.size == (175 + tail) * m + 1
+        assert transfer.size == 176 + tail
+        assert power[-1] == transfer[-1] == end
+        assert np.count_nonzero(power == 5.) == 1
+        assert np.all(np.diff(power) > 0.)
+        np.testing.assert_array_equal(power[::m], transfer)
+        np.testing.assert_array_equal(growth, distance[distance <= end])
+
+
 def test_explicit_accuracy_receipt_comes_from_camb_results():
     """Check the CAMB settings actually used and CosmoLike's table grids.
 

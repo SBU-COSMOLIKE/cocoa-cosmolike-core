@@ -2796,8 +2796,8 @@ double int_for_C_kk_limber(
 // ---------------------------------------------------------------------------
 // Single-ell CMB lensing convergence auto C_l via GSL fixed-order
 // Gauss-Legendre quadrature of int_for_C_kk_limber over the scale factor
-// range [limits.a_min*(1 + 1e-5), 0.99999], from today to z = 40, plus a
-// closed form for the matter between z = 40 and the last-scattering
+// range [a(kk_zmax)*(1 + 1e-5), 0.99999], plus a
+// growth-scaled integral from kk_zmax to the last-scattering
 // surface. The CMB is a single source plane, so no bin limits the range.
 //
 // With init = 1 the integrand is evaluated once at amin instead, warming
@@ -2808,7 +2808,7 @@ double int_for_C_kk_limber(
 // Cache invalidation:
 // the static Gauss-Legendre table gl_table, whose size is selected by
 // abs(Ntable.high_def_integration) and cmb.integration_accuracy_kk
-// (one panel: today to z = 40), rebuilds when Ntable.random
+// (one panel: today to kk_zmax), rebuilds when Ntable.random
 // changes.
 //
 // Returns:
@@ -2823,6 +2823,29 @@ double C_kk_limber_nointerp(
   // Validation: a finite multipole l >= 0.
   if (!(l >= 0.0) || !isfinite(l)) {
     log_fatal("C_kk_limber_nointerp: invalid multipole");
+    exit(1);
+  }
+  // Also checked on the serial warm call before C_kk_limber's parallel
+  // fill. The active table is the one Pdelta will read.
+  if (!isfinite(cmb.kk_zmax) || cmb.kk_zmax <= 0.0) {
+    log_fatal("C_kk_limber_nointerp: invalid kk_zmax = %g", cmb.kk_zmax);
+    exit(1);
+  }
+  const double kk_amin = 1.0 / (1.0 + cmb.kk_zmax);
+  const double amin = kk_amin * (1.0 + 1.e-5);
+  const double amax = 0.99999;
+  if (!(kk_amin >= limits.a_min) || !(amin < amax)) {
+    log_fatal("C_kk_limber_nointerp: invalid kk_zmax = %g", cmb.kk_zmax);
+    exit(1);
+  }
+  const int linear = pdelta_is_linear();
+  double** power = linear ? cosmology.lnPL : cosmology.lnP;
+  const int nk = linear ? Ntable.lnPL_nk : Ntable.lnP_nk;
+  const int nz = linear ? Ntable.lnPL_nz : Ntable.lnP_nz;
+  if (NULL == power || nk < 2 || nz < 2 ||
+      !isfinite(power[nk][nz-1]) || power[nk][nz-1] < cmb.kk_zmax) {
+    log_fatal("C_kk_limber_nointerp: active P(k,z) table must reach "
+              "kk_zmax = %g", cmb.kk_zmax);
     exit(1);
   }
   static uint64_t cache[MAX_SIZE_ARRAYS];
@@ -2858,9 +2881,6 @@ double C_kk_limber_nointerp(
   // inside (0, 1) - at a = 1, chi -> 0 and the Limber wavenumber
   // k = (l + 1/2)/chi diverges. The relative 1e-5 and the 0.99999 keep
   // every quadrature node inside both domains.
-  const double amin = limits.a_min*(1. + 1.e-5);
-  const double amax = 0.99999;
-
   double res = 0.0;
   if (1 == init) {
     res = int_for_C_kk_limber(amin, (void*) ar);
@@ -2871,7 +2891,7 @@ double C_kk_limber_nointerp(
     integrand.function = int_for_C_kk_limber;
     res = gsl_integration_glfixed(&integrand, amin, amax, gl_table);
 
-    // Analytic completion for matter between z = 40 (amin) and the CMB
+    // Analytic completion for matter beyond kk_zmax and the CMB
     // last-scattering surface (z = 1090, a_cmb = 1/1091).
     //
     // In flat cosmology and c/H0 = 1 units, the Limber tail is
@@ -2885,32 +2905,35 @@ double C_kk_limber_nointerp(
     //   [W_k^2 / chi^2] * P(k, a)
     //     = (3/2 Omega_m)^2 * ((chi_cmb - chi) / chi_cmb)^2 * [P(k, a) / a^2].
     //
-    // For z >= 40, P(k, a) is linear (< 1e-4 nonlinear correction for
-    // l <= 2500) and dark energy is negligible, so matter-dominated growth
-    // gives D(a) ~ a => P(k, a) ~ a^2, canceling 1/a^2 in W_k^2. Because
-    // chi varies by only ~14% from chi(40) to chi(1090), we anchor
-    // P(k, a)/a^2 at the boundary amin = a(z = 40) by evaluating W_k and
-    // Pdelta directly at amin (using the existing z <= 49.99 P(k, z) table;
-    // the 1/a_min^2 factor is already inside W_k(amin, chi_min)^2).
-    // Pulling that constant bracket out leaves a pure polynomial in chi:
-    //
-    //   int_{chi_min}^{chi_cmb} ((chi_cmb - chi) / (chi_cmb - chi_min))^2 dchi
-    //     = (chi_cmb - chi_min) / 3,
-    //
-    // so C_l^kk(tail) = integrand_dchi(amin) * (chi_cmb - chi_min) / 3.
-    // The neglected 14% k-drift and radiation growth correction leave
-    // < 0.06% residual in total C_l^kk for l <= 400 (vs 0.3-1.3% omitted
-    // without the tail). Evaluating integrand_dchi directly avoids dividing
-    // by dchi_da(amin).
+    // Approximate P(k,a)/a^2 as fixed at the boundary. Keep the Limber
+    // k = (l + 1/2)/chi drift across the tail with a 16-node GL rule.
+    // W_k and Pdelta use c/H0 units here, as in the main integral.
     const double chi_min = chi(amin);
     const double chi_tail = chi(1./1091.) - chi_min;
     if (chi_tail > 0.0) {
       const double ell = l + 0.5;
-      const double wk = W_k(amin, chi_min);
-      const double pk = Pdelta(ell/chi_min, amin);
       const double ell_pf = l*(l + 1.0)/(ell*ell);
-      const double integrand_dchi = wk*wk*pk/(chi_min*chi_min)*ell_pf*ell_pf;
-      res += integrand_dchi*(chi_tail/3.0);
+      const double wk = W_k(amin, chi_min)/chi_min*ell_pf;
+      static const double x[8] = {
+        0.095012509837637441, 0.28160355077925892,
+        0.45801677765722737, 0.61787624440264377,
+        0.75540440835500311, 0.86563120238783164,
+        0.9445750230732326, 0.98940093499164994
+      };
+      static const double w[8] = {
+        0.18945061045506859, 0.18260341504492361,
+        0.16915651939500262, 0.14959598881657665,
+        0.12462897125553395, 0.095158511682492994,
+        0.062253523938647609, 0.027152459411754055
+      };
+      double sum = 0.0;
+      for (int q=0; q<16; q++) {
+        const double t = 0.5*(1.0 + (q < 8 ? x[q] : -x[q-8]));
+        const double shape = 1.0 - t;
+        sum += 0.5*w[q % 8]*shape*shape*
+            Pdelta(ell/(chi_min + t*chi_tail), amin);
+      }
+      res += wk*wk*chi_tail*sum;
     }
   }
   return res;
@@ -2951,6 +2974,7 @@ double C_kk_limber(const double l)
   static uint64_t cache[MAX_SIZE_ARRAYS];
   // The probe multiplier and integration level jointly set the node count.
   static double cached_boost = NAN;
+  static double cached_kk_zmax = NAN;
   static int cached_hdi = INT_MIN;
   static double* table = NULL;
   static double lim[3];
@@ -2974,6 +2998,7 @@ double C_kk_limber(const double l)
       cached_boost != cmb.integration_accuracy_kk ||
       cached_hdi != Ntable.high_def_integration ||
       fdiff2(cache[2], cmb.random) ||
+      cached_kk_zmax != cmb.kk_zmax ||
       fdiff2(cache[1], Ntable.random)) {
     (void) C_kk_limber_nointerp(exp(lim[0]), 1); // init static vars
     #pragma omp parallel for schedule(static)
@@ -2984,6 +3009,7 @@ double C_kk_limber(const double l)
     cache[0] = cosmology.random;
     cached_boost = cmb.integration_accuracy_kk;
     cached_hdi = Ntable.high_def_integration;
+    cached_kk_zmax = cmb.kk_zmax;
     cache[2] = cmb.random;
     cache[1] = Ntable.random;
   }

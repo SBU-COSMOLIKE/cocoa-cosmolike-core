@@ -6,6 +6,7 @@
 #include "cosmolike/bias.h"
 #include "cosmolike/pt_cfastpt.h"
 #include <armadillo>
+#include <algorithm>
 #include <cmath>
 #include <climits>
 #include <cstring>
@@ -152,6 +153,23 @@ inline void power_redshift(double required)
   }
 }
 
+// CMB lensing follows the Pdelta mode. Halo variance always uses linear power.
+inline void active_power_redshift(double required)
+{
+  if (pdelta_is_linear()) {
+    power_redshift(required);
+    return;
+  }
+  power();
+  const double last = cosmology.lnP[Ntable.lnP_nk][Ntable.lnP_nz - 1];
+  if (!std::isfinite(last) || last < required) {
+    std::ostringstream message;
+    message << "The nonlinear power grid z_2D ends at " << last
+            << ". Extend it through z=" << required << " for CMB lensing.";
+    throw std::invalid_argument(message.str());
+  }
+}
+
 // Call after projection() has checked all three table pointers.
 inline void projection_redshift(double required)
 {
@@ -206,7 +224,12 @@ inline void variance(double a, int field)
   }
   linear_power();
 #ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
-  power_redshift(1.0 / limits.a_min - 1.0);
+  // Compare in scale factor. The inverse conversion can round a request
+  // at the last available redshift to a point just outside the table.
+  const double last = cosmology.lnPL[Ntable.lnPL_nk][Ntable.lnPL_nz - 1];
+  if (!std::isfinite(last) || last <= 0.0 || a < 1.0 / (1.0 + last)) {
+    throw std::invalid_argument("The power grid z_2D does not cover this scale factor");
+  }
 #endif
   matter_density();
   if (field == 1 && !cosmology.lnPL_cb) {
@@ -293,6 +316,10 @@ inline void hod()
 {
   lens();
   variance(1.0, 1);
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  power_redshift(std::max(redshift.clustering_zdist_zall[RANGE_MAX],
+                          zmax_lens_photoz()));
+#endif
   for (int i = 0; i < redshift.clustering_nbin; ++i) {
     if (!(nuisance.hod[i][0] >= 10.0 && nuisance.hod[i][0] <= 16.0) ||
         !(nuisance.hod[i][1] > 0.0)) {

@@ -346,6 +346,7 @@ def _check_seed_settings(
 
     likelihood_accuracy = {
         "accuracyboost", "internal_accuracyboost", "nonlimber_accuracyboost",
+        "pk_zmax_camb", "pk_zmax_emulator",
         "nonlimber_zmax", "integration_accuracy", "integration_accuracy_ss",
         "integration_accuracy_gs", "integration_accuracy_gg",
         "pk_z_refinement", "pk_k_refinement", "fastpt_refinement",

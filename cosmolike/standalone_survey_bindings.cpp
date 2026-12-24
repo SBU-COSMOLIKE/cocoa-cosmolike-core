@@ -279,6 +279,16 @@ void bind_standalone_surveys(py::module_& target)
       "2x2pt", "3x2pt", "xi_ggl", "xi_gg", "2x2pt_ss_sg", "2x2pt_ss_gg"});
     init_probes_cmb(probes);
   }, py::arg("possible_probes"));
+  m.mutate("init_cmb_kk_zmax", [](double zmax) {
+    if (!std::isfinite(zmax) || zmax <= 0.0 ||
+        1.0 / (1.0 + zmax) < limits.a_min ||
+        (1.0 / (1.0 + zmax)) * (1.0 + 1.e-5) >= 0.99999) {
+      throw std::invalid_argument(
+          "CMB lensing zmax must leave a nonempty integration interval and be at most 40");
+    }
+    init_cmb_kk_zmax(zmax);
+  }, py::arg("zmax"));
+  m.def("get_cmb_kk_zmax", &get_cmb_kk_zmax);
   m.mutate("init_cmb_cross_correlation", &set_cmb_filters,
     py::kw_only(),
     py::arg("lmin"), py::arg("lmax"), py::arg("fwhm")=0.0,
@@ -308,20 +318,20 @@ void bind_standalone_surveys(py::module_& target)
   }, py::arg("l"), "CMB convergence-shear angular power [ell, source bin].");
   m.def("C_kk_limber", [](double l) {
     cmb_projection();
-    standalone::power_redshift(1.0 / limits.a_min - 1.0);
+    standalone::active_power_redshift(cmb.kk_zmax);
     cmb_multipole(l);
     return C_kk_limber_cpp(l);
   }, py::arg("l"), "CMB convergence angular auto-power.");
   m.def("C_kk_limber", [](py::object l) {
     cmb_projection();
-    standalone::power_redshift(1.0 / limits.a_min - 1.0);
+    standalone::active_power_redshift(cmb.kk_zmax);
     return C_kk_limber_cpp(cmb_multipoles(l));
   }, py::arg("l"));
   // Keep the same direct-to-interpolated transition as the measured
   // convergence bandpowers. C_kk_limber remains the direct quadrature.
   m.def("C_kk_limber_table", [](py::object l) {
     cmb_projection();
-    standalone::power_redshift(1.0 / limits.a_min - 1.0);
+    standalone::active_power_redshift(cmb.kk_zmax);
     const auto ell = cmb_multipoles(l);
     if (ell.max() > Ntable.LMAX) {
       throw py::value_error("Requested multipole exceeds the configured table");
