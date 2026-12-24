@@ -2,6 +2,7 @@
 #include <armadillo>
 #include <cmath>
 #include <cstdlib>
+#include <string_view>
 #define SPDLOG_ACTIVE_LEVEL SPDLOG_LEVEL_DEBUG
 #include <spdlog/spdlog.h>
 #include <pybind11/pybind11.h>
@@ -12,6 +13,7 @@
 #include "cosmolike/pt_cfastpt.h"
 #include "cosmolike/structs.h"
 #include "cosmolike/bias_wrapper.hpp"
+#include "cosmolike/interactive_failure.hpp"
 
 namespace py = pybind11;
 namespace cosmolike_interface
@@ -72,21 +74,19 @@ py::dict FPT_bias_templates_cpp(
     const double a               // scale factor
   )
 {
+  static constexpr std::string_view fname = "FPT_bias_templates_cpp";
   // validation: positive wavenumbers and 0 < a <= 1
-  if (k.is_empty() || !k.is_finite() || k.min() <= 0.0) {
-    spdlog::critical("FPT_bias_templates_cpp requires finite positive k");
-    exit(1);
+  if (k.is_empty() || !k.is_finite() || 0.0 >= k.min()) {
+    fail_interactive("{} requires finite positive k", fname);
   }
   if (NULL == cosmology.G ||
       (0 == nuisance.IA_code && NULL == cosmology.lnPL)) {
-    spdlog::critical(
-        "FPT_bias_templates_cpp needs growth and a linear power input");
-    exit(1);
+    fail_interactive(
+        "{} needs growth and a linear power input", fname);
   }
-  if (!(a > 0.0 && a <= 1.0) || !std::isfinite(1.0/a)) {
-    spdlog::critical("{}: a = {} outside 0 < a <= 1",
-                     "FPT_bias_templates_cpp", a);
-    exit(1);
+  if (!(0.0 < a && 1.0 >= a) || !std::isfinite(1.0/a)) {
+    fail_interactive("{}: a = {} outside 0 < a <= 1",
+                     fname, a);
   }
   FPT_bias_tables();
 

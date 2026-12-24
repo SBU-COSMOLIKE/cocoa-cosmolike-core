@@ -84,12 +84,12 @@ def _assert_same_spectra(raw, expected):
         np.testing.assert_array_equal(observed, original)
 
 
-def _reject_without_change(call, observe):
+def _reject_without_change(call, observe, fragment=""):
     """Compare a science result or public readback around a rejected setter."""
     import numpy as np
 
     before = observe()
-    _expect_value_error(call, "")
+    _expect_value_error(call, fragment)
     after = observe()
     def compare(old, new):
         if isinstance(old, tuple):
@@ -431,7 +431,130 @@ def _case_response_dimensions():
     _assert_same_spectra(raw, baseline)
 
 
+_QUADRATURE_PANELS = {
+    "integration_accuracy_ss": 1,
+    "integration_accuracy_gs": 2,
+    "integration_accuracy_gg": 4,
+    "integration_accuracy_cg": 2,
+    "integration_accuracy_cc": 2,
+    "integration_accuracy_cs": 2,
+    "integration_accuracy_n": 1,
+    "integration_accuracy_gk": 2,
+    "integration_accuracy_ks": 1,
+    "integration_accuracy_kk": 1,
+}
+
+
+def _quadrature_cap(name):
+    return ((2**31 - 1) // _QUADRATURE_PANELS[name]) / 8192.0
+
+
+def _setup_quadrature_probes():
+    """Install small optical, CMB, and cluster observables before bad calls."""
+    import numpy as np
+
+    raw = _setup_optical()
+    raw.init_binning(3, 10., 120.)
+    raw.init_probes_cmb("6x2pt")
+    raw.init_cmb_kk_zmax(10.)
+    raw.init_probes_cluster("6x2pt_n")
+    raw.init_survey_parameters("quadrature", 1000., .3)
+    raw.init_cluster_model(mor_model=0, kernel_mode=1, selection_model=0,
+                           ytransform=0, include_ia=0, magnification=0.)
+    raw.init_cluster_richness_bins([20.], [30.])
+    z = np.linspace(.025, 1.975, 40)
+    density = np.maximum(0., 1. - np.abs(z - .6) / .4)
+    raw.set_cluster_zdist(nofz=np.column_stack((z, density, density)),
+                          zbin_min=[.2, .6], zbin_max=[.6, 1.])
+    raw.init_cluster_pairs([0, 1])
+    raw.set_nuisance_cluster_mor([4.26, .943, .15, .207])
+    return raw
+
+
+def _quadrature_prediction(raw, name):
+    ell = [80.]
+    return {
+        "integration_accuracy_ss": lambda: raw.C_ss_tomo_limber(ell)[0],
+        "integration_accuracy_gs": lambda: raw.C_gs_tomo_limber(ell),
+        "integration_accuracy_gg": lambda: raw.C_gg_tomo_limber(ell),
+        "integration_accuracy_cg": lambda: raw.C_cg_tomo_limber(ell),
+        "integration_accuracy_cc": lambda: raw.C_cc_tomo_limber(ell),
+        "integration_accuracy_cs": lambda: raw.C_cs_tomo_limber(ell),
+        "integration_accuracy_n": raw.N_cluster_tomo,
+        "integration_accuracy_gk": lambda: raw.C_gk_tomo_limber(ell),
+        "integration_accuracy_ks": lambda: raw.C_ks_tomo_limber(ell),
+        "integration_accuracy_kk": lambda: raw.C_kk_limber(ell),
+    }[name]
+
+
+def _case_quadrature_direct():
+    """Standalone CMB and cluster setters reject over-cap factors atomically."""
+    import numpy as np
+
+    raw = _setup_quadrature_probes()
+    for name in _QUADRATURE_PANELS:
+        if name.endswith(("_ss", "_gs", "_gg")):
+            continue  # optical factors enter through the global setter
+        setter = (raw.init_accuracy_boost_cmb if name.endswith(("_gk", "_ks", "_kk"))
+                  else raw.init_accuracy_boost_cluster)
+        observe = _quadrature_prediction(raw, name)
+        bad = np.nextafter(_quadrature_cap(name), np.inf)
+        _reject_without_change(lambda: setter(**{name: bad}), observe,
+                               "node limit")
+    for name, bad in (("integration_accuracy_kk", 1e9),
+                      ("integration_accuracy_gk", 200000.),
+                      ("integration_accuracy_cc", 200000.),
+                      ("integration_accuracy_n", 1e9)):
+        setter = (raw.init_accuracy_boost_cmb if name.endswith(("_gk", "_ks", "_kk"))
+                  else raw.init_accuracy_boost_cluster)
+        _reject_without_change(lambda: setter(**{name: bad}),
+                               _quadrature_prediction(raw, name), "node limit")
+
+
+def _case_quadrature_global_and_python():
+    """All ten panel caps guard global setters and Python initialization."""
+    import numpy as np
+    import cosmolike_core as cl
+
+    raw = _setup_quadrature_probes()
+    for name in _QUADRATURE_PANELS:
+        bad = np.nextafter(_quadrature_cap(name), np.inf)
+        observe = _quadrature_prediction(raw, name)
+        _reject_without_change(lambda: raw.init_accuracy_boost(**{name: bad}),
+                               observe, "node limit")
+        threads = raw._requested_omp_threads()
+        _reject_without_change(lambda: cl.initialize(n_threads=2, **{name: bad}),
+                               observe, name)
+        assert raw._requested_omp_threads() == threads
+    _reject_without_change(
+        lambda: raw.init_accuracy_boost(integration_accuracy_gg=100000.),
+        _quadrature_prediction(raw, "integration_accuracy_gg"), "node limit")
+
+
+def _case_quadrature_exact_caps():
+    """Exact caps are accepted as settings; no spectrum is evaluated at them."""
+    import cosmolike_core as cl
+
+    cl.initialize(n_threads=1)
+    raw = cl.raw
+    for name in _QUADRATURE_PANELS:
+        cap = _quadrature_cap(name)
+        raw.init_accuracy_boost(**{name: cap})
+        raw.init_accuracy_boost()
+        cl.initialize(n_threads=1, **{name: cap})
+        cl.initialize(n_threads=1)
+        if name.endswith(("_gk", "_ks", "_kk")):
+            raw.init_accuracy_boost_cmb(**{name: cap})
+            raw.init_accuracy_boost_cmb()
+        elif name.endswith(("_cg", "_cc", "_cs", "_n")):
+            raw.init_accuracy_boost_cluster(**{name: cap})
+            raw.init_accuracy_boost_cluster()
+
+
 _CASES = {
+    "quadrature_direct": _case_quadrature_direct,
+    "quadrature_global_and_python": _case_quadrature_global_and_python,
+    "quadrature_exact_caps": _case_quadrature_exact_caps,
     "optical_bad_inputs": _case_optical_bad_inputs,
     "physics_bad_inputs": _case_physics_bad_inputs,
     "cmb_cluster_bad_inputs": _case_cmb_cluster_bad_inputs,

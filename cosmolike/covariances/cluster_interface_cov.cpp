@@ -101,9 +101,9 @@ static py::dict covariance_counts_shell(
     const double area_sr               // survey solid angle
   )
 {
-  const auto distance = original_array_cov<double>(raw_distance);
-  const auto density = original_array_cov<double>(raw_density);
-  const auto derivative = original_array_cov<double>(raw_derivative);
+  const cov_array distance = original_array_cov<double>(raw_distance);
+  const cov_array density = original_array_cov<double>(raw_density);
+  const cov_array derivative = original_array_cov<double>(raw_derivative);
   storage_cov(distance, "distance");
   storage_cov(density, "density");
   storage_cov(derivative, "derivative");
@@ -242,15 +242,15 @@ static py::dict covariance_cluster_spectra(
     const int nlens                     // leading galaxy fields in base
   )
 {
-  const auto ell = original_array_cov<double>(raw_ell);
-  const auto distance = original_array_cov<double>(raw_distance);
-  const auto dchi = original_array_cov<double>(raw_dchi);
-  const auto base = original_array_cov<double>(raw_base);
-  const auto window = original_array_cov<double>(raw_window);
-  const auto bias = original_array_cov<double>(raw_bias);
-  const auto power = original_array_cov<double>(raw_power);
-  const auto profile = original_array_cov<double>(raw_profile);
-  const auto richness = original_array_cov<int>(raw_richness);
+  const cov_array ell = original_array_cov<double>(raw_ell);
+  const cov_array distance = original_array_cov<double>(raw_distance);
+  const cov_array dchi = original_array_cov<double>(raw_dchi);
+  const cov_array base = original_array_cov<double>(raw_base);
+  const cov_array window = original_array_cov<double>(raw_window);
+  const cov_array bias = original_array_cov<double>(raw_bias);
+  const cov_array power = original_array_cov<double>(raw_power);
+  const cov_array profile = original_array_cov<double>(raw_profile);
+  const cov_int_array richness = original_array_cov<int>(raw_richness);
   storage_cov(ell, "ell");
   storage_cov(distance, "distance");
   storage_cov(dchi, "dchi");
@@ -320,7 +320,7 @@ static py::dict covariance_cluster_spectra(
       std::uint64_t(ncross)
           +std::uint64_t(ncluster)*(std::uint64_t(ncluster)+1)/2,
       "cluster pairs");
-  if (npair == INT_MAX) {
+  if (INT_MAX == npair) {
     critical("{}: cluster pair count exceeds C loop range",
       "covariance_cluster_spectra");
     exit(1);
@@ -331,7 +331,7 @@ static py::dict covariance_cluster_spectra(
   //
   // The outer loop is a C++ range-for over a brace list of array
   // addresses: input points at each borrowed array in turn, copying none.
-  for (const auto* input : {&ell, &distance, &dchi, &base, &window,
+  for (const cov_array* input : {&ell, &distance, &dchi, &base, &window,
                             &bias, &power, &profile}) {
     for (py::ssize_t entry=0; entry<input->size(); entry++) {
       if (!std::isfinite(input->data()[entry])) {
@@ -501,9 +501,9 @@ static py::dict covariance_cluster_moments(
     const py::object& raw_profile  // [state,k,mass], (M/rho)*u(k|M)
   )
 {
-  const auto weight = original_array_cov<double>(raw_weight);
-  const auto bias = original_array_cov<double>(raw_bias);
-  const auto profile = original_array_cov<double>(raw_profile);
+  const cov_array weight = original_array_cov<double>(raw_weight);
+  const cov_array bias = original_array_cov<double>(raw_bias);
+  const cov_array profile = original_array_cov<double>(raw_profile);
   storage_cov(weight, "weight");
   storage_cov(bias, "bias");
   storage_cov(profile, "profile");
@@ -541,7 +541,7 @@ static py::dict covariance_cluster_moments(
   }
 
   // Every value enters the mass sums.
-  for (const auto* input : {&weight, &bias, &profile}) {
+  for (const cov_array* input : {&weight, &bias, &profile}) {
     for (py::ssize_t entry=0; entry<input->size(); entry++) {
       if (!std::isfinite(input->data()[entry])) {
         critical("{}: cluster moment inputs must be finite",
@@ -578,7 +578,7 @@ static py::dict covariance_cluster_moments(
   //
   // The C routine indexes the k pairs with an int. nk = 65535 is the
   // largest count whose pair count nk*(nk+1)/2 still fits INT_MAX.
-  const auto nrow = checked_count_cov(
+  const int nrow = checked_count_cov(
       std::uint64_t(na)*nselection, "moment rows");
   const int nprofile = checked_count_cov(
       std::uint64_t(na)*nk, "profile rows");
@@ -709,10 +709,10 @@ static py::dict covariance_cluster_halo_samples(
     const py::object& raw_dlnm     // positive quadrature measures [mass]
   )
 {
-  const auto a = original_array_cov<double>(raw_a);
-  const auto k = original_array_cov<double>(raw_k);
-  const auto lnm = original_array_cov<double>(raw_lnm);
-  const auto dlnm = original_array_cov<double>(raw_dlnm);
+  const cov_array a = original_array_cov<double>(raw_a);
+  const cov_array k = original_array_cov<double>(raw_k);
+  const cov_array lnm = original_array_cov<double>(raw_lnm);
+  const cov_array dlnm = original_array_cov<double>(raw_dlnm);
   storage_cov(a, "a");
   storage_cov(k, "k");
   storage_cov(lnm, "lnm");
@@ -741,11 +741,11 @@ static py::dict covariance_cluster_halo_samples(
   if (0.0 != cosmology.Omega_nu
       || !std::isfinite(cosmology.Omega_m)
       || cosmology.Omega_m <= 0.0
-      || like.halo_model[0] != HMF_TINKER_2010
-      || like.halo_model[3] != HALO_PROFILE_NFW
+      || HMF_TINKER_2010 != like.halo_model[0]
+      || HALO_PROFILE_NFW != like.halo_model[3]
       || cluster.richness_nbin < 1
-      || cluster.mor_model != CLUSTER_MOR_LOGNORMAL
-      || cluster.selection_model != CLUSTER_SELECTION_NONE
+      || CLUSTER_MOR_LOGNORMAL != cluster.mor_model
+      || CLUSTER_SELECTION_NONE != cluster.selection_model
       || !std::isfinite(cluster.mor[2])
       || !std::isfinite(cluster.mor_pivot_mass)
       || !std::isfinite(cluster.mor_pivot_1pz)
@@ -761,15 +761,15 @@ static py::dict covariance_cluster_halo_samples(
   }
 
   // hmf_alpha_mode sets the amplitude convention of the mass function.
-  if (cluster.hmf_alpha_mode != CLUSTER_HMF_ALPHA_FIXED
-      && cluster.hmf_alpha_mode != CLUSTER_HMF_ALPHA_NORMALIZED) {
+  if (CLUSTER_HMF_ALPHA_FIXED != cluster.hmf_alpha_mode
+      && CLUSTER_HMF_ALPHA_NORMALIZED != cluster.hmf_alpha_mode) {
     critical("{}: cluster hmf_alpha_mode must be 0 or 1",
       "covariance_cluster_halo_samples");
     exit(1);
   }
 
   // NaN passes every range comparison below, so test finiteness first.
-  for (const auto* input : {&a, &k, &lnm, &dlnm}) {
+  for (const cov_array* input : {&a, &k, &lnm, &dlnm}) {
     for (py::ssize_t entry=0; entry<input->size(); entry++) {
       if (!std::isfinite(input->data()[entry])) {
         critical("{}: halo sample inputs must be finite",
@@ -871,15 +871,15 @@ static void covariance_cluster_all_pairs(
     const py::object& raw_result    // output spectra [nell,nfield,nfield]
   )
 {
-  const auto ell = original_array_cov<double>(raw_ell);
-  const auto a = original_array_cov<double>(raw_a);
-  const auto distance = original_array_cov<double>(raw_distance);
-  const auto dchi = original_array_cov<double>(raw_dchi);
-  const auto base = original_array_cov<double>(raw_base);
-  const auto window = original_array_cov<double>(raw_window);
-  const auto bias = original_array_cov<double>(raw_bias);
-  const auto richness = original_array_cov<int>(raw_richness);
-  auto result = original_array_cov<double>(raw_result);
+  const cov_array ell = original_array_cov<double>(raw_ell);
+  const cov_array a = original_array_cov<double>(raw_a);
+  const cov_array distance = original_array_cov<double>(raw_distance);
+  const cov_array dchi = original_array_cov<double>(raw_dchi);
+  const cov_array base = original_array_cov<double>(raw_base);
+  const cov_array window = original_array_cov<double>(raw_window);
+  const cov_array bias = original_array_cov<double>(raw_bias);
+  const cov_int_array richness = original_array_cov<int>(raw_richness);
+  cov_array result = original_array_cov<double>(raw_result);
   storage_cov(ell, "ell");
   storage_cov(a, "a");
   storage_cov(distance, "distance");
@@ -909,7 +909,7 @@ static void covariance_cluster_all_pairs(
   const int npair = checked_count_cov(std::uint64_t(ncluster)*nbase
       +std::uint64_t(ncluster)*(std::uint64_t(ncluster)+1)/2,
       "cluster pairs");
-  if (npair == INT_MAX || nell < 1 || nnode < 1 || nbase < 1 || ncluster < 1
+  if (INT_MAX == npair || nell < 1 || nnode < 1 || nbase < 1 || ncluster < 1
       || nrichness < 1 || nlens < 0 || nlens > nbase
       || distance.size() != nnode || dchi.size() != nnode
       || base.shape(1) != nnode || window.shape(1) != nnode
@@ -924,7 +924,7 @@ static void covariance_cluster_all_pairs(
   // later tile still reads those inputs after earlier tiles have been
   // written. All arrays are contiguous, so overlap reduces to ranges.
   const auto overlap = py::module_::import("numpy").attr("may_share_memory");
-  for (const auto* value : {&raw_ell, &raw_a, &raw_distance, &raw_dchi,
+  for (const py::object* value : {&raw_ell, &raw_a, &raw_distance, &raw_dchi,
                             &raw_base, &raw_window, &raw_bias, &raw_richness}) {
     if (overlap(raw_result, *value).cast<bool>()) {
       critical("covariance_cluster_all_pairs: output overlaps its inputs");
@@ -975,7 +975,7 @@ static void covariance_cluster_all_pairs(
       exit(1);
     }
   }
-  for (const auto* input : {&base, &window, &bias}) {
+  for (const cov_array* input : {&base, &window, &bias}) {
     for (py::ssize_t entry=0; entry<input->size(); entry++) {
       if (!std::isfinite(input->data()[entry])) {
         critical("{}: windows and bias must be finite",
@@ -1031,7 +1031,7 @@ static void bind_production_catalog_cov(py::module_& module)
   // to cluster redshift bin i. z[node] must be finite and >= 0; the
   // output [node,zbin] is dimensionless.
   module.def("phi_cluster", [](const py::object& raw_z) {
-  const auto z = original_array_cov<double>(raw_z);
+  const cov_array z = original_array_cov<double>(raw_z);
   storage_cov(z, "z");
 
 
@@ -1076,8 +1076,8 @@ static void bind_production_catalog_cov(py::module_& module)
   for (const bool bias : {false, true}) {
     const char* name = bias ? "bcl_richness" : "ncl_richness";
     module.def(name, [bias, name](const py::object& raw_a) {
-  const auto a = original_array_cov<double>(raw_a);
-  storage_cov(a, "a");
+      const cov_array a = original_array_cov<double>(raw_a);
+      storage_cov(a, "a");
 
       if (1 != a.ndim()
           || a.size() < 1
@@ -1125,11 +1125,10 @@ static void bind_production_catalog_cov(py::module_& module)
   // is [k,a,richness].
   module.def("pcm_1h_richness", [](
       const py::object& raw_k, const py::object& raw_a) {
-  const auto k = original_array_cov<double>(raw_k);
-  const auto a = original_array_cov<double>(raw_a);
-  storage_cov(k, "k");
-  storage_cov(a, "a");
-
+    const cov_array k = original_array_cov<double>(raw_k);
+    const cov_array a = original_array_cov<double>(raw_a);
+    storage_cov(k, "k");
+    storage_cov(a, "a");
 
     if (1 != k.ndim()
         || 1 != a.ndim()
@@ -1341,7 +1340,7 @@ Model:
           const int nonlimber_lmax,
           const int nonlimber_nchi,
           const double nonlimber_chi_min) {
-        const auto a_edges = original_array_cov<double>(raw_a_edges);
+        const cov_array a_edges = original_array_cov<double>(raw_a_edges);
         storage_cov(a_edges, "a_edges");
 
         // The panel count a_edges.size()-1 must fit the C int argument.

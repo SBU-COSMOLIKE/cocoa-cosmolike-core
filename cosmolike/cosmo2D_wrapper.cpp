@@ -1,4 +1,5 @@
 #include "cosmolike/cosmo2D_wrapper.hpp"
+#include "cosmolike/interactive_failure.hpp"
 #include "cosmolike/standalone_checks.hpp"
 #include "cosmolike/nonlimber/cosmo2D_nonlimber.h"
 #include "cosmolike/generic_interface.hpp"
@@ -11,6 +12,7 @@
 
 #include <cmath>
 #include <climits>
+#include <string_view>
 
 namespace py = pybind11;
 
@@ -81,11 +83,12 @@ arma::Col<double> get_binning_real_space()
 // ---------------------------------------------------------------------------
 arma::Col<double> get_binning_fourier_space()
 {
+  static constexpr std::string_view fname = "get_binning_fourier_space";
   if (NULL == like.ell ||
-      like.Ncl <= 0) {
-    spdlog::critical("get_binning_fourier_space: no Fourier binning; call "
-                     "init_binning_fourier or init_binning_fourier_ells");
-    exit(1);
+      0 >= like.Ncl) {
+    fail_interactive("{}: no Fourier binning; call "
+                     "init_binning_fourier or init_binning_fourier_ells",
+                     fname);
   }
 
   // fill::none skips the zero fill: the loop below writes every entry
@@ -270,18 +273,17 @@ py::tuple C_ss_tomo_limber_cpp(
     const arma::Col<double> l    // multipoles
   )
 {
+  static constexpr std::string_view fname = "C_ss_tomo_limber_cpp";
   for (arma::uword i = 0; i < l.n_elem; i++) {
-    if (!std::isfinite(l(i)) || l(i) <= 0.0) {
-      spdlog::critical(
-          "C_ss_tomo_limber_cpp: l[{}] = {} (must be finite and > 0)",
+    if (!std::isfinite(l(i)) || 0.0 >= l(i)) {
+      fail_interactive(
+          "{}: l[{}] = {} (must be finite and > 0)", fname,
           i, l(i));
-      exit(1);
     }
   }
 
-  if (!(l.n_elem > 0)) {
-    spdlog::critical("{}: l array size = {}", "C_ss_tomo_limber_cpp", l.n_elem);
-    exit(1);
+  if (!(0 < l.n_elem)) {
+    fail_interactive("{}: l array size = {}", fname, l.n_elem);
   }
 
   // zero fill: entries outside the enumerated pairs stay zero
@@ -322,17 +324,16 @@ py::tuple C_ss_tomo_limber_cpp(
     const int nj      // second source redshift bin
   )
 {
-  if (!std::isfinite(l) || l <= 0.0) {
-    spdlog::critical(
-        "C_ss_tomo_limber_cpp: l = {} must be finite and > 0",
+  static constexpr std::string_view fname = "C_ss_tomo_limber_cpp";
+  if (!std::isfinite(l) || 0.0 >= l) {
+    fail_interactive(
+        "{}: l = {} must be finite and > 0", fname,
                      l);
-    exit(1);
   }
-  if (ni < 0 || ni > redshift.shear_nbin - 1 ||
-      nj < 0 || nj > redshift.shear_nbin - 1) {
-    spdlog::critical("{}: invalid bin input (ni, nj) = ({}, {})",
-                     "C_ss_tomo_limber_cpp", ni, nj);
-    exit(1);
+  if (0 > ni || ni > redshift.shear_nbin - 1 ||
+      0 > nj || nj > redshift.shear_nbin - 1) {
+    fail_interactive("{}: invalid bin input (ni, nj) = ({}, {})",
+                     fname, ni, nj);
   }
 
   // a one-multipole batch: every enumerated pair at l
@@ -365,17 +366,19 @@ py::tuple C_ss_tomo_cpp(const arma::Col<double>& l)
   const int nbin = redshift.shear_nbin;
   const long long expected_spectra =
       static_cast<long long>(nbin) * (static_cast<long long>(nbin) + 1) / 2;
-  if (Ntable.shear_nzbins < 2 || expected_spectra > INT_MAX ||
+  if (2 > Ntable.shear_nzbins || INT_MAX < expected_spectra ||
       tomo.shear_Npowerspectra != expected_spectra) {
-    throw std::runtime_error("Initialize tomographic shear power spectra first");
+    throw std::runtime_error(
+        "Initialize tomographic shear power spectra first");
   }
   if (include_halo_IA) {
     throw std::invalid_argument("Halo IA requires C_ss_tomo_limber_cpp");
   }
-  if (gg_kwin.active != 0) {
-    throw std::invalid_argument("Non-Limber cosmic shear requires the k window to be off");
+  if (0 != gg_kwin.active) {
+    throw std::invalid_argument(
+        "Non-Limber cosmic shear requires the k window to be off");
   }
-  if (Ntable.LMAX_NOLIMBER < 2 || Ntable.LMAX_NOLIMBER > INT_MAX / 2) {
+  if (2 > Ntable.LMAX_NOLIMBER || INT_MAX / 2 < Ntable.LMAX_NOLIMBER) {
     throw std::invalid_argument("Invalid non-Limber multipole cap");
   }
 
@@ -384,7 +387,8 @@ py::tuple C_ss_tomo_cpp(const arma::Col<double>& l)
   if (!std::isfinite(zmax) || 1./(1. + zmax) >= ss_fkem_amax() ||
       !std::isfinite(Ntable.NL_zmax) || zmax > Ntable.NL_zmax) {
     throw std::invalid_argument(
-        "Shear support exceeds nonlimber_zmax; raise it with init_nonlimber_zmax");
+        "Shear support exceeds nonlimber_zmax; raise it with "
+        "init_nonlimber_zmax");
   }
 #ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
   standalone::projection_redshift(zmax);
@@ -456,20 +460,19 @@ arma::Cube<double> C_gs_tomo_limber_cpp(
     const arma::Col<double> l    // multipoles
   )
 {
+  static constexpr std::string_view fname = "C_gs_tomo_limber_cpp";
   for (arma::uword i = 0; i < l.n_elem; i++) {
-    if (!std::isfinite(l(i)) || l(i) <= 0.0) {
-      spdlog::critical(
-          "C_gs_tomo_limber_cpp: l[{}] = {} (must be finite and > 0)",
+    if (!std::isfinite(l(i)) || 0.0 >= l(i)) {
+      fail_interactive(
+          "{}: l[{}] = {} (must be finite and > 0)", fname,
           i, l(i));
-      exit(1);
     }
   }
 
-  if (!(l.n_elem > 0)) {
-    spdlog::critical("{}: l array size = {}",
-                     "C_gs_tomo_limber_cpp",
+  if (!(0 < l.n_elem)) {
+    fail_interactive("{}: l array size = {}",
+                     fname,
                      l.n_elem);
-    exit(1);
   }
 
   // zero fill: pairs outside the ggl list stay zero
@@ -520,11 +523,11 @@ double C_gs_tomo_limber_cpp(
     const int nj      // source redshift bin
   )
 {
-  if (ni < 0 || ni > redshift.clustering_nbin - 1 ||
-      nj < 0 || nj > redshift.shear_nbin - 1) {
-    spdlog::critical("{}: invalid bin input (ni, nj) = ({}, {})",
-                     "C_gs_tomo_limber_cpp", ni, nj);
-    exit(1);
+  static constexpr std::string_view fname = "C_gs_tomo_limber_cpp";
+  if (0 > ni || ni > redshift.clustering_nbin - 1 ||
+      0 > nj || nj > redshift.shear_nbin - 1) {
+    fail_interactive("{}: invalid bin input (ni, nj) = ({}, {})",
+                     fname, ni, nj);
   }
 
   arma::Col<double> ell(1);
@@ -551,20 +554,19 @@ arma::Cube<double> C_gg_tomo_limber_cpp(
     const arma::Col<double> l    // multipoles
   )
 {
+  static constexpr std::string_view fname = "C_gg_tomo_limber_cpp";
   for (arma::uword i = 0; i < l.n_elem; i++) {
-    if (!std::isfinite(l(i)) || l(i) <= 0.0) {
-      spdlog::critical(
-          "C_gg_tomo_limber_cpp: l[{}] = {} (must be finite and > 0)",
+    if (!std::isfinite(l(i)) || 0.0 >= l(i)) {
+      fail_interactive(
+          "{}: l[{}] = {} (must be finite and > 0)", fname,
           i, l(i));
-      exit(1);
     }
   }
 
   if (0 == l.n_elem) {
-    spdlog::critical("{}: l array size = {}", 
-                     "C_gg_tomo_limber_cpp", 
+    fail_interactive("{}: l array size = {}",
+                     fname,
                      l.n_elem);
-    exit(1);
   }
 
   // zero fill: the cross entries stay zero
@@ -611,10 +613,10 @@ double C_gg_tomo_limber_cpp(
     const int nz      // lens redshift bin (auto pair nz-nz)
   )
 {
-  if (nz < 0 || nz > redshift.clustering_nbin - 1) {
-    spdlog::critical("{}: invalid bin input nz = {}",
-                     "C_gg_tomo_limber_cpp", nz);
-    exit(1);
+  static constexpr std::string_view fname = "C_gg_tomo_limber_cpp";
+  if (0 > nz || nz > redshift.clustering_nbin - 1) {
+    fail_interactive("{}: invalid bin input nz = {}",
+                     fname, nz);
   }
 
   arma::Col<double> ell(1);
@@ -658,25 +660,23 @@ arma::Cube<double> C_gg_tomo_cpp(
     const arma::Col<double> l    // multipoles
   )
 {
+  static constexpr std::string_view fname = "C_gg_tomo_cpp";
   for (arma::uword i = 0; i < l.n_elem; i++) {
-    if (!std::isfinite(l(i)) || l(i) <= 0.0) {
-      spdlog::critical(
-          "C_gg_tomo_cpp: l[{}] = {} (must be finite and > 0)",
+    if (!std::isfinite(l(i)) || 0.0 >= l(i)) {
+      fail_interactive(
+          "{}: l[{}] = {} (must be finite and > 0)", fname,
                      i, l(i));
-      exit(1);
     }
   }
 
-  if (redshift.clustering_nbin <= 0 ||
+  if (0 >= redshift.clustering_nbin ||
       tomo.clustering_Npowerspectra != redshift.clustering_nbin) {
-    spdlog::critical("C_gg_tomo_cpp needs one auto spectrum per lens bin");
-    exit(1);
+    fail_interactive("{} needs one auto spectrum per lens bin", fname);
   }
-  if (0 == l.n_elem || l.n_elem > INT_MAX) {
-    spdlog::critical("{}: l array size = {}",
-                     "C_gg_tomo_cpp",
+  if (0 == l.n_elem || INT_MAX < l.n_elem) {
+    fail_interactive("{}: l array size = {}",
+                     fname,
                      l.n_elem);
-    exit(1);
   }
 
   // zero fill: the cross entries stay zero
@@ -718,22 +718,24 @@ arma::Cube<double> C_gs_tomo_cpp(const arma::Col<double>& l)
 #endif
   standalone::bias_terms();
   if (tomo.clustering_Npowerspectra != redshift.clustering_nbin ||
-      tomo.shear_Npowerspectra != redshift.shear_nbin*(redshift.shear_nbin+1)/2 ||
-      tomo.ggl_Npowerspectra < 0 ||
+      tomo.shear_Npowerspectra !=
+          redshift.shear_nbin*(redshift.shear_nbin+1)/2 ||
+      0 > tomo.ggl_Npowerspectra ||
       tomo.ggl_Npowerspectra > redshift.clustering_nbin*redshift.shear_nbin) {
     throw std::runtime_error("Initialize tomographic power spectra first");
   }
   if (include_HOD_GX || include_halo_IA) {
-    throw std::invalid_argument("HOD and halo IA galaxy-shear require C_gs_tomo_limber");
+    throw std::invalid_argument(
+        "HOD and halo IA galaxy-shear require C_gs_tomo_limber");
   }
 
   const int n_spectra = tomo.ggl_Npowerspectra;
   arma::Cube<double> result(l.n_elem, redshift.clustering_nbin,
                             redshift.shear_nbin, arma::fill::zeros);
-  if (n_spectra == 0) {
+  if (0 == n_spectra) {
     return result;
   }
-  if (Ntable.LMAX_NOLIMBER < 2 || Ntable.LMAX_NOLIMBER > INT_MAX/2) {
+  if (2 > Ntable.LMAX_NOLIMBER || INT_MAX/2 < Ntable.LMAX_NOLIMBER) {
     throw std::invalid_argument("Invalid non-Limber multipole cap");
   }
 
@@ -742,7 +744,8 @@ arma::Cube<double> C_gs_tomo_cpp(const arma::Col<double>& l)
   for (int nz = 0; nz < n_spectra; ++nz) {
     rows[nz] = spectra.colptr(nz);
   }
-  C_gs_tomo_ells(l.memptr(), static_cast<int>(l.n_elem), n_spectra, rows.data());
+  C_gs_tomo_ells(l.memptr(), static_cast<int>(l.n_elem), n_spectra,
+                 rows.data());
   for (int nz = 0; nz < n_spectra; ++nz) {
     result.slice(ZS(nz)).col(ZL(nz)) = spectra.col(nz);
   }
@@ -764,14 +767,15 @@ arma::Cube<double> C_gg_cross_tomo_cpp(const arma::Col<double>& l)
   if (tomo.clustering_Npowerspectra != redshift.clustering_nbin) {
     throw std::runtime_error("Initialize tomographic power spectra first");
   }
-  if (include_HOD_GX && (!like.adopt_limber[0] || gg_cross_npairs > 0)) {
-    throw std::invalid_argument("HOD clustering supports Limber auto pairs only");
+  if (include_HOD_GX && (!like.adopt_limber[0] || 0 < gg_cross_npairs)) {
+    throw std::invalid_argument(
+        "HOD clustering supports Limber auto pairs only");
   }
   if (include_HOD_GX) {
     standalone::hod();
   }
   if (!like.adopt_limber[0] &&
-      (Ntable.LMAX_NOLIMBER < 2 || Ntable.LMAX_NOLIMBER > INT_MAX/2)) {
+      (2 > Ntable.LMAX_NOLIMBER || INT_MAX/2 < Ntable.LMAX_NOLIMBER)) {
     throw std::invalid_argument("Invalid non-Limber multipole cap");
   }
 
@@ -780,7 +784,7 @@ arma::Cube<double> C_gg_cross_tomo_cpp(const arma::Col<double>& l)
   // the stash, even if the caller already evaluated autos independently.
   arma::Cube<double> result = like.adopt_limber[0]
       ? C_gg_tomo_limber_cpp(l) : C_gg_tomo_cpp(l);
-  if (gg_cross_npairs == 0) {
+  if (0 == gg_cross_npairs) {
     return result;
   }
 

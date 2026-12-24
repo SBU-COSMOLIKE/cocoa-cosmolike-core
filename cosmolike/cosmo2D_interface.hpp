@@ -1,5 +1,7 @@
 #pragma once
 
+#include <string_view>
+
 // ---------------------------------------------------------------------------
 // cosmo2D_interface: the setters of the angular projections (cosmo2D.c)
 // ---------------------------------------------------------------------------
@@ -44,6 +46,14 @@ void init_adopt_limber_ss(const int adopt_limber_ss);
 // Galaxy-shear RSD stays off either way. Ends the process for any other
 // value, or for 0 while the nonlinear Kaiser rows are on.
 void init_include_RSD_GG(const int include_RSD_GG);
+
+// Check the total node count before any probe stores its new multiplier.
+void require_quadrature_factor(
+    const double factor,             // requested nodes relative to the base rule
+    const int max_panels,            // most panels in a single integral
+    const std::string_view probe,    // suffix of integration_accuracy
+    const std::string_view caller    // setter refusing this setting
+  );
 
 // Step 2 of the init_accuracy_boost binding: check the boost and the
 // probe factors, then scale the angular grids from the sizes of this

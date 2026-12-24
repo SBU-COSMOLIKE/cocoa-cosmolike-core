@@ -35,7 +35,7 @@ static matrix copy_redshift_table(const RedshiftArray& input)
   if (1 != input.ndim() && 2 != input.ndim()) {
     throw py::value_error("Expected a one- or two-dimensional n(z) array");
   }
-  const auto cols = 1 == input.ndim() ? 1 : input.shape(1);
+  const py::ssize_t cols = 1 == input.ndim() ? 1 : input.shape(1);
   if (input.shape(0) > INT_MAX || cols > INT_MAX) {
     throw py::value_error("n(z) dimensions exceed INT_MAX");
   }
@@ -382,7 +382,7 @@ static void validate_redshift_table(
         last = i;
       }
     }
-    const double zmin = fname == "set_source_sample"
+    const double zmin = "set_source_sample" == fname
         ? std::max(z[first], 1.001e-5) : z[first];
     if (!(zmin < z[last])) {
       fail_interactive("{}: n(z) bin {} support [{}, {}] must have positive width",

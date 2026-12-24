@@ -628,7 +628,7 @@ py::dict covariance_cluster_moments_cpp(
 
   // The C routine indexes the k pairs with an int. nk = 65535 is the
   // largest count whose pair count nk*(nk+1)/2 still fits INT_MAX.
-  const auto nrow = checked_count_cov(
+  const int nrow = checked_count_cov(
       std::uint64_t(na)*nselection, "moment rows");
   if (nk > 65535) {
     fail_interactive("{}: packed mode count exceeds int range",

@@ -1,7 +1,9 @@
 #include "cosmolike/cluster_data_vector/halo_wrapper_cluster.hpp"
+#include "cosmolike/interactive_failure.hpp"
 
 #include <cmath>
 #include <cstdlib>
+#include <string_view>
 
 #include <spdlog/spdlog.h>
 
@@ -110,23 +112,21 @@ double prob_richness_bin_given_m_cpp(
     const int nl        // richness bin
   )
 {
+  static constexpr std::string_view fname = "prob_richness_bin_given_m_cpp";
   {
     if (!std::isfinite(z)) {
-      spdlog::critical("{}: expected a finite input",
-                       "prob_richness_bin_given_m_cpp");
-      exit(1);
+      fail_interactive("{}: expected a finite input",
+                       fname);
     }
   }
   {
     if (!std::isfinite(lnM)) {
-      spdlog::critical("{}: expected a finite input",
-                       "prob_richness_bin_given_m_cpp");
-      exit(1);
+      fail_interactive("{}: expected a finite input",
+                       fname);
     }
   }
   if (!(z > -1.0)) {
-    spdlog::critical("prob_richness_bin_given_m_cpp: z must exceed -1");
-    exit(1);
+    fail_interactive("{}: z must exceed -1", fname);
   }
   return prob_richness_bin_given_m(lnM, z, nl);
 }
@@ -149,31 +149,28 @@ arma::Cube<double> prob_richness_bin_given_m_cpp(
     const arma::Col<double> z      // redshifts
   )
 {
+  static constexpr std::string_view fname = "prob_richness_bin_given_m_cpp";
   {
-    if (!(cluster.richness_nbin > 0)) {
-      spdlog::critical("{}: richness bins not set (call "
+    if (!(0 < cluster.richness_nbin)) {
+      fail_interactive("{}: richness bins not set (call "
                        "init_cluster_richness_bins first)",
-                       "prob_richness_bin_given_m_cpp");
-      exit(1);
+                       fname);
     }
   }
   {
     if (0 == lnM.n_elem || !lnM.is_finite()) {
-      spdlog::critical("{}: {} needs finite samples",
-                       "prob_richness_bin_given_m_cpp", "lnM");
-      exit(1);
+      fail_interactive("{}: {} needs finite samples",
+                       fname, "lnM");
     }
   }
   {
     if (0 == z.n_elem || !z.is_finite()) {
-      spdlog::critical("{}: {} needs finite samples",
-                       "prob_richness_bin_given_m_cpp", "z");
-      exit(1);
+      fail_interactive("{}: {} needs finite samples",
+                       fname, "z");
     }
   }
   if (!(z.min() > -1.0)) {
-    spdlog::critical("prob_richness_bin_given_m_cpp: z must exceed -1");
-    exit(1);
+    fail_interactive("{}: z must exceed -1", fname);
   }
 
   arma::Cube<double> result(lnM.n_elem,
@@ -235,10 +232,10 @@ double ncl_richness_cpp(
     const int nl      // richness bin
   )
 {
+  static constexpr std::string_view fname = "ncl_richness_cpp";
   {
     if (!std::isfinite(a)) {
-      spdlog::critical("{}: expected a finite input", "ncl_richness_cpp");
-      exit(1);
+      fail_interactive("{}: expected a finite input", fname);
     }
   }
   cluster_warmup();
@@ -261,17 +258,16 @@ arma::Mat<double> ncl_richness_cpp(
     const arma::Col<double> a   // scale factors
   )
 {
+  static constexpr std::string_view fname = "ncl_richness_cpp";
   {
-    if (!(cluster.richness_nbin > 0)) {
-      spdlog::critical("{}: richness bins not set (call "
-                       "init_cluster_richness_bins first)", "ncl_richness_cpp");
-      exit(1);
+    if (!(0 < cluster.richness_nbin)) {
+      fail_interactive("{}: richness bins not set (call "
+                       "init_cluster_richness_bins first)", fname);
     }
   }
   {
     if (0 == a.n_elem || !a.is_finite()) {
-      spdlog::critical("{}: {} needs finite samples", "ncl_richness_cpp", "a");
-      exit(1);
+      fail_interactive("{}: {} needs finite samples", fname, "a");
     }
   }
   cluster_warmup();
@@ -306,10 +302,10 @@ double bcl_richness_cpp(
     const int nl      // richness bin
   )
 {
+  static constexpr std::string_view fname = "bcl_richness_cpp";
   {
     if (!std::isfinite(a)) {
-      spdlog::critical("{}: expected a finite input", "bcl_richness_cpp");
-      exit(1);
+      fail_interactive("{}: expected a finite input", fname);
     }
   }
   cluster_warmup();
@@ -332,17 +328,16 @@ arma::Mat<double> bcl_richness_cpp(
     const arma::Col<double> a   // scale factors
   )
 {
+  static constexpr std::string_view fname = "bcl_richness_cpp";
   {
-    if (!(cluster.richness_nbin > 0)) {
-      spdlog::critical("{}: richness bins not set (call "
-                       "init_cluster_richness_bins first)", "bcl_richness_cpp");
-      exit(1);
+    if (!(0 < cluster.richness_nbin)) {
+      fail_interactive("{}: richness bins not set (call "
+                       "init_cluster_richness_bins first)", fname);
     }
   }
   {
     if (0 == a.n_elem || !a.is_finite()) {
-      spdlog::critical("{}: {} needs finite samples", "bcl_richness_cpp", "a");
-      exit(1);
+      fail_interactive("{}: {} needs finite samples", fname, "a");
     }
   }
   cluster_warmup();
@@ -385,16 +380,15 @@ double pcm_1h_richness_cpp(
     const int nl      // richness bin
   )
 {
+  static constexpr std::string_view fname = "pcm_1h_richness_cpp";
   {
     if (!std::isfinite(a)) {
-      spdlog::critical("{}: expected a finite input", "pcm_1h_richness_cpp");
-      exit(1);
+      fail_interactive("{}: expected a finite input", fname);
     }
   }
   {
-    if (!(k > 0) || !std::isfinite(k)) {
-      spdlog::critical("{}: k = {} not positive", "pcm_1h_richness_cpp", k);
-      exit(1);
+    if (!(0 < k) || !std::isfinite(k)) {
+      fail_interactive("{}: k = {} not positive", fname, k);
     }
   }
   cluster_warmup();
@@ -421,34 +415,31 @@ arma::Cube<double> pcm_1h_richness_cpp(
     const arma::Col<double> a    // scale factors
   )
 {
+  static constexpr std::string_view fname = "pcm_1h_richness_cpp";
   {
-    if (!(cluster.richness_nbin > 0)) {
-      spdlog::critical("{}: richness bins not set (call "
+    if (!(0 < cluster.richness_nbin)) {
+      fail_interactive("{}: richness bins not set (call "
                        "init_cluster_richness_bins first)",
-                       "pcm_1h_richness_cpp");
-      exit(1);
+                       fname);
     }
   }
   {
     if (0 == k.n_elem || !k.is_finite()) {
-      spdlog::critical("{}: {} needs finite samples", "pcm_1h_richness_cpp",
+      fail_interactive("{}: {} needs finite samples", fname,
                        "k");
-      exit(1);
     }
   }
   {
     if (0 == a.n_elem || !a.is_finite()) {
-      spdlog::critical("{}: {} needs finite samples", "pcm_1h_richness_cpp",
+      fail_interactive("{}: {} needs finite samples", fname,
                        "a");
-      exit(1);
     }
   }
   for (arma::uword i=0; i<k.n_elem; i++) {
     {
-      if (!(k(i) > 0) || !std::isfinite(k(i))) {
-        spdlog::critical("{}: k(i) = {} not positive", "pcm_1h_richness_cpp",
+      if (!(0 < k(i)) || !std::isfinite(k(i))) {
+        fail_interactive("{}: k(i) = {} not positive", fname,
                          k(i));
-        exit(1);
       }
     }
   }
@@ -516,10 +507,10 @@ double phi_cluster_cpp(
     const int ni      // cluster redshift bin
   )
 {
+  static constexpr std::string_view fname = "phi_cluster_cpp";
   {
     if (!std::isfinite(z)) {
-      spdlog::critical("{}: expected a finite input", "phi_cluster_cpp");
-      exit(1);
+      fail_interactive("{}: expected a finite input", fname);
     }
   }
   return phi_cluster(z, ni);
@@ -541,17 +532,16 @@ arma::Mat<double> phi_cluster_cpp(
     const arma::Col<double> z   // true redshifts
   )
 {
+  static constexpr std::string_view fname = "phi_cluster_cpp";
   {
-    if (!(cluster.zdist_nbin > 0) || NULL == cluster.zdist_table) {
-      spdlog::critical("{}: cluster selection kernels not set (call "
-                       "set_cluster_zdist first)", "phi_cluster_cpp");
-      exit(1);
+    if (!(0 < cluster.zdist_nbin) || NULL == cluster.zdist_table) {
+      fail_interactive("{}: cluster selection kernels not set (call "
+                       "set_cluster_zdist first)", fname);
     }
   }
   {
     if (0 == z.n_elem || !z.is_finite()) {
-      spdlog::critical("{}: {} needs finite samples", "phi_cluster_cpp", "z");
-      exit(1);
+      fail_interactive("{}: {} needs finite samples", fname, "z");
     }
   }
 
@@ -589,10 +579,10 @@ double nz_cluster_cpp(
     const int nl      // richness bin
   )
 {
+  static constexpr std::string_view fname = "nz_cluster_cpp";
   {
     if (!std::isfinite(z)) {
-      spdlog::critical("{}: expected a finite input", "nz_cluster_cpp");
-      exit(1);
+      fail_interactive("{}: expected a finite input", fname);
     }
   }
   cluster_warmup();
@@ -616,24 +606,22 @@ arma::Cube<double> nz_cluster_cpp(
     const arma::Col<double> z   // true redshifts
   )
 {
+  static constexpr std::string_view fname = "nz_cluster_cpp";
   {
-    if (!(cluster.zdist_nbin > 0) || NULL == cluster.zdist_table) {
-      spdlog::critical("{}: cluster selection kernels not set (call "
-                       "set_cluster_zdist first)", "nz_cluster_cpp");
-      exit(1);
+    if (!(0 < cluster.zdist_nbin) || NULL == cluster.zdist_table) {
+      fail_interactive("{}: cluster selection kernels not set (call "
+                       "set_cluster_zdist first)", fname);
     }
   }
   {
-    if (!(cluster.richness_nbin > 0)) {
-      spdlog::critical("{}: richness bins not set (call "
-                       "init_cluster_richness_bins first)", "nz_cluster_cpp");
-      exit(1);
+    if (!(0 < cluster.richness_nbin)) {
+      fail_interactive("{}: richness bins not set (call "
+                       "init_cluster_richness_bins first)", fname);
     }
   }
   {
     if (0 == z.n_elem || !z.is_finite()) {
-      spdlog::critical("{}: {} needs finite samples", "nz_cluster_cpp", "z");
-      exit(1);
+      fail_interactive("{}: {} needs finite samples", fname, "z");
     }
   }
   cluster_warmup();
@@ -676,10 +664,10 @@ double g_cluster_cpp(
     const int nl      // richness bin
   )
 {
+  static constexpr std::string_view fname = "g_cluster_cpp";
   {
     if (!std::isfinite(a)) {
-      spdlog::critical("{}: expected a finite input", "g_cluster_cpp");
-      exit(1);
+      fail_interactive("{}: expected a finite input", fname);
     }
   }
   cluster_warmup();
@@ -702,24 +690,22 @@ arma::Cube<double> g_cluster_cpp(
     const arma::Col<double> a   // scale factors
   )
 {
+  static constexpr std::string_view fname = "g_cluster_cpp";
   {
-    if (!(cluster.zdist_nbin > 0) || NULL == cluster.zdist_table) {
-      spdlog::critical("{}: cluster selection kernels not set (call "
-                       "set_cluster_zdist first)", "g_cluster_cpp");
-      exit(1);
+    if (!(0 < cluster.zdist_nbin) || NULL == cluster.zdist_table) {
+      fail_interactive("{}: cluster selection kernels not set (call "
+                       "set_cluster_zdist first)", fname);
     }
   }
   {
-    if (!(cluster.richness_nbin > 0)) {
-      spdlog::critical("{}: richness bins not set (call "
-                       "init_cluster_richness_bins first)", "g_cluster_cpp");
-      exit(1);
+    if (!(0 < cluster.richness_nbin)) {
+      fail_interactive("{}: richness bins not set (call "
+                       "init_cluster_richness_bins first)", fname);
     }
   }
   {
     if (0 == a.n_elem || !a.is_finite()) {
-      spdlog::critical("{}: {} needs finite samples", "g_cluster_cpp", "a");
-      exit(1);
+      fail_interactive("{}: {} needs finite samples", fname, "a");
     }
   }
   cluster_warmup();
@@ -763,10 +749,10 @@ double W_cluster_cpp(
     const int nl      // richness bin
   )
 {
+  static constexpr std::string_view fname = "W_cluster_cpp";
   {
-    if (!(a > 0 && a < 1)) {
-      spdlog::critical("{}: a = {} outside (0, 1)", "W_cluster_cpp", a);
-      exit(1);
+    if (!(0 < a && 1 > a)) {
+      fail_interactive("{}: a = {} outside (0, 1)", fname, a);
     }
   }
   cluster_warmup();
@@ -790,31 +776,28 @@ arma::Cube<double> W_cluster_cpp(
     const arma::Col<double> a   // scale factors
   )
 {
+  static constexpr std::string_view fname = "W_cluster_cpp";
   {
-    if (!(cluster.zdist_nbin > 0) || NULL == cluster.zdist_table) {
-      spdlog::critical("{}: cluster selection kernels not set (call "
-                       "set_cluster_zdist first)", "W_cluster_cpp");
-      exit(1);
+    if (!(0 < cluster.zdist_nbin) || NULL == cluster.zdist_table) {
+      fail_interactive("{}: cluster selection kernels not set (call "
+                       "set_cluster_zdist first)", fname);
     }
   }
   {
-    if (!(cluster.richness_nbin > 0)) {
-      spdlog::critical("{}: richness bins not set (call "
-                       "init_cluster_richness_bins first)", "W_cluster_cpp");
-      exit(1);
+    if (!(0 < cluster.richness_nbin)) {
+      fail_interactive("{}: richness bins not set (call "
+                       "init_cluster_richness_bins first)", fname);
     }
   }
   {
     if (0 == a.n_elem || !a.is_finite()) {
-      spdlog::critical("{}: {} needs finite samples", "W_cluster_cpp", "a");
-      exit(1);
+      fail_interactive("{}: {} needs finite samples", fname, "a");
     }
   }
   for (arma::uword i=0; i<a.n_elem; i++) {
     {
-      if (!(a(i) > 0 && a(i) < 1)) {
-        spdlog::critical("{}: a(i) = {} outside (0, 1)", "W_cluster_cpp", a(i));
-        exit(1);
+      if (!(0 < a(i) && 1 > a(i))) {
+        fail_interactive("{}: a(i) = {} outside (0, 1)", fname, a(i));
       }
     }
   }
@@ -860,10 +843,10 @@ double W_mag_cluster_cpp(
     const int nl      // richness bin
   )
 {
+  static constexpr std::string_view fname = "W_mag_cluster_cpp";
   {
-    if (!(a > 0 && a < 1)) {
-      spdlog::critical("{}: a = {} outside (0, 1)", "W_mag_cluster_cpp", a);
-      exit(1);
+    if (!(0 < a && 1 > a)) {
+      fail_interactive("{}: a = {} outside (0, 1)", fname, a);
     }
   }
   cluster_warmup();
@@ -887,33 +870,30 @@ arma::Cube<double> W_mag_cluster_cpp(
     const arma::Col<double> a   // scale factors
   )
 {
+  static constexpr std::string_view fname = "W_mag_cluster_cpp";
   {
-    if (!(cluster.zdist_nbin > 0) || NULL == cluster.zdist_table) {
-      spdlog::critical("{}: cluster selection kernels not set (call "
-                       "set_cluster_zdist first)", "W_mag_cluster_cpp");
-      exit(1);
+    if (!(0 < cluster.zdist_nbin) || NULL == cluster.zdist_table) {
+      fail_interactive("{}: cluster selection kernels not set (call "
+                       "set_cluster_zdist first)", fname);
     }
   }
   {
-    if (!(cluster.richness_nbin > 0)) {
-      spdlog::critical("{}: richness bins not set (call "
+    if (!(0 < cluster.richness_nbin)) {
+      fail_interactive("{}: richness bins not set (call "
                        "init_cluster_richness_bins first)",
-                       "W_mag_cluster_cpp");
-      exit(1);
+                       fname);
     }
   }
   {
     if (0 == a.n_elem || !a.is_finite()) {
-      spdlog::critical("{}: {} needs finite samples", "W_mag_cluster_cpp", "a");
-      exit(1);
+      fail_interactive("{}: {} needs finite samples", fname, "a");
     }
   }
   for (arma::uword i=0; i<a.n_elem; i++) {
     {
-      if (!(a(i) > 0 && a(i) < 1)) {
-        spdlog::critical("{}: a(i) = {} outside (0, 1)", "W_mag_cluster_cpp",
+      if (!(0 < a(i) && 1 > a(i))) {
+        fail_interactive("{}: a(i) = {} outside (0, 1)", fname,
                          a(i));
-        exit(1);
       }
     }
   }

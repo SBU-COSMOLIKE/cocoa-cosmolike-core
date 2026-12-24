@@ -286,7 +286,7 @@ void set_IA_PS(
     // same grid: compare each entry (k times coverH0, spectra / coverH0^3)
     for (int i=0; i<NIAPS; i++) {
       for (int j=0; j<FPTIA.N; j++) {
-        if (i != FPTIA_K) {
+        if (FPTIA_K != i) {
           if (fdiff(FPTIA.tab[i][j],PS[i*FPTIA.N+j]/(coverH0cube))) {
             cache_update = 1;
             break;
@@ -334,7 +334,7 @@ void set_IA_PS(
         if (std::isnan(PS[i*FPTIA.N+j])) [[unlikely]] {
           fail_interactive("{}: {}", fname, interpolation_nonfinite);
         }
-        if (i != FPTIA_K) {
+        if (FPTIA_K != i) {
           FPTIA.tab[i][j] = PS[i*FPTIA.N+j] / (coverH0cube);
         }
         else {
@@ -445,7 +445,7 @@ void set_bias_PS(
     // same grid: compare each entry (k times coverH0, spectra / coverH0^3)
     for (int i=0; i<NBIAS; i++)  {
       for (int j=0; j<FPTbias.N; j++) {
-        if (i != FPTBIAS_K) {
+        if (FPTBIAS_K != i) {
           if(fdiff(FPTbias.tab[i][j],PS[i*FPTbias.N+j]/(coverH0cube))) {
             cache_update = 1;
             break;
@@ -493,7 +493,7 @@ void set_bias_PS(
         if (std::isnan(PS[i*FPTbias.N + j])) [[unlikely]] {
           fail_interactive("{}: {}", fname, interpolation_nonfinite);
         }
-        if (i != FPTBIAS_K) {
+        if (FPTBIAS_K != i) {
           FPTbias.tab[i][j] = PS[i*FPTbias.N+j] / (coverH0cube);
         }
         else {

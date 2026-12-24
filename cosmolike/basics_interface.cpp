@@ -155,7 +155,7 @@ static double parse_double_or_throw(
   const double v = std::strtod(tok.c_str(), &end);
 
   if (end == tok.c_str() || '\0' != *end) {
-    if (0 == row && tok == "version") {
+    if (0 == row && "version" == tok) {
       throw std::runtime_error(fmt::format(
         "read_table: file {}, row 0 starts with 'version'. Check for a "
         "Git LFS pointer and download the data with git lfs pull.",

@@ -31,19 +31,21 @@ from . import raw
 # s = source shear, g = lens galaxies, c = clusters and k = CMB convergence.
 # The single n is the count of clusters in a redshift and richness bin.
 # These ten names are the per-probe keywords of raw.init_accuracy_boost.
-# A frozenset is a set that cannot change after it is built.
-_PROBE_FACTORS = frozenset((
-    "integration_accuracy_ss",  # shear auto-spectrum
-    "integration_accuracy_gs",  # galaxy-shear cross-spectrum
-    "integration_accuracy_gg",  # galaxy auto-spectrum
-    "integration_accuracy_cg",  # cluster-galaxy cross-spectrum
-    "integration_accuracy_cc",  # cluster pairs
-    "integration_accuracy_cs",  # cluster-shear cross-spectrum
-    "integration_accuracy_n",  # cluster counts
-    "integration_accuracy_gk",  # galaxy-CMB cross-spectrum
-    "integration_accuracy_ks",  # CMB-shear cross-spectrum
-    "integration_accuracy_kk",  # CMB auto-spectrum
-))
+# A single angular integral can span several radial panels. The largest
+# grid must fit an int after summing the nodes of all its panels.
+_PROBE_PANELS = {
+    "integration_accuracy_ss": 1,  # shear auto-spectrum
+    "integration_accuracy_gs": 2,  # galaxy-shear cross-spectrum
+    "integration_accuracy_gg": 4,  # galaxy auto-spectrum
+    "integration_accuracy_cg": 2,  # cluster-galaxy cross-spectrum
+    "integration_accuracy_cc": 2,  # cluster pairs
+    "integration_accuracy_cs": 2,  # cluster-shear cross-spectrum
+    "integration_accuracy_n": 1,  # cluster counts
+    "integration_accuracy_gk": 2,  # galaxy-CMB cross-spectrum
+    "integration_accuracy_ks": 1,  # CMB-shear cross-spectrum
+    "integration_accuracy_kk": 1,  # CMB auto-spectrum
+}
+_PROBE_FACTORS = frozenset(_PROBE_PANELS)
 # The largest 32-bit C int: the native type of thread and node counts.
 _INT_MAX = 2**31 - 1
 _UNSET = object()
@@ -276,9 +278,10 @@ def initialize(
     native["integration_accuracy"] = _integer_setting(
         native["integration_accuracy"], "integration_accuracy", -126, 126,
     )
-    for name in _PROBE_FACTORS:
-        factor = _positive_factor(native[name], name)
-        if factor > _INT_MAX / 8192.0:
+    for name, panels in _PROBE_PANELS.items():
+        factor = _positive_factor(value=native[name], name=name)
+        limit = (_INT_MAX // panels) / 8192.0
+        if limit < factor:
             raise ValueError(f"{name} exceeds the native quadrature node limit.")
         native[name] = factor
     internal = native["internal_accuracyboost"]

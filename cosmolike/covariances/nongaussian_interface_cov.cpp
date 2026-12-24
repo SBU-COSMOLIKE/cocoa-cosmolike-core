@@ -2,6 +2,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <limits>
+#include <string_view>
 #include <pybind11/numpy.h>
 #include <spdlog/spdlog.h>
 #include <vector>
@@ -88,9 +89,9 @@ static cov_array covariance_ssc_mask_variance(
     const py::object& raw_power   // [nnode,nmask], linear power, (c/H0)^3
   )
 {
-  const auto mask_cl = original_array_cov<double>(raw_mask_cl);
-  const auto distance = original_array_cov<double>(raw_distance);
-  const auto power = original_array_cov<double>(raw_power);
+  const cov_array mask_cl = original_array_cov<double>(raw_mask_cl);
+  const cov_array distance = original_array_cov<double>(raw_distance);
+  const cov_array power = original_array_cov<double>(raw_power);
   storage_cov(mask_cl, "mask_cl");
   storage_cov(distance, "distance");
   storage_cov(power, "power");
@@ -153,11 +154,11 @@ static cov_array covariance_ssc_shell_response(
     const py::object& raw_power_response  // [nrow,nnode], dP/d(delta_b)
   )
 {
-  const auto distance = original_array_cov<double>(raw_distance);
-  const auto signal = original_array_cov<double>(raw_signal);
-  const auto pair_window = original_array_cov<double>(raw_pair_window);
-  const auto mean_window = original_array_cov<double>(raw_mean_window);
-  const auto power_response = original_array_cov<double>(raw_power_response);
+  const cov_array distance = original_array_cov<double>(raw_distance);
+  const cov_array signal = original_array_cov<double>(raw_signal);
+  const cov_array pair_window = original_array_cov<double>(raw_pair_window);
+  const cov_array mean_window = original_array_cov<double>(raw_mean_window);
+  const cov_array power_response = original_array_cov<double>(raw_power_response);
   storage_cov(distance, "distance");
   storage_cov(signal, "signal");
   storage_cov(pair_window, "pair_window");
@@ -253,9 +254,9 @@ static py::tuple covariance_halo_moments(
     const bool pair_moments    // also compute the five pair-moment roles
   )
 {
-  const auto a = original_array_cov<double>(raw_a);
-  const auto k = original_array_cov<double>(raw_k);
-  const auto lnm_edges = original_array_cov<double>(raw_lnm_edges);
+  const cov_array a = original_array_cov<double>(raw_a);
+  const cov_array k = original_array_cov<double>(raw_k);
+  const cov_array lnm_edges = original_array_cov<double>(raw_lnm_edges);
   storage_cov(a, "a");
   storage_cov(k, "k");
   storage_cov(lnm_edges, "lnm_edges");
@@ -379,7 +380,7 @@ static cov_array covariance_power(
     const bool linear   // linear total-matter P or the configured Pdelta
   )
 {
-  const auto k = original_array_cov<double>(raw_k);
+  const cov_array k = original_array_cov<double>(raw_k);
   storage_cov(k, "k");
 
   if (1 == k.ndim()) {
@@ -453,7 +454,7 @@ static cov_array covariance_power_logk(
     const double shift       // common addend to every sample
   )
 {
-  const auto log10k = original_array_cov<double>(raw_log10k);
+  const cov_array log10k = original_array_cov<double>(raw_log10k);
   storage_cov(log10k, "log10k");
 
   matrix_cov(log10k, "log10k");
@@ -515,11 +516,11 @@ static cov_array covariance_tree_averages(
     const py::object& raw_ps      // [npair,nangle], P(|K+Q|)
   )
 {
-  const auto k = original_array_cov<double>(raw_k);
-  const auto pk = original_array_cov<double>(raw_pk);
-  const auto corner = original_array_cov<double>(raw_corner);
-  const auto weight = original_array_cov<double>(raw_weight);
-  const auto ps = original_array_cov<double>(raw_ps);
+  const cov_array k = original_array_cov<double>(raw_k);
+  const cov_array pk = original_array_cov<double>(raw_pk);
+  const cov_array corner = original_array_cov<double>(raw_corner);
+  const cov_array weight = original_array_cov<double>(raw_weight);
+  const cov_array ps = original_array_cov<double>(raw_ps);
   storage_cov(k, "k");
   storage_cov(pk, "pk");
   storage_cov(corner, "corner");
@@ -590,14 +591,14 @@ static cov_array covariance_tree_averages(
 static void ratio_geometry_cov(
     const py::object& raw_ratio_geometry, int nk, int nangle,
     const std::span<const double> modes,
-    const char* caller, cov_array& ratios, cov_array& coeff_a,
+    const std::string_view caller, cov_array& ratios, cov_array& coeff_a,
     cov_array& coeff_sum)
 {
   if (!py::isinstance < py::tuple > (raw_ratio_geometry)) {
     critical("{}: ratio_geometry must be a tuple (ratio, A, A+B)", caller);
     exit(1);
   }
-  const auto geometry = py::reinterpret_borrow < py::tuple > (raw_ratio_geometry);
+  const py::tuple geometry = py::reinterpret_borrow < py::tuple > (raw_ratio_geometry);
   if (3 != geometry.size()) {
     critical("{}: ratio_geometry must contain three arrays", caller);
     exit(1);
@@ -638,13 +639,11 @@ static void ratio_geometry_cov(
 // shift=0. Validation covers the shapes, the a and shift ranges, K,Q > 0
 // and the normalized angle rule, as in the two separate entry points.
 //
-// template<bool relative>: the compiler makes two functions from this
-// text, one with relative = true and one with relative = false. The name
-// in a call selects one: covariance_tree_averages_logk<true>. Each
-// "if constexpr (relative)" keeps only the branch of its own function.
+// The relative flag selects the ratio geometry path. The absolute-log
+// entry point passes false and the ratio entry point passes true.
 // ---------------------------------------------------------------------------
-template<bool relative>
 static cov_array covariance_tree_averages_logk(
+    const bool relative,        // ratio geometry when true
     const py::object& raw_k,      // [2,npair], positive K and Q
     const py::object& raw_pk,     // [2,npair], matching linear power
     const py::object& raw_corner, // [nangle], stable 1+cos(theta)
@@ -656,13 +655,13 @@ static cov_array covariance_tree_averages_logk(
     const py::object& raw_ratio_geometry // optional (ratio, A, A+B) for relative logs
   )
 {
-  const char* caller = relative ? "covariance_tree_averages_ratio"
-                                : "covariance_tree_averages_logk";
-  const auto k = original_array_cov<double>(raw_k);
-  const auto pk = original_array_cov<double>(raw_pk);
-  const auto corner = original_array_cov<double>(raw_corner);
-  const auto weight = original_array_cov<double>(raw_weight);
-  const auto log10s = original_array_cov<double>(raw_log10s);
+  const std::string_view caller = relative ? "covariance_tree_averages_ratio"
+                                           : "covariance_tree_averages_logk";
+  const cov_array k = original_array_cov<double>(raw_k);
+  const cov_array pk = original_array_cov<double>(raw_pk);
+  const cov_array corner = original_array_cov<double>(raw_corner);
+  const cov_array weight = original_array_cov<double>(raw_weight);
+  const cov_array log10s = original_array_cov<double>(raw_log10s);
   storage_cov(k, "k");
   storage_cov(pk, "pk");
   storage_cov(corner, "corner");
@@ -691,7 +690,7 @@ static cov_array covariance_tree_averages_logk(
   }
 
   // Power-reader inputs, checked as in covariance_power_logk.
-  if constexpr (relative) {
+  if (relative) {
     const int nk = checked_count_cov(log10s.shape(0), "ratio rows");
     if (std::uint64_t(nk)*(std::uint64_t(nk)+1)/2 != std::uint64_t(k.shape(1))) {
       critical("{}: ratio rows must cover a complete upper triangle", caller);
@@ -749,13 +748,14 @@ static cov_array covariance_tree_averages_logk(
   // {} sets the four pointers to NULL. With ratio NULL, C uses the
   // general kernel of the supplied K,Q pairs.
   struct tree_ratio_rows_cov ratio_rows{};
-  if constexpr (relative) {
+  if (relative) {
     const int nk = static_cast<int>(log10s.shape(0));
     // Upper-triangle row zero lists the distinct Q modes exactly.
     const double* modes = k_rows[1];
     const std::span<const double> mode_prefix{
         modes, static_cast<std::size_t>(nk)};
-    const auto mode_log10k = ratio_mode_logs_cov(mode_prefix, caller);
+    const std::vector<double> mode_log10k =
+        ratio_mode_logs_cov(mode_prefix, caller);
 
     // Check the physical pair order before grouping by separation. The
     // supplied pk pairs stay untouched, including pair-specific values.
@@ -775,9 +775,9 @@ static cov_array covariance_tree_averages_logk(
           ratios, coeff_a, coeff_sum);
       // Each row belongs to a separation, not a pair. Avoid building
       // any npair-element pointer or log/ratio expansion on this path.
-      const auto log_rows = input_rows_cov(log10s);
-      const auto a_rows = input_rows_cov(coeff_a);
-      const auto sum_rows = input_rows_cov(coeff_sum);
+      const std::vector<const double*> log_rows = input_rows_cov(log10s);
+      const std::vector<const double*> a_rows = input_rows_cov(coeff_a);
+      const std::vector<const double*> sum_rows = input_rows_cov(coeff_sum);
       tree_averages_ratio_grouped_cov(nk, nangle, k_rows.data(), pk_rows.data(),
           corner.data(), weight.data(), a, mode_log10k.data(), log_rows.data(),
           shift, ratios.data(), a_rows.data(), sum_rows.data(), rows.data());
@@ -818,13 +818,13 @@ static cov_array covariance_tree_averages_ratio_batch(
     const py::object& raw_ratio_geometry  // (ratio, A, A+B)
   )
 {
-  constexpr const char* caller = "covariance_tree_averages_ratio_batch";
-  const auto a = original_array_cov<double>(raw_a);
-  const auto k = original_array_cov<double>(raw_k);
-  const auto pk = original_array_cov<double>(raw_pk);
-  const auto corner = original_array_cov<double>(raw_corner);
-  const auto weight = original_array_cov<double>(raw_weight);
-  const auto log10s = original_array_cov<double>(raw_log10s);
+  constexpr std::string_view caller = "covariance_tree_averages_ratio_batch";
+  const cov_array a = original_array_cov<double>(raw_a);
+  const cov_array k = original_array_cov<double>(raw_k);
+  const cov_array pk = original_array_cov<double>(raw_pk);
+  const cov_array corner = original_array_cov<double>(raw_corner);
+  const cov_array weight = original_array_cov<double>(raw_weight);
+  const cov_array log10s = original_array_cov<double>(raw_log10s);
   storage_cov(a, "a");
   storage_cov(k, "k");
   storage_cov(pk, "pk");
@@ -894,10 +894,10 @@ static cov_array covariance_tree_averages_ratio_batch(
     }
   }
 
-  const auto pk_rows = input_rows_cov(pk);
-  const auto logs_rows = input_rows_cov(log10s);
-  const auto a_rows = input_rows_cov(coeff_a);
-  const auto sum_rows = input_rows_cov(coeff_sum);
+  const std::vector<const double*> pk_rows = input_rows_cov(pk);
+  const std::vector<const double*> logs_rows = input_rows_cov(log10s);
+  const std::vector<const double*> a_rows = input_rows_cov(coeff_a);
+  const std::vector<const double*> sum_rows = input_rows_cov(coeff_sum);
   cov_array output({a.size(), (py::ssize_t)3, (py::ssize_t)npair});
   std::vector < double*> average_rows((std::size_t)3*na);
   for (int shell = 0; shell < na; shell++) {
@@ -924,8 +924,24 @@ static cov_array covariance_tree_averages_absolute_logk(
     const double shift        // shared shell log10 wavenumber shift
   )
 {
-  return covariance_tree_averages_logk<false>(k, pk, corner, weight, a,
-                                              log10s, shift, py::none());
+  return covariance_tree_averages_logk(false, k, pk, corner, weight, a,
+                                       log10s, shift, py::none());
+}
+
+// Keep the ratio binding's argument list and default geometry unchanged.
+static cov_array covariance_tree_averages_relative_logk(
+    const py::object& k,      // [2,npair] positive K and Q
+    const py::object& pk,     // [2,npair] matching linear power
+    const py::object& corner, // [nangle] stable 1+cos(theta)
+    const py::object& weight, // [nangle] normalized dtheta/pi
+    const double a,           // shell scale factor
+    const py::object& log10s, // [nk,nangle] relative log10(|K+Q|/K)
+    const double shift,       // shared shell log10 wavenumber shift
+    const py::object& ratio_geometry // optional (ratio, A, A+B)
+  )
+{
+  return covariance_tree_averages_logk(true, k, pk, corner, weight, a,
+                                       log10s, shift, ratio_geometry);
 }
 
 // ---------------------------------------------------------------------------
@@ -959,10 +975,10 @@ static cov_array covariance_halo_trispectrum(
     const py::object& raw_tree     // [3,npoint], angular P/B/T averages
   )
 {
-  const auto pk = original_array_cov<double>(raw_pk);
-  const auto i11 = original_array_cov<double>(raw_i11);
-  const auto moments = original_array_cov<double>(raw_moments);
-  const auto tree = original_array_cov<double>(raw_tree);
+  const cov_array pk = original_array_cov<double>(raw_pk);
+  const cov_array i11 = original_array_cov<double>(raw_i11);
+  const cov_array moments = original_array_cov<double>(raw_moments);
+  const cov_array tree = original_array_cov<double>(raw_tree);
   storage_cov(pk, "pk");
   storage_cov(i11, "i11");
   storage_cov(moments, "moments");
@@ -1023,7 +1039,7 @@ static cov_array covariance_halo_response(
     const bool fractional              // transfer D_halo/P_halo to P_target
   )
 {
-  const auto inputs = original_array_cov<double>(raw_inputs);
+  const cov_array inputs = original_array_cov<double>(raw_inputs);
   storage_cov(inputs, "inputs");
 
   matrix_cov(inputs, "inputs");
@@ -1107,7 +1123,7 @@ void bind_production_nongaussian_cov(py::module_& module)
       py::arg("a"), py::arg("log10s").noconvert(), py::arg("shift"));
 
   module.def("covariance_tree_averages_ratio",
-      &covariance_tree_averages_logk<true>,
+      &covariance_tree_averages_relative_logk,
       "Pairs K=k_i, Q=k_j, i<=j, of a uniform log grid. Row j-i of log10s "
       "holds log10(|K+Q|/K) at every angle. K and Q are physical, in "
       "(c/H0)^-1, so pass shift=0: a nonzero shift multiplies every |K+Q| "
@@ -1185,10 +1201,10 @@ static cov_array connected_matrix_cpp(
     const py::object& raw_measure      // [node], dchi/(area*f_K^6)
   )
 {
-  const auto probes = original_array_cov<int>(raw_probes);
-  const auto pair_window = original_array_cov<double>(raw_pair_window);
-  const auto projected = original_array_cov<double>(raw_projected);
-  const auto measure = original_array_cov<double>(raw_measure);
+  const cov_int_array probes = original_array_cov<int>(raw_probes);
+  const cov_array pair_window = original_array_cov<double>(raw_pair_window);
+  const cov_array projected = original_array_cov<double>(raw_projected);
+  const cov_array measure = original_array_cov<double>(raw_measure);
   // --- 1. CHECK SHAPES AND VALUES BEFORE ALLOCATION OR PARALLEL WORK ---
 
   storage_cov(probes, "probes");
@@ -1227,7 +1243,7 @@ static cov_array connected_matrix_cpp(
 
   // Signs are kept; only NaN and infinity are rejected. The outer loop
   // is a C++ range-for over the three array addresses.
-  for (const auto* array : {&pair_window, &projected, &measure}) {
+  for (const cov_array* array : {&pair_window, &projected, &measure}) {
     for (py::ssize_t index=0; index<array->size(); index++) {
       if (!std::isfinite(array->data()[index])) {
         critical("{}: connected projection inputs must be finite",

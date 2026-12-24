@@ -3,6 +3,7 @@
 #include <climits>
 #include <cmath>
 #include <cstdlib>
+#include <string_view>
 #define SPDLOG_ACTIVE_LEVEL SPDLOG_LEVEL_DEBUG
 #include <spdlog/spdlog.h>
 #include <pybind11/numpy.h>
@@ -13,6 +14,7 @@
 #include "cosmolike/pt_cfastpt.h"
 #include "cosmolike/pt_cfastpt_interface.hpp"
 #include "cosmolike/pt_cfastpt_wrapper.hpp"
+#include "cosmolike/interactive_failure.hpp"
 #include "cosmolike/structs.h"
 #include "cosmolike/standalone_inputs.hpp"
 #include "cosmolike/standalone_checks.hpp"
@@ -38,12 +40,11 @@ constexpr const char* kaiser_names[FPTKAISER_NROWS] = {
     "P22_dt", "P22_tt", "P13_d", "P13_t", "k", "P_lin"
   };
 
-void require_linear_power(const char* caller)
+void require_linear_power(std::string_view caller)
 {
   if (NULL == cosmology.lnPL) {
-    spdlog::critical("{} requires an installed linear power spectrum",
+    fail_interactive("{} requires an installed linear power spectrum",
                      caller);
-    exit(1);
   }
 }
 
@@ -93,7 +94,8 @@ py::dict copy_table(
 // has been evaluated directly at the output grid nodes.
 py::dict get_cfastpt_IA_table_cpp()
 {
-  require_linear_power("get_cfastpt_IA_table_cpp");
+  static constexpr std::string_view fname = "get_cfastpt_IA_table_cpp";
+  require_linear_power(fname);
   get_FPT_IA();
   py::dict result = copy_table(FPTIA, ia_names, FPTIA_NROWS, FPTIA_K);
   result["N_int"] = FPTIA.N_int;
@@ -103,7 +105,8 @@ py::dict get_cfastpt_IA_table_cpp()
 
 py::dict get_cfastpt_bias_table_cpp()
 {
-  require_linear_power("get_cfastpt_bias_table_cpp");
+  static constexpr std::string_view fname = "get_cfastpt_bias_table_cpp";
+  require_linear_power(fname);
   get_FPT_bias();
   py::dict result = copy_table(FPTbias, bias_names, FPTBIAS_NROWS, FPTBIAS_K);
   result["N_int"] = FPTbias.N_int;
@@ -114,7 +117,8 @@ py::dict get_cfastpt_bias_table_cpp()
 
 py::dict get_cfastpt_kaiser_table_cpp()
 {
-  require_linear_power("get_cfastpt_kaiser_table_cpp");
+  static constexpr std::string_view fname = "get_cfastpt_kaiser_table_cpp";
+  require_linear_power(fname);
   get_FPT_kaiser();
   py::dict result = copy_table(FPTkaiser, kaiser_names, FPTKAISER_NROWS,
                                FPTKAISER_K);
@@ -134,13 +138,13 @@ py::dict get_cfastpt_IA_kernels_cpp(
     const double dlnk
   )
 {
+  static constexpr std::string_view fname = "get_cfastpt_IA_kernels_cpp";
   // Match the native helper's integer bound and log-span
   // preconditions before allocating the outputs.
-  if (Nk < 2 || Nk > INT_MAX/3 || !std::isfinite(dlnk) ||
-      dlnk <= 0.0 || 3.0/dlnk > Nk-1 || (Nk-1)*dlnk > 700.0) {
-    spdlog::critical("get_cfastpt_IA_kernels_cpp: invalid log-k grid "
-                     "(Nk = {}, dlnk = {})", Nk, dlnk);
-    exit(1);
+  if (2 > Nk || INT_MAX/3 < Nk || !std::isfinite(dlnk) ||
+      0.0 >= dlnk || 3.0/dlnk > Nk-1 || (Nk-1)*dlnk > 700.0) {
+    fail_interactive("{}: invalid log-k grid "
+                     "(Nk = {}, dlnk = {})", fname, Nk, dlnk);
   }
   py::array_t<double> k_ratio(2*Nk-1);
   py::array_t<double> delta_e2(2*Nk-1);
@@ -168,19 +172,17 @@ py::dict FPT_IA_templates_cpp(
     const double a
   )
 {
-  if (k.is_empty() || !k.is_finite() || k.min() <= 0.0) {
-    spdlog::critical("FPT_IA_templates_cpp requires finite positive k");
-    exit(1);
+  static constexpr std::string_view fname = "FPT_IA_templates_cpp";
+  if (k.is_empty() || !k.is_finite() || 0.0 >= k.min()) {
+    fail_interactive("{} requires finite positive k", fname);
   }
   if (NULL == cosmology.G ||
       (0 == nuisance.IA_code && NULL == cosmology.lnPL)) {
-    spdlog::critical(
-        "FPT_IA_templates_cpp needs growth and a linear power input");
-    exit(1);
+    fail_interactive(
+        "{} needs growth and a linear power input", fname);
   }
-  if (!(a > 0.0 && a <= 1.0) || !std::isfinite(1.0/a)) {
-    spdlog::critical("FPT_IA_templates_cpp: a = {} outside 0 < a <= 1", a);
-    exit(1);
+  if (!(0.0 < a && 1.0 >= a) || !std::isfinite(1.0/a)) {
+    fail_interactive("{}: a = {} outside 0 < a <= 1", fname, a);
   }
   FPT_IA_tables();
 
@@ -209,14 +211,14 @@ py::dict FPT_IA_templates_cpp(
 static void check_fastpt_inputs(bool need_linear_power)
 {
   standalone::accuracy();
-  if (!(cosmology.coverH0 > 0.0) || !std::isfinite(cosmology.coverH0) ||
-      Ntable.FPTboost < 0 || Ntable.FPT_refinement < 1 ||
+  if (!(0.0 < cosmology.coverH0) || !std::isfinite(cosmology.coverH0) ||
+      0 > Ntable.FPTboost || 1 > Ntable.FPT_refinement ||
       !valid_fpt_grid(Ntable.FPT_internal_accuracy_boost, Ntable.FPTboost,
                       Ntable.FPT_refinement)) {
     throw std::runtime_error("Initialize cosmology and the FAST-PT grid first");
   }
   if (need_linear_power &&
-      (!cosmology.lnPL || Ntable.lnPL_nk < 2 || Ntable.lnPL_nz < 2)) {
+      (!cosmology.lnPL || 2 > Ntable.lnPL_nk || 2 > Ntable.lnPL_nz)) {
     throw std::runtime_error("Install linear matter power first");
   }
 }
@@ -237,13 +239,7 @@ void bind_pt_cfastpt(py::module_& module, bool interactive)
     };
   };
   module.def("init_cfastpt_diagnostic_grid",
-      [interactive](double fraction, int refinement, int boost) {
-        if (interactive && (refinement < 1 || refinement > 16 || boost < 0 ||
-            !valid_fpt_grid(fraction, boost, refinement))) {
-          throw py::value_error("Invalid diagnostic FFT grid");
-        }
-        init_cfastpt_diagnostic_grid(fraction, refinement, boost);
-      },
+      &init_cfastpt_diagnostic_grid,
       "Set the FAST-PT diagnostic grid using a literal internal fraction, "
       "integer output refinement and integer output boost. The setup "
       "fraction is preserved for subsequent global boosts. Refinement "
@@ -274,7 +270,7 @@ void bind_pt_cfastpt(py::module_& module, bool interactive)
     COSMOLIKE_PIP_TEAM_GUARD);
   module.def("get_cfastpt_IA_kernels",
       [interactive](int n, double dx) {
-        if (interactive && (n < 2 || n > INT_MAX/3 || !(dx > 0.0) ||
+        if (interactive && (2 > n || INT_MAX/3 < n || !(0.0 < dx) ||
             3.0/dx > n-1 || (n-1)*dx > 700.0)) {
           throw py::value_error("Invalid log-k grid for IA kernels");
         }
@@ -285,20 +281,23 @@ void bind_pt_cfastpt(py::module_& module, bool interactive)
       py::arg("Nk").none(false).noconvert(),
       py::arg("dlnk").none(false)
     COSMOLIKE_PIP_TEAM_GUARD);
-  const auto bind_templates = [&](const char* name, auto read, auto installed, const char* doc) {
+  const auto bind_templates = [&](const char* name, auto read,
+                                  auto installed, const char* doc) {
     if (!interactive) {
-      module.def(name, read, doc, py::arg("k").none(false), py::arg("a").none(false)
+      module.def(name, read, doc, py::arg("k").none(false),
+                 py::arg("a").none(false)
           COSMOLIKE_PIP_TEAM_GUARD);
       return;
     }
     module.def(name, [read, installed](py::handle k, double a) {
       check_fastpt_inputs(!nuisance.IA_code);
-      auto x = owned_column(k, "k");
-      if (x.min() <= 0.0 || !(a > 0 && a <= 1) || !std::isfinite(1.0/a)) {
+      arma::Col<double> x = owned_column(k, "k");
+      if (0.0 >= x.min() || !(0 < a && 1 >= a) || !std::isfinite(1.0/a)) {
         throw py::value_error("Expected positive k and 0 < a <= 1");
       }
       if (!cosmology.G || (nuisance.IA_code && !installed())) {
-        throw std::runtime_error("Install growth and the selected FAST-PT inputs first");
+        throw std::runtime_error(
+            "Install growth and the selected FAST-PT inputs first");
       }
       return read(std::move(x), a);
     }, doc, py::arg("k"), py::arg("a")

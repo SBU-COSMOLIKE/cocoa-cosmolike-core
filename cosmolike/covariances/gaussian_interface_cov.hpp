@@ -3,6 +3,7 @@
 
 #include <pybind11/pybind11.h>
 #include <pybind11/numpy.h>
+#include <string_view>
 #include <vector>
 
 namespace cosmolike_interface {
@@ -36,19 +37,19 @@ pybind11::array_t<T, pybind11::array::c_style> original_array_cov(
 // check stops the process (critical + exit) on invalid input.
 void storage_cov(
     const pybind11::array&, // NumPy input array
-    const char*             // name for error messages
+    std::string_view        // name for error messages
   );
 void finite_cov(
     const cov_array&, // input values to check
-    const char*       // name for error messages
+    std::string_view  // name for error messages
   );
 void vector_cov(
     const cov_array&, // input vector to check
-    const char*       // name for error messages
+    std::string_view  // name for error messages
   );
 void matrix_cov(
     const cov_array&, // input matrix to check
-    const char*       // name for error messages
+    std::string_view  // name for error messages
   );
 std::vector<const double*> input_rows_cov(const cov_array&);
 std::vector<double*> output_rows_cov(cov_array&);

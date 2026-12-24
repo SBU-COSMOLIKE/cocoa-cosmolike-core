@@ -668,7 +668,7 @@ def test_fftlog_padding_follows_the_convolution_grid():
         )
 
     # The raw node count fits in int, but the padded FFT length would not.
-    with pytest.raises(ValueError, match="Invalid diagnostic FFT grid"):
+    with pytest.raises(ValueError, match="Invalid FAST-PT grid with"):
         raw.init_cfastpt_diagnostic_grid(20000., 16, 0)
 
 

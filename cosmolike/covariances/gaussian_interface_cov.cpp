@@ -58,7 +58,7 @@ namespace cosmolike_interface {
 //   original_array_cov, but C would read the hidden values under its mask.
 void storage_cov(
     const py::array& values, // NumPy input array
-    const char* name         // name for error messages
+    const std::string_view name // name for error messages
   )
 {
   if (!(values.flags() & py::detail::npy_api::NPY_ARRAY_ALIGNED_)) {
@@ -80,7 +80,7 @@ void storage_cov(
 // storage rule runs first, so the scan itself reads aligned memory.
 void finite_cov(
     const cov_array& values, // input values to check
-    const char* name         // name for error messages
+    const std::string_view name // name for error messages
   )
 {
   storage_cov(values, name);
@@ -99,7 +99,7 @@ void finite_cov(
 // A nonempty, finite 1D input.
 void vector_cov(
     const cov_array& values, // input vector to check
-    const char* name         // name for error messages
+    const std::string_view name // name for error messages
   )
 {
   if (1 != values.ndim()
@@ -113,7 +113,7 @@ void vector_cov(
 // A finite 2D input with at least one row and one column.
 void matrix_cov(
     const cov_array& values, // input matrix to check
-    const char* name         // name for error messages
+    const std::string_view name // name for error messages
   )
 {
   if (2 != values.ndim()
@@ -236,9 +236,9 @@ static cov_array covariance_project(
     const py::object& raw_weight  // [nnode], common integration weights
   )
 {
-  const auto left = original_array_cov<double>(raw_left);
-  const auto right = original_array_cov<double>(raw_right);
-  const auto weight = original_array_cov<double>(raw_weight);
+  const cov_array left = original_array_cov<double>(raw_left);
+  const cov_array right = original_array_cov<double>(raw_right);
+  const cov_array weight = original_array_cov<double>(raw_weight);
   storage_cov(left, "left");
   storage_cov(right, "right");
   storage_cov(weight, "weight");
@@ -257,7 +257,7 @@ static cov_array covariance_project(
   const int nright = checked_count_cov(right.shape(0), "right rows");
   const int nnode = checked_count_cov(weight.size(), "weight");
   // std::min needs a common type for the array count and tile constant.
-  const auto width = std::min<py::ssize_t>(
+  const py::ssize_t width = std::min<py::ssize_t>(
       weight.size(), GAUSSIAN_PROJECT_ELL_TILE_COV);
   cov_array scratch({left.shape(0), width});
   cov_array output({left.shape(0), right.shape(0)});
@@ -306,8 +306,8 @@ static cov_array covariance_gaussian_wick(
     const bool include_noise_noise  // retain the pure noise product
   )
 {
-  const auto cross_spectra = original_array_cov<double>(raw_cross_spectra);
-  const auto cross_noise = original_array_cov<double>(raw_cross_noise);
+  const cov_array cross_spectra = original_array_cov<double>(raw_cross_spectra);
+  const cov_array cross_noise = original_array_cov<double>(raw_cross_noise);
   storage_cov(cross_spectra, "cross_spectra");
   storage_cov(cross_noise, "cross_noise");
 
@@ -375,12 +375,12 @@ static cov_array covariance_realspace_operator(
     const int nquad             // integration nodes per angular bin
   )
 {
-  const auto edges_rad = original_array_cov<double>(raw_edges_rad);
+  const cov_array edges_rad = original_array_cov<double>(raw_edges_rad);
   storage_cov(edges_rad, "edges_rad");
 
   angles_cov(edges_rad);
   quadrature_cov(nquad);
-  if (ell_max < 2 || ell_max == INT_MAX) {
+  if (ell_max < 2 || INT_MAX == ell_max) {
     critical("{}: ell_max must be at least 2",
       "covariance_realspace_operator");
     exit(1);
@@ -415,8 +415,8 @@ static cov_array covariance_bandpower_operator(
     const int nell             // number of consecutive output multipoles
   )
 {
-  const auto first = original_array_cov<int>(raw_first);
-  const auto last = original_array_cov<int>(raw_last);
+  const cov_int_array first = original_array_cov<int>(raw_first);
+  const cov_int_array last = original_array_cov<int>(raw_last);
   storage_cov(first, "first");
   storage_cov(last, "last");
   if (1 != first.ndim()
@@ -481,8 +481,8 @@ static double covariance_noise_pair(
     const double pair_area_sr2 // ordered-pair area within the angular bin
   )
 {
-  const auto fields = original_array_cov<int>(raw_fields);
-  const auto noise_ab = original_array_cov<double>(raw_noise_ab);
+  const cov_int_array fields = original_array_cov<int>(raw_fields);
+  const cov_array noise_ab = original_array_cov<double>(raw_noise_ab);
   storage_cov(fields, "fields");
   vector_cov(noise_ab, "noise_ab");
   if (1 != fields.ndim()
@@ -558,9 +558,9 @@ static cov_array covariance_mask_pair_area(
     const py::object& raw_scalar_kernel// [nbin,nmask], bin-averaged w operator
   )
 {
-  const auto edges_rad = original_array_cov<double>(raw_edges_rad);
-  const auto mask_cl = original_array_cov<double>(raw_mask_cl);
-  const auto scalar_kernel = original_array_cov<double>(raw_scalar_kernel);
+  const cov_array edges_rad = original_array_cov<double>(raw_edges_rad);
+  const cov_array mask_cl = original_array_cov<double>(raw_mask_cl);
+  const cov_array scalar_kernel = original_array_cov<double>(raw_scalar_kernel);
   storage_cov(edges_rad, "edges_rad");
   storage_cov(mask_cl, "mask_cl");
   storage_cov(scalar_kernel, "scalar_kernel");
@@ -787,7 +787,7 @@ static cov_array gaussian_matrix_cpp(
   // The outer loop, a C++ range-for over a brace list of the four array
   // addresses, visits each array once; the inner loop scans its flat
   // C-order storage.
-  for (const auto* array : {&spectra, &noise, &operators, &pair_area}) {
+  for (const cov_array* array : {&spectra, &noise, &operators, &pair_area}) {
     storage_cov(*array, "Gaussian matrix input");
     for (py::ssize_t index=0; index<array->size(); index++) {
       if (!std::isfinite(array->data()[index])) {
@@ -944,12 +944,12 @@ void bind_production_gaussian_matrices_cov(py::module_& module)
          const int ell_min, const double area_sr,
          const py::object& raw_pair_area_sr2,
          const py::object& b_spectra) {
-        const auto spectra = original_array_cov<double>(raw_spectra);
-        const auto noise = original_array_cov<double>(raw_noise);
-        const auto rows = original_array_cov<int>(raw_rows);
-        const auto operators = original_array_cov<double>(raw_operators);
-        const auto pair_area_sr2 =
-      original_array_cov<double>(raw_pair_area_sr2);
+        const cov_array spectra = original_array_cov<double>(raw_spectra);
+        const cov_array noise = original_array_cov<double>(raw_noise);
+        const cov_int_array rows = original_array_cov<int>(raw_rows);
+        const cov_array operators = original_array_cov<double>(raw_operators);
+        const cov_array pair_area_sr2 =
+            original_array_cov<double>(raw_pair_area_sr2);
         storage_cov(spectra, "spectra");
         storage_cov(noise, "noise");
         storage_cov(rows, "rows");
@@ -1014,10 +1014,10 @@ non-Gaussian covariance.
       [](const py::object& raw_spectra, const py::object& raw_noise,
          const py::object& raw_pairs, const py::object& raw_operators,
          const int ell_min, const double area_sr) {
-  const auto spectra = original_array_cov<double>(raw_spectra);
-  const auto noise = original_array_cov<double>(raw_noise);
-  const auto pairs = original_array_cov<int>(raw_pairs);
-  const auto operators = original_array_cov<double>(raw_operators);
+  const cov_array spectra = original_array_cov<double>(raw_spectra);
+  const cov_array noise = original_array_cov<double>(raw_noise);
+  const cov_int_array pairs = original_array_cov<int>(raw_pairs);
+  const cov_array operators = original_array_cov<double>(raw_operators);
   storage_cov(spectra, "spectra");
   storage_cov(noise, "noise");
   storage_cov(pairs, "pairs");

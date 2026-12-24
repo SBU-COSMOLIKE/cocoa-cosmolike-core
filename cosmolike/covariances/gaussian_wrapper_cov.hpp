@@ -2,6 +2,7 @@
 #define COSMOLIKE_GAUSSIAN_WRAPPER_COV_HPP
 
 #include <pybind11/pybind11.h>
+#include <string_view>
 
 // Registration needs only the type names. The forward declarations below
 // name the Armadillo types without their definitions, like a C
@@ -116,11 +117,11 @@ double covariance_noise_pair_cpp(
 // input through fail_interactive (interactive_failure.hpp).
 void vector_cov(
     const arma::Col<double>&, // input vector to check
-    const char*               // name for error messages
+    std::string_view          // name for error messages
   );
 void matrix_cov(
     const arma::Mat<double>&, // input matrix to check
-    const char*               // name for error messages
+    std::string_view          // name for error messages
   );
 void notebook_quadrature_cov(int);
 void raw_mask_cov(

@@ -361,7 +361,7 @@ void BaryonScenario::set_scenarios(std::string scenarios)
     if (scenario.empty()) {
       continue;
     }
-    if (nscenarios == INT_MAX) {
+    if (INT_MAX == nscenarios) {
       fail_interactive("{}: too many scenarios", fname);
     }
     const auto [name, tag] = get_baryon_sim_name_and_tag(scenario);
@@ -446,7 +446,7 @@ void BaryonScenario::set_scenarios(
       for (std::int64_t i = first; i < end; ++i) {
         std::string sim = root + "-" + std::to_string(i);
         const auto [name, tag] = get_baryon_sim_name_and_tag(sim);
-        if (nscenarios == INT_MAX) {
+        if (INT_MAX == nscenarios) {
           fail_interactive("{}: too many scenarios", fname);
         }
         this->scenarios_[nscenarios++] = name + "-" + std::to_string(tag);
@@ -454,7 +454,7 @@ void BaryonScenario::set_scenarios(
     }
     else {
       const auto [name, tag] = get_baryon_sim_name_and_tag(scenario);
-      if (nscenarios == INT_MAX) {
+      if (INT_MAX == nscenarios) {
         fail_interactive("{}: too many scenarios", fname);
       }
       this->scenarios_[nscenarios++] = name + "-" + std::to_string(tag);

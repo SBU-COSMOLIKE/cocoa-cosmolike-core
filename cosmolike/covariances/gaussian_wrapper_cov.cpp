@@ -83,7 +83,7 @@ namespace cosmolike_interface {
 // ---------------------------------------------------------------------------
 void vector_cov(
     const arma::Col<double>& values, // input vector to check
-    const char* name                 // name for error messages
+    const std::string_view name      // name for error messages
   )
 {
   if (values.is_empty()
@@ -95,7 +95,7 @@ void vector_cov(
 
 void matrix_cov(
     const arma::Mat<double>& values, // input matrix to check
-    const char* name                 // name for error messages
+    const std::string_view name      // name for error messages
   )
 {
   if (values.is_empty()
@@ -198,7 +198,7 @@ arma::Mat<double> covariance_project_cpp(
   double** left_c = (double**) malloc2d(left.n_rows, weight.n_elem);
   double** right_c = (double**) malloc2d(right.n_rows, weight.n_elem);
   // std::min needs a common type for the array count and tile constant.
-  const auto width = std::min<arma::uword>(
+  const arma::uword width = std::min<arma::uword>(
       weight.n_elem, GAUSSIAN_PROJECT_ELL_TILE_COV);
   double** scratch = (double**) malloc2d(left.n_rows, width);
   double** result = (double**) malloc2d(left.n_rows, right.n_rows);

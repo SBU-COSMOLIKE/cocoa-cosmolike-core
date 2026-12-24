@@ -1,4 +1,5 @@
 #include "cosmolike/cosmo3D_wrapper.hpp"
+#include "cosmolike/interactive_failure.hpp"
 #include "cosmolike/standalone_checks.hpp"
 
 #include <algorithm>
@@ -6,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
+#include <string_view>
 #include "cosmolike/structs.h"
 #include <spdlog/spdlog.h>
 #include "cosmolike/cosmo3D.h"
@@ -46,10 +48,10 @@ double growfac_cpp(
     const double a   // scale factor
   )
 {
-  if (!cosmology.G || !(a > 0.0 && a <= 1.0) ||
+  static constexpr std::string_view fname = "growfac_cpp";
+  if (!cosmology.G || !(0.0 < a && 1.0 >= a) ||
       !std::isfinite(1.0/a)) {
-    spdlog::critical("growfac_cpp requires a growth table and 0 < a <= 1");
-    exit(1);
+    fail_interactive("{} requires a growth table and 0 < a <= 1", fname);
   }
   return growfac(a);
 }
@@ -75,14 +77,13 @@ double p_lin_cpp(
     const double a    // scale factor
   )
 {
+  static constexpr std::string_view fname = "p_lin_cpp";
   if (!std::isfinite(k) || !(k/cosmology.coverH0 > 0.0) ||
-      !std::isfinite(a) || !(a > 0.0 && a <= 1.0) || !std::isfinite(1.0/a)) {
-    spdlog::critical("p_lin_cpp: invalid k = {} or a = {}", k, a);
-    exit(1);
+      !std::isfinite(a) || !(0.0 < a && 1.0 >= a) || !std::isfinite(1.0/a)) {
+    fail_interactive("{}: invalid k = {} or a = {}", fname, k, a);
   }
   if (!cosmology.lnPL) {
-    spdlog::critical("p_lin_cpp requires a linear power table");
-    exit(1);
+    fail_interactive("{} requires a linear power table", fname);
   }
   return p_lin(k, a);
 }
@@ -110,15 +111,14 @@ double Pdelta_cpp(
     const double a    // scale factor
   )
 {
+  static constexpr std::string_view fname = "Pdelta_cpp";
   if (!std::isfinite(k) || !(k/cosmology.coverH0 > 0.0) ||
-      !std::isfinite(a) || !(a > 0.0 && a <= 1.0) || !std::isfinite(1.0/a)) {
-    spdlog::critical("Pdelta_cpp: invalid k = {} or a = {}", k, a);
-    exit(1);
+      !std::isfinite(a) || !(0.0 < a && 1.0 >= a) || !std::isfinite(1.0/a)) {
+    fail_interactive("{}: invalid k = {} or a = {}", fname, k, a);
   }
   const bool linear = 0 == std::strcmp(cosmology.pdelta_runmode, "linear");
   if (linear ? !cosmology.lnPL : !cosmology.lnP) {
-    spdlog::critical("Pdelta_cpp requires a power table for the run mode");
-    exit(1);
+    fail_interactive("{} requires a power table for the run mode", fname);
   }
   return Pdelta(k, a);
 }
@@ -171,7 +171,7 @@ namespace
 {
 bool distance_gap(int segment)
 {
-  if (Ntable.chi_z_seg_len[segment] != 2) {
+  if (2 != Ntable.chi_z_seg_len[segment]) {
     return false;
   }
   const double *inv_dx = cosmology.chi_z_seg_inv_dx;
@@ -191,7 +191,8 @@ void validate_distance_scale(double a, bool derivative)
   // when converting from redshift and back rounds by a few bits.
   if (a > scale_at_distance_node(0) ||
       a < scale_at_distance_node(Ntable.chi_nz-1)) {
-    throw std::invalid_argument("Scale factor is outside the distance z_1D table");
+    throw std::invalid_argument(
+        "Scale factor is outside the distance z_1D table");
   }
   for (int segment=1; segment<Ntable.chi_z_nseg-1; ++segment) {
     if (!distance_gap(segment)) {
@@ -203,7 +204,8 @@ void validate_distance_scale(double a, bool derivative)
     if (a < scale_at_distance_node(lower) &&
         a > scale_at_distance_node(upper)) {
       throw std::invalid_argument(derivative
-          ? "hoverh0 derivative stencil crosses a gap in the distance z_1D table"
+          ? "hoverh0 derivative stencil crosses a gap in the "
+            "distance z_1D table"
           : "chi cannot interpolate across a gap in the distance z_1D table");
     }
   }
@@ -223,7 +225,9 @@ void validate_inverse_distance(double distance)
     const int k = Ntable.chi_z_seg_start[segment];
     if (distance > chi[k]/cosmology.coverH0 &&
         distance < chi[k+1]/cosmology.coverH0) {
-      throw std::invalid_argument("a_chi cannot interpolate across a gap in the distance z_1D table");
+      throw std::invalid_argument(
+          "a_chi cannot interpolate across a gap in the "
+          "distance z_1D table");
     }
   }
 }
@@ -244,7 +248,7 @@ double a_chi_cpp(double distance)
 {
   standalone::distance();
   standalone::finite(distance, "chi");
-  if (distance < 0.0 || !std::isfinite(distance*cosmology.coverH0)) {
+  if (0.0 > distance || !std::isfinite(distance*cosmology.coverH0)) {
     throw std::invalid_argument("chi must be a nonnegative finite distance");
   }
 #ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
@@ -290,8 +294,9 @@ std::tuple<double, double, double> bihalofit_background_cpp(double a)
   // consulted by rnl_gauss before asking the core for the unit crossing.
   (void) sigma2_gauss_cpp(1.0, a);
   if (!std::isfinite(a) || a < cosmology.sigma_gauss_data_a_min_pk ||
-      a > 1.0) {
-    throw std::invalid_argument("BiHalofit scale factor is outside the power table");
+      1.0 < a) {
+    throw std::invalid_argument(
+        "BiHalofit scale factor is outside the power table");
   }
   const int first = cosmology.sigma_gauss_data_first_row;
   const double first_a = limits.a_min
@@ -305,8 +310,10 @@ std::tuple<double, double, double> bihalofit_background_cpp(double a)
     const double ymin = cosmology.sigma_gauss_data_inverse_y[row][0];
     const double dy = cosmology.sigma_gauss_data_inverse_y[row][1];
     const double ymax = ymin+(Ntable.sigma_gauss_ninv-1)*dy;
-    if (!(ymin <= 0.0 && 0.0 <= ymax)) {
-      throw std::runtime_error("Gaussian variance does not reach unity at a bracketing scale factor");
+    if (!(0.0 >= ymin && 0.0 <= ymax)) {
+      throw std::runtime_error(
+          "Gaussian variance does not reach unity at a bracketing "
+          "scale factor");
     }
   }
   return {rnl_gauss(a), neff_gauss(a), sigma8_matter(a)};
@@ -340,7 +347,8 @@ arma::Col<double> hoverh0_cpp(const arma::Col<double>& a)
   });
 }
 
-arma::Col<double> sigma2_field_cpp(const arma::Col<double>& M, double a, int field)
+arma::Col<double> sigma2_field_cpp(
+    const arma::Col<double>& M, double a, int field)
 {
   return standalone::evaluate(M, [a, field](double value) {
     return sigma2_field_cpp(value, a, field);

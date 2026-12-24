@@ -159,8 +159,8 @@ static py::dict covariance_limber_spectra(
     const int nonlimber_lowrank_rank // 0: FKEM; 1..16: SVD nonlinear gg
   )
 {
-  const auto ell = original_array_cov<double>(raw_ell);
-  const auto a_edges = original_array_cov<double>(raw_a_edges);
+  const cov_array ell = original_array_cov<double>(raw_ell);
+  const cov_array a_edges = original_array_cov<double>(raw_a_edges);
   storage_cov(ell, "ell");
   storage_cov(a_edges, "a_edges");
 
@@ -200,8 +200,8 @@ static py::dict covariance_limber_spectra(
 
   // Only the NLA and TATT alignment models have covariance spectra.
   if (include_ia
-      && nuisance.IA_MODEL != IA_MODEL_NLA
-      && nuisance.IA_MODEL != IA_MODEL_TATT) {
+      && IA_MODEL_NLA != nuisance.IA_MODEL
+      && IA_MODEL_TATT != nuisance.IA_MODEL) {
     critical("{}: covariance_spectra supports NLA or "
       "TATT; initialize IA model 0 or 1", "covariance_limber_spectra");
     exit(1);
@@ -282,7 +282,7 @@ static py::dict covariance_limber_spectra(
   // The TATT galaxy-alignment terms use only the lens density and
   // magnification windows, so they cannot be combined with lens RSD.
   if (include_ia
-      && nuisance.IA_MODEL == IA_MODEL_TATT
+      && IA_MODEL_TATT == nuisance.IA_MODEL
       && include_rsd) {
     critical("{}: Gaussian TATT currently requires no RSD",
       "covariance_limber_spectra");
@@ -351,7 +351,7 @@ static py::dict covariance_limber_spectra(
   // TATT and is returned as None below.
   py::array_t<double> spectra({nell, nfield, nfield});
   py::array_t<double> b_spectra;
-  const bool has_b = include_ia && nuisance.IA_MODEL == IA_MODEL_TATT;
+  const bool has_b = include_ia && IA_MODEL_TATT == nuisance.IA_MODEL;
   if (has_b) {
     b_spectra = py::array_t<double>({nell, nfield, nfield});
   }

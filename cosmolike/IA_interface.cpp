@@ -89,9 +89,9 @@ void init_IA_fastpt(
              "this version. Use 2 (one amplitude per source bin) or 3 "
              "(power law in 1+z)", fname);
   }
-  if (IA_REDSHIFT_EVOL != NO_IA &&
-      IA_REDSHIFT_EVOL != IA_REDSHIFT_BINNING &&
-      IA_REDSHIFT_EVOL != IA_REDSHIFT_EVOLUTION) [[unlikely]] {
+  if (NO_IA != IA_REDSHIFT_EVOL &&
+      IA_REDSHIFT_BINNING != IA_REDSHIFT_EVOL &&
+      IA_REDSHIFT_EVOLUTION != IA_REDSHIFT_EVOL) [[unlikely]] {
     fail_interactive(unsupported_option, fname, "nuisance.IA", IA_REDSHIFT_EVOL);
   }
   if (0 != IA_code && 1 != IA_code) [[unlikely]] {
@@ -195,7 +195,7 @@ void set_nuisance_IA(
   // arXiv:2601.09133); this setter does not write it, and no two-point
   // code path reads it.
 
-  if (nuisance.IA == IA_REDSHIFT_BINNING) {
+  if (IA_REDSHIFT_BINNING == nuisance.IA) {
     for (int i=0; i<redshift.shear_nbin; i++) {
       if (!std::isfinite(A1(i)) || !std::isfinite(A2(i)) ||
           !std::isfinite(BTA(i))) [[unlikely]] {
@@ -203,7 +203,7 @@ void set_nuisance_IA(
       }
     }
   }
-  else if (nuisance.IA == IA_REDSHIFT_EVOLUTION) {
+  else if (IA_REDSHIFT_EVOLUTION == nuisance.IA) {
     if (A1.n_elem < 2 ||
         A2.n_elem < 2 || BTA.n_elem < 1) [[unlikely]] {
       fail_interactive("{}: the IA power law needs two entries of A1 and A2 "
@@ -227,7 +227,7 @@ void set_nuisance_IA(
   }
 
   // IA_REDSHIFT_BINNING: one (A1, A2, b_TA) triple per source bin
-  if (nuisance.IA == IA_REDSHIFT_BINNING)
+  if (IA_REDSHIFT_BINNING == nuisance.IA)
   {
     for (int i=0; i<redshift.shear_nbin; i++) {
       // store a changed (A1, A2, b_TA) triple and flag the key
@@ -242,7 +242,7 @@ void set_nuisance_IA(
       }
     }
   }
-  else if (nuisance.IA == IA_REDSHIFT_EVOLUTION)
+  else if (IA_REDSHIFT_EVOLUTION == nuisance.IA)
   {
     // the power law reads A1(0), A1(1), A2(0), A2(1) and BTA(0)
     // the pivot 1 + z0 of ((1 + z)/(1 + z0))^eta, then store a changed

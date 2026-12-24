@@ -70,7 +70,7 @@ void IPk::set_data(
       "IPk: covariance must give a finite, symmetric correlation matrix");
   }
   const double max_asym = arma::abs(corr - corr.t()).max();
-  if (max_asym > symmetry_tolerance) {
+  if (symmetry_tolerance < max_asym) {
     throw std::invalid_argument(
       "IPk: covariance must give a finite, symmetric correlation matrix");
   }
@@ -81,7 +81,7 @@ void IPk::set_data(
   // Check the factor used in the likelihood before accepting a new block.
   const double residual =
     arma::abs(corr - next.chol_corr_ * next.chol_corr_.t()).max();
-  if (!(residual < factor_tolerance)) {
+  if (!(factor_tolerance > residual)) {
     throw std::runtime_error(
       "IPk: correlation matrix Cholesky residual exceeds tolerance");
   }
@@ -139,7 +139,7 @@ arma::vec IPk::compute_data_vector(
   if (!poles.is_empty()) {
     theory.head(poles.n_elem) = arma::vectorise(poles);
   }
-  if (this->nbao_ > 0) {
+  if (0 < this->nbao_) {
     theory.tail(this->nbao_) = bao;
   }
   [[maybe_unused]] const ScopedSerialAlgebra serial_algebra;
@@ -161,7 +161,7 @@ void IPk::set_basis(
   }
   const arma::uword npoles = 3 * this->k_.n_elem;
   if (raw_basis.n_rows != npoles ||
-      raw_basis.n_cols != REPT_POWER_COLUMNS ||
+      REPT_POWER_COLUMNS != raw_basis.n_cols ||
       bao.n_elem != this->nbao_) {
     throw std::invalid_argument(
       "IPk: expected a (3*nk, 19) REPT basis and the installed BAO count");
@@ -176,10 +176,10 @@ void IPk::set_basis(
   arma::mat projected(this->data_.n_elem, REPT_POWER_COLUMNS,
                       arma::fill::zeros);
   arma::vec projected_bao(this->data_.n_elem, arma::fill::zeros);
-  if (npoles > 0) {
+  if (0 < npoles) {
     projected = this->window_.head_cols(npoles) * raw_basis;
   }
-  if (this->nbao_ > 0) {
+  if (0 < this->nbao_) {
     projected_bao = this->window_.tail_cols(this->nbao_) * bao;
   }
   if (!projected.is_finite() || !projected_bao.is_finite()) {
@@ -197,7 +197,7 @@ arma::vec IPk::compute_data_vector_from_coefficients(
     throw std::logic_error(
       "IPk: call set_basis after installing the measurement");
   }
-  if (coefficients.n_elem != REPT_POWER_COLUMNS ||
+  if (REPT_POWER_COLUMNS != coefficients.n_elem ||
       !coefficients.is_finite()) {
     throw std::invalid_argument("IPk: expected 19 finite REPT coefficients");
   }

@@ -276,6 +276,31 @@ void init_include_RSD_GG(const int include_RSD_GG)
 }
 
 // ---------------------------------------------------------------------------
+// A quadrature can use several panels, each with the full node count.
+// The allocator rounds the order up and stores the total in an int.
+// Divide the available indices between panels before converting to
+// double. This protects even the 8192-node end of the accuracy ladder.
+// ---------------------------------------------------------------------------
+void require_quadrature_factor(
+    const double factor,             // requested nodes relative to the base rule
+    const int max_panels,            // most panels in a single integral
+    const std::string_view probe,    // suffix of integration_accuracy
+    const std::string_view caller    // setter refusing this setting
+  )
+{
+  if (0 >= max_panels) {
+    fail_interactive("{}: invalid panel count for {}", caller, probe);
+  }
+  const double limit = static_cast<double>(INT_MAX / max_panels) / 8192.0;
+  if (!std::isfinite(factor) || 0.0 >= factor || limit < factor) {
+    fail_interactive(
+        "{}: integration_accuracy_{} = {} must be finite, positive and "
+        "within the quadrature node limit ({})",
+        caller, probe, factor, limit);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Apply the accuracy boost to the angular projections: one step of the
 // project's init_accuracy_boost binding, after validate_accuracy_boost.
 //
@@ -294,9 +319,9 @@ void init_include_RSD_GG(const int include_RSD_GG)
 // Validation, each failure critical() + exit(1) before any grid is
 // written:
 //   - accuracy_boost finite and > 0;
-//   - every probe factor finite, > 0 and at most INT_MAX/8192, so the
-//     factor times the 8192-node cap of the quadrature ladders fits in
-//     an int.
+//   - every probe factor finite, > 0 and within the 8192-node ladder's
+//     integer limit after accounting for its maximum panel count:
+//     one for ss, two for gs and four for gg.
 // The probe-factor errors name the Python binding (init_accuracy_boost).
 //
 // Cache invalidation:
@@ -322,7 +347,7 @@ void apply_cosmo2D_accuracy_boost(
     const double integration_accuracy_gg  // galaxy-clustering quadrature factor
   )
 {
-  if (!std::isfinite(accuracy_boost) || accuracy_boost <= 0.0) {
+  if (!std::isfinite(accuracy_boost) || 0.0 >= accuracy_boost) {
     fail_interactive("Invalid accuracy boost {}", accuracy_boost);
   }
   if (INT_MIN == integration_accuracy) {
@@ -330,21 +355,9 @@ void apply_cosmo2D_accuracy_boost(
   }
 
   static constexpr std::string_view fname = "init_accuracy_boost"sv;
-  // Each probe factor paired with its yaml name, so one loop can check
-  // each one and name the bad one in the error message.
-  const std::pair<std::string_view, double> probe_factors[] = {
-    {"integration_accuracy_ss"sv, integration_accuracy_ss},
-    {"integration_accuracy_gs"sv, integration_accuracy_gs},
-    {"integration_accuracy_gg"sv, integration_accuracy_gg},
-  };
-  // Structured binding: name and factor are the .first and .second of each
-  // pair, bound by const reference (no copy).
-  for (const auto& [name, factor] : probe_factors) {
-    if (!std::isfinite(factor) || factor <= 0.0 ||
-        factor > INT_MAX / 8192.0) {
-      fail_interactive("{}: {} = {} must be finite and positive", fname, name, factor);
-    }
-  }
+  require_quadrature_factor(integration_accuracy_ss, 1, "ss", fname);
+  require_quadrature_factor(integration_accuracy_gs, 2, "gs", fname);
+  require_quadrature_factor(integration_accuracy_gg, 4, "gg", fname);
 
   // A setup captures these sizes once, before scaling any of them: the
   // first call after reset_Ntable_struct finds a new ntable_reset_epoch.

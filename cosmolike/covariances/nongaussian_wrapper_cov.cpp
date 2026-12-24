@@ -649,7 +649,7 @@ arma::Mat<double> covariance_tree_averages_ratio_cpp(
   const double* modes = k_rows[1];
   const std::span<const double> mode_prefix{
       modes, static_cast<std::size_t>(nk)};
-  const auto mode_log10k = ratio_mode_logs_cov(mode_prefix, caller);
+  const std::vector<double> mode_log10k = ratio_mode_logs_cov(mode_prefix, caller);
   int pair = 0;
   for (int first=0; first<nk; first++) {
     for (int second=first; second<nk; second++, pair++) {
@@ -1255,7 +1255,7 @@ void bind_covariance_nongaussian_notebook(py::module_& module)
             fail_interactive("covariance_tree_averages_ratio: "
                 "ratio_geometry must be a tuple (ratio, A, A+B)");
           }
-          const auto geometry = py::reinterpret_borrow<py::tuple>(raw_ratio_geometry);
+          const py::tuple geometry = py::reinterpret_borrow<py::tuple>(raw_ratio_geometry);
           if (3 != geometry.size()) {
             fail_interactive("covariance_tree_averages_ratio: "
                 "ratio_geometry must contain three arrays");

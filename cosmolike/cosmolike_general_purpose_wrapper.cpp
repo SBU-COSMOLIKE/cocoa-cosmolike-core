@@ -1,6 +1,7 @@
 // Standalone Python entry point. All surveys share one set of C tables.
 // Only the notebook registration functions below publish predictions.
 #include <carma.h>
+#include <string_view>
 #include "cosmolike/generic_interface.hpp"
 #include "cosmolike/standalone_checks.hpp"
 #include "cosmolike/standalone_inputs.hpp"
@@ -57,12 +58,19 @@ void set_accuracy(double boost, int level, double ss, double gs, double gg,
       level < -126 || level > 126) {
     throw py::value_error("Expected a boost in [1,1024] and a level in [-126,126]");
   }
-  for (double factor : {ss, gs, gg, cg, cc, cs, n, gk, ks, kk}) {
-    check::positive(factor, "quadrature multiplier");
-    if (factor > INT_MAX / 8192.0) {
-      throw py::value_error("Quadrature multiplier exceeds the node limit");
-    }
-  }
+  // Validate all ten factors before the first grid or cache key changes.
+  static constexpr std::string_view fname = "init_accuracy_boost";
+  ci::require_quadrature_factor(ss, 1, "ss", fname);
+  ci::require_quadrature_factor(gs, 2, "gs", fname);
+  ci::require_quadrature_factor(gg, 4, "gg", fname);
+  ci::require_quadrature_factor(cg, 2, "cg", fname);
+  ci::require_quadrature_factor(cc, 2, "cc", fname);
+  ci::require_quadrature_factor(cs, 2, "cs", fname);
+  ci::require_quadrature_factor(n, 1, "n", fname);
+  ci::require_quadrature_factor(gk, 2, "gk", fname);
+  ci::require_quadrature_factor(ks, 1, "ks", fname);
+  ci::require_quadrature_factor(kk, 1, "kk", fname);
+
   if (internal) {
     check::positive(*internal, "internal_accuracyboost");
     if (!ci::valid_fpt_grid(*internal*boost, static_cast<int>(boost-1),

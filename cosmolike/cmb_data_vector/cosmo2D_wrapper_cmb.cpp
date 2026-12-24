@@ -1,7 +1,9 @@
 #include "cosmolike/cmb_data_vector/cosmo2D_wrapper_cmb.hpp"
+#include "cosmolike/interactive_failure.hpp"
 #include <cstdlib>
 #include <cmath>
 #include <climits>
+#include <string_view>
 #include <spdlog/spdlog.h>
 
 #include "cosmolike/basics.h"
@@ -31,13 +33,12 @@ namespace cosmolike_interface
 // ---------------------------------------------------------------------------
 arma::Mat<double> w_ks_tomo_cpp()
 {
-  if (Ntable.Ntheta <= 0 || redshift.shear_nbin <= 0) {
-    spdlog::critical("w_ks_tomo_cpp: angular or source bins not set");
-    exit(1);
+  static constexpr std::string_view fname = "w_ks_tomo_cpp";
+  if (0 >= Ntable.Ntheta || 0 >= redshift.shear_nbin) {
+    fail_interactive("{}: angular or source bins not set", fname);
   }
-  if (cmb.lk_wxk[RANGE_MAX] <= 0) {
-    spdlog::critical("w_ks_tomo_cpp: call init_cmb_cross_correlation first");
-    exit(1);
+  if (0 >= cmb.lk_wxk[RANGE_MAX]) {
+    fail_interactive("{}: call init_cmb_cross_correlation first", fname);
   }
   arma::Mat<double> result(Ntable.Ntheta,
                            redshift.shear_nbin,
@@ -75,9 +76,9 @@ double C_gk_tomo_limber_cpp(
     const int ni      // lens redshift bin
   )
 {
-  if (!std::isfinite(l) || l < 0.0 || redshift.clustering_nbin <= 0) {
-    spdlog::critical("C_gk_tomo_limber_cpp: invalid l or lens bins");
-    exit(1);
+  static constexpr std::string_view fname = "C_gk_tomo_limber_cpp";
+  if (!std::isfinite(l) || 0.0 > l || 0 >= redshift.clustering_nbin) {
+    fail_interactive("{}: invalid l or lens bins", fname);
   }
   return C_gk_tomo_limber_nointerp(l, ni);
 }
@@ -102,16 +103,15 @@ arma::Mat<double> C_gk_tomo_limber_cpp(
     const arma::Col<double> l    // multipoles
   )
 {
+  static constexpr std::string_view fname = "C_gk_tomo_limber_cpp";
   if (0 == l.n_elem) {
-    spdlog::critical("{}: l array size = {}",
-                     "C_gk_tomo_limber_cpp",
+    fail_interactive("{}: l array size = {}",
+                     fname,
                      l.n_elem);
-    exit(1);
   }
-  if (redshift.clustering_nbin <= 0 || l.n_elem > INT_MAX ||
+  if (0 >= redshift.clustering_nbin || INT_MAX < l.n_elem ||
       !l.is_finite() || arma::any(l < 0.0)) {
-    spdlog::critical("C_gk_tomo_limber_cpp: invalid l or lens bins");
-    exit(1);
+    fail_interactive("{}: invalid l or lens bins", fname);
   }
   arma::Mat<double> result(l.n_elem, redshift.clustering_nbin);
   const int nell = (int) l.n_elem;
@@ -150,14 +150,13 @@ double C_ks_tomo_limber_cpp(
     const int ni      // source redshift bin
   )
 {
-  if (ni < 0 || ni > redshift.shear_nbin - 1) {
-    spdlog::critical("{}: invalid bin input ni = {}",
-                     "C_ks_tomo_limber_cpp", ni);
-    exit(1);
+  static constexpr std::string_view fname = "C_ks_tomo_limber_cpp";
+  if (0 > ni || ni > redshift.shear_nbin - 1) {
+    fail_interactive("{}: invalid bin input ni = {}",
+                     fname, ni);
   }
-  if (!std::isfinite(l) || l < 0.0 || redshift.shear_nbin <= 0) {
-    spdlog::critical("C_ks_tomo_limber_cpp: invalid l or source bins");
-    exit(1);
+  if (!std::isfinite(l) || 0.0 > l || 0 >= redshift.shear_nbin) {
+    fail_interactive("{}: invalid l or source bins", fname);
   }
   const int NSIZE = redshift.shear_nbin;
   double** tmp = (double**) malloc2d(NSIZE, 1);
@@ -188,16 +187,15 @@ arma::Mat<double> C_ks_tomo_limber_cpp(
     const arma::Col<double> l    // multipoles
   )
 {
-  if (!(l.n_elem > 0)) {
-    spdlog::critical("{}: l array size = {}",
-                     "C_ks_tomo_limber_cpp",
+  static constexpr std::string_view fname = "C_ks_tomo_limber_cpp";
+  if (!(0 < l.n_elem)) {
+    fail_interactive("{}: l array size = {}",
+                     fname,
                      l.n_elem);
-    exit(1);
   }
-  if (redshift.shear_nbin <= 0 || l.n_elem > INT_MAX ||
+  if (0 >= redshift.shear_nbin || INT_MAX < l.n_elem ||
       !l.is_finite() || arma::any(l < 0.0)) {
-    spdlog::critical("C_ks_tomo_limber_cpp: invalid l or source bins");
-    exit(1);
+    fail_interactive("{}: invalid l or source bins", fname);
   }
   arma::Mat<double> result(l.n_elem, redshift.shear_nbin);
   const int nell = (int) l.n_elem;
@@ -229,9 +227,9 @@ double C_kk_limber_cpp(
     const double l    // multipole
   )
 {
-  if (!std::isfinite(l) || l < 0.0) {
-    spdlog::critical("C_kk_limber_cpp: invalid l");
-    exit(1);
+  static constexpr std::string_view fname = "C_kk_limber_cpp";
+  if (!std::isfinite(l) || 0.0 > l) {
+    fail_interactive("{}: invalid l", fname);
   }
   return C_kk_limber_nointerp(l, 0);
 }
@@ -253,15 +251,14 @@ arma::Col<double> C_kk_limber_cpp(
     const arma::Col<double> l    // multipoles
   )
 {
+  static constexpr std::string_view fname = "C_kk_limber_cpp";
   if (0 == l.n_elem) {
-    spdlog::critical("{}: l array size = {}",
-                     "C_kk_limber_cpp",
+    fail_interactive("{}: l array size = {}",
+                     fname,
                      l.n_elem);
-    exit(1);
   }
-  if (l.n_elem > INT_MAX || !l.is_finite() || arma::any(l < 0.0)) {
-    spdlog::critical("C_kk_limber_cpp: invalid l");
-    exit(1);
+  if (INT_MAX < l.n_elem || !l.is_finite() || arma::any(l < 0.0)) {
+    fail_interactive("{}: invalid l", fname);
   }
   arma::Col<double> result(l.n_elem);
   (void) C_kk_limber_nointerp(l(0), 1);  // init static vars

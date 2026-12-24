@@ -4,11 +4,11 @@
 #include "cosmolike/cmb_data_vector/cosmo2D_cmb.h"
 
 #include <boost/algorithm/string.hpp>
+#include <climits>
 #include <cmath>
 #include <string_view>
 #include <utility>
 #include <array>
-#include <unordered_map>
 
 // std::literals gives the "..."sv suffix: a std::string_view that points
 // into the literal itself, which has static storage (no copy, no allocation).
@@ -121,8 +121,9 @@ void IPCMB::update_cache(const uint64_t random)
 // ---------------------------------------------------------------------------
 void IPCMB::set_wxk_beam_size(const double fwhm)
 {
-  if (!(fwhm >= 0.0) || !std::isfinite(fwhm)) {
-    fail_interactive(incompatible_input, "IPCMB::set_wxk_beam_size", "beam size");
+  if (!(0.0 <= fwhm) || !std::isfinite(fwhm)) {
+    fail_interactive(
+        incompatible_input, "IPCMB::set_wxk_beam_size", "beam size");
   }
   this->params_->fwhm = fwhm;
   this->is_wxk_fwhm_set_ = true;
@@ -141,8 +142,9 @@ void IPCMB::set_wxk_lminmax(
     const int lmax  // last CMB cross multipole (inclusive)
   )
 {
-  if (lmin < 0 || lmax < lmin) {
-    fail_interactive(incompatible_input, "IPCMB::set_wxk_lminmax", "multipole range");
+  if (0 > lmin || lmax < lmin) {
+    fail_interactive(
+        incompatible_input, "IPCMB::set_wxk_lminmax", "multipole range");
   }
   this->params_->lk_wxk[RANGE_MIN] = lmin;
   this->params_->lk_wxk[RANGE_MAX] = lmax;
@@ -154,7 +156,7 @@ void IPCMB::set_wxk_lminmax(
 // not finite and > 0 aborts (init_cmb_auto_bandpower checks it too).
 void IPCMB::set_alpha_Hartlap_cov_kkkk(const double alpha)
 {
-  if (!(alpha > 0.0) || !std::isfinite(alpha)) {
+  if (!(0.0 < alpha) || !std::isfinite(alpha)) {
     fail_interactive(incompatible_input, "IPCMB::set_alpha_Hartlap_cov_kkkk",
         "Hartlap factor");
   }
@@ -182,10 +184,10 @@ double IPCMB::get_kk_binning_matrix(
   const int lmax = this->get_lmax_kk_bandpower();
   const int lmin = this->get_lmin_kk_bandpower();
   const int ncl  = lmax - lmin + 1;
-  if (ci >= nbp || ci < 0) [[unlikely]] {
+  if (ci >= nbp || 0 > ci) [[unlikely]] {
     fail_interactive(IPCMB::errornv, fn, ci, 0, nbp);
   }
-  if (cj >= ncl || cj < 0) [[unlikely]] {
+  if (cj >= ncl || 0 > cj) [[unlikely]] {
     fail_interactive(IPCMB::errornv, fn, cj, 0, ncl);
   }
   return this->params_->binning_matrix_kk[ci][cj];
@@ -200,7 +202,7 @@ double IPCMB::get_kk_theory_offset(const int ci) const
     fail_interactive(IPCMB::missing_initialization, fn, "is_kk_offset_set_");
   }
   const int nbp = this->get_nbins_kk_bandpower();
-  if (ci >= nbp || ci < 0) [[unlikely]] {
+  if (ci >= nbp || 0 > ci) [[unlikely]] {
     fail_interactive(IPCMB::errornv, fn, ci, 0, nbp);
   }
   return this->params_->theory_offset_kk[ci];
@@ -278,7 +280,8 @@ int IPCMB::get_lmax_kk_bandpower() const
 void init_cmb_cross_correlation (
     const int lmin,                 // first multipole in the selected range
     const int lmax,                 // last multipole in the selected range
-    const double fwhm,              // CMB beam full width at half maximum [arcmin]
+    const double fwhm,              // CMB beam full width at half maximum
+                                    // [arcmin]
     std::string healpixwin_filename // HealPix window table path
   )
 {
@@ -291,7 +294,8 @@ void init_cmb_cross_correlation (
   cmb_iface.set_wxk_beam_size(fwhm*ARCMIN_TO_RAD);
   cmb_iface.set_wxk_lminmax(lmin, lmax);
   if (cmb.healpixwin_ncls <= lmax) [[unlikely]] {
-    fail_interactive("{}: the pixel window has {} rows (l = 0, 1, ...) and must "
+    fail_interactive("{}: the pixel window has {} rows (l = 0, 1, ...) "
+             "and must "
              "reach lmax = {}", fname, cmb.healpixwin_ncls, lmax);
   }
   cmb_iface.update_cache(RandomNumber::get_instance().get());
@@ -352,7 +356,7 @@ void init_cmb_auto_bandpower (
   static constexpr std::string_view fname = "init_cmb_auto_bandpower"sv;
   debug("{}: Begins", fname);
   IPCMB& cmb_iface = IPCMB::get_instance();
-  if (!(alpha > 0.) || !std::isfinite(alpha)) {
+  if (!(0. < alpha) || !std::isfinite(alpha)) {
     fail_interactive(incompatible_input, fname, "Hartlap factor");
   }
   // A file error must not leave a previous matrix in use with the
@@ -398,7 +402,7 @@ void append_cmb_blocks(
   )
 {
   const int64_t bins = Space::real == space ? Ntable.Ntheta : like.Ncl;
-  const auto& bands = IPCMB::get_instance();
+  const IPCMB& bands = IPCMB::get_instance();
   if (cmb.probe[CMB_PROBE_GK] && 0 == redshift.clustering_nbin) {
     fail_interactive(missing_initialization, "append_cmb_blocks",
              "redshift.clustering_nbin");
@@ -445,31 +449,33 @@ void append_cmb_blocks(
 // ---------------------------------------------------------------------------
 void fill_cmb_blocks(
     vector& dv,                     // full theory data vector, written in place
-    const DataVectorLayout& layout, // probe blocks and offsets in the data vector
+    const DataVectorLayout& layout, // probe blocks and offsets in the
+                                    // data vector
     Space space                     // Fourier or real-space layout selection
   )
 {
   // Validation: gk and ks are angular correlations, so they need real
   // space and angular bins.
   const IP& survey = IP::get_instance();
-  const auto& gk = layout.block("gk");
-  const auto& ks = layout.block("ks");
-  const auto& kk = layout.block("kk");
-  if (gk.enabled && gk.size > 0) {
+  const DataVectorBlock& gk = layout.block("gk");
+  const DataVectorBlock& ks = layout.block("ks");
+  const DataVectorBlock& kk = layout.block("kk");
+  if (gk.enabled && 0 < gk.size) {
     require_power_redshift(zmax_lens_photoz(), "fill_cmb_blocks gk");
   }
-  if (ks.enabled && ks.size > 0) {
+  if (ks.enabled && 0 < ks.size) {
     require_power_redshift(zmax_source_photoz(), "fill_cmb_blocks ks");
   }
   if ((gk.enabled || ks.enabled) && space != Space::real) {
     fail_interactive("fill_cmb_blocks: gk and ks need a real-space layout");
   }
-  if ((gk.enabled || ks.enabled) && Ntable.Ntheta <= 0) {
+  if ((gk.enabled || ks.enabled) && 0 >= Ntable.Ntheta) {
     fail_interactive("fill_cmb_blocks: set the angular bins before gk or ks");
   }
 
-  if ((gk.enabled || ks.enabled) && cmb.lk_wxk[RANGE_MAX] <= 0) {
-    fail_interactive("Call init_cmb_cross_correlation before predicting gk or ks");
+  if ((gk.enabled || ks.enabled) && 0 >= cmb.lk_wxk[RANGE_MAX]) {
+    fail_interactive(
+        "Call init_cmb_cross_correlation before predicting gk or ks");
   }
 
   // gk and ks: one Limber w_xk call per retained row, for lens bin nz
@@ -571,25 +577,27 @@ void fill_cmb_blocks(
 // ---------------------------------------------------------------------------
 void calibrate_cmb_blocks(
     vector& dv,                    // full theory data vector, written in place
-    const DataVectorLayout& layout // probe blocks and offsets in the data vector
+    const DataVectorLayout& layout // probe blocks and offsets in the
+                                   // data vector
   )
 {
   // Validation: the source bin of ks entry i is i/stride, so the block
   // must hold stride entries for each of the shear_nbin source bins.
   const IP& survey = IP::get_instance();
-  const auto& ks = layout.block("ks");
+  const DataVectorBlock& ks = layout.block("ks");
   const int stride = layout.space == Space::real ? Ntable.Ntheta : like.Ncl;
-  if (ks.enabled && (stride <= 0 || redshift.shear_nbin <= 0 ||
-      redshift.shear_nbin > MAX_SIZE_ARRAYS ||
+  if (ks.enabled && (0 >= stride || 0 >= redshift.shear_nbin ||
+      MAX_SIZE_ARRAYS < redshift.shear_nbin ||
       static_cast<int64_t>(ks.size) !=
         static_cast<int64_t>(stride) * redshift.shear_nbin)) {
-    fail_interactive("CMB shear calibration requires a valid source-bin layout");
+    fail_interactive(
+        "CMB shear calibration requires a valid source-bin layout");
   }
 
   // Masked rows of every enabled block become 0; the retained ks rows
   // take the one (1 + m) factor of their source bin.
-  for (const auto& name : {"gk", "ks", "kk"}) {
-    const auto& block = layout.block(name);
+  for (const char* name : {"gk", "ks", "kk"}) {
+    const DataVectorBlock& block = layout.block(name);
     if (!block.enabled) {
       continue;
     }
@@ -598,7 +606,7 @@ void calibrate_cmb_blocks(
       if (!survey.get_mask(index)) {
         dv(index) = 0.;
       }
-      else if (block.name == "ks") {
+      else if ("ks" == block.name) {
         dv(index) *= 1.0 + nuisance.shear_calibration_m[i/stride];
       }
     }
@@ -638,8 +646,8 @@ void IPCMB::set_wxk_healpix_window(std::string healpixwin_filename) {
   static constexpr std::string_view fname = "IPCMB::set_wxk_healpix_window"sv;
   debug("{}: {}", fname, errbegins);
   matrix table = read_table(healpixwin_filename);
-  bool valid = table.n_cols >= 2 && 0 != table.n_rows &&
-               table.n_rows <= INT_MAX;
+  bool valid = 2 <= table.n_cols && 0 != table.n_rows &&
+               INT_MAX >= table.n_rows;
   if (valid) {
     const bool col_finite = table.col(1).is_finite();
     valid = col_finite;
@@ -740,7 +748,7 @@ void IPCMB::set_kk_theory_offset(std::string theory_offset_filename)
   matrix table;
   if (!theory_offset_filename.empty()) {
     table = read_table(theory_offset_filename);
-    bool valid = table.n_cols >= 1 &&
+    bool valid = 1 <= table.n_cols &&
                  table.n_rows >= static_cast<arma::uword>(nbp);
     if (valid) {
       const bool col_finite = table.col(0).is_finite();
@@ -797,10 +805,10 @@ void IPCMB::set_kk_binning_bandpower (
   debug("{}: {}", fname, errbegins);
 
   // Validation, before any state changes.
-  if (!(nb > 0)) [[unlikely]] {
+  if (!(0 < nb)) [[unlikely]] {
     fail_interactive(errorns2_cmb, fname, "nbins", nb);
   }
-  if (!(lmin > 0)) [[unlikely]] {
+  if (!(0 < lmin)) [[unlikely]] {
     fail_interactive(errorns2_cmb, fname, "lmin", lmin);
   }
   if (lmax < lmin) [[unlikely]] {
@@ -849,8 +857,9 @@ void reset_cmb()
 
 void init_cmb_kk_zmax(const double zmax)
 {
-  if (!std::isfinite(zmax) || zmax <= 0.0) {
-    fail_interactive("init_cmb_kk_zmax: zmax = {} must be finite and positive", zmax);
+  if (!std::isfinite(zmax) || 0.0 >= zmax) {
+    fail_interactive(
+        "init_cmb_kk_zmax: zmax = {} must be finite and positive", zmax);
   }
   const double amin = 1.0 / (1.0 + zmax);
   if (!(amin * (1.0 + 1.e-5) < 0.99999) ||
@@ -874,8 +883,8 @@ double get_cmb_kk_zmax()
 // (cmb.integration_accuracy_*). Each multiplies the base Gauss-Legendre
 // order of the Ntable.high_def_integration ladder.
 //
-// Validation: every factor finite and > 0, else critical() + exit(1);
-// all three are checked before any is stored.
+// Validation: every factor finite, positive and within the panel-aware
+// quadrature node limit; all three are checked before any is stored.
 //
 // Cache invalidation:
 // none here, although the quadrature rules are keyed on Ntable.random.
@@ -895,19 +904,10 @@ void apply_cmb_accuracy_boost(
   )
 {
   static constexpr std::string_view fname = "init_accuracy_boost_cmb"sv;
-  const std::pair<std::string_view, double> factors[] = {
-    {"integration_accuracy_gk"sv, integration_accuracy_gk},
-    {"integration_accuracy_ks"sv, integration_accuracy_ks},
-    {"integration_accuracy_kk"sv, integration_accuracy_kk},
-  };
-  // Structured binding: name and factor are .first and .second of each
-  // pair, bound by const reference (no copy).
-  for (const auto& [name, factor] : factors) {
-    if (!std::isfinite(factor) || factor <= 0.0) {
-      fail_interactive("{}: {} = {} must be finite and positive",
-                       fname, name, factor);
-    }
-  }
+  require_quadrature_factor(integration_accuracy_gk, 2, "gk", fname);
+  require_quadrature_factor(integration_accuracy_ks, 1, "ks", fname);
+  require_quadrature_factor(integration_accuracy_kk, 1, "kk", fname);
+
   cmb.integration_accuracy_gk = integration_accuracy_gk;
   cmb.integration_accuracy_ks = integration_accuracy_ks;
   cmb.integration_accuracy_kk = integration_accuracy_kk;
@@ -951,7 +951,7 @@ void init_probes_cmb(std::string possible_probes)
   boost::trim_if(possible_probes, boost::is_any_of("\t "));
   const std::string key = boost::algorithm::to_lower_copy(possible_probes);
   // The columns follow the measured vector order, ss gs gg gk ks kk.
-  static const std::unordered_map<std::string, std::array<int,6>> probes = {
+  static const std::pair<std::string_view, std::array<int, 6>> probes[] = {
     {"5x2pt",          {1,1,1,1,1,0}},
     {"6x2pt",          {1,1,1,1,1,1}},
     {"3x2pt_ks_gk_kk", {0,0,0,1,1,1}},
@@ -960,10 +960,14 @@ void init_probes_cmb(std::string possible_probes)
     {"2x2pt_ss_gk",    {1,0,0,1,0,0}},
     {"2x2pt_ss_kk",    {1,0,0,0,0,1}},
   };
-  // find returns end() when the key is absent; otherwise second holds
-  // the six probe flags unpacked by the structured binding below.
-  const auto selected = probes.find(key);
-  if (probes.end() == selected) {
+  const std::array<int, 6>* selected = nullptr;
+  for (const auto& [name, flags] : probes) {
+    if (name == key) {
+      selected = &flags;
+      break;
+    }
+  }
+  if (nullptr == selected) {
     // An optical selection also clears any previous CMB selection.
     init_probes(possible_probes);
     cmb.probe[CMB_PROBE_GK] = 0;
@@ -971,7 +975,7 @@ void init_probes_cmb(std::string possible_probes)
     cmb.probe[CMB_PROBE_KK] = 0;
     return;
   }
-  const auto& [ss, gs, gg, gk, ks, kk] = selected->second;
+  const auto& [ss, gs, gg, gk, ks, kk] = *selected;
   like.probe[0] = ss;
   like.probe[1] = gs;
   like.probe[2] = gg;

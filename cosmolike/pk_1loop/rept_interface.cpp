@@ -66,14 +66,14 @@ static int resolve_pk_loop_size(
   )
 {
   const double factor = global_boost * local_boost;
-  if (!std::isfinite(factor) || factor <= 0.0) {
+  if (!std::isfinite(factor) || 0.0 >= factor) {
     throw std::invalid_argument("PK loop sampling boost must be positive");
   }
   double nodes = std::ceil(loop_nodes * factor);
-  if (factor > 1.0) {
+  if (1.0 < factor) {
     nodes = 1.0 + (loop_nodes - 1.) * std::exp2(std::ceil(std::log2(factor)));
   }
-  if (nodes < min_grid || nodes > max_grid) {
+  if (min_grid > nodes || max_grid < nodes) {
     throw std::invalid_argument("PK loop grid needs 64 to 16777216 nodes");
   }
   return static_cast<int>(nodes);
@@ -93,14 +93,14 @@ static int resolve_pk_mu_order(
     double local_factor // local angular quadrature multiplier
   )
 {
-  if (level < -126 || level > 126 ||
-      !std::isfinite(local_factor) || local_factor <= 0.0) {
+  if (-126 > level || 126 < level ||
+      !std::isfinite(local_factor) || 0.0 >= local_factor) {
     throw std::invalid_argument("PK angular accuracy controls are invalid");
   }
   const int capped_level = std::min(std::abs(level), 10);
   const int base = base_order * (1 << capped_level);
   const double order = 2.0 * std::ceil(0.5 * base * local_factor);
-  if (order < base_order || order > max_order) {
+  if (base_order > order || max_order < order) {
     throw std::invalid_argument("PK angular rule needs 8 to 8192 nodes");
   }
   return static_cast<int>(order);
@@ -122,17 +122,17 @@ static int resolve_pk_grid_size(
   )
 {
   const double factor = Ntable.accuracy_boost * local_boost;
-  if (!std::isfinite(factor) || factor <= 0.0) {
+  if (!std::isfinite(factor) || 0.0 >= factor) {
     throw std::invalid_argument("PK preparation boost must be positive");
   }
   double nodes = std::ceil(baseline * factor);
   if (periodic) {
     nodes = std::exp2(std::ceil(std::log2(nodes)));
-  } else if (factor > 1.0) {
+  } else if (1.0 < factor) {
     nodes = 1.0 + (baseline - 1.0)
       * std::exp2(std::ceil(std::log2(factor)));
   }
-  if (nodes < min_grid || nodes > max_grid) {
+  if (min_grid > nodes || max_grid < nodes) {
     throw std::invalid_argument("PK preparation needs 64 to 16777216 nodes");
   }
   return static_cast<int>(nodes);
@@ -149,8 +149,8 @@ void init_pk_accuracy(
     double pk_table_accuracyboost      // REPT output-table multiplier
   )
 {
-  if (!std::isfinite(Ntable.accuracy_boost)
-      || Ntable.accuracy_boost <= 0.0) {
+  if (!std::isfinite(Ntable.accuracy_boost) ||
+      0.0 >= Ntable.accuracy_boost) {
     throw std::logic_error(
         "Call initial_setup before setting PK accuracy");
   }
@@ -332,7 +332,8 @@ static arma::vec log_power(
 // At the first (anchor) redshift only: continue both spectra to kloop and
 // data.k, then run pt_rept_moments.
 ReptAnchor prepare_rept_interface(
-    const arma::vec& redshifts,    // tracer redshifts; first anchors the loop calculation
+    const arma::vec& redshifts,    // tracer redshifts; first anchors the
+                                   // loop calculation
     const arma::vec& k_velocity_h, // velocity-power k grid [h/Mpc]
     const arma::mat& p_velocity,   // velocity power [redshift,k], (Mpc/h)^3
     const arma::vec& k_observed_h, // observed survey k grid [h/Mpc]
@@ -343,13 +344,13 @@ ReptAnchor prepare_rept_interface(
   )
 {
   // Validation of the inputs; each failure throws.
-  if (!cosmology.lnPL || !cosmology.lnPL_cb || Ntable.lnPL_nk < 4
-      || Ntable.lnPL_nz < 2) {
+  if (!cosmology.lnPL || !cosmology.lnPL_cb ||
+      4 > Ntable.lnPL_nk || 2 > Ntable.lnPL_nz) {
     throw std::logic_error(
         "Install the shared total and cb spectra before REPT");
   }
   if (!std::isfinite(min_dilation) || !std::isfinite(max_dilation) ||
-      min_dilation <= 0. || max_dilation <= 0. ||
+      0. >= min_dilation || 0. >= max_dilation ||
       min_dilation > max_dilation) {
     throw std::invalid_argument(
         "REPT requires finite positive AP dilation bounds in order");
@@ -361,32 +362,32 @@ ReptAnchor prepare_rept_interface(
   const double omega_b = cosmology.Omega_b;
   const arma::uword nz = redshifts.n_elem;
   if (0 == nz || !redshifts.is_finite() ||
-      !redshifts.is_sorted("strictascend") || redshifts[0] < 0.) {
+      !redshifts.is_sorted("strictascend") || 0. > redshifts[0]) {
     throw std::invalid_argument(
         "REPT requires nonnegative, strictly increasing tracer redshifts");
   }
   if (!std::isfinite(spectral_index) || !std::isfinite(rdrag_mpc) ||
-      !(rdrag_mpc > 0.)) {
+      !(0. < rdrag_mpc)) {
     throw std::invalid_argument(
         "REPT requires a finite spectral index and positive sound horizon");
   }
   if (!std::isfinite(h) || !std::isfinite(omega_cb) ||
       !std::isfinite(omega_b) ||
-      !(h > 0. && omega_b > 0. && omega_cb > omega_b)) {
+      !(0. < h && 0. < omega_b && omega_cb > omega_b)) {
     throw std::invalid_argument(
         "REPT requires positive h and physical baryon and cb densities");
   }
 
   // Observed and velocity k: positive and strictly increasing, with one
   // velocity spectrum per tracer.
-  if (k_observed_h.n_elem < 2 || !k_observed_h.is_finite() ||
-      !(k_observed_h[0] > 0.) ||
+  if (2 > k_observed_h.n_elem || !k_observed_h.is_finite() ||
+      !(0. < k_observed_h[0]) ||
       !k_observed_h.is_sorted("strictascend")) {
     throw std::invalid_argument(
         "REPT requires at least two increasing positive observed k nodes");
   }
-  if (k_velocity_h.n_elem < 4 || !k_velocity_h.is_finite() ||
-      !(k_velocity_h[0] > 0.) ||
+  if (4 > k_velocity_h.n_elem || !k_velocity_h.is_finite() ||
+      !(0. < k_velocity_h[0]) ||
       !k_velocity_h.is_sorted("strictascend")) {
     throw std::invalid_argument(
         "REPT requires at least four increasing positive velocity k nodes");
@@ -428,7 +429,7 @@ ReptAnchor prepare_rept_interface(
     k_density[i] = std::pow(10., cosmology.lnPL[i][nzgrid]);
   }
   const arma::vec density_lnk = arma::log(k_density);
-  if (!k_density.is_finite() || !(k_density[0] > 0.0) ||
+  if (!k_density.is_finite() || !(0.0 < k_density[0]) ||
       !density_lnk.is_sorted("strictascend")) {
     throw std::invalid_argument("REPT density log k nodes must be distinct");
   }
@@ -459,9 +460,9 @@ ReptAnchor prepare_rept_interface(
   // k_o/max_dilation and k_o/min_dilation. So the table needs
   // ln(max_dilation)/step cells below the observed grid and
   // -ln(min_dilation)/step above it, each rounded up plus one.
-  const double left = max_dilation > 1.
+  const double left = 1. < max_dilation
       ? std::ceil(std::log(max_dilation) / step) + 1. : 0.;
-  const double right = min_dilation < 1.
+  const double right = 1. > min_dilation
       ? std::ceil(-std::log(min_dilation) / step) + 1. : 0.;
   if (!(left + right <= max_grid - nobs)) {
     throw std::invalid_argument("REPT AP grid exceeds the table size limit");
