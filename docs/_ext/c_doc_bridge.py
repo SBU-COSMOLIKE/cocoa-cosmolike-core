@@ -15,11 +15,9 @@ SOURCE_DIRS = ("cosmolike", "cfastpt", "theory/bihalofit", "log.c")
 SOURCE_SUFFIXES = {".h", ".hpp", ".c", ".cpp"}
 HEADER_SUFFIXES = {".h", ".hpp"}
 REGISTRATION_FILES = {
-    "standalone_optical_bindings.cpp",
-    "standalone_survey_bindings.cpp",
-    "standalone_physics_bindings.cpp",
-    "cosmolike_general_purpose_wrapper.cpp",
-    "standalone_samples.cpp",
+    "module_standalone.cpp",
+    "projections_standalone.cpp",
+    "clusters_standalone.cpp",
     "interface.cpp",  # theory/bihalofit/interface.cpp
 }
 IDENTIFIER = re.compile(r"[A-Za-z_]\w*")

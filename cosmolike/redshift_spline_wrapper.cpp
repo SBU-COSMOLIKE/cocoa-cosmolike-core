@@ -2,7 +2,7 @@
 #include "cosmolike/redshift_spline.h"
 #include "cosmolike/cmb_data_vector/redshift_spline_cmb.h"
 #include "cosmolike/cosmo3D.h"
-#include "cosmolike/standalone_checks.hpp"
+#include "cosmolike/standalone/checks_standalone.hpp"
 
 namespace cosmolike_interface
 {

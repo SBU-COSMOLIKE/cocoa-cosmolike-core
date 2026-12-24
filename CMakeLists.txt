@@ -54,6 +54,7 @@ endif()
 # and the likelihood-only covariance interfaces are deliberately absent.
 file(GLOB core_sources CONFIGURE_DEPENDS
   cfastpt/*.c cosmolike/*.c cosmolike/*.cpp
+  cosmolike/standalone/*.cpp
   cosmolike/halo_model/*.c cosmolike/halo_model/*.cpp
   cosmolike/nonlimber/*.c cosmolike/nonlimber/*.cpp
   cosmolike/cmb_data_vector/*.c cosmolike/cmb_data_vector/*.cpp

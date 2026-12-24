@@ -1,6 +1,6 @@
 #include "cosmolike/cosmo3D_wrapper.hpp"
 #include "cosmolike/interactive_failure.hpp"
-#include "cosmolike/standalone_checks.hpp"
+#include "cosmolike/standalone/checks_standalone.hpp"
 
 #include <algorithm>
 #include <cmath>

@@ -24,7 +24,7 @@
 // their own fatal checks, which stop the process in both builds.
 using spdlog::critical;
 using std::exit;
-#include "cosmolike/standalone_threads.hpp"
+#include "cosmolike/standalone/checks_standalone.hpp"
 
 namespace py = pybind11;
 

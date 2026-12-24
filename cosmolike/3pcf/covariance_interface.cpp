@@ -18,7 +18,7 @@
 #include "covariance_3pcf.h"
 #include "covariance_wrapper.hpp"
 
-#include "cosmolike/standalone_threads.hpp"
+#include "cosmolike/standalone/checks_standalone.hpp"
 
 namespace py = pybind11;
 namespace cosmolike_interface {

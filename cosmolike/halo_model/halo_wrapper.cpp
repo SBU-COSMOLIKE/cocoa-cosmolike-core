@@ -6,7 +6,7 @@
 #include "cosmolike/basics.h"
 #include "cosmolike/basics_interface.hpp"
 #include "cosmolike/halo_model/halo.h"
-#include "cosmolike/standalone_checks.hpp"
+#include "cosmolike/standalone/checks_standalone.hpp"
 #include "cosmolike/structs.h"
 #include "cosmolike/halo_model/halo_wrapper.hpp"
 
@@ -369,7 +369,7 @@ void set_nuisance_hod_cpp(
 // Checked readers of halo.c for the general-purpose Python module.
 //
 // These functions do not end the program on bad input. They throw a C++
-// exception (standalone_checks.hpp), and pybind11 turns it into a Python
+// exception (standalone/checks_standalone.hpp), and pybind11 turns it into a Python
 // ValueError or RuntimeError, so a notebook session continues.
 //
 // Limits that are easy to miss:

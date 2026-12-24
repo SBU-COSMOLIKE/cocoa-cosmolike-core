@@ -1,5 +1,5 @@
 #include "cosmolike/baryons_wrapper.hpp"
-#include "cosmolike/standalone_checks.hpp"
+#include "cosmolike/standalone/checks_standalone.hpp"
 #include "cosmolike/cosmo3D.h"
 
 namespace cosmolike_interface

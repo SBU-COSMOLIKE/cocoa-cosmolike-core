@@ -21,7 +21,7 @@
 #include <omp.h>
 #endif
 
-#include "cosmolike/standalone_threads.hpp"
+#include "cosmolike/standalone/checks_standalone.hpp"
 
 namespace py = pybind11;
 namespace cosmolike_interface {

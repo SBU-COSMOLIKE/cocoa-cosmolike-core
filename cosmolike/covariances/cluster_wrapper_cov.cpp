@@ -16,9 +16,7 @@
 #include "cosmolike/structs.h"
 #include "cosmolike/cluster_data_vector/structs_cluster.h"
 #include "spectra_cov.h"
-#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
-#include "cosmolike/standalone_checks.hpp"
-#endif
+#include "cosmolike/standalone/checks_standalone.hpp"
 
 // Invalid input goes through fail_interactive (interactive_failure.hpp):
 // a project module logs the message and exits with status 1, and the pip
@@ -26,7 +24,6 @@
 // their own fatal checks, which stop the process in both builds.
 using spdlog::critical;
 using std::exit;
-#include "cosmolike/standalone_threads.hpp"
 
 namespace py = pybind11;
 

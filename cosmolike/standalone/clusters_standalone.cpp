@@ -1,14 +1,9 @@
-#include "standalone_survey_bindings.hpp"
-#include "standalone_inputs.hpp"
-#include "standalone_checks.hpp"
+#include "cosmolike/standalone/bindings_standalone.hpp"
+#include "cosmolike/standalone/checks_standalone.hpp"
 #include "cosmolike/basics.h"
 #include "cosmolike/IA.h"
 #include "cosmolike/bias.h"
 #include "cosmolike/structs.h"
-#include "cosmolike/cmb_data_vector/cosmo2D_cmb.h"
-#include "cosmolike/cmb_data_vector/generic_interface_cmb.hpp"
-#include "cosmolike/cmb_data_vector/cosmo2D_wrapper_cmb.hpp"
-#include "cosmolike/cmb_data_vector/cosmo2D_scuts_wrapper_cmb.hpp"
 #include "cosmolike/cluster_data_vector/generic_interface_cluster.hpp"
 #include "cosmolike/cluster_data_vector/halo_wrapper_cluster.hpp"
 #include "cosmolike/cluster_data_vector/cosmo2D_wrapper_cluster.hpp"
@@ -16,8 +11,9 @@
 #include "cosmolike/cluster_data_vector/halo_cluster.h"
 #include "cosmolike/cluster_data_vector/redshift_spline_cluster.h"
 #include <algorithm>
-
-#include "cosmolike/standalone_threads.hpp"
+#include <climits>
+#include <stdexcept>
+#include <string>
 
 namespace py = pybind11;
 namespace cosmolike_interface
@@ -29,79 +25,6 @@ void choice(int value, int lo, int hi, const char* name)
   if (value < lo || value > hi) {
     throw py::value_error(std::string(name) + " is outside the supported range");
   }
-}
-
-void check_theta(int minimum = 1)
-{
-  if (Ntable.Ntheta < minimum || !(Ntable.vt[0] > 0.0 && Ntable.vt[1] > Ntable.vt[0])) {
-    throw std::runtime_error("Initialize real-space angular binning first");
-  }
-}
-
-void cmb_projection()
-{
-  standalone::projection();
-  if (cosmology.chi[0][Ntable.chi_nz-1] < 1090.0) {
-    throw std::runtime_error("CMB lensing requires distances through z=1090");
-  }
-}
-
-void check_cmb_filter()
-{
-  check_theta();
-  if (cmb.lk_wxk[RANGE_MAX] <= 0) {
-    throw std::runtime_error("Initialize the CMB cross-correlation filters first");
-  }
-}
-
-void cmb_galaxy()
-{
-  cmb_projection();
-  standalone::lens();
-  standalone::projection_redshift(zmax_lens_photoz());
-  if (get_include_HOD_GX()) {
-    throw py::value_error("Galaxy-CMB convergence needs perturbative bias");
-  }
-  standalone::bias_terms();
-}
-
-void cmb_shear(bool realspace = false)
-{
-  cmb_projection();
-  standalone::source();
-  standalone::projection_redshift(zmax_source_photoz());
-  if (get_include_halo_IA()) {
-    throw py::value_error("CMB shear does not support halo-model IA");
-  }
-  if (realspace) {
-    check_cmb_filter();
-  }
-}
-
-void cmb_multipole(double ell)
-{
-  standalone::finite(ell, "l");
-  if (ell < 0.0) {
-    throw py::value_error("l must be nonnegative");
-  }
-}
-
-arma::Col<double> cmb_multipoles(py::handle values)
-{
-  auto ell = owned_column(values, "l");
-  if (ell.min() < 0.0 || ell.n_elem > INT_MAX) {
-    throw py::value_error("Multipoles must be nonnegative");
-  }
-  return ell;
-}
-
-arma::Col<double> positive_column(py::handle values, const char* name)
-{
-  auto result = owned_column(values, name);
-  if (result.min() <= 0.0) {
-    throw py::value_error(std::string(name) + " must be positive");
-  }
-  return result;
 }
 
 void cluster_zdist()
@@ -217,161 +140,11 @@ void increasing_redshift(const arma::Mat<double>& table)
   }
 }
 
-void set_cmb_filters(int lmin, int lmax, double fwhm, py::object window)
-{
-  standalone::finite(fwhm, "fwhm");
-  if (lmin < 0 || lmax < lmin || lmax >= INT_MAX || fwhm < 0.0) {
-    throw py::value_error("Require 0 <= lmin <= lmax and a nonnegative beam FWHM");
-  }
-  arma::Col<double> values;
-  if (!window.is_none()) {
-    values = owned_column(window, "pixel_window");
-    if (values.n_elem > INT_MAX || values.n_elem <= static_cast<arma::uword>(lmax)) {
-      throw py::value_error("The pixel window must cover multipoles 0 through lmax");
-    }
-  }
-  double* copy = nullptr;
-  if (!values.is_empty()) {
-    copy = static_cast<double*>(std::malloc(values.n_elem*sizeof(double)));
-    if (!copy) {
-      throw std::bad_alloc();
-    }
-    std::copy_n(values.memptr(), values.n_elem, copy);
-  }
-  std::free(cmb.healpixwin);
-  cmb.healpixwin = copy;
-  cmb.healpixwin_ncls = static_cast<int>(values.n_elem);
-  cmb.fwhm = fwhm*ARCMIN_TO_RAD;
-  cmb.lk_wxk[RANGE_MIN] = lmin;
-  cmb.lk_wxk[RANGE_MAX] = lmax;
-  cmb.random = cosmolike_next_tag();
-}
 }
 
-void bind_standalone_surveys(py::module_& target)
+void bind_standalone_clusters(py::module_& target)
 {
   standalone::guarded_scope m{target};
-  m.mutate("reset_cmb", &reset_cmb_struct, "Reset CMB settings and their cached filters.");
-  m.mutate("init_accuracy_boost_cmb", &init_accuracy_boost_cmb,
-     py::arg("integration_accuracy_gk")=1.0, py::arg("integration_accuracy_ks")=1.0,
-     py::arg("integration_accuracy_kk")=1.0);
-  m.mutate("init_probes_cmb", &init_probes_cmb,
-           py::arg("possible_probes"));
-  m.mutate("init_cmb_kk_zmax", &init_cmb_kk_zmax, py::arg("zmax"));
-  m.def("get_cmb_kk_zmax", &get_cmb_kk_zmax);
-  m.mutate("init_cmb_cross_correlation", &set_cmb_filters,
-    py::kw_only(),
-    py::arg("lmin"), py::arg("lmax"), py::arg("fwhm")=0.0,
-    py::arg("pixel_window")=py::none(),
-    "Set cross-correlation multipole cuts, beam FWHM [arcmin] and optional "
-    "pixel window indexed by integer multipole. None uses no pixel smoothing.");
-
-  m.def("C_gk_tomo_limber", [](double l, int ni) {
-    cmb_galaxy();
-    standalone::bin(ni, redshift.clustering_nbin);
-    cmb_multipole(l);
-    return C_gk_tomo_limber_cpp(l, ni);
-  }, py::arg("l"), py::arg("ni"), "Galaxy-CMB convergence angular power.");
-  m.def("C_gk_tomo_limber", [](py::object l) {
-    cmb_galaxy();
-    return C_gk_tomo_limber_cpp(cmb_multipoles(l));
-  }, py::arg("l"), "Galaxy-CMB convergence angular power [ell, lens bin].");
-  m.def("C_ks_tomo_limber", [](double l, int ni) {
-    cmb_shear();
-    standalone::bin(ni, redshift.shear_nbin);
-    cmb_multipole(l);
-    return C_ks_tomo_limber_cpp(l, ni);
-  }, py::arg("l"), py::arg("ni"), "CMB convergence-shear angular power.");
-  m.def("C_ks_tomo_limber", [](py::object l) {
-    cmb_shear();
-    return C_ks_tomo_limber_cpp(cmb_multipoles(l));
-  }, py::arg("l"), "CMB convergence-shear angular power [ell, source bin].");
-  m.def("C_kk_limber", [](double l) {
-    cmb_projection();
-    standalone::active_power_redshift(cmb.kk_zmax);
-    cmb_multipole(l);
-    return C_kk_limber_cpp(l);
-  }, py::arg("l"), "CMB convergence angular auto-power.");
-  m.def("C_kk_limber", [](py::object l) {
-    cmb_projection();
-    standalone::active_power_redshift(cmb.kk_zmax);
-    return C_kk_limber_cpp(cmb_multipoles(l));
-  }, py::arg("l"));
-  // Keep the same direct-to-interpolated transition as the measured
-  // convergence bandpowers. C_kk_limber remains the direct quadrature.
-  m.def("C_kk_limber_table", [](py::object l) {
-    cmb_projection();
-    standalone::active_power_redshift(cmb.kk_zmax);
-    const auto ell = cmb_multipoles(l);
-    if (ell.max() > Ntable.LMAX) {
-      throw py::value_error("Requested multipole exceeds the configured table");
-    }
-    py::array_t<double> result(ell.n_elem);
-    double* power = result.mutable_data();
-    for (arma::uword i = 0; i < ell.n_elem; ++i) {
-      const double x = ell(i);
-      power[i] = x <= Ntable.LMIN_tab ? C_kk_limber_nointerp(x, 0) : C_kk_limber(x);
-    }
-    return result;
-  }, py::arg("l"), "CMB convergence auto-power using the likelihood interpolation.");
-  m.def("w_gk_tomo", []() {
-    cmb_galaxy();
-    check_cmb_filter();
-    arma::mat result(Ntable.Ntheta, redshift.clustering_nbin);
-    for (int lens = 0; lens < redshift.clustering_nbin; ++lens) {
-      for (int bin = 0; bin < Ntable.Ntheta; ++bin) {
-        result(bin, lens) = w_gk_tomo(bin, lens, 1);
-      }
-    }
-    return result;
-  }, "Binned galaxy-CMB convergence correlation [theta, lens bin].");
-  m.def("w_ks_tomo", []() {
-    cmb_shear(true);
-    return w_ks_tomo_cpp();
-  }, "Binned CMB convergence-shear correlation [theta, source bin].");
-  m.def("dlnC_ks_dlnk_tomo_limber", [](double k, double l, int ni) {
-    cmb_shear();
-    standalone::positive(k, "k [h/Mpc]");
-    cmb_multipole(l);
-    standalone::bin(ni, redshift.shear_nbin);
-    return dlnC_ks_dlnk_tomo_limber_cpp(k, l, ni);
-  }, py::arg("k"), py::arg("l"), py::arg("ni"));
-  m.def("dlnC_ks_dlnk_tomo_limber", [](py::object k, py::object l) {
-    cmb_shear();
-    return dlnC_ks_dlnk_tomo_limber_cpp(positive_column(k, "k [h/Mpc]"), cmb_multipoles(l));
-  }, py::arg("k"), py::arg("l"));
-  m.def("rf_C_ks_tomo_limber", [](double k, double l, int ni) {
-    cmb_shear();
-    standalone::positive(k, "k [h/Mpc]");
-    cmb_multipole(l);
-    standalone::bin(ni, redshift.shear_nbin);
-    return RF_C_ks_tomo_limber_cpp(k, l, ni);
-  }, py::arg("k"), py::arg("l"), py::arg("ni"));
-  m.def("rf_C_ks_tomo_limber", [](py::object k, py::object l) {
-    cmb_shear();
-    return RF_C_ks_tomo_limber_cpp(positive_column(k, "k [h/Mpc]"), cmb_multipoles(l));
-  }, py::arg("k"), py::arg("l"));
-  m.def("dlnw_ks_dlnk_tomo", [](double k) {
-    cmb_shear(true);
-    standalone::positive(k, "k [h/Mpc]");
-    return dlnw_ks_dlnk_tomo_cpp(k);
-  }, py::arg("k"));
-  m.def("dlnw_ks_dlnk_tomo", [](py::object k) {
-    cmb_shear(true);
-    return dlnw_ks_dlnk_tomo_cpp(positive_column(k, "k [h/Mpc]"));
-  }, py::arg("k"));
-  m.def("rf_w_ks_tomo", [](double k, int nt, int ni) {
-    cmb_shear(true);
-    standalone::positive(k, "k [h/Mpc]");
-    standalone::bin(nt, Ntable.Ntheta);
-    standalone::bin(ni, redshift.shear_nbin);
-    return RF_w_ks_tomo_cpp(k, nt, ni);
-  }, py::arg("k"), py::arg("nt"), py::arg("ni"));
-  m.def("rf_w_ks_tomo", [](py::object k) {
-    cmb_shear(true);
-    return RF_w_ks_tomo_cpp(positive_column(k, "k [h/Mpc]"));
-  }, py::arg("k"));
-
   // Cluster configuration and array-valued selection functions.
   m.mutate("reset_cluster", &reset_cluster_struct, "Reset cluster model and caches.");
   m.mutate("init_accuracy_boost_cluster", &init_accuracy_boost_cluster,

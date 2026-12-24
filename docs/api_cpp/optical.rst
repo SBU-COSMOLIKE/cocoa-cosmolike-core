@@ -31,11 +31,8 @@ Model setup and data vectors
    cosmolike/generic_interface.cpp
    cosmolike/generic_interface.hpp
    cosmolike/interactive_failure.hpp
-   cosmolike/standalone_checks.hpp
-   cosmolike/standalone_inputs.hpp
-   cosmolike/standalone_physics_bindings.hpp
-   cosmolike/standalone_survey_bindings.hpp
-   cosmolike/standalone_threads.hpp
+   cosmolike/standalone/bindings_standalone.hpp
+   cosmolike/standalone/checks_standalone.hpp
 
 Three-dimensional and angular spectra
 -------------------------------------

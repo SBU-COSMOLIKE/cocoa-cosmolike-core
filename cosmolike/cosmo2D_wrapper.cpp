@@ -1,6 +1,6 @@
 #include "cosmolike/cosmo2D_wrapper.hpp"
 #include "cosmolike/interactive_failure.hpp"
-#include "cosmolike/standalone_checks.hpp"
+#include "cosmolike/standalone/checks_standalone.hpp"
 #include "cosmolike/nonlimber/cosmo2D_nonlimber.h"
 #include "cosmolike/generic_interface.hpp"
 

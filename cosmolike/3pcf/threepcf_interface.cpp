@@ -15,9 +15,7 @@
 #include "threepcf_interface.hpp"
 #include "cosmolike/basics.h"
 #include "cosmolike/cosmo2D_wrapper.hpp"
-#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
-#include "cosmolike/standalone_checks.hpp"
-#endif
+#include "cosmolike/standalone/checks_standalone.hpp"
 #include "physics_interface.hpp"
 #include <map>
 #include "threepcf_wrapper.hpp"
@@ -32,7 +30,6 @@ extern "C" void openblas_set_num_threads(
   int nthreads // BLAS worker count; this module always requests one
 );
 
-#include "cosmolike/standalone_threads.hpp"
 
 namespace py = pybind11;
 namespace cosmolike_interface {

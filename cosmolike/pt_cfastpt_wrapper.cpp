@@ -16,10 +16,9 @@
 #include "cosmolike/pt_cfastpt_wrapper.hpp"
 #include "cosmolike/interactive_failure.hpp"
 #include "cosmolike/structs.h"
-#include "cosmolike/standalone_inputs.hpp"
-#include "cosmolike/standalone_checks.hpp"
+#include "cosmolike/standalone/bindings_standalone.hpp"
+#include "cosmolike/standalone/checks_standalone.hpp"
 
-#include "cosmolike/standalone_threads.hpp"
 
 namespace py = pybind11;
 namespace cosmolike_interface
