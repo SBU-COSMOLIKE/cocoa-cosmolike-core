@@ -73,6 +73,17 @@ static void capture_fpt_baseline()
   }
 }
 
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+void validate_default_fpt_boost(const double accuracy_boost)
+{
+  const double baseline = baseline_epoch == ntable_reset_epoch
+    ? fpt_boost_base : Ntable.FPT_internal_accuracy_boost;
+  validate_fpt_grid(baseline*accuracy_boost,
+                    static_cast<int>(accuracy_boost-1.0),
+                    Ntable.FPT_refinement);
+}
+#endif
+
 // ---------------------------------------------------------------------------
 // Set the C-FAST-PT internal (convolution) grid as a fraction of the output
 // table: Ntable.FPT_internal_accuracy_boost = internal_boost.

@@ -160,6 +160,8 @@ void set_accuracy(
                             Ntable.FPT_refinement)) {
       throw py::value_error("Invalid internal FAST-PT resolution");
     }
+  } else {
+    ci::validate_default_fpt_boost(boost);
   }
   ci::validate_accuracy_boost(boost, level);
   ci::apply_cosmo2D_accuracy_boost(boost, level, ss, gs, gg);

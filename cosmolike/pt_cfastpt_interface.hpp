@@ -22,6 +22,11 @@ void init_fastpt_refinement(
 // True when all internal and padded FFT lengths fit the native grid.
 bool valid_fpt_grid(double fraction, int boost, int refinement);
 
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+// Validate the default fraction before the pip setter changes any grid.
+void validate_default_fpt_boost(double accuracy_boost);
+#endif
+
 // Diagnostic-only grid setter: validate the complete FAST-PT grid and
 // apply its literal fraction and output boost together. Refinement
 // persists until reset or another explicit refinement setting.

@@ -90,6 +90,30 @@ def test_native_fastpt_refinement_rejects_invalid_values():
     cl.raw.init_fastpt_refinement(1)
 
 
+def test_raw_accuracy_boost_rejects_fastpt_grid_before_mutating_other_grids():
+    raw = cl.raw
+    raw.initial_setup()
+    raw.init_fastpt_refinement(16)
+    raw.init_nonlimber_tolerance_ss(0.1)
+    tolerance = raw.get_nonlimber_tolerance_ss()
+
+    with pytest.raises(ValueError, match="Invalid FAST-PT grid"):
+        raw.init_accuracy_boost(accuracy_boost=1024)
+    assert raw.get_nonlimber_tolerance_ss() == tolerance
+
+    # A diagnostic grid replaces the visible fraction, but the next global
+    # boost still uses the fraction captured by the preceding global boost.
+    raw.initial_setup()
+    raw.init_accuracy_boost(accuracy_boost=2)
+    raw.init_cfastpt_diagnostic_grid(0.001, 16, 0)
+    raw.init_nonlimber_tolerance_ss(0.1)
+    tolerance = raw.get_nonlimber_tolerance_ss()
+
+    with pytest.raises(ValueError, match="Invalid FAST-PT grid"):
+        raw.init_accuracy_boost(accuracy_boost=1024)
+    assert raw.get_nonlimber_tolerance_ss() == tolerance
+
+
 def test_shear_controls_validate_read_back_and_reset():
     cl.initialize(1, settings="mcmc")
     assert cl.raw.get_adopt_limber_ss() == 1
