@@ -1105,13 +1105,12 @@ void set_nonlinear_kaiser_GG(const int flag)
 
 // ---------------------------------------------------------------------------
 // The early-exit tolerances the real-space non-Limber C_l use: the settings
-// of init_nonlimber_tolerance (Ntable.NL_tol_gg for w_gg_tomo,
-// Ntable.NL_tol_gs for w_gammat_tomo), divided by 1 + 2 (AB - 1) when the
-// global accuracy boost AB = Ntable.accuracy_boost of init_accuracy_boost
-// exceeds 1: AB = 2 gives a third, AB = 3 a fifth, so a higher boost also
+// in Ntable.NL_tol_gg, NL_tol_gs and NL_tol_ss, divided by
+// 1 + 2 (AB - 1) when the global accuracy boost AB exceeds 1.
+// AB = 2 gives a third, AB = 3 a fifth, so a higher boost also
 // shrinks the switching step the early exit leaves in the model. At
 // AB <= 1 the setting is used as is; a setting of 0 (no early exit) stays
-// 0 at every boost. Both callers key their caches on the value returned
+// 0 at every boost. Callers key their caches on the value returned
 // here; init_accuracy_boost also bumps Ntable.random.
 // ---------------------------------------------------------------------------
 static double nonlimber_tolerance_boosted(const double tolerance)
@@ -1130,6 +1129,11 @@ double nonlimber_tolerance_gg(void)
 double nonlimber_tolerance_gs(void)
 {
   return nonlimber_tolerance_boosted(Ntable.NL_tol_gs);
+}
+
+double nonlimber_tolerance_ss(void)
+{
+  return nonlimber_tolerance_boosted(Ntable.NL_tol_ss);
 }
 
 // The four FPTkaiser templates at the FFTLog wavenumbers of one block

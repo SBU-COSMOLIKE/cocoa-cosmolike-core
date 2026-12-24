@@ -222,6 +222,19 @@ void init_adopt_limber_gg(const int adopt_limber_gg)
   return;
 }
 
+// Shear uses Limber by default. Its downstream caches key on this switch.
+void init_adopt_limber_ss(const int adopt_limber_ss)
+{
+  static constexpr std::string_view fname = "init_adopt_limber_ss"sv;
+  debug("{}: {}", fname, errbegins);
+  if (0 != adopt_limber_ss && 1 != adopt_limber_ss) {
+    critical("{}: invalid adopt_limber_ss = {}", fname, adopt_limber_ss);
+    exit(1);
+  }
+  like.adopt_limber[2] = adopt_limber_ss;
+  debug("{}: {}", fname, errends);
+}
+
 // ---------------------------------------------------------------------------
 // Switch the redshift-space distortion (RSD) term of galaxy clustering,
 // writing the C global include_RSD_GG through set_include_RSD_GG

@@ -100,8 +100,8 @@ arma::Col<double> get_binning_fourier_space()
 // Cosmic shear xi+ and xi- at every angular and tomographic bin, with
 // both bin orderings filled (xi is symmetric in ni <-> nj).
 //
-// Engine: xi_pm_tomo(pm, nt, z1, z2, limber = 1) (full Limber, the only
-// supported option) over the enumerated pairs (Z1(nz), Z2(nz)); the
+// Engine: xi_pm_tomo with like.adopt_limber[2] over the enumerated pairs
+// (Z1(nz), Z2(nz)); non-Limber shear currently exits until implemented. The
 // engine tests pm > 0, so the -1 below selects xi-. Serial loop: the
 // first engine call computes and caches the whole (pair, theta) table.
 //
@@ -131,8 +131,8 @@ py::tuple xi_pm_tomo_cpp()
     for (int i=0; i<Ntable.Ntheta; i++) {
       const int z1 = Z1(nz);
       const int z2 = Z2(nz);
-      xp(i,z1,z2) = xi_pm_tomo(1, i, z1, z2, 1);
-      xm(i,z1,z2) = xi_pm_tomo(-1, i, z1, z2, 1);
+      xp(i,z1,z2) = xi_pm_tomo(1, i, z1, z2, like.adopt_limber[2]);
+      xm(i,z1,z2) = xi_pm_tomo(-1, i, z1, z2, like.adopt_limber[2]);
       xp(i,z2,z1) = xp(i,z1,z2);
       xm(i,z2,z1) = xm(i,z1,z2);
     }

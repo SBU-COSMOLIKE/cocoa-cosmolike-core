@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 // cosmo2D_interface: the setters of the angular projections (cosmo2D.c)
 // ---------------------------------------------------------------------------
-// Multipole grids, the Limber or non-Limber choice of gs and gg, the RSD
+// Multipole grids, the Limber or non-Limber choice of gg, gs and ss, the RSD
 // switch of gg and the cosmo2D step of the accuracy boost.
 // generic_interface.hpp includes this header; the bodies, with full
 // headers, are in cosmo2D_interface.cpp.
@@ -35,6 +35,9 @@ void init_adopt_limber_gs(
 void init_adopt_limber_gg(
     const int adopt_limber_gg
   );
+
+// like.adopt_limber[2]: 1 = Limber (default), 0 = non-Limber shear
+void init_adopt_limber_ss(const int adopt_limber_ss);
 
 // include_RSD_GG (structs.h): 1 = the redshift-space distortion term in
 // galaxy clustering, autos and cross pairs (default); 0 = without it.

@@ -217,6 +217,8 @@ extern int use_lowrank_DD_GG;       // 1 = low-rank non-Limber gg engine
 extern int lowrank_DD_GG_nrank;     // its rank, 1 .. 16 (default 5)
 extern int lowrank_DD_GG_lmax;      // its multipole cap, 32 .. Ntable.LMAX
                                     // (default 150)
+extern int use_lowrank_SS;          // 0 = FKEM (default), 1 = low-rank shear
+extern int lowrank_SS_nrank;        // shear rank, 1 .. 16 (default 8)
 
 extern int use_nonlinear_kaiser_GG; // 1 = one-loop velocity spectra in the
                                     // RSD rows of the non-Limber gg
@@ -245,6 +247,11 @@ int get_use_lowrank_DD_GG(void);
 // Number of separable components used in the low-rank projection,
 // controlling the accuracy and cost. Set by init_lowrank_nonlimber_gg.
 int get_lowrank_DD_GG_nrank(void);
+
+int get_adopt_limber_ss(void);
+int get_use_lowrank_SS(void);
+int get_lowrank_SS_nrank(void);
+void set_lowrank_SS(int flag, int nrank);
 
 // Multipole cap of the FKEM non-Limber calculation (Ntable.LMAX_NOLIMBER).
 // Set independently by init_lmax_nonlimber.
@@ -429,9 +436,10 @@ typedef struct
   // These are the unscaled tolerances; accuracy_boost > 1 reduces them.
   double NL_tol_gg;     // galaxy clustering w(theta)
   double NL_tol_gs;     // galaxy-galaxy lensing gamma_t(theta)
+  double NL_tol_ss;     // cosmic shear xi+/-(theta)
 
   double accuracy_boost; // the global boost of the last init_accuracy_boost
-                         // call (1 = none); above 1 it divides the two
+                         // call (1 = none); above 1 it divides the three
                          // tolerances above (nonlimber_tolerance_* of
                          // nonlimber/cosmo2D_nonlimber.c)
 
@@ -1218,10 +1226,11 @@ typedef struct
                         // [7] shear x tSZ
                         // [9] tSZ auto-correlation
 
-  int adopt_limber[2];  // 1 uses Limber at every multipole
+  int adopt_limber[3];  // 1 uses Limber at every multipole
                         // 0 uses the non-Limber calculation at low l
                         // [0] galaxy clustering (gg)
                         // [1] galaxy-galaxy lensing (gs)
+                        // [2] cosmic shear (ss)
 
   int use_ggl_efficiency_zoverlap; // no core file sets or reads it
 

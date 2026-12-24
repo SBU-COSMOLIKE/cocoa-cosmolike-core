@@ -9,11 +9,12 @@ extern "C" {
 // velocity spectra to the non-Limber RSD rows.
 void set_nonlinear_kaiser_GG(const int flag);
 
-// the early-exit tolerances w_gg_tomo and w_gammat_tomo use: the settings
-// Ntable.NL_tol_gg/gs of init_nonlimber_tolerance, divided by
+// Boosted early-exit tolerances for non-Limber gg, gs and ss. Zero
+// disables early exit; positive values are divided by
 // 1 + 2 (AB - 1) when the global accuracy boost AB > 1
 double nonlimber_tolerance_gg(void);
 double nonlimber_tolerance_gs(void);
+double nonlimber_tolerance_ss(void);
 void C_gg_cross_tomo_ells(
     const double* ells,  // band centers (length nell)
     const int nell,      // number of band centers

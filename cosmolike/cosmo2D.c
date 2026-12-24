@@ -1113,7 +1113,8 @@ void legendre_sums_xipm(
 //     NSIZE = tomo.shear_Npowerspectra;
 //   - C_l and the Legendre sums: cosmology.random,
 //     nuisance.random_photoz_shear, nuisance.random_ia,
-//     redshift.random_shear, Ntable.random, NSIZE and include_halo_IA.
+//     redshift.random_shear, Ntable.random, NSIZE, include_halo_IA,
+//     limber, low-rank shear choice and rank, and non-Limber tolerance.
 //
 // Parameters:
 //   pm     - 1 for xi_+, 0 for xi_-
@@ -1133,6 +1134,11 @@ double xi_pm_tomo(
     const int limber  // 1 = Limber (required), 0 = not implemented
   )
 {
+  if (1 != limber) {
+    log_fatal("xi_pm_tomo: non-Limber cosmic shear (adopt_limber_ss = 0) "
+              "is not implemented yet");
+    exit(1);
+  }
   require_unwindowed_spectrum(__func__);
   const long long shear_pairs =
     (long long)redshift.shear_nbin *
@@ -1148,6 +1154,10 @@ double xi_pm_tomo(
   static double* lnell = NULL;
   static uint64_t cache[MAX_SIZE_ARRAYS];
   static int cached_hm[4] = {-1, -1, -1, -1};
+  static int cache_limber = -1;
+  static int cache_lowrank_ss = -1;
+  static int cache_lowrank_ss_nrank = -1;
+  static double cache_tol_ss = -1.0;
 
   if (0 == Ntable.Ntheta) {
     log_fatal("Ntable.Ntheta not initialized");
@@ -1387,6 +1397,10 @@ double xi_pm_tomo(
       fdiff2(cache[4], Ntable.random) ||
       cache[5] != (uint64_t) NSIZE ||
       fdiff2(cache[6], (uint64_t) include_halo_IA) ||
+      cache_limber != limber ||
+      cache_lowrank_ss != get_use_lowrank_SS() ||
+      cache_lowrank_ss_nrank != get_lowrank_SS_nrank() ||
+      cache_tol_ss != nonlimber_tolerance_ss() ||
       0 != memcmp(cached_hm, like.halo_model, sizeof cached_hm))
   {
     const int lmin = 1;
@@ -1404,17 +1418,11 @@ double xi_pm_tomo(
     
     // C_l at every integer l: the batch quadrature below LMIN_tab, the
     // interpolation table from there to Ntable.LMAX
-    if (1 == limber) {
-      C_ss_tomo_limber_nointerp_batch(lmin, Ntable.LMIN_tab, NSIZE, Cl);
-      #pragma omp parallel for schedule(static)
-      for (int nz = 0; nz < NSIZE; nz++) {
-        C_ss_tomo_limber_fill(nz, Ntable.LMIN_tab, Ntable.LMAX,
-                              lnell, Cl[0][nz], Cl[1][nz]);
-      }
-    }
-    else {
-      log_fatal("NonLimber not implemented");
-      exit(1);
+    C_ss_tomo_limber_nointerp_batch(lmin, Ntable.LMIN_tab, NSIZE, Cl);
+    #pragma omp parallel for schedule(static)
+    for (int nz = 0; nz < NSIZE; nz++) {
+      C_ss_tomo_limber_fill(nz, Ntable.LMIN_tab, Ntable.LMAX,
+                            lnell, Cl[0][nz], Cl[1][nz]);
     }
 
     // the Hankel sums of every pair and theta bin, then the cache keys
@@ -1427,6 +1435,10 @@ double xi_pm_tomo(
     cache[4] = Ntable.random;
     cache[5] = (uint64_t) NSIZE;
     cache[6] = (uint64_t) include_halo_IA;
+    cache_limber = limber;
+    cache_lowrank_ss = get_use_lowrank_SS();
+    cache_lowrank_ss_nrank = get_lowrank_SS_nrank();
+    cache_tol_ss = nonlimber_tolerance_ss();
     memcpy(cached_hm, like.halo_model, sizeof cached_hm);
   }
 

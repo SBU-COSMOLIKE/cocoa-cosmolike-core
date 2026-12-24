@@ -320,6 +320,24 @@ void init_nonlimber_tolerance(
   return;
 }
 
+// Set the shear early-exit tolerance without changing the gg/gs settings.
+void init_nonlimber_tolerance_ss(const double ss_tol)
+{
+  static constexpr std::string_view fname = "init_nonlimber_tolerance_ss"sv;
+  debug("{}: {}", fname, errbegins);
+  if (!std::isfinite(ss_tol) || ss_tol < 0.0) {
+    critical("{}: invalid ss_tol = {} (finite and >= 0)", fname, ss_tol);
+    exit(1);
+  }
+  Ntable.NL_tol_ss = ss_tol;
+  debug("{}: {}", fname, errends);
+}
+
+double get_nonlimber_tolerance_ss()
+{
+  return nonlimber_tolerance_ss();
+}
+
 // ---------------------------------------------------------------------------
 // Return the early-exit tolerances in use by the real-space galaxy C_l:
 // the settings of init_nonlimber_tolerance after the accuracy-boost
@@ -395,6 +413,24 @@ void init_lowrank_nonlimber_gg(
   set_lowrank_DD_GG(flag, nrank, lmax);
   debug("{}: {}", fname, errends);
   return;
+}
+
+// Select FKEM or SVD shear at the shared non-Limber multipole cap.
+void init_lowrank_nonlimber_ss(const int flag, const int nrank)
+{
+  static constexpr std::string_view fname = "init_lowrank_nonlimber_ss"sv;
+  debug("{}: {}", fname, errbegins);
+  if ((0 != flag && 1 != flag) || nrank < 1 || nrank > 16) {
+    critical("{}: invalid flag = {} or nrank = {} (1..16)",
+             fname, flag, nrank);
+    exit(1);
+  }
+  if (get_use_lowrank_SS() == flag && get_lowrank_SS_nrank() == nrank) {
+    debug("{}: {}", fname, errends);
+    return;
+  }
+  set_lowrank_SS(flag, nrank);
+  debug("{}: {}", fname, errends);
 }
 
 } // namespace cosmolike_interface

@@ -42,6 +42,12 @@ void init_nonlimber_tolerance(
 // the effective galaxy (gg, gs) tolerances after the boost division
 std::tuple<double, double> get_nonlimber_tolerance();
 
+// Shear early-exit tolerance: finite and >= 0; 0 disables early exit.
+void init_nonlimber_tolerance_ss(const double ss_tol);
+
+// Effective shear tolerance after the global accuracy boost.
+double get_nonlimber_tolerance_ss();
+
 // low-rank non-Limber gg (cosmo2D_nonlimber_svd.c set_lowrank_DD_GG):
 // flag 0 = FKEM (default, bit-identical), 1 = low-rank DD; nrank = SVD
 // ranks kept per lens bin (1..16); lmax = the path's own non-Limber cap
@@ -50,5 +56,8 @@ void init_lowrank_nonlimber_gg(
     const int nrank, // maximum retained low-rank terms
     const int lmax   // last multipole in the selected range
   );
+
+// Non-Limber shear: 0 = FKEM (default), 1 = SVD; 1 <= nrank <= 16.
+void init_lowrank_nonlimber_ss(const int flag, const int nrank);
 
 } // namespace cosmolike_interface

@@ -1322,6 +1322,7 @@ double** dlnxi_dlnk_pm_tomo_nointerp(
                        Glpm[0], Glpm[1], cx[0], cx[1], ans[0], ans[1]);
     // warm xi_pm_tomo's cached tables single-threaded (one call builds
     // both xi+ and xi-); the parallel loop below then only reads them
+    // The response normalization stays Limber even when shear is non-Limber.
     (void) xi_pm_tomo(0, 0, Z1(0), Z2(0), 1);
 
     // the normalization, threaded over (xi component, pair, angular bin):
@@ -1341,6 +1342,7 @@ double** dlnxi_dlnk_pm_tomo_nointerp(
           // never blows up where the signal vanishes
           const double dxipmdlnk = ans[p][flat_idx];
           if (fabs(ans[p][flat_idx])>SCUTS_MIN_SIGNAL_ABS) {
+            // Match the Limber response numerator above.
             const double xipm = xi_pm_tomo(1 - p, i, Z1(nz), Z2(nz), 1);
             ans[p][flat_idx] = (fabs(xipm) > SCUTS_MIN_SIGNAL_ABS) ?
                         dxipmdlnk/xipm : 0.0;
