@@ -82,8 +82,10 @@ description: >-
    explicit; the test must not rewrite YAMLs. Check bitwise equality when
    expected and determinism across calls and threads.
 2. Fisher convergence starts at the actual ordinary MCMC settings (native
-   and CAMB), with the ordinary non-Limber cap. Disable both non-Limber
-   early exits for every five-point derivative, including the baseline.
+   and CAMB), with the ordinary non-Limber cap. For every five-point
+   derivative, including the baseline, disable all active real-space
+   non-Limber early exits. Set the gg and gs tolerances to zero, and
+   also the ss tolerance when `adopt_limber_ss: 0`.
    Build the full baseline once. Use a short global High/Higher/Highest
    ladder with the approximate FoM formula and selected refined columns only.
    The local-multiplier runtime search is for ordinary inference. When ordinary
@@ -171,9 +173,10 @@ description: >-
     the code derives at runtime (copies, merges, temporary yamls) — and check
     each against the current standard: `halofit_version: mead2020`, `nnu` and
     `standard_neutrino_neff` 3.046, each example's pinned CAMB set, MCMC
-    accuracy for route comparisons, Fisher settings only for derivatives, the
-    non-Limber early exit off in derivatives. Check twice: once in the files
-    (grep the keys in every configuration read) and once in the settings the
+    accuracy for route comparisons, Fisher settings only for derivatives,
+    and all active non-Limber early exits off in derivatives (rule 2).
+    Check twice, once in the files (grep the keys in every configuration
+    read) and once in the settings the
     run itself records (its `numerical_settings` output from a short first
     stage, or a dry run). A run whose configurations were not checked is not
     started, and results from a configuration that fails the check are not
