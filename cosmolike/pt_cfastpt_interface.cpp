@@ -74,6 +74,29 @@ static void capture_fpt_baseline()
 }
 
 #ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+// ---------------------------------------------------------------------------
+// Check the FAST-PT grid that set_accuracy (module_standalone.cpp) will
+// apply when the caller gives no internal boost. set_accuracy calls it
+// before any of its eight grid updates, so a rejected boost changes
+// nothing. Survey projects do not compile it.
+//
+// The fraction checked is the internal boost saved for this setup since
+// the last reset, or the current Ntable.FPT_internal_accuracy_boost if
+// none is saved yet. A temporary diagnostic grid does not replace a
+// saved value.
+//
+// Side effects: none. It reads the saved fraction and
+// Ntable.FPT_refinement; it saves no baseline, changes no table and
+// invalidates no cache.
+//
+// Validation: validate_fpt_grid with fraction = saved x accuracy_boost and
+// boost = (int)(accuracy_boost - 1); else fail_interactive (ValueError in
+// the pip module). The binding has already checked that accuracy_boost is
+// finite and in [1, 1024].
+//
+// Parameters:
+//   accuracy_boost - global accuracy boost passed to set_accuracy
+// ---------------------------------------------------------------------------
 void validate_default_fpt_boost(const double accuracy_boost)
 {
   const double baseline = baseline_epoch == ntable_reset_epoch
