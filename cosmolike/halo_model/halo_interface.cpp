@@ -1,3 +1,4 @@
+#include "cosmolike/interactive_failure.hpp"
 #include "cosmolike/basics_interface.hpp"
 #include "cosmolike/halo_model/halo_interface.hpp"
 #include "cosmolike/structs.h"
@@ -31,8 +32,7 @@ void init_ntable_halo_ia_lmax(const int halo_ia_lmax) {
   static constexpr std::string_view fname = "init_ntable_halo_ia_lmax"sv;
   debug("{}: {}", fname, errbegins);
   if (2 != halo_ia_lmax && 4 != halo_ia_lmax && 6 != halo_ia_lmax) {
-    critical("{}: halo_ia_lmax = {} (allowed: 2, 4, 6)", fname, halo_ia_lmax);
-    exit(1);
+    fail_interactive("{}: halo_ia_lmax = {} (allowed: 2, 4, 6)", fname, halo_ia_lmax);
   }
   Ntable.halo_ia_lmax = halo_ia_lmax;
   // A new stamp invalidates tables keyed by Ntable.random.
@@ -66,8 +66,7 @@ void init_ntable_halo_ia_lmax(const int halo_ia_lmax) {
 void apply_halo_accuracy_boost(const double accuracy_boost)
 {
   if (!std::isfinite(accuracy_boost) || accuracy_boost <= 0.0) {
-    critical("Invalid accuracy boost {}", accuracy_boost);
-    exit(1);
+    fail_interactive("Invalid accuracy boost {}", accuracy_boost);
   }
 
   // A setup captures these sizes once, before scaling any of them: the

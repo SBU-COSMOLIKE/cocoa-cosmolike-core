@@ -1,4 +1,5 @@
 #include "cosmolike/basics_interface.hpp"
+#include "cosmolike/interactive_failure.hpp"
 #include "cosmolike/redshift_spline_interface.hpp"
 #include "cosmolike/bias_interface.hpp"
 #include "cosmolike/bias.h"
@@ -141,15 +142,6 @@ static void reload_loaded_redshift_samples()
     if (NULL == hist || 0 == ntomo) {
       continue;
     }
-    const int stored = (0 == sample) ? redshift.shear_zdist_table_nbin
-                                     : redshift.clustering_zdist_table_nbin;
-    if (stored != ntomo) {
-      critical("the stored {} n(z) has {} bins but the sample now has {}: "
-               "load the new n(z) before changing the n(z) selection",
-               (0 == sample) ? "source" : "lens", stored, ntomo);
-      exit(1);
-    }
-
     // --- 2. REBUILD THE LOADER'S INPUT MATRIX FROM THE STORED TABLE ---
 
     // The sample setters expect the n(z) file layout: one row per
@@ -211,17 +203,15 @@ void init_photoz_histogram_akima(
   )
 {
   if (0 != enabled && 1 != enabled) {
-    critical(
+    fail_interactive(
         "photoz_histogram_akima = {}: expected 0 (midpoint) or 1 (Akima)",
         enabled);
-    exit(1);
   }
 
   if (3 != preparation_factor && 5 != preparation_factor &&
       7 != preparation_factor) {
-    critical("photoz_histogram_akima_factor = {}: expected 3, 5 or 7",
+    fail_interactive("photoz_histogram_akima_factor = {}: expected 3, 5 or 7",
              preparation_factor);
-    exit(1);
   }
 
   if (Ntable.photoz_histogram_akima == enabled &&
@@ -230,8 +220,7 @@ void init_photoz_histogram_akima(
   }
 
   if (const char* reason = histogram_reload_error(enabled)) {
-    critical("{}", reason);
-    exit(1);
+    fail_interactive("{}", reason);
   }
 
   Ntable.photoz_histogram_akima = enabled;
@@ -275,21 +264,33 @@ void init_photoz_conventions(
   )
 {
   if (interpolation_type < 0) {
-    critical("photoz_interpolation = {}: expected 0 (cspline), 1 (linear) "
+    fail_interactive("photoz_interpolation = {}: expected 0 (cspline), 1 (linear) "
              "or 2+ (steffen)", interpolation_type);
-    exit(1);
   }
 
   if (0 != zmid_convention &&
       1 != zmid_convention) {
-    critical("photoz_zmid = {}: expected 0 (Z_LOW left bin edges) or "
+    fail_interactive("photoz_zmid = {}: expected 0 (Z_LOW left bin edges) or "
              "1 (Z_MID sample points)", zmid_convention);
-    exit(1);
   }
 
   if (Ntable.photoz_interpolation_type == interpolation_type &&
       Ntable.photoz_zmid_convention == zmid_convention) {
     return;
+  }
+
+  for (int sample=0; sample<2; sample++) {
+    const int ntomo = (0 == sample) ? redshift.shear_nbin
+                                    : redshift.clustering_nbin;
+    double** hist = (0 == sample) ? redshift.shear_zdist_table
+                                  : redshift.clustering_zdist_table;
+    const int stored = (0 == sample) ? redshift.shear_zdist_table_nbin
+                                     : redshift.clustering_zdist_table_nbin;
+    if (NULL != hist && 0 != ntomo && stored != ntomo) {
+      fail_interactive("the stored {} n(z) has {} bins but the sample now has {}: "
+                       "load the new n(z) before changing the n(z) selection",
+                       (0 == sample) ? "source" : "lens", stored, ntomo);
+    }
   }
 
   Ntable.photoz_interpolation_type = interpolation_type;
@@ -334,18 +335,16 @@ static void validate_redshift_table(
 {
   if (table.n_rows < 3 || table.n_rows > INT_MAX ||
       table.n_cols < static_cast<arma::uword>(nbins + 1)) {
-    critical("{}: n(z) needs 3..{} rows and at least {} columns",
+    fail_interactive("{}: n(z) needs 3..{} rows and at least {} columns",
              fname, INT_MAX, nbins + 1);
-    exit(1);
   }
 
   const double* z = table.colptr(0);
   for (arma::uword i=0; i<table.n_rows; i++) {
     if (!std::isfinite(z[i]) || z[i] < 0.0 ||
         (i > 0 && z[i] <= z[i-1])) {
-      critical("{}: n(z) row {} has z = {}; z must be finite, >= 0 and "
+      fail_interactive("{}: n(z) row {} has z = {}; z must be finite, >= 0 and "
                "strictly increasing", fname, i, z[i]);
-      exit(1);
     }
   }
   // The default reader reconstructs row positions from only the first z,
@@ -354,11 +353,10 @@ static void validate_redshift_table(
     const std::size_t bad = first_uneven_redshift_row(z, table.n_rows);
     if (bad != table.n_rows) {
       const double dz = (z[table.n_rows-1] - z[0])/(table.n_rows - 1.0);
-      critical("{}: n(z) row {} has z = {}, but evenly spaced rows need "
+      fail_interactive("{}: n(z) row {} has z = {}, but evenly spaced rows need "
                "z = {}. Resample the file on a uniform z grid or set "
                "photoz_histogram_akima: 1",
                fname, bad, z[bad], z[0] + bad*dz);
-      exit(1);
     }
   }
   for (int bin = 0; bin < nbins; bin++) {
@@ -366,15 +364,13 @@ static void validate_redshift_table(
     for (arma::uword i = 0; i < table.n_rows; i++) {
       const double density = table(i, bin + 1);
       if (!std::isfinite(density)) {
-        critical("{}: n(z) bin {} row {} = {} (must be finite)",
+        fail_interactive("{}: n(z) bin {} row {} = {} (must be finite)",
                  fname, bin, i, density);
-        exit(1);
       }
       maximum = std::max(maximum, density);
     }
     if (!(maximum > 0.0)) {
-      critical("{}: n(z) bin {} has no positive support", fname, bin);
-      exit(1);
+      fail_interactive("{}: n(z) bin {} has no positive support", fname, bin);
     }
     arma::uword first = table.n_rows;
     arma::uword last = 0;
@@ -389,9 +385,8 @@ static void validate_redshift_table(
     const double zmin = fname == "set_source_sample"
         ? std::max(z[first], 1.001e-5) : z[first];
     if (!(zmin < z[last])) {
-      critical("{}: n(z) bin {} support [{}, {}] must have positive width",
+      fail_interactive("{}: n(z) bin {} support [{}, {}] must have positive width",
                fname, bin, zmin, z[last]);
-      exit(1);
     }
   }
 }
@@ -415,12 +410,10 @@ static arma::Mat<double> read_nz_sample(
   static constexpr std::string_view fname = "read_nz_sample"sv;
   debug("{}: {}", fname, errbegins);
   if (!(multihisto_file.size() > 0)) [[unlikely]] {
-    critical("{}: empty {} string not supported", fname, "multihisto_file");
-    exit(1);
+    fail_interactive("{}: empty {} string not supported", fname, "multihisto_file");
   }
   if (!(Ntomo > 0) || Ntomo > MAX_SIZE_ARRAYS) [[unlikely]] {
-    critical(unsupported_count, fname, "Ntomo", Ntomo, MAX_SIZE_ARRAYS);
-    exit(1);
+    fail_interactive(unsupported_count, fname, "Ntomo", Ntomo, MAX_SIZE_ARRAYS);
   }
   debug(debugsel, fname, "redshift file:", multihisto_file);
   debug(debugsel, fname, "Ntomo", Ntomo);
@@ -498,12 +491,10 @@ void init_ntomo_powerspectra()
   static constexpr std::string_view fname = "init_ntomo_powerspectra"sv;
   debug("{}: {}", fname, errbegins);
   if (0 == redshift.shear_nbin) [[unlikely]] {
-    critical(missing_initialization, fname, "redshift.shear_nbin");
-    exit(1);
+    fail_interactive(missing_initialization, fname, "redshift.shear_nbin");
   }
   if (0 == redshift.clustering_nbin && (like.probe[1] || like.probe[2])) {
-    critical(missing_initialization, fname, "redshift.clustering_nbin");
-    exit(1);
+    fail_interactive(missing_initialization, fname, "redshift.clustering_nbin");
   }
   tomo.shear_Npowerspectra =
       redshift.shear_nbin * (redshift.shear_nbin + 1) / 2;
@@ -612,8 +603,7 @@ void init_redshift_distributions_from_files(
   if (0 != lens_ntomo) {
     init_lens_sample(lens_multihisto_file, lens_ntomo);
   } else if (0 != redshift.clustering_nbin) {
-    critical("Call initial_setup before removing an existing lens sample");
-    exit(1);
+    fail_interactive("Call initial_setup before removing an existing lens sample");
   }
   init_source_sample(source_multihisto_file, source_ntomo);
   init_ntomo_powerspectra();
@@ -650,14 +640,12 @@ void init_ggl_exclude(arma::Col<int> ggl_exclude)
 
   // Validation: the C side counts entries in an int and needs pairs.
   if (ggl_exclude.n_elem > INT_MAX) {
-    critical("{}: too many entries in ggl_exclude", fname);
-    exit(1);
+    fail_interactive("{}: too many entries in ggl_exclude", fname);
   }
   const int nsize = static_cast<int>(ggl_exclude.n_elem);
   if (0 != nsize % 2) [[unlikely]] {
-    critical("{}: ggl_exclude length = {} is odd (lens, source pairs "
+    fail_interactive("{}: ggl_exclude length = {} is odd (lens, source pairs "
              "required)", fname, nsize);
-    exit(1);
   }
   for (int i=0; i<nsize; i+=2) {
     const int lens = ggl_exclude(i);
@@ -667,10 +655,9 @@ void init_ggl_exclude(arma::Col<int> ggl_exclude)
         (redshift.clustering_nbin > 0 && lens >= redshift.clustering_nbin) ||
         (redshift.shear_nbin > 0 && source >= redshift.shear_nbin))
         [[unlikely]] {
-      critical("{}: invalid excluded pair ({}, {}) for {} lens and {} "
+      fail_interactive("{}: invalid excluded pair ({}, {}) for {} lens and {} "
                "source bins", fname, lens, source, redshift.clustering_nbin,
                redshift.shear_nbin);
-      exit(1);
     }
   }
 
@@ -683,8 +670,7 @@ void init_ggl_exclude(arma::Col<int> ggl_exclude)
   if (nsize > 0) {
     tomo.ggl_exclude = (int*) malloc(sizeof(int) * nsize);
     if (NULL == tomo.ggl_exclude) {
-      critical("array allocation failed");
-      exit(1);
+      fail_interactive("array allocation failed");
     }
   }
 
@@ -732,17 +718,32 @@ void init_gg_cross_pairs(arma::Col<int> pairs_flat)
   static constexpr std::string_view fname = "init_gg_cross_pairs"sv;
   debug("{}: {}", fname, errbegins);
   if (pairs_flat.n_elem > INT_MAX) {
-    critical("{}: too many pair entries ({})", fname, pairs_flat.n_elem);
-    exit(1);
+    fail_interactive("{}: too many pair entries ({})", fname, pairs_flat.n_elem);
   }
   if (0 != pairs_flat.n_elem % 2) {
-    critical("{}: odd flattened pair list ({} entries)", fname,
+    fail_interactive("{}: odd flattened pair list ({} entries)", fname,
              pairs_flat.n_elem);
-    exit(1);
   }
 
   // split the flat list into the two bin columns set_gg_cross_pairs takes
   const int npairs = static_cast<int>(pairs_flat.n_elem) / 2;
+  if (npairs < 0 || npairs > GG_CROSS_MAX_PAIRS) {
+    fail_interactive("invalid gg cross pair count {} (max {})",
+                     npairs, GG_CROSS_MAX_PAIRS);
+  }
+  if (1 == gg_kwin.active) {
+    fail_interactive("the gg cross pairs cannot change while the k window is on "
+                     "(unset_gg_kwindow first)");
+  }
+  for (int n=0; n<npairs; n++) {
+    const int bi = pairs_flat(2*n);
+    const int bj = pairs_flat(2*n + 1);
+    if (bi < 0 || bj <= bi || bj >= redshift.clustering_nbin) {
+      fail_interactive("invalid gg cross pair {}: ({}, {}) with "
+                       "clustering_nbin = {}", n, bi, bj,
+                       redshift.clustering_nbin);
+    }
+  }
   arma::Col<int> bin_i(npairs);
   arma::Col<int> bin_j(npairs);
   for (int n=0; n<npairs; n++) {
@@ -769,8 +770,7 @@ void set_lens_sample_size(const int Ntomo)
 {
   static constexpr std::string_view fname = "set_lens_sample_size"sv;
   if (!(Ntomo > 0) || Ntomo > MAX_SIZE_ARRAYS) [[unlikely]] {
-    critical(unsupported_count,fname,"Ntomo",Ntomo,MAX_SIZE_ARRAYS);
-    exit(1);
+    fail_interactive(unsupported_count,fname,"Ntomo",Ntomo,MAX_SIZE_ARRAYS);
   }
   check_bias_lens_count(like.galaxy_bias_model[GB_B1], Ntomo);
   // photo-z mode flag; no code in cosmolike_core reads it
@@ -821,8 +821,7 @@ void install_lens_sample(const arma::Mat<double>& input_table)
 
   const int Ntomo = redshift.clustering_nbin;
   if (!(Ntomo > 0) || Ntomo > MAX_SIZE_ARRAYS) [[unlikely]] {
-    critical(unsupported_count, fname, "Ntomo", Ntomo, MAX_SIZE_ARRAYS);
-    exit(1);
+    fail_interactive(unsupported_count, fname, "Ntomo", Ntomo, MAX_SIZE_ARRAYS);
   }
   validate_redshift_table(input_table, Ntomo, fname);
 
@@ -945,8 +944,7 @@ void set_source_sample_size(const int Ntomo)
 {
   static constexpr std::string_view fname = "set_source_sample_size"sv;
   if (!(Ntomo > 0) || Ntomo > MAX_SIZE_ARRAYS) [[unlikely]] {
-    critical(unsupported_count, fname, "Ntomo", Ntomo,  MAX_SIZE_ARRAYS);
-    exit(1);
+    fail_interactive(unsupported_count, fname, "Ntomo", Ntomo,  MAX_SIZE_ARRAYS);
   }
   // photo-z mode flag; no code in cosmolike_core reads it
   redshift.shear_photoz = 4;
@@ -995,8 +993,7 @@ void install_source_sample(const arma::Mat<double>& input_table)
 
   const int Ntomo = redshift.shear_nbin;
   if (!(Ntomo > 0) || Ntomo > MAX_SIZE_ARRAYS) [[unlikely]] {
-    critical(unsupported_count, fname, "Ntomo", Ntomo, MAX_SIZE_ARRAYS);
-    exit(1);
+    fail_interactive(unsupported_count, fname, "Ntomo", Ntomo, MAX_SIZE_ARRAYS);
   }
   validate_redshift_table(input_table, Ntomo, fname);
 
@@ -1082,11 +1079,10 @@ void install_source_sample(const arma::Mat<double>& input_table)
       critical("{}: {} = {}, {} = {}", fname, "zhisto_min",
           redshift.shear_zdist_zall[RANGE_MIN], "zhisto_max",
           redshift.shear_zdist_zall[RANGE_MAX]);
-      critical("{}: {} = {}, {} = {}", fname, "shear_zdist_zmin[0]",
+      fail_interactive("{}: {} = {}, {} = {}", fname, "shear_zdist_zmin[0]",
           redshift.shear_zdist_z[RANGE_MIN][0],
           "shear_zdist_zmax[redshift.shear_nbin-1]",
           redshift.shear_zdist_z[RANGE_MAX][Ntomo-1]);
-      exit(1);
     }
     // bump the key before the warm-up, as set_lens_sample does: the
     // warm-up and the debug prints must see the sample just installed
@@ -1146,23 +1142,23 @@ void set_nuisance_shear_photoz(const vector& photoz_shift_s)
 
   // Validation: one shift per declared source bin.
   if (0 == redshift.shear_nbin) [[unlikely]] {
-    critical(unsupported_option, fname, "shear_Nbin", 0);
-    exit(1);
+    fail_interactive(unsupported_option, fname, "shear_Nbin", 0);
   }
   if (redshift.shear_nbin !=
       static_cast<int>(photoz_shift_s.n_elem)) [[unlikely]] {
-    critical(size_mismatch, fname, incompatible_size, photoz_shift_s.n_elem,
+    fail_interactive(size_mismatch, fname, incompatible_size, photoz_shift_s.n_elem,
              redshift.shear_nbin);
-    exit(1);
+  }
+
+  for (int i=0; i<redshift.shear_nbin; i++) {
+    if (!std::isfinite(photoz_shift_s(i))) [[unlikely]] {
+      fail_interactive(nonfinite_element, fname, i, missing_parameter_hint);
+    }
   }
 
   // Write the shifts that changed (fdiff); a non-finite shift aborts.
   int cache_update = 0;
   for (int i=0; i<redshift.shear_nbin; i++) {
-    if (!std::isfinite(photoz_shift_s(i))) [[unlikely]] {
-      critical(nonfinite_element, fname, i, missing_parameter_hint);
-      exit(1);
-    }
     if (fdiff(nuisance.photoz[PHOTOZ_SOURCE][PHOTOZ_SHIFT][i],
         photoz_shift_s(i))) {
       cache_update = 1;
@@ -1200,22 +1196,22 @@ void set_nuisance_clustering_photoz(const vector& photoz_shift_l)
   static constexpr std::string_view fname = "set_nuisance_clustering_photoz"sv;
   debug("{}: {}", fname, errbegins);
   if (0 == redshift.clustering_nbin) [[unlikely]] {
-    critical(unsupported_option, fname, "clustering_Nbin", 0);
-    exit(1);
+    fail_interactive(unsupported_option, fname, "clustering_Nbin", 0);
   }
   if (redshift.clustering_nbin !=
       static_cast<int>(photoz_shift_l.n_elem)) [[unlikely]] {
-    critical(size_mismatch, fname, incompatible_size, photoz_shift_l.n_elem,
+    fail_interactive(size_mismatch, fname, incompatible_size, photoz_shift_l.n_elem,
              redshift.clustering_nbin);
-    exit(1);
+  }
+
+  for (int i=0; i<redshift.clustering_nbin; i++) {
+    if (!std::isfinite(photoz_shift_l(i))) [[unlikely]] {
+      fail_interactive(nonfinite_element, fname, i, missing_parameter_hint);
+    }
   }
 
   int cache_update = 0;
   for (int i=0; i<redshift.clustering_nbin; i++) {
-    if (!std::isfinite(photoz_shift_l(i))) [[unlikely]] {
-      critical(nonfinite_element, fname, i, missing_parameter_hint);
-      exit(1);
-    }
     if (fdiff(nuisance.photoz[PHOTOZ_LENS][PHOTOZ_SHIFT][i],
         photoz_shift_l(i))) {
       cache_update = 1;
@@ -1262,14 +1258,12 @@ void set_nuisance_clustering_photoz_stretch(const vector& photoz_stretch_l)
   debug("{}: {}", fname, errbegins);
 
   if (0 == redshift.clustering_nbin) [[unlikely]] {
-    critical(unsupported_option, fname, "clustering_Nbin", 0);
-    exit(1);
+    fail_interactive(unsupported_option, fname, "clustering_Nbin", 0);
   }
   if (redshift.clustering_nbin !=
       static_cast<int>(photoz_stretch_l.n_elem)) [[unlikely]] {
-    critical(size_mismatch, fname, incompatible_size, photoz_stretch_l.n_elem,
+    fail_interactive(size_mismatch, fname, incompatible_size, photoz_stretch_l.n_elem,
              redshift.clustering_nbin);
-    exit(1);
   }
 
   // Validate all bins before writing any of them. Otherwise a rejected
@@ -1319,7 +1313,7 @@ void set_nuisance_clustering_photoz_stretch(const vector& photoz_stretch_l)
 // Validation: every node count in [4, INT_MAX] (checked_grid_nodes),
 // else critical() + exit(1).
 // ---------------------------------------------------------------------------
-static void set_n_a(const double accuracy_boost)
+static int compute_n_a(const double accuracy_boost, const int refinement)
 {
   static uint64_t seen_epoch = 0;
   static int n_a_base = 0;
@@ -1330,13 +1324,13 @@ static void set_n_a(const double accuracy_boost)
   if (accuracy_boost > 1.0) {
     const int m = static_cast<int>(
       std::fmin(std::pow(2.0, std::ceil(std::log2(accuracy_boost))), 16.0));
-    Ntable.N_a = checked_grid_nodes(
-        (n_a_base - 1.0)*m*Ntable.N_a_refinement + 1.0, 4);
+    return checked_grid_nodes(
+        (n_a_base - 1.0)*m*refinement + 1.0, 4);
   }
   else {
     const int n = checked_grid_nodes(n_a_base*accuracy_boost, 4);
-    Ntable.N_a = checked_grid_nodes(
-        (n - 1.0)*Ntable.N_a_refinement + 1.0, 4);
+    return checked_grid_nodes(
+        (n - 1.0)*refinement + 1.0, 4);
   }
 }
 
@@ -1374,12 +1368,12 @@ void init_lensing_efficiency_refinement(const int refinement)
       "init_lensing_efficiency_refinement"sv;
   debug("{}: {}", fname, errbegins);
   if (refinement < 1 || refinement > 16) {
-    critical("{}: refinement = {} must be an integer in [1, 16]",
+    fail_interactive("{}: refinement = {} must be an integer in [1, 16]",
              fname, refinement);
-    exit(1);
   }
+  const int n_a = compute_n_a(Ntable.accuracy_boost, refinement);
   Ntable.N_a_refinement = refinement;
-  set_n_a(Ntable.accuracy_boost);
+  Ntable.N_a = n_a;
   debug("{}: N_a = {}", fname, Ntable.N_a);
   Ntable.random = RandomNumber::get_instance().get(); // update cache
   debug("{}: {}", fname, errends);
@@ -1415,11 +1409,10 @@ void init_lensing_efficiency_refinement(const int refinement)
 void apply_redshift_spline_accuracy_boost(const double accuracy_boost)
 {
   if (!std::isfinite(accuracy_boost) || accuracy_boost <= 0.0) {
-    critical("Invalid accuracy boost {}", accuracy_boost);
-    exit(1);
+    fail_interactive("Invalid accuracy boost {}", accuracy_boost);
   }
 
-  set_n_a(accuracy_boost);
+  Ntable.N_a = compute_n_a(accuracy_boost, Ntable.N_a_refinement);
 
   // the fine-sampling factor of this setup, captured once before scaling
   static uint64_t seen_epoch = 0;

@@ -1,3 +1,4 @@
+#include "cosmolike/interactive_failure.hpp"
 #include "cosmolike/basics_interface.hpp"
 #include "cosmolike/baryons_interface.hpp"
 #include "cosmolike/generic_interface.hpp"
@@ -42,8 +43,7 @@ int BaryonScenario::nscenarios() const
 {
   static constexpr std::string_view fn = "BaryonScenario::nscenarios";
   if (!this->is_scenarios_set_) [[unlikely]] {
-    spdlog::critical("{}: {} not set",fn,"Baryon Scenarios");
-    exit(1);
+    fail_interactive("{}: {} not set",fn,"Baryon Scenarios");
   }
   return this->nscenarios_;
 }
@@ -71,8 +71,7 @@ bool BaryonScenario::is_scenarios_set() const
 void BaryonScenario::set_pcs(const arma::Mat<double>& eigenvectors)
 {
   if (eigenvectors.is_empty() || !eigenvectors.is_finite()) {
-    critical("BaryonScenario::set_pcs: PCs must be nonempty and finite");
-    exit(1);
+    fail_interactive("BaryonScenario::set_pcs: PCs must be nonempty and finite");
   }
   const IP& survey = IP::get_instance();
   if (survey.get_ndata_sqzd() > 0 &&
@@ -110,8 +109,7 @@ std::string BaryonScenario::get_scenario(const int i) const
 {
   static constexpr std::string_view fn = "BaryonScenario::get_scenario";
   if (!this->is_scenarios_set_) [[unlikely]] {
-    spdlog::critical("{}: {} not set", fn, "Baryon Scenarios");
-    exit(1);
+    fail_interactive("{}: {} not set", fn, "Baryon Scenarios");
   }
   return this->scenarios_.at(i);
 }
@@ -121,8 +119,7 @@ arma::Mat<double> BaryonScenario::get_pcs() const
 {
   static constexpr std::string_view fn = "BaryonScenario::get_pcs";
   if (!this->is_pcs_set_) [[unlikely]] {
-    spdlog::critical("{}: {} not set",fn,"PC eigenvectors");
-    exit(1);
+    fail_interactive("{}: {} not set",fn,"PC eigenvectors");
   }
   return this->eigenvectors_;
 }
@@ -135,8 +132,7 @@ double BaryonScenario::get_pcs(
 {
   static constexpr std::string_view fn = "BaryonScenario::get_pcs";
   if (!this->is_pcs_set_) [[unlikely]] {
-    spdlog::critical("{}: {} not set",fn,"PC eigenvectors");
-    exit(1);
+    fail_interactive("{}: {} not set",fn,"PC eigenvectors");
   }
   return this->eigenvectors_(row, col);
 }
@@ -146,8 +142,7 @@ std::string BaryonScenario::get_allsims_file() const
 {
   static constexpr std::string_view fn = "BaryonScenario::get_allsims_file";
   if (!this->is_allsims_file_set_) [[unlikely]] {
-    spdlog::critical("{}: {} not set", fn, "all sims HDF5 file");
-    exit(1);
+    fail_interactive("{}: {} not set", fn, "all sims HDF5 file");
   }
   return this->allsims_file_;
 }
@@ -211,8 +206,7 @@ std::tuple<std::string,int> get_baryon_sim_name_and_tag(
     if (interactive) {
       throw std::invalid_argument("Expected one simulation name and optional integer tag");
     }
-    critical("{}: Scenario {} not supported (too many dashes)", fname, sim);
-    exit(1);
+    fail_interactive("{}: Scenario {} not supported (too many dashes)", fname, sim);
   }
 
   // Split at the last "-": the name is the part before it and the tag
@@ -237,8 +231,7 @@ std::tuple<std::string,int> get_baryon_sim_name_and_tag(
       if (interactive) {
         throw std::invalid_argument("Invalid baryon scenario tag");
       }
-      critical("{}: invalid scenario tag in {}", fname, sim);
-      exit(1);
+      fail_interactive("{}: invalid scenario tag in {}", fname, sim);
     }
   }
   else {
@@ -355,8 +348,7 @@ void BaryonScenario::set_scenarios(std::string scenarios)
   lines.reserve(50);
   boost::trim_if(scenarios, boost::is_any_of("/ \t\n"));
   if (scenarios.empty()) [[unlikely]] {
-    critical("{}: invalid string input (empty)", fname);
-    exit(1);
+    fail_interactive("{}: invalid string input (empty)", fname);
   }
 
   debug("{}: Selecting baryon scenarios for PCA", fname);
@@ -370,15 +362,13 @@ void BaryonScenario::set_scenarios(std::string scenarios)
       continue;
     }
     if (nscenarios == INT_MAX) {
-      critical("{}: too many scenarios", fname);
-      exit(1);
+      fail_interactive("{}: too many scenarios", fname);
     }
     const auto [name, tag] = get_baryon_sim_name_and_tag(scenario);
     this->scenarios_[nscenarios++] = name + "-" + std::to_string(tag);
   }
   if (0 == nscenarios) {
-    critical("{}: no scenarios selected", fname);
-    exit(1);
+    fail_interactive("{}: no scenarios selected", fname);
   }
   this->nscenarios_ = nscenarios;
   this->is_scenarios_set_ = true;
@@ -412,8 +402,7 @@ void BaryonScenario::set_scenarios(
   lines.reserve(50);
   boost::trim_if(scenarios, boost::is_any_of("/ \t\n"));
   if (scenarios.empty()) [[unlikely]] {
-    critical("{}: invalid string input (empty)", fname);
-    exit(1);
+    fail_interactive("{}: invalid string input (empty)", fname);
   }
 
   debug("{}: Selecting baryon scenarios for PCA", fname);
@@ -442,8 +431,7 @@ void BaryonScenario::set_scenarios(
         tag = boost::lexical_cast<int>(root.substr(pos+1));
       }
       catch (const boost::bad_lexical_cast&) {
-        critical("{}: invalid scenario range tag in {}", fname, scenario);
-        exit(1);
+        fail_interactive("{}: invalid scenario range tag in {}", fname, scenario);
       }
       tags.push_back(tag);
       root = root.substr(0, pos);
@@ -459,8 +447,7 @@ void BaryonScenario::set_scenarios(
         std::string sim = root + "-" + std::to_string(i);
         const auto [name, tag] = get_baryon_sim_name_and_tag(sim);
         if (nscenarios == INT_MAX) {
-          critical("{}: too many scenarios", fname);
-          exit(1);
+          fail_interactive("{}: too many scenarios", fname);
         }
         this->scenarios_[nscenarios++] = name + "-" + std::to_string(tag);
       }
@@ -468,16 +455,14 @@ void BaryonScenario::set_scenarios(
     else {
       const auto [name, tag] = get_baryon_sim_name_and_tag(scenario);
       if (nscenarios == INT_MAX) {
-        critical("{}: too many scenarios", fname);
-        exit(1);
+        fail_interactive("{}: too many scenarios", fname);
       }
       this->scenarios_[nscenarios++] = name + "-" + std::to_string(tag);
     }
   }
 
   if (0 == nscenarios) {
-    critical("{}: no scenarios selected", fname);
-    exit(1);
+    fail_interactive("{}: no scenarios selected", fname);
   }
   this->nscenarios_ = nscenarios;
   this->is_scenarios_set_ = true;

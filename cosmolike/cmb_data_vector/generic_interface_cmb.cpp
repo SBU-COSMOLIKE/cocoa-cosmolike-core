@@ -1,3 +1,4 @@
+#include "cosmolike/interactive_failure.hpp"
 #include "cosmolike/cmb_data_vector/structs_cmb.h"
 #include "cosmolike/cmb_data_vector/generic_interface_cmb.hpp"
 #include "cosmolike/cmb_data_vector/cosmo2D_cmb.h"
@@ -121,8 +122,7 @@ void IPCMB::update_cache(const uint64_t random)
 void IPCMB::set_wxk_beam_size(const double fwhm)
 {
   if (!(fwhm >= 0.0) || !std::isfinite(fwhm)) {
-    critical(incompatible_input, "IPCMB::set_wxk_beam_size", "beam size");
-    exit(1);
+    fail_interactive(incompatible_input, "IPCMB::set_wxk_beam_size", "beam size");
   }
   this->params_->fwhm = fwhm;
   this->is_wxk_fwhm_set_ = true;
@@ -142,8 +142,7 @@ void IPCMB::set_wxk_lminmax(
   )
 {
   if (lmin < 0 || lmax < lmin) {
-    critical(incompatible_input, "IPCMB::set_wxk_lminmax", "multipole range");
-    exit(1);
+    fail_interactive(incompatible_input, "IPCMB::set_wxk_lminmax", "multipole range");
   }
   this->params_->lk_wxk[RANGE_MIN] = lmin;
   this->params_->lk_wxk[RANGE_MAX] = lmax;
@@ -156,9 +155,8 @@ void IPCMB::set_wxk_lminmax(
 void IPCMB::set_alpha_Hartlap_cov_kkkk(const double alpha)
 {
   if (!(alpha > 0.0) || !std::isfinite(alpha)) {
-    critical(incompatible_input, "IPCMB::set_alpha_Hartlap_cov_kkkk",
+    fail_interactive(incompatible_input, "IPCMB::set_alpha_Hartlap_cov_kkkk",
         "Hartlap factor");
-    exit(1);
   }
   this->params_->alpha_Hartlap_cov_kkkk = alpha;
   this->is_alpha_Hartlap_cov_kkkk_set_ = true;
@@ -177,21 +175,18 @@ double IPCMB::get_kk_binning_matrix(
 {
   static constexpr std::string_view fn = "IPCMB::get_kk_binning_matrix"sv;
   if (!this->is_kk_binning_matrix_set_) [[unlikely]] {
-    spdlog::critical(
+    fail_interactive(
         IPCMB::missing_initialization, fn, "is_kk_binning_matrix_set_");
-    exit(1);
   }
   const int nbp  = this->get_nbins_kk_bandpower();
   const int lmax = this->get_lmax_kk_bandpower();
   const int lmin = this->get_lmin_kk_bandpower();
   const int ncl  = lmax - lmin + 1;
   if (ci >= nbp || ci < 0) [[unlikely]] {
-    spdlog::critical(IPCMB::errornv, fn, ci, 0, nbp);
-    exit(1);
+    fail_interactive(IPCMB::errornv, fn, ci, 0, nbp);
   }
   if (cj >= ncl || cj < 0) [[unlikely]] {
-    spdlog::critical(IPCMB::errornv, fn, cj, 0, ncl);
-    exit(1);
+    fail_interactive(IPCMB::errornv, fn, cj, 0, ncl);
   }
   return this->params_->binning_matrix_kk[ci][cj];
 }
@@ -202,13 +197,11 @@ double IPCMB::get_kk_theory_offset(const int ci) const
 {
   static constexpr std::string_view fn = "IPCMB::get_kk_theory_offset"sv;
   if (!this->is_kk_offset_set_) [[unlikely]] {
-    spdlog::critical(IPCMB::missing_initialization, fn, "is_kk_offset_set_");
-    exit(1);
+    fail_interactive(IPCMB::missing_initialization, fn, "is_kk_offset_set_");
   }
   const int nbp = this->get_nbins_kk_bandpower();
   if (ci >= nbp || ci < 0) [[unlikely]] {
-    spdlog::critical(IPCMB::errornv, fn, ci, 0, nbp);
-    exit(1);
+    fail_interactive(IPCMB::errornv, fn, ci, 0, nbp);
   }
   return this->params_->theory_offset_kk[ci];
 }
@@ -218,9 +211,8 @@ double IPCMB::get_alpha_Hartlap_cov_kkkk() const
 {
   static constexpr std::string_view fn = "IPCMB::get_alpha_Hartlap_cov_kkkk"sv;
   if (!this->is_alpha_Hartlap_cov_kkkk_set_) [[unlikely]] {
-    spdlog::critical(
+    fail_interactive(
         IPCMB::missing_initialization , fn,"is_alpha_Hartlap_cov_kkkk_set_");
-    exit(1);
   }
   return this->params_->alpha_Hartlap_cov_kkkk;
 }
@@ -299,9 +291,8 @@ void init_cmb_cross_correlation (
   cmb_iface.set_wxk_beam_size(fwhm*ARCMIN_TO_RAD);
   cmb_iface.set_wxk_lminmax(lmin, lmax);
   if (cmb.healpixwin_ncls <= lmax) [[unlikely]] {
-    critical("{}: the pixel window has {} rows (l = 0, 1, ...) and must "
+    fail_interactive("{}: the pixel window has {} rows (l = 0, 1, ...) and must "
              "reach lmax = {}", fname, cmb.healpixwin_ncls, lmax);
-    exit(1);
   }
   cmb_iface.update_cache(RandomNumber::get_instance().get());
   debug("{}: {}", fname, errends);
@@ -362,8 +353,7 @@ void init_cmb_auto_bandpower (
   debug("{}: Begins", fname);
   IPCMB& cmb_iface = IPCMB::get_instance();
   if (!(alpha > 0.) || !std::isfinite(alpha)) {
-    critical(incompatible_input, fname, "Hartlap factor");
-    exit(1);
+    fail_interactive(incompatible_input, fname, "Hartlap factor");
   }
   // A file error must not leave a previous matrix in use with the
   // new multipole range, even when the number of bands is unchanged.
@@ -410,9 +400,8 @@ void append_cmb_blocks(
   const int64_t bins = Space::real == space ? Ntable.Ntheta : like.Ncl;
   const auto& bands = IPCMB::get_instance();
   if (cmb.probe[CMB_PROBE_GK] && 0 == redshift.clustering_nbin) {
-    critical(missing_initialization, "append_cmb_blocks",
+    fail_interactive(missing_initialization, "append_cmb_blocks",
              "redshift.clustering_nbin");
-    exit(1);
   }
   layout.append("gk", bins*redshift.clustering_nbin, cmb.probe[CMB_PROBE_GK]);
   layout.append("ks", bins*redshift.shear_nbin, cmb.probe[CMB_PROBE_KS]);
@@ -473,17 +462,14 @@ void fill_cmb_blocks(
     require_power_redshift(zmax_source_photoz(), "fill_cmb_blocks ks");
   }
   if ((gk.enabled || ks.enabled) && space != Space::real) {
-    critical("fill_cmb_blocks: gk and ks need a real-space layout");
-    exit(1);
+    fail_interactive("fill_cmb_blocks: gk and ks need a real-space layout");
   }
   if ((gk.enabled || ks.enabled) && Ntable.Ntheta <= 0) {
-    critical("fill_cmb_blocks: set the angular bins before gk or ks");
-    exit(1);
+    fail_interactive("fill_cmb_blocks: set the angular bins before gk or ks");
   }
 
   if ((gk.enabled || ks.enabled) && cmb.lk_wxk[RANGE_MAX] <= 0) {
-    critical("Call init_cmb_cross_correlation before predicting gk or ks");
-    exit(1);
+    fail_interactive("Call init_cmb_cross_correlation before predicting gk or ks");
   }
 
   // gk and ks: one Limber w_xk call per retained row, for lens bin nz
@@ -516,8 +502,7 @@ void fill_cmb_blocks(
   }
   IPCMB& bands = IPCMB::get_instance();
   if (bands.kk_bandpower_failed()) {
-    critical("Reload the failed CMB band powers before predicting kk");
-    exit(1);
+    fail_interactive("Reload the failed CMB band powers before predicting kk");
   }
 
   // Unbinned kk: C_kk at the band centers like.ell, from the direct
@@ -598,8 +583,7 @@ void calibrate_cmb_blocks(
       redshift.shear_nbin > MAX_SIZE_ARRAYS ||
       static_cast<int64_t>(ks.size) !=
         static_cast<int64_t>(stride) * redshift.shear_nbin)) {
-    critical("CMB shear calibration requires a valid source-bin layout");
-    exit(1);
+    fail_interactive("CMB shear calibration requires a valid source-bin layout");
   }
 
   // Masked rows of every enabled block become 0; the retained ks rows
@@ -661,8 +645,7 @@ void IPCMB::set_wxk_healpix_window(std::string healpixwin_filename) {
     valid = col_finite;
   }
   if (!valid) {
-    critical(incompatible_input, fname, "Healpix window");
-    exit(1);
+    fail_interactive(incompatible_input, fname, "Healpix window");
   }
   this->params_->healpixwin_ncls = static_cast<int>(table.n_rows);
   if (NULL != this->params_->healpixwin) {
@@ -698,8 +681,7 @@ void IPCMB::set_kk_binning_mat(std::string binned_matrix_filename)
   static constexpr std::string_view fname = "IPCMB::set_kk_binning_mat"sv;
   debug("{}: {}", fname, errbegins);
   if(!this->is_kk_bandpower_) [[unlikely]] {
-    critical(incompatible_input, fname, "is_kk_bandpower");
-    exit(1);
+    fail_interactive(incompatible_input, fname, "is_kk_bandpower");
   }
   matrix table = read_table(binned_matrix_filename);
 
@@ -710,11 +692,10 @@ void IPCMB::set_kk_binning_mat(std::string binned_matrix_filename)
 
   if (table.n_rows != static_cast<arma::uword>(nbp) ||
       table.n_cols != static_cast<arma::uword>(ncl) || !table.is_finite()) {
-    critical("{}: bandpower binning matrix {} has {} x {} entries, but "
+    fail_interactive("{}: bandpower binning matrix {} has {} x {} entries, but "
              "{} bands and L = {} to {} need {} x {} finite ones", fname,
              binned_matrix_filename, table.n_rows, table.n_cols, nbp,
              lmin, lmax, nbp, ncl);
-    exit(1);
   }
   if (NULL != this->params_->binning_matrix_kk) {
     free(this->params_->binning_matrix_kk);
@@ -751,8 +732,7 @@ void IPCMB::set_kk_theory_offset(std::string theory_offset_filename)
   static constexpr std::string_view fname = "IPCMB::set_kk_theory_offset"sv;
   debug("{}: {}", fname, errbegins);
   if(!this->is_kk_bandpower_) [[unlikely]] {
-    critical(incompatible_input, fname, "is_kk_bandpower");
-    exit(1);
+    fail_interactive(incompatible_input, fname, "is_kk_bandpower");
   }
   const int nbp = this->get_nbins_kk_bandpower();
   // Read and check the file before the stored offsets are released: a
@@ -767,8 +747,7 @@ void IPCMB::set_kk_theory_offset(std::string theory_offset_filename)
       valid = col_finite;
     }
     if (!valid) {
-      critical(incompatible_input, fname, "bandpower offsets");
-      exit(1);
+      fail_interactive(incompatible_input, fname, "bandpower offsets");
     }
   }
   if (NULL != this->params_->theory_offset_kk) {
@@ -819,16 +798,13 @@ void IPCMB::set_kk_binning_bandpower (
 
   // Validation, before any state changes.
   if (!(nb > 0)) [[unlikely]] {
-    critical(errorns2_cmb, fname, "nbins", nb);
-    exit(1);
+    fail_interactive(errorns2_cmb, fname, "nbins", nb);
   }
   if (!(lmin > 0)) [[unlikely]] {
-    critical(errorns2_cmb, fname, "lmin", lmin);
-    exit(1);
+    fail_interactive(errorns2_cmb, fname, "lmin", lmin);
   }
   if (lmax < lmin) [[unlikely]] {
-    critical(errorns2_cmb, fname, "lmax", lmax);
-    exit(1);
+    fail_interactive(errorns2_cmb, fname, "lmax", lmax);
   }
 
   // Store the declaration and raise the band flag; a valid declaration
@@ -874,15 +850,13 @@ void reset_cmb()
 void init_cmb_kk_zmax(const double zmax)
 {
   if (!std::isfinite(zmax) || zmax <= 0.0) {
-    critical("init_cmb_kk_zmax: zmax = {} must be finite and positive", zmax);
-    exit(1);
+    fail_interactive("init_cmb_kk_zmax: zmax = {} must be finite and positive", zmax);
   }
   const double amin = 1.0 / (1.0 + zmax);
   if (!(amin * (1.0 + 1.e-5) < 0.99999) ||
       !(amin >= limits.a_min)) {
-    critical("init_cmb_kk_zmax: zmax = {} must be <= 40 "
+    fail_interactive("init_cmb_kk_zmax: zmax = {} must be <= 40 "
              "and leave a nonempty integration interval", zmax);
-    exit(1);
   }
   if (cmb.kk_zmax != zmax) {
     cmb.kk_zmax = zmax;
@@ -930,9 +904,8 @@ void apply_cmb_accuracy_boost(
   // pair, bound by const reference (no copy).
   for (const auto& [name, factor] : factors) {
     if (!std::isfinite(factor) || factor <= 0.0) {
-      spdlog::critical("{}: {} = {} must be finite and positive",
+      fail_interactive("{}: {} = {} must be finite and positive",
                        fname, name, factor);
-      exit(1);
     }
   }
   cmb.integration_accuracy_gk = integration_accuracy_gk;

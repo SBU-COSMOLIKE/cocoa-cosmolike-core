@@ -1,4 +1,5 @@
 #include "cosmolike/basics_interface.hpp"
+#include "cosmolike/interactive_failure.hpp"
 #include "cosmolike/nonlimber/cosmo2D_nonlimber_interface.hpp"
 
 #include "cosmolike/structs.h"
@@ -46,7 +47,7 @@ namespace cosmolike_interface
 // Validation: m above 1024, or a node count outside [32, INT_MAX]
 // (checked_grid_nodes), gives critical() + exit(1).
 // ---------------------------------------------------------------------------
-static void set_nl_nchi()
+static int compute_nl_nchi(const double acc_boost, const double nl_boost)
 {
   static uint64_t seen_epoch = 0;
   static int nl_nchi_base = 0;
@@ -54,19 +55,18 @@ static void set_nl_nchi()
     nl_nchi_base = Ntable.NL_Nchi;
     seen_epoch = ntable_reset_epoch;
   }
-  const double factor = Ntable.accuracy_boost*Ntable.NL_Nchi_boost;
+  const double factor = acc_boost*nl_boost;
   if (factor > 1.0) {
     const double m = std::pow(2.0, std::ceil(std::log2(factor)));
     if (m > 1024.0) {
-      critical("set_nl_nchi: the non-Limber chi-grid factor {} (the "
+      fail_interactive("set_nl_nchi: the non-Limber chi-grid factor {} (the "
                "accuracy and non-Limber boosts, rounded up to a power of "
                "two) exceeds the cap 1024", m);
-      exit(1);
     }
-    Ntable.NL_Nchi = checked_grid_nodes((nl_nchi_base - 1.0)*m + 1, 32);
+    return checked_grid_nodes((nl_nchi_base - 1.0)*m + 1, 32);
   }
   else {
-    Ntable.NL_Nchi = checked_grid_nodes(nl_nchi_base*factor, 32);
+    return checked_grid_nodes(nl_nchi_base*factor, 32);
   }
 }
 
@@ -108,11 +108,11 @@ void init_nonlimber_accuracy_boost(const double nonlimber_boost)
   static constexpr std::string_view fname = "init_nonlimber_accuracy_boost"sv;
   debug("{}: {}", fname, errbegins);
   if (!std::isfinite(nonlimber_boost) || !(nonlimber_boost > 0)) {
-    critical("{}: invalid nonlimber_boost = {}", fname, nonlimber_boost);
-    exit(1);
+    fail_interactive("{}: invalid nonlimber_boost = {}", fname, nonlimber_boost);
   }
+  const int nl_nchi = compute_nl_nchi(Ntable.accuracy_boost, nonlimber_boost);
   Ntable.NL_Nchi_boost = nonlimber_boost;
-  set_nl_nchi();
+  Ntable.NL_Nchi = nl_nchi;
   debug("{}: NL_Nchi = {}", fname, Ntable.NL_Nchi);
   // A new stamp invalidates tables keyed by Ntable.random.
   Ntable.random = RandomNumber::get_instance().get();
@@ -146,15 +146,15 @@ void init_nonlimber_accuracy_boost(const double nonlimber_boost)
 void apply_nonlimber_accuracy_boost(const double accuracy_boost)
 {
   if (!std::isfinite(accuracy_boost) || accuracy_boost <= 0.0) {
-    critical("Invalid accuracy boost {}", accuracy_boost);
-    exit(1);
+    fail_interactive("Invalid accuracy boost {}", accuracy_boost);
   }
 
   // Above one, this boost also tightens the early-exit tolerances in
   // nonlimber/cosmo2D_nonlimber.c. The final Ntable.random update invalidates
   // the real-space spectra computed with the previous tolerances.
+  const int nl_nchi = compute_nl_nchi(accuracy_boost, Ntable.NL_Nchi_boost);
   Ntable.accuracy_boost = accuracy_boost;
-  set_nl_nchi();
+  Ntable.NL_Nchi = nl_nchi;
   debug("{}: NL_Nchi = {}", "init_accuracy_boost", Ntable.NL_Nchi);
 }
 
@@ -194,9 +194,8 @@ void init_nonlimber_zmax(
   debug("{}: {}", fname, errbegins);
   if (!std::isfinite(zmax) ||
       zmax < 4.0 || 1.0/(1.0 + zmax) < limits.a_min) {
-    critical("{}: zmax = {} must be finite and >= 4.0 "
+    fail_interactive("{}: zmax = {} must be finite and >= 4.0 "
              "and within the distance grid", fname, zmax);
-    exit(1);
   }
   if (Ntable.NL_zmax != zmax) {
     Ntable.NL_zmax = zmax;
@@ -237,9 +236,8 @@ void init_lmax_nonlimber(const int lmax)
   static constexpr std::string_view fname = "init_lmax_nonlimber"sv;
   debug("{}: {}", fname, errbegins);
   if (lmax < 32 || lmax > Ntable.LMAX) {
-    critical("{}: invalid lmax = {} (range 32 .. Ntable.LMAX = {})",
+    fail_interactive("{}: invalid lmax = {} (range 32 .. Ntable.LMAX = {})",
              fname, lmax, Ntable.LMAX);
-    exit(1);
   }
   Ntable.LMAX_NOLIMBER = lmax;
   // A new stamp invalidates tables keyed by Ntable.random.
@@ -305,14 +303,12 @@ void init_nonlimber_tolerance(
   static constexpr std::string_view fname = "init_nonlimber_tolerance"sv;
   debug("{}: {}", fname, errbegins);
   if (!std::isfinite(gg_tol) || gg_tol < 0.0) {
-    critical("{}: invalid gg_tol = {} (finite and >= 0; 0 = no early "
+    fail_interactive("{}: invalid gg_tol = {} (finite and >= 0; 0 = no early "
              "exit)", fname, gg_tol);
-    exit(1);
   }
   if (!std::isfinite(gs_tol) || gs_tol < 0.0) {
-    critical("{}: invalid gs_tol = {} (finite and >= 0; 0 = no early "
+    fail_interactive("{}: invalid gs_tol = {} (finite and >= 0; 0 = no early "
              "exit)", fname, gs_tol);
-    exit(1);
   }
   Ntable.NL_tol_gg = gg_tol;
   Ntable.NL_tol_gs = gs_tol;
@@ -326,8 +322,7 @@ void init_nonlimber_tolerance_ss(const double ss_tol)
   static constexpr std::string_view fname = "init_nonlimber_tolerance_ss"sv;
   debug("{}: {}", fname, errbegins);
   if (!std::isfinite(ss_tol) || ss_tol < 0.0) {
-    critical("{}: invalid ss_tol = {} (finite and >= 0)", fname, ss_tol);
-    exit(1);
+    fail_interactive("{}: invalid ss_tol = {} (finite and >= 0)", fname, ss_tol);
   }
   Ntable.NL_tol_ss = ss_tol;
   debug("{}: {}", fname, errends);
@@ -396,13 +391,21 @@ void init_lowrank_nonlimber_gg(
   static constexpr std::string_view fname = "init_lowrank_nonlimber_gg"sv;
   debug("{}: {}", fname, errbegins);
   if (1 == flag && 1 == get_include_HOD_GX()) {
-    critical("{}: low-rank clustering requires include_HOD_GX = 0", fname);
-    exit(1);
+    fail_interactive("{}: low-rank clustering requires include_HOD_GX = 0", fname);
   }
   if (lmax > Ntable.LMAX) {
-    critical("{}: lmax = {} exceeds Ntable.LMAX = {}", fname,
+    fail_interactive("{}: lmax = {} exceeds Ntable.LMAX = {}", fname,
              lmax, Ntable.LMAX);
-    exit(1);
+  }
+  if (0 != flag && 1 != flag) {
+    fail_interactive("invalid use_lowrank_DD_GG = {} (0 or 1)", flag);
+  }
+  if (nrank < 1 || nrank > 16) {
+    fail_interactive("invalid lowrank_DD_GG_nrank = {} (1..16)", nrank);
+  }
+  if (lmax < 32) {
+    fail_interactive("invalid lowrank_DD_GG_lmax = {} (32..Ntable.LMAX = {})",
+                     lmax, Ntable.LMAX);
   }
   if (get_use_lowrank_DD_GG() == flag &&
       get_lowrank_DD_GG_nrank() == nrank &&

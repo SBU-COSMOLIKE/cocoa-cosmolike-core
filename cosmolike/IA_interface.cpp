@@ -1,5 +1,6 @@
 #include "cosmolike/basics_interface.hpp"
 #include "cosmolike/IA_interface.hpp"
+#include "cosmolike/interactive_failure.hpp"
 
 #include "cosmolike/basics.h"
 #include "cosmolike/structs.h"
@@ -46,8 +47,7 @@ void init_include_halo_IA(const int include_halo_IA)
   static constexpr std::string_view fname = "init_include_halo_IA"sv;
   debug("{}: {}", fname, errbegins);
   if (0 != include_halo_IA && 1 != include_halo_IA) {
-    critical("{}: invalid include_halo_IA = {}", fname, include_halo_IA);
-    exit(1);
+    fail_interactive("{}: invalid include_halo_IA = {}", fname, include_halo_IA);
   }
   set_include_halo_IA(include_halo_IA);
   debug("{}: {}", fname, errends);
@@ -81,8 +81,25 @@ void init_IA_fastpt(
   debug(debugsel, fname, "IA REDSHIFT EVOLUTION", IA_REDSHIFT_EVOL);
   debug(debugsel, fname, "IA code", IA_code);
 
-  // every IA consumer keys on nuisance.random_ia: redraw it when the
-  // model changes, as init_include_halo_IA does
+  if (0 != IA_MODEL && 1 != IA_MODEL) [[unlikely]] {
+    fail_interactive(unsupported_option, fname, "nuisance.IA_MODEL", IA_MODEL);
+  }
+  if (IA_NLA_LF == IA_REDSHIFT_EVOL) [[unlikely]] {
+    fail_interactive("{}: the luminosity-function amplitude (1) has no inputs in "
+             "this version. Use 2 (one amplitude per source bin) or 3 "
+             "(power law in 1+z)", fname);
+  }
+  if (IA_REDSHIFT_EVOL != NO_IA &&
+      IA_REDSHIFT_EVOL != IA_REDSHIFT_BINNING &&
+      IA_REDSHIFT_EVOL != IA_REDSHIFT_EVOLUTION) [[unlikely]] {
+    fail_interactive(unsupported_option, fname, "nuisance.IA", IA_REDSHIFT_EVOL);
+  }
+  if (0 != IA_code && 1 != IA_code) [[unlikely]] {
+    fail_interactive(unsupported_option, fname, "nuisance.IA_code", IA_code);
+  }
+
+  // Every IA consumer keys on nuisance.random_ia. All inputs are valid
+  // before changing any tag or amplitude.
   if (nuisance.IA_MODEL != IA_MODEL ||
       nuisance.IA != IA_REDSHIFT_EVOL ||
       nuisance.IA_code != IA_code) {
@@ -91,54 +108,24 @@ void init_IA_fastpt(
   if (nuisance.IA_code != IA_code) {
     nuisance.random_galaxy_bias = RandomNumber::get_instance().get();
   }
-
-  if (0 == IA_MODEL || 1 == IA_MODEL) {
-    nuisance.IA_MODEL = IA_MODEL;
-  }
-  else [[unlikely]] {
-    critical(unsupported_option, fname, "nuisance.IA_MODEL", IA_MODEL);
-    exit(1);
-  }
-
-  if (IA_NLA_LF == IA_REDSHIFT_EVOL) [[unlikely]] {
-    critical("{}: the luminosity-function amplitude (1) has no inputs in "
-             "this version. Use 2 (one amplitude per source bin) or 3 "
-             "(power law in 1+z)", fname);
-    exit(1);
-  }
-  if (IA_REDSHIFT_EVOL == NO_IA                   ||
-      IA_REDSHIFT_EVOL == IA_REDSHIFT_BINNING     ||
-      IA_REDSHIFT_EVOL == IA_REDSHIFT_EVOLUTION)
-  {
-    // A slot can represent a bin amplitude under one law and a power-law
-    // exponent under another. This also clears the 3PCF C_t in ia[1][2].
-    if (nuisance.IA != IA_REDSHIFT_EVOL) {
-      bool had_amplitudes = false;
-      for (int row : {IA_ROW_A1, IA_ROW_A2, IA_ROW_BTA}) {
-        for (int i=0; i<MAX_SIZE_ARRAYS; i++) {
-          had_amplitudes |= 0.0 != nuisance.ia[row][i];
-          nuisance.ia[row][i] = 0.0;
-        }
-      }
-      if (had_amplitudes && NO_IA != IA_REDSHIFT_EVOL) {
-        spdlog::warn("{}: the IA redshift law changed, so the IA amplitudes "
-                     "were set to 0. Call set_nuisance_IA again", fname);
+  nuisance.IA_MODEL = IA_MODEL;
+  // A slot can represent a bin amplitude under one law and a power-law
+  // exponent under another. This also clears the 3PCF C_t in ia[1][2].
+  if (nuisance.IA != IA_REDSHIFT_EVOL) {
+    bool had_amplitudes = false;
+    for (int row : {IA_ROW_A1, IA_ROW_A2, IA_ROW_BTA}) {
+      for (int i=0; i<MAX_SIZE_ARRAYS; i++) {
+        had_amplitudes |= 0.0 != nuisance.ia[row][i];
+        nuisance.ia[row][i] = 0.0;
       }
     }
-    nuisance.IA = IA_REDSHIFT_EVOL;
+    if (had_amplitudes && NO_IA != IA_REDSHIFT_EVOL) {
+      spdlog::warn("{}: the IA redshift law changed, so the IA amplitudes "
+                   "were set to 0. Call set_nuisance_IA again", fname);
+    }
   }
-  else [[unlikely]] {
-    critical(unsupported_option, fname, "nuisance.IA", IA_REDSHIFT_EVOL);
-    exit(1);
-  }
-
-  if (0 == IA_code || 1 == IA_code) {
-    nuisance.IA_code = IA_code;
-  }
-  else [[unlikely]] {
-    critical(unsupported_option, fname, "nuisance.IA_code", IA_code);
-    exit(1);
-  }
+  nuisance.IA = IA_REDSHIFT_EVOL;
+  nuisance.IA_code = IA_code;
   debug("{}: {}", fname, errends);
   return;
 }
@@ -180,26 +167,22 @@ void set_nuisance_IA(
 
   // validation: the source bins are set and every input covers them
   if (0 == redshift.shear_nbin) [[unlikely]] {
-    critical(unsupported_option, fname, "shear_Nbin", 0);
-    exit(1);
+    fail_interactive(unsupported_option, fname, "shear_Nbin", 0);
   }
   // A power law uses two coefficients per amplitude and one b_TA.
   // Binned amplitudes instead need one value for each source bin.
   if (IA_REDSHIFT_EVOLUTION != nuisance.IA) {
     if (redshift.shear_nbin > static_cast<int>(A1.n_elem)) [[unlikely]] {
-      critical(size_mismatch, fname, incompatible_size,
+      fail_interactive(size_mismatch, fname, incompatible_size,
              A1.n_elem, redshift.shear_nbin);
-      exit(1);
     }
     if (redshift.shear_nbin > static_cast<int>(A2.n_elem)) [[unlikely]] {
-      critical(size_mismatch, fname, incompatible_size,
+      fail_interactive(size_mismatch, fname, incompatible_size,
              A2.n_elem, redshift.shear_nbin);
-      exit(1);
     }
     if (redshift.shear_nbin > static_cast<int>(BTA.n_elem)) [[unlikely]] {
-      critical(size_mismatch, fname, incompatible_size,
+      fail_interactive(size_mismatch, fname, incompatible_size,
              BTA.n_elem, redshift.shear_nbin);
-      exit(1);
     }
   }
 
@@ -211,6 +194,29 @@ void set_nuisance_IA(
   // amplitude of the three-point function (Gomes et al.,
   // arXiv:2601.09133); this setter does not write it, and no two-point
   // code path reads it.
+
+  if (nuisance.IA == IA_REDSHIFT_BINNING) {
+    for (int i=0; i<redshift.shear_nbin; i++) {
+      if (!std::isfinite(A1(i)) || !std::isfinite(A2(i)) ||
+          !std::isfinite(BTA(i))) [[unlikely]] {
+        fail_interactive(nonfinite_element, fname, i, missing_parameter_hint);
+      }
+    }
+  }
+  else if (nuisance.IA == IA_REDSHIFT_EVOLUTION) {
+    if (A1.n_elem < 2 ||
+        A2.n_elem < 2 || BTA.n_elem < 1) [[unlikely]] {
+      fail_interactive("{}: the IA power law needs two entries of A1 and A2 "
+               "(amplitude, redshift exponent) and one b_TA", fname);
+    }
+    if (!std::isfinite(A1(0)) ||
+        !std::isfinite(A1(1)) ||
+        !std::isfinite(A2(0)) ||
+        !std::isfinite(A2(1)) ||
+        !std::isfinite(BTA(0))) [[unlikely]] {
+      fail_interactive(nonfinite_element, fname, 0, missing_parameter_hint);
+    }
+  }
 
   // A change in the SuperCOSMOS normalization also changes IA spectra.
   int cache_update = 0;
@@ -224,12 +230,6 @@ void set_nuisance_IA(
   if (nuisance.IA == IA_REDSHIFT_BINNING)
   {
     for (int i=0; i<redshift.shear_nbin; i++) {
-      if (!std::isfinite(A1(i)) || !std::isfinite(A2(i)) ||
-          !std::isfinite(BTA(i))) [[unlikely]] {
-        critical(nonfinite_element, fname, i, missing_parameter_hint);
-        exit(1);
-      }
-
       // store a changed (A1, A2, b_TA) triple and flag the key
       if (fdiff(nuisance.ia[IA_ROW_A1][i],A1(i)) ||
           fdiff(nuisance.ia[IA_ROW_A2][i],A2(i)) ||
@@ -245,21 +245,6 @@ void set_nuisance_IA(
   else if (nuisance.IA == IA_REDSHIFT_EVOLUTION)
   {
     // the power law reads A1(0), A1(1), A2(0), A2(1) and BTA(0)
-    if (A1.n_elem < 2 ||
-        A2.n_elem < 2 || BTA.n_elem < 1) [[unlikely]] {
-      critical("{}: the IA power law needs two entries of A1 and A2 "
-               "(amplitude, redshift exponent) and one b_TA", fname);
-      exit(1);
-    }
-    if (!std::isfinite(A1(0)) ||
-        !std::isfinite(A1(1)) ||
-        !std::isfinite(A2(0)) ||
-        !std::isfinite(A2(1)) ||
-        !std::isfinite(BTA(0))) [[unlikely]] {
-      critical(nonfinite_element, fname, 0, missing_parameter_hint);
-      exit(1);
-    }
-
     // the pivot 1 + z0 of ((1 + z)/(1 + z0))^eta, then store a changed
     // power law and flag the key
     constexpr double one_plus_ia_reference_redshift = 1.62;

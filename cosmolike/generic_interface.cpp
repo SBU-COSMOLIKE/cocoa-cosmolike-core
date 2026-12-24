@@ -22,6 +22,7 @@
 //     fill, calibrate, compute and compute_baryon_pcas;
 //   - Class PointMass MEMBER FUNCTIONS.
 // ---------------------------------------------------------------------------
+#include "cosmolike/interactive_failure.hpp"
 #include "cosmolike/generic_interface.hpp"
 #include <bit>
 #include <limits>
@@ -96,22 +97,19 @@ std::span<const double> cosmology_column(
 void require_power_redshift(const double required, const char* where)
 {
   if (!std::isfinite(required) || required < 0.0) {
-    critical("{}: invalid required power redshift {}", where, required);
-    exit(1);
+    fail_interactive("{}: invalid required power redshift {}", where, required);
   }
   if (!cosmology.lnPL || Ntable.lnPL_nk < 2 || Ntable.lnPL_nz < 2 ||
       !std::isfinite(cosmology.lnPL[Ntable.lnPL_nk][Ntable.lnPL_nz-1]) ||
       cosmology.lnPL[Ntable.lnPL_nk][Ntable.lnPL_nz-1] < required) {
-    critical("{}: linear P(k,z) table must reach z = {}", where, required);
-    exit(1);
+    fail_interactive("{}: linear P(k,z) table must reach z = {}", where, required);
   }
   if (!pdelta_is_linear() &&
       (!cosmology.lnP || Ntable.lnP_nk < 2 || Ntable.lnP_nz < 2 ||
        !std::isfinite(cosmology.lnP[Ntable.lnP_nk][Ntable.lnP_nz-1]) ||
        cosmology.lnP[Ntable.lnP_nk][Ntable.lnP_nz-1] < required)) {
-    critical("{}: active nonlinear P(k,z) table must reach z = {}",
+    fail_interactive("{}: active nonlinear P(k,z) table must reach z = {}",
              where, required);
-    exit(1);
   }
 }
 
@@ -284,9 +282,8 @@ void validate_accuracy_boost(
   debug("{}: {}", fname, errbegins);
 
   if (!std::isfinite(accuracy_boost) || accuracy_boost <= 0.0) {
-    critical("{}: accuracy_boost = {} must be finite and positive",
+    fail_interactive("{}: accuracy_boost = {} must be finite and positive",
       fname, accuracy_boost);
-    exit(1);
   }
   // Negative levels are accepted because the emulator path of the
   // likelihoods passes -1; every quadrature reads abs(level), so -1 is
@@ -297,9 +294,8 @@ void validate_accuracy_boost(
   constexpr int max_integration_level = 126;
   if (integration_accuracy < -max_integration_level ||
       integration_accuracy > max_integration_level) {
-    critical("{}: integration_accuracy = {} must be in [-126, 126]",
+    fail_interactive("{}: integration_accuracy = {} must be in [-126, 126]",
       fname, integration_accuracy);
-    exit(1);
   }
 }
 
@@ -345,19 +341,16 @@ void init_binning_fourier(
   static constexpr std::string_view fname = "init_binning_fourier"sv;
   debug("{}: {}", fname, errbegins);
   if (!(nells > 0)) [[unlikely]] {
-    critical(unsupported_option, fname, "Number of l modes (nells)", nells);
-    exit(1);
+    fail_interactive(unsupported_option, fname, "Number of l modes (nells)", nells);
   }
   // A real-space project can load Fourier bins for kk alone. Its
   // lmax_shear = -1 denotes an unused shear cut.
   if (-1 != lmax_shear && lmax_shear <= 0) {
-    critical("{}: invalid shear cut {}", fname, lmax_shear);
-    exit(1);
+    fail_interactive("{}: invalid shear cut {}", fname, lmax_shear);
   }
   if (!(lmin > 0 && lmax > lmin)) [[unlikely]] {
-    critical("{}: require 0 < lmin < lmax (got {}, {})",
+    fail_interactive("{}: require 0 < lmin < lmax (got {}, {})",
              fname, lmin, lmax);
-    exit(1);
   }
   debug(debugsel, fname, "nells", nells);
   debug(debugsel, fname, "l_min", lmin);
@@ -375,8 +368,7 @@ void init_binning_fourier(
   }
   like.ell = static_cast<double*>(malloc(sizeof(double)*like.Ncl));
   if (nullptr == like.ell) {
-    critical("{}: cannot allocate multipole centers", fname);
-    exit(1);
+    fail_interactive("{}: cannot allocate multipole centers", fname);
   }
 
   for (int i=0; i<like.Ncl; i++) {
@@ -431,25 +423,21 @@ void init_binning_fourier_ells(
   static constexpr std::string_view fname = "init_binning_fourier_ells"sv;
   debug("{}: {}", fname, errbegins);
   if (-1 != lmax_shear && lmax_shear <= 0) {
-    critical("{}: invalid shear cut {}", fname, lmax_shear);
-    exit(1);
+    fail_interactive("{}: invalid shear cut {}", fname, lmax_shear);
   }
   if (ells.n_elem > INT_MAX) {
-    critical("{}: too many multipole bins", fname);
-    exit(1);
+    fail_interactive("{}: too many multipole bins", fname);
   }
   const int nells = static_cast<int>(ells.n_elem);
   if (!(nells > 0)) [[unlikely]] {
-    critical(unsupported_option, fname, "Number of l modes (nells)", nells);
-    exit(1);
+    fail_interactive(unsupported_option, fname, "Number of l modes (nells)", nells);
   }
   for (int i=0; i<nells; i++) {
     const double ell = ells(i);
     if (!std::isfinite(ell) || ell <= 0 || ell > INT_MAX ||
         (i > 0 && !(ell > ells(i - 1)))) [[unlikely]] {
-      critical("{}: invalid or unordered multipole centers",
+      fail_interactive("{}: invalid or unordered multipole centers",
                fname);
-      exit(1);
     }
   }
   debug(debugsel, fname, "nells", nells);
@@ -487,8 +475,7 @@ void init_binning_fourier_ells(
   }
   like.ell = static_cast<double*>(malloc(sizeof(double)*like.Ncl));
   if (nullptr == like.ell) {
-    critical("{}: cannot allocate multipole centers", fname);
-    exit(1);
+    fail_interactive("{}: cannot allocate multipole centers", fname);
   }
   for (int i=0; i<like.Ncl; i++) {
     like.ell[i] = ells(i);
@@ -531,8 +518,7 @@ void init_binning_real_space(
   static constexpr std::string_view fname = "init_binning_real_space"sv;
   debug("{}: {}", fname, errbegins);
   if (!(Ntheta > 0)) [[unlikely]] {
-    critical(unsupported_option, fname, "Ntheta", Ntheta);
-    exit(1);
+    fail_interactive(unsupported_option, fname, "Ntheta", Ntheta);
   }
   debug(debugsel, fname, "Ntheta", Ntheta);
   debug(debugsel, fname, "theta_min_arcmin", theta_min_arcmin);
@@ -541,8 +527,7 @@ void init_binning_real_space(
       !std::isfinite(theta_max_arcmin) ||
       !(theta_min_arcmin > 0.0) ||
       !(theta_max_arcmin > theta_min_arcmin)) [[unlikely]] {
-    critical("{}: require finite 0 < theta_min < theta_max", fname);
-    exit(1);
+    fail_interactive("{}: require finite 0 < theta_min < theta_max", fname);
   }
   // one arcmin in radians, pi/(180 * 60)
   const double vtmin = theta_min_arcmin * ARCMIN_TO_RAD;
@@ -640,8 +625,7 @@ void init_probes(std::string possible_probes)
       boost::algorithm::to_lower_copy(possible_probes);
   auto it = probe_map.find(probe_key);
   if (it == probe_map.end()) {
-    critical(unsupported_option, fname, "possible_probes", possible_probes);
-    std::exit(1);
+    fail_interactive(unsupported_option, fname, "possible_probes", possible_probes);
   }
   const auto& flags = it->second;
 
@@ -679,18 +663,15 @@ void init_survey(
   boost::trim_if(surveyname, boost::is_any_of("\t "));
   surveyname = boost::algorithm::to_lower_copy(surveyname);
   if (surveyname.size() > CHAR_MAX_SIZE - 1) {
-    critical("{}: survey name too large for Cosmolike (C char overflow)",
+    fail_interactive("{}: survey name too large for Cosmolike (C char overflow)",
              fname);
-    exit(1);
   }
   if (!(area > 0.0) || !std::isfinite(area) ||
       sigma_e < 0.0 || !std::isfinite(sigma_e)) {
-    critical("{}: require finite area > 0 and finite sigma_e >= 0", fname);
-    exit(1);
+    fail_interactive("{}: require finite area > 0 and finite sigma_e >= 0", fname);
   }
   if (!(surveyname.size()>0)) {
-    critical(incompatible_input, fname, "surveyname.size()");
-    exit(1);
+    fail_interactive(incompatible_input, fname, "surveyname.size()");
   }
   memcpy(survey.name, surveyname.c_str(), surveyname.size() + 1);
   survey.area = area;
@@ -722,19 +703,18 @@ void set_nuisance_shear_calib(const vector& shear_m)
   static constexpr std::string_view fname = "set_nuisance_shear_calib"sv;
   debug("{}: {}", fname, errbegins);
   if (0 == redshift.shear_nbin) [[unlikely]] {
-    critical(unsupported_option, fname, "shear_Nbin", 0);
-    exit(1);
+    fail_interactive(unsupported_option, fname, "shear_Nbin", 0);
   }
   if (redshift.shear_nbin != static_cast<int>(shear_m.n_elem)) [[unlikely]] {
-    critical(size_mismatch, fname, incompatible_size,
+    fail_interactive(size_mismatch, fname, incompatible_size,
              shear_m.n_elem, redshift.shear_nbin);
-    exit(1);
   }
   for (int i=0; i<redshift.shear_nbin; i++) {
     if (!std::isfinite(shear_m(i))) [[unlikely]] {
-      critical(nonfinite_element, fname, i, missing_parameter_hint);
-      exit(1);
+      fail_interactive(nonfinite_element, fname, i, missing_parameter_hint);
     }
+  }
+  for (int i=0; i<redshift.shear_nbin; i++) {
     nuisance.shear_calibration_m[i] = shear_m(i);
   }
   debug("{}: {}", fname, errends);
@@ -764,15 +744,13 @@ vector compute_binning_real_space()
   static constexpr std::string_view fname = "compute_binning_real_space"sv;
   debug("{}: {}", fname, errbegins);
   if (Ntable.Ntheta <= 0) [[unlikely]] {
-    critical(missing_initialization, fname, "Ntable.Ntheta");
-    exit(1);
+    fail_interactive(missing_initialization, fname, "Ntable.Ntheta");
   }
   if (!(Ntable.vt[RANGE_MIN] > 0.0) ||
       !(Ntable.vt[RANGE_MAX] > Ntable.vt[RANGE_MIN]) ||
       !std::isfinite(Ntable.vt[RANGE_MAX])) [[unlikely]] {
-    critical(missing_initialization, fname,
+    fail_interactive(missing_initialization, fname,
              "Ntable.vt[RANGE_MAX] and Ntable.vt[RANGE_MIN]");
-    exit(1);
   }
   const double ln_theta_min = std::log(Ntable.vt[RANGE_MIN]);
   const double ln_theta_max = std::log(Ntable.vt[RANGE_MAX]);
@@ -827,8 +805,7 @@ vector compute_add_baryons_pcs(
   // Validation: the PCs must be set before they are added.
   BaryonScenario& bs = BaryonScenario::get_instance();
   if (!bs.is_pcs_set()) [[unlikely]] {
-    critical(missing_initialization, fname, "baryon PCs");
-    exit(1);
+    fail_interactive(missing_initialization, fname, "baryon PCs");
   }
   const matrix pcs = bs.get_pcs();
 
@@ -837,16 +814,13 @@ vector compute_add_baryons_pcs(
   const IP& survey = IP::get_instance();
   if (dv.n_elem !=
       static_cast<arma::uword>(survey.get_ndata())) [[unlikely]] {
-    critical("{}: incompatible data vector length", fname);
-    exit(1);
+    fail_interactive("{}: incompatible data vector length", fname);
   }
   if (pcs.n_cols < Q.n_elem) [[unlikely]] {
-    critical("{}: invalid PC amplitude vector / eigenvectors", fname);
-    exit(1);
+    fail_interactive("{}: invalid PC amplitude vector / eigenvectors", fname);
   }
   if (pcs.n_rows != dv.n_elem) [[unlikely]] {
-    critical(size_mismatch, fname, incompatible_size, pcs.n_rows, dv.n_elem);
-    exit(1);
+    fail_interactive(size_mismatch, fname, incompatible_size, pcs.n_rows, dv.n_elem);
   }
 
   // A nonfinite entry would put NaN or infinity into the result. The
@@ -933,24 +907,21 @@ void DataVectorLayout::append(
   const int start = this->size();
   if (count < 0 || count > INT_MAX - start ||
       !(divisor > 0.) || !std::isfinite(divisor)) {
-    critical("{}: invalid size or covariance divisor for {}",
+    fail_interactive("{}: invalid size or covariance divisor for {}",
              this->init_name, name);
-    exit(1);
   }
 
   // block() finds a block by name, so names must be unique.
   for (const auto& previous : this->blocks) {
     if (previous.name == name) {
-      critical("{}: repeated block {}", this->init_name, name);
-      exit(1);
+      fail_interactive("{}: repeated block {}", this->init_name, name);
     }
   }
 
   // Forced zeros are local rows of this block.
   for (int row : forced_zero_indices) {
     if (row < 0 || row >= count) {
-      critical("{}: invalid forced zero {} for {}", this->init_name, row, name);
-      exit(1);
+      fail_interactive("{}: invalid forced zero {} for {}", this->init_name, row, name);
     }
   }
 
@@ -976,8 +947,7 @@ const DataVectorBlock& DataVectorLayout::block(std::string_view name) const
       return entry;
     }
   }
-  critical("{}: missing block {}", this->init_name, name);
-  exit(1);
+  fail_interactive("{}: missing block {}", this->init_name, name);
 }
 
 // Every block size, in file order (compute_data_vector_*_sizes bindings).
@@ -1080,10 +1050,9 @@ void IP::check_layout(const DataVectorLayout& current) const
   // No operator!= is declared: C++20 rewrites a != b as !(a == b).
   if (!same_angles || !same_bands || this->layout_ != current ||
       this->kept_.empty()) [[unlikely]] {
-    critical("IP: the measurement binning changed, the layout changed or "
+    fail_interactive("IP: the measurement binning changed, the layout changed or "
              "no mask is loaded: re-run init_data (call {} again)",
              current.init_name);
-    exit(1);
   }
 }
 
@@ -1130,8 +1099,7 @@ void IP::set(
   this->reset();
   this->layout_ = layout;
   if (this->get_ndata() <= 0) {
-    critical("{}: empty data vector", this->layout_.init_name);
-    exit(1);
+    fail_interactive("{}: empty data vector", this->layout_.init_name);
   }
   if (Space::real == this->layout_.space) {
     this->ntheta_ = Ntable.Ntheta;
@@ -1139,8 +1107,7 @@ void IP::set(
   }
   if (this->layout_.uses_band_centers) {
     if (like.Ncl <= 0 || nullptr == like.ell) {
-      critical("{}: set the multipole bins first", this->layout_.init_name);
-      exit(1);
+      fail_interactive("{}: set the multipole bins first", this->layout_.init_name);
     }
     this->band_centers_.assign(like.ell, like.ell + like.Ncl);
   }
@@ -1181,11 +1148,10 @@ void IP::set_mask(const std::string& filename)
   const int ndata = this->get_ndata();
   if (table.n_rows != static_cast<arma::uword>(ndata) ||
       table.n_cols < 2) {
-    critical("{}: inconsistent mask {}: it has {} rows and {} columns, but "
+    fail_interactive("{}: inconsistent mask {}: it has {} rows and {} columns, but "
              "the bins of this setup need {} rows and at least 2 columns",
              this->layout_.init_name, filename, table.n_rows, table.n_cols,
              ndata);
-    exit(1);
   }
 
   // Flag conversion: a column-1 entry other than exactly 0.0 or 1.0 stops
@@ -1194,8 +1160,7 @@ void IP::set_mask(const std::string& filename)
   for (int i=0; i<ndata; i++) {
     const double flag = table(i,1);
     if (!std::isfinite(flag) || (0.0 != flag && 1.0 != flag)) {
-      critical("{}: invalid mask at row {}: {}", filename, i, flag);
-      exit(1);
+      fail_interactive("{}: invalid mask at row {}: {}", filename, i, flag);
     }
     this->mask_(i) = static_cast<int>(flag);
   }
@@ -1219,9 +1184,8 @@ void IP::set_mask(const std::string& filename)
   // order. Every later step (data, covariance, chi2) uses this list.
   this->kept_ = arma::find(1 == this->mask_);
   if (this->kept_.empty()) {
-    critical("{}: mask file {} left no data points after masking",
+    fail_interactive("{}: mask file {} left no data points after masking",
       this->layout_.init_name, filename);
-    exit(1);
   }
 }
 
@@ -1233,17 +1197,15 @@ void IP::set_data(const std::string& filename)
 {
   const matrix table = read_table(filename);
   if (table.n_rows != this->mask_.n_elem || table.n_cols < 2) {
-    critical("{}: inconsistent data vector {}: it has {} rows and {} "
+    fail_interactive("{}: inconsistent data vector {}: it has {} rows and {} "
              "columns, but the mask has {} rows, and at least 2 columns are "
              "needed", this->layout_.init_name, filename, table.n_rows,
              table.n_cols, this->mask_.n_elem);
-    exit(1);
   }
   this->data_masked_.set_size(this->mask_.n_elem);
   for (arma::uword i=0; i<this->mask_.n_elem; i++) {
     if (!std::isfinite(table(i,1))) {
-      critical("{}: non-finite data at row {}", filename, i);
-      exit(1);
+      fail_interactive("{}: non-finite data at row {}", filename, i);
     }
     this->data_masked_(i) = table(i,1)*this->mask_(i);
   }
@@ -1254,8 +1216,7 @@ void IP::set_data(const std::string& filename)
 int IP::get_mask(int index) const
 {
   if (index < 0 || index >= this->get_ndata()) [[unlikely]] {
-    critical("IP::get_mask: invalid index {}", index);
-    exit(1);
+    fail_interactive("IP::get_mask: invalid index {}", index);
   }
   return this->mask_(index);
 }
@@ -1399,15 +1360,13 @@ static std::vector<double> read_npy_packed_upper_cov(
   // That is correct only on a host that stores doubles little-endian, like
   // '<f8'; common x86-64 and ARM64 systems are little-endian.
   if (std::endian::native != std::endian::little) {
-    critical("{}: {} holds little-endian doubles; this host is big-endian",
+    fail_interactive("{}: {} holds little-endian doubles; this host is big-endian",
       fname, file_name);
-    exit(1);
   }
 
   std::ifstream input_file(file_name, std::ios::binary);
   if (!input_file.is_open()) [[unlikely]] {
-    critical("{}: file {} cannot be opened", fname, file_name);
-    exit(1);
+    fail_interactive("{}: file {} cannot be opened", fname, file_name);
   }
 
   // Read magic and version bytes. Unsigned char prevents sign extension
@@ -1416,16 +1375,14 @@ static std::vector<double> read_npy_packed_upper_cov(
   unsigned char lead[10] = {0};
   input_file.read(reinterpret_cast<char*>(lead), 8);
   if (!input_file) [[unlikely]] {
-    critical("{}: {}: truncated .npy lead bytes", fname, file_name);
-    exit(1);
+    fail_interactive("{}: {}: truncated .npy lead bytes", fname, file_name);
   }
   const int major = lead[6];
   size_t header_length = 0;
   if (1 == major) {
     input_file.read(reinterpret_cast<char*>(lead + 8), 2);
     if (!input_file) [[unlikely]] {
-      critical("{}: {}: truncated .npy header length", fname, file_name);
-      exit(1);
+      fail_interactive("{}: {}: truncated .npy header length", fname, file_name);
     }
     // Little-endian: the first byte is the least significant. Shifting each
     // byte into place gives the same integer on any host, with no cast of
@@ -1437,8 +1394,7 @@ static std::vector<double> read_npy_packed_upper_cov(
     unsigned char length[4] = {0};
     input_file.read(reinterpret_cast<char*>(length), 4);
     if (!input_file) [[unlikely]] {
-      critical("{}: {}: truncated .npy header length", fname, file_name);
-      exit(1);
+      fail_interactive("{}: {}: truncated .npy header length", fname, file_name);
     }
     // The same assembly with 4 bytes. Each byte becomes size_t before the
     // shift: as an int, a byte of 0x80 or more shifted left by 24 does not
@@ -1449,17 +1405,15 @@ static std::vector<double> read_npy_packed_upper_cov(
          | (static_cast<size_t>(length[3]) << 24);
   }
   else {
-    critical("{}: {}: unsupported .npy version {}", fname, file_name, major);
-    exit(1);
+    fail_interactive("{}: {}: unsupported .npy version {}", fname, file_name, major);
   }
 
   // A packed vector header needs a dtype, one length and an order flag.
   // Bound the allocation before trusting the length stored in the file.
   constexpr size_t max_header_bytes = 1024*1024;
   if (0 == header_length || header_length > max_header_bytes) [[unlikely]] {
-    critical("{}: {}: invalid .npy header length {}",
+    fail_interactive("{}: {}: invalid .npy header length {}",
              fname, file_name, header_length);
-    exit(1);
   }
 
   // Read the L header bytes, padding and '\n' included, straight into the
@@ -1467,8 +1421,7 @@ static std::vector<double> read_npy_packed_upper_cov(
   std::string header(header_length, ' ');
   input_file.read(&header[0], static_cast<std::streamsize>(header_length));
   if (!input_file) [[unlikely]] {
-    critical("{}: {}: truncated .npy header", fname, file_name);
-    exit(1);
+    fail_interactive("{}: {}: truncated .npy header", fname, file_name);
   }
 
   // The header is a Python dictionary with three fields. Ignore only
@@ -1494,16 +1447,14 @@ static std::vector<double> read_npy_packed_upper_cov(
   // now a flat vector: streamsize bounds read bytes, SIZE_MAX/(3*8)
   // and arma::uword::max()/3 preserve the accepted dimensions.
   if (n <= 0) {
-    critical("{}: invalid covariance dimension {}", fname, n);
-    exit(1);
+    fail_interactive("{}: invalid covariance dimension {}", fname, n);
   }
   const uint64_t count = static_cast<uint64_t>(n);
   const uint64_t entries = count*(count + 1)/2;
   if (entries > std::numeric_limits<std::streamsize>::max()/sizeof(double) ||
       entries > SIZE_MAX/(3*sizeof(double)) ||
       entries > std::numeric_limits<arma::uword>::max()/3) {
-    critical("{}: covariance dimension {} is too large", fname, n);
-    exit(1);
+    fail_interactive("{}: covariance dimension {} is too large", fname, n);
   }
   const size_t npacked = static_cast<size_t>(entries);
   // string_view is a non-owning (pointer, length) slice: fields and
@@ -1538,10 +1489,9 @@ static std::vector<double> read_npy_packed_upper_cov(
     }
   }
   if (!valid || (rest != "}" && rest != ",}")) {
-    critical("{}: {}: header {} is not a 1-D '<f8' array of {} entries "
+    fail_interactive("{}: {}: header {} is not a 1-D '<f8' array of {} entries "
       "(the packed upper triangle of the {} x {} covariance)",
       fname, file_name, header, npacked, n, n);
-    exit(1);
   }
 
   // Confirm the available bytes before allocating from the declared shape.
@@ -1550,8 +1500,7 @@ static std::vector<double> read_npy_packed_upper_cov(
   const std::streamoff remaining = input_file.tellg() - payload;
   if (payload < 0 || !input_file || remaining < 0 ||
       static_cast<uint64_t>(remaining) != entries*sizeof(double)) {
-    critical("{}: {}: incorrect number of covariance bytes", fname, file_name);
-    exit(1);
+    fail_interactive("{}: {}: incorrect number of covariance bytes", fname, file_name);
   }
   input_file.seekg(payload);
 
@@ -1562,9 +1511,8 @@ static std::vector<double> read_npy_packed_upper_cov(
   input_file.read(reinterpret_cast<char*>(packed.data()),
                   static_cast<std::streamsize>(npacked*sizeof(double)));
   if (!input_file) [[unlikely]] {
-    critical("{}: {}: fewer than {} doubles after the header",
+    fail_interactive("{}: {}: fewer than {} doubles after the header",
       fname, file_name, npacked);
-    exit(1);
   }
 
   // peek() returns the next byte as an int without reading it, or, at
@@ -1572,8 +1520,7 @@ static std::vector<double> read_npy_packed_upper_cov(
   // can equal. A byte left means the file is longer than its header says,
   // for example two files joined.
   if (std::char_traits<char>::eof() != input_file.peek()) [[unlikely]] {
-    critical("{}: {}: bytes left after {} doubles", fname, file_name, npacked);
-    exit(1);
+    fail_interactive("{}: {}: bytes left after {} doubles", fname, file_name, npacked);
   }
 
   return packed;
@@ -1641,9 +1588,8 @@ void IP::set_inv_cov(const std::string& cov_filename)
       for (int k=j; k<ndata; k++) {
         const double value = packed[packed_index];
         if (!std::isfinite(value)) [[unlikely]] {
-          critical("{}: cov file {} row {} has non-finite entry",
+          fail_interactive("{}: cov file {} row {} has non-finite entry",
             fname, cov_filename, packed_index);
-          exit(1);
         }
         store(j, k, value);
         packed_index++;
@@ -1682,8 +1628,7 @@ void IP::set_inv_cov(const std::string& cov_filename)
       // any other column count is not a known format
       default:
       {
-        critical("{}: invalid format for cov file = {}", fname, cov_filename);
-        exit(1);
+        fail_interactive("{}: invalid format for cov file = {}", fname, cov_filename);
       }
     }
 
@@ -1697,9 +1642,8 @@ void IP::set_inv_cov(const std::string& cov_filename)
           raw_j >= ndata || raw_k >= ndata ||
           std::trunc(raw_j) != raw_j ||
           std::trunc(raw_k) != raw_k) [[unlikely]] {
-        critical("{}: cov file {} row {}: index ({}, {}) outside [0, {})",
+        fail_interactive("{}: cov file {} row {}: index ({}, {}) outside [0, {})",
           fname, cov_filename, cov_row, raw_j, raw_k, ndata);
-        exit(1);
       }
       const int j = static_cast<int>(raw_j);
       const int k = static_cast<int>(raw_k);
@@ -1709,17 +1653,15 @@ void IP::set_inv_cov(const std::string& cov_filename)
       double value = table(cov_row, col_a);
       if (!std::isfinite(value) ||
           (col_b >= 0 && !std::isfinite(table(cov_row, col_b)))) [[unlikely]] {
-        critical("{}: cov file {} row {} has non-finite entry",
+        fail_interactive("{}: cov file {} row {} has non-finite entry",
           fname, cov_filename, cov_row);
-        exit(1);
       }
       if (col_b >= 0) {
         value += table(cov_row, col_b);
       }
       if (!std::isfinite(value)) [[unlikely]] {
-        critical("{}: cov file {} row {} has non-finite sum",
+        fail_interactive("{}: cov file {} row {} has non-finite sum",
           fname, cov_filename, cov_row);
-        exit(1);
       }
 
       store(j, k, value);
@@ -1755,9 +1697,8 @@ void IP::set_inv_cov(const std::string& cov_filename)
           continue;
         }
       }
-      critical("{}: non-positive variance {} at entry {} of {}",
+      fail_interactive("{}: non-positive variance {} at entry {} of {}",
         fname, variance, i, cov_filename);
-      exit(1);
     }
   }
 
@@ -1768,8 +1709,7 @@ void IP::set_inv_cov(const std::string& cov_filename)
   // over the retained rows a, b. Check the Cholesky factorization and
   // solve residual with the BLAS team pinned to one.
   if (!this->cov_masked_.is_finite()) {
-    critical("{}: covariance is not finite after block scaling", fname);
-    exit(1);
+    fail_interactive("{}: covariance is not finite after block scaling", fname);
   }
   const matrix kept_covariance = this->get_cov_masked_sqzd();
   set_blas_single_threaded();
@@ -1780,9 +1720,8 @@ void IP::set_inv_cov(const std::string& cov_filename)
     [[maybe_unused]] const ScopedSerialAlgebra serial_algebra;
     for (int a=0; a<retained; a++) {
       if (!(kept_covariance(a,a) > 0.0)) [[unlikely]] {
-        critical("{}: non-positive variance {} at kept (squeezed) entry {}",
+        fail_interactive("{}: non-positive variance {} at kept (squeezed) entry {}",
           fname, kept_covariance(a,a), a);
-        exit(1);
       }
     }
 
@@ -1810,9 +1749,8 @@ void IP::set_inv_cov(const std::string& cov_filename)
     const matrix corr = kept_covariance/sigma_pair;
     matrix chol_factor;
     if (!arma::chol(chol_factor, corr, "lower")) [[unlikely]] {
-      critical("{}: masked correlation matrix not positive definite",
+      fail_interactive("{}: masked correlation matrix not positive definite",
         fname);
-      exit(1);
     }
     chol_factor.reset();
 
@@ -1823,20 +1761,17 @@ void IP::set_inv_cov(const std::string& cov_filename)
         arma::eye<matrix>(retained, retained);
     matrix inv_corr;
     if (!arma::solve(inv_corr, corr, ident)) [[unlikely]] {
-      critical("{}: inversion of the masked correlation matrix failed",
+      fail_interactive("{}: inversion of the masked correlation matrix failed",
         fname);
-      exit(1);
     }
     const double residual = arma::abs(corr*inv_corr - ident).max();
     if (!(residual < 1.0e-8)) [[unlikely]] {
-      critical("{}: the inverse of the masked correlation matrix is wrong "
+      fail_interactive("{}: the inverse of the masked correlation matrix is wrong "
         "(max |R R^-1 - I| = {})", fname, residual);
-      exit(1);
     }
     this->inv_cov_masked_sqzd_ = inv_corr/sigma_pair;
     if (!this->inv_cov_masked_sqzd_.is_finite()) {
-      critical("{}: inverse covariance is not finite in data units", fname);
-      exit(1);
+      fail_interactive("{}: inverse covariance is not finite in data units", fname);
     }
   }
 
@@ -1883,8 +1818,7 @@ double IP::get_chi2(
                        this->data_masked_.elem(this->kept_);
   const double chi2 = arma::dot(delta, this->inv_cov_masked_sqzd_*delta);
   if (!(chi2 >= 0.0) || !std::isfinite(chi2)) {
-    critical("IP::get_chi2: chi2 = {} (invalid)", chi2);
-    exit(1);
+    fail_interactive("IP::get_chi2: chi2 = {} (invalid)", chi2);
   }
   return chi2;
 }
@@ -1895,8 +1829,7 @@ double IP::get_chi2(
 vector IP::expand_theory_data_vector_from_sqzd(const vector& input) const
 {
   if (this->kept_.n_elem != input.n_elem) {
-    critical("IP: invalid retained vector length");
-    exit(1);
+    fail_interactive("IP: invalid retained vector length");
   }
   vector result(this->get_ndata(), arma::fill::zeros);
   result.elem(this->kept_) = input;
@@ -1908,8 +1841,7 @@ vector IP::expand_theory_data_vector_from_sqzd(const vector& input) const
 vector IP::sqzd_theory_data_vector(const vector& input) const
 {
   if (this->mask_.n_elem != input.n_elem) {
-    critical("IP: invalid input data vector length");
-    exit(1);
+    fail_interactive("IP: invalid input data vector length");
   }
   return input.elem(this->kept_);
 }
@@ -1959,17 +1891,15 @@ void append_3x2pt_blocks(
 {
   // Probes may have been selected after the pair counts were built.
   if (0 == redshift.clustering_nbin && (like.probe[1] || like.probe[2])) {
-    critical(missing_initialization, "append_3x2pt_blocks",
+    fail_interactive(missing_initialization, "append_3x2pt_blocks",
              "redshift.clustering_nbin");
-    exit(1);
   }
   const bool real = Space::real == space;
   const int64_t bins = real ? Ntable.Ntheta : like.Ncl;
   std::vector<int> above_cut;
   if (!real && like.probe[0]) {
     if (like.lmax_shear <= 0) {
-      critical("Set a positive shear multipole limit for Fourier shear");
-      exit(1);
+      fail_interactive("Set a positive shear multipole limit for Fourier shear");
     }
     layout.shear_band_limit = like.lmax_shear;
     if (nullptr != like.ell) {
@@ -2063,8 +1993,7 @@ void fill_3x2pt_blocks(
   survey.check_layout(layout);
   if (dv.n_elem != static_cast<arma::uword>(layout.size()) ||
       space != layout.space) [[unlikely]] {
-    critical("fill_3x2pt_blocks: incompatible data vector or space");
-    exit(1);
+    fail_interactive("fill_3x2pt_blocks: incompatible data vector or space");
   }
 
   const bool real = Space::real == space;
@@ -2232,8 +2161,7 @@ void calibrate_3x2pt_blocks(
   const IP& survey = IP::get_instance();
   survey.check_layout(layout);
   if (dv.n_elem != static_cast<arma::uword>(layout.size())) {
-    critical("calibrate_3x2pt_blocks: incompatible data vector length");
-    exit(1);
+    fail_interactive("calibrate_3x2pt_blocks: incompatible data vector length");
   }
 
   const bool real = Space::real == layout.space;
@@ -2367,14 +2295,12 @@ matrix compute_baryon_pcas(vector (*predict)())
   const int ndata_sqzd = ip.get_ndata_sqzd();
   BaryonScenario& bs = BaryonScenario::get_instance();
   if (nullptr == predict || !bs.is_scenarios_set()) [[unlikely]] {
-    critical("{}: prediction function or baryon scenarios not set", fname);
-    exit(1);
+    fail_interactive("{}: prediction function or baryon scenarios not set", fname);
   }
   const int nscenarios = bs.nscenarios();
   if (nscenarios <= 0 || ndata_sqzd <= 0) [[unlikely]] {
-    critical("{}: invalid PCA dimensions: {} scenarios, {} retained rows",
+    fail_interactive("{}: invalid PCA dimensions: {} scenarios, {} retained rows",
              fname, nscenarios, ndata_sqzd);
-    exit(1);
   }
 
   // --- 1. CHOLESKY FACTOR OF THE COVARIANCE ---
@@ -2393,8 +2319,7 @@ matrix compute_baryon_pcas(vector (*predict)())
     [[maybe_unused]] const ScopedSerialAlgebra serial_algebra;
     if (!arma::chol(chol_lower, ip.get_cov_masked_sqzd(), "lower") ||
         !arma::inv(inv_chol_lower, chol_lower)) [[unlikely]] {
-      critical("{}: Cholesky or inverse factorization failed", fname);
-      exit(1);
+      fail_interactive("{}: Cholesky or inverse factorization failed", fname);
     }
   }
   debug("{}: Cholesky Decomposition of the cov Matrix ends", fname);
@@ -2453,8 +2378,7 @@ matrix compute_baryon_pcas(vector (*predict)())
     [[maybe_unused]] const ScopedSerialAlgebra serial_algebra;
     if (!arma::svd(left_vectors, singular_values, right_vectors,
                    inv_chol_lower * scenario_deltas)) [[unlikely]] {
-      critical("{}: scenario singular value decomposition failed", fname);
-      exit(1);
+      fail_interactive("{}: scenario singular value decomposition failed", fname);
     }
 
     // --- 5. PCs IN DATA UNITS: PC_i = L u_i ---
@@ -2516,21 +2440,18 @@ double PointMass::get_pm(
   debug("{}: {}", fname, errbegins);
   if (zl < 0 ||
       static_cast<int>(this->pm_.n_elem) <= zl) [[unlikely]] {
-    critical("{}: no point mass for lens bin {} ({} set): call "
+    fail_interactive("{}: no point mass for lens bin {} ({} set): call "
              "set_point_mass for every lens bin", fname, zl, this->pm_.n_elem);
-    exit(1);
   }
   if (zs < 0 || zs >= redshift.shear_nbin ||
       !std::isfinite(theta) || theta <= 0.0) {
-    critical("{}: invalid source bin or angle", fname);
-    exit(1);
+    fail_interactive("{}: invalid source bin or angle", fname);
   }
   constexpr double Goverc2 = 1.6e-23;
   const double a_lens = 1.0/(1.0 + zmean(zl));
   const double chi_lens = chi(a_lens);
   if (!(chi_lens > 0.0) || !std::isfinite(chi_lens)) {
-    critical("{}: lens distance must be finite and positive", fname);
-    exit(1);
+    fail_interactive("{}: lens distance must be finite and positive", fname);
   }
   debug("{}: {}", fname, errends);
   return 4*M_PI*Goverc2*this->pm_[zl]*1.e+13*

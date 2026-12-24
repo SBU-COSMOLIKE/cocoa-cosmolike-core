@@ -1,3 +1,4 @@
+#include "cosmolike/interactive_failure.hpp"
 #include "cosmolike/basics_interface.hpp"
 
 #include <algorithm>
@@ -26,9 +27,8 @@ int checked_grid_nodes(
   const double nodes = std::ceil(requested);
   if (!std::isfinite(nodes) || nodes < minimum ||
       nodes > std::numeric_limits<int>::max()) {
-    critical("Requested grid size {} outside [{}, {}]", nodes, minimum,
+    fail_interactive("Requested grid size {} outside [{}, {}]", nodes, minimum,
              std::numeric_limits<int>::max());
-    exit(1);
   }
   return static_cast<int>(nodes);
 }
@@ -198,8 +198,7 @@ arma::Mat<double> read_table(const std::string& file_name)
 {
   std::ifstream input_file(file_name);
   if (!input_file.is_open()) {
-    critical("{}: file {} cannot be opened", "read_table", file_name);
-    exit(1);
+    fail_interactive("{}: file {} cannot be opened", "read_table", file_name);
   }
 
   // --------------------------------------------------------
@@ -212,20 +211,17 @@ arma::Mat<double> read_table(const std::string& file_name)
 
   const std::streampos file_size = input_file.tellg();
   if (file_size < 0) {
-    critical("{}: file {} size cannot be read", "read_table", file_name);
-    exit(1);
+    fail_interactive("{}: file {} size cannot be read", "read_table", file_name);
   }
   if (0 == file_size) {
-    critical("{}: file {} is empty", "read_table", file_name);
-    exit(1);
+    fail_interactive("{}: file {} is empty", "read_table", file_name);
   }
   tmp.resize(static_cast<size_t>(file_size));
 
   input_file.seekg(0,std::ios::beg);
 
   if (!input_file.read(tmp.data(), file_size)) {
-    critical("{}: incomplete read of {}", "read_table", file_name);
-    exit(1);
+    fail_interactive("{}: incomplete read of {}", "read_table", file_name);
   }
   input_file.close();
 
@@ -256,8 +252,7 @@ arma::Mat<double> read_table(const std::string& file_name)
       std::remove_if(lines.begin(), lines.end(), is_comment_or_empty);
   lines.erase(new_end, lines.end());
   if (lines.empty()) {
-    critical("read_table: no data rows in {}", file_name);
-    exit(1);
+    fail_interactive("read_table: no data rows in {}", file_name);
   }
 
   // --------------------------------------------------------
@@ -328,9 +323,8 @@ arma::Mat<double> read_table(const std::string& file_name)
   // rethrown to the caller.
   for (size_t i = 1; i < lines.size(); i++) {
     if (bad_width[i]) {
-      critical("{}: file {}, row {}: expected {} columns, as in the first "
+      fail_interactive("{}: file {}, row {}: expected {} columns, as in the first "
                "row", "read_table", file_name, i, ncols);
-      exit(1);
     }
     if (parse_errors[i]) {
       std::rethrow_exception(parse_errors[i]);

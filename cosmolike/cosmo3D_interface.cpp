@@ -1,3 +1,4 @@
+#include "cosmolike/interactive_failure.hpp"
 #include "cosmolike/basics_interface.hpp"
 #include "cosmolike/cosmo3D_interface.hpp"
 
@@ -162,30 +163,25 @@ void set_cosmological_parameters(
   debug("{}: {}", fname, errbegins);
   // the negated comparisons also reject NaN
   if (!std::isfinite(hubble) || !(hubble > 0.0)) [[unlikely]] {
-    critical("{}: H0 = {} km/s/Mpc must be > 0", fname, hubble);
-    exit(1);
+    fail_interactive("{}: H0 = {} km/s/Mpc must be > 0", fname, hubble);
   }
   if (!std::isfinite(omega_nu_h2) || !(omega_nu_h2 >= 0.0)) [[unlikely]] {
-    critical("{}: omega_nu h^2 = {} must be >= 0", fname, omega_nu_h2);
-    exit(1);
+    fail_interactive("{}: omega_nu h^2 = {} must be >= 0", fname, omega_nu_h2);
   }
   if (!std::isfinite(omega_baryon) || omega_baryon < 0.0) [[unlikely]] {
-    critical("{}: omega_baryon = {} must be finite and >= 0",
+    fail_interactive("{}: omega_baryon = {} must be finite and >= 0",
              fname, omega_baryon);
-    exit(1);
   }
   if (!std::isfinite(omega_matter) || !(omega_matter > 0.0)) [[unlikely]] {
-    critical("{}: Omega_m = {} must be finite and > 0", fname, omega_matter);
-    exit(1);
+    fail_interactive("{}: Omega_m = {} must be finite and > 0", fname, omega_matter);
   }
   // Omega_nu from the physical density omega_nu h^2 and h = H0/100
   const double h = hubble/100.0;
   const double omega_nu = omega_nu_h2/(h*h);
   if (!(omega_nu < omega_matter)) [[unlikely]] {
-    critical("{}: Omega_nu = omega_nu h^2/h^2 = {} must be < Omega_m = {} "
+    fail_interactive("{}: Omega_nu = omega_nu h^2/h^2 = {} must be < Omega_m = {} "
              "(Omega_m includes the massive neutrinos)",
              fname, omega_nu, omega_matter);
-    exit(1);
   }
   // Cosmolike should not need parameters from inflation or dark energy.
   // Cobaya provides P(k,z), H(z), D(z), Chi(z)...
@@ -248,16 +244,14 @@ void set_distances(
   // The inverse-distance lookup stores two buckets per input row.
   if (io_z.size() != io_chi.size() || io_z.size() < 5 ||
       io_z.size() > static_cast<size_t>(INT_MAX/2)) [[unlikely]] {
-    critical("{}: z has {} values and chi has {}; they need the same length, "
+    fail_interactive("{}: z has {} values and chi has {}; they need the same length, "
              "at least 5 and at most {}", fname, io_z.size(), io_chi.size(),
              INT_MAX/2);
-    exit(1);
   }
 
   for (size_t i=0; i<io_z.size(); i++) {
     if (!std::isfinite(io_z[i]) || !std::isfinite(io_chi[i])) [[unlikely]] {
-      critical("{}: {} at row {}", fname, interpolation_nonfinite, i);
-      exit(1);
+      fail_interactive("{}: {} at row {}", fname, interpolation_nonfinite, i);
     }
   }
 
@@ -338,22 +332,19 @@ void set_growth(
   static constexpr int stencil_width = GROWTH_STENCIL_WIDTH;
   debug("{}: {}", fname, errbegins);
   if (io_z.size() != io_G.size() || io_z.size() > INT_MAX) [[unlikely]] {
-    critical(size_mismatch, fname, incompatible_size, io_z.size(), io_G.size());
-    exit(1);
+    fail_interactive(size_mismatch, fname, incompatible_size, io_z.size(), io_G.size());
   }
   // the stencil needs stencil_width (= 5) nodes even at both table ends
   if (io_z.size() < static_cast<size_t>(stencil_width)) [[unlikely]] {
-    critical("{}: the growth table has {} nodes; the five-point stencil "
+    fail_interactive("{}: the growth table has {} nodes; the five-point stencil "
              "of the growth rate f needs at least {}", fname, io_z.size(),
              stencil_width);
-    exit(1);
   }
 
   for (size_t i=0; i<io_z.size(); i++) {
     if (!std::isfinite(io_z[i]) || !std::isfinite(io_G[i]) ||
         !(io_G[i] > 0.0)) [[unlikely]] {
-      critical("{}: z and G must be finite and G > 0 at row {}", fname, i);
-      exit(1);
+      fail_interactive("{}: z and G must be finite and G > 0 at row {}", fname, i);
     }
   }
 
@@ -403,9 +394,8 @@ void set_growth(
     }
 
     if (invalid_index != INT_MAX) {
-      critical("{}: {} at row {}", fname, interpolation_nonfinite,
+      fail_interactive("{}: {} at row {}", fname, interpolation_nonfinite,
                invalid_index);
-      exit(1);
     }
     // -----------------------------------------------------------------
     // Row 2: the growth rate f = dlnD/dlna at every node. With D = G*a
@@ -510,16 +500,14 @@ void set_linear_power_spectrum(
       io_log10k.size() > static_cast<size_t>(INT_MAX - 1) ||
       io_log10k.size() > SIZE_MAX / io_z.size() ||
       io_z.size() * io_log10k.size() != io_lnP.size()) [[unlikely]] {
-    critical("{}: invalid power grid dimensions or data length", fname);
-    exit(1);
+    fail_interactive("{}: invalid power grid dimensions or data length", fname);
   }
 
   const PowerGridScan scan = scan_power_grid(
       io_log10k, io_z, io_lnP, cosmology.lnPL,
       Ntable.lnPL_nk, Ntable.lnPL_nz, true);
   if (!scan.finite) [[unlikely]] {
-    critical("{}: power grid and values must be finite", fname);
-    exit(1);
+    fail_interactive("{}: power grid and values must be finite", fname);
   }
 
   if (scan.changed || 1 == force_cache_update_test)
@@ -541,9 +529,8 @@ void set_linear_power_spectrum(
                                          s_start, s_len, s_xmin, s_inv_dx,
                                          "lnPL log10k");
       if (1 != nseg) [[unlikely]] {
-        critical("{}: lnPL log10k expected single uniform segment, got {}",
+        fail_interactive("{}: lnPL log10k expected single uniform segment, got {}",
                  fname, nseg);
-        exit(1);
       }
       cosmology.lnPL_log10k_min    = s_xmin[0];
       cosmology.lnPL_log10k_inv_dx = s_inv_dx[0];
@@ -648,21 +635,18 @@ void set_linear_power_spectrum_cb(
       io_log10k.size() > static_cast<size_t>(INT_MAX - 1) ||
       io_log10k.size() > SIZE_MAX / io_z.size() ||
       io_z.size() * io_log10k.size() != io_lnP.size()) [[unlikely]] {
-    critical("{}: invalid power grid dimensions or data length", fname);
-    exit(1);
+    fail_interactive("{}: invalid power grid dimensions or data length", fname);
   }
   const PowerGridScan scan = scan_power_grid(
       io_log10k, io_z, io_lnP,
       (NULL != cosmology.lnPL) ? cosmology.lnPL_cb : NULL,
       Ntable.lnPL_nk, Ntable.lnPL_nz, false);
   if (!scan.finite) [[unlikely]] {
-    critical("{}: power grid and values must be finite", fname);
-    exit(1);
+    fail_interactive("{}: power grid and values must be finite", fname);
   }
   if (NULL == cosmology.lnPL) [[unlikely]] {
-    critical("{}: no linear P(k) installed: call set_linear_power_spectrum "
+    fail_interactive("{}: no linear P(k) installed: call set_linear_power_spectrum "
              "first (the P_cb table lives on its grid)", fname);
-    exit(1);
   }
 
   // the same sizes as lnPL, then the same nodes on each axis
@@ -670,23 +654,20 @@ void set_linear_power_spectrum_cb(
   const int nz = Ntable.lnPL_nz;
   if (nk != static_cast<int>(io_log10k.size()) ||
       nz != static_cast<int>(io_z.size())) [[unlikely]] {
-    critical("{}: P_cb grid {} x {} (log10k x z) differs from the linear "
+    fail_interactive("{}: P_cb grid {} x {} (log10k x z) differs from the linear "
              "P(k) grid {} x {}", fname, io_log10k.size(), io_z.size(), nk, nz);
-    exit(1);
   }
 
   for (int i=0; i<nk; i++) {
     if (fdiff(cosmology.lnPL[i][nz], io_log10k[i])) [[unlikely]] {
-      critical("{}: log10k node {} = {} differs from the linear P(k) "
+      fail_interactive("{}: log10k node {} = {} differs from the linear P(k) "
                "node {}", fname, i, io_log10k[i], cosmology.lnPL[i][nz]);
-      exit(1);
     }
   }
   for (int j=0; j<nz; j++) {
     if (fdiff(cosmology.lnPL[nk][j], io_z[j])) [[unlikely]] {
-      critical("{}: z node {} = {} differs from the linear P(k) node {}",
+      fail_interactive("{}: z node {} = {} differs from the linear P(k) node {}",
                fname, j, io_z[j], cosmology.lnPL[nk][j]);
-      exit(1);
     }
   }
 
@@ -741,16 +722,14 @@ void set_non_linear_power_spectrum(
       io_log10k.size() > static_cast<size_t>(INT_MAX - 1) ||
       io_log10k.size() > SIZE_MAX / io_z.size() ||
       io_z.size() * io_log10k.size() != io_lnP.size()) [[unlikely]] {
-    critical("{}: invalid power grid dimensions or data length", fname);
-    exit(1);
+    fail_interactive("{}: invalid power grid dimensions or data length", fname);
   }
 
   const PowerGridScan scan = scan_power_grid(
       io_log10k, io_z, io_lnP, cosmology.lnP,
       Ntable.lnP_nk, Ntable.lnP_nz, true);
   if (!scan.finite) [[unlikely]] {
-    critical("{}: power grid and values must be finite", fname);
-    exit(1);
+    fail_interactive("{}: power grid and values must be finite", fname);
   }
 
   if (scan.changed || 1 == force_cache_update_test)
@@ -772,9 +751,8 @@ void set_non_linear_power_spectrum(
                                          s_start, s_len, s_xmin, s_inv_dx,
                                          "lnP log10k");
       if (1 != nseg) [[unlikely]] {
-        critical("{}: lnP log10k expected single uniform segment, got {}",
+        fail_interactive("{}: lnP log10k expected single uniform segment, got {}",
                  fname, nseg);
-        exit(1);
       }
       cosmology.lnP_log10k_min    = s_xmin[0];
       cosmology.lnP_log10k_inv_dx = s_inv_dx[0];
@@ -847,8 +825,7 @@ void set_non_linear_power_spectrum(
 void apply_cosmo3D_accuracy_boost(const double accuracy_boost)
 {
   if (!std::isfinite(accuracy_boost) || accuracy_boost <= 0.0) {
-    critical("Invalid accuracy boost {}", accuracy_boost);
-    exit(1);
+    fail_interactive("Invalid accuracy boost {}", accuracy_boost);
   }
 
   // The Gaussian variance tables of cosmo3D.c are interpolation grids

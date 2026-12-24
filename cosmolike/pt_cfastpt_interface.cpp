@@ -1,3 +1,4 @@
+#include "cosmolike/interactive_failure.hpp"
 #include "cosmolike/basics_interface.hpp"
 #include "cosmolike/pt_cfastpt_interface.hpp"
 
@@ -51,9 +52,8 @@ static void validate_fpt_grid(double fraction, int boost, int refinement)
 {
   if (!valid_fpt_grid(fraction, boost, refinement)) {
     const double output = (1100.0 + 200.0*boost)*refinement;
-    critical("Invalid FAST-PT grid with {} output and {} internal nodes",
+    fail_interactive("Invalid FAST-PT grid with {} output and {} internal nodes",
              output, std::ceil(output*fraction));
-    exit(1);
   }
 }
 
@@ -104,8 +104,7 @@ void init_fpt_internal_boost(const double internal_boost)
   static constexpr std::string_view fname = "init_fpt_internal_boost"sv;
   debug("{}: {}", fname, errbegins);
   if (!(std::isfinite(internal_boost) && internal_boost > 0)) {
-    critical("{}: invalid internal_boost = {}", fname, internal_boost);
-    exit(1);
+    fail_interactive("{}: invalid internal_boost = {}", fname, internal_boost);
   }
   validate_fpt_grid(internal_boost, Ntable.FPTboost, Ntable.FPT_refinement);
   capture_fpt_baseline();
@@ -148,9 +147,8 @@ void init_fastpt_refinement(const int refinement)
   static constexpr std::string_view fname = "init_fastpt_refinement"sv;
   debug("{}: {}", fname, errbegins);
   if (refinement < 1 || refinement > 16) {
-    critical("{}: refinement = {} must be an integer in [1, 16]",
+    fail_interactive("{}: refinement = {} must be an integer in [1, 16]",
              fname, refinement);
-    exit(1);
   }
   validate_fpt_grid(Ntable.FPT_internal_accuracy_boost, Ntable.FPTboost,
                     refinement);
@@ -172,10 +170,9 @@ void init_cfastpt_diagnostic_grid(
 {
   if (!std::isfinite(internal_boost) || internal_boost <= 0.0 ||
       refinement < 1 || refinement > 16 || fpt_boost < 0) {
-    critical("Invalid diagnostic FAST-PT grid: internal_boost = {}, "
+    fail_interactive("Invalid diagnostic FAST-PT grid: internal_boost = {}, "
              "refinement = {}, fpt_boost = {}",
              internal_boost, refinement, fpt_boost);
-    exit(1);
   }
   validate_fpt_grid(internal_boost, fpt_boost, refinement);
   capture_fpt_baseline();
@@ -258,8 +255,7 @@ void set_IA_PS(
   if (!(kmin > 0.0) || !(kmax > kmin) ||
       !std::isfinite(kmax*coverH0) || !std::isfinite(cutoff*coverH0) ||
       !PS.is_finite()) {
-    critical("{}: invalid frequency range or nonfinite table", fname);
-    exit(1);
+    fail_interactive("{}: invalid frequency range or nonfinite table", fname);
   }
   // Linear interpolation needs two neighboring nodes. With one node
   // the upper-end interval starts at N-2, before the first row entry.
@@ -268,14 +264,12 @@ void set_IA_PS(
   // row count disagrees with NIAPS would be read out of bounds silently
   // (see the NBIAS comment in set_bias_PS). Refuse mismatched input.
   if (N < 2 || N > INT_MAX / NIAPS) [[unlikely]] {
-    critical("{}: invalid FAST-PT row length N = {}. Need 2 to {} nodes",
+    fail_interactive("{}: invalid FAST-PT row length N = {}. Need 2 to {} nodes",
              fname, N, INT_MAX / NIAPS);
-    exit(1);
   }
   if (PS.n_elem != static_cast<arma::uword>(NIAPS) * N) [[unlikely]] {
-    critical("{}: PS has {} elements; expected NIAPS x N = {} x {} = {}",
+    fail_interactive("{}: PS has {} elements; expected NIAPS x N = {} x {} = {}",
              fname, PS.n_elem, NIAPS, N, NIAPS * N);
-    exit(1);
   }
 
   // cache check: a different grid, or any converted entry that differs
@@ -338,8 +332,7 @@ void set_IA_PS(
     for (int i=0; i<NIAPS; i++) {
       for (int j=0; j<FPTIA.N; j++) {
         if (std::isnan(PS[i*FPTIA.N+j])) [[unlikely]] {
-          critical("{}: {}", fname, interpolation_nonfinite);
-          exit(1);
+          fail_interactive("{}: {}", fname, interpolation_nonfinite);
         }
         if (i != FPTIA_K) {
           FPTIA.tab[i][j] = PS[i*FPTIA.N+j] / (coverH0cube);
@@ -425,19 +418,16 @@ void set_bias_PS(
   if (!(kmin > 0.0) || !(kmax > kmin) ||
       !std::isfinite(kmax*coverH0) || !std::isfinite(cutoff*coverH0) ||
       !PS.is_finite() || !std::isfinite(sigma4)) {
-    critical("{}: invalid frequency range or nonfinite table", fname);
-    exit(1);
+    fail_interactive("{}: invalid frequency range or nonfinite table", fname);
   }
   // As in set_IA_PS, reject a row shorter than one interpolation interval.
   if (N < 2 || N > INT_MAX / NBIAS) [[unlikely]] {
-    critical("{}: invalid FAST-PT row length N = {}. Need 2 to {} nodes",
+    fail_interactive("{}: invalid FAST-PT row length N = {}. Need 2 to {} nodes",
              fname, N, INT_MAX / NBIAS);
-    exit(1);
   }
   if (PS.n_elem != static_cast<arma::uword>(NBIAS) * N) [[unlikely]] {
-    critical("{}: PS has {} elements; expected NBIAS x N = {} x {} = {}",
+    fail_interactive("{}: PS has {} elements; expected NBIAS x N = {} x {} = {}",
              fname, PS.n_elem, NBIAS, N, NBIAS * N);
-    exit(1);
   }
 
   // cache check: a different grid or sigma4, or any converted entry that
@@ -501,8 +491,7 @@ void set_bias_PS(
     for (int i=0; i<NBIAS; i++)  {
       for (int j=0; j<FPTbias.N; j++) {
         if (std::isnan(PS[i*FPTbias.N + j])) [[unlikely]] {
-          critical("{}: {}", fname, interpolation_nonfinite);
-          exit(1);
+          fail_interactive("{}: {}", fname, interpolation_nonfinite);
         }
         if (i != FPTBIAS_K) {
           FPTbias.tab[i][j] = PS[i*FPTbias.N+j] / (coverH0cube);
@@ -558,13 +547,11 @@ void apply_pt_cfastpt_accuracy_boost(
   )
 {
   if (!std::isfinite(accuracy_boost) || accuracy_boost <= 0.0) {
-    critical("Invalid accuracy boost {}", accuracy_boost);
-    exit(1);
+    fail_interactive("Invalid accuracy boost {}", accuracy_boost);
   }
 
   if (accuracy_boost > INT_MAX) {
-    critical("FAST-PT boost exceeds the supported integer range");
-    exit(1);
+    fail_interactive("FAST-PT boost exceeds the supported integer range");
   }
   const int extra = accuracy_boost > 1.0 ?
       static_cast<int>(accuracy_boost - 1.0) : 0;

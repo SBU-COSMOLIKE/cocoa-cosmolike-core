@@ -7,6 +7,7 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/pytypes.h>
 namespace py = pybind11;
+#include "cosmolike/interactive_failure.hpp"
 #include "cosmolike/basics_interface.hpp"
 #include "cosmolike/basics.h"
 #include "cosmolike/halo_model/halo_ia.h"
@@ -84,8 +85,7 @@ double ia_f_red_central_cpp(
   )
 {
   if (!std::isfinite(a) || !(a > 0.0 && a <= 1.0)) {
-    spdlog::critical("ia_f_red_central_cpp: invalid scale factor a = {}", a);
-    exit(1);
+    fail_interactive("ia_f_red_central_cpp: invalid scale factor a = {}", a);
   }
   return ia_f_red_central(a);
 }
@@ -109,8 +109,7 @@ double ia_window_2h_cpp(
   )
 {
   if (!std::isfinite(k) || !(k > 0.0)) {
-    spdlog::critical("ia_window_2h_cpp: invalid wavenumber k = {}", k);
-    exit(1);
+    fail_interactive("ia_window_2h_cpp: invalid wavenumber k = {}", k);
   }
   return ia_window_2h(k);
 }
@@ -130,8 +129,7 @@ arma::Col<double> ia_window_2h_cpp(
   )
 {
   if (k.empty() || !k.is_finite() || !arma::all(k > 0.0)) {
-    spdlog::critical("ia_window_2h_cpp: wavenumbers must be finite and > 0");
-    exit(1);
+    fail_interactive("ia_window_2h_cpp: wavenumbers must be finite and > 0");
   }
   arma::Col<double> res(k.n_elem, arma::fill::zeros);
   for (arma::uword i=0; i<k.n_elem; i++) {
@@ -168,12 +166,10 @@ double ia_p1h_dI_cpp(
   )
 {
   if (!std::isfinite(k) || !(k > 0.0)) {
-    spdlog::critical("ia_p1h_dI_cpp: invalid wavenumber k = {}", k);
-    exit(1);
+    fail_interactive("ia_p1h_dI_cpp: invalid wavenumber k = {}", k);
   }
   if (!std::isfinite(a) || !(a > 0.0 && a <= 1.0)) {
-    spdlog::critical("ia_p1h_dI_cpp: invalid scale factor a = {}", a);
-    exit(1);
+    fail_interactive("ia_p1h_dI_cpp: invalid scale factor a = {}", a);
   }
   return ia_p1h_dI(k, a);
 }
@@ -196,12 +192,10 @@ arma::Col<double> ia_p1h_dI_cpp(
   )
 {
   if (k.empty() || !k.is_finite() || !arma::all(k > 0.0)) {
-    spdlog::critical("ia_p1h_dI_cpp: wavenumbers must be finite and > 0");
-    exit(1);
+    fail_interactive("ia_p1h_dI_cpp: wavenumbers must be finite and > 0");
   }
   if (!std::isfinite(a) || !(a > 0.0 && a <= 1.0)) {
-    spdlog::critical("ia_p1h_dI_cpp: invalid scale factor a = {}", a);
-    exit(1);
+    fail_interactive("ia_p1h_dI_cpp: invalid scale factor a = {}", a);
   }
   arma::Col<double> res(k.n_elem, arma::fill::zeros);
   for (arma::uword i=0; i<k.n_elem; i++) {
@@ -239,12 +233,10 @@ double ia_p1h_II_cpp(
   )
 {
   if (!std::isfinite(k) || !(k > 0.0)) {
-    spdlog::critical("ia_p1h_II_cpp: invalid wavenumber k = {}", k);
-    exit(1);
+    fail_interactive("ia_p1h_II_cpp: invalid wavenumber k = {}", k);
   }
   if (!std::isfinite(a) || !(a > 0.0 && a <= 1.0)) {
-    spdlog::critical("ia_p1h_II_cpp: invalid scale factor a = {}", a);
-    exit(1);
+    fail_interactive("ia_p1h_II_cpp: invalid scale factor a = {}", a);
   }
   return ia_p1h_II(k, a);
 }
@@ -267,12 +259,10 @@ arma::Col<double> ia_p1h_II_cpp(
   )
 {
   if (k.empty() || !k.is_finite() || !arma::all(k > 0.0)) {
-    spdlog::critical("ia_p1h_II_cpp: wavenumbers must be finite and > 0");
-    exit(1);
+    fail_interactive("ia_p1h_II_cpp: wavenumbers must be finite and > 0");
   }
   if (!std::isfinite(a) || !(a > 0.0 && a <= 1.0)) {
-    spdlog::critical("ia_p1h_II_cpp: invalid scale factor a = {}", a);
-    exit(1);
+    fail_interactive("ia_p1h_II_cpp: invalid scale factor a = {}", a);
   }
   arma::Col<double> res(k.n_elem, arma::fill::zeros);
   for (arma::uword i=0; i<k.n_elem; i++) {
@@ -336,42 +326,36 @@ void set_nuisance_ia_halo_cpp(
   // --- 1. SIZES AND VALUES ---
 
   if (3 != ia_halo.n_elem || 4 != ia_red.n_elem || 6 != ia_hod.n_elem) {
-    spdlog::critical("{}: sizes (ia_halo, ia_red, ia_hod) = ({}, {}, {}); "
+    fail_interactive("{}: sizes (ia_halo, ia_red, ia_hod) = ({}, {}, {}); "
                      "expected (3, 4, 6)", fname, ia_halo.n_elem,
                      ia_red.n_elem, ia_hod.n_elem);
-    exit(1);
   }
   if (!(ia_red(1) > 0) || !(ia_red(3) > 0)) {
-    spdlog::critical("{}: red-fraction widths ({}, {}) must be > 0",
+    fail_interactive("{}: red-fraction widths ({}, {}) must be > 0",
                      fname, ia_red(1), ia_red(3));
-    exit(1);
   }
   if (!(std::fabs(ia_halo(0)) < 0.3)) {
-    spdlog::critical("{}: |a_1h| = {} must be < 0.3 (the alignment "
+    fail_interactive("{}: |a_1h| = {} must be < 0.3 (the alignment "
                      "profile saturates at the cap)", fname, ia_halo(0));
-    exit(1);
   }
 
   // the braced list is a std::initializer_list of three pointers: one
   // loop checks every input without copying the columns
   for (const arma::Col<double>* values : {&ia_halo, &ia_red, &ia_hod}) {
     if (!values->is_finite()) {
-      spdlog::critical("{}: IA nuisance values must be finite", fname);
-      exit(1);
+      fail_interactive("{}: IA nuisance values must be finite", fname);
     }
   }
   // 1 + z_pivot divides 1 + z in a_1h(a), and sigma_lgM divides
   // lg M - lg M_min in the central occupation erf (halo_ia.c ia_tables):
   // both must be positive
   if (!(ia_halo(2) > -1.0) || !(ia_hod(1) > 0.0)) {
-    spdlog::critical("{}: z_pivot must be > -1 and IA sigma_lgM > 0", fname);
-    exit(1);
+    fail_interactive("{}: z_pivot must be > -1 and IA sigma_lgM > 0", fname);
   }
   if (!(ia_hod(0) >= 10.0 && ia_hod(0) <= 16.0) ||
       !(ia_hod(5) >= 0.0)) {
-    spdlog::critical("{}: IA lg M_min must be in [10, 16] "
+    fail_interactive("{}: IA lg M_min must be in [10, 16] "
                      "and f_c must be >= 0", fname);
-    exit(1);
   }
 
   // --- 2. WRITE, NOTING ANY CHANGE ---

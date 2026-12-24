@@ -2,6 +2,7 @@
 #include <cstdlib>
 #include <spdlog/spdlog.h>
 
+#include "cosmolike/interactive_failure.hpp"
 #include "cosmolike/basics.h"
 #include "cosmolike/basics_interface.hpp"
 #include "cosmolike/halo_model/halo.h"
@@ -104,16 +105,13 @@ double p_gm_cpp(
   )
 {
   if (!std::isfinite(a) || !(a > 0.0 && a <= 1.0)) {
-    spdlog::critical("p_gm_cpp: invalid scale factor a = {}", a);
-    exit(1);
+    fail_interactive("p_gm_cpp: invalid scale factor a = {}", a);
   }
   if (!std::isfinite(k) || !(k > 0.0)) {
-    spdlog::critical("p_gm_cpp: invalid wavenumber k = {}", k);
-    exit(1);
+    fail_interactive("p_gm_cpp: invalid wavenumber k = {}", k);
   }
   if (ni < 0 || ni >= redshift.clustering_nbin) {
-    spdlog::critical("p_gm_cpp: invalid bin input ni = {}", ni);
-    exit(1);
+    fail_interactive("p_gm_cpp: invalid bin input ni = {}", ni);
   }
   return p_gm(k, a, ni);
 }
@@ -138,16 +136,13 @@ arma::Col<double> p_gm_cpp(
   )
 {
   if (!std::isfinite(a) || !(a > 0.0 && a <= 1.0)) {
-    spdlog::critical("p_gm_cpp: invalid scale factor a = {}", a);
-    exit(1);
+    fail_interactive("p_gm_cpp: invalid scale factor a = {}", a);
   }
   if (k.empty() || !k.is_finite() || !arma::all(k > 0.0)) {
-    spdlog::critical("p_gm_cpp: wavenumbers must be finite and > 0");
-    exit(1);
+    fail_interactive("p_gm_cpp: wavenumbers must be finite and > 0");
   }
   if (ni < 0 || ni >= redshift.clustering_nbin) {
-    spdlog::critical("p_gm_cpp: invalid bin input ni = {}", ni);
-    exit(1);
+    fail_interactive("p_gm_cpp: invalid bin input ni = {}", ni);
   }
   arma::Col<double> res(k.n_elem, arma::fill::zeros);
   for (arma::uword i=0; i<k.n_elem; i++) {
@@ -183,20 +178,16 @@ double p_gg_cpp(
   )
 {
   if (!std::isfinite(a) || !(a > 0.0 && a <= 1.0)) {
-    spdlog::critical("p_gg_cpp: invalid scale factor a = {}", a);
-    exit(1);
+    fail_interactive("p_gg_cpp: invalid scale factor a = {}", a);
   }
   if (!std::isfinite(k) || !(k > 0.0)) {
-    spdlog::critical("p_gg_cpp: invalid wavenumber k = {}", k);
-    exit(1);
+    fail_interactive("p_gg_cpp: invalid wavenumber k = {}", k);
   }
   if (ni < 0 || ni >= redshift.clustering_nbin) {
-    spdlog::critical("p_gg_cpp: invalid bin input ni = {}", ni);
-    exit(1);
+    fail_interactive("p_gg_cpp: invalid bin input ni = {}", ni);
   }
   if (nj < 0 || nj >= redshift.clustering_nbin) {
-    spdlog::critical("p_gg_cpp: invalid bin input nj = {}", nj);
-    exit(1);
+    fail_interactive("p_gg_cpp: invalid bin input nj = {}", nj);
   }
   return p_gg(k, a, ni, nj);
 }
@@ -223,20 +214,16 @@ arma::Col<double> p_gg_cpp(
   )
 {
   if (!std::isfinite(a) || !(a > 0.0 && a <= 1.0)) {
-    spdlog::critical("p_gg_cpp: invalid scale factor a = {}", a);
-    exit(1);
+    fail_interactive("p_gg_cpp: invalid scale factor a = {}", a);
   }
   if (k.empty() || !k.is_finite() || !arma::all(k > 0.0)) {
-    spdlog::critical("p_gg_cpp: wavenumbers must be finite and > 0");
-    exit(1);
+    fail_interactive("p_gg_cpp: wavenumbers must be finite and > 0");
   }
   if (ni < 0 || ni >= redshift.clustering_nbin) {
-    spdlog::critical("p_gg_cpp: invalid bin input ni = {}", ni);
-    exit(1);
+    fail_interactive("p_gg_cpp: invalid bin input ni = {}", ni);
   }
   if (nj < 0 || nj >= redshift.clustering_nbin) {
-    spdlog::critical("p_gg_cpp: invalid bin input nj = {}", nj);
-    exit(1);
+    fail_interactive("p_gg_cpp: invalid bin input nj = {}", nj);
   }
   arma::Col<double> res(k.n_elem, arma::fill::zeros);
   for (arma::uword i=0; i<k.n_elem; i++) {
@@ -287,8 +274,10 @@ void set_HOD_cpp(
   )
 {
   if (ni < 0 || ni >= redshift.clustering_nbin) {
-    spdlog::critical("set_HOD_cpp: invalid bin input ni = {}", ni);
-    exit(1);
+    fail_interactive("set_HOD_cpp: invalid bin input ni = {}", ni);
+  }
+  if (ni > 4) {
+    fail_interactive("set_HOD: invalid lens bin ni = {}", ni);
   }
   set_HOD(ni);
 }
@@ -333,30 +322,25 @@ void set_nuisance_hod_cpp(
   )
 {
   if (ni < 0 || ni >= redshift.clustering_nbin) {
-    spdlog::critical("set_nuisance_hod_cpp: invalid bin input ni = {}", ni);
-    exit(1);
+    fail_interactive("set_nuisance_hod_cpp: invalid bin input ni = {}", ni);
   }
   if (6 != hod.n_elem) {
-    spdlog::critical("{}: hod array size = {} (!= 6)",
+    fail_interactive("{}: hod array size = {} (!= 6)",
                      "set_nuisance_hod_cpp", hod.n_elem);
-    exit(1);
   }
 
   for (arma::uword j=0; j<hod.n_elem; j++) {
     if (!std::isfinite(hod(j))) {
-      spdlog::critical("set_nuisance_hod_cpp: nonfinite hod at index {}", j);
-      exit(1);
+      fail_interactive("set_nuisance_hod_cpp: nonfinite hod at index {}", j);
     }
   }
   if (!(hod(1) > 0.0) || !std::isfinite(gc) || !(gc > 0.0)) {
-    spdlog::critical(
+    fail_interactive(
         "set_nuisance_hod_cpp: sigma_lgM and gc must be finite and > 0");
-    exit(1);
   }
   if (!(hod(0) >= 10.0 && hod(0) <= 16.0) || !(hod(5) >= 0.0)) {
-    spdlog::critical("set_nuisance_hod_cpp: lg M_min must be in [10, 16] "
+    fail_interactive("set_nuisance_hod_cpp: lg M_min must be in [10, 16] "
                      "and f_c must be >= 0");
-    exit(1);
   }
 
   // write each changed HOD value (checked above) and note the change

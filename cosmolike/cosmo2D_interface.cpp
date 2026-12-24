@@ -1,3 +1,4 @@
+#include "cosmolike/interactive_failure.hpp"
 #include "cosmolike/basics_interface.hpp"
 #include "cosmolike/cosmo2D_interface.hpp"
 
@@ -40,8 +41,7 @@ void init_ntable_lmax(const int lmax) {
   if (lmax <= Ntable.LMIN_tab || lmax < Ntable.LMAX_NOLIMBER ||
       (get_use_lowrank_DD_GG() && lmax < get_lowrank_DD_GG_lmax()) ||
       lmax == INT_MAX) {
-    critical("{}: lmax = {} outside the active projection range", fname, lmax);
-    exit(1);
+    fail_interactive("{}: lmax = {} outside the active projection range", fname, lmax);
   }
   Ntable.LMAX = lmax;
   // A new stamp invalidates tables keyed by Ntable.random.
@@ -92,9 +92,8 @@ void init_ntable_ell_internal(const int nell_internal) {
   if (0 != nell_internal &&
       (nell_internal < 4 ||
        nell_internal > Ntable.N_ell[NODES_DENSE])) [[unlikely]] {
-    critical("{}: nell_internal = {} not 0 and outside [4, {}]",
+    fail_interactive("{}: nell_internal = {} not 0 and outside [4, {}]",
              fname, nell_internal, Ntable.N_ell[NODES_DENSE]);
-    exit(1);
   }
   Ntable.N_ell[NODES_COARSE] = nell_internal;
   // A new stamp invalidates tables keyed by Ntable.random.
@@ -139,9 +138,8 @@ void init_ntable_dcx_dlnk_nlnk_internal(const int nlnk_internal) {
   if (0 != nlnk_internal &&
       (nlnk_internal < 4 ||
        nlnk_internal > Ntable.dCX_dlnk_nlnk[NODES_DENSE])) [[unlikely]] {
-    critical("{}: nlnk_internal = {} not 0 and outside [4, {}]",
+    fail_interactive("{}: nlnk_internal = {} not 0 and outside [4, {}]",
              fname, nlnk_internal, Ntable.dCX_dlnk_nlnk[NODES_DENSE]);
-    exit(1);
   }
   Ntable.dCX_dlnk_nlnk[NODES_COARSE] = nlnk_internal;
   // A new stamp invalidates tables keyed by Ntable.random.
@@ -178,8 +176,7 @@ void init_adopt_limber_gs(const int adopt_limber_gs)
   static constexpr std::string_view fname = "init_adopt_limber_gs"sv;
   debug("{}: {}", fname, errbegins);
   if (0 != adopt_limber_gs && 1 != adopt_limber_gs) {
-    critical("{}: invalid adopt_limber_gs = {}", fname, adopt_limber_gs);
-    exit(1);
+    fail_interactive("{}: invalid adopt_limber_gs = {}", fname, adopt_limber_gs);
   }
   like.adopt_limber[1] = adopt_limber_gs;
   debug("{}: {}", fname, errends);
@@ -214,8 +211,7 @@ void init_adopt_limber_gg(const int adopt_limber_gg)
   static constexpr std::string_view fname = "init_adopt_limber_gg"sv;
   debug("{}: {}", fname, errbegins);
   if (0 != adopt_limber_gg && 1 != adopt_limber_gg) {
-    critical("{}: invalid adopt_limber_gg = {}", fname, adopt_limber_gg);
-    exit(1);
+    fail_interactive("{}: invalid adopt_limber_gg = {}", fname, adopt_limber_gg);
   }
   like.adopt_limber[0] = adopt_limber_gg;
   debug("{}: {}", fname, errends);
@@ -228,8 +224,7 @@ void init_adopt_limber_ss(const int adopt_limber_ss)
   static constexpr std::string_view fname = "init_adopt_limber_ss"sv;
   debug("{}: {}", fname, errbegins);
   if (0 != adopt_limber_ss && 1 != adopt_limber_ss) {
-    critical("{}: invalid adopt_limber_ss = {}", fname, adopt_limber_ss);
-    exit(1);
+    fail_interactive("{}: invalid adopt_limber_ss = {}", fname, adopt_limber_ss);
   }
   like.adopt_limber[2] = adopt_limber_ss;
   debug("{}: {}", fname, errends);
@@ -273,9 +268,8 @@ void init_include_RSD_GG(const int include_RSD_GG)
   debug("{}: {}", fname, errbegins);
   if ((0 != include_RSD_GG && 1 != include_RSD_GG) ||
       (0 == include_RSD_GG && 1 == get_use_nonlinear_kaiser_GG())) {
-    critical("{}: invalid include_RSD_GG = {} with use_nonlinear_kaiser_GG = {}",
+    fail_interactive("{}: invalid include_RSD_GG = {} with use_nonlinear_kaiser_GG = {}",
              fname, include_RSD_GG, get_use_nonlinear_kaiser_GG());
-    exit(1);
   }
   set_include_RSD_GG(include_RSD_GG);
   debug("{}: {}", fname, errends);
@@ -329,12 +323,10 @@ void apply_cosmo2D_accuracy_boost(
   )
 {
   if (!std::isfinite(accuracy_boost) || accuracy_boost <= 0.0) {
-    critical("Invalid accuracy boost {}", accuracy_boost);
-    exit(1);
+    fail_interactive("Invalid accuracy boost {}", accuracy_boost);
   }
   if (INT_MIN == integration_accuracy) {
-    critical("integration_accuracy must exceed INT_MIN");
-    exit(1);
+    fail_interactive("integration_accuracy must exceed INT_MIN");
   }
 
   static constexpr std::string_view fname = "init_accuracy_boost"sv;
@@ -350,8 +342,7 @@ void apply_cosmo2D_accuracy_boost(
   for (const auto& [name, factor] : probe_factors) {
     if (!std::isfinite(factor) || factor <= 0.0 ||
         factor > INT_MAX / 8192.0) {
-      critical("{}: {} = {} must be finite and positive", fname, name, factor);
-      exit(1);
+      fail_interactive("{}: {} = {} must be finite and positive", fname, name, factor);
     }
   }
 
