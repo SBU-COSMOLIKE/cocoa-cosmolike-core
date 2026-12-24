@@ -223,21 +223,30 @@ For calculations alone, omit `--plots plots` and install only the
 detailed reference: building wheels, dependency bounds, the CAMB
 adapter, and units and state rules.
 
-Each script installs a cosmology with two calls.
+Each script except `python/examples/des_3pcf.py` (DES 3PCF) installs a
+cosmology with two calls.
 `run = cl.run_camb(...)` runs CAMB once and returns a read-only
 `cl.CambRun` with the power, distance and growth tables.
 `cl.set_cosmology(run)` installs these tables in the native model. A
 script with a covariance does this twice: once for the mean at the
 project's MCMC settings and once for the fixed covariance.
+The DES 3PCF script also runs CAMB once, but it passes the CAMB arrays
+directly to its own three-point model and does not call
+`cl.set_cosmology`.
 
 Add `--debug` to any of the nine scripts to save the CAMB tables and a
-comparison of CAMB and CosmoLike distances and growth in a separate
-`<script>_debug.npz` file. The forecast archive stays unchanged. The
+comparison in a separate `<script>_debug.npz` file. The forecast archive
+stays unchanged. The other eight scripts compare the CAMB and CosmoLike
+distances and growth. The DES 3PCF file holds the CAMB growth and a
+distance check: the model's distances on its 129 line-of-sight nodes
+against an independent cubic spline through the CAMB distances. There
+is no second growth prediction. The
 [examples guide](python/examples/README.md#debug) lists its contents.
 
 The package runs standalone theory calculations: one parameter point
 per call, with the cached native tables marked for recomputation after
-every change of cosmology or settings. A Cocoa project likelihood runs
+every change of the cosmology, the survey or the model settings. A Cocoa
+project likelihood runs
 the same native code inside Cobaya and reuses the tables that a chain
 step leaves unchanged. Run MCMC chains through Cocoa, as the
 [next section](#likelihood) shows.

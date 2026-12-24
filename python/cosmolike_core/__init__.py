@@ -63,11 +63,19 @@ request, and native calls leave the OpenMP runtime as it is. run_camb
 and get_camb_cosmology apply the request again after CAMB, and
 run_emulator and get_emulator_cosmology after the networks.
 
-Caches: a raw setter (init_*, set_*, reset_*) that returns without an
-error marks the cached tables out of date, as raw.reset_cache does, and
-the next calculation rebuilds what it needs. A setter that raises leaves
-the caches as they were, and set_omp_threads keeps them. A change of one
-nuisance parameter therefore rebuilds the cached tables too. The Cocoa
+Caches: a raw setter (init_*, set_*, reset_*) that changes the shared
+model or survey and returns without an error marks the cached tables
+out of date, as raw.reset_cache does, and the next calculation rebuilds
+what it needs. A setter that raises leaves the caches as they were.
+The following controls change neither, so they keep the caches:
+  - the logging controls raw.set_log_level_info and
+    raw.set_log_level_debug;
+  - the OpenMP requests set_omp_threads, raw.set_omp_threads and
+    raw.threepcf.set_omp_threads;
+  - raw.threepcf.init_3pcf_accuracy, which only checks the three-point
+    accuracy controls and returns them as a dictionary.
+The nuisance parameters belong to the shared model, so a change of one
+nuisance parameter rebuilds the cached tables too. The Cocoa
 project interfaces refresh only the tables that depend on the changed
 input, which keeps the many nuisance steps of an MCMC chain fast.
 

@@ -55,8 +55,9 @@ behind the predictions.
 
 These scripts are standalone theory calculations: Python calls CAMB and
 the native kernels directly, once per parameter point. In the standalone
-package, `cl.set_cosmology` and every successful `cl.raw` setter mark
-the cached native tables for recomputation. Each call is then correct
+package, `cl.set_cosmology` and every successful `cl.raw` setter that
+changes the shared model or survey mark the cached native tables for
+recomputation. Each call is then correct
 on its own, but nothing is reused between parameter points.
 
 A Cocoa MCMC run uses the same native code through a project likelihood
@@ -411,8 +412,16 @@ because the second installation replaces the first.
 
 The covariance repeats the path with `prepare_covariance`,
 `covariance_camb_parameters` and the covariance's own k refinement. The
-optical and cluster covariances use massless neutrinos at the
-`COSMOLOGY` point. The CMB script installs its survey again for the
+optical and cluster covariances use massless neutrinos, at two
+different points:
+
+- the three optical scripts use `COSMOLOGY` of `_synthetic_optical.py`,
+  with `H0` = 68 km/s/Mpc;
+- the two cluster scripts use `COVARIANCE_COSMOLOGY` of `_clusters.py`.
+  It copies `MEAN_COSMOLOGY`, the cosmology of the cluster means, and
+  sets the neutrino mass `mnu` to zero, so it keeps `H0` = 69 km/s/Mpc.
+
+The CMB script installs its survey again for the
 covariance, with the covariance's own multipole range and controls, and
 runs CAMB a second time at the same cosmology. DES 3PCF runs CAMB once
 on its own grid and hands the tables to a native three-point model,

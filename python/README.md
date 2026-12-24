@@ -54,9 +54,13 @@ for `raw.set_cosmology`, which also accepts tables from other sources.
 [CAMB settings, grids and boosts](../STANDALONE.md#camb-settings-grids-and-boosts)
 explains these options.
 
-Every `raw` setter that returns without an error marks the cached tables
-out of date, so the next calculation rebuilds them. A setter that raises
-an error leaves them as they were.
+A `raw` setter that changes the shared model or survey marks the cached
+tables out of date when it returns without an error, so the next
+calculation rebuilds them. A setter that raises an error leaves them as
+they were. The logging controls, the OpenMP thread requests and
+`raw.threepcf.init_3pcf_accuracy` change neither, so they keep the
+tables. [State and units](../STANDALONE.md#state-and-units) lists these
+calls.
 
 ## 3. Source files and the wheel <a name="files"></a>
 

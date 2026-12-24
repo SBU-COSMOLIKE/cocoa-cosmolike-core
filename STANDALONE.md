@@ -401,18 +401,30 @@ survey likelihood.
    default table, where interpolation would follow a straight line.
    The FAST-PT table readers label their own units.
 
-Every `cl.raw` setter (`init_*`, `set_*`, `reset_*`) that returns without
-an error marks the cached tables out of date, and so does
-`cl.set_cosmology`. The next calculation rebuilds the tables it needs.
-A setter that raises an error leaves the caches as they were, and
-`cl.set_omp_threads` keeps them.
+A `cl.raw` setter (`init_*`, `set_*`, `reset_*`) that changes the shared
+model or survey marks the cached tables out of date when it returns
+without an error, and so does `cl.set_cosmology`. The shared model and
+survey are the cosmology, the redshift samples, the probes, the nuisance
+parameters and the numerical settings. The next calculation rebuilds
+the tables it needs. A setter that raises an error leaves the caches as
+they were.
+
+The following controls change neither the model nor the survey, so they
+keep the cached tables:
+
+- the logging controls `cl.raw.set_log_level_info` and
+  `cl.raw.set_log_level_debug`;
+- the OpenMP requests `cl.set_omp_threads`, `cl.raw.set_omp_threads` and
+  `cl.raw.threepcf.set_omp_threads`;
+- `cl.raw.threepcf.init_3pcf_accuracy`, which only checks the
+  three-point (3PCF) accuracy controls and returns them as a dictionary.
 
 `cl.raw.reset_cache()` makes the same mark by hand. It keeps the model,
 the accuracy settings, the FAST-PT tables supplied from Python and the
 3PCF baseline. Only the pip package has this function; the Cocoa survey
 interfaces do not.
 
-Because every setter refreshes the caches, a change of one nuisance
+Because each model setter refreshes the caches, a change of one nuisance
 parameter rebuilds the cached tables too. The Cocoa project interfaces
 refresh only the tables that depend on the changed input, which keeps the
 many nuisance steps of an MCMC chain fast. Run chains in a Cocoa project.
