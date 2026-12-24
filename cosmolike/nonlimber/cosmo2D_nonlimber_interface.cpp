@@ -81,7 +81,10 @@ static int compute_nl_nchi(const double acc_boost, const double nl_boost)
 // init_nonlimber_zmax):
 //  - C_gs_tomo, C_cl_tomo and their Fourier-space versions;
 //  - the optional FKEM cosmic shear (adopt_limber_ss = 0): C_ss_tomo and
-//    its Fourier-space version C_ss_tomo_ells.
+//    its Fourier-space version C_ss_tomo_ells;
+//  - the optional non-Limber cluster clustering and cluster-galaxy
+//    correlations: w_cc_tomo and w_cg_tomo with limber = 0, through
+//    C_cluster_nonlimber_core (cluster_data_vector/cosmo2D_cluster.c).
 //
 // Narrow lens bins need a radial grid several times finer than the
 // default, while broad photometric bins converge at the default. Raising
