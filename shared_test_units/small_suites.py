@@ -2239,7 +2239,7 @@ def invalid_probe_quadrature_factor(
             f"rejection of {keyword}={value} did not name the key; it must "
             f"identify the invalid setting. Check native diagnostics:\n{diagnostic}"
         )
-    if "must be finite and positive" not in diagnostic:
+    if "must be finite, positive and within the quadrature node limit" not in diagnostic:
         raise ValueError(
             f"rejection of {keyword}={value} omitted the required condition; "
             f"check native diagnostics:\n{diagnostic}"
