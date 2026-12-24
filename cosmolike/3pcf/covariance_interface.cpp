@@ -1118,7 +1118,7 @@ static py::tuple physical_covariance_binding(
     std::pair<arma::Col<double>, arma::Cube<double>> result;
 
     // The wrapper allocates under the GIL, then releases it only for C.
-    result = covariance_physical_cpp_3pcf(model, request);
+    result = covariance_validated_cpp_3pcf(model, request);
 
     // Repack the Armadillo cube, indexed (row, column, term), into the
     // C layout [term,row,column] of the NumPy output, mirroring the
@@ -1140,7 +1140,8 @@ static py::tuple physical_covariance_binding(
     double* mean_data = mean.mutable_data();
     double* terms_data = terms.mutable_data();
     {
-      covariance_physical_3pcf(model, &arguments.input, mean_data, terms_data);
+      covariance_physical_validated_internal_3pcf(model, &arguments.input,
+        mean_data, terms_data);
     }
   }
 

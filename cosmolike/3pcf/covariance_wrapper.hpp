@@ -80,6 +80,13 @@ std::pair<arma::Col<double>, arma::Cube<double>> covariance_physical_cpp_3pcf(
   const covariance_request_cpp_3pcf& input  // owned covariance inputs
 );
 
+// Internal notebook path after the Python or C++ entry checks domains.
+__attribute__((visibility("hidden")))
+std::pair<arma::Col<double>, arma::Cube<double>> covariance_validated_cpp_3pcf(
+  const physics_model_3pcf* model, // immutable physical tables
+  const covariance_request_cpp_3pcf& input // checked inputs
+);
+
 // Halo arrays keep C axis order: [redshift,mass], or
 // [redshift,mass,k] for the NFW profile.
 struct covariance_halo_tables_cpp_3pcf {

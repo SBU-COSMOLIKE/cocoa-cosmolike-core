@@ -2914,8 +2914,10 @@ static void bind_notebook_queries(
       py::arg("sides"), py::arg("redshifts"), py::arg("component") = 0,
     py::arg("fb") = 0.0,
     "Return matter bispectra at copied triangle and redshift nodes. "
-    "component 0 = the supplied full B, 1 = tree level; any other value "
-    "ends the process."
+    "component 0 = the full matter bispectrum B supplied to the model, "
+    "1 = the tree-level bispectrum from the linear power spectrum. "
+    "In the pip module any other component raises ValueError and the "
+    "model stays usable."
       COSMOLIKE_PIP_TEAM_GUARD);
 
   model.def("ia_notebook", [](

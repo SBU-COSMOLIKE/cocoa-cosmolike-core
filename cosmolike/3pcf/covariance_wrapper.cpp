@@ -177,10 +177,9 @@ arma::Mat<double> connected_gram_cpp_3pcf(
 // Armadillo inputs into C order and returns the [row, row] matrix.
 //
 // Refuses (fail_interactive) an empty or oversized axis, disagreeing
-// axes, a NaN or infinity, a negative radial weight, asymmetric pair
-// tables and a nonfinite result. The field labels are not range-checked
-// here: a label outside [0, nfield) stops the process in the C kernel
-// (log_fatal + exit) in every build.
+// axes, a field label outside [0, nfield), a NaN or infinity, a negative
+// radial weight, asymmetric pair tables and a nonfinite result. Direct
+// C callers still receive the kernel's own field-label check.
 arma::Mat<double> gaussian_aperture_covariance_cpp_3pcf(
     const arma::Mat<int>& triplets, // [row,3], field labels
     const arma::Cube<double>& pair, // [field,field,r], correlations
@@ -199,6 +198,9 @@ arma::Mat<double> gaussian_aperture_covariance_cpp_3pcf(
         && radial_weights.n_elem == pair.n_slices)) {
     fail_interactive("{}: 3pcf notebook: Gaussian covariance axes "
       "disagree", fname);
+  }
+  if (triplets.min() < 0 || triplets.max() >= nfield) {
+    fail_interactive("{}: 3pcf notebook: field index out of range", fname);
   }
   if (!(pair.is_finite()
         && pair_zero.is_finite()
@@ -400,6 +402,16 @@ std::pair<arma::Col<double>, arma::Cube<double>> covariance_physical_cpp_3pcf(
   if (const char* error = covariance_physical_error_3pcf(model, &request)) {
     fail_interactive("{}: {}", fname, error);
   }
+  return covariance_validated_cpp_3pcf(model, input);
+}
+
+// Both entry points validate before this helper allocates the output.
+std::pair<arma::Col<double>, arma::Cube<double>> covariance_validated_cpp_3pcf(
+  const physics_model_3pcf* model, // borrowed immutable physical tables
+  const covariance_request_cpp_3pcf& input // checked private quadrature arrays
+)
+{
+  const covariance_input_3pcf& request = input.get();
   const size_t n = request.nrow;
   arma::Col<double> mean(n);
   arma::Col<double> packed(checked_product_3pcf({6, n, n}));
@@ -422,7 +434,8 @@ std::pair<arma::Col<double>, arma::Cube<double>> covariance_physical_cpp_3pcf(
     if (PyGILState_Check()) {
       release = std::make_unique<pybind11::gil_scoped_release>();
     }
-    covariance_physical_3pcf(model, &request, mean_data, packed_data);
+    covariance_physical_validated_internal_3pcf(
+        model, &request, mean_data, packed_data);
   }
 
   arma::Cube<double> terms(n, n, 6);

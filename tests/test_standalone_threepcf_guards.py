@@ -1,3 +1,6 @@
+import subprocess
+import sys
+
 import numpy as np
 import pytest
 
@@ -610,6 +613,44 @@ def test_covariance_integer_matrix_and_cube_views(notebook):
     trial = {**kwargs, "triplets": kwargs["triplets"].astype(np.int64)}
     np.testing.assert_array_equal(
         notebook.gaussian_aperture_covariance(**trial), expected)
+
+
+@pytest.mark.parametrize("label", [-1, 1, 0])
+def test_gaussian_aperture_triplet_labels_do_not_exit(label):
+    # A kernel-level log_fatal would terminate this child before it could
+    # report the ValueError. Label 1 is exactly nfield for this one-field case.
+    script = """
+import sys
+import numpy as np
+import cosmolike_core as cl
+
+cl.initialize(1)
+label = int(sys.argv[1])
+try:
+    result = cl.raw.threepcf.notebook.gaussian_aperture_covariance(
+        triplets=np.array([[label, 0, 0]], dtype=np.int32),
+        pair=np.ones((1, 1, 2)),
+        pair_zero=np.ones((1, 1)),
+        radial_weights=np.array([0.2, 0.4]),
+    )
+except ValueError as error:
+    assert label != 0
+    assert "field index out of range" in str(error)
+    print("caught-value-error")
+else:
+    assert label == 0
+    np.testing.assert_array_equal(result, np.array([[9.0]]))
+    print("valid-nine")
+"""
+    completed = subprocess.run(
+        [sys.executable, "-c", script, str(label)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert ("valid-nine" if label == 0 else "caught-value-error") in completed.stdout
 
 
 def _covariance_request():

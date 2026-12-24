@@ -238,6 +238,11 @@ const char* physics_try_create_3pcf(
 void physics_destroy_3pcf(physics_model_3pcf* model);
 
 const char* physics_triangle_error_3pcf(double a, double b, double c);
+// Internal fast path for a table whose out-of-domain queries are clamped.
+__attribute__((visibility("hidden")))
+int physics_model_needs_domain_check_internal_3pcf(
+  const physics_model_3pcf* model, int table_kind);
+
 const char* physics_point_domain_error_3pcf(
   const physics_model_3pcf* model, int table_kind, double z,
   double k1, double k2, double k3

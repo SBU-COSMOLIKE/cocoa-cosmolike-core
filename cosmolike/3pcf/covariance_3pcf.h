@@ -193,6 +193,13 @@ const char* covariance_physical_error_3pcf(
   const covariance_input_3pcf* input
 );
 
+// Internal only. The caller has checked this same model and input
+// with covariance_physical_error_3pcf before allocating the outputs.
+__attribute__((visibility("hidden")))
+void covariance_physical_validated_internal_3pcf(
+  const physics_model_3pcf* model, const covariance_input_3pcf* input,
+  double* mean, double* terms);
+
 // Full physical covariance. mean [nrow] excludes the additive noise
 // mean of the quadratic rows. terms [6,nrow,nrow] holds, in order:
 //

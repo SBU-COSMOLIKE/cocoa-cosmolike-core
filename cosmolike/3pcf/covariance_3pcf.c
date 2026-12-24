@@ -1,3 +1,4 @@
+#include <float.h>
 #include <limits.h>
 #include <math.h>
 #include <stddef.h>
@@ -4191,6 +4192,70 @@ static void covariance_release_3pcf(
 }
 
 
+// Check every positive-distance slice, sharing each triangle across z.
+// Keep the first error in the original (z, first, second, angle) order.
+// Once a triangle fails at z[i], only earlier slices can take precedence.
+static const char* covariance_check_triangles_3pcf(
+  const physics_model_3pcf* model, const covariance_input_3pcf* input,
+  int nz, const double* z, const double* chi,
+  double max_abs_ell, double min_chi)
+{
+  const char* nonfinite = "physical 3pcf covariance: nonfinite ell/chi";
+  const int check = physics_model_needs_domain_check_internal_3pcf(model, 0);
+  if (!check) {
+    for (int i=0; i<input->nphi; i++) {
+      if (!isfinite(input->phi[i])) {
+        return nonfinite;
+      }
+    }
+    // A finite angle bounds both Cartesian components. Four times
+    // the largest input bounds the closure even allowing for rounding.
+    if (max_abs_ell <= 0.25*DBL_MAX && isfinite(4.0*max_abs_ell/min_chi)) {
+      return NULL;
+    }
+  }
+  double* cosine = malloc1d(input->nphi);
+  double* sine = malloc1d(input->nphi);
+  for (int i=0; i<input->nphi; i++) {
+    cosine[i] = cos(input->phi[i]);
+    sine[i] = sin(input->phi[i]);
+  }
+  const char* first_error = NULL;
+  for (int first=0; first<input->nell && nz>0; first++) {
+    const double x = input->ell[first];
+    for (int second=0; second<input->nell && nz>0; second++) {
+      const double y = input->ell[second];
+      for (int angle=0; angle<input->nphi && nz>0; angle++) {
+        // Same exact cancellation at pi as covariance_closure_3pcf.
+        if (x == y && M_PI == input->phi[angle]) {
+          continue;
+        }
+        const double closure = hypot(x + y*cosine[angle], y*sine[angle]);
+        if (closure <= 0.0) {
+          continue;
+        }
+        for (int iz=0; iz<nz; iz++) {
+          if (chi[iz] <= 0.0) {
+            continue;
+          }
+          const double k3 = closure/chi[iz];
+          const char* error = !isfinite(k3) ? nonfinite :
+            physics_point_domain_error_3pcf(model, 0, z[iz],
+              x/chi[iz], y/chi[iz], k3);
+          if (NULL != error) {
+            first_error = error;
+            nz = iz;
+            break;
+          }
+        }
+      }
+    }
+  }
+  free(sine);
+  free(cosine);
+  return first_error;
+}
+
 const char* covariance_physical_error_3pcf(
   const physics_model_3pcf* model,
   const covariance_input_3pcf* input
@@ -4235,59 +4300,56 @@ const char* covariance_physical_error_3pcf(
   for (int row=0; row<input->nrow; row++) {
     has_cubic |= 1 == input->row_kind[row];
   }
+  double max_abs_ell = 0.0;
   for (int multipole=0; multipole<input->nell; multipole++) {
     if (!isfinite(input->ell[multipole])) {
       return "physical 3pcf covariance: nonfinite ell/chi";
     }
+    max_abs_ell = fmax(max_abs_ell, fabs(input->ell[multipole]));
   }
   for (int window_node=0; window_node<input->nwindow; window_node++) {
     if (!isfinite(input->window_ell[window_node])) {
       return "physical 3pcf covariance: nonfinite ell/chi";
     }
   }
-  for (int iz=0; iz<nz; iz++) {
+  // A later bad radial node must not mask an earlier triangle error.
+  const char* radial_error = NULL;
+  double min_chi = INFINITY;
+  int iz = 0;
+  for (; iz<nz; iz++) {
     if (!isfinite(z[iz]) || !isfinite(chi[iz]) || z[iz] < 0.0
         || z[iz] > physics_model_zmax_3pcf(model)) {
-      return "physical 3pcf covariance: radial node outside model domain";
+      radial_error = "physical 3pcf covariance: radial node outside model domain";
+      break;
     }
     if (chi[iz] <= 0.0) {
       continue;
     }
-    for (int multipole=0; multipole<input->nell; multipole++) {
-      if (!isfinite(input->ell[multipole]/chi[iz])) {
-        return "physical 3pcf covariance: nonfinite ell/chi";
+    for (int i=0; i<input->nell; i++) {
+      if (!isfinite(input->ell[i]/chi[iz])) {
+        radial_error = "physical 3pcf covariance: nonfinite ell/chi";
+        break;
       }
     }
-    for (int window_node=0; window_node<input->nwindow; window_node++) {
-      if (!isfinite(input->window_ell[window_node]/chi[iz])) {
-        return "physical 3pcf covariance: nonfinite ell/chi";
+    for (int i=0; !radial_error && i<input->nwindow; i++) {
+      if (!isfinite(input->window_ell[i]/chi[iz])) {
+        radial_error = "physical 3pcf covariance: nonfinite ell/chi";
+        break;
       }
     }
-    if (!has_cubic) {
-      continue;
+    if (radial_error) {
+      break;
     }
-    for (int first=0; first<input->nell; first++) {
-      for (int second=0; second<input->nell; second++) {
-        for (int angle=0; angle<input->nphi; angle++) {
-          const double closure = covariance_closure_3pcf(input->ell[first],
-            input->ell[second], input->phi[angle]);
-          if (closure <= 0.0) {
-            continue;
-          }
-          if (!isfinite(closure/chi[iz])) {
-            return "physical 3pcf covariance: nonfinite ell/chi";
-          }
-          error = physics_point_domain_error_3pcf(model, 0, z[iz],
-            input->ell[first]/chi[iz], input->ell[second]/chi[iz],
-            closure/chi[iz]);
-          if (NULL != error) {
-            return error;
-          }
-        }
-      }
+    min_chi = fmin(min_chi, chi[iz]);
+  }
+  if (has_cubic && isfinite(min_chi)) {
+    error = covariance_check_triangles_3pcf(model, input, iz, z, chi,
+      max_abs_ell, min_chi);
+    if (error) {
+      return error;
     }
   }
-  return NULL;
+  return radial_error;
 }
 
 // Public driver: validate the request, prepare the workspace, fill the
@@ -4309,6 +4371,18 @@ void covariance_physical_3pcf(
   const char* domain_error = covariance_physical_error_3pcf(model, input);
   if (NULL != domain_error) {
     log_fatal("%s", domain_error);
+    exit(1);
+  }
+  covariance_physical_validated_internal_3pcf(model, input, mean, terms);
+}
+
+// All public entry points check the domains once, before this call.
+void covariance_physical_validated_internal_3pcf(
+  const physics_model_3pcf* model, const covariance_input_3pcf* input,
+  double* mean, double* terms)
+{
+  if (!(model && input && mean && terms)) {
+    log_fatal("physical 3pcf covariance: missing model, input or output");
     exit(1);
   }
   // The engine reads the estimator selector only here. Only

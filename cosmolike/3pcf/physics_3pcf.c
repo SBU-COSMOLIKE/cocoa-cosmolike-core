@@ -1449,6 +1449,13 @@ double physics_model_zmax_3pcf(const physics_model_3pcf* model)
   return model ? model->zmax : -1.0;
 }
 
+int physics_model_needs_domain_check_internal_3pcf(
+  const physics_model_3pcf* model, const int table_kind)
+{
+  return physics_log_table_needs_check_internal_3pcf(model->baseline,
+    model->feedback, table_kind);
+}
+
 const char* physics_point_domain_error_3pcf(
   const physics_model_3pcf* model, const int table_kind,
   const double z, const double k1, const double k2, const double k3)
