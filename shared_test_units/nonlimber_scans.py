@@ -898,6 +898,13 @@ class RealSettingsScan:
 
           record          = path of the record (by default the file of
                             RECORD_FILES[bank] with the same name in SCAN_OUTPUT).
+          example         = the example's setting, or None. It only labels
+                            the rows that are not eligible: a row excluded
+                            only because its shear tolerance is positive
+                            reads "shear early exit on, not eligible"; a
+                            looser cap or gg/gs tolerance reads "looser than
+                            the example, not eligible". The eligible rows
+                            and the choice come from selection.
 
         Returns:
           nothing. Side effect: record is rewritten.

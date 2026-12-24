@@ -778,7 +778,7 @@ def choose_setting(
     settings,  # the list of build_settings
     deltas,  # (n_points, n_settings) delta chi2
     held,  # (n_points,) boolean held flags
-    example,  # the example's setting, {"cap", "gg_tol", "gs_tol"}
+    example,  # the example's setting, {"cap", "gg_tol", "gs_tol"[, "ss_tol"]}
     bank="broad",  # the test sample: "focused" or "broad"
     *,
     eligible_positions,
@@ -805,7 +805,10 @@ def choose_setting(
       "chosen_note" and "warning" (empty when a setting passes).
 
     Raises:
-      ValueError when no setting is at least as strict as the example.
+      ValueError when bank is unsupported, when a distance is not finite and
+      nonnegative, or when no setting is eligible. On the broad sample of a
+      scan with "ss_tol", that includes the case where rows meet the cap and
+      gg/gs bounds but none has shear tolerance 0.
     """
     if bank not in ("focused", "broad"):
         raise ValueError(
@@ -822,7 +825,9 @@ def choose_setting(
         bank=bank,
     )
     # the cheapest-first order of all settings, then only the eligible ones
-    # in that order; looser settings are never walked
+    # in that order; looser settings are never walked. On the broad sample a
+    # row with a positive "ss_tol" is not eligible: it can pass the delta
+    # chi2 test below and still never be chosen
     full_order = selection_order(settings=settings)
     order = []
     for index in full_order:
