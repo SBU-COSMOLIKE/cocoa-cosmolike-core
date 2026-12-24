@@ -54,7 +54,7 @@ for finding development packages. Check the versions on your system.
 | spdlog | C++ diagnostics and formatted errors | spdlog | `libspdlog-dev` | static SDK source at `1.15.3` | static SDK source at `1.15.3` |
 | CARMA | Armadillo and NumPy array ownership | Cocoa's patched `v0.7.0` | SDK headers at `v0.7.0` | pinned header download | pinned header download |
 | SIMDe | Portable vector operations in kernels and BiHalofit | checked-out SIMDe | SDK source at `v0.8.2` | pinned header download | pinned header download |
-| LAPACK | SVD and Armadillo linear algebra | LAPACK | `liblapack-dev` | `lapack-devel` | `lapack` |
+| LAPACK | SVD and Armadillo linear algebra | LAPACK | `liblapack-dev` | OpenBLAS: ARPACK's LP64 `openblas-threads` library, linked as `liblapack.so` | `lapack` |
 | OpenBLAS | BLAS backend and direct thread control | OpenBLAS | `libopenblas-dev` | `openblas-devel`, `openblas-threads` | `openblas` |
 | ARPACK | Armadillo eigenvalue routines | ARPACK | `libarpack2-dev` | `arpack-devel` | `arpack` |
 | dynamic loader | `dlsym` in a C++ interface | system C library | `libc6-dev` | system C library | macOS system library |

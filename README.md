@@ -925,6 +925,11 @@ run both NLA and TATT perform both checks for each model.
 | drift | the recomputed $`\chi^2`$ must stay within 0.2 of the value stored in `frozen/reference_chi2.json` | code or data changed the numbers |
 | race condition | the fiducial evaluated on its own versus evaluated again after nine other cosmologies; the two must agree within 1e-4 | leftover state or an OpenMP race |
 
+Seven surveys also check two added frozen points in `test_examples.py`:
+a strong TATT point and a higher-order point. The shared tests guide
+explains them in
+[What do the two added frozen points test?](shared_test_units/README.md#added_points).
+
 The repeatability worker also compares every entry of the two scored
 vectors. Two distinct vectors can have the same survey score.
 
