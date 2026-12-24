@@ -1175,10 +1175,14 @@ GLOBAL SUPER FUNCTION for sampling accuracy: one call scales every
 sampling knob from its first-call baseline (repeated calls rescale the
 same baselines — they never compound):
 
-- ceil(baseline x boost): `Ntable.N_a`, `N_ell`, `N_ell_internal`,
-  `dCX_dlnk_nlnk`, `dCX_dlnk_nlnk_internal`, `N_M_internal`,
-  `halo_uks_nc`, `halo_uks_nz`, `halo_nfw_n`, `NL_Nchi`,
-  `nz_fine_sampling_factor`
+- The dense and enabled coarse entries of `N_ell` and `dCX_dlnk_nlnk`,
+  plus `nz_fine_sampling_factor`, scale with the boost.
+- `apply_halo_accuracy_boost` scales `halo_uks_n[UKS_N_LNC]`,
+  `halo_uks_n[UKS_N_LNZ]`, `halo_nfw_n`, `halo_na_lens` and `halo_ia_na`.
+  The first two are reserved for u_KS. The coarse entry of `N_M` stays zero.
+- `N_a` refines intervals when the global boost exceeds 1. For `NL_Nchi`
+  the relevant factor is the global boost times the non-Limber boost.
+  See `set_n_a` and `set_nl_nchi` for the interval counts.
 - baseline x boost (double): `Ntable.FPT_internal_accuracy_boost`
 - also written: `Ntable.FPTboost` (int(boost − 1) for boost > 1;
   FAST-PT grids) and `Ntable.high_def_integration =

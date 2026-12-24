@@ -227,11 +227,20 @@ all its threads on that core. `run_worker` widens the launching thread
 to the CPU set recorded when `shared_test_units` was imported, starts
 the child, then restores the thread's binding. Import `shared_test_units`
 before CosmoLike, CAMB or EE2: on Linux the import fails otherwise.
-`test_no_direct_launch`
-(`shared_test_units/tests/test_workers_and_distribution.py`) checks the
-`.py` files of `shared_test_units/` and of the projects a run selects,
-without lssty1xdesi. It matches text, so do not write
-`subprocess.run(` or `Popen(` even in a comment.
+`test_no_direct_launch` in
+`shared_test_units/tests/test_workers_and_distribution.py` checks Python
+files in `shared_test_units/` except its `worker_process.py`, plus the
+`tests/` folders of projects named on the pytest command line or by
+`COCOA_TEST_RUN` or `COCOA_TEST_YAMLS`. If none is named, it checks every
+installed project, including `lssty1xdesi` when present.
+
+The test parses the Python syntax tree. It checks calls to
+`subprocess.{run,Popen,call,check_call,check_output}`, including
+import aliases and bare `Popen`. A `check_output` call is
+exempt when its first positional argument or `args=` is a list or tuple
+whose first item is the literal `"git"`. The separate search for launch
+expressions in string literals includes docstrings and has no Git
+exception. Python comments are outside both checks.
 
 
 ## 7. Text inside Python

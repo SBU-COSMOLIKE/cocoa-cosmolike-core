@@ -117,7 +117,7 @@ and halo physics").
 
 | File | Computes | Main names |
 |---|---|---|
-| `cosmolike/halo_model/halo_interface.cpp`, `.hpp` | Halo grids and satellite alignment multipoles | `init_ntable_nm_internal`, `init_ntable_halo_ia_lmax`, `apply_halo_accuracy_boost` |
+| `cosmolike/halo_model/halo_interface.cpp`, `.hpp` | Halo grids and satellite alignment multipoles | `init_ntable_halo_ia_lmax`, `apply_halo_accuracy_boost` |
 | `cosmolike/halo_model/halo.c`, `.h` | Mass function, halo bias, concentration, HOD tables, galaxy spectra, warm-up; the option macros of the mass function, bias, concentration and halo field (header) | `fnu`, `hb1nu`, `hb1nu_core`, `bias_norm`, `tinker_alpha`, `conc`, `u_nfw_c`, `dlognudlogm`, `set_HOD`, `ngal`, `bgal`, `hod_tables`, `hod_bgal_direct`, `p_gm`, `p_gg`, `halo_warmup`, `ln_k_spline_upsample`, `nfw_table`, `HMF_TINKER_2010`, `HMF_TINKER_2008`, `HALO_BIAS_TINKER_2010`, `HALO_BIAS_SHETH_MO_TORMEN_2001`, `CONCENTRATION_BHATTACHARYA_2013`, `CONCENTRATION_DUFFY_2008`, `HALO_FIELD_MATTER`, `HALO_FIELD_CB` |
 | `cosmolike/halo_model/halo_ia.c`, `.h` | Halo-model IA (Fortuna et al.) | `ia_f_red_central`, `ia_window_2h`, `ia_p1h_II`, `ia_p1h_dI`, `ia_tables` |
 | `cosmolike/halo_model/halo_profile.c`, `.h` | Truncated-NFW f/G table and its SIMDe readers (the header holds them) | `nfw_profile_prepare`, `nfw_profile_reset`, `nfw_u`, `nfw_um`, `nfw_pos`, `nfw_fg_read`, `nfw_sincos4`, `NFW_TMIN`, `NFW_TASY` |
