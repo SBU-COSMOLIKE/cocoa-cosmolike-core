@@ -76,10 +76,12 @@ static int compute_nl_nchi(const double acc_boost, const double nl_boost)
 // 512-point grid. Here m is accuracy_boost * nonlimber_boost rounded
 // up to a power of two. See set_nl_nchi for the sub-unity rule.
 //
-// Why a separate knob. The non-Limber C_l (C_gs_tomo, C_cl_tomo and
-// their Fourier-space versions) sample the radial kernels on a log chi
-// grid over z = 0.002 to Ntable.NL_zmax (default 4.0, set by
-// init_nonlimber_zmax).
+// Why a separate knob. These non-Limber C_l sample the radial kernels on
+// a log chi grid over z = 0.002 to Ntable.NL_zmax (default 4.0, set by
+// init_nonlimber_zmax):
+//  - C_gs_tomo, C_cl_tomo and their Fourier-space versions;
+//  - the optional FKEM cosmic shear (adopt_limber_ss = 0): C_ss_tomo and
+//    its Fourier-space version C_ss_tomo_ells.
 //
 // Narrow lens bins need a radial grid several times finer than the
 // default, while broad photometric bins converge at the default. Raising
@@ -160,9 +162,15 @@ void apply_nonlimber_accuracy_boost(const double accuracy_boost)
 
 // ---------------------------------------------------------------------------
 // Set the upper redshift of the non-Limber FFTLog distance grids.
-// The lower endpoint stays at z = 0.002. Galaxy clustering, galaxy-galaxy
-// lensing and cluster clustering read this same upper endpoint; the YAML
-// key nonlimber_zmax selects it for each project. The reset default is 4.
+// The lower endpoint stays at z = 0.002. These paths read this same
+// upper endpoint:
+//  - galaxy clustering, galaxy-galaxy lensing and cluster clustering;
+//  - FKEM cosmic shear (adopt_limber_ss = 0). require_ss_fkem
+//    (cosmo2D_nonlimber_fkem.c) stops with an error unless the upper
+//    edge of the source support (zmax_ss_limber, with the photo-z
+//    shifts) is at or below Ntable.NL_zmax.
+// The YAML key nonlimber_zmax selects it for each project. The reset
+// default is 4.
 //
 // Extending the interval at fixed NL_Nchi changes the node spacing too.
 // Test endpoint convergence and sampling convergence separately: this

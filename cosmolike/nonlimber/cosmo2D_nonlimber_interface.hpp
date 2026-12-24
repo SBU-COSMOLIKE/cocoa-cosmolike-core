@@ -16,8 +16,10 @@ void apply_nonlimber_accuracy_boost(
     const double accuracy_boost
   );
 
-// Upper redshift of the galaxy and cluster non-Limber FFTLog grids.
-// Finite, >= 4 and with 1/(1 + zmax) >= limits.a_min; reset default 4.
+// Upper redshift of the galaxy, cluster and FKEM cosmic-shear non-Limber
+// FFTLog grids. Finite, >= 4 and with 1/(1 + zmax) >= limits.a_min;
+// reset default 4. FKEM shear (adopt_limber_ss = 0) also needs the upper
+// edge of the source support at or below it (require_ss_fkem).
 // Changing it invalidates radial tables.
 void init_nonlimber_zmax(
     const double zmax // maximum redshift, independent of the radial node count
