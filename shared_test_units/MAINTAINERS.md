@@ -62,10 +62,10 @@ source start_cocoa.sh
 
 | Tool | Projects |
 | --- | --- |
-| `data_vector/publish_run.sh` | lsst_y1, roman_real, des_y3, desy1xplanck, des_cluster, roman_fourier, roman_kl |
+| `data_vector/publish_run.sh` | lsst_y1, roman_real, des_y3, desy1xplanck, des_cluster, roman_fourier, roman_kl, des_y6 |
 | `data_vector/update_readme_results.py --install` | lsst_y1, roman_real, des_y3 |
 | `covariance/update_readme_results.py --install` | lsst_y1, roman_real, des_y3 |
-| `data_vector/apply_selected_settings.py` | lsst_y1, roman_real, des_y3, desy1xplanck, des_cluster, roman_fourier, roman_kl |
+| `data_vector/apply_selected_settings.py` | lsst_y1, roman_real, des_y3, desy1xplanck, des_cluster, roman_fourier, roman_kl, des_y6 |
 | `generate_frozen_reference.py` | lsst_y1, roman_real, des_y3, desy1xplanck, des_cluster, roman_fourier, roman_kl |
 | `fisher_region.py --install` | lsst_y1, roman_real, des_y3 |
 
@@ -93,9 +93,11 @@ The script:
   into `tests/data_vector/figures/e5_<probe>/`;
 - copies the FoM screens (`fom_<probe>/`): in lsst_y1, roman_real and
   des_y3 their text records into `tests/fisher_reference/forecast_<probe>/`;
-  in the other four every file into `tests/fisher_reference/fom_<probe>/`,
-  together with `survey_fisher/` into `tests/fisher_reference/survey_fisher/`
-  (each case's `point_reference/` and `fom_summary/` folders);
+  in the other five (desy1xplanck, des_cluster, roman_fourier, roman_kl and
+  des_y6), when those folders exist, every file into
+  `tests/fisher_reference/fom_<probe>/`, together with `survey_fisher/` into
+  `tests/fisher_reference/survey_fisher/` (each case's `point_reference/` and
+  `fom_summary/` folders);
 - copies the run's working yamls into `tests/baseline_yamls/`;
 - lists the changed files.
 

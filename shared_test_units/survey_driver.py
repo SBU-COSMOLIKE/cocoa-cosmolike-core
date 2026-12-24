@@ -2351,9 +2351,10 @@ def main(
     parser.add_argument("--mpi", action="store_true")
     parser.add_argument("--recompute-references", action="store_true")
     parser.add_argument("--run", type=Path)
-    # publish only: a step that finished with a failure and is published
-    # anyway; repeat the flag or give a comma list (a,b)
-    parser.add_argument("--accept-failed", action="append", default=[], metavar="STEP")
+    parser.add_argument("--accept-failed", action="append", default=[], metavar="STEP",
+                        help="publish: a step that finished with a failure and is "
+                             "published anyway; repeat the flag or give a comma "
+                             "list (a,b)")
     args = parser.parse_args()
     if args.accept_failed and args.step != "publish":
         parser.error("--accept-failed is only valid for publish")
