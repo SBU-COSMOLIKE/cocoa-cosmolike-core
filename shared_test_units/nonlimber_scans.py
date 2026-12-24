@@ -2122,7 +2122,10 @@ class ReferenceConvergence:
           point       = dict {sampled parameter name: value}.
           cells       = list of (cap, boost), the evaluation order.
           production  = dict with "cap", "boost", "gg_tol" and "gs_tol", the
-                        likelihood's own values.
+                        likelihood's own values, and optionally "ss_tol", its
+                        cosmic-shear tolerance (main always supplies it).
+                        apply_production restores "ss_tol" only when the
+                        interface has init_nonlimber_tolerance_ss.
           stored      = {cell: vector of this point} for the cells read from
                         the reference store; these cells are not computed.
 
@@ -2647,7 +2650,10 @@ class ReferenceConvergence:
                          selected point.
           cells        = list of the evaluated (cap, boost) cells.
           production   = dict with "cap", "boost", "gg_tol" and "gs_tol", the
-                         likelihood's own values.
+                         likelihood's own values, and optionally "ss_tol", its
+                         cosmic-shear tolerance (main always supplies it).
+                         apply_production restores "ss_tol" only when the
+                         interface has init_nonlimber_tolerance_ss.
 
           threads      = OpenMP threads.
           camb_physics = dict of the checked CAMB settings; check_applied adds

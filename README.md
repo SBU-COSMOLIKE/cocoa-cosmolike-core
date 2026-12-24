@@ -1670,7 +1670,7 @@ The settings fall into four groups (Table 18):
 
 | Setting | Group | What it refines |
 | --- | --- | --- |
-| `accuracyboost` | Tables | The density of every CosmoLike table: the redshift, wavenumber, scale-factor, multipole and non-Limber distance grids. It also multiplies `kmax_boltzmann`. Above 1, it divides both early-exit tolerances by 1 + 2 (`accuracyboost` − 1). It does not change the quadrature nodes. |
+| `accuracyboost` | Tables | The density of every CosmoLike table: the redshift, wavenumber, scale-factor, multipole and non-Limber distance grids. It also multiplies `kmax_boltzmann`. Above 1, it divides each active (nonzero) real-space early-exit tolerance, `nonlimber_tolerance_gg`, `_gs` and `_ss`, by 1 + 2 (`accuracyboost` − 1). A tolerance of 0 turns that early exit off and stays 0. It does not change the quadrature nodes. |
 | `pk_z_refinement` | Tables | An integer multiplier of the redshift nodes of the P(k, z) table. The Boltzmann code's redshifts stay the same; CosmoLike samples the spline through them more densely. |
 | `pk_k_refinement` | Tables | An integer multiplier of the wavenumber intervals of the P(k, z) table. |
 | `lensing_efficiency_refinement` | Tables | An integer multiplier of the scale-factor grid of the lensing efficiencies. It also sizes the halo-model scale-factor tables. |

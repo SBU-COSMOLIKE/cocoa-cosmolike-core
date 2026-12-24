@@ -263,9 +263,10 @@ def run_matter_emulator_prior_check(
                              (default: 25).
       limit                = strict upper bound on the point score.
       fisher               = run the CAMB-only Fisher/FoM screen, without emulator
-                             scores. Both non-Limber early exits are zero during
-                             derivatives on every rank; interface settings are restored
-                             afterward.
+                             scores. The non-Limber early exits are zero during
+                             derivatives on every rank (gg and gs; ss too when the
+                             interface has the shear getter); interface settings are
+                             restored afterward.
       fisher_probe         = None for all rows or "xi" for real-space shear; "xi"
                              requires get_covariance.
       advisory             = report prediction errors and finite FoM tolerance misses;
@@ -1332,13 +1333,18 @@ def _zero_nonlimber_early_exit(
     likelihood_name,  # key of the survey likelihood
     native_defaults,  # the likelihood options with Cobaya's defaults
 ):
-    """Disable both likelihood non-Limber early exits for Fisher stages.
+    """Disable each declared likelihood non-Limber early exit for Fisher stages.
 
-    Real-space w(theta), gamma_t, w_cc and w_cg switch to Limber at an integer
-    multipole. A parameter-dependent switch can make a false derivative step. Set
-    declared likelihood tolerances to zero after accuracy overrides.
-    _fisher_derivative_mode also sets the compiled interface, covering core defaults
-    0.002 (gg) and 0.01 (gs).
+    Real-space w(theta), gamma_t, w_cc and w_cg, and xi_+/- when cosmic shear uses
+    FKEM (adopt_limber_ss 0), switch to Limber at an integer multipole. A
+    parameter-dependent switch can make a false derivative step.
+
+    The caller runs this after the accuracy overrides. For each of the keys
+    nonlimber_tolerance_gg, nonlimber_tolerance_gs and nonlimber_tolerance_ss:
+      - declared in native_defaults: the stage's likelihood options get 0.0;
+      - not declared: the options do not change for that key.
+    _fisher_derivative_mode also sets the tolerances of the compiled interface during
+    the stencils (see its docstring).
 
     Arguments:
       stage_settings  = one Fisher stage's Cobaya input, changed in place.
@@ -1360,11 +1366,28 @@ def _fisher_derivative_mode(
     likelihood,  # the stage's project likelihood
     project,  # resolved project directory (its name finds the interface)
 ):
-    """Keep both compiled non-Limber early exits off during stencils.
+    """Keep the compiled non-Limber early exits off during stencils.
 
-    The returned with-block sets both tolerances to zero and restores production values
-    even after exceptions. It checks readable settings before and after stencils.
-    Production values are likelihood settings or core defaults 0.002 (gg) and 0.01 (gs).
+    The returned with-block enters cosmolike_notebook_utils.fisher's
+    nonlimber_derivative_mode:
+      - it always sets the gg and gs tolerances to zero;
+      - when the interface binds get_nonlimber_tolerance_ss, it also passes
+        production_ss, so the shear tolerance is set to zero and read back.
+    On exit, also after an exception, it restores the production values it set to
+    zero: gg and gs always, the shear tolerance only when production_ss was passed.
+
+    Production values are the likelihood attributes nonlimber_tolerance_gg, _gs and
+    _ss. When an attribute is missing, the value is the core default 0.002 (gg) or
+    0.01 (gs), or the fallback 0.0002 (ss).
+
+    Checks, in order:
+      1. The shear setter init_nonlimber_tolerance_ss and the shear getter
+         get_nonlimber_tolerance_ss are both bound or both absent.
+      2. Without the gg/gs setter init_nonlimber_tolerance, nothing changes
+         (nullcontext), unless the shear getter is bound (an error).
+      3. After entry, and again on exit before the restoration, every tolerance
+         the interface can read is zero: gg and gs from get_nonlimber_tolerance
+         and ss from get_nonlimber_tolerance_ss, each only when bound.
 
     Arguments:
       likelihood = project likelihood of the stage.
@@ -1372,11 +1395,13 @@ def _fisher_derivative_mode(
                    module name.
 
     Returns:
-      Context manager; nullcontext if the interface has no setter and binds no
-      projection with an early exit.
+      Context manager; nullcontext when the interface binds neither
+      init_nonlimber_tolerance nor the shear setter and getter.
 
     Raises:
-      ValueError for a missing interface or nonzero stencil tolerances.
+      ValueError for a missing interface, a shear setter without its getter (or the
+      reverse), a shear getter without init_nonlimber_tolerance, an invalid
+      production value, or a nonzero tolerance at a check.
     """
     import contextlib
     import sys
@@ -1459,7 +1484,8 @@ def _fisher_stage_settings(
     k_per_logint 50, then applies optional overrides. Confirmation raises refined
     controls by 1.5 (boost capped at 3) or applies overrides. Top raises them again or
     applies top overrides. Ladder rung k instead refines ordinary controls directly.
-    Every stage disables both non-Limber early exits. Identical resolved stages fail.
+    Every stage disables each declared non-Limber early exit (gg, gs and ss).
+    Identical resolved stages fail.
 
     Arguments:
       settings        = MatterEmulatorCheckSettings for this call.
