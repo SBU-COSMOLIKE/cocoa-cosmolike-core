@@ -574,7 +574,9 @@ class RealSettingsScan:
         for key in self.SHIPPED_KEYS:
             if key in source:
                 values[key] = source[key]
-        if "nonlimber_tolerance_ss" in declared:
+        adopt_limber_ss = int(source.get(
+            "adopt_limber_ss", declared.get("adopt_limber_ss", 1)))
+        if adopt_limber_ss == 0 and "nonlimber_tolerance_ss" in declared:
             values["nonlimber_tolerance_ss"] = source.get(
                 "nonlimber_tolerance_ss", declared["nonlimber_tolerance_ss"])
         # the committed name of the yaml (a run's working copy is labelled as
@@ -627,6 +629,20 @@ class RealSettingsScan:
             shear_active=shear_active,
             ss_tolerances=levels,
         )
+
+
+    @staticmethod
+    def production_setting(recorded, shear_active, ci):
+        """Read the initialized production controls of active scan blocks."""
+        production = {
+            "cap": int(recorded["lmax_nonlimber"]),
+            "gs_tol": float(recorded["nonlimber_tolerance_gs"]),
+            "gg_tol": float(recorded["nonlimber_tolerance_gg"]),
+        }
+        ss = recorded.get("nonlimber_tolerance_ss")
+        if shear_active and ss is not None and hasattr(ci, "init_nonlimber_tolerance_ss"):
+            production["ss_tol"] = float(ss)
+        return production
 
 
     def reference_entry(
@@ -1121,7 +1137,7 @@ class RealSettingsScan:
         shipped_text = []
         for key in self.SHIPPED_KEYS:
             shipped_text.append(f"{key} {shipped[key]}")
-        if "nonlimber_tolerance_ss" in shipped:
+        if "ss_tol" in settings[reference_index]:
             shipped_text.append(f"nonlimber_tolerance_ss {shipped['nonlimber_tolerance_ss']}")
         # the eligible settings in the order the selection walks them, written
         # in the order of a SCAN_SETTINGS row: (cap, gg tolerance, gs tolerance),
@@ -1492,25 +1508,20 @@ class RealSettingsScan:
                         f"declare it in {class_yaml}",
                     )
                 recorded[key] = getattr(like, key)
-            production = {
-                "cap": int(recorded["lmax_nonlimber"]),
-                "gs_tol": float(recorded["nonlimber_tolerance_gs"]),
-                "gg_tol": float(recorded["nonlimber_tolerance_gg"]),
-            }
-            if "nonlimber_tolerance_ss" in recorded:
-                production["ss_tol"] = float(recorded["nonlimber_tolerance_ss"])
             (
                 ci,
                 read_vector,
                 precision,
                 space,
             ) = self.vector_reader(model=model)
+            shear_active = self.active_real_shear(like, ci, precision, space)
+            production = self.production_setting(recorded, shear_active, ci)
             (
                 settings,
                 reference_index,
             ) = self.build_settings(
                 space=space,
-                shear_active=self.active_real_shear(like, ci, precision, space),
+                shear_active=shear_active,
                 production_ss=production.get("ss_tol"),
             )
             # stop before the hours of scanning when no row could be chosen;
