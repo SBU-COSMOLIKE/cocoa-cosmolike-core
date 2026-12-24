@@ -19,7 +19,8 @@ The optical covariance uses analytic white pair noise. The CMB map has
 colored reconstruction noise and its two cross probes use a filtered
 map. The example omits connected non-Gaussian and super-sample covariance.
 The native CMB auto projection integrates matter fluctuations to z=40
-and adds a closed form for the rest, up to the last-scattering surface.
+and adds a 16-node Gauss-Legendre tail for the rest, up to the
+last-scattering surface.
 The mean takes its largest multipole from the named setting of
 --settings: 100000 for mcmc and fisher, 200000 for post. The covariance
 installation keeps its own native controls, with lmax 75000. The

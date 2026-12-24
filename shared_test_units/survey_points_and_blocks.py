@@ -737,8 +737,31 @@ def grid_levels(control, count):
 def _refine_redshift_grid(grid, factor=2):
     """Refine each power-table interval without moving the supplied endpoints.
 
-    The dense grid is uniform until z = 5 or the end of the table. A
-    higher endpoint adds a second uniform segment starting at z = 5.
+    The internal grid z_interp_2D of set_pk_grids has one or two uniform
+    segments:
+      - a table that ends at or below z = 5 is one uniform segment from 0
+        to its last redshift;
+      - a higher endpoint adds a second uniform segment from z = 5 to the
+        end. The node at z = 5 belongs to this segment, so it appears
+        once.
+    The refinement multiplies the intervals of each segment by factor, so
+    the refined grid keeps every original node and both endpoints.
+
+    Arguments:
+      grid   = the initialized one-dimensional z_interp_2D array,
+               increasing from z = 0.
+      factor = positive integer multiplier of the intervals.
+
+    Returns:
+      A float array with factor times as many intervals in each segment.
+
+    Raises:
+      ValueError if factor is not a positive integer, if the grid has
+      fewer than five finite increasing nodes from zero, if a grid that
+      ends at or below 5 is not uniform, or if a longer grid does not
+      join its two segments at z = 5.
+
+    Side effects: none.
     """
     if int(factor) != factor or factor < 1:
         raise ValueError("P(k,z) redshift refinement must be a positive integer")

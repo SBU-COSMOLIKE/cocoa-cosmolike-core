@@ -839,6 +839,10 @@ def _check_camb(params, like, camb, name, physics):
     params is CAMB's actual parameter object. Compare it with the trial
     controls and the survey likelihood's requested redshift grid. A
     mismatched solver or transfer table invalidates the comparison.
+
+    The requested grid is like.z_interp_2D_camb. Its length follows the
+    likelihood's power-table endpoint, for example 184 redshifts at the
+    default pk_zmax_camb = 15, and no z refinement changes it.
     """
     nonlinear_tolerances(options=camb, model=params.NonLinearModel)
     accuracy = params.Accuracy

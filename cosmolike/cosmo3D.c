@@ -1491,6 +1491,21 @@ double MG_Sigma(double a __attribute__((unused))) {
 //    for each scale factor and each field. The public readers then
 //    interpolate these tables in lnM and a.
 //
+// 6. Limit the scale factors to the redshifts of the input power.
+//
+//    The a rows are uniform, a_i = limits.a_min + i da, from
+//    limits.a_min (z = 40) to a = 1. The linear power table can end at
+//    a lower redshift z_max. A row beyond it would extrapolate P(k) in
+//    z, so the build fills only the rows at or above
+//
+//      a_min_pk = max(limits.a_min, 1/(1 + z_max)).
+//
+//    The interior rows keep their positions a_i. When a_min_pk falls
+//    between two nodes, the row just below the first node above
+//    a_min_pk holds the value at a = a_min_pk itself. The first cell
+//    is then shorter than da. A reader stops with an error below
+//    a_min_pk.
+//
 // Units throughout this calculation:
 //   k: h/Mpc; R: Mpc/h; M: M_sun/h; P: (Mpc/h)^3.
 //   The variance and its logarithmic slope are dimensionless.
@@ -1857,21 +1872,24 @@ static inline void sigma2_restore_tails(
 
 
 // ---------------------------------------------------------------------------
-// Build both fields' variance and mass-slope tables at all scale factors.
+// Build both fields' variance and mass-slope tables at the scale factors
+// that the linear power table supports (derivation, step 6).
 //
 // The derivation above explains the integral; this function implements
 // it in three stages:
 //
 //   1. Set the grids and allocate work arrays. Cache two FFTW plans and
 //      the Mellin transform of W^2. These depend on grid geometry, not
-//      on the amplitudes of the power spectra.
+//      on the amplitudes of the power spectra. On every refill, find
+//      the first supported row from the last redshift of lnPL.
 //
 //   2. Map mass to radius for this cosmology. The two mean densities
 //      give different radius origins. Shift the cached Mellin kernel
 //      to each origin and form the derivative kernel once per field.
 //
-//   3. For each (field, a) row, read P(k,a), take one forward FFT and
-//      two inverse FFTs, then interpolate from lnR to the mass grid.
+//   3. For each (field, a) row from that first row to a = 1, read
+//      P(k,a), take one forward FFT and two inverse FFTs, then
+//      interpolate from lnR to the mass grid.
 //
 // Input range and padding are different operations:
 //   The supplied spectrum is continued to lower and higher k with its
@@ -2129,8 +2147,22 @@ static void sigma2_fields_build(void)
   const fftw_plan inverse_plan =
       (fftw_plan) cosmology.sigma_fields_data_plan_inverse;
 
-  // Keep every original interior node. Only the first supported cell
-  // can have a shorter width when the power table ends between nodes.
+  // --- 1d. FIND THE SUPPORTED SCALE-FACTOR ROWS ---
+
+  // This runs on every refill, outside the workspace reuse above, so a
+  // new power table with another last redshift moves the bounds too.
+  //
+  // z_max_pk is the last redshift of lnPL and a_min_pk the smallest
+  // scale factor the table supports (derivation, step 6). first_row is
+  // the first grid node at or above a_min_pk. When a_min_pk lies
+  // strictly between two nodes, has_partial_row = 1 and start_row =
+  // first_row - 1 holds a = a_min_pk; otherwise start_row = first_row.
+  // Rows below start_row stay unfilled. The build stops when fewer than
+  // two rows remain.
+  //
+  // Every interior node keeps its position. Only the first supported
+  // cell can be shorter than da. A table that reaches z = 40 gives
+  // first_row = 0, so every row is filled at its grid node.
   const double z_max_pk = cosmology.lnPL[nk][nz-1];
   if (!isfinite(z_max_pk) || !(z_max_pk > 0.0)) {
     log_fatal("sigma2_fields: invalid final linear-power redshift");
@@ -2265,6 +2297,9 @@ static void sigma2_fields_build(void)
 
       // --- 3a. READ THE POWER SPECTRUM AT THIS SCALE FACTOR ---
 
+      // A partial start row sits at a_min_pk; every other row at its
+      // grid node. A start row at a_min_pk reads z_max_pk directly:
+      // 1/a - 1 can round to a redshift just beyond the table.
       const double a = has_partial_row && row == start_row ?
           a_min_pk : limits.a_min+row*cosmology.sigma_fields_data_da;
       const double redshift = first_row > 0 && row == start_row &&
@@ -2282,9 +2317,11 @@ static void sigma2_fields_build(void)
           Ntable.lnPL_z_seg_start, Ntable.lnPL_z_seg_len,
           cosmology.lnPL_z_seg_xmin, cosmology.lnPL_z_seg_inv_dx, nz);
 
-      // Keep the edge bracket for z outside the supplied range. The
-      // fraction can then lie outside [0,1]: this continues lnP linearly
-      // in z, matching the power-spectrum readers' edge behavior.
+      // The rows start at a_min_pk, so no row reads past the last
+      // supplied redshift, apart from rounding. For a z outside the
+      // supplied range the edge bracket still applies: the fraction
+      // then lies outside [0,1] and continues lnP linearly in z,
+      // matching the power-spectrum readers' edge behavior.
       const double fraction_z = (redshift-cosmology.lnPL[nk][lower])
           /(cosmology.lnPL[nk][lower+1]-cosmology.lnPL[nk][lower]);
 
@@ -2482,7 +2519,9 @@ static void sigma2_fields_build(void)
 //
 // Parameters:
 //   M          - positive halo mass in M_sun/h
-//   a          - scale factor in [limits.a_min, 1]
+//   a          - scale factor in [a_min_pk, 1], with a_min_pk =
+//                max(limits.a_min, 1/(1 + z_max)) and z_max the last
+//                redshift of lnPL (derivation, step 6)
 //   field      - HALO_FIELD_MATTER or HALO_FIELD_CB
 //   derivative - 0 reads ln(sigma^2/a^2); 1 reads dln sigma/dlnM
 //
@@ -2533,6 +2572,10 @@ static double sigma2_field_read(
   // location in units of table intervals. For example, position 12.25
   // lies one quarter of the way from node 12 to node 13. The same rule
   // applies to a, whose valid range was checked above.
+  //
+  // The exception is a partial first cell, [a_min_pk, first_a]. Its
+  // left row holds a_min_pk instead of a grid node, so the a fraction
+  // is measured across that shorter cell.
   const double mass_position = (lnM-cosmology.sigma_fields_data_lnm0)
       /cosmology.sigma_fields_data_dlnm;
   const int first_row = cosmology.sigma_fields_data_first_row;
@@ -2558,6 +2601,9 @@ static double sigma2_field_read(
   if (a_node >= Ntable.N_a-1) {
     a_node = Ntable.N_a-2;
   }
+  // Rows below start_row are not filled. Rounding can put a query at
+  // the first supported node just below it; the clamp and a zero
+  // fraction then return the start row.
   if (a_node < cosmology.sigma_fields_data_start_row) {
     a_node = cosmology.sigma_fields_data_start_row;
   }
@@ -2764,7 +2810,9 @@ double sigma2_matter(
 //    k in h/Mpc, R in Mpc/h; the variance and slope are dimensionless.
 //    The dense tables live on uniform (lnR, a) grids sized by
 //    Ntable.sigma_gauss_nr and sigma_gauss_na; each row's inverse
-//    table has Ntable.sigma_gauss_ninv nodes.
+//    table has Ntable.sigma_gauss_ninv nodes. As in the top-hat table,
+//    the a rows stop at the last redshift of the linear power table
+//    (top-hat derivation, step 6).
 //
 //    The variance is stored as ln(sigma_G^2/a^2), like the top-hat
 //    table: in matter domination sigma_G^2 is nearly proportional to
@@ -2793,7 +2841,9 @@ double sigma2_matter(
 //   - after each row's resample, a monotone merge pass fills that
 //     row's uniform inverse table of lnR(ln sigma_G^2).
 //
-// Only the total-matter spectrum is transformed: one field, na rows.
+// Only the total-matter spectrum is transformed: one field, with the
+// rows from start_row to na - 1. The supported a range and the partial
+// first cell follow the top-hat build (its stage 1d).
 //
 // Cache invalidation:
 //   geometry/workspace: Ntable.random, k grid, thread capacity
@@ -3024,6 +3074,9 @@ static void sigma2_gauss_build(void)
   const fftw_plan inverse_plan =
       (fftw_plan) cosmology.sigma_gauss_data_plan_inverse;
 
+  // The supported rows, found on every refill exactly as in the
+  // top-hat build (stage 1d there): rows below start_row stay unfilled,
+  // and a partial start row holds a = a_min_pk.
   const double z_max_pk = cosmology.lnPL[nk][nz-1];
   if (!isfinite(z_max_pk) || !(z_max_pk > 0.0)) {
     log_fatal("sigma2_gauss: invalid final linear-power redshift");
@@ -3105,6 +3158,8 @@ static void sigma2_gauss_build(void)
 
     // --- 2a. READ THE TOTAL-MATTER SPECTRUM AT THIS SCALE FACTOR ---
 
+    // The row's a and z follow the top-hat stage 3a: a partial start
+    // row sits at a_min_pk and reads z_max_pk directly.
     const double a = has_partial_row && row == start_row ?
         a_min_pk : limits.a_min+row*cosmology.sigma_gauss_data_da;
     const double redshift = first_row > 0 && row == start_row &&
@@ -3326,6 +3381,18 @@ static void sigma2_gauss_build(void)
 // ---------------------------------------------------------------------------
 // Select the two populated Gaussian rows surrounding a. The first cell
 // may begin at the exact power-table endpoint instead of a grid node.
+//
+// Inside a partial first cell, [a_min_pk, first_a], the left row is
+// start_row and the fraction runs across that shorter cell. Elsewhere
+// the uniform-grid position (a - limits.a_min)/da selects the left row.
+// The clamp to start_row keeps a rounded query at the first supported
+// node out of the unfilled rows, with a zero fraction.
+//
+// Parameters:
+//   a          - scale factor in [a_min_pk, 1]; the callers check it
+//   a_node     - output: index of the left row
+//   a_fraction - output: distance from that row, in units of its cell
+// ---------------------------------------------------------------------------
 static void sigma2_gauss_a_bracket(
     const double a, int* a_node, double* a_fraction)
 {
@@ -3350,6 +3417,7 @@ static void sigma2_gauss_a_bracket(
 }
 
 
+// ---------------------------------------------------------------------------
 // Read a Gaussian variance or slope from the cached (lnR, a) tables.
 //
 // Bilinear interpolation, exactly as sigma2_field_read: first in lnR
@@ -3359,7 +3427,8 @@ static void sigma2_gauss_a_bracket(
 //
 // Parameters:
 //   R          - positive smoothing radius in Mpc/h
-//   a          - scale factor in [limits.a_min, 1]
+//   a          - scale factor in [a_min_pk, 1], the rows the linear
+//                power table supports (top-hat derivation, step 6)
 //   derivative - 0 reads ln(sigma_G^2/a^2); 1 reads dln sigma_G^2/dlnR
 //
 // Returns:
@@ -3515,7 +3584,8 @@ static double rnl_gauss_row(
 // Read from the per-row inverse tables at the two a rows bracketing the
 // request, then interpolated linearly in a on ln R_NL.
 //
-// Parameters: a the scale factor in [limits.a_min, 1].
+// Parameters: a the scale factor in [a_min_pk, 1], the rows of the
+// Gaussian table (sigma2_gauss_read); a smaller a stops with an error.
 // Returns: R_NL(a) in Mpc/h. Errors if sigma_G never crosses one at
 // a bracketing row (see rnl_gauss_row).
 // ---------------------------------------------------------------------------
@@ -3555,7 +3625,8 @@ double rnl_gauss(
 // table and its slope at that radius from the dense slope table, both
 // by index arithmetic; the two row values interpolate linearly in a.
 //
-// Parameters: a the scale factor in [limits.a_min, 1].
+// Parameters: a the scale factor in [a_min_pk, 1], the rows of the
+// Gaussian table (sigma2_gauss_read); a smaller a stops with an error.
 // Returns: n_eff(a), dimensionless. Errors as rnl_gauss.
 // ---------------------------------------------------------------------------
 double neff_gauss(
@@ -3615,7 +3686,8 @@ double neff_gauss(
 // M_8 generally falls between two lnM nodes, so this is an ordinary
 // interpolated read of the table, not an exact node value.
 //
-// Parameters: a the scale factor in [limits.a_min, 1].
+// Parameters: a the scale factor in [a_min_pk, 1], the rows of the
+// top-hat table (sigma2_field_read).
 // Returns: sigma8(a) = sigma_m(8 Mpc/h, a), dimensionless.
 // ---------------------------------------------------------------------------
 double sigma8_matter(

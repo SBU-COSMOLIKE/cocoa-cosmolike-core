@@ -290,8 +290,16 @@ their docstrings state them:
 `get_camb_cosmology(...)` runs CAMB once and returns the tuple that
 `set_cosmology` consumes: log10 wavenumber grids, the linear and
 nonlinear ln-power tables, distances and the growth table. It builds
-them on the same nested grids as the likelihoods, and it normalizes the
-growth factor at the end of the 2D redshift grid, as the likelihoods do.
+them on nested grids of the same construction as the likelihoods, and
+it normalizes the growth factor at the end of the 2D redshift grid, as
+the likelihoods do.
+
+The default power tables end at z = 49.99 (210 redshifts at unit
+boost). The survey likelihoods end them at z = 15 with CAMB
+(`pk_zmax_camb`, 184 redshifts) and at z = 8 with the hybrid emulator
+(`pk_zmax_emulator`, 179 redshifts). To use the same grid, pass
+`z_power_max=15.0, z_tail_intervals=8` or
+`z_power_max=8.0, z_tail_intervals=3` to `get_camb_cosmology`.
 
 Its `AccuracyBoost` setting follows the likelihoods' split: the CAMB
 side receives the factor `1 + (AccuracyBoost - 1)/3`, and the grid

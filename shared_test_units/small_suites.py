@@ -2451,13 +2451,19 @@ def build_rf_xi_test(check_xm_bounds):
 # The node counts with every refinement key at its default 1, at
 # accuracyboost 1, 2 and 3: N_a = (256 - 1) m + 1 with m the boost rounded
 # up to a power of two; the FAST-PT output grid 1100 + 200 int(boost - 1);
-# the k nodes int(1250 + 250 boost). Only the internal table refines
-# its redshift grid. CAMB keeps the unboosted grid for the chosen endpoint.
+# the k nodes int(1250 + 250 boost).
+#
+# The z nodes of P(k, z) depend on the table's last redshift, so
+# test_python_pk_z_grid_transition checks them for each endpoint. Only
+# the internal table refines its redshift grid. CAMB keeps the base grid
+# of the chosen endpoint.
 BOOST_COUNTS = {
     1.0: {"n_a": 256, "fastpt": 1100, "pk_k": 1500},
     2.0: {"n_a": 511, "fastpt": 1300, "pk_k": 1750},
     3.0: {"n_a": 1021, "fastpt": 1500, "pk_k": 2000},
 }
+# At accuracyboost 2 with r = 2 each grid doubles the intervals of the
+# boost-2 grid.
 BOOST2_R2_COUNTS = {"n_a": 1021, "fastpt": 2600, "pk_k": 3499}
 
 
@@ -2535,14 +2541,20 @@ def build_grid_tests(
           boost        = accuracyboost.
           z_refinement = pk_z_refinement (a positive integer is valid).
           k_refinement = pk_k_refinement (a positive integer is valid).
+          end          = last redshift of the power table: 5, 8, 15 or
+                         49.99. The namespace selects the hybrid emulator
+                         (use_emulator = 2, pk_zmax_emulator = end) for 5
+                         and 8, and CAMB (use_emulator = 0,
+                         pk_zmax_camb = end) otherwise.
 
         Returns:
           (number of z nodes, number of k nodes) of the internal P(k, z) grid.
 
         Raises:
           cobaya's LoggedError when a refinement is not a positive integer;
-          ValueError when a grid count or endpoint differs; numpy's array
-          comparison raises when the CAMB z grid or spacing differs.
+          ValueError when a declared node count differs from its array;
+          AssertionError when a z node count or endpoint differs; numpy's
+          array comparison raises when the CAMB z grid or spacing differs.
         """
         from cobaya.log import get_logger
         module = import_module(f"cobaya.likelihoods.{project}._cosmolike_prototype_base")
@@ -2567,8 +2579,13 @@ def build_grid_tests(
                 f"k grid declares {like.len_log10k_interp_2D} nodes but has "
                 f"{len(like.log10k_interp_2D)}; counts must agree. Check set_pk_grids."
             )
-        # Count intervals independently of the setter. The full table has
-        # 34 intervals above z = 5 and the z = 15 table has eight.
+        # Count the tail intervals above z = 5 independently of the setter:
+        # 34 to z = 49.99, eight to 15, three to 8 and none for a table
+        # that ends at 5. The dense part has 175 intervals through z = 5.
+        # m, the boost rounded up to a power of two (at most 16) times the
+        # z refinement, multiplies every interval of the internal grid.
+        # The CAMB request keeps the base intervals, so it has every m-th
+        # internal node and exactly one node at z = 5.
         intervals = {5.: 0, 8.: 3, 15.: 8, 49.99: 34}[end]
         m = int(min(2**np.ceil(np.log2(max(1.0, boost))), 16)) * z_refinement
         camb = np.concatenate((
@@ -2591,7 +2608,24 @@ def build_grid_tests(
         (1., 1, 1), (2., 1, 2), (3., 1, 4), (2., 2, 4), (1., 3, 3),
     ])
     def test_python_pk_z_grid_transition(boost, refinement, multiplier, end, intervals):
-        """Retain each solver redshift and exactly one node at the join."""
+        """Retain each solver redshift and exactly one node at the join.
+
+        The internal grid has intervals x multiplier + 1 nodes: 176, 179,
+        184 or 210 at unit multiplier for a table that ends at 5, 8, 15 or
+        49.99.
+
+        Arguments:
+          boost      = accuracyboost.
+          refinement = pk_z_refinement.
+          multiplier = m, the boost rounded up to a power of two times
+                       refinement.
+          end        = last redshift of the power table.
+          intervals  = base z intervals of that table: 175 through z = 5
+                       plus the tail.
+
+        pytest runs the function once per combination of the two
+        parametrize lists.
+        """
         assert _pk_counts(boost, refinement, 1, end)[0] == intervals * multiplier + 1
 
 

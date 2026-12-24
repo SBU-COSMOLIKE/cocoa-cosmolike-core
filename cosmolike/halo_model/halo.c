@@ -70,6 +70,11 @@ static inline int halo_worker_index(void)
 // of Tinker et al. 2010 (1001.3162 sec. 2), not the squared peak height
 // of Cooray & Sheth 2002 (astro-ph/0206508 Eq. 57).
 //
+// The variance table covers only a >= a_min_pk = max(limits.a_min,
+// 1/(1 + z_max)), with z_max the last redshift of the linear power
+// table (cosmo3D.c). A call of sigma2 at a smaller a stops with an
+// error, and so does every quantity here that reads it.
+//
 // The two constants of the halo definition, from halo_model/halo_shared.h:
 //
 //   delta_c = 1.686, the linear collapse threshold of spherical
@@ -702,7 +707,9 @@ double fnu(
 //
 // Parameters:
 //   m         - halo mass in M_sun/h
-//   a - scale factor, limits.a_min <= a <= 1
+//   a - scale factor, a_min_pk <= a <= 1 for the Bhattacharya fit,
+//       which reads sigma2 (file header); the Duffy fit reads no
+//       variance
 //
 // Returns:
 //   c, dimensionless. like.halo_model[2] selects the fit:
@@ -789,22 +796,32 @@ double conc(
 //   nu_q = mid + half x_q,
 //   bias_norm(a) = half sum_q w_q b(nu_q) f(nu_q,a).
 //
-// Code map: agrid[i] is the scale factor; numin, numax, numid and
-// nuhalf are these endpoints, midpoint and half-width; x[q], w[q]
-// are the fixed Gauss-Legendre nodes and weights. Only the interval
-// changes with a; the same quadrature rule is reused for every row.
+// Code map: agrid[i] is the a node of row i and a_row the scale factor
+// of its quadrature; numin, numax, numid and nuhalf are these
+// endpoints, midpoint and half-width; x[q], w[q] are the fixed
+// Gauss-Legendre nodes and weights. Only the interval changes with a;
+// the same quadrature rule is reused for every row.
+//
+// Supported rows: the cb variance covers only a >= a_min_pk =
+// max(limits.a_min, 1/(1 + z_max)), with z_max the last redshift of
+// the linear power table. The refill skips the rows below a_min_pk and
+// keeps every other node agrid[i]. When a_min_pk lies between two
+// nodes, row start_row = first_row - 1 is computed at a_row = a_min_pk,
+// so the first cell [a_min_pk, agrid[first_row]] is shorter.
 //
 // Cache invalidation:
 //   the a grid and the Gauss-Legendre nodes: rebuilt when Ntable.random
 //     changes
-//   table refill: cosmology.random (cache[0]) or Ntable.random (cache[1])
+//   table refill and the supported rows: cosmology.random (cache[0]),
+//     Ntable.random (cache[1]) or a change of like.halo_model
 //
 // Parameters:
-//   a - scale factor
+//   a - scale factor in [a_min_pk, 1]; another a stops with an error
 //
 // Returns:
 //   bias_norm(a), dimensionless, linearly interpolated in a from the
-//   table; constant outside [limits.a_min, 0.9999999]
+//   table (across the shorter first cell from a_min_pk when there is
+//   one); constant on (0.9999999, 1]
 // ---------------------------------------------------------------------------
 double bias_norm(
     const double a  // scale factor
@@ -819,10 +836,10 @@ double bias_norm(
   static int n_gauss = 0;          // number of Gauss-Legendre nodes
   static double* gl_node = NULL;   // [n_gauss] nodes x_q on [-1, 1]
   static double* gl_weight = NULL; // [n_gauss] weights w_q on [-1, 1]
-  static double a_min_pk = 0.0;
-  static int start_row = 0;
-  static int first_row = 0;
-  static int has_partial_row = 0;
+  static double a_min_pk = 0.0;    // smallest supported scale factor
+  static int start_row = 0;        // first filled row of table
+  static int first_row = 0;        // first node with agrid >= a_min_pk
+  static int has_partial_row = 0;  // 1: table[start_row] is at a_min_pk
   const int rebuilt = (NULL == table || fdiff2(cache[1], Ntable.random));
 
   // --- 1. NTABLE REBUILD: THE a GRID AND THE GAUSS-LEGENDRE RULE ---
@@ -873,10 +890,12 @@ double bias_norm(
     gsl_integration_glfixed_table_free(gauss_table);
   }
 
-  // --- 2. TABLE REFILL: THE QUADRATURE AT EVERY a NODE ---
+  // --- 2. TABLE REFILL: THE QUADRATURE AT EVERY SUPPORTED a ROW ---
   if (rebuilt || fdiff2(cache[0], cosmology.random) ||
       fdiff2(cache[1], Ntable.random) ||
       0 != memcmp(cached_hm, like.halo_model, sizeof cached_hm)) {
+    // Find the supported rows from the last redshift of the linear
+    // power table (header). At least two rows must remain.
     if (NULL == cosmology.lnPL || Ntable.lnPL_nk < 2 ||
         Ntable.lnPL_nz < 2) {
       log_fatal("bias_norm needs an installed linear power table");
@@ -905,7 +924,8 @@ double bias_norm(
     start_row = first_row-has_partial_row;
 
     // Warm both lazy tables before the row loop. The nu bounds depend
-    // on a because neutrino growth depends on halo mass.
+    // on a because neutrino growth depends on halo mass. The warm call
+    // uses a_min_pk, the first supported a, never an unfilled row.
     (void) fnu(1.0, a_min_pk);
     (void) sigma2(limits.halo_m[RANGE_MIN], a_min_pk);
 
@@ -920,7 +940,8 @@ double bias_norm(
     for (int i=start_row; i<Ntable.N_a; i++) {
       const double a_row = has_partial_row && i == start_row ?
           a_min_pk : agrid[i];
-      // Peak-height endpoints and nu-independent coefficients at a_i
+      // Peak-height endpoints and nu-independent coefficients at a_row:
+      // agrid[i], or a_min_pk for a partial start row
       const double numin =
           delta_c/sqrt(sigma2(limits.halo_m[RANGE_MIN], a_row));
       const double numax =
@@ -945,6 +966,11 @@ double bias_norm(
     memcpy(cached_hm, like.halo_model, sizeof cached_hm);
   }
 
+  // --- 3. READ: THE SUPPORTED RANGE, THE PARTIAL CELL, THEN THE GRID ---
+  // In a partial first cell, interpolate from table[start_row] at
+  // a_min_pk to table[first_row]. A position that rounds below
+  // start_row returns the start row. Otherwise the uniform reader
+  // interpol1d applies.
   if (!isfinite(a) || a < a_min_pk || a > 1.0) {
     log_fatal("bias_norm: a=%g; require a in [%g,1]", a, a_min_pk);
     exit(1);

@@ -40,8 +40,16 @@ It talks only to CAMB (and, optionally, to the EuclidEmulator2 boost);
 it never imports a project's compiled cosmolike interface, so every
 project shares it.
 
-The interpolation grids follow the likelihoods
-(likelihood/_cosmolike_prototype_base.py of each project).
+The interpolation grids have the construction of the likelihoods
+(likelihood/_cosmolike_prototype_base.py of each project), with one
+difference in the default last power-table redshift:
+  - TableGrids ends the power tables at z = 49.99, with 34 tail
+    intervals above z = 5;
+  - the survey likelihoods end them at pk_zmax_camb = 15 with CAMB (8
+    tail intervals, 184 nodes at unit boost and refinement) and at
+    pk_zmax_emulator = 8 with the hybrid emulator (3 tail intervals,
+    179 nodes).
+Pass z_power_max and z_tail_intervals to match a survey table.
 
 The 2D z grid is the nested dyadic grid: raising the accuracy boost
 multiplies its interval count by a power of 2, the factor m, with the
@@ -58,8 +66,9 @@ the likelihood.
 
 The tables live on three redshift grids:
   - The power spectra use the 2D grid z_interp_2D (210 nodes at unit
-    boost and refinement, with dz = 1/35 below z = 5). CAMB supplies the
-    same 210 redshifts at every refinement of the internal power grid.
+    boost and refinement with the default z_power_max = 49.99, and
+    dz = 1/35 below z = 5). CAMB supplies the same 210 redshifts at
+    every refinement of the internal power grid.
   - The distances use the dense 1D grid z_interp_1D (dz about 0.003
     below z = 5 at boost 1, rounded up to 1667 intervals).
   - The growth table uses the same 1D grid up to the last 2D node
@@ -346,8 +355,8 @@ class TableGrids:
 
     Without explicit axes, _build_redshift_grids and _compute_camb_cosmology
     build the grids from the counts below and the accuracy boosts. At unit
-    boost the power tables have 210 redshifts and 1500 wavenumbers, and
-    the distances 2292 redshifts up to z = 1100.
+    boost and the default fields the power tables have 210 redshifts and
+    1500 wavenumbers, and the distances 2292 redshifts up to z = 1100.
 
     frozen=True makes an instance read-only, and kw_only=True requires
     field names, as in TableGrids(z_2D=z). eq=False keeps comparison by
@@ -357,11 +366,17 @@ class TableGrids:
     Power-table redshifts (z_2D) and CAMB transfer redshifts (z_camb):
       z_dense_max          = end of the dense block, in the distance grid
                              too (default: 5).
-      z_power_max          = last power-table redshift (default: 49.99).
+      z_power_max          = last power-table redshift, at least
+                             z_dense_max (default: 49.99). When the two
+                             are equal, the power grid is the dense block
+                             alone, with its end node, and
+                             z_tail_intervals is not used.
       z_dense_intervals    = intervals below z_dense_max at m = 1, so
                              dz = 5/175 = 1/35 (default: 175).
       z_tail_intervals     = intervals from z_dense_max to z_power_max at
-                             m = 1 (default: 34).
+                             m = 1 (default: 34). Setting z_power_max alone
+                             keeps this count; the survey tables use 8 to
+                             z = 15 and 3 to z = 8.
       max_dyadic_refinement = largest power-of-two factor m that the boost
           can select; pk_z_refinement multiplies it (default: 16).
 
@@ -1310,8 +1325,12 @@ def _build_redshift_grids(
       z_1D   = 1667 nodes with dz = 5/1667 below z = 5, 500 from 5 to 50.1,
                and 125 from 1070 to 1100: 2292 nodes.
       z_2D   = 175 intervals of dz = 1/35 below z = 5 and 34 up to 49.99:
-               210 nodes. A boost multiplies both counts by m.
+               210 nodes. m, the dyadic boost factor times
+               pk_z_refinement, multiplies both interval counts.
       z_camb = the same 210 nodes at every m.
+    With z_power_max = z_dense_max there is no tail: z_2D has 175 m + 1
+    nodes from 0 to z_dense_max, and z_camb has 176. Either way the node
+    at z_dense_max appears once.
 
     Arguments:
       grids           = TableGrids with the counts and any explicit axes.
@@ -1960,7 +1979,7 @@ def _compute_camb_cosmology(
     # read the separate P_cb table instead of rescaling this one.
     #
     # The table is sampled on the dense 1D grid, cut where the 2D grid
-    # (the z range of PKL) ends. Cosmolike reads G linearly in z. on the
+    # (the z range of PKL) ends. Cosmolike reads G linearly in z. On the
     # 2D grid (dz ~ 0.03) that read would miss D by up to 9e-5 and the
     # growth rate (the slope of the table) by 1%. PKL is a spline in z
     # through CAMB's transfer redshifts, so the extra nodes ask CAMB for
@@ -1968,9 +1987,10 @@ def _compute_camb_cosmology(
     power_ratio = PKL.P(z_growth, growth_k)/PKL.P(0, growth_k)
     growth = np.sqrt(power_ratio)
     G_growth = growth*(1 + z_growth)
-    # the table is divided by G at the last 2D node (z = 49.99), just
-    # above the last z_growth node. cosmolike divides by G(z = 0) on
-    # its side, so D(z = 0) = 1 whatever this constant is
+    # the table is divided by G at the last 2D node, z_interp_2D[-1]
+    # (49.99 by default), at or just above the last z_growth node.
+    # cosmolike divides by G(z = 0) on its side, so D(z = 0) = 1
+    # whatever this constant is
     z_norm = z_interp_2D[-1]
     power_ratio_norm = PKL.P(z_norm, growth_k)/PKL.P(0, growth_k)
     G_growth = G_growth/(np.sqrt(power_ratio_norm)*(1 + z_norm))

@@ -94,8 +94,9 @@ static void halo_IA_unsupported(const char* where)
 //   C_kk_limber
 //     -> one log-spaced C_l table, filled per ell by C_kk_limber_nointerp:
 //        a scalar GSL fixed-order Gauss-Legendre quadrature of
-//        int_for_C_kk_limber from today to z = 40, plus a closed
-//        form for the matter behind it
+//        int_for_C_kk_limber from today to cmb.kk_zmax (40 by
+//        default), plus a 16-node Gauss-Legendre tail for the matter
+//        behind it
 //     -> the data vector reads C_kk at the like.ell centers or sums it
 //        into band powers (generic_interface_cmb.cpp), with direct
 //        C_kk_limber_nointerp calls for l <= LMIN_tab; no beam or pixel
@@ -2795,10 +2796,15 @@ double int_for_C_kk_limber(
 
 // ---------------------------------------------------------------------------
 // Single-ell CMB lensing convergence auto C_l via GSL fixed-order
-// Gauss-Legendre quadrature of int_for_C_kk_limber over the scale factor
-// range [a(kk_zmax)*(1 + 1e-5), 0.99999], plus a
-// growth-scaled integral from kk_zmax to the last-scattering
-// surface. The CMB is a single source plane, so no bin limits the range.
+// Gauss-Legendre quadrature of int_for_C_kk_limber over the scale-factor
+// range [amin, 0.99999], plus a tail from amin to the last-scattering
+// surface. Here amin = a(kk_zmax) (1 + 1e-5), with a(z) = 1/(1 + z).
+// The CMB is a single source plane, so no bin limits the range.
+//
+// cmb.kk_zmax is the upper redshift of the main integral. It is 40 by
+// default, the redshift of limits.a_min, and init_cmb_kk_zmax refuses a
+// larger value; reset_cmb_struct restores 40. The power table that
+// Pdelta reads must reach kk_zmax, or the function stops.
 //
 // With init = 1 the integrand is evaluated once at amin instead, warming
 // the statics inside the distance, lensing kernel and power spectrum
@@ -2808,8 +2814,9 @@ double int_for_C_kk_limber(
 // Cache invalidation:
 // the static Gauss-Legendre table gl_table, whose size is selected by
 // abs(Ntable.high_def_integration) and cmb.integration_accuracy_kk
-// (one panel: today to kk_zmax), rebuilds when Ntable.random
-// changes.
+// (one panel: today to kk_zmax), rebuilds when Ntable.random, the kk
+// quadrature factor or the integration level changes. The tail rule
+// is a fixed 16-node table.
 //
 // Returns:
 //   C_l^kk (integrand value at amin when init = 1); no CMB beam or pixel
@@ -2825,8 +2832,18 @@ double C_kk_limber_nointerp(
     log_fatal("C_kk_limber_nointerp: invalid multipole");
     exit(1);
   }
-  // Also checked on the serial warm call before C_kk_limber's parallel
-  // fill. The active table is the one Pdelta will read.
+  // Check kk_zmax and the power table before any work. C_kk_limber
+  // calls this function serially with init = 1 before its parallel
+  // fill, so a failure stops outside the OpenMP region.
+  //
+  // Endpoints: amin lies a relative 1e-5 above a(kk_zmax), and amax =
+  // 0.99999 lies below a = 1, where chi -> 0 and the Limber wavenumber
+  // k = (l + 1/2)/chi diverges. So every quadrature node lies strictly
+  // inside (0, 1) and below kk_zmax in redshift. kk_zmax <= 40 keeps
+  // amin above limits.a_min, the start of the tables.
+  //
+  // The active table is the one Pdelta reads: lnPL when the run mode is
+  // linear, lnP otherwise. Its last redshift must reach kk_zmax.
   if (!isfinite(cmb.kk_zmax) || cmb.kk_zmax <= 0.0) {
     log_fatal("C_kk_limber_nointerp: invalid kk_zmax = %g", cmb.kk_zmax);
     exit(1);
@@ -2876,11 +2893,7 @@ double C_kk_limber_nointerp(
   }
 
   double ar[1] = {l};
-  // Endpoints nudged off the exact limits: the distance/growth tables
-  // cover [limits.a_min, 1] and the integrand requires a strictly
-  // inside (0, 1) - at a = 1, chi -> 0 and the Limber wavenumber
-  // k = (l + 1/2)/chi diverges. The relative 1e-5 and the 0.99999 keep
-  // every quadrature node inside both domains.
+  // amin and amax were set with the checks at the top of this function.
   double res = 0.0;
   if (1 == init) {
     res = int_for_C_kk_limber(amin, (void*) ar);
@@ -2891,22 +2904,37 @@ double C_kk_limber_nointerp(
     integrand.function = int_for_C_kk_limber;
     res = gsl_integration_glfixed(&integrand, amin, amax, gl_table);
 
-    // Analytic completion for matter beyond kk_zmax and the CMB
-    // last-scattering surface (z = 1090, a_cmb = 1/1091).
+    // Tail: the matter between amin (just below kk_zmax in redshift)
+    // and the CMB last-scattering surface (z = 1090, a_cmb = 1/1091).
     //
     // In flat cosmology and c/H0 = 1 units, the Limber tail is
     //
     //   C_l^kk(tail) = int_{chi_min}^{chi_cmb} dchi [W_k(chi)^2 / chi^2]
     //                  * P((l + 1/2)/chi, a(chi)) * ell_pf^2,
     //
-    // with W_k(chi)/chi = (3/2) Omega_m (1/a) (chi_cmb - chi) / chi_cmb
+    // with chi_min = chi(amin), chi_cmb = chi(a_cmb),
+    // W_k(chi)/chi = (3/2) Omega_m (1/a) (chi_cmb - chi) / chi_cmb
     // and ell_pf = l(l + 1) / (l + 1/2)^2. Factoring out the geometry:
     //
     //   [W_k^2 / chi^2] * P(k, a)
-    //     = (3/2 Omega_m)^2 * ((chi_cmb - chi) / chi_cmb)^2 * [P(k, a) / a^2].
+    //     = (3/2 Omega_m)^2 ((chi_cmb - chi) / chi_cmb)^2 [P(k, a) / a^2].
     //
-    // Approximate P(k,a)/a^2 as fixed at the boundary. Keep the Limber
-    // k = (l + 1/2)/chi drift across the tail with a 16-node GL rule.
+    // In matter domination the growth factor D(a) is close to a, so
+    // P(k, a)/a^2 barely changes with a at fixed k. The tail keeps it at
+    // its boundary value P(k, amin)/amin^2. The Limber wavenumber
+    // k = (l + 1/2)/chi still follows chi along the line of sight.
+    //
+    // With chi = chi_min + t chi_tail, chi_tail = chi_cmb - chi_min and
+    // t in [0, 1], the geometry is (1 - t)^2 times its value at chi_min:
+    //
+    //   C_l^kk(tail) = [W_k(amin, chi_min) ell_pf / chi_min]^2 chi_tail
+    //                  * int_0^1 dt (1 - t)^2 P(k(t), amin),
+    //
+    // with k(t) = (l + 1/2)/(chi_min + t chi_tail). A 16-node
+    // Gauss-Legendre rule computes the t integral. x[] and w[] hold the
+    // eight positive nodes on [-1, 1] and their weights; the rule is
+    // symmetric, so -x[] gives the other eight. t = (1 + x)/2 maps a
+    // node onto [0, 1], and the weight halves.
     // W_k and Pdelta use c/H0 units here, as in the main integral.
     const double chi_min = chi(amin);
     const double chi_tail = chi(1./1091.) - chi_min;
@@ -2951,7 +2979,8 @@ double C_kk_limber_nointerp(
 // the table allocation and grid limits rebuild when
 // the table is NULL or Ntable.random changes; the values refill after
 // every rebuild and when cosmology.random, Ntable.random, cmb.random,
-// the kk quadrature factor or the integration level changes.
+// cmb.kk_zmax, the kk quadrature factor or the integration level
+// changes.
 //
 // Parameters:
 //   l - multipole moment (continuous; outside the grid the lookup warns
@@ -2974,7 +3003,7 @@ double C_kk_limber(const double l)
   static uint64_t cache[MAX_SIZE_ARRAYS];
   // The probe multiplier and integration level jointly set the node count.
   static double cached_boost = NAN;
-  static double cached_kk_zmax = NAN;
+  static double cached_kk_zmax = NAN; // cmb.kk_zmax of the last fill
   static int cached_hdi = INT_MIN;
   static double* table = NULL;
   static double lim[3];

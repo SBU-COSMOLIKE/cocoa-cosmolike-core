@@ -553,7 +553,8 @@ Notes on the values:
 
 ## CAMB settings, grids and boosts
 
-The defaults of `cl.run_camb` follow the Cocoa likelihoods. Two frozen
+The defaults of `cl.run_camb` follow the Cocoa likelihoods, except the
+last redshift of the power tables (see below). Two frozen
 dataclasses hold its options: `cl.CambSettings` the CAMB physics and
 accuracy controls, such as `AccuracyBoost`, `kmax` in 1/Mpc and
 `halofit_version` (`mead2020` by default), and `cl.TableGrids` the
@@ -574,6 +575,26 @@ By default the power spectra use 210 redshifts from 0 to 49.99 and 1500
 wavenumbers, with log10(k in 1/Mpc) spaced uniformly from -4.99 to 2. The
 returned axis `run.tables["log10k_2D"]` holds log10 of k in h/Mpc, so its
 ends depend on `H0`.
+
+The survey likelihoods end their power tables earlier: at z = 15 with
+CAMB (`pk_zmax_camb`) and at z = 8 with the hybrid emulator
+(`pk_zmax_emulator`). At unit boost and refinement both tables have 175
+intervals up to z = 5 and then 8 or 3 intervals, so 184 or 179
+redshifts. To build the same grid, pass
+`z_power_max=15.0, z_tail_intervals=8` or
+`z_power_max=8.0, z_tail_intervals=3`. With `z_power_max=5.0` the table
+ends at z = 5 with 176 redshifts.
+
+A shorter table limits two calculations:
+
+- the halo-model variance, and every halo quantity that reads it,
+  accepts only scale factors a ≥ 1/(1 + min(z_max, 40)), with z_max the
+  last power redshift;
+- CMB lensing needs a power table that reaches `raw.get_cmb_kk_zmax()`,
+  40 by default. `raw.init_cmb_kk_zmax(zmax=...)` sets a positive value
+  up to 40, and `cl.initialize()` restores 40.
+
+Both raise `ValueError` outside these limits.
 
 A grid of your own, `TableGrids(log10k_2D=...)`, is already log10(k in
 h/Mpc) with uniform spacing. Redshift grids of your own (`z_1D`, `z_2D`)

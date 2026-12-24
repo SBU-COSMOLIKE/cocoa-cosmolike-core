@@ -1564,6 +1564,12 @@ wavenumbers, and it interpolates linearly in redshift between the
 nodes. CAMB keeps its own redshifts: the finer nodes read the same CAMB
 spline at more redshifts.
 
+The grid ends at `pk_zmax_camb` (15) with CAMB and at
+`pk_zmax_emulator` (8) with the hybrid emulator. At unit boost and
+refinement it has 175 intervals up to z = 5, then 8 intervals to 15 or
+3 to 8: 184 or 179 nodes. The key multiplies every interval; the
+distance grid does not change.
+
 **Wavenumber nodes of P(k, z)** (`pk_k_refinement`). The same tables
 are uniform in the logarithm of the wavenumber, and CosmoLike
 interpolates linearly between their nodes. CAMB is unchanged: the finer

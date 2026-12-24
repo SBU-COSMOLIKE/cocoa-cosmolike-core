@@ -114,8 +114,12 @@ $`\sqrt{(\ell-1)\ell(\ell+1)(\ell+2)}/(\ell+1/2)^2`$ for a shear field.
   under every alignment model; the one-loop TATT terms have no
   convergence counterpart in the code.
 - **kk** gives the convergence auto spectrum from today to the
-  last-scattering surface, with no tomographic index. The part behind
-  z = 40 is a closed form that assumes matter domination.
+  last-scattering surface, with no tomographic index. The main
+  integral ends at `cmb.kk_zmax`, 40 by default; `init_cmb_kk_zmax`
+  sets a value up to 40, and `reset_cmb` restores 40. The power table
+  must reach `kk_zmax`. Behind it, a 16-node Gauss-Legendre integral
+  assumes matter domination: it keeps $`P(k,a)/a^2`$ at its boundary
+  value, but $`k=(\ell+1/2)/\chi`$ follows the line of sight.
 
 The gk code has a redshift-space row, gated by the file-scope switch
 `include_RSD_GK`. The switch is 0 and has no setter, so the gk spectra

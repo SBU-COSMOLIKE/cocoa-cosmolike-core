@@ -312,7 +312,10 @@ void reset_cosmo2D_switches(void);
 typedef struct
 {
   double a_min;         // smallest scale factor of the tables (structs.c:
-                        // z = 40, for CMB lensing)
+                        // z = 40, the default and largest CMB lensing
+                        // cmb.kk_zmax). A power table that ends at a
+                        // lower z raises the first supported a of the
+                        // variance tables (cosmo3D.c).
   double a_min_hm;      // no core file reads it
   double k_cH0[2];      // k range [RANGE_MIN, RANGE_MAX] in units of H0/c
 
@@ -527,7 +530,8 @@ typedef struct
   // boosted by nested interval doubling, so coarser grids' nodes stay
   // a subset of finer ones
   int sigma_gauss_nr;   // dense lnR nodes of sigma_G^2 and its slope
-  int sigma_gauss_na;   // their scale-factor rows over [a_min, 1]
+  int sigma_gauss_na;   // their scale-factor rows over [a_min, 1]; rows
+                        // past the last power-table z stay unfilled
   int sigma_gauss_ninv; // nodes of each row's uniform inverse table
                         // lnR(ln sigma_G^2), read at sigma_G = 1
   // ---------------------------------------------------
@@ -824,6 +828,14 @@ typedef struct
   // At row i and mass index j,
   //   a_i    = limits.a_min + i * da
   //   ln M_j = lnm0 + j * dlnm, with M in solar masses/h.
+  //
+  // Only the rows that the linear power table supports are filled.
+  // With z_max the last redshift of cosmology.lnPL,
+  //   a_min_pk = max(limits.a_min, 1/(1 + z_max)),
+  // the smallest scale factor a reader accepts. first_row is the first
+  // node with a_i >= a_min_pk. If a_min_pk lies between two nodes, the
+  // row start_row = first_row - 1 holds a = a_min_pk instead of a_i.
+  // Otherwise start_row = first_row. Rows below start_row stay unfilled.
   // ---------------------------------------------------
   // ---------------------------------------------------
   int sigma_fields_data_nthreads_cap;     // workers with allocated scratch rows
@@ -833,10 +845,10 @@ typedef struct
   double sigma_fields_data_lnm1;          // last ln M
   double sigma_fields_data_dlnm;          // spacing in ln M
   double sigma_fields_data_da;            // spacing in scale factor
-  double sigma_fields_data_a_min_pk;      // first supported scale factor
-  int sigma_fields_data_start_row;        // first populated row
-  int sigma_fields_data_first_row;        // first original grid node
-  int sigma_fields_data_has_partial_row;  // start row lies at a_min_pk
+  double sigma_fields_data_a_min_pk;      // smallest a that a reader accepts
+  int sigma_fields_data_start_row;        // first filled row
+  int sigma_fields_data_first_row;        // first node with a_i >= a_min_pk
+  int sigma_fields_data_has_partial_row;  // 1: start_row holds a_min_pk
 
   // ---------------------------------------------------
   // ---------------------------------------------------
@@ -934,6 +946,8 @@ typedef struct
   //   a_i    = limits.a_min + i * da
   //   ln R_j = lnr0 + j * dlnr, with R in Mpc/h.
   // The endpoints of R are limits.sigma_gauss_r[RANGE_MIN/MAX].
+  // a_min_pk, start_row and first_row have the meaning of the top-hat
+  // fields above.
   // ---------------------------------------------------
   // ---------------------------------------------------
   int sigma_gauss_data_nthreads_cap;      // workers with allocated scratch rows
@@ -942,10 +956,10 @@ typedef struct
   double sigma_gauss_data_lnr0;           // first ln R
   double sigma_gauss_data_dlnr;           // spacing in ln R
   double sigma_gauss_data_da;             // spacing in scale factor
-  double sigma_gauss_data_a_min_pk;       // first supported scale factor
-  int sigma_gauss_data_start_row;         // first populated row
-  int sigma_gauss_data_first_row;         // first original grid node
-  int sigma_gauss_data_has_partial_row;   // start row lies at a_min_pk
+  double sigma_gauss_data_a_min_pk;       // smallest a that a reader accepts
+  int sigma_gauss_data_start_row;         // first filled row
+  int sigma_gauss_data_first_row;         // first node with a_i >= a_min_pk
+  int sigma_gauss_data_has_partial_row;   // 1: start_row holds a_min_pk
 
   // ---------------------------------------------------
   // ---------------------------------------------------
