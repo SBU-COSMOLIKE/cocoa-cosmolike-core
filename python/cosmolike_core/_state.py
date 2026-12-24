@@ -53,7 +53,7 @@ _NATIVE_FIELDS = frozenset((
     "internal_accuracyboost", "lmax", "lmax_nonlimber",
     "nonlimber_accuracyboost", "nonlimber_zmax",
     "nonlimber_tolerance_gg", "nonlimber_tolerance_gs",
-    "nonlimber_tolerance_ss",
+    "nonlimber_tolerance_ss", "adopt_limber_ss",
     "fastpt_refinement",
 )) | _PROBE_FACTORS
 _ACCURACY_KWARGS = frozenset((
@@ -266,7 +266,7 @@ def initialize(
         "accuracy_boost", "integration_accuracy", "internal_accuracyboost",
         "lmax", "lmax_nonlimber", "nonlimber_accuracyboost", "nonlimber_zmax",
         "nonlimber_tolerance_gg", "nonlimber_tolerance_gs",
-        "nonlimber_tolerance_ss", "fastpt_refinement",
+        "nonlimber_tolerance_ss", "adopt_limber_ss", "fastpt_refinement",
         "integration_accuracy_ss", "integration_accuracy_gs", "integration_accuracy_gg",
     )}
     native.update({name: 1.0 for name in _PROBE_FACTORS - native.keys()})
@@ -305,6 +305,9 @@ def initialize(
     for name in ("nonlimber_tolerance_gg", "nonlimber_tolerance_gs",
                  "nonlimber_tolerance_ss"):
         native[name] = _nonnegative_factor(native[name], name)
+    native["adopt_limber_ss"] = _integer_setting(
+        native["adopt_limber_ss"], "adopt_limber_ss", 0, 1,
+    )
     native["fastpt_refinement"] = _integer_setting(
         native["fastpt_refinement"], "fastpt_refinement", 1, 16,
     )
@@ -323,6 +326,7 @@ def initialize(
             )
 
     raw.initial_setup()
+    raw.init_adopt_limber_ss(native["adopt_limber_ss"])
     raw.init_accuracy_boost(
         **{name: native[name] for name in _ACCURACY_KWARGS},
     )

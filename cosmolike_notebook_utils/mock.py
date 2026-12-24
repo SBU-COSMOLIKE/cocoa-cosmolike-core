@@ -234,7 +234,9 @@ def _predict(kind, *, survey, theory, settings, threads, mnu, non_linear_emul,
     raw.init_adopt_limber_gg(adopt_limber_gg=limber if kind == "C_gg_tomo" else 0)
     raw.init_adopt_limber_gs(adopt_limber_gs=limber if kind in ("C_gs_tomo", "C_gs_tomo_limber") else 0)
     if hasattr(raw, "init_adopt_limber_ss"):
-        raw.init_adopt_limber_ss(adopt_limber_ss=1)
+        raw.init_adopt_limber_ss(
+            adopt_limber_ss=1 if kind == "C_ss_tomo_limber" else resolved.adopt_limber_ss,
+        )
     raw.init_IA(ia_model=int(np.any(a2 != 0) or np.any(bta != 0)),
                 ia_redshift_evolution=3, ia_code=0)
     # The native B3_PER_BIN convention is b3 = (315/32) b3nl.

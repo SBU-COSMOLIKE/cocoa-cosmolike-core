@@ -74,6 +74,9 @@ def test_cluster_settings_and_overrides(examples):
     four = cluster.CLUSTER_4X2PT
     six = cluster.CLUSTER_6X2PT
     assert four.lmax == six.lmax == 100000
+    assert four.adopt_limber_ss == six.adopt_limber_ss == 1
+    with pytest.raises(ValueError, match="adopt_limber_ss"):
+        cluster.resolve_mean_settings(6, adopt_limber_ss=0)
     assert four.nonlimber_lmax == six.nonlimber_lmax == 225
     assert four.cluster_magnification == six.cluster_magnification == -2.
     assert four.integration_accuracy == 0
@@ -226,6 +229,7 @@ def check_scalar(saved, name, value):
         "nonlimber_boost": "nonlimber_accuracyboost",
         "gg_tolerance": "nonlimber_tolerance_gg",
         "gs_tolerance": "nonlimber_tolerance_gs",
+        "ss_tolerance": "nonlimber_tolerance_ss",
     }.get(name, name)
     assert saved[f"mean_{archive_name}"].item() == value
 
@@ -238,8 +242,10 @@ def test_mean_settings_are_common_but_covariance_is_independent(examples, key, c
 
     optical, cluster = examples
     selected = optical.resolve_prediction_settings(None, key)
-    assert selected == cluster.resolve_mean_settings(4, key)
-    assert selected == cluster.resolve_mean_settings(6, key)
+    assert selected.adopt_limber_ss == 0
+    cluster_settings = replace(selected, adopt_limber_ss=1)
+    assert cluster_settings == cluster.resolve_mean_settings(4, key)
+    assert cluster_settings == cluster.resolve_mean_settings(6, key)
     for parameters in (optical.prediction_camb_parameters, cluster.mean_camb_parameters):
         args = parameters(selected)
         assert args["settings"] == key

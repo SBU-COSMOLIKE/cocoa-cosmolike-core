@@ -307,14 +307,18 @@ def analytic_catalogs():
 
 # The mcmc setting of both cluster layouts. The scripts resolve the name
 # given to --settings with resolve_settings instead.
-CLUSTER_4X2PT = CLUSTER_6X2PT = resolve_settings("mcmc")
+CLUSTER_4X2PT = CLUSTER_6X2PT = resolve_settings("mcmc", adopt_limber_ss=1)
 
 
 def resolve_mean_settings(n_probes, settings=None, **overrides):
     """Both cluster layouts use the same named mean settings."""
     if n_probes not in (4, 6):
         raise ValueError("Select 4 or 6 for the cluster forecast")
-    return resolve_settings(settings, **overrides)
+    overrides.setdefault("adopt_limber_ss", 1)
+    mean = resolve_settings(settings, **overrides)
+    if mean.adopt_limber_ss != 1:
+        raise ValueError("DES cluster examples require adopt_limber_ss=1")
+    return mean
 
 
 def mean_camb_parameters(settings):
@@ -396,6 +400,7 @@ def prepare_catalogs(
     raw.init_ntomo_powerspectra()
     raw.init_adopt_limber_gg(adopt_limber_gg=use_limber)
     raw.init_adopt_limber_gs(adopt_limber_gs=1)
+    raw.init_adopt_limber_ss(adopt_limber_ss=1)
     # Perturbative galaxy bias (no HOD galaxy power) and no halo-model
     # alignment term. NLA with one power law in redshift, evaluated with
     # the C FAST-PT. Bias codes: b1, b2, bs2, b3 and magnification bias,

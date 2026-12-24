@@ -228,7 +228,7 @@ def initialize_model(
       cl.set_cosmology and sets the nuisance values. With debug,
       records the run under the label mean or covariance.
     """
-    mean = resolve_settings(settings)
+    mean = resolve_settings(settings, adopt_limber_ss=1)
     if covariance:
         # Keep the covariance independent even after a high-resolution mean.
         cl.initialize(
@@ -252,6 +252,7 @@ def initialize_model(
     )
     raw.init_adopt_limber_gs(adopt_limber_gs=1)
     raw.init_adopt_limber_gg(adopt_limber_gg=0)
+    raw.init_adopt_limber_ss(adopt_limber_ss=1)
 
     # The analytic samples supply densities at z_mid, unlike the
     # project's histograms in Z_LOW. Use its cubic spline interpolation.
@@ -775,7 +776,7 @@ def compute(
       Resets the native model twice, installs two CAMB runs and, with
       debug, adds the arrays of both CAMB runs to it.
     """
-    mean = resolve_settings(settings)
+    mean = resolve_settings(settings, adopt_limber_ss=1)
     lens_nz, source_nz = redshift_distributions()
     initialize_model(
         settings=mean,

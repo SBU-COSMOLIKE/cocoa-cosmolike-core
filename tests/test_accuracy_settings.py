@@ -52,6 +52,7 @@ def test_named_settings(name, effective_kmax):
     assert camb.explicit_accuracy is True
     assert camb.AccuracyBoost == 1.0
     assert selected.nonlimber_zmax == 4.5
+    assert selected.adopt_limber_ss == 0
     assert selected.CLAccuracyBoost == selected.accuracy_boost
     assert camb.CAMBAccuracyBoost == selected.CAMBAccuracyBoost
     assert camb.CLAccuracyBoost == selected.CLAccuracyBoost
@@ -169,6 +170,7 @@ def test_roman_mcmc_yaml_drift():
         key = "accuracyboost" if field == "accuracy_boost" else field
         assert getattr(selected, field) == scalar(key, 4), field
     assert selected.nonlimber_zmax == scalar("nonlimber_zmax", 4)
+    assert selected.adopt_limber_ss == scalar("adopt_limber_ss", 4)
     assert selected.CAMBAccuracyBoost == scalar("AccuracyBoost", 6)
     assert selected.camb_kmax == scalar("kmax", 6)
     assert selected.k_per_logint == scalar("k_per_logint", 6)

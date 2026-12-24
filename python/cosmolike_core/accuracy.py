@@ -35,6 +35,7 @@ class AccuracySettings:
     k_per_logint: int
     lAccuracyBoost: float
     lens_potential_accuracy: float
+    adopt_limber_ss: int = 0
 
     @property
     def effective_kmax(self) -> float:
@@ -43,6 +44,7 @@ class AccuracySettings:
 
 
 _COMMON = dict(
+    adopt_limber_ss=0,
     integration_accuracy_ss=1.0,
     integration_accuracy_gs=1.0,
     integration_accuracy_gg=1.0,

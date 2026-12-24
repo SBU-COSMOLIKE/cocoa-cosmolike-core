@@ -143,6 +143,8 @@ class MeanSettings:
     nonlimber_zmax: float
     gg_tolerance: float
     gs_tolerance: float
+    ss_tolerance: float
+    adopt_limber_ss: int
     pk_z_refinement: int
     pk_k_refinement: int
     kmax: float
@@ -170,6 +172,7 @@ class MeanSettings:
             "nonlimber_zmax": (4., 40.),
             "gg_tolerance": (0., np.inf),
             "gs_tolerance": (0., np.inf),
+            "ss_tolerance": (0., np.inf),
             "cluster_magnification": (-np.inf, np.inf),
             "kmax": (0., np.inf),
         }
@@ -188,6 +191,7 @@ class MeanSettings:
                 raise ValueError(f"{name}={value!r} must be positive.")
         integer_bounds = {
             "integration_accuracy": (-126, 126),
+            "adopt_limber_ss": (0, 1),
             "lmax": (32, 2**31-2),
             "nonlimber_lmax": (32, self.lmax),
             "pk_z_refinement": (1, 2**31-1),
@@ -230,6 +234,8 @@ def resolve_settings(settings=None, **overrides):
         nonlimber_zmax=row.nonlimber_zmax,
         gg_tolerance=row.nonlimber_tolerance_gg,
         gs_tolerance=row.nonlimber_tolerance_gs,
+        ss_tolerance=row.nonlimber_tolerance_ss,
+        adopt_limber_ss=row.adopt_limber_ss,
         pk_z_refinement=row.pk_z_refinement,
         pk_k_refinement=row.pk_k_refinement,
         kmax=row.effective_kmax,
@@ -253,6 +259,8 @@ def initialize_mean(threads, mean):
         nonlimber_zmax=mean.nonlimber_zmax,
         nonlimber_tolerance_gg=mean.gg_tolerance,
         nonlimber_tolerance_gs=mean.gs_tolerance,
+        nonlimber_tolerance_ss=mean.ss_tolerance,
+        adopt_limber_ss=mean.adopt_limber_ss,
     )
 
 
@@ -268,6 +276,7 @@ def mean_metadata(mean):
         ("nonlimber_boost", "nonlimber_accuracyboost"),
         ("gg_tolerance", "nonlimber_tolerance_gg"),
         ("gs_tolerance", "nonlimber_tolerance_gs"),
+        ("ss_tolerance", "nonlimber_tolerance_ss"),
     ):
         values[new] = values.pop(old)
     values["CLAccuracyBoost"] = mean.accuracy_boost
@@ -357,6 +366,7 @@ def initialize_optical(
     raw.init_bias(bias_model=np.zeros(5, dtype=np.int32))
     raw.init_adopt_limber_gg(adopt_limber_gg=1)
     raw.init_adopt_limber_gs(adopt_limber_gs=1)
+    raw.init_adopt_limber_ss(adopt_limber_ss=1)
 
 
 def set_optical_nuisance(
