@@ -2675,6 +2675,7 @@ NONLIMBER_ENDPOINT_OVERRIDES = {
     "lmax_nonlimber": 200,
     "nonlimber_tolerance_gg": 0.0,
     "nonlimber_tolerance_gs": 0.0,
+    "nonlimber_tolerance_ss": 0.0,
 }
 # Galaxy-galaxy lensing stays non-Limber below the cap as well.
 NONLIMBER_ENDPOINT_GS_OVERRIDES = {

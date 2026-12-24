@@ -240,8 +240,8 @@ class W0waAccuracyCore:
 
         Each rung keeps the changes of the rung before it:
           - base: the CosmoLike controls of the LCDM example, and LCDM_CAMB;
-          - zero_early_exit: turn off early exits for active FKEM projections;
           - nonlimber_ss: enable FKEM shear if the example uses Limber;
+          - zero_early_exit: turn off early exits for active FKEM projections;
           - cap400: refine to at least 400 for either probe;
           - kmax<value>: kmax_boltzmann, only when PRE_CAMB_KMAX is set;
           - camb2: AccuracyBoost 2, lAccuracyBoost 2, k_per_logint 50, kmax 50;
@@ -276,16 +276,15 @@ class W0waAccuracyCore:
         # leave every earlier rung intact.
         ladder = [('base', deepcopy(base))]
         native = base['likelihood']
+        if native['adopt_limber_ss'] == 1:
+            native['adopt_limber_ss'] = 0
+            ladder.append(('nonlimber_ss', deepcopy(base)))
         if '3x2pt' == probe or native['adopt_limber_ss'] == 0:
             if '3x2pt' == probe:
                 native['nonlimber_tolerance_gg'] = 0.0
                 native['nonlimber_tolerance_gs'] = 0.0
             native['nonlimber_tolerance_ss'] = 0.0
             ladder.append(('zero_early_exit', deepcopy(base)))
-        if native['adopt_limber_ss'] == 1:
-            native['adopt_limber_ss'] = 0
-            native['nonlimber_tolerance_ss'] = 0.0
-            ladder.append(('nonlimber_ss', deepcopy(base)))
         native['lmax_nonlimber'] = max(400, native['lmax_nonlimber'])
         ladder.append(('cap400', deepcopy(base)))
 

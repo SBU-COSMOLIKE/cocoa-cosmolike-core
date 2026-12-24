@@ -1088,7 +1088,9 @@ class RealSettingsScan:
             )
         # the selection reads only the delta chi2 values; the times go to the
         # table for information
-        shipped_setting = example_setting(shipped=shipped)
+        shipped_setting = example_setting(
+            shipped=shipped, shear_active="ss_tol" in settings[reference_index],
+        )
         selection = self.choose_setting(
             settings=settings,
             deltas=deltas,
@@ -1503,7 +1505,9 @@ class RealSettingsScan:
             # every MPI process raises here alike, so none waits in the gather
             eligible_positions(
                 settings=settings,
-                example=example_setting(shipped=shipped),
+                example=example_setting(
+                    shipped=shipped, shear_active="ss_tol" in settings[reference_index],
+                ),
                 bank=args.bank,
             )
             if stored is not None:

@@ -555,13 +555,19 @@ def test_shear_ladder_uses_fkem_only_on_active_shear(probe):
         assert ladder["reference"]["native"]["adopt_limber_ss"] == 1
         assert ladder["reference"]["native"]["nonlimber_tolerance_ss"] == 0.0002
         return
-    assert "nonlimber_ss" in ladder
-    assert ladder["nonlimber_ss"]["native"]["adopt_limber_ss"] == 0
-    assert ladder["nonlimber_ss"]["native"]["nonlimber_tolerance_ss"] == 0.0
+    order = list(ladder)
+    switch = order.index("nonlimber_ss")
+    assert switch == order.index("ordinary") + 1
+    assert switch < order.index("no_early_exit") < order.index("higher_multipoles")
+    fkem = ladder["nonlimber_ss"]["native"]
+    assert fkem == dict(ordinary, adopt_limber_ss=0)
+    assert fkem["lmax_nonlimber"] == 225 and fkem["nonlimber_tolerance_ss"] == 0.0002
+    assert fkem["adopt_limber_gg"] == fkem["adopt_limber_gs"] == 1
+    exact = ladder["no_early_exit"]["native"]
+    assert exact["adopt_limber_ss"] == 0 and exact["nonlimber_tolerance_ss"] == 0.
     if "gg" in case.active:
-        assert "nonlimber_gg" in ladder and "nonlimber_gs" in ladder
-        assert ladder["nonlimber_ss"]["native"]["adopt_limber_gg"] == 0
-        assert ladder["nonlimber_ss"]["native"]["adopt_limber_gs"] == 0
+        joint = ladder["nonlimber_gs"]["native"]
+        assert all(joint[f"adopt_limber_{b}"] == 0 for b in ("gg", "gs", "ss"))
     for name in ("reference", "finer"):
         assert ladder[name]["native"]["adopt_limber_ss"] == 0
         assert ladder[name]["native"]["nonlimber_tolerance_ss"] == 0.0
@@ -873,6 +879,29 @@ def test_subset_maps_only_inactive_shear_changes_to_a_measured_row():
         check("2x2pt", ladder, scores, parent)
 
 
+@pytest.mark.parametrize("floor", [{}, {"pk_z_refinement": 3}])
+@pytest.mark.parametrize("selection", ["nonlimber_ss", "no_early_exit", "higher_multipoles"])
+def test_subset_matches_a_real_joint_ladder(floor, selection):
+    """Ignore only the shear switch when matching a measured subset candidate."""
+    full = settings(info=_info(), case=Case(1, "combo_3x2pt", "."), local=floor)
+    subset = settings(info=_info(), case=Case(1, "combo_2x2pt", "3x2pt"), local=floor)
+    baseline = "local_grids" if floor else "ordinary"
+    order = list(full)
+    assert order.index("nonlimber_ss") == order.index(baseline) + 1
+    assert full["nonlimber_ss"]["native"] == dict(full[baseline]["native"], adopt_limber_ss=0)
+    assert "nonlimber_ss" not in subset
+    parent = {"selected": selection, "postprocessing": "post_" + selection, "settings": full}
+    scores = {key: [0.] * (2 * COUNT) for key in subset
+              if key not in ("reference", "finer")
+              and not (floor and key in ("ordinary", "post_ordinary"))}
+    match = baseline if selection == "nonlimber_ss" else selection
+    assert survey_accuracy._subset_choices("2x2pt", subset, scores, parent) == (
+        baseline, match, "post_" + match)
+    full[selection]["native"]["integration_accuracy_gg"] *= 3.
+    with pytest.raises(ValueError, match="native controls|cannot reproduce"):
+        survey_accuracy._subset_choices("2x2pt", subset, scores, parent)
+
+
 def test_combined_setting_requires_same_mcmc_and_broad_choices(tmp_path):
     """New paired times can change the selection even at identical input points."""
     ladder = settings(info=_info(), case=Case(1, "cosmic_shear", "."))
@@ -911,6 +940,9 @@ def test_settings_apply_saved_grid_floor_without_mutating_input():
     assert trials["ordinary"]["native"]["integration_accuracy_gk"] == 1.0
     assert trials["local_grids"]["native"]["integration_accuracy_gk"] == 2.5
     assert trials["local_grids"]["native"]["pk_z_refinement"] == 3
+    assert trials["nonlimber_ss"]["native"] == dict(
+        trials["local_grids"]["native"], adopt_limber_ss=0)
+    assert trials["nonlimber_ss"]["camb"] == trials["local_grids"]["camb"]
     assert info == original
 
 
@@ -6129,6 +6161,7 @@ def bias_yaml_folders(tmp_path, monkeypatch):
         block.update(
             use_emulator=0,
             non_linear_emul=2,
+            nonlimber_tolerance_ss=0.0002,
             adopt_limber_gg=0,
             lmax_nonlimber=cap,
             nonlimber_accuracyboost=radial,
@@ -6161,6 +6194,9 @@ def test_prepare_bias_keeps_committed_inputs_on_resume(bias_yaml_folders, monkey
                                                      label, cap, radial):
     project = bias_yaml_folders.project
     case, forecast, modes, provenance = survey_accuracy.prepare_bias(project=project, label=label)
+    for setting in modes.values():
+        block, = setting["likelihood"].values()
+        assert block["nonlimber_tolerance_ss"] == 0.
     assert provenance["matched_gg_cap"] == cap
     assert provenance["radial_base"] == radial
     ordinary = survey_accuracy.configuration(project=project, case=case)

@@ -2406,7 +2406,7 @@ class W0waAccuracyDriver(W0waAccuracyCore):
 
         Returns:
           a three-line string: the label, the global CosmoLike and CAMB controls,
-          then the per-probe integration levels, the non-Limber cap and the two
+          then the per-probe integration levels, the non-Limber cap and three
           early-exit tolerances. Records without controls (the saved LCDM
           record) give label + ' (saved ordinary LCDM)'.
         """
@@ -2421,9 +2421,12 @@ class W0waAccuracyDriver(W0waAccuracyCore):
                     camb.get('lAccuracyBoost', 1.0), camb['k_per_logint'], camb['kmax'])
         local = (native['integration_accuracy_ss'], native['integration_accuracy_gs'],
                  native['integration_accuracy_gg'], native['lmax_nonlimber'],
-                 native['nonlimber_tolerance_gg'], native['nonlimber_tolerance_gs'])
+                 native['nonlimber_tolerance_gg'], native['nonlimber_tolerance_gs'],
+                 native.get('adopt_limber_ss', 'unrecorded'),
+                 native.get('nonlimber_tolerance_ss', 'unrecorded'))
         return (label + '\nboost/internal/level/lmax/kmax; CAMB boost/angular/grid/kmax='
-                + str(controls) + '\nss/gs/gg/cap/tol_gg/tol_gs=' + str(local))
+                + str(controls) + '\nss/gs/gg/cap/tol_gg/tol_gs/limber_ss/tol_ss='
+                + str(local))
 
     def figure_helpers(self):
         """Import the shared plane helpers of shared_test_units.figures.
@@ -3693,6 +3696,7 @@ ROW_KEYS = (
     "integration_accuracy", "integration_accuracy_ss",
     "integration_accuracy_gs", "integration_accuracy_gg",
     "lmax_nonlimber", "nonlimber_tolerance_gg", "nonlimber_tolerance_gs",
+    "adopt_limber_ss", "nonlimber_tolerance_ss",
     "accuracyboost", "internal_accuracyboost", "lmax",
     "nonlimber_accuracyboost", "nonlimber_zmax", "pk_z_refinement",
     "pk_k_refinement", "fastpt_refinement", "lensing_efficiency_refinement",
@@ -3758,8 +3762,7 @@ def table1_setting(
         k_range = setting["likelihood"]["kmax_boltzmann"] * high_boost
         setting["likelihood"]["kmax_boltzmann"] = k_range / row_boost
     for key in ROW_KEYS:
-        # the shear row's non-Limber keys equal those of high (shear does
-        # not read them)
+        # Keep every selected numerical control, including FKEM shear controls.
         if key in row and setting["likelihood"].get(key) != row[key]:
             setting["likelihood"][key] = row[key]
     differ = []

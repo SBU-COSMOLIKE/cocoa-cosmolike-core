@@ -1593,6 +1593,25 @@ def _settings(
         "likelihood": info["likelihood"][like],
         "camb": info["theory"]["camb"]["extra_args"],
     }
+    probe = like.rsplit(".", 1)[-1]
+    # These layouts have no shear vector even when the shared likelihood class
+    # exposes shear settings. Other layouts with a shear switch are checked.
+    no_shear = {"2x2pt", "combo_2x2pt", "combo_4x2pt_N", "combo_6x2ptN"}
+    has_shear = (probe not in no_shear
+                 and "adopt_limber_ss" in normal["likelihood"])
+    if has_shear:
+        for source, controls in (
+            ("HIGH_ACCURACY_LIKELIHOOD", u.HIGH_ACCURACY_LIKELIHOOD),
+            ("reference override", overrides.get("likelihood", {})),
+        ):
+            if not isinstance(controls, dict):
+                continue  # The override mapping is validated below.
+            for key, required in (("adopt_limber_ss", 0),
+                                  ("nonlimber_tolerance_ss", 0.0)):
+                if key in controls and controls[key] != required:
+                    raise ValueError(
+                        f"{source} {key} must be {required} for cosmic shear accuracy"
+                    )
     high = {"likelihood": dict(u.HIGH_ACCURACY_LIKELIHOOD), "camb": {}}
     for key in CAMB:
         high["camb"][key] = HIGH_ACCURACY_CAMB_EXTRA_ARGS[key]

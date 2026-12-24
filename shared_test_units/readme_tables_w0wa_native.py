@@ -695,8 +695,8 @@ def table_native_w0wa(
 # title. The
 # reference is the record's finer_setting.
 LADDER = (("base", "ΛCDM setting"),
-          ("zero_early_exit", "Non-Limber early exits off"),
           ("nonlimber_ss", "FKEM cosmic shear"),
+          ("zero_early_exit", "Non-Limber early exits off"),
           ("cap400", "Non-Limber $`\\ell_{\\max}`$"),
           ("camb2", "CAMB accuracy"),
           ("mcmc_high", "Raised sampler setting"),
@@ -778,8 +778,8 @@ def table_w0wa_scan_settings(records):
     Records (written by the run into RUN/tests):
       data_vector/w0wa_accuracy/shear/results.json
       data_vector/w0wa_accuracy/3x2pt/results.json
-    Each holds candidate_settings (the ladder base, zero_early_exit and
-    cap400 for 3x2pt only, camb2, mcmc_high, high) and finer_setting (the
+    Each holds candidate_settings (the ladder base, nonlimber_ss,
+    zero_early_exit and cap400 for 3x2pt only, camb2, mcmc_high, high) and finer_setting (the
     reference), each with a likelihood and a camb block.
 
     Rows: the keys of SCAN_SETTING_ROWS under three section titles.
@@ -1041,6 +1041,10 @@ def table_w0wa_controls(records):
         cells.append(setting_text(combo["lmax_nonlimber"]))
         gg = combo["nonlimber_tolerance_gg"]
         gs = combo["nonlimber_tolerance_gs"]
+        ss = combo.get("nonlimber_tolerance_ss")
+        cells.append(setting_text(combo["adopt_limber_ss"])
+                     if "adopt_limber_ss" in combo else "not recorded")
+        cells.append(decimal_setting_text(ss) if ss is not None else "not recorded")
         if 0 == gg and 0 == gs:
             cells.append("off")
         else:
@@ -1049,9 +1053,9 @@ def table_w0wa_controls(records):
     header = ["Setting", "Integration level (local ×)", "`accuracy`<br>`boost`",
               "`internal_`<br>`accuracyboost`", "`kmax_`<br>`boltzmann`", "`lmax`",
               "CAMB<br>`AccuracyBoost`<br>`lAccuracyBoost`<br>`k_per_logint`<br>`kmax`",
-              "Non-Limber cap",
+              "Non-Limber cap", "`adopt_limber_ss`", "`nonlimber_tolerance_ss`",
               "Early exits gg/gs"]
-    return markdown_table(header=header, align=["left"] + ["right"] * 8,
+    return markdown_table(header=header, align=["left"] + ["right"] * 10,
                           rows=rows)
 
 
@@ -1720,8 +1724,10 @@ def example_controls(
         camb = example["camb"]
         values = {}
         for key in ("accuracyboost", "integration_accuracy", "nonlimber_accuracyboost",
-                    "nonlimber_tolerance_gg", "nonlimber_tolerance_gs"):
-            values[key] = field(block, key, f"{path} likelihood {name}")
+                    "nonlimber_tolerance_gg", "nonlimber_tolerance_gs",
+                    "nonlimber_tolerance_ss"):
+            values[key] = (block.get(key) if key == "nonlimber_tolerance_ss" else
+                           field(block, key, f"{path} likelihood {name}"))
         for key in ("AccuracyBoost", "lAccuracyBoost", "k_per_logint"):
             values[key] = field(camb, key, f"{path} CAMB extra_args")
         controls[probe] = values
@@ -1841,7 +1847,7 @@ def table_fisher_controls(
     AccuracyBoost and k_per_logint. A scan with radial refinement also
     supplies its measured nonlimber_accuracyboost. Other scans keep the
     corresponding MCMC value for each probe. Every
-    Fisher derivative turns both non-Limber early exits off.
+    Fisher derivative turns all three non-Limber early exits off.
 
     With ladder_fixed, rows follow for the settings of LADDER_FIXED, which
     every rung of the FoM ladder keeps (ladder_fixed_rows).
@@ -1894,10 +1900,12 @@ def table_fisher_controls(
     for probe in FISHER_PROBES:
         gg = setting_text(controls[probe]["nonlimber_tolerance_gg"])
         gs = setting_text(controls[probe]["nonlimber_tolerance_gs"])
+        ss_value = controls[probe]["nonlimber_tolerance_ss"]
+        ss = setting_text(ss_value) if ss_value is not None else "not recorded"
         label = "shear"
         if "3x2pt" == probe:
             label = "3×2pt"
-        exits.append(f"{label} {gg}, {gs}")
+        exits.append(f"{label} {gg}, {gs}, {ss}")
     rows = [
         ["CosmoLike `accuracyboost`", probes_text(controls, "accuracyboost"),
          setting_text(boost)],
@@ -1912,8 +1920,8 @@ def table_fisher_controls(
          setting_text(angular["3x2pt"])],
         ["CAMB `k_per_logint`", probes_text(controls, "k_per_logint"),
          setting_text(per_logint)],
-        ["Non-Limber early exit (`nonlimber_tolerance_gg`, `_gs`)", "; ".join(exits),
-         "off (0, 0)"],
+        ["Non-Limber early exit (`nonlimber_tolerance_gg`, `_gs`, `_ss`)", "; ".join(exits),
+         "off (0, 0, 0)"],
     ]
     if ladder_fixed:
         rows += ladder_fixed_rows(records=records, likelihoods=likelihoods)
@@ -2848,7 +2856,8 @@ def nmodels_cell(
     if "likelihood" != block:
         return text
     boost = setting_value(setting=setting, block="likelihood", key="accuracyboost", where=where)
-    if name in ("nonlimber_tolerance_gg", "nonlimber_tolerance_gs") and 1.0 < boost and 0 < value:
+    if name in ("nonlimber_tolerance_gg", "nonlimber_tolerance_gs",
+                "nonlimber_tolerance_ss") and 1.0 < boost and 0 < value:
         used = effective_tolerance(tolerance=value, accuracyboost=boost)
         return f"{text} ({decimal_setting_text(used)})"
     if "nonlimber_accuracyboost" == name:
@@ -2871,7 +2880,8 @@ def table_nmodels_settings(
         comment lines.
       yamls/EXAMPLE_EVALUATE1.yaml: the cosmic shear MCMC settings; a cell
         whose shear value differs from the 3x2pt one shows both (the check
-        itself runs only 3x2pt). The non-Limber rows show 3x2pt only.
+        itself runs only 3x2pt). Non-Limber grid rows show shear values
+        when FKEM shear is active.
       data_vector/figures/accuracy_diagnostic/diagnostic.json: the finer
         independent angular and native refinement at the cost-search point.
         Older records carry only the first native refinement. The measured
@@ -2902,6 +2912,7 @@ def table_nmodels_settings(
     mcmc = settings["ordinary"]
     reference = settings["pushed"]
     shear = example_settings(records=records, probe="shear", likelihoods=likelihoods)
+    shear_fkem = int(shear["likelihood"].get("adopt_limber_ss", 1)) == 0
 
     # The 75-point reference and the cost check use the same fine CAMB
     # setting. Only the cost point has an independent ultra-fine evaluation.
@@ -2949,12 +2960,15 @@ def table_nmodels_settings(
         ("`integration_accuracy` (CosmoLike)", ("likelihood", "integration_accuracy"), True),
         ("`integration_accuracy_ss`, `_gs`, `_gg` (CosmoLike)", "multipliers", True),
         ("**[Non-Limber checks](#nonlimber_checks)**", None, False),
-        ("`lmax_nonlimber` (CosmoLike)", ("likelihood", "lmax_nonlimber"), False),
+        ("`lmax_nonlimber` (CosmoLike)", ("likelihood", "lmax_nonlimber"), shear_fkem),
+        ("`adopt_limber_ss` (CosmoLike)", ("likelihood", "adopt_limber_ss"), True),
         ("`nonlimber_tolerance_gg` (CosmoLike)", ("likelihood", "nonlimber_tolerance_gg"), False),
         ("`nonlimber_tolerance_gs` (CosmoLike)", ("likelihood", "nonlimber_tolerance_gs"), False),
+        ("`nonlimber_tolerance_ss` (CosmoLike)", ("likelihood", "nonlimber_tolerance_ss"),
+         shear_fkem),
         ("`nonlimber_accuracyboost` (CosmoLike)", ("likelihood", "nonlimber_accuracyboost"),
-         False),
-        ("`nonlimber_zmax` (CosmoLike)", ("likelihood", "nonlimber_zmax"), False),
+         shear_fkem),
+        ("`nonlimber_zmax` (CosmoLike)", ("likelihood", "nonlimber_zmax"), shear_fkem),
         ("**[Grid checks](#grid_checks)**", None, False),
         ("`pk_z_refinement` (CosmoLike)", ("likelihood", "pk_z_refinement"), True),
         ("`pk_k_refinement` (CosmoLike)", ("likelihood", "pk_k_refinement"), True),
@@ -2992,7 +3006,11 @@ def table_nmodels_settings(
                                               where=where))
                 cells[column] = texts[0] if 1 == len(set(texts)) else ", ".join(texts)
             else:
-                cells[column] = nmodels_cell(setting=setting, key=key, where=where)
+                if (key[1] in ("adopt_limber_ss", "nonlimber_tolerance_ss")
+                        and key[1] not in setting[key[0]]):
+                    cells[column] = "not recorded"
+                else:
+                    cells[column] = nmodels_cell(setting=setting, key=key, where=where)
         mcmc_text = cells["mcmc"]
         if shear_reads and cells["shear"] != cells["mcmc"]:
             mcmc_text = f"{cells['shear']} (shear); {cells['mcmc']} (3×2pt)"

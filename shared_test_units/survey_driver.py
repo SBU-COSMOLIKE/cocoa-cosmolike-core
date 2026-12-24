@@ -392,6 +392,12 @@ def settings(
     if native != trials["ordinary"]["native"]:
         trials["local_grids"] = deepcopy(current)
 
+    # Try FKEM shear at the survey cap and with the survey's early exits.
+    # This isolates the projection switch from the cost of finer controls.
+    if "ss" in case.active and native["adopt_limber_ss"] == 1:
+        native["adopt_limber_ss"] = 0
+        trials["nonlimber_ss"] = deepcopy(current)
+
     # Active non-Limber projections remove early exits before raising the cap.
     if active_nonlimber:
         native["nonlimber_tolerance_gg"] = 0.0
@@ -403,9 +409,8 @@ def settings(
         native["lmax_nonlimber"] = max(400, native["lmax_nonlimber"])
         if current != list(trials.values())[-1]:
             trials["higher_multipoles"] = deepcopy(current)
-        # Keep the galaxy approximation ladder in order. Add shear last
-        # among the optical probes so its trial is also the joint FKEM row.
-        for block in ("gg", "gs", "ss", "cg", "cc"):
+        # These trials keep the FKEM shear switch set above.
+        for block in ("gg", "gs", "cg", "cc"):
             if block not in case.active:
                 continue
             key = f"adopt_limber_{block}"
@@ -3294,6 +3299,8 @@ def prepare_bias(
         block["nonlimber_accuracyboost"] = boost
         block["nonlimber_tolerance_gg"] = 0.0
         block["nonlimber_tolerance_gs"] = 0.0
+        if "nonlimber_tolerance_ss" in block:
+            block["nonlimber_tolerance_ss"] = 0.0
         modes[name] = setting
     if production is not None:
         setting = deepcopy(modes["svd5"])

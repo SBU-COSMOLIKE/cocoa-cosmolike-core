@@ -992,7 +992,7 @@ def table_limber_everywhere(records):
 
 
 # The likelihood keys of one settings-scan setting, in the order of the
-# README label: the cap, then the clustering and lensing tolerances.
+# README label: the cap, then the clustering, lensing and shear tolerances.
 SCAN_KEYS = (
     "lmax_nonlimber",
     "nonlimber_tolerance_gg",
@@ -1011,7 +1011,7 @@ def scan_row(
     setting,  # {key: value text} with the keys of SCAN_KEYS
     path,  # the record path, for the error message
 ):
-    """Return the settings-scan table row of one (cap, tol gg, tol gs) setting.
+    """Return the settings-scan table row of one cap and tolerance setting.
 
     Arguments:
       lines   = the settings-scan record lines.
@@ -1037,14 +1037,21 @@ def scan_row(
         columns=SCAN_COLUMNS,
         path=path,
     )
+    keys = SCAN_KEYS
+    columns = SCAN_COLUMNS
+    if "tol ss" in table[0]:
+        keys += ("nonlimber_tolerance_ss",)
+        columns += ("tol ss",)
+        require_keys(entry=setting, keys=("nonlimber_tolerance_ss",),
+                     name="the setting", path=path)
     found = []
     for row in table:
         # the record prints each value with the same code, so the parsed
         # floats compare exactly
         same = True
-        for position in range(len(SCAN_KEYS)):
-            wanted = float(setting[SCAN_KEYS[position]])
-            if wanted != float(row[SCAN_COLUMNS[position]]):
+        for key, column in zip(keys, columns):
+            wanted = float(setting[key])
+            if wanted != float(row[column]):
                 same = False
         if same:
             found.append(row)
@@ -1070,7 +1077,10 @@ def setting_label(
     cap = setting["lmax_nonlimber"]
     gg = setting["nonlimber_tolerance_gg"]
     gs = setting["nonlimber_tolerance_gs"]
-    return f"{role}: {lmax_text(cap)}, gg {gg}, gs {gs}"
+    label = f"{role}: {lmax_text(cap)}, gg {gg}, gs {gs}"
+    if "nonlimber_tolerance_ss" in setting:
+        label += f", ss {setting['nonlimber_tolerance_ss']}"
+    return label
 
 
 def stability_row(
@@ -1360,7 +1370,8 @@ def table_joint_refinement(records):
         keys=("settings", "reference"),
         path=path,
     )
-    if 0.0 != reference["gg_tol"] or 0.0 != reference["gs_tol"]:
+    if (0.0 != reference["gg_tol"] or 0.0 != reference["gs_tol"]
+            or 0.0 != reference.get("ss_tol", 0.0)):
         raise ValueError(f"{path}: the reference keeps an early exit (gg "
                          f"{reference['gg_tol']}, gs {reference['gs_tol']}); the "
                          "README row 'with exits off' needs both at 0")
@@ -1535,7 +1546,8 @@ def table_joint_boundary(records):
             raise ValueError(f"{path}: the compared setting {other} has level "
                              f"{setting['level']}; the caption states the MCMC "
                              f"level {candidate['level']}")
-        if 0.0 != setting["gg_tol"] or 0.0 != setting["gs_tol"]:
+        if (0.0 != setting["gg_tol"] or 0.0 != setting["gs_tol"]
+                or 0.0 != setting.get("ss_tol", 0.0)):
             raise ValueError(f"{path}: the compared setting {other} keeps an early "
                              f"exit (gg {setting['gg_tol']}, gs {setting['gs_tol']}); "
                              "the caption states both off")
@@ -2086,6 +2098,7 @@ ENDPOINT_FIXED_KEYS = (
     "nonlimber_lowrank_lmax",
     "nonlimber_tolerance_gg",
     "nonlimber_tolerance_gs",
+    "nonlimber_tolerance_ss",
     "adopt_limber_gg",
     "adopt_limber_gs",
 )

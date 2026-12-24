@@ -214,21 +214,22 @@ def group_statistics(
     return float(np.max(values)), float(np.median(values)), above, count
 
 
-def example_setting(shipped):
+def example_setting(shipped, shear_active=False):
     """Return the Lambda-CDM example's setting in the form of a scan row.
 
     Arguments:
       shipped = {key: value} for SHIPPED_KEYS, from read_shipped_values.
+      shear_active = whether the scan rows include a shear tolerance.
 
     Returns:
-      dict {"cap", "gg_tol", "gs_tol"}, the form of build_settings.
+      dict in the form of build_settings, including ss_tol for active shear.
     """
     setting = {
         "cap": shipped["lmax_nonlimber"],
         "gg_tol": shipped["nonlimber_tolerance_gg"],
         "gs_tol": shipped["nonlimber_tolerance_gs"],
     }
-    if "nonlimber_tolerance_ss" in shipped:
+    if shear_active and "nonlimber_tolerance_ss" in shipped:
         setting["ss_tol"] = shipped["nonlimber_tolerance_ss"]
     return setting
 
