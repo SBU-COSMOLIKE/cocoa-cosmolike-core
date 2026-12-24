@@ -950,13 +950,18 @@ and two criteria decide where:
 - **`lmax_nonlimber`**, written $`\ell_{\max,\rm NL}`$ in equations: the
   first multipole that always uses Limber. The non-Limber calculation
   can cover only the multipoles below it.
-- **The early exits**, `nonlimber_tolerance_gg` (clustering) and
-  `nonlimber_tolerance_gs` (galaxy–galaxy lensing): below
-  $`\ell_{\max,\rm NL}`$, the code computes the multipoles in blocks of
-  16 and compares each block with Limber. Once a lens bin, or a
-  lens–source pair, agrees with Limber within the tolerance, its
+- **The early exits**: below $`\ell_{\max,\rm NL}`$, the code computes
+  the multipoles in blocks of 16 and compares each block with Limber.
+  Once a spectrum agrees with Limber within its tolerance, its
   remaining blocks use Limber. A tolerance of 0 turns the early exit
-  off.
+  off. Each observable has its own tolerance:
+  - `nonlimber_tolerance_gg`, galaxy clustering, tested per lens bin;
+  - `nonlimber_tolerance_gs`, galaxy–galaxy lensing, tested per
+    lens–source pair;
+  - `nonlimber_tolerance_ss`, cosmic shear, tested per pair of source
+    bins. It acts only when cosmic shear uses FKEM
+    (`adopt_limber_ss: 0`). With `adopt_limber_ss: 1`, cosmic shear
+    uses Limber at every multipole, and this tolerance changes nothing.
 
 Raising `lmax_nonlimber` and lowering the tolerances increase accuracy
 and runtime. Two details of the early exits matter:
@@ -965,25 +970,40 @@ and runtime. Two details of the early exits matter:
   small step into the prediction; [Checking a Fisher figure of
   merit](#fisher) tests what that step does to a derivative.
 - When `accuracyboost` is above one, the code divides each nonzero
-  tolerance by $`1+2(\texttt{accuracyboost}-1)`$.
+  tolerance, the cosmic-shear one included, by
+  $`1+2(\texttt{accuracyboost}-1)`$.
 
-Fourier data vectors always compute their full multipole range.
+The early exits act on real-space data vectors only. Fourier data
+vectors always compute their full multipole range, because their FKEM
+code runs with the tolerance 0. Cosmic shear shows the distinction:
+
+- the real-space `C_ss_tomo`, which feeds the shear correlation
+  functions $`\xi_\pm(\theta)`$, passes `nonlimber_tolerance_ss`, after
+  the boost division, to the FKEM shear calculation;
+- the Fourier-space `C_ss_tomo_ells` passes 0.
 
 Two checks measure the two criteria at the focused, broad and held
 points of the N-random-models check, with the joint probe:
 
 - **The settings scan** (`nonlimber_settings_scan.py`) chooses them. It
   scores each combination of `lmax_nonlimber` and tolerances against a
-  reference with a high `lmax_nonlimber` and both early exits off, and
-  scores a second high value against the reference to check its
-  convergence.
+  reference with a high `lmax_nonlimber` and every scanned early exit
+  off, and scores a second high value against the reference to check
+  its convergence. Its settings always carry the gg and gs tolerances.
+  They carry the ss tolerance only when the scored data vector keeps
+  FKEM cosmic shear: a real-space scan with `adopt_limber_ss: 0` whose
+  mask keeps at least one cosmic-shear data point. Then:
+  - the reference and the convergence check set the ss tolerance to 0;
+  - extra settings keep the gg and gs exits off and vary only the ss
+    tolerance.
 - **The joint refinement** (`nonlimber_joint_refinement.py`) attributes
   the error of the MCMC setting. Its reference raises the integration
-  level and `lmax_nonlimber` with both early exits off. Its rows refine
-  the integration level and `lmax_nonlimber` one at a time, so each row
-  gives one share of the error. It adds boundary points near the prior
-  edge in $`\Omega_m`$, where the non-Limber projection is hardest; each
-  project declares them in `tests/data_vector/nonlimber_joint_refinement.py`.
+  level and `lmax_nonlimber` with every early exit off, the cosmic-shear
+  one included. Its rows refine the integration level and
+  `lmax_nonlimber` one at a time, so each row gives one share of the
+  error. It adds boundary points near the prior edge in $`\Omega_m`$,
+  where the non-Limber projection is hardest; each project declares
+  them in `tests/data_vector/nonlimber_joint_refinement.py`.
 
 The settings scan walks its candidates in a fixed order: first by the
 number of early exits turned off (fewest first), then by

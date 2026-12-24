@@ -1099,13 +1099,22 @@ class W0waAccuracyDriver(W0waAccuracyCore):
     ):
         """Read the keys the LCDM postprocessing records select.
 
-          - the four integration keys: the selected row of the native
-            integration selection (one choice for every likelihood);
-          - 3x2pt only: lmax_nonlimber, nonlimber_tolerance_gg and
-            nonlimber_tolerance_gs from the non-Limber settings scan, and
-            nonlimber_accuracyboost from the radial-density scan. Optional
-            FKEM shear controls in new records are read for either probe;
-            legacy four-key integration records remain valid.
+        What each record gives:
+          - records[0], the native integration selection (one choice for
+            every likelihood): a table with exactly one row marked
+            selected = 1. The four integration keys of NATIVE_KEYS (the
+            level and the ss, gs and gg multipliers) are required columns.
+            The FKEM shear controls adopt_limber_ss and
+            nonlimber_tolerance_ss are optional: each is read from the
+            selected row when the table has its column;
+          - records[1] and records[2], 3x2pt only: the selected
+            postprocessing lines of the non-Limber settings scan and of the
+            radial-density scan. Together they must give lmax_nonlimber,
+            nonlimber_tolerance_gg, nonlimber_tolerance_gs and
+            nonlimber_accuracyboost. When they also give adopt_limber_ss or
+            nonlimber_tolerance_ss, that value replaces the one of
+            records[0].
+        Cosmic shear uses only the integration record, records[0].
 
         Arguments:
           probe   = 'shear' or '3x2pt'.
@@ -1113,11 +1122,13 @@ class W0waAccuracyDriver(W0waAccuracyCore):
                     first).
 
         Returns:
-          {key: value}: the integration level and lmax_nonlimber as ints,
-          every other value as a float.
+          {key: value}: the integration level, lmax_nonlimber and
+          adopt_limber_ss as ints, every other value as a float.
 
         Raises:
-          ValueError naming the record that is missing or cannot be read.
+          ValueError naming the record that is missing or cannot be read,
+          or a shear control outside its range (adopt_limber_ss 0 or 1,
+          nonlimber_tolerance_ss finite and at least 0).
         """
         suites = self.native_helpers()
         records = [Path(record) for record in records]

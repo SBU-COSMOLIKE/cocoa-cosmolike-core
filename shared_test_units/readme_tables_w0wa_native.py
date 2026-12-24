@@ -694,10 +694,20 @@ def table_native_w0wa(
 # Tables 20 and 21: the limited N-random-models check in w0waCDM
 # ------------------------------------------------------------------------------
 
-# The candidates of the w0wa ladder (test_w0wa_accuracy.py candidates()),
-# in order, then the reference; each with its `w0wa_scan_settings` column
-# title. The
-# reference is the record's finer_setting.
+# The columns of the table `w0wa_scan_settings`, in order: (candidate name,
+# column title). The names are those of the ladder that
+# W0waAccuracyCore.candidates (w0wa_accuracy.py) builds; "finer" is the
+# reference, the record's finer_setting. table_w0wa_selected takes its
+# default titles from this list too.
+#
+# The formatter walks this fixed list:
+#   - a listed candidate that a record lacks is handled by ladder_settings;
+#   - a candidate that is not listed gets no column. The optional
+#     kmax<value> candidate is such a case: des_y3 sets
+#     PRE_CAMB_KMAX = 10.0, so its calculation includes kmax10;
+#   - each candidate keeps the changes of the one before it, so the
+#     "CAMB accuracy" column (camb2) shows the kmax_boltzmann that
+#     kmax<value> set.
 LADDER = (("base", "ΛCDM setting"),
           ("nonlimber_ss", "FKEM cosmic shear"),
           ("zero_early_exit", "Non-Limber early exits off"),
@@ -789,9 +799,10 @@ def table_w0wa_scan_settings(records):
       data_vector/w0wa_accuracy/shear/results.json
       data_vector/w0wa_accuracy/3x2pt/results.json
     Each holds candidate_settings and finer_setting (the reference), each
-    with a likelihood and a camb block. The candidates follow LADDER: base,
+    with a likelihood and a camb block. The columns follow LADDER: base,
     nonlimber_ss (only when the example uses Limber shear), zero_early_exit,
-    cap400, camb2, mcmc_high and high. Both probes have zero_early_exit and
+    cap400, camb2, mcmc_high and high. A recorded kmax<value> candidate has
+    no column (see LADDER). Both probes have zero_early_exit and
     cap400; a shear record without them takes the previous setting
     (ladder_settings).
 

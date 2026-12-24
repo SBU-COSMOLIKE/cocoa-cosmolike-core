@@ -136,10 +136,17 @@ def apply_setting(
     Arguments:
       ci      = the project's compiled interface.
       setting = {"cap": lmax_nonlimber, "gs_tol": gamma_t tolerance, "gg_tol":
-                w(theta) tolerance}.
+                w(theta) tolerance}, and optionally "ss_tol": the xi_+/-
+                (cosmic shear) tolerance. When "ss_tol" is present, the
+                function also calls init_nonlimber_tolerance_ss, before it
+                sets the cap.
 
     Returns:
       nothing; cosmolike's global settings change.
+
+    Raises:
+      ValueError when the setting has "ss_tol" and the compiled interface
+      has no init_nonlimber_tolerance_ss.
     """
     ci.init_nonlimber_tolerance(
         gg_tol=setting["gg_tol"],
