@@ -22,7 +22,7 @@ namespace cosmolike_interface
 // Set Ntable.LMAX, the highest multipole of the 2D projection tables, and
 // bump Ntable.random so every table keyed on it rebuilds.
 //
-// Validation, each failure critical() + exit(1): lmax above
+// Validation, each failure to fail_interactive: lmax above
 // Ntable.LMIN_tab, at least Ntable.LMAX_NOLIMBER, at least the low-rank
 // gg cap when that path is on (get_lowrank_DD_GG_lmax), and below
 // INT_MAX (the Legendre recurrence reads lmax + 1).
@@ -163,7 +163,7 @@ void init_ntable_dcx_dlnk_nlnk_internal(const int nlnk_internal) {
 //
 // No cache key is bumped here: w_gammat_tomo keys its cache on the flag.
 //
-// Validation: the value must be 0 or 1, else critical() + exit(1).
+// Validation: the value must be 0 or 1, else fail_interactive.
 //
 // Parameters:
 //   adopt_limber_gs - 1 = Limber everywhere, 0 = non-Limber at low ell
@@ -198,7 +198,7 @@ void init_adopt_limber_gs(const int adopt_limber_gs)
 //
 // No cache key is bumped here: w_gg_tomo keys its cache on the flag.
 //
-// Validation: the value must be 0 or 1, else critical() + exit(1).
+// Validation: the value must be 0 or 1, else fail_interactive.
 //
 // Parameters:
 //   adopt_limber_gg - 0 = non-Limber at low ell, 1 = Limber everywhere
@@ -248,7 +248,7 @@ void init_adopt_limber_ss(const int adopt_limber_ss)
 //
 // Validation: the value must be 0 or 1, and 0 needs
 // use_nonlinear_kaiser_GG = 0, because the one-loop velocity rows sit on
-// the RSD row; otherwise critical() + exit(1). set_nonlinear_kaiser_GG
+// the RSD row; otherwise fail_interactive. set_nonlinear_kaiser_GG
 // refuses the opposite order. A nonzero alpha_2 or A_sel with the switch
 // at 0 also stays fatal (has_alpha2_galaxies, has_selection_galaxies in
 // cosmo2D.c).
@@ -276,10 +276,30 @@ void init_include_RSD_GG(const int include_RSD_GG)
 }
 
 // ---------------------------------------------------------------------------
-// A quadrature can use several panels, each with the full node count.
-// The allocator rounds the order up and stores the total in an int.
-// Divide the available indices between panels before converting to
-// double. This protects even the 8192-node end of the accuracy ladder.
+// Check one per-probe node factor, integration_accuracy_<probe>, before
+// a setter stores it. The optical, CMB and cluster accuracy setters and
+// set_accuracy of the pip module call it.
+//
+// A Limber integral can split the line of sight into panels. Each panel
+// gets the full rule of ceil(base_nodes * factor) nodes
+// (malloc_gslint_glfixed_scaled, basics.c), and the callers index the
+// nodes of all panels with an int. The largest base rule of every
+// ladder has 8192 nodes. So the largest accepted factor depends on the
+// panel count:
+//
+//   limit = floor(INT_MAX / max_panels) / 8192
+//
+// The code divides the integers before it converts to double. Both steps
+// are exact: the quotient is below 2^31, and 8192 is a power of two. At
+// the limit, the 8192-node rule gets floor(INT_MAX / max_panels) nodes
+// per panel, the most that the allocator accepts. The next larger double
+// would give one node more, so this check rejects it.
+//
+// Validation: max_panels > 0; factor finite, > 0 and <= limit. Each
+// failure goes to fail_interactive, with caller and probe in the
+// message.
+//
+// Side effects: none.
 // ---------------------------------------------------------------------------
 void require_quadrature_factor(
     const double factor,             // requested nodes relative to the base rule
@@ -306,8 +326,8 @@ void require_quadrature_factor(
 //
 // Writes:
 //   - the four angular grids, each ceil(baseline * accuracy_boost),
-//     which checked_grid_nodes requires to be at least 4 (else
-//     critical() + exit(1)); a coarse grid whose baseline is 0 (exact
+//     which checked_grid_nodes keeps in [4, INT_MAX] (else
+//     fail_interactive); a coarse grid whose baseline is 0 (exact
 //     quadrature on every dense node) stays 0;
 //   - Ntable.high_def_integration (the quadrature level) and the
 //     per-probe node factors Ntable.integration_accuracy_ss, _gs, _gg.
@@ -316,12 +336,14 @@ void require_quadrature_factor(
 // reset_Ntable_struct advances ntable_reset_epoch. Every later call of
 // the same setup scales those, so repeated boosts never compound.
 //
-// Validation, each failure critical() + exit(1) before any grid is
+// Validation, each failure to fail_interactive before any grid is
 // written:
 //   - accuracy_boost finite and > 0;
-//   - every probe factor finite, > 0 and within the 8192-node ladder's
-//     integer limit after accounting for its maximum panel count:
-//     one for ss, two for gs and four for gg.
+//   - integration_accuracy above INT_MIN: the ladders read
+//     abs(integration_accuracy), which overflows at INT_MIN;
+//   - every probe factor within the limit of require_quadrature_factor
+//     for its maximum panel count: one for ss, two for gs and four for
+//     gg (the cross-pair rule gg_pair_glrule; the auto rule has two).
 // The probe-factor errors name the Python binding (init_accuracy_boost).
 //
 // Cache invalidation:

@@ -44,6 +44,15 @@ namespace cosmolike_interface
 {
 using namespace std::literals;
 
+// ---------------------------------------------------------------------------
+// Input checks shared by the wrappers of this file. Each one passes an
+// invalid value to fail_interactive ("Invalid inputs" in the preamble
+// below). fname is the calling wrapper; every message starts with it.
+// ---------------------------------------------------------------------------
+//
+// Return the length count of an input array as the int that the C
+// routines take. A length of 0 or above INT_MAX is rejected; name labels
+// the array in the message.
 static int checked_count(const arma::uword count, const std::string_view name,
                          const std::string_view fname)
 {
@@ -54,6 +63,9 @@ static int checked_count(const arma::uword count, const std::string_view name,
   return static_cast<int>(count);
 }
 
+// Reject any entry of values that is NaN, infinite or <= 0; the message
+// gives name, the index and the value. Every caller checks the length
+// with checked_count first.
 static void check_positive(const vector& values, const std::string_view name,
                            const std::string_view fname)
 {
@@ -65,6 +77,9 @@ static void check_positive(const vector& values, const std::string_view name,
   }
 }
 
+// Return ln k(m) for each wavenumber k(m) in (Mpc/h)^-1; the array
+// overloads pass ln k to the C routines. An empty k, one longer than
+// INT_MAX, or any k(m) that is NaN, infinite or <= 0 is rejected.
 static vector log_wavenumbers(const vector& k, const std::string_view fname)
 {
   const int nk = checked_count(k.n_elem, "k", fname);
@@ -78,6 +93,8 @@ static vector log_wavenumbers(const vector& k, const std::string_view fname)
   return lnk;
 }
 
+// Reject a call when no shear spectra are installed:
+// tomo.shear_Npowerspectra <= 0 or redshift.shear_nbin <= 0.
 static void check_shear_sample(const std::string_view fname)
 {
   if (0 >= tomo.shear_Npowerspectra || 0 >= redshift.shear_nbin) {
@@ -85,6 +102,10 @@ static void check_shear_sample(const std::string_view fname)
   }
 }
 
+// check_shear_sample, plus the angular binning of the real-space
+// wrappers (dlnxi_pm and RF_xi): Ntable.Ntheta > 0, and
+// shear_Npowerspectra * Ntheta at most INT_MAX, because the C routines
+// index (pair, angular bin) with one int.
 static void check_real_space_shape(const std::string_view fname)
 {
   check_shear_sample(fname);
@@ -95,6 +116,10 @@ static void check_real_space_shape(const std::string_view fname)
   }
 }
 
+// The arguments of the four scale-cut dictionaries (gg, ss, gs, w_gg):
+//   - kmax: length in 1..INT_MAX, every entry finite and > 0, strictly
+//     ascending;
+//   - alpha: inside (0, 1); a NaN alpha is rejected too.
 static void check_scale_grid(const vector& kmax, const double alpha,
                              const std::string_view fname)
 {
@@ -110,6 +135,9 @@ static void check_scale_grid(const vector& kmax, const double alpha,
   }
 }
 
+// The data-vector band centers like.ell, which the Fourier wrappers pass
+// to the C engines: like.Ncl > 0, like.ell set, and every center finite,
+// > 0 and strictly ascending.
 static void check_fourier_bands(const std::string_view fname)
 {
   if (0 >= like.Ncl || nullptr == like.ell) {
@@ -124,6 +152,10 @@ static void check_fourier_bands(const std::string_view fname)
   }
 }
 
+// The arguments shared by the k-window spectra wrappers:
+//   - kmax: the cut at z = 0 in h/Mpc; it must be finite, and kmax <= 0
+//     means no window;
+//   - keep_ir: 1 = IR part, 0 = UV part; other values are rejected.
 static void check_kwindow_args(
     const double kmax,
     const int keep_ir,
@@ -139,11 +171,32 @@ static void check_kwindow_args(
 }
 
 
+// The probe of pack_fourier_cuts: galaxy clustering (gg), cosmic shear
+// (ss) or galaxy-galaxy lensing (gs).
 enum class CutSpectrum { gg, ss, gs };
 
-// The three Fourier probes use the same (spectrum, ell, kmax) output
-// order. Only the projection and the meaning of the spectrum index vary.
-// Keep every temporary C array here, from allocation through release.
+// ---------------------------------------------------------------------------
+// The shared body of gg_scale_cuts_tomo_cpp, ss_scale_cuts_tomo_cpp and
+// gs_scale_cuts_tomo_cpp, after they validate kmax, alpha, the band
+// centers like.ell and nspec. The three probes use the same (spectrum,
+// ell, kmax) output order. Only the C engine and the meaning of the
+// spectrum row vary.
+//
+// Steps:
+//   - allocate the Armadillo outputs;
+//   - allocate the four C arrays (full, ir, uvfrac, nkeep) and run the
+//     engine of the probe (*_scale_cuts_tomo_ells_work, cosmo2D_scuts.c);
+//   - copy the results and free the C arrays;
+//   - convert the outputs to the Python dict.
+// The C arrays are local to this function and freed before the Python
+// conversion, so a failure while allocating the outputs or converting
+// them leaves no C array behind.
+//
+// Returns:
+//   the dict of the scale-cut headers below. For gg it holds nautos (the
+//   autos are rows 0 .. nautos - 1, the cross pairs follow); for ss and
+//   gs it holds pairs, the two redshift bins of each row.
+// ---------------------------------------------------------------------------
 static py::dict pack_fourier_cuts(
     const vector& kmax,      // upper wavenumbers at z = 0 in h/Mpc
     const double alpha,      // allowed UV fraction
@@ -256,9 +309,14 @@ static py::dict pack_fourier_cuts(
 // (interactive_failure.hpp). "Rejected" in the headers below means:
 //   - the pip module _cosmolike_core raises a Python ValueError;
 //   - a survey project module logs the message and exits with status 1.
-// The checks run before the first C array is allocated, so a ValueError
-// leaves no C array behind. The C routines keep their own checks, which
-// can still end the process in both builds.
+// The parameter lists below name the argument checks. Every wrapper also
+// rejects an installed state it cannot use: no spectra of its probe,
+// invalid pair counts, no angular bins, invalid band centers, or sizes
+// above INT_MAX. The helpers at the top of this file hold the shared
+// checks.
+// The checks run before the wrapper allocates its outputs or a C array,
+// so a ValueError leaves no C array behind. The C routines keep their
+// own checks, which can still end the process in both builds.
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
@@ -286,9 +344,17 @@ static py::dict pack_fourier_cuts(
 // tomographic pair and angular bin at once), scattered into the
 // (theta, ni, nj) cubes with both bin orderings filled (xi is symmetric).
 //
+// That call returns a new C array [2][NSIZE*Ntheta] ([0] = xi+,
+// [1] = xi-; entry nz*Ntheta + i = pair nz at angular bin i), with
+// NSIZE = tomo.shear_Npowerspectra. The helper copies it into XP and XM
+// and frees it before it returns.
+//
+// The helper does not validate. Both overloads check k, the installed
+// shear tomography and the angular binning before they allocate XP and
+// XM.
+//
 // Parameters:
-//   k  - wavenumber in (Mpc/h)^-1; callers validate it and the installed
-//        shear tomography and angular binning before allocating outputs
+//   k  - wavenumber in (Mpc/h)^-1
 //   XP - output xi+ cube (Ntheta, shear_nbin, shear_nbin)
 //   XM - output xi- cube (Ntheta, shear_nbin, shear_nbin)
 //
@@ -528,6 +594,8 @@ py::tuple dlnC_ss_dlnk_tomo_limber_cpp(
 //       NaN, infinite or <= 0, is rejected
 //   l - multipoles; an empty array, or any l(i) that is NaN, infinite
 //       or <= 0, is rejected
+// A grid with nk * nl above INT_MAX is rejected too:
+// dC_ss_dlnk_tomo_limber_work numbers the (k, l) nodes with one int.
 //
 // Returns:
 //   (EE, BB) tuple of numpy arrays of shape
@@ -998,7 +1066,8 @@ py::tuple C_gg_kwindow_white_noise_cpp(
 // kmax/D(z), and the bands kept below alpha, for the cosmology and
 // nuisances of the model's last evaluation. The engine is
 // gg_scale_cuts_tomo_ells_work (cosmo2D_scuts.c, where the criterion
-// is explained); this wrapper validates, allocates and converts.
+// is explained); this wrapper validates, and pack_fourier_cuts
+// allocates, runs the engine and converts.
 //
 // The cuts are a diagnostic of that evaluated model: downstream
 // analysis fixes the selected data and covariance rows and evaluates
@@ -1017,8 +1086,9 @@ py::tuple C_gg_kwindow_white_noise_cpp(
 //   alpha - allowed UV fraction, in (0, 1); other values are rejected
 //
 // Returns:
-//   dict of numpy arrays; kmax and ell come out of CARMA as one-column
-//   arrays (np.ravel gives the 1d arrays):
+//   dict of numpy arrays (nspec = autos + cross pairs, nell = band
+//   centers, nk = number of cuts); kmax and ell come out of CARMA as
+//   one-column arrays (np.ravel gives the 1d arrays):
 //     kmax        (nk, 1)              the cuts, as passed
 //     alpha       float
 //     ell         (nell, 1)            the band centers
@@ -1216,7 +1286,8 @@ arma::Mat<double> C_gs_kwindow_tomo_cpp(
 // The values hold for the cosmology and nuisances (intrinsic alignment
 // included) of the model's last evaluation. The engine is
 // ss_scale_cuts_tomo_ells_work (cosmo2D_scuts.c); this wrapper
-// validates, allocates and converts, as gg_scale_cuts_tomo_cpp does.
+// validates and pack_fourier_cuts does the rest, as for
+// gg_scale_cuts_tomo_cpp.
 //
 // The step at kmax/D(z) falls between the Limber nodes, so the kept
 // bands move with the quadrature. Use integration_accuracy >= 3 or

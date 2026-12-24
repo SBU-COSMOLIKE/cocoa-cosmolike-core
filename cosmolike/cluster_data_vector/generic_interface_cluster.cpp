@@ -185,7 +185,8 @@ void check_cluster_state(std::string_view fname)
 // Ntable.random once, at the end of the binding.
 //
 // Validation: every factor finite, positive and within the panel-aware
-// quadrature node limit, before any factor is stored.
+// quadrature node limit of require_quadrature_factor (two panels for
+// cg, cc and cs, one for the counts n), before any factor is stored.
 // ---------------------------------------------------------------------------
 void apply_cluster_accuracy_boost(
     const double integration_accuracy_cg, // cluster-galaxy quadrature factor

@@ -884,7 +884,8 @@ double get_cmb_kk_zmax()
 // order of the Ntable.high_def_integration ladder.
 //
 // Validation: every factor finite, positive and within the panel-aware
-// quadrature node limit; all three are checked before any is stored.
+// quadrature node limit of require_quadrature_factor (two panels for
+// gk, one for ks and kk); all three are checked before any is stored.
 //
 // Cache invalidation:
 // none here, although the quadrature rules are keyed on Ntable.random.
