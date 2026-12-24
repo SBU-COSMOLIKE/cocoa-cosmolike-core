@@ -2040,19 +2040,19 @@ static py::array_t<double> xi_binding(
 {
   static constexpr std::string_view fname = "xi_binding";
   const py::array_t<double, py::array::c_style> ell =
-      input_array_3pcf(ell_object, 1, notebook);
+      input_array_3pcf<double>(ell_object, 1, notebook);
   const py::array_t<double, py::array::c_style> dell =
-      input_array_3pcf(dell_object, 1, notebook);
+      input_array_3pcf<double>(dell_object, 1, notebook);
   const py::array_t<double, py::array::c_style> theta =
-      input_array_3pcf(theta_object, 2, notebook);
+      input_array_3pcf<double>(theta_object, 2, notebook);
   const py::array_t<double, py::array::c_style> weight =
-      input_array_3pcf(weight_object, 2, notebook);
+      input_array_3pcf<double>(weight_object, 2, notebook);
   const py::array_t<double, py::array::c_style> spectra_e =
-      input_array_3pcf(e_object, 2, notebook);
+      input_array_3pcf<double>(e_object, 2, notebook);
   const py::array_t<double, py::array::c_style> spectra_b =
-      input_array_3pcf(b_object, 2, notebook);
+      input_array_3pcf<double>(b_object, 2, notebook);
   const py::array_t<int, py::array::c_style> sign =
-      input_int_array_3pcf(sign_object, 1, notebook);
+      input_array_3pcf<int>(sign_object, 1, notebook);
 
   finite_3pcf(ell, "ell");
   finite_3pcf(dell, "dell");
@@ -2301,7 +2301,7 @@ py::tuple xi_bin_weights_3pcf(
 )
 {
   const py::array_t<double, py::array::c_style> edges =
-      input_array_3pcf(angles, 2, true);
+      input_array_3pcf<double>(angles, 2, true);
   const int nrow = kind.size();
   if (count < 2 || edges.shape(0) != nrow || 3 != edges.shape(1)) {
     throw py::value_error("Xi bins require [row,3] edges and count>=2.");
@@ -2406,9 +2406,9 @@ static py::tuple shear_power_rows_3pcf(
 )
 {
   const py::array_t<double, py::array::c_style> nodes =
-      input_array_3pcf(ell, 1, true);
+      input_array_3pcf<double>(ell, 1, true);
   const py::array_t<int, py::array::c_style> bins =
-      input_int_array_3pcf(pairs, 2, true);
+      input_array_3pcf<int>(pairs, 2, true);
   if (2 != bins.shape(1)) {
     throw py::value_error("Shear pairs require a nonempty [row,2] array.");
   }
@@ -2427,9 +2427,9 @@ static py::tuple shear_power_rows_3pcf(
   const arma::Col<double> copied(nodes.data(), nodes.size());
   const py::tuple cubes = C_ss_tomo_limber_cpp(copied);
   const py::array_t<double, py::array::c_style> even =
-      input_array_3pcf(cubes[0], 3, true);
+      input_array_3pcf<double>(cubes[0], 3, true);
   const py::array_t<double, py::array::c_style> odd =
-      input_array_3pcf(cubes[1], 3, true);
+      input_array_3pcf<double>(cubes[1], 3, true);
 
   // Copy out the requested rows. The batch fills only the bin order
   // first <= second (the reversed entries stay zero), so (min, max)
@@ -2502,9 +2502,9 @@ static py::array_t<double> nla_power_rows_3pcf(
   }
 
   const py::array_t<double, py::array::c_style> nodes =
-      input_array_3pcf(ell,1,true);
+      input_array_3pcf<double>(ell,1,true);
   const py::array_t<int, py::array::c_style> bins =
-      input_int_array_3pcf(pairs, 2, true);
+      input_array_3pcf<int>(pairs, 2, true);
   if (2 != bins.shape(1)) {
     throw py::value_error("NLA source pairs require [row,2].");
   }
@@ -2616,8 +2616,10 @@ static void bind_threepcf_shared(
       if (1 != indices_array.ndim() || 0 == indices_array.size()) {
         throw py::value_error("Joint indices need a nonempty vector");
       }
-      const int_array_3pcf indices = input_int_array_3pcf(
-          indices_array, 1, true);
+      const int_array_3pcf indices = input_array_3pcf<int>(
+          indices_array,
+          1,
+          true);
       const array_3pcf compression = checked_float_3pcf(raw_compression);
       IP3PCF::get_instance().set_data(data, covariance, indices, compression,
         mock_count, parameter_count);
@@ -2855,9 +2857,9 @@ static void bind_threepcf_routes(
             throw py::value_error("Xi calibration requires source bins.");
           }
           const py::array_t<int, py::array::c_style> sources =
-              input_int_array_3pcf(bins, 2, true);
+              input_array_3pcf<int>(bins, 2, true);
           const py::array_t<double, py::array::c_style> shear =
-              input_array_3pcf(calibration, 1, true);
+              input_array_3pcf<double>(calibration, 1, true);
           finite_3pcf(shear, "xi calibration");
           if (sources.shape(0) != result.size() ||
               2 != sources.shape(1)) {
@@ -2902,13 +2904,13 @@ static void bind_threepcf_routes(
       const py::object& filters // [filter,3], radii in radians
     ) {
     const arma::Col<double> d2_input =
-        notebook_column_3pcf(d2);
+        notebook_input_3pcf<arma::Col<double>>(d2, 1);
     const arma::Col<double> d3_input =
-        notebook_column_3pcf(d3);
+        notebook_input_3pcf<arma::Col<double>>(d3, 1);
     const arma::Col<double> phi_input =
-        notebook_column_3pcf(phi);
+        notebook_input_3pcf<arma::Col<double>>(phi, 1);
     const arma::Mat<double> filters_input =
-        notebook_matrix_3pcf(filters);
+        notebook_input_3pcf<arma::Mat<double>>(filters, 2);
 
     auto result = aperture_weights_cpp_3pcf(d2_input, d3_input, phi_input,
         dlnd, dphi, filters_input);
@@ -2932,13 +2934,13 @@ static void bind_threepcf_routes(
       const py::object& gi // matching imaginary components
     ) {
     const arma::Cube<double> weights_real =
-        notebook_cube_3pcf(wr);
+        notebook_input_3pcf<arma::Cube<double>>(wr, 3);
     const arma::Cube<double> weights_imag =
-        notebook_cube_3pcf(wi);
+        notebook_input_3pcf<arma::Cube<double>>(wi, 3);
     const arma::Cube<double> gamma_real =
-        notebook_cube_3pcf(gr);
+        notebook_input_3pcf<arma::Cube<double>>(gr, 3);
     const arma::Cube<double> gamma_imag =
-        notebook_cube_3pcf(gi);
+        notebook_input_3pcf<arma::Cube<double>>(gi, 3);
 
     return carma::mat_to_arr(aperture_apply_cpp_3pcf(weights_real,
         weights_imag, gamma_real, gamma_imag));

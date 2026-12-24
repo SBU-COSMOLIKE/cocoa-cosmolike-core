@@ -16,6 +16,7 @@
 #include <initializer_list>
 #include <vector>
 #include <cmath>
+#include <type_traits>
 #include <spdlog/spdlog.h>
 
 namespace py = pybind11;
@@ -235,7 +236,7 @@ inline void copy_strided_3pcf(
 
 // ---------------------------------------------------------------------------
 // One validated input array, as a borrowed view or a private copy, of
-// float64 (integer = false) or C int, that is int32 (integer = true).
+// the requested Number type (float64 or C int, that is int32).
 //
 //   - Production (notebook = false) requires a NumPy array of exactly
 //     that dtype, stored as one C-order block (row-major, the last index
@@ -262,21 +263,21 @@ inline void copy_strided_3pcf(
 //     not C-order or not aligned. The pip module raises ValueError; a
 //     survey module logs the message and exits.
 // ---------------------------------------------------------------------------
-inline pybind11::array input_array_source_3pcf(
+template <typename Number>
+pybind11::array_t<Number, pybind11::array::c_style> input_array_3pcf(
   const pybind11::handle object, // Python buffer to validate or copy
   const int rank, // required number of array axes
-  // true copies notebook inputs; false borrows production arrays
-  const bool notebook,
-  const bool integer // true for C int, false for double
+  const bool notebook // true copies notebook inputs; false borrows production
 )
 {
-  static constexpr std::string_view fname = "input_array_source_3pcf";
+  static constexpr std::string_view fname = "input_array_3pcf";
   pybind11::array input;
   if (notebook) {
-    if (integer) {
+    if constexpr (std::is_integral<Number>::value) {
       reject_masked_3pcf(object);
       input = pybind11::array::ensure(object);
     } else {
+      static_assert(std::is_same_v<Number, double>);
       input = real_notebook_array_3pcf(object);
     }
     if (!input) {
@@ -284,58 +285,44 @@ inline pybind11::array input_array_source_3pcf(
     }
   } else {
     reject_masked_3pcf(object);
-    if (!(pybind11::isinstance<pybind11::array>(object))) {
+    if (!pybind11::isinstance<pybind11::array>(object)) {
       fail_interactive("{}: 3pcf interface: numerical inputs must be "
         "NumPy arrays", fname);
     }
     input = pybind11::reinterpret_borrow<pybind11::array>(object);
   }
-  // check_ compares the data types. Comparing the two dtype objects would
-  // refuse a float64 array that another process sent, because unpickling
-  // makes a new dtype object.
-  const bool exact_dtype = integer
-      ? pybind11::array_t<int>::check_(input)
-      : pybind11::array_t<double>::check_(input);
-  if (!exact_dtype) {
-    // The notebook route copies its inputs anyway, so an integer array of
-    // another width (NumPy's default int64, for example) is converted
-    // after a range check, as the other notebook adapters do. Production
-    // borrows the buffer and keeps requiring the exact dtype.
-    //
+
+  // check_ compares dtype values rather than the identity of dtype objects.
+  if (!pybind11::array_t<Number>::check_(input)) {
     bool converted = false;
-    if (integer) {
+    if constexpr (std::is_integral<Number>::value) {
       const char kind = input.dtype().kind();
       if (notebook && ('i' == kind || 'u' == kind)) {
-        // The range check guarantees that astype cannot wrap a value
-        // when it narrows the array to the C integer type.
         if (input.size() > 0) {
           const double minimum = pybind11::cast<double>(input.attr("min")());
           const double maximum = pybind11::cast<double>(input.attr("max")());
-          if (!(static_cast<double>(INT_MIN) <= minimum
-                && static_cast<double>(INT_MAX) >= maximum)) {
+          if (!(static_cast<double>(std::numeric_limits<Number>::min())
+                    <= minimum
+                && static_cast<double>(std::numeric_limits<Number>::max())
+                    >= maximum)) {
             fail_interactive("{}: 3pcf interface: integer input exceeds the "
               "range of its C type", fname);
           }
         }
         input = pybind11::reinterpret_borrow<pybind11::array>(
-          input.attr("astype")(pybind11::dtype::of<int>()));
+          input.attr("astype")(pybind11::dtype::of<Number>()));
         converted = true;
       }
     }
-
-    // Every other mismatch is refused (fail_interactive): a real array
-    // of another width, or any dtype mismatch on the borrowing
-    // production route.
     if (!converted) {
       fail_interactive("{}: 3pcf interface: array has the wrong dtype; "
         "require float64 or int32 as documented", fname);
     }
   }
 
-  if (!(input.ndim() == rank)) {
+  if (input.ndim() != rank) {
     fail_interactive("{}: 3pcf interface: array has the wrong rank", fname);
   }
-
   std::vector<pybind11::ssize_t> shape;
   for (int axis=0; axis<rank; axis++) {
     shape.push_back(input.shape(axis));
@@ -343,53 +330,24 @@ inline pybind11::array input_array_source_3pcf(
   input_count_3pcf(shape);
 
   if (!notebook) {
-    if (!(0 != (input.flags() & pybind11::array::c_style))) {
+    if (0 == (input.flags() & pybind11::array::c_style)) {
       fail_interactive("{}: 3pcf interface: production requires "
         "contiguous C-order inputs", fname);
     }
-    // uintptr_t holds a pointer address for the alignment remainder.
     const auto address = reinterpret_cast<std::uintptr_t>(input.data());
-    const size_t alignment = integer ? alignof(int) : alignof(double);
-    if (!(0 == address%alignment)) {
+    if (0 != address%alignof(Number)) {
       fail_interactive("{}: 3pcf interface: production input is not "
         "aligned for its C element type", fname);
     }
-    return input;
+    return pybind11::reinterpret_borrow<
+        pybind11::array_t<Number, pybind11::array::c_style>>(input);
   }
 
-  pybind11::array result(integer ? pybind11::dtype::of<int>()
-                                 : pybind11::dtype::of<double>(), shape);
-  copy_strided_3pcf(input, static_cast<char*>(result.mutable_data()),
+  pybind11::array_t<Number, pybind11::array::c_style> result(shape);
+  copy_strided_3pcf(input, reinterpret_cast<char*>(result.mutable_data()),
       false, false, "");
   return result;
 }
-
-// input_array_source_3pcf for float64 data. The result already has the
-// exact dtype and C order, so reinterpret_borrow only relabels it as
-// array_3pcf: no check, conversion or copy happens there. Ownership and
-// errors as in input_array_source_3pcf.
-inline array_3pcf input_array_3pcf(
-  const pybind11::handle object, // Python input
-  const int rank, // expected physical rank
-  const bool notebook // copy in notebook mode
-)
-{
-  return pybind11::reinterpret_borrow<array_3pcf>(
-      input_array_source_3pcf(object, rank, notebook, false));
-}
-
-// The same for C int (int32) data, such as source-bin pairs and xi
-// signs, relabeled as int_array_3pcf.
-inline int_array_3pcf input_int_array_3pcf(
-  const pybind11::handle object, // Python input
-  const int rank, // expected physical rank
-  const bool notebook // copy in notebook mode
-)
-{
-  return pybind11::reinterpret_borrow<int_array_3pcf>(
-      input_array_source_3pcf(object, rank, notebook, true));
-}
-
 
 
 // Check the rank and axis lengths of a borrowed NumPy argument, naming
@@ -478,9 +436,8 @@ inline void lower_bound_3pcf(
 
 
 // ---------------------------------------------------------------------------
-// Convert one notebook input into a new NumPy array of float64
-// (integer = false) or C int, that is int32 (integer = true), stored
-// first index fastest, ready for an Armadillo copy.
+// Convert one notebook input into an owning Armadillo Array of float64
+// or C int (int32), stored first index fastest.
 //
 // The bindings pass the raw Python object, so no binding-level caster
 // (the automatic Python-to-C++ conversion of a binding argument) sees
@@ -492,8 +449,8 @@ inline void lower_bound_3pcf(
 // astype(order="F", copy=True) then makes a private copy that Python
 // owns. Its Fortran order matches Armadillo's first-index-fastest
 // storage, so copy_column_3pcf and its siblings move it with one memcpy
-// into memory the Armadillo object owns. The notebook_* helpers below
-// drop this temporary right after that copy. The caller's array is only
+// into memory the Armadillo object owns. This template drops the temporary
+// right after that copy. The caller's array is only
 // read. Finite values are not checked here: the wrapper that receives
 // the Armadillo copy checks them.
 //
@@ -506,13 +463,13 @@ inline void lower_bound_3pcf(
 //     values outside the int32 range. The pip module raises ValueError; a
 //     survey module logs the message and exits.
 // ---------------------------------------------------------------------------
-inline py::array notebook_owned_array_3pcf(
+template <typename Array>
+Array notebook_input_3pcf(
     const py::object& input, // array-like; may be strided or read-only
-    const int rank, // physical rank: vector, matrix or cube
-    const bool integer // true for integer tables
+    const int rank // physical rank: vector, matrix or cube
   )
 {
-  static constexpr std::string_view fname = "notebook_owned_array_3pcf";
+  static constexpr std::string_view fname = "notebook_input_3pcf";
   reject_masked_3pcf(input);
   const py::array values = py::array::ensure(input);
   if (!values) {
@@ -520,18 +477,18 @@ inline py::array notebook_owned_array_3pcf(
   }
   rank_3pcf(values, rank, "notebook input");
 
-  if (integer) {
+  using Element = typename Array::elem_type;
+  if constexpr (std::is_integral<Element>::value) {
     const char kind = values.dtype().kind();
     if ('i' != kind && 'u' != kind) {
       fail_interactive("{}: 3pcf interface: triplets must have integer "
         "dtype", fname);
     }
-
-    // The values must fit int32 before astype narrows them.
     const double minimum = py::cast<double>(values.attr("min")());
     const double maximum = py::cast<double>(values.attr("max")());
-    if (!(INT_MIN <= minimum
-          && INT_MAX >= maximum)) {
+    if (!(static_cast<double>(std::numeric_limits<Element>::min()) <= minimum
+          && static_cast<double>(std::numeric_limits<Element>::max())
+              >= maximum)) {
       fail_interactive("{}: 3pcf interface: triplets exceed int32 "
         "range", fname);
     }
@@ -544,10 +501,22 @@ inline py::array notebook_owned_array_3pcf(
   }
 
   const py::object owned = values.attr("astype")(
-      integer ? py::dtype::of<int>() : py::dtype::of<double>(),
-      py::arg("order") = "F", py::arg("copy") = true);
-  return py::reinterpret_borrow<py::array>(owned);
+      py::dtype::of<Element>(), py::arg("order") = "F",
+      py::arg("copy") = true);
+  const py::array copied = py::reinterpret_borrow<py::array>(owned);
+  Array output;
+  if constexpr (arma::is_Cube<Array>::value) {
+    output.set_size(copied.shape(0), copied.shape(1), copied.shape(2));
+  } else if constexpr (arma::is_Col<Array>::value) {
+    output.set_size(copied.shape(0));
+  } else {
+    output.set_size(copied.shape(0), copied.shape(1));
+  }
+  copy_strided_3pcf(copied, reinterpret_cast<char*>(output.memptr()),
+      true, false, "");
+  return output;
 }
+
 
 // The caller validates dtype and rank before these ownership copies. A byte
 // walk also accepts negative strides and unaligned notebook views.
@@ -616,38 +585,6 @@ inline arma::Mat<int> copy_int_matrix_3pcf(const py::array& values)
   return output;
 }
 
-
-
-// Notebook inputs as Armadillo objects that own their memory:
-// notebook_owned_array_3pcf, then one of the copies above, without a
-// finite check. Errors as in notebook_owned_array_3pcf. This one returns
-// a float64 column.
-inline arma::Col<double> notebook_column_3pcf(const py::object& input)
-{
-  return copy_column_3pcf(notebook_owned_array_3pcf(input, 1, false),
-      false, "");
-}
-
-// Float64 matrix of the input's shape [rows, columns].
-inline arma::Mat<double> notebook_matrix_3pcf(const py::object& input)
-{
-  return copy_matrix_3pcf(notebook_owned_array_3pcf(input, 2, false),
-      false, "");
-}
-
-// Float64 cube of the input's shape [rows, columns, slices].
-inline arma::Cube<double> notebook_cube_3pcf(const py::object& input)
-{
-  return copy_cube_3pcf(notebook_owned_array_3pcf(input, 3, false),
-      false, "");
-}
-
-// int32 matrix of integer labels, such as the covariance's source-bin
-// triplets [row, 3].
-inline arma::Mat<int> notebook_int_matrix_3pcf(const py::object& input)
-{
-  return copy_int_matrix_3pcf(notebook_owned_array_3pcf(input, 2, true));
-}
 
 
 // Clear the joint measurement singleton; the project calls this when

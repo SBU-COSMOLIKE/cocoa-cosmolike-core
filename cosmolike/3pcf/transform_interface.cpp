@@ -84,7 +84,7 @@ static transform_indices cast_transform_indices(
   if (!original) {
     throw py::type_error("Transform bins must be integer arrays");
   }
-  return input_int_array_3pcf(original, 2, true);
+  return input_array_3pcf<int>(original, 2, true);
 }
 
 
@@ -2579,7 +2579,7 @@ void bind_threepcf_transform_notebook(py::module_& module)
           throw py::type_error("Transform indices must be an integer array");
         }
         const transform_indices index_copy =
-            input_int_array_3pcf(index_array, 1, true);
+            input_array_3pcf<int>(index_array, 1, true);
         // The Armadillo vectors and index buffer live until the constructor
         // has copied the geometry into the plan.
         const transform_array ell_array(ell_copy.n_elem, ell_copy.memptr());

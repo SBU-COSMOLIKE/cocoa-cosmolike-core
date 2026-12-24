@@ -431,7 +431,7 @@ class covariance_arguments {
           || covariance_key_3pcf(name, variance_vectors);
         const int rank = is_vector ? 1 : 2;
         py::array_t<double, py::array::c_style> array =
-            input_array_3pcf(item.second, rank, notebook);
+            input_array_3pcf<double>(item.second, rank, notebook);
         covariance_finite(array);
         // emplace inserts (name, array); std::move passes the Python reference
         // on without a reference-count change and leaves array null.
@@ -441,7 +441,7 @@ class covariance_arguments {
         // Integer arrays: row_fields is the one rank-2 entry.
         const int rank = "row_fields" == name ? 2 : 1;
         py::array_t<int, py::array::c_style> array =
-            input_int_array_3pcf(item.second, rank, notebook);
+            input_array_3pcf<int>(item.second, rank, notebook);
         this->integer.emplace(name, std::move(array));
       } else {
         // Scalars are read later (sections 5 and 7); here the name is
@@ -1200,9 +1200,9 @@ static py::tuple halos_binding(
   covariance_arguments arguments(model, values, notebook);
 
   const py::array_t<double, py::array::c_style> z =
-      input_array_3pcf(redshifts, 1, notebook);
+      input_array_3pcf<double>(redshifts, 1, notebook);
   const py::array_t<double, py::array::c_style> k =
-      input_array_3pcf(wavenumbers, 1, notebook);
+      input_array_3pcf<double>(wavenumbers, 1, notebook);
   covariance_finite(z);
   covariance_finite(k);
 
@@ -1340,9 +1340,9 @@ static py::array_t<double> shape_noise_3pcf(
 )
 {
   const py::array_t<double, py::array::c_style> n =
-      input_array_3pcf(density, 1, true);
+      input_array_3pcf<double>(density, 1, true);
   const py::array_t<double, py::array::c_style> sigma =
-      input_array_3pcf(dispersion, 1, true);
+      input_array_3pcf<double>(dispersion, 1, true);
   if (n.size() < 1 || sigma.size() != n.size()) {
     throw py::value_error("Shape-noise arrays must have matching source bins.");
   }
@@ -1446,9 +1446,9 @@ static py::dict covariance_inputs_3pcf(
     throw py::type_error("Covariance bins must be integer arrays");
   }
   const py::array_t<int, py::array::c_style> indices =
-      input_int_array_3pcf(original_bins, 2, true);
+      input_array_3pcf<int>(original_bins, 2, true);
   const py::array_t<double, py::array::c_style> radii =
-      input_array_3pcf(angles, 2, true);
+      input_array_3pcf<double>(angles, 2, true);
   if (indices.shape(0) != nrow || 3 != indices.shape(1)
       || radii.shape(0) != nrow || 3 != radii.shape(1) || 0 == nrow) {
     throw py::value_error("Covariance rows need [row,3] bins and angles.");
@@ -1505,7 +1505,7 @@ static py::dict covariance_inputs_3pcf(
     throw py::value_error("Missing covariance profile_radius grid.");
   }
   const py::array_t<double, py::array::c_style> profile =
-      input_array_3pcf(grids["profile_radius"], 1, true);
+      input_array_3pcf<double>(grids["profile_radius"], 1, true);
   covariance_finite(profile);
   if (profile.size() < 2 || 0.0 != profile.data()[0]) {
     throw py::value_error("Profile radius needs increasing nodes from zero.");
@@ -1570,8 +1570,10 @@ static py::dict covariance_inputs_3pcf(
   // 2 = xi+, 3 = xi-, the codes of covariance_3pcf.h) and the field
   // labels of its legs.
   const py::array_t<double, py::array::c_style> noise_array =
-    input_array_3pcf(
-      noise, 2, true);
+    input_array_3pcf<double>(
+      noise,
+      2,
+      true);
   covariance_finite(noise_array);
   result["noise"] = noise_array;
 
@@ -1759,15 +1761,15 @@ static void bind_covariance_notebook_kernels_3pcf(py::module_& notebook)
       const py::object& power // [field,field,nell], angular power
     ) {
     const arma::Col<double> ell_input =
-        notebook_column_3pcf(ell);
+        notebook_input_3pcf<arma::Col<double>>(ell, 1);
     const arma::Col<double> weight_input =
-        notebook_column_3pcf(ell_weights);
+        notebook_input_3pcf<arma::Col<double>>(ell_weights, 1);
     const arma::Col<double> radius_input =
-        notebook_column_3pcf(radius);
+        notebook_input_3pcf<arma::Col<double>>(radius, 1);
     const arma::Mat<double> filters_input =
-        notebook_matrix_3pcf(filters);
+        notebook_input_3pcf<arma::Mat<double>>(filters, 2);
     const arma::Cube<double> power_input =
-        notebook_cube_3pcf(power);
+        notebook_input_3pcf<arma::Cube<double>>(power, 3);
 
     return carma::cube_to_arr(filtered_pair_cpp_3pcf(ell_input,
         weight_input, radius_input, filters_input, power_input));
@@ -1784,9 +1786,9 @@ static void bind_covariance_notebook_kernels_3pcf(py::module_& notebook)
       const py::object& weights // [node], nonnegative measure
     ) {
     const arma::Mat<double> response_input =
-        notebook_matrix_3pcf(responses);
+        notebook_input_3pcf<arma::Mat<double>>(responses, 2);
     const arma::Col<double> weight_input =
-        notebook_column_3pcf(weights);
+        notebook_input_3pcf<arma::Col<double>>(weights, 1);
 
     return carma::mat_to_arr(
         connected_gram_cpp_3pcf(response_input, weight_input));
@@ -1803,13 +1805,13 @@ static void bind_covariance_notebook_kernels_3pcf(py::module_& notebook)
       const py::object& radial_weights // [nr], radial window measure
     ) {
     const arma::Mat<int> triplet_input =
-        notebook_int_matrix_3pcf(triplets);
+        notebook_input_3pcf<arma::Mat<int>>(triplets, 2);
     const arma::Cube<double> pair_input =
-        notebook_cube_3pcf(pair);
+        notebook_input_3pcf<arma::Cube<double>>(pair, 3);
     const arma::Mat<double> zero_input =
-        notebook_matrix_3pcf(pair_zero);
+        notebook_input_3pcf<arma::Mat<double>>(pair_zero, 2);
     const arma::Col<double> weight_input =
-        notebook_column_3pcf(radial_weights);
+        notebook_input_3pcf<arma::Col<double>>(radial_weights, 1);
 
     return carma::mat_to_arr(gaussian_aperture_covariance_cpp_3pcf(
         triplet_input, pair_input, zero_input, weight_input));
