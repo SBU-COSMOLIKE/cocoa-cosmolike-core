@@ -312,7 +312,7 @@ void init_photoz_conventions(
 // the first to the last, with a source lower edge of at least 1.001e-5.
 // A bin that fails here would leave empty integration bounds later.
 //
-// Validation, each failure critical() + exit(1):
+// Validation, each failure goes to fail_interactive:
 //   - 3 <= rows <= INT_MAX and at least nbins + 1 columns;
 //   - a finite, nonnegative, strictly increasing z column;
 //   - z rows within 0.1 cell of a uniform grid in the default reader;
@@ -397,7 +397,7 @@ static void validate_redshift_table(
 //
 // Validation: non-empty filename, 0 < Ntomo <= MAX_SIZE_ARRAYS and a
 // monotonically increasing z column (uniform in the default reader),
-// else critical() + exit(1).
+// else fail_interactive.
 //
 // Returns:
 //   the parsed (nz x (Ntomo+1)) table
@@ -624,7 +624,8 @@ void init_redshift_distributions_from_files(
 // (test_zoverlap/ZL/ZS/N_ggl in redshift_spline.c) rebuild on next use.
 //
 // Validation: more than INT_MAX entries, an odd input length (pairs
-// required), invalid bin indices and allocation failure stop the run.
+// required), invalid bin indices and allocation failure go to
+// fail_interactive.
 // ggl_exclude holds integers, so no NaN check applies.
 //
 // Parameters:
@@ -758,7 +759,8 @@ void init_gg_cross_pairs(arma::Col<int> pairs_flat)
 // Declare the lens tomography: redshift.clustering_nbin = Ntomo and
 // redshift.clustering_photoz = 4.
 //
-// Validation: 0 < Ntomo <= MAX_SIZE_ARRAYS, else critical() + exit(1).
+// Validation: 0 < Ntomo <= MAX_SIZE_ARRAYS, and Ntomo = 1 is refused
+// under b1 code 4 (check_bias_lens_count); else fail_interactive.
 //
 // Parameters:
 //   Ntomo - number of lens tomographic bins
@@ -792,7 +794,7 @@ void set_lens_sample_size(const int Ntomo)
 //     column maximum, zmin = z of the first such entry, zmax = z of the
 //     last (clustering_zdist_z[RANGE_MIN/RANGE_MAX][k]).
 //
-// A column with no entry above the threshold is critical() + exit(1).
+// A column with no entry above the threshold goes to fail_interactive.
 //
 // Cache invalidation:
 // A row-count change refreshes Ntable.random. Replacing the values
@@ -805,7 +807,7 @@ void set_lens_sample_size(const int Ntomo)
 //
 // Validation: redshift.clustering_nbin already set and within
 // MAX_SIZE_ARRAYS, and the table checks of validate_redshift_table, else
-// critical() + exit(1).
+// fail_interactive.
 //
 // Parameters:
 //   input_table - (nz x (Ntomo+1)) table: column 0 = z grid, column k+1 =
@@ -932,7 +934,7 @@ void install_lens_sample(const arma::Mat<double>& input_table)
 // Declare the source tomography: redshift.shear_nbin = Ntomo and
 // redshift.shear_photoz = 4.
 //
-// Validation: 0 < Ntomo <= MAX_SIZE_ARRAYS, else critical() + exit(1).
+// Validation: 0 < Ntomo <= MAX_SIZE_ARRAYS, else fail_interactive.
 //
 // Parameters:
 //   Ntomo - number of source tomographic bins
@@ -966,9 +968,10 @@ void set_source_sample_size(const int Ntomo)
 //     column maximum, zmin = z of the first such entry (clamped to at
 //     least 1.001e-5), zmax = z of the last.
 //
-// A column with no entry above the threshold is critical() + exit(1), and
-// so is a bin-0 zmin below shear_zdist_zall[RANGE_MIN] or a last-bin zmax
-// above shear_zdist_zall[RANGE_MAX].
+// A column with no entry above the threshold goes to fail_interactive, and
+// so does a bin-0 zmin below shear_zdist_zall[RANGE_MIN] or a last-bin
+// zmax above shear_zdist_zall[RANGE_MAX]; that range check first logs the
+// table range with spdlog::critical.
 //
 // Cache invalidation:
 // bumps redshift.random_shear first, then warms the static interpolant
@@ -976,8 +979,8 @@ void set_source_sample_size(const int Ntomo)
 // level, so both see the sample just installed.
 //
 // Validation: redshift.shear_nbin already set and within MAX_SIZE_ARRAYS,
-// and the table checks of validate_redshift_table, else critical() +
-// exit(1).
+// and the table checks of validate_redshift_table, else
+// fail_interactive.
 //
 // Parameters:
 //   input_table - (nz x (Ntomo+1)) table: column 0 = z grid, column k+1 =
@@ -1127,7 +1130,7 @@ void install_source_sample(const arma::Mat<double>& input_table)
 // unchanged input leaves the key alone.
 //
 // Validation: shear_nbin set and equal to the input size, finite
-// entries, else critical() + exit(1).
+// entries, else fail_interactive.
 //
 // Parameters:
 //   photoz_shift_s - per-bin source photo-z shifts (length shear_nbin)
@@ -1156,7 +1159,8 @@ void set_nuisance_shear_photoz(const vector& photoz_shift_s)
     }
   }
 
-  // Write the shifts that changed (fdiff); a non-finite shift aborts.
+  // Write the shifts that changed (fdiff); the loop above has rejected
+  // every non-finite shift.
   int cache_update = 0;
   for (int i=0; i<redshift.shear_nbin; i++) {
     if (fdiff(nuisance.photoz[PHOTOZ_SOURCE][PHOTOZ_SHIFT][i],
@@ -1183,7 +1187,7 @@ void set_nuisance_shear_photoz(const vector& photoz_shift_s)
 // value changed (fdiff); unchanged input leaves the key alone.
 //
 // Validation: clustering_nbin set and equal to the input size, finite
-// entries, else critical() + exit(1).
+// entries, else fail_interactive.
 //
 // Parameters:
 //   photoz_shift_l - per-bin lens photo-z shifts (length clustering_nbin)
@@ -1235,8 +1239,8 @@ void set_nuisance_clustering_photoz(const vector& photoz_shift_l)
 // value changed (fdiff); unchanged input leaves the key alone.
 //
 // Validation:
-//   - clustering_nbin set and equal to the input size, else critical()
-//     + exit(1);
+//   - clustering_nbin set and equal to the input size, else
+//     fail_interactive;
 //   - every width finite and positive, checked for the whole array
 //     before any width changes.
 //
@@ -1311,7 +1315,7 @@ void set_nuisance_clustering_photoz_stretch(const vector& photoz_stretch_l)
 // std::ceil(baseline * boost) - 1 intervals, before r multiplies them.
 //
 // Validation: every node count in [4, INT_MAX] (checked_grid_nodes),
-// else critical() + exit(1).
+// else fail_interactive.
 // ---------------------------------------------------------------------------
 static int compute_n_a(const double accuracy_boost, const int refinement)
 {
@@ -1354,7 +1358,7 @@ static int compute_n_a(const double accuracy_boost, const int refinement)
 // Cache invalidation:
 // bumps Ntable.random.
 //
-// Validation: 1 <= refinement <= 16, else critical() + exit(1).
+// Validation: 1 <= refinement <= 16, else fail_interactive.
 //
 // Parameters:
 //   refinement - integer multiplier of the N_a - 1 intervals
@@ -1397,7 +1401,7 @@ void init_lensing_efficiency_refinement(const int refinement)
 // Ntable.random once all grids are set.
 //
 // Validation: accuracy_boost finite and > 0; N_a in [4, INT_MAX] and the
-// fine-sampling factor in [1, INT_MAX]; else critical() + exit(1).
+// fine-sampling factor in [1, INT_MAX]; else fail_interactive.
 //
 // Parameters:
 //   accuracy_boost - positive multiplier (checked here and by

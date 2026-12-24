@@ -158,9 +158,9 @@ class RandomNumber
 void set_blas_single_threaded();
 
 // Read a whitespace-delimited ASCII table into a matrix, one row per
-// line; lines that start with "#" are skipped. Stops the program when the
-// file cannot be read or its rows differ in length; an unparsable or
-// overflowing entry throws std::runtime_error.
+// line; lines that start with "#" are skipped. Calls fail_interactive
+// when the file cannot be read, has no data rows or its rows differ in
+// length; an unparsable or overflowing entry throws std::runtime_error.
 arma::Mat<double> read_table(const std::string& file_name);
 
 // true when x and y agree to about ulp units in the last place:

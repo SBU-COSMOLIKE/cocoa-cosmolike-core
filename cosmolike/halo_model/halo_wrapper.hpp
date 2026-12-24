@@ -61,10 +61,11 @@ namespace cosmolike_interface
 //   ngal   = comoving galaxy number density in (c/H0)^-3
 //
 //   a      = scale factor; the mass-function parameters (fnu_params_at
-//            in halo_model/halo_shared.h) abort outside 0 < a < 1, the
-//            spectrum wrappers (p_gm_cpp, p_gg_cpp) abort outside
-//            0 < a <= 1, and the HOD and spectrum readers (ngal, bgal,
-//            p_gm, p_gg) return 0 outside their tabulated a ranges
+//            in halo_model/halo_shared.h) abort in C outside 0 < a < 1,
+//            the spectrum wrappers (p_gm_cpp, p_gg_cpp) reject a outside
+//            0 < a <= 1 through fail_interactive, and the HOD and
+//            spectrum readers (ngal, bgal, p_gm, p_gg) return 0 outside
+//            their tabulated a ranges
 //
 //   ni, nj = lens (clustering) tomographic bins, counted from 0
 //
@@ -87,9 +88,11 @@ namespace cosmolike_interface
 // HALO-MODEL POWER SPECTRA (cached 2D tables in (a, ln k))
 //
 // m = matter, g = galaxies. Scalar overloads return one value; array
-// overloads batch over k at one a. Each wrapper exits on a nonfinite or
+// overloads batch over k at one a. Each wrapper rejects a nonfinite or
 // nonpositive k, a scale factor outside 0 < a <= 1, or a bin outside
-// [0, clustering_nbin).
+// [0, clustering_nbin) through fail_interactive (interactive_failure.hpp):
+// a survey module logs the message and exits with status 1, and the pip
+// module raises ValueError.
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 

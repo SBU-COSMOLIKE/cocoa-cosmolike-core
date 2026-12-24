@@ -13,8 +13,12 @@ namespace cosmolike_interface
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 
-// Each reader exits on a missing table or an input outside k > 0,
-// 0 < a <= 1 (headers in cosmo3D_wrapper.cpp).
+// growfac_cpp, p_lin_cpp and Pdelta_cpp reject a missing table or an
+// input outside k > 0, 0 < a <= 1 through fail_interactive
+// (interactive_failure.hpp): a survey module logs the message and exits
+// with status 1. In the pip module, the bindings and the *_vec_cpp
+// readers check first: RuntimeError for a missing table, ValueError for
+// a bad value. Headers in cosmo3D_wrapper.cpp.
 
 // linear growth factor D(a), D(1) = 1
 double growfac_cpp(const double a);

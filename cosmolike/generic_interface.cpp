@@ -261,7 +261,7 @@ void initial_setup()
 // checks the per-probe factors it owns. Errors name the Python binding
 // (init_accuracy_boost), not this function.
 //
-// Validation, each failure critical() + exit(1):
+// Validation, each failure goes to fail_interactive:
 //   - accuracy_boost finite and > 0;
 //   - integration_accuracy in [-126, 126] (the reason for the bound is in
 //     the body).
@@ -319,7 +319,7 @@ void validate_accuracy_boost(
 // nonlimber/cosmo2D_nonlimber_svd.c).
 //
 // Validation: nells > 0, 0 < lmin < lmax, and lmax_shear > 0 or -1;
-// else critical() + exit(1).
+// else fail_interactive.
 //
 // Parameters:
 //   nells      - number of band powers (> 0), written to like.Ncl
@@ -403,7 +403,7 @@ void init_binning_fourier(
 //
 // Validation: lmax_shear > 0 or -1; between 1 and INT_MAX centers;
 // every center finite, positive, at most INT_MAX and strictly
-// increasing; else critical() + exit(1).
+// increasing; else fail_interactive.
 //
 // Cache invalidation:
 // bumps Ntable.random when the centers or lmax_shear changed.
@@ -502,7 +502,7 @@ void init_binning_fourier_ells(
 // unchanged input leaves the key alone.
 //
 // Validation: Ntheta > 0 and finite 0 < theta_min < theta_max, else
-// critical() + exit(1).
+// fail_interactive.
 //
 // Parameters:
 //   Ntheta           - number of angular bins (> 0)
@@ -582,7 +582,7 @@ void init_binning_real_space(
 // A layout built after a change of the flags differs from the loaded
 // one, so IP::check_layout then asks for the loader (init_data_*) again.
 //
-// Validation: an unknown name gives critical() + exit(1).
+// Validation: an unknown name goes to fail_interactive.
 //
 // Parameters:
 //   possible_probes - probe combination name (see the list above)
@@ -655,7 +655,7 @@ void init_probes(std::string possible_probes)
 // (deg^2) and survey.sigma_e. No cache key is bumped.
 //
 // Validation: name non-empty and shorter than CHAR_MAX_SIZE, area finite
-// and > 0, sigma_e finite and >= 0; else critical() + exit(1).
+// and > 0, sigma_e finite and >= 0; else fail_interactive.
 //
 // Parameters:
 //   surveyname - survey label (trimmed and lowercased before storing)
@@ -705,7 +705,7 @@ void init_survey(
 // cached tables.
 //
 // Validation: shear_nbin set and equal to the input size, finite
-// entries, else critical() + exit(1).
+// entries, else fail_interactive.
 //
 // Parameters:
 //   shear_m - per-bin multiplicative shear bias m_i (length shear_nbin)
@@ -746,7 +746,7 @@ void set_nuisance_shear_calib(const vector& shear_m)
 // spanning [Ntable.vt[RANGE_MIN], Ntable.vt[RANGE_MAX]].
 //
 // Validation: Ntheta > 0 and a finite range 0 < vtmin < vtmax, both set
-// by init_binning_real_space; else critical() + exit(1).
+// by init_binning_real_space; else fail_interactive.
 //
 // Parameters:
 //   (none)
@@ -802,7 +802,7 @@ vector compute_binning_real_space()
 // Validation:
 //   - PCs set; dv as long as the loaded layout (IP::get_ndata); PC
 //     column count >= size of Q; PC row count == size of dv; else
-//     critical() + exit(1);
+//     fail_interactive;
 //   - every entry of Q, dv and the PCs finite, else
 //     std::invalid_argument (a Python ValueError).
 //
@@ -895,7 +895,7 @@ int DataVectorLayout::size() const
 // Reserve the next contiguous slice: the block's offset is start =
 // size(), the current end of the layout.
 //
-// Validation: critical() + exit(1) when the size is negative or the total
+// Validation: fail_interactive when the size is negative or the total
 // would pass INT_MAX (count <= INT_MAX - start keeps the 64-bit count
 // inside int), the divisor is not finite and positive, the name repeats
 // an earlier block, or a forced zero lies outside [0, count).
@@ -956,7 +956,7 @@ void DataVectorLayout::append(
 }
 
 // The block with this name, by a linear search over the few blocks; a
-// missing name gives critical() + exit(1).
+// missing name goes to fail_interactive.
 const DataVectorBlock& DataVectorLayout::block(std::string_view name) const
 {
   for (const DataVectorBlock& entry : this->blocks) {
@@ -1043,7 +1043,7 @@ int IP::get_ndata_sqzd() const
 //     shear_band_limit, init_name, every block field, bin_pairs);
 //   - kept_.empty(): a mask must be loaded.
 //
-// Any difference: critical() + exit(1), asking to rerun current.init_name.
+// Any difference: fail_interactive, asking to rerun current.init_name.
 //
 // Parameters:
 //   current - the layout the caller is about to fill or compare
@@ -1085,12 +1085,12 @@ vector IP::prediction(const DataVectorLayout& current) const
 // Load one measurement for a layout: mask, data vector and covariance.
 //
 // Steps:
-//   1. reset, then store the layout; an empty layout gives critical() +
-//      exit(1);
+//   1. reset, then store the layout; an empty layout goes to
+//      fail_interactive;
 //   2. record the binning the files belong to: ntheta_ and theta_range_
 //      (Ntable.Ntheta, Ntable.vt) in real space, and band_centers_
-//      (like.ell) when the layout uses band centers (unset bands give
-//      critical() + exit(1));
+//      (like.ell) when the layout uses band centers (unset bands go to
+//      fail_interactive);
 //   3. set_mask, set_data and set_inv_cov read the three files.
 //
 // All or nothing: when a reader throws (for example read_table on an
@@ -1155,7 +1155,7 @@ void IP::set(
 // Only column 1 supplies the flags. Column 0 (by convention the row
 // index) is not validated.
 //
-// Validation: critical() + exit(1) when the row count differs from the
+// Validation: fail_interactive when the row count differs from the
 // layout, the file has fewer than 2 columns, a flag is not exactly 0 or
 // 1, or no row survives.
 // ---------------------------------------------------------------------------
@@ -1210,8 +1210,8 @@ void IP::set_mask(const std::string& filename)
 
 // Step 2 of set: read the data file (column 1, one row per layout row)
 // and store value * mask, so masked rows hold 0. Validation: the row count
-// of the mask, at least 2 columns and finite values, else critical() +
-// exit(1).
+// of the mask, at least 2 columns and finite values, else
+// fail_interactive.
 void IP::set_data(const std::string& filename)
 {
   const matrix table = read_table(filename);
@@ -1231,7 +1231,7 @@ void IP::set_data(const std::string& filename)
 }
 
 // The mask (0 or 1) of one full-layout row; an index outside
-// [0, get_ndata()) gives critical() + exit(1).
+// [0, get_ndata()) goes to fail_interactive.
 int IP::get_mask(int index) const
 {
   if (0 > index || index >= this->get_ndata()) [[unlikely]] {
@@ -1345,7 +1345,7 @@ static bool is_npy_file(const std::string& file_name)
 //     trailing comma makes a one-element Python tuple; (3955078) would be a
 //     plain integer.
 //
-// Validation, each failure critical() + exit(1):
+// Validation, each failure goes to fail_interactive:
 //   - a big-endian host;
 //   - a file that cannot be opened, or that ends inside the lead bytes or
 //     the header;
@@ -1564,7 +1564,7 @@ static std::vector<double> read_npy_packed_upper_cov(
 // Only the diagonal sub-block of a probe may carry a covariance
 // correction. Cross-correlations retain the values measured in the file.
 //
-// Validation, each failure critical() + exit(1):
+// Validation, each failure goes to fail_interactive:
 //   - an unknown column count; an index that is not an integer in
 //     [0, ndata); a non-finite entry or sum;
 //   - a non-positive or non-finite variance on any row, masked or not,
@@ -1829,7 +1829,7 @@ void IP::set_inv_cov(const std::string& cov_filename)
 // summed over the retained rows only, with C^-1 the stored inverse of the
 // retained covariance block. check_layout runs first.
 //
-// Validation: critical() + exit(1) when the layout check fails, the input
+// Validation: fail_interactive when the layout check fails, the input
 // length differs from the full layout, or chi2 is negative or not finite.
 //
 // Parameters:
@@ -1856,7 +1856,7 @@ double IP::get_chi2(
 
 // Retained rows -> full length: input (get_ndata_sqzd entries, in file
 // order) goes to the retained rows, zeros elsewhere. A wrong input length
-// gives critical() + exit(1).
+// goes to fail_interactive.
 vector IP::expand_theory_data_vector_from_sqzd(const vector& input) const
 {
   if (this->kept_.n_elem != input.n_elem) {
@@ -1868,7 +1868,7 @@ vector IP::expand_theory_data_vector_from_sqzd(const vector& input) const
 }
 
 // Full length -> retained rows: the entries of input at the retained
-// rows, in file order. A wrong input length gives critical() + exit(1).
+// rows, in file order. A wrong input length goes to fail_interactive.
 vector IP::sqzd_theory_data_vector(const vector& input) const
 {
   if (this->mask_.n_elem != input.n_elem) {
@@ -1902,10 +1902,10 @@ vector IP::sqzd_theory_data_vector(const vector& input) const
 // also go into layout.bin_pairs, so a different pair selection of the
 // same size changes the layout.
 //
-// An enabled Fourier ss block needs like.lmax_shear > 0 (else critical()
-// + exit(1)) and records it in layout.shear_band_limit, so a different
-// shear cut also changes the layout. The mask drops all bands whose
-// centers reach or exceed this cut, matching fill_3x2pt_blocks.
+// An enabled Fourier ss block needs like.lmax_shear > 0 (else
+// fail_interactive) and records it in layout.shear_band_limit, so a
+// different shear cut also changes the layout. The mask drops all bands
+// whose centers reach or exceed this cut, matching fill_3x2pt_blocks.
 //
 // Parameters:
 //   layout - the layout to extend; the CMB and cluster interfaces append
@@ -2008,7 +2008,7 @@ DataVectorLayout layout_3x2pt(Space space)
 //
 // Validation: check_layout compares the whole layout, appended CMB or
 // cluster blocks included, with the loaded one; dv must have the layout's
-// length and space; else critical() + exit(1).
+// length and space; else fail_interactive.
 //
 // Returns:
 //   void
@@ -2171,7 +2171,7 @@ void fill_3x2pt_blocks(
 // as they are; the mask already removes them from chi2.
 //
 // Validation: check_layout on the whole layout and dv of the layout's
-// length, else critical() + exit(1).
+// length, else fail_interactive.
 //
 // Parameters:
 //   dv         - full-length data vector, modified in place
@@ -2308,7 +2308,7 @@ vector compute_3x2pt(Space space)
 // The factorizations and the SVD run on one thread (ScopedSerialAlgebra);
 // the predictions keep the full CosmoLike team.
 //
-// Validation: critical() + exit(1) when predict is null, no scenarios are
+// Validation: fail_interactive when predict is null, no scenarios are
 // set, there are no retained rows, or the Cholesky factor, its inverse
 // or the SVD fails.
 //
@@ -2378,8 +2378,8 @@ matrix compute_baryon_pcas(vector (*predict)())
     //
     // restore is a local object whose destructor does that work. C++
     // runs the destructor when this scope closes, after the last
-    // scenario or while an exception leaves the scope (RAII). A
-    // critical() + exit(1) ends the process and skips it.
+    // scenario or while an exception leaves the scope (RAII). A process
+    // exit (fail_interactive in a survey module, log_fatal in C) skips it.
     struct RestoreMatterPower {
       ~RestoreMatterPower() {
         reset_bary_struct();
@@ -2458,8 +2458,8 @@ PointMass& PointMass::get_instance()
 // amplitude B_zl in units of 10^13 Msun/h, and the returned gamma_t
 // is dimensionless.
 //
-// Validation, each failure critical() + exit(1): a point mass stored for
-// lens bin zl; zs in [0, shear_nbin); theta finite and > 0; a finite,
+// Validation, each failure goes to fail_interactive: a point mass stored
+// for lens bin zl; zs in [0, shear_nbin); theta finite and > 0; a finite,
 // positive lens distance chi_l.
 //
 // Returns:

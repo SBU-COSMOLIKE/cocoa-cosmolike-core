@@ -116,8 +116,8 @@ void IPCMB::update_cache(const uint64_t random)
 // ---------------------------------------------------------------------------
 // Set the beam FWHM of the kappa map, in rad (cmb.fwhm).
 //
-// Validation: finite and >= 0, else critical() + exit(1). A zero width
-// is valid: B_l = 1 at every multipole (no smoothing).
+// Validation: finite and >= 0, else fail_interactive. A zero width is
+// valid: B_l = 1 at every multipole (no smoothing).
 // ---------------------------------------------------------------------------
 void IPCMB::set_wxk_beam_size(const double fwhm)
 {
@@ -134,7 +134,7 @@ void IPCMB::set_wxk_beam_size(const double fwhm)
 // Set the multipole range [lmin, lmax] of the w_xk sums (cmb.lk_wxk);
 // beam_cmb is 0 outside it.
 //
-// Validation: 0 <= lmin <= lmax, else critical() + exit(1). lmin = 0 is
+// Validation: 0 <= lmin <= lmax, else fail_interactive. lmin = 0 is
 // valid because the beam and the pixel window both cover the monopole.
 // ---------------------------------------------------------------------------
 void IPCMB::set_wxk_lminmax(
@@ -153,7 +153,8 @@ void IPCMB::set_wxk_lminmax(
 }
 
 // Store the Hartlap factor of the kkkk covariance block. A factor that is
-// not finite and > 0 aborts (init_cmb_auto_bandpower checks it too).
+// not finite and > 0 goes to fail_interactive (init_cmb_auto_bandpower
+// checks it too).
 void IPCMB::set_alpha_Hartlap_cov_kkkk(const double alpha)
 {
   if (!(0.0 < alpha) || !std::isfinite(alpha)) {
@@ -166,7 +167,7 @@ void IPCMB::set_alpha_Hartlap_cov_kkkk(const double alpha)
 }
 
 // ---------------------------------------------------------------------------
-// Band weight of band ci at multipole lmin + cj. critical() + exit(1)
+// Band weight of band ci at multipole lmin + cj. Calls fail_interactive
 // when no matrix is loaded or when (ci, cj) is outside
 // [0, nbp_kk) x [0, lmax - lmin + 1).
 // ---------------------------------------------------------------------------
@@ -193,7 +194,7 @@ double IPCMB::get_kk_binning_matrix(
   return this->params_->binning_matrix_kk[ci][cj];
 }
 
-// Theory offset of band ci. critical() + exit(1) when no offsets are
+// Theory offset of band ci. Calls fail_interactive when no offsets are
 // loaded or when ci is outside [0, nbp_kk).
 double IPCMB::get_kk_theory_offset(const int ci) const
 {
@@ -208,7 +209,8 @@ double IPCMB::get_kk_theory_offset(const int ci) const
   return this->params_->theory_offset_kk[ci];
 }
 
-// The Hartlap factor; critical() + exit(1) when not set (no bands loaded).
+// The Hartlap factor; calls fail_interactive when not set (no bands
+// loaded).
 double IPCMB::get_alpha_Hartlap_cov_kkkk() const
 {
   static constexpr std::string_view fn = "IPCMB::get_alpha_Hartlap_cov_kkkk"sv;
@@ -251,7 +253,7 @@ int IPCMB::get_lmax_kk_bandpower() const
 // healpixwin_filename; the column rule is in
 // IPCMB::set_wxk_healpix_window below).
 //
-// Validation, each failure critical() + exit(1):
+// Validation, each failure goes to fail_interactive:
 // - the window file (checks in IPCMB::set_wxk_healpix_window)
 // - the window has a row for every multipole up to and including lmax
 // - fwhm finite and >= 0; 0 is valid (no smoothing)
@@ -324,7 +326,7 @@ void init_cmb_cross_correlation (
 // alpha when kk has no cross-covariance with the other probes.
 //
 // Failure handling:
-// - alpha must be finite and > 0, else critical() + exit(1)
+// - alpha must be finite and > 0, else fail_interactive
 // - an exception during the load (read_table throws on an unparsable
 //   first row) invalidates the kk bands alone
 //   (IPCMB::invalidate_kk_bandpower) and is rethrown; the w_xk cross
@@ -436,7 +438,7 @@ void append_cmb_blocks(
 // - gk, ks: w_gk_tomo / w_ks_tomo (Limber) at entry offset + Ntheta*nz
 //   + i, for lens or source bin nz and angular bin i. Only these two
 //   need angular bins: Space::real and Ntable.Ntheta > 0, else
-//   critical() + exit(1).
+//   fail_interactive.
 //
 // - kk, unbinned: C_kk at like.ell[i], from the direct quadrature
 //   C_kk_limber_nointerp for l <= Ntable.LMIN_tab and from the table
@@ -445,7 +447,7 @@ void append_cmb_blocks(
 //   C_kk(l) times the band weight, in increasing l, minus the band's
 //   theory offset. The function zeroes each unmasked kk entry before
 //   accumulating its band sum into dv.
-// - kk after a failed band load: critical() + exit(1) (reload first).
+// - kk after a failed band load: fail_interactive (reload first).
 // ---------------------------------------------------------------------------
 void fill_cmb_blocks(
     vector& dv,                     // full theory data vector, written in place
@@ -573,7 +575,7 @@ void fill_cmb_blocks(
 //
 // An enabled ks block requires stride > 0, 0 < shear_nbin <=
 // MAX_SIZE_ARRAYS and exactly stride x shear_nbin entries, else
-// critical() + exit(1).
+// fail_interactive.
 // ---------------------------------------------------------------------------
 void calibrate_cmb_blocks(
     vector& dv,                    // full theory data vector, written in place
@@ -632,8 +634,8 @@ void calibrate_cmb_blocks(
 // so keep the window in the second column.
 //
 // Validation: at least 2 columns, between 1 and INT_MAX rows and a
-// finite second column, else critical() + exit(1). A new window
-// replaces the old one.
+// finite second column, else fail_interactive. A new window replaces
+// the old one.
 //
 // Parameters:
 //   healpixwin_filename - table whose second column is the window
@@ -671,7 +673,7 @@ void IPCMB::set_wxk_healpix_window(std::string healpixwin_filename) {
 // ---------------------------------------------------------------------------
 // Load the kk bandpower binning matrix, nbins x (lmax - lmin + 1), into
 // cmb.binning_matrix_kk. Requires set_kk_binning_bandpower first (sizes
-// and the bandpower flag), else critical() + exit(1). Sets
+// and the bandpower flag), else fail_interactive. Sets
 // is_kk_binning_matrix_set_.
 //
 // Column j weights multipole lmin + j, so the matrix needs exactly
@@ -724,10 +726,10 @@ void IPCMB::set_kk_binning_mat(std::string binned_matrix_filename)
 // ---------------------------------------------------------------------------
 // Load the per-band kk theory offsets (column 0 of the file), or zeros
 // when the filename is empty. Requires set_kk_binning_bandpower first,
-// else critical() + exit(1). Sets is_kk_offset_set_.
+// else fail_interactive. Sets is_kk_offset_set_.
 //
-// Validation: at least nbins rows and a finite column 0, else critical()
-// + exit(1), before the stored offsets change.
+// Validation: at least nbins rows and a finite column 0, else
+// fail_interactive, before the stored offsets change.
 //
 // Parameters:
 //   theory_offset_filename - column-0 offsets file; "" installs zeros
@@ -744,7 +746,7 @@ void IPCMB::set_kk_theory_offset(std::string theory_offset_filename)
   }
   const int nbp = this->get_nbins_kk_bandpower();
   // Read and check the file before the stored offsets are released: a
-  // failed read aborts with the previous offsets unchanged.
+  // failed read leaves the previous offsets unchanged.
   matrix table;
   if (!theory_offset_filename.empty()) {
     table = read_table(theory_offset_filename);
@@ -785,7 +787,7 @@ void IPCMB::set_kk_theory_offset(std::string theory_offset_filename)
 // binning matrix, the theory offsets and the Hartlap factor of any
 // earlier declaration: each must be set again for the new bands.
 //
-// Validation: nb > 0, lmin > 0 and lmax >= lmin, else critical() + exit(1).
+// Validation: nb > 0, lmin > 0 and lmax >= lmin, else fail_interactive.
 //
 // Parameters:
 //   nb   - number of kk band powers (cmb.nbp_kk)

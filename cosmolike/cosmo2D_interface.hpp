@@ -43,8 +43,10 @@ void init_adopt_limber_ss(const int adopt_limber_ss);
 
 // include_RSD_GG (structs.h): 1 = the redshift-space distortion term in
 // galaxy clustering, autos and cross pairs (default); 0 = without it.
-// Galaxy-shear RSD stays off either way. Ends the process for any other
-// value, or for 0 while the nonlinear Kaiser rows are on.
+// Galaxy-shear RSD stays off either way. Any other value, or 0 while the
+// nonlinear Kaiser rows are on, goes to fail_interactive
+// (interactive_failure.hpp): the pip module raises ValueError, and a
+// survey module logs the message and exits with status 1.
 void init_include_RSD_GG(const int include_RSD_GG);
 
 // Check the total node count before any probe stores its new multiplier.

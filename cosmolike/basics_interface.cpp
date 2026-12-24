@@ -182,11 +182,12 @@ static double parse_double_or_throw(
 //   3. Tokenize the first line to fix the column count, then parse the
 //      remaining lines in parallel with parse_double_or_throw.
 //
-// Validation / error behavior: critical() + exit(1) when the file cannot be
-// opened, is empty, or a row disagrees with the first-row column count;
-// parse_double_or_throw throws std::runtime_error on unparsable or
-// overflowing tokens (underflow to subnormal/zero is accepted). Parsing
-// errors are captured per row and rethrown after the parallel region.
+// Validation / error behavior: fail_interactive when the file cannot be
+// opened or read, is empty, has no data rows, or a row disagrees with the
+// first-row column count; parse_double_or_throw throws std::runtime_error
+// on unparsable or overflowing tokens (underflow to subnormal/zero is
+// accepted). Parsing errors are captured per row and rethrown after the
+// parallel region.
 //
 // Parameters:
 //   file_name - path of the ASCII table
@@ -319,7 +320,7 @@ arma::Mat<double> read_table(const std::string& file_name)
   }
 
   // Report the first failing row, in row order, after the parallel
-  // region: an irregular row stops the program, a parse error is
+  // region: an irregular row goes to fail_interactive, a parse error is
   // rethrown to the caller.
   for (size_t i = 1; i < lines.size(); i++) {
     if (bad_width[i]) {

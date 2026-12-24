@@ -84,7 +84,7 @@ namespace cosmolike_interface
 // ---------------------------------------------------------------------------
 //
 // Each evaluator checks its inputs in place, before its first engine call
-// (a failed check aborts: spdlog::critical + exit):
+// ("rejected" below: a call of fail_interactive, interactive_failure.hpp):
 //
 //   cluster and richness  set by set_cluster_zdist and
 //   bins                  init_cluster_richness_bins; the wrappers size
@@ -118,7 +118,7 @@ namespace cosmolike_interface
 //   fname - name of the calling wrapper, for the message
 //
 // Returns:
-//   nothing; an unset cluster sample aborts (spdlog::critical + exit)
+//   nothing; an unset cluster sample is rejected
 // ---------------------------------------------------------------------------
 static void warmup_cluster_state(std::string_view fname)
 {
@@ -344,7 +344,7 @@ py::array_t<double,py::array::f_style> w_gammat_cluster_tomo_cpp()
 // The last row of T is zero, so with the Y transform the last angular
 // bin is identically zero (the interface always masks it). The matrix
 // needs at least five angular bins (compute_cluster_ytransform_matrix
-// aborts below that).
+// rejects fewer through fail_interactive).
 //
 // Parameters:
 //   none (reads the state of w_gammat_cluster_tomo_cpp,
@@ -419,7 +419,7 @@ py::array_t<double,py::array::f_style> w_sigma_cluster_tomo_cpp()
 // Parameters:
 //   limber - 1 = Limber at every multipole; 0 = non-Limber below
 //            LMAX_NOLIMBER (the engine's RSD rows); any other value
-//            aborts here (spdlog::critical + exit)
+//            is rejected here
 //
 // Returns:
 //   numpy array (Ntheta, richness_nbin, richness_nbin, zdist_nbin):
@@ -476,7 +476,7 @@ py::array_t<double,py::array::f_style> w_cc_tomo_cpp(
 // Parameters:
 //   limber - 1 = Limber at every multipole; 0 = non-Limber below
 //            LMAX_NOLIMBER (the engine's RSD rows); any other value
-//            aborts here (spdlog::critical + exit)
+//            is rejected here
 //
 // Returns:
 //   numpy array (Ntheta, richness_nbin, zdist_nbin, clustering_nbin):
@@ -632,8 +632,7 @@ static arma::field<arma::Cube<double>> C_cs_tomo_limber_cubes(
 //
 // Parameters:
 //   l - multipole values (need not be integers); an empty array, or a
-//       value that is not finite and positive, aborts
-//       (spdlog::critical + exit)
+//       value that is not finite and positive, is rejected
 //
 // Returns:
 //   numpy array (nell, richness_nbin, zdist_nbin, shear_nbin): rows =
@@ -663,10 +662,9 @@ py::array_t<double,py::array::f_style> C_cs_tomo_limber_cpp(
 //
 // Parameters:
 //   l  - multipole
-//   nl - richness bin; outside [0, richness_nbin) aborts
-//        (spdlog::critical + exit)
-//   ni - cluster redshift bin; outside [0, zdist_nbin) aborts
-//   ns - source redshift bin; outside [0, shear_nbin) aborts
+//   nl - richness bin; outside [0, richness_nbin) is rejected
+//   ni - cluster redshift bin; outside [0, zdist_nbin) is rejected
+//   ns - source redshift bin; outside [0, shear_nbin) is rejected
 //
 // Returns:
 //   C_l^cs of the (nl, ni, ns) entry
@@ -772,8 +770,7 @@ static arma::field<arma::Cube<double>> C_cc_tomo_limber_cubes(
 //
 // Parameters:
 //   l - multipole values (need not be integers); an empty array, or a
-//       value that is not finite and positive, aborts
-//       (spdlog::critical + exit)
+//       value that is not finite and positive, is rejected
 //
 // Returns:
 //   numpy array (nell, richness_nbin, richness_nbin, zdist_nbin): rows
@@ -803,10 +800,9 @@ py::array_t<double,py::array::f_style> C_cc_tomo_limber_cpp(
 //
 // Parameters:
 //   l   - multipole
-//   nl1 - first richness bin; outside [0, richness_nbin) aborts
-//         (spdlog::critical + exit)
+//   nl1 - first richness bin; outside [0, richness_nbin) is rejected
 //   nl2 - second richness bin; same validation as nl1
-//   ni  - cluster redshift bin; outside [0, zdist_nbin) aborts
+//   ni  - cluster redshift bin; outside [0, zdist_nbin) is rejected
 //
 // Returns:
 //   C_l^cc of the (nl1, nl2, ni) entry
@@ -912,8 +908,7 @@ static arma::field<arma::Cube<double>> C_cg_tomo_limber_cubes(
 //
 // Parameters:
 //   l - multipole values (need not be integers); an empty array, or a
-//       value that is not finite and positive, aborts
-//       (spdlog::critical + exit)
+//       value that is not finite and positive, is rejected
 //
 // Returns:
 //   numpy array (nell, richness_nbin, zdist_nbin, clustering_nbin):
@@ -944,10 +939,9 @@ py::array_t<double,py::array::f_style> C_cg_tomo_limber_cpp(
 //
 // Parameters:
 //   l  - multipole
-//   nl - richness bin; outside [0, richness_nbin) aborts
-//        (spdlog::critical + exit)
-//   ni - cluster redshift bin; outside [0, zdist_nbin) aborts
-//   ng - lens redshift bin; outside [0, clustering_nbin) aborts
+//   nl - richness bin; outside [0, richness_nbin) is rejected
+//   ni - cluster redshift bin; outside [0, zdist_nbin) is rejected
+//   ng - lens redshift bin; outside [0, clustering_nbin) is rejected
 //
 // Returns:
 //   C_l^cg of the (nl, ni, ng) entry; 0 for a (ni, ng) outside the

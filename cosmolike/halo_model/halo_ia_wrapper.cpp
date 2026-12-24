@@ -57,8 +57,9 @@ namespace cosmolike_interface
 // node), later calls are lookups.
 //
 // Input checks: every wrapper refuses a scale factor outside (0, 1] and a
-// wavenumber that is not finite and positive before the readers run. The
-// readers range-check a themselves and return 0 outside their table
+// wavenumber that is not finite and positive before the readers run
+// ("rejected" below: a call of fail_interactive, interactive_failure.hpp).
+// The readers range-check a themselves and return 0 outside their table
 // limits, so a mistaken input (a redshift instead of a scale factor, or
 // a = 0) would otherwise come back as a silent 0.
 // ---------------------------------------------------------------------------
@@ -75,7 +76,7 @@ namespace cosmolike_interface
 // nodes in a over the source range, read by linear interpolation.
 //
 // Parameters:
-//   a - scale factor; outside (0, 1] aborts (spdlog::critical + exit)
+//   a - scale factor; outside (0, 1] is rejected
 //
 // Returns:
 //   f_rc(a), dimensionless, in [0, 1]; 0 outside the source a range
@@ -99,7 +100,7 @@ double ia_f_red_central_cpp(
 //
 // Parameters:
 //   k - wavenumber in (c/H0)^-1; a k that is not finite and positive
-//       aborts (spdlog::critical + exit)
+//       is rejected
 //
 // Returns:
 //   f_2h(k), dimensionless, in (0, 1]
@@ -119,7 +120,7 @@ double ia_window_2h_cpp(
 //
 // Parameters:
 //   k - wavenumbers in (c/H0)^-1; an empty array, or any k(i) that is
-//       not finite and positive, aborts
+//       not finite and positive, is rejected
 //
 // Returns:
 //   arma::Col of f_2h(k(i)), dimensionless, same length and order as k
@@ -153,8 +154,8 @@ arma::Col<double> ia_window_2h_cpp(
 //
 // Parameters:
 //   k - wavenumber in (c/H0)^-1; a k that is not finite and positive
-//       aborts (spdlog::critical + exit)
-//   a - scale factor; outside (0, 1] aborts
+//       is rejected
+//   a - scale factor; outside (0, 1] is rejected
 //
 // Returns:
 //   P_dI^1h(k, a) in (c/H0)^3, signed; 0 outside the source a range or
@@ -180,8 +181,8 @@ double ia_p1h_dI_cpp(
 //
 // Parameters:
 //   k - wavenumbers in (c/H0)^-1; an empty array, or any k(i) that is
-//       not finite and positive, aborts
-//   a - scale factor; outside (0, 1] aborts
+//       not finite and positive, is rejected
+//   a - scale factor; outside (0, 1] is rejected
 //
 // Returns:
 //   arma::Col of P_dI^1h(k(i), a) in (c/H0)^3, same length and order as k
@@ -220,8 +221,8 @@ arma::Col<double> ia_p1h_dI_cpp(
 //
 // Parameters:
 //   k - wavenumber in (c/H0)^-1; a k that is not finite and positive
-//       aborts (spdlog::critical + exit)
-//   a - scale factor; outside (0, 1] aborts
+//       is rejected
+//   a - scale factor; outside (0, 1] is rejected
 //
 // Returns:
 //   P_II^1h(k, a) in (c/H0)^3, >= 0; 0 outside the source a range or for
@@ -247,8 +248,8 @@ double ia_p1h_II_cpp(
 //
 // Parameters:
 //   k - wavenumbers in (c/H0)^-1; an empty array, or any k(i) that is
-//       not finite and positive, aborts
-//   a - scale factor; outside (0, 1] aborts
+//       not finite and positive, is rejected
+//   a - scale factor; outside (0, 1] is rejected
 //
 // Returns:
 //   arma::Col of P_II^1h(k(i), a) in (c/H0)^3, same length and order as k
@@ -309,8 +310,8 @@ arma::Col<double> ia_p1h_II_cpp(
 //                             entries, |a_1h| >= 0.3, a red-fraction
 //                             width <= 0, z_pivot <= -1, an IA
 //                             sigma_lgM <= 0, an IA lg M_min outside
-//                             [10, 16] or an IA f_c < 0 abort
-//                             (spdlog::critical + exit)
+//                             [10, 16] or an IA f_c < 0 are
+//                             rejected
 //
 // Returns:
 //   void

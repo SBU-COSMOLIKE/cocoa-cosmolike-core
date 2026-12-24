@@ -23,7 +23,7 @@ namespace cosmolike_interface
 // redraws Ntable.random, so every Ntable-keyed table rebuilds.
 //
 // Parameters:
-//   halo_ia_lmax - 2, 4 or 6 (anything else: critical() + exit(1))
+//   halo_ia_lmax - 2, 4 or 6 (anything else: fail_interactive)
 //
 // Returns:
 //   void
@@ -55,7 +55,7 @@ void init_ntable_halo_ia_lmax(const int halo_ia_lmax) {
 // so the tables rebuild once.
 //
 // Validation: accuracy_boost finite and > 0, and every new size in
-// [4, INT_MAX] (checked_grid_nodes); else critical() + exit(1).
+// [4, INT_MAX] (checked_grid_nodes); else fail_interactive.
 //
 // Parameters:
 //   accuracy_boost - finite, positive scale factor of the grid sizes

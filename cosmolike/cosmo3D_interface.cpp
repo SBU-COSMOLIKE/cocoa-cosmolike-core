@@ -139,7 +139,7 @@ void init_cosmo_runmode(const bool is_linear)
 // It then bumps cosmology.random so every table keyed on the cosmology
 // rebuilds. Unchanged inputs leave the cache key alone.
 //
-// Validation, each failure critical() + exit(1): every input finite;
+// Validation, each failure goes to fail_interactive: every input finite;
 // hubble > 0, Omega_m > 0, Omega_b >= 0, omega_nu_h2 >= 0 and
 // Omega_nu < Omega_m.
 //
@@ -221,8 +221,8 @@ void set_cosmological_parameters(
 // (set_chi_bucket_index), and bumps cosmology.random. Unchanged input
 // leaves the cache key alone.
 //
-// Validation: equal input sizes and at least 5 points, else critical() +
-// exit(1). Reject nonfinite values before comparing with the cache.
+// Validation: equal input sizes and at least 5 points, else
+// fail_interactive. Reject nonfinite values before comparing with the cache.
 //
 // io_z and io_chi are std::span views (C++20) of the caller's arrays: a
 // pointer and a length, read during the call and never stored.
@@ -312,9 +312,9 @@ void set_distances(
 // bumps cosmology.random. Unchanged input with a finite rate row leaves
 // the cache key alone.
 //
-// Validation, each failure critical() + exit(1): equal input sizes; at
-// least five nodes (the stencil's width); every z and G finite and every
-// G > 0, checked before the change detection.
+// Validation, each failure goes to fail_interactive: equal input sizes;
+// at least five nodes (the stencil's width); every z and G finite and
+// every G > 0, checked before the change detection.
 //
 // Parameters:
 //   io_z - redshift grid
@@ -472,12 +472,12 @@ void set_growth(
 // set_linear_power_spectrum_cb then installs again. Unchanged input
 // leaves the cache key and the P_cb table alone.
 //
-// The log10k axis must be one uniform segment (critical() otherwise) and
-// the z axis may be piecewise uniform; p_lin uses the stored metadata for
-// direct indexing.
+// The log10k axis must be one uniform segment (else fail_interactive),
+// and the z axis may be piecewise uniform; p_lin uses the stored
+// metadata for direct indexing.
 //
-// Validation, each failure critical() + exit(1): both axes nonempty and
-// shorter than INT_MAX; io_lnP size equal to nk * nz (the product
+// Validation, each failure goes to fail_interactive: both axes nonempty
+// and shorter than INT_MAX; io_lnP size equal to nk * nz (the product
 // checked for size_t overflow first); every axis node and value finite.
 //
 // Parameters:
@@ -600,8 +600,8 @@ void set_linear_power_spectrum(
 // An empty io_lnP removes the table: it frees an installed P_cb table
 // and bumps cosmology.random, or does nothing when none is installed.
 //
-// Validation, each failure critical() + exit(1): the axis sizes and the
-// finite values of set_linear_power_spectrum; io_lnP size = nk * nz;
+// Validation, each failure goes to fail_interactive: the axis sizes and
+// the finite values of set_linear_power_spectrum; io_lnP size = nk * nz;
 // lnPL installed with nk = io_log10k size and nz = io_z size; each axis
 // node equal to lnPL's (fdiff).
 //
@@ -700,7 +700,7 @@ void set_linear_power_spectrum_cb(
 //
 // Validation: the checks of set_linear_power_spectrum (nonempty axes
 // shorter than INT_MAX, io_lnP size = nk * nz, finite nodes and values),
-// else critical() + exit(1).
+// else fail_interactive.
 //
 // Parameters:
 //   io_log10k - log10 k grid, k in h/Mpc
@@ -811,7 +811,7 @@ void set_non_linear_power_spectrum(
 // repeated boosts never compound.
 //
 // Validation: accuracy_boost finite and > 0, and every new size in
-// [4, INT_MAX]; else critical() + exit(1).
+// [4, INT_MAX]; else fail_interactive.
 //
 // Cache invalidation:
 // none here. The project's init_accuracy_boost binding updates

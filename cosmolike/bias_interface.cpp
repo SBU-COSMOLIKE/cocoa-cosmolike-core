@@ -51,7 +51,8 @@ namespace cosmolike_interface
 // consumer (C_gg, C_gs, w, gamma_t) keys on, so it takes effect on the
 // next data vector.
 //
-// Validation: the value must be 0 or 1, else critical() + exit(1).
+// Validation: the value must be 0 or 1, and 1 needs use_lowrank_DD_GG = 0
+// and use_nonlinear_kaiser_GG = 0; else fail_interactive.
 //
 // Parameters:
 //   include_HOD_GX - 0 = perturbative galaxy bias, 1 = HOD galaxy power
@@ -114,7 +115,9 @@ static double tidal_amplitude(int model, double b1)
 // inside the int range before the conversion to int.
 //
 // Validation: input size <= 6; each code finite, integral
-// and between 0 and the last model of its row; else critical() + exit(1).
+// and between 0 and the last model of its row; b1 code 4 (B1_POWER_LAW)
+// refused with exactly one lens bin (check_bias_lens_count); else
+// fail_interactive.
 //
 // Parameters:
 //   bias_z_evol_model - evolution-model code per bias slot (layout in the
@@ -186,7 +189,7 @@ void init_bias(vector bias_z_evol_model)
 // changed (fdiff); unchanged input leaves the key alone.
 //
 // Validation: clustering_nbin set and equal to the input size, finite
-// entries, else critical() + exit(1).
+// entries, else fail_interactive.
 //
 // Parameters:
 //   B1 - per-bin linear bias b1 (length clustering_nbin)
@@ -256,7 +259,8 @@ const char* derived_tidal_bias_error(const vector& B2)
 // free tidal bias permit different later changes of the b1 law.
 //
 // Validation: clustering_nbin set, both inputs of that size, finite
-// entries, else critical() + exit(1).
+// entries; with the one-loop terms on, b1 codes 3 and 4 need bs2 code 1
+// (derived_tidal_bias_error); else fail_interactive.
 //
 // ---------------------------------------------------------------------------
 static void validate_set_nuisance_nonlinear_bias(
@@ -340,7 +344,7 @@ void set_nuisance_nonlinear_bias(
 // changed (fdiff); unchanged input leaves the key alone.
 //
 // Validation: clustering_nbin set and equal to the input size, finite
-// entries, else critical() + exit(1).
+// entries, else fail_interactive.
 //
 // Parameters:
 //   B_MAG - per-bin magnification-bias amplitude (length clustering_nbin)
@@ -398,7 +402,7 @@ void set_nuisance_magnification_bias(const vector& B_MAG)
 // changed (fdiff); unchanged input leaves the key alone.
 //
 // Validation: clustering_nbin set, both inputs of that size, finite
-// entries, else critical() + exit(1).
+// entries, else fail_interactive.
 //
 // ---------------------------------------------------------------------------
 static void validate_set_nuisance_nonlocal_bias(
@@ -496,7 +500,8 @@ void set_nuisance_bias_fastpt(
 // law.
 //
 // Validation: clustering_nbin set, both inputs of that size, finite
-// entries, a per-bin tidal model, and no bs2 without b2, else exit(1).
+// entries, a per-bin tidal model, and no bs2 without b2, else
+// fail_interactive.
 //
 // ---------------------------------------------------------------------------
 static void validate_set_nuisance_nonlinear_bias_tidal(
@@ -628,7 +633,7 @@ void set_nuisance_bias_fastpt_tidal(
 // unchanged input leaves the key alone.
 //
 // Validation: clustering_nbin set, the input of that size, finite
-// entries, else critical() + exit(1).
+// entries, else fail_interactive.
 //
 // Parameters:
 //   A2 - per-bin alpha_2 in h^-2 Mpc^2 (length clustering_nbin)
@@ -683,7 +688,7 @@ void set_nuisance_bias_alpha2(const vector& A2)
 // unchanged input leaves the key alone.
 //
 // Validation: clustering_nbin set, the input of that size, finite
-// entries, else critical() + exit(1).
+// entries, else fail_interactive.
 //
 // Parameters:
 //   ASEL - per-bin A_sel (length clustering_nbin)

@@ -34,10 +34,14 @@
 //                     call in a serial loop over the arrays and over
 //                     every bin, returned as arma::Mat or arma::Cube
 //                     with the axes in the C argument order
-//   bad input       = spdlog::critical + exit(1), the same way the C
-//                     code itself fails (it validates the bins; the
-//                     array overloads validate what would otherwise
-//                     take log(0) or size an array with zero bins)
+//   bad input       = rejected through fail_interactive
+//                     (interactive_failure.hpp): a survey module logs
+//                     the message and exits with status 1, and the pip
+//                     module raises a Python ValueError. The C code
+//                     validates the bins itself and ends the process in
+//                     both builds; the array overloads validate what
+//                     would otherwise take log(0) or size an array with
+//                     zero bins
 //
 // The Python bindings copy inputs into private Armadillo arrays. CARMA
 // exports a matrix or cube with its original axes (rows, columns, slices).
@@ -50,7 +54,7 @@ namespace cosmolike_interface
 // INPUT CHECKS
 //
 // Each wrapper checks its inputs in place, before its first C call (a
-// failed check aborts: spdlog::critical + exit):
+// failed check is rejected, as above):
 //
 //   richness bins  set; the array overloads size their output with
 //                  cluster.richness_nbin before any C function (and its
@@ -137,8 +141,8 @@ double prob_richness_bin_given_m_cpp(
 //
 // Parameters:
 //   lnM - natural logs of the halo masses in M_sun/h; an empty or
-//         non-finite array aborts (spdlog::critical + exit)
-//   z   - redshifts; an empty or non-finite array aborts
+//         non-finite array is rejected
+//   z   - redshifts; an empty or non-finite array is rejected
 //
 // Returns:
 //   arma::Cube (nlnM, nz, richness_nbin): entry (i, j, nl) =
@@ -247,8 +251,7 @@ double ncl_richness_cpp(
 // then halo_cluster.c ncl_richness in a serial loop.
 //
 // Parameters:
-//   a - scale factors; an empty or non-finite array aborts
-//       (spdlog::critical + exit)
+//   a - scale factors; an empty or non-finite array is rejected
 //
 // Returns:
 //   arma::Mat (na, richness_nbin): rows = scale factor, columns =
@@ -317,8 +320,7 @@ double bcl_richness_cpp(
 // then halo_cluster.c bcl_richness in a serial loop.
 //
 // Parameters:
-//   a - scale factors; an empty or non-finite array aborts
-//       (spdlog::critical + exit)
+//   a - scale factors; an empty or non-finite array is rejected
 //
 // Returns:
 //   arma::Mat (na, richness_nbin): rows = scale factor, columns =
@@ -402,8 +404,8 @@ double pcm_1h_richness_cpp(
 //
 // Parameters:
 //   k - wavenumbers in (c/H0)^-1; an empty or non-finite array, or any
-//       k(i) <= 0, aborts (spdlog::critical + exit)
-//   a - scale factors; an empty or non-finite array aborts
+//       k(i) <= 0, is rejected
+//   a - scale factors; an empty or non-finite array is rejected
 //
 // Returns:
 //   arma::Cube (nk, na, richness_nbin): entry (i, j, nl) =
@@ -521,8 +523,7 @@ double phi_cluster_cpp(
 // redshift_spline_cluster.c phi_cluster in a serial loop.
 //
 // Parameters:
-//   z - true redshifts; an empty or non-finite array aborts
-//       (spdlog::critical + exit)
+//   z - true redshifts; an empty or non-finite array is rejected
 //
 // Returns:
 //   arma::Mat (nz, zdist_nbin): rows = redshift, columns = cluster
@@ -594,8 +595,7 @@ double nz_cluster_cpp(
 // warm-up, then redshift_spline_cluster.c nz_cluster in a serial loop.
 //
 // Parameters:
-//   z - true redshifts; an empty or non-finite array aborts
-//       (spdlog::critical + exit)
+//   z - true redshifts; an empty or non-finite array is rejected
 //
 // Returns:
 //   arma::Cube (nz, zdist_nbin, richness_nbin): entry (i, ni, nl) =
@@ -680,7 +680,7 @@ double g_cluster_cpp(
 //
 // Parameters:
 //   a - scale factors, 0 < a <= 1 (the C function aborts otherwise); an
-//       empty or non-finite array aborts (spdlog::critical + exit)
+//       empty or non-finite array is rejected
 //
 // Returns:
 //   arma::Cube (na, zdist_nbin, richness_nbin): entry (i, ni, nl) =
@@ -733,7 +733,8 @@ arma::Cube<double> g_cluster_cpp(
 // it) after cluster_warmup on the calling thread.
 //
 // Parameters:
-//   a  - scale factor, 0 < a < 1 (the C function aborts otherwise)
+//   a  - scale factor, 0 < a < 1; rejected here otherwise, before the
+//        C function (which aborts) runs
 //   ni - cluster redshift bin (the C function aborts outside
 //        [0, zdist_nbin))
 //   nl - richness bin (validated by the C function; unused by the
@@ -766,7 +767,7 @@ double W_cluster_cpp(
 //
 // Parameters:
 //   a - scale factors, each inside (0, 1); an empty or non-finite array,
-//       or an entry outside (0, 1), aborts (spdlog::critical + exit)
+//       or an entry outside (0, 1), is rejected
 //
 // Returns:
 //   arma::Cube (na, zdist_nbin, richness_nbin): entry (i, ni, nl) =
@@ -828,7 +829,8 @@ arma::Cube<double> W_cluster_cpp(
 // it) after cluster_warmup on the calling thread.
 //
 // Parameters:
-//   a  - scale factor, 0 < a < 1 (the C function aborts otherwise)
+//   a  - scale factor, 0 < a < 1; rejected here otherwise, before the
+//        C function (which aborts) runs
 //   ni - cluster redshift bin (the C function aborts outside
 //        [0, zdist_nbin))
 //   nl - richness bin (validated by the C function; unused by the
@@ -860,7 +862,7 @@ double W_mag_cluster_cpp(
 //
 // Parameters:
 //   a - scale factors, each inside (0, 1); an empty or non-finite array,
-//       or an entry outside (0, 1), aborts (spdlog::critical + exit)
+//       or an entry outside (0, 1), is rejected
 //
 // Returns:
 //   arma::Cube (na, zdist_nbin, richness_nbin): entry (i, ni, nl) =

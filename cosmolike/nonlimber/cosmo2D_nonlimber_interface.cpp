@@ -45,7 +45,7 @@ namespace cosmolike_interface
 // does.
 //
 // Validation: m above 1024, or a node count outside [32, INT_MAX]
-// (checked_grid_nodes), gives critical() + exit(1).
+// (checked_grid_nodes), goes to fail_interactive.
 // ---------------------------------------------------------------------------
 static int compute_nl_nchi(const double acc_boost, const double nl_boost)
 {
@@ -100,7 +100,7 @@ static int compute_nl_nchi(const double acc_boost, const double nl_boost)
 // bumps Ntable.random.
 //
 // Validation: nonlimber_boost finite and > 0, and the grid it gives
-// accepted by set_nl_nchi; else critical() + exit(1).
+// accepted by set_nl_nchi; else fail_interactive.
 //
 // Parameters:
 //   nonlimber_boost - NL_Nchi multiplier on top of the accuracy boost (> 0)
@@ -139,7 +139,7 @@ void init_nonlimber_accuracy_boost(const double nonlimber_boost)
 // none here; the project binding draws a new Ntable.random after
 // every apply_*_accuracy_boost step.
 //
-// Validation: accuracy_boost finite and > 0, else critical() + exit(1).
+// Validation: accuracy_boost finite and > 0, else fail_interactive.
 //
 // Parameters:
 //   accuracy_boost - the global accuracy boost (finite and > 0, checked
@@ -189,7 +189,7 @@ void apply_nonlimber_accuracy_boost(const double accuracy_boost)
 // Call outside parallel regions, like the other numerical setters.
 //
 // Validation: zmax finite, >= 4 and with 1/(1 + zmax) >= limits.a_min
-// (the distance tables start at a_min), else critical() + exit(1).
+// (the distance tables start at a_min), else fail_interactive.
 //
 // Parameters:
 //   zmax - dimensionless upper redshift, finite and >= 4
@@ -237,7 +237,7 @@ void init_nonlimber_zmax(
 // Cache invalidation:
 // bumps Ntable.random (the non-Limber arrays are sized by the cap).
 //
-// Validation: 32 <= lmax <= Ntable.LMAX, else critical() + exit(1).
+// Validation: 32 <= lmax <= Ntable.LMAX, else fail_interactive.
 //
 // Parameters:
 //   lmax - the new Ntable.LMAX_NOLIMBER
@@ -305,7 +305,7 @@ void init_lmax_nonlimber(const int lmax)
 // w_cg_tomo key theirs on the base gg tolerance. Returning a tolerance
 // to its previous value restores the original vector bit for bit.
 //
-// Validation: both tolerances finite and >= 0, else critical() + exit(1).
+// Validation: both tolerances finite and >= 0, else fail_interactive.
 //
 // Parameters:
 //   gg_tol - early-exit tolerance of the non-Limber w(theta) C_l (>= 0);
@@ -391,8 +391,9 @@ std::tuple<double, double> get_nonlimber_tolerance()
 // and a round trip restores the FKEM data vector bitwise.
 //
 // Validation: flag in {0, 1}; 1 <= nrank <= 16; 32 <= lmax <=
-// Ntable.LMAX; flag = 1 refuses include_HOD_GX = 1 (all enforced in
-// set_lowrank_DD_GG, which prints the offending value and exits).
+// Ntable.LMAX; flag = 1 refuses include_HOD_GX = 1. This function checks
+// all four through fail_interactive before it calls set_lowrank_DD_GG,
+// which repeats them in C (log_fatal + exit).
 //
 // Parameters:
 //   flag  - 0 = FKEM non-Limber gg, 1 = low-rank DD non-Limber gg

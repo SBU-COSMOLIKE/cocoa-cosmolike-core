@@ -36,7 +36,7 @@ namespace cosmolike_interface
 // A flip redraws nuisance.random_ia in the C setter, the tag every IA
 // consumer (C_ss, C_gs, xi_pm, gamma_t) keys on.
 //
-// Validation: the value must be 0 or 1, else critical() + exit(1).
+// Validation: the value must be 0 or 1, else fail_interactive.
 //
 // Parameters:
 //   include_halo_IA - 0 = the init_IA_fastpt model, 1 = halo-model IA
@@ -66,7 +66,7 @@ void init_include_halo_IA(const int include_halo_IA)
 // The FAST-PT backend also selects the galaxy-bias table, so changing
 // IA_code redraws nuisance.random_galaxy_bias.
 //
-// Validation: values outside these sets are critical() + exit(1).
+// Validation: values outside these sets go to fail_interactive.
 //
 // ---------------------------------------------------------------------------
 void init_IA_fastpt(
@@ -153,7 +153,7 @@ void init_IA_fastpt(
 //
 // Validation: shear_nbin set; each input at least shear_nbin long, or for
 // IA_REDSHIFT_EVOLUTION two entries of A1 and A2 and one of BTA; every
-// value read finite. Else critical() + exit(1).
+// value read finite. Else fail_interactive.
 //
 // ---------------------------------------------------------------------------
 void set_nuisance_IA(

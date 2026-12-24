@@ -24,8 +24,9 @@ namespace cosmolike_interface
 // call computes and caches the whole (bin, theta) table.
 //
 // Parameters:
-//   none (reads Ntable.Ntheta, redshift.shear_nbin; either unset aborts:
-//   spdlog::critical + exit)
+//   none (reads Ntable.Ntheta, redshift.shear_nbin and the w_xk range of
+//   init_cmb_cross_correlation; any of them unset goes to
+//   fail_interactive)
 //
 // Returns:
 //   arma::Mat (Ntheta, shear_nbin): rows = angular bin, columns =
@@ -63,8 +64,8 @@ arma::Mat<double> w_ks_tomo_cpp()
 // returned matrix instead.
 //
 // Parameters:
-//   l  - multipole; a negative or non-finite l, or unset lens bins,
-//        abort (spdlog::critical + exit)
+//   l  - multipole; a negative or non-finite l, or unset lens bins, go
+//        to fail_interactive
 //   ni - lens redshift bin; validated by the engine (log_fatal + exit
 //        outside [0, clustering_nbin))
 //
@@ -93,7 +94,7 @@ double C_gk_tomo_limber_cpp(
 // Parameters:
 //   l - multipole values (need not be integers); an empty array, a
 //       negative or non-finite entry, more than INT_MAX entries or unset
-//       bins abort (spdlog::critical + exit)
+//       bins go to fail_interactive
 //
 // Returns:
 //   arma::Mat (nell, clustering_nbin): rows = multipole, columns =
@@ -138,9 +139,9 @@ arma::Mat<double> C_gk_tomo_limber_cpp(
 // returned matrix instead.
 //
 // Parameters:
-//   l  - multipole; a negative or non-finite l aborts
-//   ni - source redshift bin; outside [0, shear_nbin) aborts
-//        (spdlog::critical + exit)
+//   l  - multipole; a negative or non-finite l goes to fail_interactive
+//   ni - source redshift bin; outside [0, shear_nbin) goes to
+//        fail_interactive
 //
 // Returns:
 //   C_l^ks of source bin ni
@@ -177,7 +178,7 @@ double C_ks_tomo_limber_cpp(
 // Parameters:
 //   l - multipole values (need not be integers); an empty array, a
 //       negative or non-finite entry, more than INT_MAX entries or unset
-//       bins abort (spdlog::critical + exit)
+//       bins go to fail_interactive
 //
 // Returns:
 //   arma::Mat (nell, shear_nbin): rows = multipole, columns = source
@@ -217,8 +218,8 @@ arma::Mat<double> C_ks_tomo_limber_cpp(
 // C_kk_limber_nointerp(l, init = 0) call (init = 0 computes).
 //
 // Parameters:
-//   l - multipole; a negative or non-finite l aborts (spdlog::critical +
-//       exit)
+//   l - multipole; a negative or non-finite l goes to
+//       fail_interactive
 //
 // Returns:
 //   C_l^kk at multipole l
@@ -242,7 +243,7 @@ double C_kk_limber_cpp(
 //
 // Parameters:
 //   l - multipole values; an empty array, a negative or non-finite entry
-//       or more than INT_MAX entries abort (spdlog::critical + exit)
+//       or more than INT_MAX entries go to fail_interactive
 //
 // Returns:
 //   arma::Col of length nell: entry i = C_l^kk at l(i)

@@ -28,7 +28,7 @@ namespace cosmolike_interface
 // Class BaryonScenario MEMBER FUNCTIONS
 // ---------------------------------------------------------------------------
 // baryons_interface.hpp says what each member stores. A getter whose field
-// was never set stops the program (critical() + exit(1)).
+// was never set calls fail_interactive.
 
 // The single instance: a function-local static, constructed at the first
 // call and destroyed at program exit.
@@ -38,7 +38,8 @@ BaryonScenario& BaryonScenario::get_instance()
   return instance;
 }
 
-// Number of registered scenarios; exits if set_scenarios has not run.
+// Number of registered scenarios; calls fail_interactive if set_scenarios
+// has not run.
 int BaryonScenario::nscenarios() const
 {
   static constexpr std::string_view fn = "BaryonScenario::nscenarios";
@@ -102,8 +103,8 @@ void BaryonScenario::set_sims_file(const std::string& data_sims)
   this->is_allsims_file_set_ = true;
 }
 
-// Label "name-tag" of scenario i. Stops the program if no scenarios are
-// set; an index that was never registered throws std::out_of_range
+// Label "name-tag" of scenario i. Calls fail_interactive if no scenarios
+// are set; an index that was never registered throws std::out_of_range
 // (std::map::at).
 std::string BaryonScenario::get_scenario(const int i) const
 {
@@ -114,7 +115,8 @@ std::string BaryonScenario::get_scenario(const int i) const
   return this->scenarios_.at(i);
 }
 
-// A copy of the whole PC matrix; exits if set_pcs has not run.
+// A copy of the whole PC matrix; calls fail_interactive if set_pcs has not
+// run.
 arma::Mat<double> BaryonScenario::get_pcs() const
 {
   static constexpr std::string_view fn = "BaryonScenario::get_pcs";
@@ -137,7 +139,8 @@ double BaryonScenario::get_pcs(
   return this->eigenvectors_(row, col);
 }
 
-// Path recorded by set_sims_file; stops the program if none was recorded.
+// Path recorded by set_sims_file; calls fail_interactive if none was
+// recorded.
 std::string BaryonScenario::get_allsims_file() const
 {
   static constexpr std::string_view fn = "BaryonScenario::get_allsims_file";
@@ -156,9 +159,10 @@ std::string BaryonScenario::get_allsims_file() const
 // BAHAMAS: _t78/_t76/_t80 -> 1/2/3); split at the last "-" into name and
 // integer tag; a label without "-" gets tag = 1.
 //
-// Validation: more than one "-" is rejected with critical() + exit(1)
-// (the two-dash range syntax is expanded earlier, by the two-argument
-// BaryonScenario::set_scenarios only).
+// Validation: more than one "-" (the two-dash range syntax is expanded
+// earlier, by the two-argument BaryonScenario::set_scenarios only), or a
+// tag that is not an integer, is rejected: std::invalid_argument when
+// interactive is true, else fail_interactive.
 //
 // Parameters:
 //   sim - scenario label from python, case-insensitive (e.g. "owls_agn_t80")
@@ -332,7 +336,7 @@ void BaryonScenario::reset()
 // get_baryon_sim_name_and_tag and stored as "name-tag"; writes nscenarios_
 // and sets is_scenarios_set_.
 //
-// Validation: an empty string is critical() + exit(1).
+// Validation: an empty string goes to fail_interactive.
 //
 // Parameters:
 //   scenarios - delimited scenario list (separators "/", space, tab)
@@ -418,7 +422,7 @@ void BaryonScenario::set_scenarios(
     }
     // Read the integer after each "-", right to left: "root-a-b" gives
     // tags = {b, a}, count = 2 and root = "root". A text that is not an
-    // integer after a "-" stops the program.
+    // integer after a "-" goes to fail_interactive.
     std::vector<int> tags;
     std::string root = scenario;
     size_t count = 0;

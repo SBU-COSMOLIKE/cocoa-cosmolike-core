@@ -25,8 +25,8 @@ std::tuple<std::string,int> get_baryon_sim_name_and_tag(
 // "antilles-12"), normalized by get_baryon_sim_name_and_tag
 // (baryons_interface.cpp), with an index 0 .. nscenarios() - 1.
 //
-// A getter whose field was never set stops the program
-// (spdlog::critical + exit(1)); the is_*_set queries let a caller check
+// A getter whose field was never set calls fail_interactive
+// (interactive_failure.hpp); the is_*_set queries let a caller check
 // first.
 // ---------------------------------------------------------------------------
 class BaryonScenario
@@ -39,7 +39,8 @@ class BaryonScenario
     // forget the scenarios and baryon PC eigenvectors (initial_setup)
     void reset();
 
-    // number of registered scenarios; stops the program if none are set
+    // number of registered scenarios; calls fail_interactive if none are
+    // set
     int nscenarios() const;
 
     // true after set_pcs

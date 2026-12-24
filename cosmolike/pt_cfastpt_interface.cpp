@@ -120,7 +120,7 @@ void validate_default_fpt_boost(const double accuracy_boost)
 //
 // Validation: internal_boost finite and > 0, and the grid it gives with
 // the current Ntable.FPTboost and FPT_refinement accepted by
-// validate_fpt_grid; else critical() + exit(1).
+// validate_fpt_grid; else fail_interactive.
 //
 // apply_pt_cfastpt_accuracy_boost (a step of the project's
 // init_accuracy_boost binding) also scales this fraction, from the value
@@ -170,7 +170,7 @@ void init_fpt_internal_boost(const double internal_boost)
 //
 // Validation: 1 <= refinement <= 16, and the grid it gives with the
 // current fraction and Ntable.FPTboost accepted by validate_fpt_grid;
-// else critical() + exit(1).
+// else fail_interactive.
 //
 // Parameters:
 //   refinement - integer multiplier of the output grid intervals
@@ -253,10 +253,10 @@ int get_fastpt_nodes()
 // IA_code = 1. get_FPT_IA (pt_cfastpt.c, the IA_code = 0 path) sees the
 // mark and its owned-table pointer and rebuilds its own grid.
 //
-// Validation, each failure critical() + exit(1): kmin > 0, kmax > kmin,
-// kmax and cutoff finite in code units, every PS entry finite; 2 <= N <=
-// INT_MAX/12; PS holding exactly 12 x N elements (out-of-bounds guard,
-// see below).
+// Validation, each failure goes to fail_interactive: kmin > 0,
+// kmax > kmin, kmax and cutoff finite in code units, every PS entry
+// finite; 2 <= N <= INT_MAX/12; PS holding exactly 12 x N elements
+// (out-of-bounds guard, see below).
 //
 // Parameters:
 //   PS     - flattened 12 x N table, row-major (FPTIA_K = k grid)
@@ -406,10 +406,10 @@ void set_IA_PS(
 // IA_code = 1. get_FPT_bias (pt_cfastpt.c, the IA_code = 0 path) sees the
 // mark and its owned-table pointer and rebuilds its own grid.
 //
-// Validation, each failure critical() + exit(1): kmin > 0, kmax > kmin,
-// kmax and cutoff finite in code units, sigma4 and every PS entry
-// finite; 2 <= N <= INT_MAX/8; PS holding exactly 8 x N elements (see the
-// NBIAS comment below).
+// Validation, each failure goes to fail_interactive: kmin > 0,
+// kmax > kmin, kmax and cutoff finite in code units, sigma4 and every PS
+// entry finite; 2 <= N <= INT_MAX/8; PS holding exactly 8 x N elements
+// (see the NBIAS comment below).
 //
 // Parameters:
 //   PS     - flattened 8 x N table, row-major (FPTBIAS_K = k grid)
@@ -565,9 +565,10 @@ void set_bias_PS(
 // Cache invalidation: none here; the project binding
 // bumps Ntable.random once, after every module applied its boost.
 //
-// Validation, each failure critical() + exit(1): accuracy_boost finite,
-// > 0 and at most INT_MAX; the new grid accepted by validate_fpt_grid.
-// Both Ntable fields change only after the checks pass.
+// Validation, each failure goes to fail_interactive: accuracy_boost
+// finite, > 0 and at most INT_MAX; the new grid accepted by
+// validate_fpt_grid. Both Ntable fields change only after the checks
+// pass.
 //
 // Parameters:
 //   accuracy_boost - global accuracy multiplier (> 0)

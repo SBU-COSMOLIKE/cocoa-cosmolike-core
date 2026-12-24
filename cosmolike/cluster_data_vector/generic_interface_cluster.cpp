@@ -355,7 +355,7 @@ void init_cluster_probes(
 // rebuilds; unchanged input leaves the key alone.
 //
 // Validation: each choice within its enumeration, a finite magnification,
-// else critical() + exit(1).
+// else fail_interactive.
 // ---------------------------------------------------------------------------
 void init_cluster_model(
     const int mor_model,       // mass-observable relation choice
@@ -435,7 +435,7 @@ void init_cluster_model(
 // the n_nl, b_nl and P1h tables (halo_cluster.c) and everything built on
 // them refill; the same mode leaves the key alone.
 //
-// Validation: one of the two modes, else critical() + exit(1).
+// Validation: one of the two modes, else fail_interactive.
 // ---------------------------------------------------------------------------
 void init_cluster_hmf_alpha_mode(const int hmf_alpha_mode)
 {

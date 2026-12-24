@@ -61,8 +61,9 @@ namespace cosmolike_interface
 // caller decides.
 //
 // Parameters:
-//   k - wavenumbers in (c/H0)^-1; an empty array or any k(i) <= 0 aborts
-//   a - scale factor; outside 0 < a <= 1 aborts
+//   k - wavenumbers in (c/H0)^-1; an empty array, or any k(i) that is
+//       not finite and positive, goes to fail_interactive
+//   a - scale factor; outside 0 < a <= 1 goes to fail_interactive
 //
 // Returns:
 //   dict with the numpy arrays "P_d1d2", "P_d2d2", "P_d1s2", "P_d2s2",

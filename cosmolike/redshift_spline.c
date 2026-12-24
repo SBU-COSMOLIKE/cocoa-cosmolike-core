@@ -2081,7 +2081,9 @@ static double norm_for_zmean_source(double z, void* params)
 //
 // Returns:
 //   tabulated mean redshift of bin ni; NaN when the shifted bin has no
-//   finite mean at z >= 0 (zmean_source_cpp reports that bin).
+//   finite mean at z >= 0. zmean_source_cpp tests the vector of all bin
+//   means and then throws std::invalid_argument; its message gives no
+//   bin number.
 // ---------------------------------------------------------------------------
 double zmean_source(int ni)
 {
