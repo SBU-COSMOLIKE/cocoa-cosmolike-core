@@ -1342,28 +1342,40 @@ def _projection_report(lines):
     from .survey_points_and_blocks import COUNT, LIMIT
 
     seen = set()
+    header_shown = False
     failed = False
     for raw in _survey_messages(lines):
         line = raw.strip()
-        # The producer prints one failure per candidate with explicit row IDs.
-        # Rephrase only its reason; do not recompute the producer's verdict.
-        problem = re.fullmatch(r"FAIL\s+(\w+)\s+(\w+) at rows (\[[\d, ]+\])", line)
+        # Read warnings before the numerical table rule below: their trailing
+        # delta-chi2 list is data about broad rows, not a table of two numbers.
+        problem = re.fullmatch(
+            r"(WARNING|FAIL)\s+(\w+)\s+(\w+) at rows (\[[\d, ]+\])"
+            r"(?: \(delta chi2 = (\[[^\]]+\])\))?", line,
+        )
         if problem:
-            key, reason, points = problem.groups()
-            if not failed:
+            verdict, key, reason, points, distances = problem.groups()
+            if not header_shown:
                 print(f"\tRequired Δχ² < {LIMIT:g}. Rows 0–{COUNT - 1} are focused, "
                       f"{COUNT}–{2 * COUNT - 1} are broad.")
+                header_shown = True
             pair = re.fullmatch(r"x(\d+)_to_x(\d+)_unstable", reason)
             if pair:
                 reason = f"×{pair[1]} and ×{pair[2]} references disagree"
             elif reason == "x2_fails_focused":
                 reason = "×2 fails the focused check"
-            print(highlight(f"\tFAIL  {key}   {reason} at rows {points}", "31"))
-            failed = True
+            elif reason == "same_shear_grid":
+                reason = "same_shear_grid (shear references use the same grid)"
+            elif reason == "unresolved_cutoff":
+                reason = "unresolved_cutoff (shear quadrature did not resolve)"
+            detail = f" (delta chi2 = {distances})" if distances is not None else ""
+            color = "33" if verdict == "WARNING" else "31"
+            print(highlight(f"\t{verdict}  {key}   {reason} at rows {points}{detail}", color))
+            failed |= verdict == "FAIL"
         elif failed and line.endswith("cannot certify the listed projection settings"):
             print("\tProjection settings remain uncertified. See grid_selection.json for the scores.")
         elif (line.startswith(("Block isolation ", "Largest Δχ² vs ordinary settings"))
-              or "max Δχ²" in line or re.search(r"\s+[-+.\de]+\s+[-+.\de]+$", line)):
+              or "max Δχ²" in line or "finest distinct grids" in line
+              or re.search(r"\s+[-+.\de]+\s+[-+.\de]+$", line)):
             print("\t" + line)
         else:
             _show_diagnostic(line=line, seen=seen)

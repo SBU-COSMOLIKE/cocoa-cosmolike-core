@@ -1046,6 +1046,8 @@ def evaluate(
                         shear["nodes"] = {
                             level: orders[value] for level, value in shear["values"].items()
                         }
+                        for level, extra in shear.get("extra_levels", {}).items():
+                            shear["nodes"][level] = orders[extra["value"]]
                     row["distances"] = projection_distances(
                         vectors=vectors,
                         precision=precision,
@@ -1079,7 +1081,7 @@ def projection_distances(
     """
     results = {}
     for name, vector in vectors.items():
-        if name == "ordinary" or name.startswith("grid:"):
+        if name == "ordinary" or name.startswith(("grid:", "extra_grid:")):
             continue
         prefix = name.split(";", 1)[0]
         target = "ordinary"
@@ -1093,9 +1095,70 @@ def projection_distances(
     return results
 
 
+def _checked_scores(label, values):
+    """Validate every point before any reduction can hide an invalid distance."""
+    scores = np.asarray(values)
+    if (scores.shape != (2 * COUNT,) or scores.dtype.kind not in "iuf"
+            or not np.all(np.isfinite(scores)) or np.any(scores < 0)):
+        raise ValueError(f"Missing or invalid scores for {label}. "
+                         f"Expected {2 * COUNT} finite nonnegative distances.")
+    return scores
+
+
+def stable_broad_rows(excluded=()):
+    """Only broad samples with unreliable references may be omitted."""
+    indices = set()
+    for i in excluded:
+        if (isinstance(i, (bool, np.bool_)) or not isinstance(i, (int, np.integer))
+                or not COUNT <= i < 2 * COUNT):
+            raise ValueError(f"Invalid excluded broad row {i!r}")
+        indices.add(int(i))
+    return [i for i in range(COUNT, 2 * COUNT) if i not in indices]
+
+
+def post_choice(scores, eligible, stable):
+    """Use the first focused pass if there is no usable broad measurement."""
+    if not stable:
+        return eligible[0]
+    for key in eligible:
+        if all(scores[key][i] < LIMIT for i in stable):
+            return key
+    return min(eligible, key=lambda key: np.median([scores[key][i] for i in stable]))
+
+
+def write_broad_warning(run, step, kind, entries):
+    """Replace this step's warning atomically. A successful retry clears it."""
+    if run is None:
+        return
+    if not step or Path(step).name != step or step in (".", ".."):
+        raise ValueError(f"Invalid broad-warning step {step!r}")
+    folder = Path(run) / "broad_warnings"
+    path = folder / f"{step}.json"
+    if folder.is_symlink() or path.is_symlink() or (path.exists() and not path.is_file()):
+        raise ValueError(f"Invalid broad-warning path {path}")
+    if not entries:
+        path.unlink(missing_ok=True)
+        return
+    import tempfile
+
+    text = json.dumps({"step": step, "kind": kind, "entries": entries},
+                         indent=2, allow_nan=False)
+    folder.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", dir=folder, delete=False) as handle:
+        handle.write(text + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(handle.name, path)
+
+
+def _reference_entries(label, details):
+    return [dict(item, probe=label, reason="reference_unstable") for item in details]
+
+
 def select(
     scores,  # MCMC candidates and matching post_ trials, focused rows first
     times,  # paired native and CAMB costs for MCMC candidates only
+    excluded_broad=(),  # broad rows without a stable reference
 ):
     """Choose the MCMC setting and the postprocessing setting of one probe.
 
@@ -1127,10 +1190,10 @@ def select(
     """
 
     # The focused bank sets the pass condition for the ordinary MCMC base.
+    stable = stable_broad_rows(excluded_broad)
+    scores = {key: _checked_scores(key, values) for key, values in scores.items()}
     passing = []
     for name, values in scores.items():
-        if len(values) != 2 * COUNT or not np.all(np.isfinite(values)):
-            raise ValueError(f"Missing or invalid scores for {name}")
         if not name.startswith("post_") and max(values[:COUNT]) < LIMIT:
             passing.append(name)
     if not passing:
@@ -1142,7 +1205,10 @@ def select(
     base_time = np.mean(times[base], axis=0)
     for name in passing[1:]:
         gain = []
-        for group in (slice(None, COUNT), slice(COUNT, None)):
+        groups = [slice(None, COUNT)]
+        if stable:
+            groups.append(stable)
+        for group in groups:
             gain.append(np.median(scores[base][group]) - np.median(scores[name][group]))
         extra = np.mean(times[name], axis=0) - base_time
         if (max(gain) >= MIN_DELTA_CHI2_GAIN
@@ -1161,11 +1227,7 @@ def select(
             eligible.append(post)
     if not eligible:
         raise ValueError("No postprocessing setting passes all 25 focused points")
-    post = min(eligible, key=lambda name: np.median(scores[name][COUNT:]))
-    for name in eligible:
-        if max(scores[name][COUNT:]) < LIMIT:
-            post = name
-            break
+    post = post_choice(scores, eligible, stable)
     return base, selected, post
 
 
@@ -1428,6 +1490,7 @@ def _projection_record(
         series = []
         for item in rows:
             series.append(item["distances"][key])
+        _checked_scores(key, series)
         values[key] = series
     report = {"survey": identity, "scores": values}
 
@@ -1450,22 +1513,31 @@ def _projection_record(
     return report
 
 
-def _check_projection_grid(
-    grid,  # pairs and convergence scores from choose_grids
-    count,  # total number of focused and broad points
-    label,  # probe name for error messages
-):
-    """Show stronger reference checks and stop on any unresolved control."""
-    # A failed x4/x8 convergence check can require the x16/x32 pair.
-    # Show both distances so the stricter reference choice is visible.
+def _check_projection_grid(grid, count, label):
+    """Show the actual grid comparisons, including any point-specific pairs."""
+    from .terminal_output import highlight
+
     for key, pair in grid["reference_pairs"].items():
-        if ["x16", "x32"] == pair:
+        if key == "integration_accuracy_ss" and "shear_reference_pairs" in grid:
+            pairs = grid["shear_reference_pairs"]
+            if len(pairs) != count:
+                raise ValueError(f"{label}: incomplete shear comparison")
+            measured = [item for item in pairs if item is not None]
+            if measured:
+                peak = max(item["distance"] for item in measured)
+                alternate = sum(item["pair"] != pair for item in measured)
+                print(f"  {key}   finest distinct grids   largest Δχ² {peak:.6g} "
+                      f"over {len(measured)} points ({alternate} alternate pairs)")
+        elif ["x16", "x32"] == pair:
             earlier = max(grid["scores"][key]["x4_to_x8"])
             current = max(grid["scores"][key]["x16_to_x32"])
             print(f"  {key}   max Δχ²   ×4 vs ×8 {earlier:.6g}   "
                   f"×16 vs ×32 {current:.6g} over all {count} points")
 
-    # Do not pass an uncertified grid to later accuracy stages.
+    for key, problem in grid.get("broad_unresolved", {}).items():
+        scores = [item["delta_chi2"] for item in problem["details"]]
+        print(f"  {highlight('WARNING', '33')}  {key}   {problem['reason']} "
+              f"at rows {problem['points']} (delta chi2 = {scores})")
     for key, problem in grid["unresolved"].items():
         print(f"  FAIL  {key}   {problem['reason']} at rows {problem['points']}")
     if grid["unresolved"]:
@@ -1494,12 +1566,14 @@ def report_projection(
     rows,  # individual measurements at 25 focused and 25 broad points
     folder,  # this probe's output
     identity,  # digest of the actual retained survey
+    run=None,  # explicit run folder for the end-of-run warning summary
 ):
     """Select projection grids and save per-setting scores for one probe.
 
     The rows are ordered as COUNT focused points followed by COUNT broad
-    points. choose_grids tests the same refinement pair at every point;
-    an unresolved setting must stop before later accuracy stages use it.
+    points. If adaptive shear sampling collapses a pair onto one grid,
+    check two distinct grids for that point. An unresolved focused point
+    stops selection. Unstable broad references are saved for review.
 
     Arguments:
       rows     = per-point dictionaries with grid_scores and distances;
@@ -1518,7 +1592,7 @@ def report_projection(
     # This import is deferred because the grid module also uses this driver.
     from .survey_points_and_blocks import choose_grids
 
-    # Choose one common refinement grid from every point's convergence scores.
+    # Use a common pair wherever the two actual grids differ.
     grid_scores = []
     for row in rows:
         grid_scores.append(row["grid_scores"])
@@ -1528,11 +1602,16 @@ def report_projection(
                                for item in grid_scores]
     save(path=folder / "grid_selection.json", value=grid)
 
-    # Save diagnostics even for an unstable reference. The exception must
-    # block selection, but the failing scores are needed to explain it.
+    # Keep the measured distances even when a focused point stops selection.
     report = _projection_record(rows=rows, folder=folder, identity=identity)
     save(path=folder / "projection_checks.json", value=report)
     _check_projection_grid(grid=grid, count=len(rows), label=folder.name)
+    entries = [
+        dict(detail, probe=folder.name, reason=problem["reason"], control=key)
+        for key, problem in grid.get("broad_unresolved", {}).items()
+        for detail in problem["details"]
+    ]
+    write_broad_warning(run, f"projections_{folder.name}", "projection", entries)
     _print_projection_maxima(values=report["scores"])
 
 
@@ -2084,6 +2163,8 @@ def _subset_choices(label, ladder, scores, parent):
                     return other
         raise ValueError(f"{label} cannot reproduce the shared 3×2pt choice {name}")
 
+    for key, values in scores.items():
+        _checked_scores(key, values)
     selected = matching_stage(parent["selected"], False)
     post = matching_stage(parent["postprocessing"], True)
     for stage in (selected, post):
@@ -2095,34 +2176,25 @@ def _subset_choices(label, ladder, scores, parent):
     raise ValueError(f"{label} has no passing MCMC baseline")
 
 
-def _check_reference_stability(
-    label,  # probe name in the run directory
-    stability,  # full-covariance Delta chi^2 for each reference pair
-):
-    """Require agreement at every focused and broad point before selection.
+def _check_reference_stability(label, stability):
+    """A bad focused reference stops the step. Flag every unstable broad row."""
+    from .terminal_output import highlight
 
-    Arguments: label names the case. The first COUNT scores are focused.
-    Returns: None on success.
-    Raises: ValueError with the failing indices in distances.json.
-    """
-    failed = []
-    for index, score in enumerate(stability):
-        if not np.isfinite(score) or 0 > score:
-            raise ValueError(
-                f"{label} reference row {index} has invalid Δχ²={score}. "
-                "Check the predictions and the masked covariance."
-            )
-        if score >= LIMIT:
-            failed.append(index)
-    if failed:
-        peak = int(np.argmax(stability))
-        group = "focused" if peak < COUNT else "broad"
+    values = _checked_scores(f"{label} reference", stability)
+    failed = [i for i, value in enumerate(values) if value >= LIMIT]
+    focused = [i for i in failed if i < COUNT]
+    if focused:
+        peak = max(focused, key=values.__getitem__)
         raise ValueError(
-            f"{label} reference changes by Δχ² = {stability[peak]:.6g} "
-            f"on refinement at {group} row {peak}. "
+            f"{label} reference changes by Δχ² = {values[peak]:.6g} "
+            f"on refinement at focused row {peak}. "
             f"Rows failing Δχ² < {LIMIT:g} (zero-based): {failed}. "
             "No setting can be certified. See distances.json."
         )
+    if failed:
+        print(f"  {highlight('WARNING', '33')}  {label} reference unstable at "
+              f"broad rows {failed} (Δχ² = {values[failed].tolist()})")
+    return [{"row": i, "delta_chi2": float(values[i])} for i in failed]
 
 
 def run_case(
@@ -2166,6 +2238,7 @@ def run_case(
             try:
                 report_projection(
                     rows=rows["ordinary"], folder=folder, identity=identity,
+                    run=out.parents[2],
                 )
             except Exception as error:
                 problem = f"{label} projection report failed: {error}"
@@ -2215,9 +2288,18 @@ def run_case(
                     focused_count=COUNT,
                 )
             stability = scores.pop("reference")
+            for name, values in scores.items():
+                _checked_scores(name, values)
             distances.update(scores=scores, reference_to_finer=stability)
+            # Retain the measured distances even when a focused point fails.
+            try:
+                warnings = _check_reference_stability(label, stability)
+            except ValueError:
+                save(folder / "distances.json", distances)
+                raise
+            excluded = [entry["row"] for entry in warnings]
+            distances.update(excluded_broad_rows=excluded, broad_reference_warnings=warnings)
             save(folder / "distances.json", distances)
-            _check_reference_stability(label=label, stability=stability)
             eligible = dict(scores)
             if "local_grids" in ladder and not case.lcdm:
                 del eligible["ordinary"]
@@ -2231,16 +2313,22 @@ def run_case(
                     label=label, ladder=ladder, scores=eligible, parent=shared,
                 )
             else:
-                base, selected, post = select(scores=eligible, times=measurement["times"])
+                base, selected, post = select(
+                    scores=eligible, times=measurement["times"], excluded_broad=excluded,
+                )
             result = {
                 "label": label, "survey": identity, "settings": ladder, "base": base,
                 "selected": selected, "postprocessing": post, "scores": scores,
                 "reference_to_finer": stability, "inputs": fingerprint,
+                "excluded_broad_rows": excluded,
+                "broad_reference_warnings": warnings,
                 "threads": int(os.environ["OMP_NUM_THREADS"]),
                 "reference_source": comparison.source,
                 "reference_sha256": reference_checksum,
             }
             save(folder / "results.json", result)
+            write_broad_warning(out.parents[2], f"accuracy_{label}", "accuracy",
+                                _reference_entries(label, warnings))
             print("      Largest Δχ² against the finer prediction")
             print("      Setting                    lAccuracyBoost    Focused    Broad")
             for name, values in scores.items():
@@ -2250,9 +2338,10 @@ def run_case(
             print(f"      Reference lAccuracyBoost {CAMB_ANGULAR_FINE:g} to "
                   f"{CAMB_ANGULAR_ULTRA:g}    largest Δχ² {max(stability):.4g}")
             print(f"      Selected {selected} for MCMC and {post} for postprocessing.")
-            for index, value in enumerate(scores[post][COUNT:], 1):
+            for index in stable_broad_rows(excluded):
+                value = scores[post][index]
                 if value >= LIMIT:
-                    print(f"      Warning   Broad point {index} has Δχ² = {value:.3g} after reweighting.")
+                    print(f"      Warning   Broad row {index} has Δχ² = {value:.3g} after reweighting.")
         except Exception as error:
             problem = f"{label} score report failed: {error}"
     check_root_phase(comm=comm, problem=problem)
@@ -2480,6 +2569,7 @@ def main(
             cases=cases,
             out=out,
             recompute=args.recompute_references,
+            run=run,
         )
         confirm_post(comm=comm, project=project, cases=cases, out=out)
     elif args.step == "table":

@@ -33,6 +33,7 @@ from copy import deepcopy
 from hashlib import sha256
 import importlib
 import json
+import math
 from pathlib import Path
 
 import numpy as np
@@ -51,6 +52,7 @@ from .common import (
 )
 from . import common, fisher
 from .emulator import _fisher_derivative_mode
+from .native_integration import NATIVE_SHEAR_NODES
 
 
 # Check which observed data-vector block a local integration control changes.
@@ -229,6 +231,13 @@ def projection_responses(
                 or np.any(trial[mask == 0] != 0)):
             raise AssertionError(f"{label}: invalid masked prediction")
         key = label.split("=", 1)[0]
+        if key == "extra_grid:integration_accuracy_ss":
+            if "ss" not in layout:
+                raise ValueError(f"{label} has no active shear block")
+            changed_rows(
+                baseline=vectors["ordinary"], trial=trial,
+                bounds=layout["ss"], label=label,
+            )
         if key in controls:
             name = controls[key]
             counts[label] = changed_rows(
@@ -683,6 +692,34 @@ LIMBER_PROBES = ("gg", "gs", "ss", "cc", "cg")
 STANDARD_GRID = (2, 4, 8)
 SHEAR_GRID = STANDARD_GRID + (16, 32)
 JOINT_SHEAR_GRID = SHEAR_GRID + (64, 128, 256)
+SHEAR_EXTRA_NODE_LIMIT = 65536
+
+
+def _extra_shear_factors(accuracy, factor, levels, orders):
+    """Ask for a distinct shear reference only if all finer calls used one grid.
+
+    The native routine can double the order to resolve close source cutoffs.
+    The caller adds each measured order to orders before asking for another.
+    Ordinary and doubled grids are candidates and cannot serve as references.
+    """
+    if not np.isfinite(factor) or factor <= 0:
+        raise ValueError("Shear grid factor must be finite and positive")
+    if any(order <= 0 for order in orders.values()):
+        return
+    counts = {orders[factor * m] for m in levels[1:]}
+    if len(counts) != 1:
+        return
+    common = counts.pop()
+    base_nodes = NATIVE_SHEAR_NODES[min(abs(accuracy), len(NATIVE_SHEAR_NODES) - 1)]
+    multiple = 2 * levels[-1]
+    while math.ceil(base_nodes * factor * multiple) <= common:
+        multiple *= 2
+    while math.ceil(base_nodes * factor * multiple) <= SHEAR_EXTRA_NODE_LIMIT:
+        trial = factor * multiple
+        yield trial
+        if orders[trial] != common:
+            return
+        multiple *= 2
 
 
 def grid_levels(control, count):
@@ -933,7 +970,9 @@ def variants(
                 like.set_cosmo_related()
             value = np.asarray(read_vector(), dtype=float).copy()
             if shear_orders is not None and "ss" in active_names:
-                if name.startswith(("grid:integration_accuracy_ss=", "integration_accuracy_ss=")):
+                if name.startswith(("grid:integration_accuracy_ss=",
+                                    "integration_accuracy_ss=",
+                                    "extra_grid:integration_accuracy_ss=")):
                     factor = state["factors"]["integration_accuracy_ss"]
                     shear_orders[factor] = ci.get_shear_quadrature_nodes()
             if value.shape != original.shape or not np.isfinite(value).all():
@@ -986,6 +1025,14 @@ def variants(
             trial_factors[key] *= multiplier
             grid_label = f"grid:{key}={trial_factors[key]:.17g}"
             results[grid_label] = measure(grid_label, {"factors": trial_factors})
+        if name == "ss" and shear_orders is not None:
+            for factor in _extra_shear_factors(
+                base["integration_accuracy"], factors[key], levels, shear_orders
+            ):
+                trial_factors = dict(factors)
+                trial_factors[key] = factor
+                label = f"extra_grid:{key}={factor:.17g}"
+                results[label] = measure(label, {"factors": trial_factors})
 
     joint_factors = dict(factors)
     joint_values = []
@@ -1937,7 +1984,20 @@ def grid_scores(
     if "ordinary" not in vectors:
         raise ValueError("Grid scores require the ordinary prediction")
     groups = OrderedDict()
+    extra_vectors = {}
     for label, vector in vectors.items():
+        if label.startswith("extra_grid:"):
+            control, separator, number = label[len("extra_grid:"):].partition("=")
+            if control != "integration_accuracy_ss" or not separator or not number:
+                raise ValueError(f"Invalid extra grid label {label}")
+            try:
+                value = float(number)
+            except ValueError as error:
+                raise ValueError(f"Invalid extra shear factor {label}") from error
+            if not np.isfinite(value) or value <= 0 or value in extra_vectors:
+                raise ValueError(f"Invalid or repeated extra shear factor {label}")
+            extra_vectors[value] = vector
+            continue
         if not label.startswith("grid:"):
             continue
         control, separator, number = label[5:].partition("=")
@@ -1954,6 +2014,8 @@ def grid_scores(
             raise ValueError(f"Repeated {control}={value}")
         entries[value] = vector
 
+    if extra_vectors and "integration_accuracy_ss" not in groups:
+        raise ValueError("Extra shear grids require an integration_accuracy_ss ladder")
     if not groups:
         raise ValueError("No grid-prefixed predictions were supplied")
 
@@ -1987,6 +2049,27 @@ def grid_scores(
             result[f"{left}_to_{right}"] = _distance(
                 entries[settings[left]], entries[settings[right]], precision,
             )
+        if control == "integration_accuracy_ss" and extra_vectors:
+            extra_levels = {}
+            previous = entries[settings[levels[-1]]]
+            for value, vector in sorted(extra_vectors.items()):
+                ratio_float = value / ordinary_value
+                if not np.isfinite(ratio_float):
+                    raise ValueError(f"Invalid extra shear continuation {value}")
+                ratio = round(ratio_float)
+                if (ratio <= multipliers[-1] or ratio & (ratio - 1)
+                        or not np.isclose(value, ordinary_value * ratio,
+                                          rtol=0, atol=1.e-12)):
+                    raise ValueError(f"Invalid extra shear continuation {value}")
+                name = f"x{ratio}"
+                extra_levels[name] = {
+                    "value": value,
+                    "ordinary_to": _distance(vectors["ordinary"], vector, precision),
+                    "x2_to": _distance(entries[values[0]], vector, precision),
+                    "prev_to": _distance(previous, vector, precision),
+                }
+                previous = vector
+            result["extra_levels"] = extra_levels
         results[control] = result
     return results
 
@@ -1994,39 +2077,22 @@ def grid_scores(
 def choose_grids(
     rows,  # 25 focused then 25 broad grid_scores dictionaries
 ):
-    """Choose at most a doubled value for each independently stable grid.
+    """Choose focused grids, excluding broad rows with unstable references."""
+    from numbers import Real
 
-    The same reference pair must agree at all 50 points. If x4/x8 fails,
-    the extended shear check uses x16/x32 for the entire bank. Joint shear
-    has a final x128/x256 pair if x16/x32 also fails.
-    Ordinary or x2 must lie within the survey limit of both references
-    at every focused point. Broad failures are recorded without tightening the
-    MCMC choice. No timing or result from another survey enters this choice.
-
-    Arguments:
-      rows = exactly 50 per-point dictionaries from grid_scores(), in saved focused then
-             broad point order.
-
-    Returns: JSON-compatible dictionary with per-control selected values,
-      per-point distances, the reference pair used for each control
-      (reference_pairs) and explicit unresolved or broad failing rows.
-    Raises: ValueError if point count, control coverage or values disagree.
-    """
-    # The bank has a fixed ordering so only the first COUNT rows decide the
-    # MCMC floor; broad rows are retained as postprocessing diagnostics.
     if len(rows) != 2 * COUNT:
         raise ValueError("Grid selection requires 25 focused and 25 broad points")
     controls = tuple(rows[0])
     if not controls:
         raise ValueError("Grid selection has no controls")
-    selected = {}
-    scores = {}
-    unresolved = {}
-    broad_failures = {}
-    reference_pairs = {}
+    selected, scores, unresolved = {}, {}, {}
+    broad_failures, broad_unresolved = {}, {}
+    reference_pairs, shear_reference_pairs = {}, None
+
+    for index, row in enumerate(rows):
+        if tuple(row) != controls:
+            raise ValueError(f"Grid controls change at point {index}")
     for control in controls:
-        # A common reference pair is selected from all 50 points; using a
-        # different pair per point would make the maximum score meaningless.
         values = rows[0][control]["values"]
         multipliers = grid_levels(control, len(values) - 1)
         levels = [f"x{factor}" for factor in multipliers]
@@ -2035,90 +2101,200 @@ def choose_grids(
         distance_keys = []
         for level in levels[1:]:
             distance_keys.extend((f"ordinary_to_{level}", f"x2_to_{level}"))
-        for left, right in zip(levels[1:], levels[2:]):
-            distance_keys.append(f"{left}_to_{right}")
-
-        # Collect each distance across the whole bank, checking that every
-        # point tested the same controls at the same actual values.
+        distance_keys.extend(f"{left}_to_{right}"
+                             for left, right in zip(levels[1:], levels[2:]))
         gathered = {key: [] for key in distance_keys}
+        extra_by_row = []
+        node_presence = ["nodes" in row[control] for row in rows]
+        if control == "integration_accuracy_ss" and any(node_presence) and not all(node_presence):
+            raise ValueError("Incomplete shear nodes across the grid bank")
+        use_nodes = control == "integration_accuracy_ss" and all(node_presence)
+        if control != "integration_accuracy_ss" and any(node_presence):
+            raise ValueError(f"Unexpected nodes for {control}")
         for index, row in enumerate(rows):
-            if tuple(row) != controls or row[control]["values"] != values:
+            if row[control]["values"] != values:
                 raise ValueError(f"Grid controls or values change at point {index}")
+            entry = row[control]
             for key in distance_keys:
-                score = float(row[control][key])
+                try:
+                    score = float(entry[key])
+                except (KeyError, TypeError, ValueError) as error:
+                    raise ValueError(f"Missing or invalid {control} {key} at point {index}") from error
                 if not np.isfinite(score) or score < 0:
                     raise ValueError(f"Invalid {control} {key} at point {index}")
                 gathered[key].append(score)
+            extra = entry.get("extra_levels", {})
+            if extra and control != "integration_accuracy_ss":
+                raise ValueError(f"Unexpected extra levels for {control} at point {index}")
+            if not isinstance(extra, dict):
+                raise ValueError(f"Malformed extra shear levels at point {index}")
+            if extra and not use_nodes:
+                raise ValueError(f"Extra shear levels require nodes at point {index}")
+            ordered_extra = {}
+            validated_extra = []
+            for name, detail in extra.items():
+                if not isinstance(detail, dict) or not isinstance(name, str):
+                    raise ValueError(f"Malformed extra shear level at point {index}")
+                try:
+                    value = float(detail["value"])
+                    ratio_float = value / float(values["ordinary"])
+                    if not np.isfinite(ratio_float):
+                        raise ValueError("nonfinite ratio")
+                    ratio = round(ratio_float)
+                except (KeyError, TypeError, ValueError, OverflowError, ZeroDivisionError) as error:
+                    raise ValueError(f"Invalid extra shear factor {name} at point {index}") from error
+                if (not np.isfinite(value) or value <= 0 or ratio <= multipliers[-1]
+                        or ratio & (ratio - 1) or name != f"x{ratio}"
+                        or not np.isclose(value, float(values["ordinary"]) * ratio,
+                                          rtol=0, atol=1e-12)):
+                    raise ValueError(f"Invalid extra shear factor {name} at point {index}")
+                for key in ("ordinary_to", "x2_to", "prev_to"):
+                    try:
+                        score = float(detail[key])
+                    except (KeyError, TypeError, ValueError) as error:
+                        raise ValueError(f"Missing extra shear {key} at point {index}") from error
+                    if not np.isfinite(score) or score < 0:
+                        raise ValueError(f"Invalid extra shear {key} at point {index}")
+                validated_extra.append((value, name, detail))
+            for _, name, detail in sorted(validated_extra):
+                ordered_extra[name] = detail
+            extra_by_row.append(ordered_extra)
+            if use_nodes:
+                nodes = entry["nodes"]
+                expected = {"ordinary", *levels, *ordered_extra}
+                if not isinstance(nodes, dict) or set(nodes) != expected:
+                    raise ValueError(f"Incomplete shear nodes at point {index}")
+                for name, count in nodes.items():
+                    if (isinstance(count, bool) or not isinstance(count, Real)
+                            or not np.isfinite(count) or int(count) != count):
+                        raise ValueError(f"Invalid shear node count {name} at point {index}")
         scores[control] = gathered
 
-        # Select one stable reference pair for all points. The optional
-        # longer shear ladder is used only when a coarser pair is unstable.
+        # Keep the existing bank-wide base-pair ladder before resolving any
+        # adaptive shear-node collapse on individual rows.
+        def needs_finer(first, second):
+            if max(gathered[f"{first}_to_{second}"]) >= LIMIT:
+                return True
+            return use_nodes and any(
+                row[control]["nodes"][second] <= row[control]["nodes"][first]
+                for row in rows
+            )
+
         low, high = "x4", "x8"
-        if control == "integration_accuracy_ss" and "nodes" in rows[0][control]:
-            # A close pair of cutoffs can promote both requests to the
-            # same grid. Equal predictions then tell us nothing about
-            # convergence. Require a genuinely finer reference for every row.
-            orders = [row[control]["nodes"] for row in rows]
-            for first, second in (("x4", "x8"), ("x16", "x32"), ("x128", "x256")):
-                if second not in values:
-                    break
-                low, high = first, second
-                collapsed = [
-                    i for i, n in enumerate(orders)
-                    if n[low] <= 0 or n[high] <= n[low]
-                ]
-                if not collapsed and max(gathered[f"{low}_to_{high}"]) < LIMIT:
-                    break
-            failed = [i for i, n in enumerate(orders) if 0 in n.values()]
-            if failed or collapsed:
-                reference_pairs[control] = [low, high]
-                selected[control] = None
-                unresolved[control] = {
-                    "reason": "unresolved_cutoff" if failed else "same_shear_grid",
-                    "points": failed or collapsed,
-                }
-                continue
-        elif "x32" in values and max(gathered["x4_to_x8"]) >= LIMIT:
+        if "x32" in values and needs_finer("x4", "x8"):
             low, high = "x16", "x32"
-            if "x256" in values and max(gathered["x16_to_x32"]) >= LIMIT:
+            if "x256" in values and needs_finer("x16", "x32"):
                 low, high = "x128", "x256"
         reference_pairs[control] = [low, high]
-        # If the finest pair itself disagrees, neither ordinary nor x2 can
-        # be certified against a stable numerical target.
-        comparison = f"{low}_to_{high}"
-        unstable = [i for i, score in enumerate(gathered[comparison]) if score >= LIMIT]
-        if unstable:
-            selected[control] = None
-            unresolved[control] = {"reason": f"{comparison}_unstable", "points": unstable}
-            continue
 
-        # Try ordinary first, then x2. Both must agree with both reference
-        # vectors at every focused point before the control is certified.
-        for level in ("ordinary", "x2"):
-            # Both targets must pass at every focused point. Broad failures
-            # are retained for postprocessing rather than raising the MCMC floor.
-            near = gathered[f"{level}_to_{low}"]
-            far = gathered[f"{level}_to_{high}"]
-            failed = [i for i in range(COUNT) if max(near[i], far[i]) >= LIMIT]
+        failed_cutoff, collapsed, unstable = [], [], []
+        distances = {}
+        def candidate_distance(index, candidate, target):
+            extra = extra_by_row[index]
+            if target in extra:
+                return float(extra[target][f"{candidate}_to"])
+            return gathered[f"{candidate}_to_{target}"][index]
+
+        if use_nodes:
+            shear_reference_pairs = [None] * (2 * COUNT)
+        for index, row in enumerate(rows):
+            extra = extra_by_row[index]
+            entry = row[control]
+            pair = (low, high)
+            if use_nodes:
+                nodes = entry["nodes"]
+                if any(count <= 0 for count in nodes.values()):
+                    failed_cutoff.append(index)
+                elif not nodes[high] > nodes[low] > 0:
+                    chain = levels[1:] + list(extra)
+                    pair = None
+                    for left, right in zip(chain[-2::-1], chain[:0:-1]):
+                        if nodes[right] > nodes[left] > 0:
+                            pair = (left, right)
+                            break
+                    if pair is None:
+                        collapsed.append(index)
+                if pair is not None and index not in failed_cutoff:
+                    left, right = pair
+                    stability = (float(extra[right]["prev_to"]) if right in extra
+                                 else gathered[f"{left}_to_{right}"][index])
+                    distances[index] = stability
+                    shear_reference_pairs[index] = {
+                        "pair": [left, right],
+                        "nodes": [int(nodes[left]), int(nodes[right])],
+                        "distance": stability,
+                    }
+            else:
+                stability = gathered[f"{low}_to_{high}"][index]
+                distances[index] = stability
+            if index in distances and distances[index] >= LIMIT:
+                unstable.append(index)
+
+        # Focused failures stop immediately. Broad reference failures are
+        # recorded separately from ordinary candidate exceedances.
+        categories = (("unresolved_cutoff", failed_cutoff),
+                      ("same_shear_grid", collapsed),
+                      (f"{low}_to_{high}_unstable", unstable))
+        focused_reason = next(((reason, [i for i in indices if i < COUNT])
+                               for reason, indices in categories
+                               if any(i < COUNT for i in indices)), None)
+        if focused_reason is not None:
+            reason, bad = focused_reason
+            selected[control] = None
+            unresolved[control] = {"reason": reason, "points": bad}
+            continue
+        broad_bad = sorted({i for _, indices in categories for i in indices if i >= COUNT})
+        if broad_bad:
+            reason = next(reason for reason, indices in categories
+                          if any(i >= COUNT for i in indices))
+            broad_unresolved[control] = {
+                "reason": reason,
+                "points": broad_bad,
+                "details": [{"row": i, "delta_chi2": distances.get(
+                    i, gathered[f"{low}_to_{high}"][i])}
+                            for i in broad_bad],
+            }
+        stable_broad = [i for i in range(COUNT, 2 * COUNT) if i not in broad_bad]
+
+        for candidate in ("ordinary", "x2"):
+            failed = []
+            for index in range(COUNT):
+                left, right = (shear_reference_pairs[index]["pair"]
+                               if use_nodes else (low, high))
+                near = candidate_distance(index, candidate, left)
+                far = candidate_distance(index, candidate, right)
+                if max(near, far) >= LIMIT:
+                    failed.append(index)
             if not failed:
                 break
         if failed:
             selected[control] = None
             unresolved[control] = {"reason": "x2_fails_focused", "points": failed}
             continue
-
-        # Broad failures are reported without raising the MCMC control.
-        selected[control] = values[level]
-        broad = [i for i in range(COUNT, 2 * COUNT) if max(near[i], far[i]) >= LIMIT]
+        selected[control] = values[candidate]
+        broad = []
+        for index in stable_broad:
+            if use_nodes:
+                left, right = shear_reference_pairs[index]["pair"]
+            else:
+                left, right = low, high
+            near_score = candidate_distance(index, candidate, left)
+            far_score = candidate_distance(index, candidate, right)
+            if max(near_score, far_score) >= LIMIT:
+                broad.append(index)
         if broad:
             broad_failures[control] = broad
-    return {
+    result = {
         "selected": selected,
         "scores": scores,
         "reference_pairs": reference_pairs,
         "unresolved": unresolved,
         "broad_failures": broad_failures,
+        "broad_unresolved": broad_unresolved,
     }
+    if shear_reference_pairs is not None:
+        result["shear_reference_pairs"] = shear_reference_pairs
+    return result
 
 
 def _native_floor(
@@ -2243,6 +2419,7 @@ def run_native_post(
     cases,  # label to Case mapping for this run
     out,  # current run's survey_accuracy output directory
     recompute=False,  # force fresh native reference predictions
+    run=None,  # explicit run folder for the full set of native cases
 ):
     """Select w0wa native postprocessing from saved 25+25 point records.
 
@@ -2267,6 +2444,12 @@ def run_native_post(
     from .survey_driver import (
         NATIVE_REFERENCES,
         SurveyComparison,
+        _check_reference_stability,
+        _checked_scores,
+        _reference_entries,
+        post_choice,
+        stable_broad_rows,
+        write_broad_warning,
         configuration,
         digest,
         distance,
@@ -2275,6 +2458,7 @@ def run_native_post(
     )
 
     rank = 0 if comm is None else comm.Get_rank()
+    step_entries = []
     for label, case in cases.items():
         if case.lcdm is None:
             continue
@@ -2323,9 +2507,10 @@ def run_native_post(
             for left, right in zip(reference, target, strict=True):
                 stability.append(distance(left=left["vector"], right=right["vector"],
                                           precision=precision))
-            if max(stability) >= LIMIT:
-                raise ValueError(f"{label} native reference is unstable: "
-                                 f"largest Delta chi squared {max(stability):.3g}")
+            warnings = _check_reference_stability(f"{label} native", stability)
+            excluded = [entry["row"] for entry in warnings]
+            stable = stable_broad_rows(excluded)
+            step_entries.extend(_reference_entries(label, warnings))
             scores = OrderedDict()
             for name, entries in trials.items():
                 if name == "native_finer":
@@ -2335,9 +2520,9 @@ def run_native_post(
                     scores[name].append(distance(left=left["vector"],
                                                  right=right["vector"],
                                                  precision=precision))
+            for name, values in scores.items():
+                _checked_scores(name, values)
             eligible = []
-            # Focused points set the mandatory pass; broad points then pick
-            # the first all-pass trial or the smallest remaining median.
             for name, values in scores.items():
                 if name == "selected_mcmc":
                     continue
@@ -2345,17 +2530,11 @@ def run_native_post(
                     eligible.append(name)
             if not eligible:
                 raise ValueError(f"{label} has no native postprocessing focused pass")
-            chosen = None
-            for name in eligible:
-                if max(scores[name][COUNT:]) < LIMIT:
-                    chosen = name
-                    break
-            if chosen is None:
-                chosen = min(eligible, key=lambda name: np.median(scores[name][COUNT:]))
-            broad_failures = []
-            for index, score in enumerate(scores[chosen][COUNT:], start=COUNT):
-                if score >= LIMIT:
-                    broad_failures.append({"point": index, "distance": score})
+            chosen = post_choice(scores, eligible, stable)
+            broad_failures = [
+                {"point": index, "distance": scores[chosen][index]}
+                for index in stable if scores[chosen][index] >= LIMIT
+            ]
             record = {
                 "label": label,
                 "survey": identity,
@@ -2374,6 +2553,8 @@ def run_native_post(
                 "scores": scores,
                 "reference_to_finer": stability,
                 "broad_failures": broad_failures,
+                "excluded_broad_rows": excluded,
+                "broad_reference_warnings": warnings,
             }
             first = next(iter(trials))
             if "block_layout" in rows[first][0]:
@@ -2394,6 +2575,18 @@ def run_native_post(
             raise
         if comm is not None:
             comm.bcast(None, root=0)
+
+
+    # One MPI step can contain several probes. Publish a single complete
+    # warning list after every case succeeds, and propagate write failures.
+    problem = None
+    if rank == 0:
+        try:
+            write_broad_warning(run, "w0wa_native_post", "native_post", step_entries)
+        except Exception as error:
+            problem = str(error)
+    from .survey_driver import check_root_phase
+    check_root_phase(comm=comm, problem=problem)
 
 
 def native_reference_source(
@@ -2487,6 +2680,12 @@ def confirm_post(
         problem = None
         if not rank:
             try:
+                accuracy._checked_scores(f"{label} combined", scores)
+                stable = accuracy.stable_broad_rows([
+                    *result.get("excluded_broad_rows", ()),
+                    *native.get("excluded_broad_rows", ()),
+                ])
+                excluded = [i for i in range(COUNT, 2 * COUNT) if i not in stable]
                 if max(scores[:COUNT]) >= LIMIT:
                     raise ValueError(
                         f"{label} combined postprocessing fails the focused check"
@@ -2494,16 +2693,19 @@ def confirm_post(
                 accuracy.save(folder / "combined_postprocessing.json", {
                     "inputs": result["inputs"], "settings": combined, "scores": scores,
                     "selection": _post_source(result=result),
+                    "excluded_broad_rows": excluded,
                     **diagnostics,
                 })
+                broad = (f"{max(scores[i] for i in stable):.3g}"
+                         if stable else "no stable reference")
                 print(f"      {label} combined postprocessing    largest focused Δχ² "
-                      f"{max(scores[:COUNT]):.3g}    broad {max(scores[COUNT:]):.3g}")
-                for index, score in enumerate(scores[COUNT:], 1):
-                    if score >= LIMIT:
-                        print(
-                            f"      Warning   {label} broad point {index} "
-                            f"has Δχ² = {score:.3g}"
-                        )
+                      f"{max(scores[:COUNT]):.3g}    broad {broad}")
+                if excluded:
+                    print(f"      Excluded broad rows with unstable references: {excluded}")
+                for index in stable:
+                    if scores[index] >= LIMIT:
+                        print(f"      Warning   {label} broad row {index} "
+                              f"has Δχ² = {scores[index]:.3g}")
             except Exception as error:
                 problem = f"{type(error).__name__}: {error}"
         accuracy.check_root_phase(comm=comm, problem=problem)

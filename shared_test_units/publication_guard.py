@@ -8,16 +8,18 @@ directly. The command line, from Cocoa/:
     python external_modules/code/cosmolike_core/shared_test_units/publication_guard.py \\
         ACTION PROJECT RUN [--accept-failed STEP ...]
 
-ACTION is snapshot (run_end_to_end.sh), check or publish-yamls (publish_run.sh
-of lsst_y1, roman_real and des_y3); see main().
+ACTION is snapshot, broad-warnings (run_end_to_end.sh), check or
+publish-yamls (publish_run.sh of lsst_y1, roman_real and des_y3); see main().
 """
 
 import argparse
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -134,6 +136,250 @@ def _regular_input(path):
         raise ValueError(f"Missing regular run input: {path}")
 
 
+def _highlight_yellow(message):
+    """Color a warning on a terminal without changing redirected logs."""
+    if sys.stderr.isatty() and not os.getenv("NO_COLOR") and os.getenv("TERM") != "dumb":
+        return f"\033[33m{message}\033[0m"
+    return message
+
+
+def _warning_kind(step):
+    if step.startswith("projections_") and len(step) > len("projections_"):
+        return "projection"
+    if step.startswith("accuracy_") and len(step) > len("accuracy_"):
+        return "accuracy"
+    if step == "w0wa_native_post":
+        return "native_post"
+    raise ValueError(f"Unknown broad-warning step {step!r}")
+
+
+def _warning_entry(entry, path):
+    if not isinstance(entry, dict) or not {"probe", "reason", "row", "delta_chi2"} <= entry.keys():
+        raise ValueError(f"{path}: invalid broad-warning entry")
+    if set(entry) - {"probe", "reason", "row", "delta_chi2", "control"}:
+        raise ValueError(f"{path}: unexpected broad-warning entry field")
+    for key in ("probe", "reason"):
+        if not isinstance(entry[key], str) or not entry[key].strip():
+            raise ValueError(f"{path}: invalid broad-warning {key}")
+    if "control" in entry and (not isinstance(entry["control"], str)
+                                or not entry["control"].strip()):
+        raise ValueError(f"{path}: invalid broad-warning control")
+    row = entry["row"]
+    if type(row) is not int or not 25 <= row < 50:
+        raise ValueError(f"{path}: invalid broad-warning row {row!r}")
+    value = entry["delta_chi2"]
+    if type(value) not in (int, float) or not math.isfinite(value) or value < 0.0:
+        raise ValueError(f"{path}: invalid broad-warning delta_chi2 {value!r}")
+    entry["delta_chi2"] = float(value)
+
+
+def _warning_record(path):
+    if path.is_symlink() or not stat.S_ISREG(path.lstat().st_mode):
+        raise ValueError(f"Not a regular broad-warning file: {path}")
+    if path.suffix != ".json":
+        raise ValueError(f"Not a broad-warning JSON file: {path}")
+    try:
+        record = json.loads(path.read_text())
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise ValueError(f"Malformed broad-warning JSON: {path}") from error
+    if not isinstance(record, dict) or set(record) != {"step", "kind", "entries"}:
+        raise ValueError(f"{path}: invalid broad-warning schema")
+    step = record["step"]
+    if (not isinstance(step, str) or step != path.stem
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", step)):
+        raise ValueError(f"{path}: broad-warning step does not match filename")
+    if record["kind"] != _warning_kind(step):
+        raise ValueError(f"{path}: broad-warning kind does not match step")
+    entries = record["entries"]
+    if not isinstance(entries, list) or not entries:
+        raise ValueError(f"{path}: broad-warning entries must be nonempty")
+    seen = set()
+    for entry in entries:
+        _warning_entry(entry, path)
+        if record["kind"] != "native_post" and entry["probe"] != step.split("_", 1)[1]:
+            raise ValueError(f"{path}: broad-warning probe does not match step")
+        key = (entry["probe"], entry["reason"], entry["row"],
+               entry.get("control"))
+        if key in seen:
+            raise ValueError(f"{path}: duplicate broad-warning entry {key}")
+        seen.add(key)
+    return record
+
+
+def _step_states(run, progress_state=None):
+    """Read last step statuses for warning cross-checks and the shell summary."""
+    if progress_state is None:
+        progress_state = {}
+        path = run / "progress.txt"
+        if path.is_symlink():
+            raise ValueError(f"Linked run input: {path}")
+        if path.exists():
+            _regular_input(path)
+            for number, line in enumerate(path.read_text().splitlines(), 1):
+                if not line.strip():
+                    continue
+                fields = line.split()
+                if len(fields) != 2 or fields[1] not in ("0", "1"):
+                    raise ValueError(f"{path}:{number}: invalid progress row")
+                progress_state[fields[0]] = fields[1]
+    summary_last = {}
+    path = run / "summary.txt"
+    if path.is_symlink():
+        raise ValueError(f"Linked run input: {path}")
+    if path.exists():
+        _regular_input(path)
+        lines = path.read_text().splitlines()
+        if not lines or lines[0] != "stage\tstep\tstatus\tseconds":
+            raise ValueError(f"{path}: invalid summary header")
+        for number, line in enumerate(lines[1:], 2):
+            if line.startswith("#"):
+                continue
+            fields = line.split("\t")
+            if len(fields) != 4 or not re.fullmatch(r"[+-]?\d+", fields[2]):
+                raise ValueError(f"{path}:{number}: invalid summary row")
+            summary_last[fields[1]] = int(fields[2])
+    return progress_state, summary_last
+
+
+def _source_json(path):
+    """Read one optional completed-step JSON record without following links."""
+    if path.is_symlink():
+        raise ValueError(f"Linked broad-warning source: {path}")
+    if not path.exists():
+        return None
+    _regular_input(path)
+    try:
+        record = json.loads(path.read_text())
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise ValueError(f"Malformed broad-warning source: {path}") from error
+    if not isinstance(record, dict):
+        raise ValueError(f"{path}: broad-warning source must be an object")
+    return record
+
+
+def _source_score(value, path):
+    if type(value) not in (int, float) or not math.isfinite(value) or value < 0.0:
+        raise ValueError(f"{path}: invalid reference Delta chi2 {value!r}")
+    return float(value)
+
+
+def _reference_entries(record, probe, path):
+    """Extract only unstable broad references, never candidate broad_failures."""
+    series = record.get("reference_to_finer")
+    by_row = {}
+    if series is not None:
+        if not isinstance(series, list) or len(series) != 50:
+            raise ValueError(f"{path}: reference_to_finer must have 50 rows")
+        values = [_source_score(value, path) for value in series]
+        by_row = {row: values[row] for row in range(25, 50) if values[row] >= 0.2}
+    warnings = record.get("broad_reference_warnings")
+    if warnings is not None:
+        if not isinstance(warnings, list):
+            raise ValueError(f"{path}: broad_reference_warnings must be a list")
+        listed = {}
+        for item in warnings:
+            if not isinstance(item, dict) or set(item) != {"row", "delta_chi2"}:
+                raise ValueError(f"{path}: invalid broad_reference_warnings entry")
+            row = item["row"]
+            if type(row) is not int or not 25 <= row < 50 or row in listed:
+                raise ValueError(f"{path}: invalid broad_reference_warnings row")
+            listed[row] = _source_score(item["delta_chi2"], path)
+        if series is not None and listed != by_row:
+            raise ValueError(f"{path}: broad_reference_warnings disagree with reference_to_finer")
+        by_row = listed
+    excluded = record.get("excluded_broad_rows")
+    if excluded is not None:
+        if (not isinstance(excluded, list) or any(type(row) is not int
+                or not 25 <= row < 50 for row in excluded)
+                or len(set(excluded)) != len(excluded)):
+            raise ValueError(f"{path}: invalid excluded_broad_rows")
+        if set(excluded) != set(by_row):
+            raise ValueError(f"{path}: excluded_broad_rows disagree with reference warnings")
+    return [{"probe": probe, "reason": "reference_unstable", "row": row,
+             "delta_chi2": value} for row, value in sorted(by_row.items())]
+
+
+def _grid_entries(record, probe, path):
+    unresolved = record.get("broad_unresolved", {})
+    if not isinstance(unresolved, dict):
+        raise ValueError(f"{path}: broad_unresolved must be an object")
+    entries = []
+    for control, issue in unresolved.items():
+        if (not isinstance(control, str) or not control or not isinstance(issue, dict)
+                or not isinstance(issue.get("reason"), str) or not issue["reason"]):
+            raise ValueError(f"{path}: invalid broad_unresolved control")
+        details = issue.get("details")
+        points = issue.get("points")
+        if not isinstance(details, list) or not isinstance(points, list):
+            raise ValueError(f"{path}: broad_unresolved needs points and details")
+        rows = []
+        for detail in details:
+            if not isinstance(detail, dict) or set(detail) != {"row", "delta_chi2"}:
+                raise ValueError(f"{path}: invalid broad_unresolved detail")
+            row = detail["row"]
+            if type(row) is not int or not 25 <= row < 50 or row in rows:
+                raise ValueError(f"{path}: invalid broad_unresolved row")
+            rows.append(row)
+            entries.append({"probe": probe, "reason": issue["reason"],
+                            "row": row, "delta_chi2": _source_score(
+                                detail["delta_chi2"], path), "control": control})
+        if any(type(i) is not int for i in points) or points != rows:
+            raise ValueError(f"{path}: broad_unresolved points disagree with details")
+    return entries
+
+
+def collect_broad_warnings(run, progress_state=None):
+    """Validate warning files and catch deleted files from completed JSON records."""
+    run = Path(run)
+    progress_state, summary_last = _step_states(run, progress_state)
+    folder = run / "broad_warnings"
+    if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
+        raise ValueError(f"Not a regular broad-warning directory: {folder}")
+    warnings = {}
+    if folder.exists():
+        for path in folder.iterdir():
+            record = _warning_record(path)
+            warnings[record["step"]] = record
+
+    sources = run / "tests/data_vector/survey_accuracy"
+    for source_dir in (run / "tests", run / "tests/data_vector", sources):
+        if source_dir.is_symlink() or (source_dir.exists() and not source_dir.is_dir()):
+            raise ValueError(f"Invalid survey_accuracy source directory: {source_dir}")
+    completed = {step for step, state in progress_state.items()
+                 if state == "1" and summary_last.get(step) == 0}
+    for step in completed:
+        kind = _warning_kind(step) if step.startswith(("projections_", "accuracy_")) or step == "w0wa_native_post" else None
+        if kind is None or not sources.exists():
+            continue
+        paths = []
+        if kind != "native_post":
+            probe = step.split("_", 1)[1]
+            paths = [(sources / probe / ("grid_selection.json" if kind == "projection"
+                                         else "results.json"), probe)]
+        else:
+            paths = [(item / "native_postprocessing.json", item.name)
+                     for item in sources.iterdir() if item.is_dir() or item.is_symlink()]
+        expected = []
+        known = set()
+        for path, probe in paths:
+            if path.parent.is_symlink():
+                raise ValueError(f"Linked broad-warning source directory: {path.parent}")
+            record = _source_json(path)
+            if record is None:
+                continue
+            known.add(probe)
+            expected.extend(_grid_entries(record, probe, path) if kind == "projection"
+                            else _reference_entries(record, probe, path))
+        if not known:
+            continue
+        observed = warnings.get(step, {}).get("entries", [])
+        actual = [entry for entry in observed if entry["probe"] in known]
+        normalize = lambda entries: sorted(json.dumps(item, sort_keys=True) for item in entries)
+        if normalize(actual) != normalize(expected):
+            raise ValueError(f"{step}: broad-warning file is missing or disagrees with completed source records")
+    return warnings
+
+
 def check_run_complete(project, run, accept_failed=()):
     """Refuse publication until recorded steps and required stages are complete.
 
@@ -147,6 +393,8 @@ def check_run_complete(project, run, accept_failed=()):
 
     Each step then falls in one class:
     - passed: state 1 and status 0;
+    - passed with unresolved broad references: state 1, status 0 and a
+      validated broad-warning record; publication requires --accept-failed;
     - completed failure: state 0 and a nonzero status; the step finished and
       failed. Only such a step can be published, and only when accept_failed
       names it;
@@ -185,8 +433,9 @@ def check_run_complete(project, run, accept_failed=()):
       scripts but no run_end_to_end.sh; or when a stage or a step of the last
       stages is missing.
 
-    When every check passes and accept_failed names steps, a warning on stderr
-    lists them.
+    Completed broad-warning records are checked against any existing probe
+    JSON records, so removing a warning file cannot silently clear one.
+    When every check passes and accept_failed names steps, stderr lists them.
     """
     project = Path(project).resolve()
     run = Path(run).resolve()
@@ -253,6 +502,11 @@ def check_run_complete(project, run, accept_failed=()):
         elif status is None or status == 0:
             interrupted.add(step)
         else:
+            completed_failures.add(step)
+    for step in collect_broad_warnings(run, progress_state):
+        if step not in progress_state:
+            inconsistent.add(step)
+        elif progress_state[step] == "1" and summary_last.get(step) == 0:
             completed_failures.add(step)
     if inconsistent:
         raise ValueError("Inconsistent progress and summary steps: "
@@ -631,6 +885,7 @@ def main():
     - snapshot: save the starting digests once (snapshot_run);
     - check: check_run_complete, then the conflict check of changed_paths;
       nothing is copied;
+    - broad-warnings: summarize active broad-only warnings for the shell;
     - publish-yamls: the same two checks, then copy the changed working yamls
       into tests/baseline_yamls/.
 
@@ -640,7 +895,8 @@ def main():
     ValueError, and the process exits with a nonzero status.
     """
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("snapshot", "check", "publish-yamls"))
+    parser.add_argument("action", choices=("snapshot", "check", "broad-warnings",
+                                           "publish-yamls"))
     parser.add_argument("project", type=Path)
     parser.add_argument("run", type=Path)
     # snapshot refuses the flag below; check and publish-yamls pass it on
@@ -653,6 +909,25 @@ def main():
         if args.accept_failed:
             parser.error("--accept-failed is only valid for check or publish-yamls")
         snapshot_run(project=args.project, run=args.run)
+    elif "broad-warnings" == args.action:
+        if args.accept_failed:
+            parser.error("--accept-failed is not valid for broad-warnings")
+        progress_state, unused_summary = _step_states(args.run)
+        warnings = collect_broad_warnings(args.run, progress_state)
+        orphan = set(warnings) - set(progress_state)
+        if orphan:
+            raise ValueError("Broad-warning files name unknown steps: "
+                             + ", ".join(sorted(orphan)))
+        active = {step: record for step, record in warnings.items()
+                  if progress_state[step] == "1"}
+        for step in sorted(active):
+            for entry in active[step]["entries"]:
+                message = (f"WARNING: broad-only {step}, probe {entry['probe']}, "
+                           f"row {entry['row']}, Delta chi2 "
+                           f"{entry['delta_chi2']:.6g}: {entry['reason']}")
+                print(_highlight_yellow(message), file=sys.stderr)
+        if active:
+            raise SystemExit(1)
     elif "check" == args.action:
         check_run_complete(
             project=args.project, run=args.run, accept_failed=args.accept_failed

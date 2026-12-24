@@ -711,17 +711,87 @@ def test_installed_fourier_surveys_use_full_band_references(pytestconfig):
         pytest.skip("No installed Fourier galaxy survey was selected")
 
 
-def test_reference_failure_names_every_row_and_keeps_the_strict_limit():
-    """A broad reference failure blocks selection even with perfect focus scores."""
+def test_reference_failure_names_every_row_and_keeps_the_strict_limit(capsys):
+    """A large broad error cannot disguise a smaller focused failure."""
     scores = [0.] * (2 * COUNT)
-    survey_accuracy._check_reference_stability(label="3x2pt", stability=scores)
-    scores[25] = 1.05299
-    scores[43] = 0.2
-    with pytest.raises(ValueError, match=r"broad row 25.*\[25, 43\].*distances.json"):
-        survey_accuracy._check_reference_stability(label="3x2pt", stability=scores)
-    scores[0] = np.nan
+    check = survey_accuracy._check_reference_stability
+    assert check("3x2pt", scores) == []
+    scores[25], scores[43] = 1.05299, 0.2
+    details = check("3x2pt", scores)
+    assert details == [{"row": 25, "delta_chi2": 1.05299},
+                       {"row": 43, "delta_chi2": 0.2}]
+    warning = capsys.readouterr().out
+    assert "WARNING" in warning and "[25, 43]" in warning
+    scores[3] = 0.2
+    with pytest.raises(ValueError, match=r"focused row 3.*\[3, 25, 43\].*distances.json"):
+        check("3x2pt", scores)
+    for value in (np.nan, np.inf, -0.1):
+        scores[25] = value
+        with pytest.raises(ValueError, match="invalid"):
+            check("3x2pt", scores)
     with pytest.raises(ValueError, match="invalid"):
-        survey_accuracy._check_reference_stability(label="3x2pt", stability=scores)
+        check("3x2pt", scores[:COUNT])
+
+
+@pytest.mark.parametrize("row", [True, False, 5, 24, 50, 25.0, "25"])
+def test_only_broad_row_indices_can_be_excluded(row):
+    with pytest.raises(ValueError, match="excluded broad row"):
+        select({}, {}, excluded_broad=[row])
+
+
+def test_unstable_broad_points_cannot_influence_medians_or_selection():
+    scores = {
+        "ordinary": [0.1] * COUNT + [0.9] * COUNT,
+        "strict": [0.1] * COUNT + [0.] * COUNT,
+        "post_ordinary": [0.] * COUNT + [0.7] * COUNT,
+        "post_strict": [0.0] * (2 * COUNT),
+    }
+    times = {"ordinary": [[1., 1.]], "strict": [[1., 1.]]}
+    assert select(scores, times) == ("ordinary", "strict", "post_strict")
+    for key in ("ordinary", "post_ordinary"):
+        scores[key][49] = 0.05
+    for omitted in (range(25, 49), range(25, 50)):
+        assert select(scores, times, omitted) == ("ordinary", "ordinary", "post_ordinary")
+    for bad in (np.nan, np.inf, -0.1):
+        scores["post_ordinary"][25] = bad
+        with pytest.raises(ValueError, match="invalid"):
+            select(scores, times, range(25, 50))
+
+
+def test_projection_warning_records_use_distinct_nodes_and_clear_after_retry(tmp_path, capsys):
+    key = "integration_accuracy_ss"
+    control = {
+        "values": {"ordinary": 1., "x2": 2., "x4": 4., "x8": 8.},
+        "ordinary_to_x4": 0.01, "ordinary_to_x8": 0.02,
+        "x2_to_x4": 0.0, "x2_to_x8": 0.0, "x4_to_x8": 0.0,
+        "nodes": {"ordinary": 96, "x2": 192, "x4": 384, "x8": 768},
+    }
+    rows = [{"grid_scores": {key: deepcopy(control)}, "distances": {"trial": 0.}}
+            for _ in range(2 * COUNT)]
+    folder = tmp_path / "tests/data_vector/survey_accuracy/shear"
+    item = rows[25]["grid_scores"][key]
+    item["nodes"].update(x4=1024, x8=1024, x16=1536)
+    item["extra_levels"] = {"x16": {"value": 16., "ordinary_to": 0.02,
+                                    "x2_to": 0.01, "prev_to": 1.0}}
+    report = survey_accuracy.report_projection
+    report(rows, folder, "test", run=tmp_path)
+    warning_path = tmp_path / "broad_warnings/projections_shear.json"
+    record = json.loads(warning_path.read_text())
+    assert record["entries"][0]["row"] == 25
+    assert record["entries"][0]["delta_chi2"] == 1.
+    assert "WARNING" in capsys.readouterr().out
+    saved = json.loads((folder / "grid_selection.json").read_text())
+    assert saved["shear_reference_pairs"][25] == {
+        "pair": ["x8", "x16"], "nodes": [1024, 1536], "distance": 1.,
+    }
+    assert saved["selected"][key] == 1
+    rows[3], rows[25] = rows[25], rows[3]
+    with pytest.raises(ValueError, match="cannot certify"):
+        report(rows, folder, "test", run=tmp_path)
+    item["extra_levels"]["x16"]["prev_to"] = 0.01
+    report(rows, folder, "test", run=tmp_path)
+    assert not warning_path.exists()
+    assert not json.loads((folder / "grid_selection.json").read_text())["broad_unresolved"]
 
 
 def test_reference_solver_has_independent_angular_and_transfer_costs():
@@ -4260,24 +4330,31 @@ def test_joint_selection_checks_both_reference_endpoints():
     }
 
 
-def test_joint_unstable_final_pairs_are_refused():
-    """Reject unstable finest pairs even when ordinary vectors agree."""
-    # If the finest pair differs by the limit, no cheaper level has a stable target.
+@pytest.mark.parametrize("left,right", [(2, 3), (42, 43)])
+def test_joint_unstable_final_pairs_are_refused_or_flagged(left, right):
+    """Keep the same strict threshold for focused and broad references."""
     rows = _joint_rows()
     rows[34][KEY]["x4_to_x8"] = 0.3
     rows[34][KEY]["x16_to_x32"] = 0.3
     rows[35][KS_KEY]["x4_to_x8"] = 0.3
-    rows[42][KEY]["x128_to_x256"] = 0.2
-    rows[43][KS_KEY]["x16_to_x32"] = 0.2
+    rows[left][KEY]["x128_to_x256"] = 0.2
+    rows[right][KS_KEY]["x16_to_x32"] = 0.2
     choice = choose_grids(rows=rows)
-    assert choice["selected"][KEY] is None
-    assert choice["selected"][KS_KEY] is None
-    assert choice["unresolved"][KEY] == {
-        "reason": "x128_to_x256_unstable", "points": [42],
-    }
-    assert choice["unresolved"][KS_KEY] == {
-        "reason": "x16_to_x32_unstable", "points": [43],
-    }
+    for control, row, reason in (
+        (KEY, left, "x128_to_x256_unstable"),
+        (KS_KEY, right, "x16_to_x32_unstable"),
+    ):
+        if row < COUNT:
+            assert choice["selected"][control] is None
+            assert choice["unresolved"][control] == {"reason": reason, "points": [row]}
+            assert not choice["broad_unresolved"]
+        else:
+            assert choice["selected"][control] == 1
+            assert not choice["unresolved"]
+            assert choice["broad_unresolved"][control] == {
+                "reason": reason, "points": [row],
+                "details": [{"row": row, "delta_chi2": 0.2}],
+            }
 
 
 def test_reference_pair_is_common_to_the_whole_bank(tmp_path):
@@ -4305,8 +4382,11 @@ def test_reference_pair_is_common_to_the_whole_bank(tmp_path):
     rows[42][KEY]["x16_to_x32"] = 0.2
     refused = choose_grids(rows=rows)
     assert refused["selected"][KEY] is None
-    assert refused["unresolved"][KEY]["reason"] == "x16_to_x32_unstable"
-    assert refused["unresolved"][KEY]["points"] == [42]
+    assert refused["unresolved"][KEY] == {"reason": "x2_fails_focused", "points": [3]}
+    assert refused["broad_unresolved"][KEY] == {
+        "reason": "x16_to_x32_unstable", "points": [42],
+        "details": [{"row": 42, "delta_chi2": 0.2}],
+    }
 
     from shared_test_units.survey_driver import report_projection
 

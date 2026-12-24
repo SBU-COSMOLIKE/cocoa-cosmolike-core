@@ -80,6 +80,7 @@ from shared_test_units.publication_guard import (
     changed_paths,
     check_run_complete,
     check_replacement,
+    collect_broad_warnings,
     publish_yamls,
     snapshot_run,
 )
@@ -5685,6 +5686,14 @@ def _write_publication_rows(run, rows):
     )
 
 
+def _write_broad_warning(run, step, kind, entries):
+    folder = run / "broad_warnings"
+    folder.mkdir(exist_ok=True)
+    path = folder / f"{step}.json"
+    path.write_text(json.dumps({"step": step, "kind": kind, "entries": entries}))
+    return path
+
+
 def _project_bytes(project):
     return {str(path.relative_to(project)): path.read_bytes()
             for path in (project / "tests").rglob("*") if path.is_file()}
@@ -5700,6 +5709,231 @@ def test_publication_complete_run_and_resume(tmp_path, with_fisher, resumed):
     assert check_run_complete(project, run) is None
     publish_yamls(project, run)
     assert (project / "tests/baseline_yamls/settings.yaml").read_text() == "run"
+
+
+def test_broad_warning_requires_explicit_publication_acceptance(tmp_path):
+    project, run, rows = _publication_run(tmp_path)
+    rows = [(stage, "projections_shear" if step == "stage_2" else step, status)
+            for stage, step, status in rows]
+    _write_publication_rows(run, rows)
+    entry = {"probe": "shear", "reason": "same_shear_grid", "row": 25,
+             "delta_chi2": 1.0, "control": "integration_accuracy_ss"}
+    warning_file = _write_broad_warning(run, "projections_shear", "projection", [entry])
+    with pytest.raises(ValueError, match="projections_shear"):
+        check_run_complete(project, run)
+    assert check_run_complete(project, run,
+                              accept_failed=("projections_shear",)) is None
+    script = Path(__file__).resolve().parents[1] / "publication_guard.py"
+
+    def summary(*options):
+        return run_worker(
+            [sys.executable, str(script), "broad-warnings", str(project), str(run), *options],
+            text=True, capture_output=True, check=False,
+        )
+
+    first = summary()
+    assert first.returncode == 1
+    assert "projections_shear" in first.stderr and "row 25" in first.stderr
+    assert "Delta chi2 1" in first.stderr
+    with (run / "progress.txt").open("a") as stream:
+        stream.write("projections_shear 0\nprojections_shear 1\n")
+    assert summary().returncode == 1
+    warning_file.unlink()
+    assert summary().returncode == 0
+    assert summary("--accept-failed", "projections_shear").returncode == 2
+
+
+def test_deleted_broad_warning_is_found_in_grid_record(tmp_path):
+    project, run, rows = _publication_run(tmp_path)
+    rows = [(stage, "projections_shear" if step == "stage_2" else step, status)
+            for stage, step, status in rows]
+    _write_publication_rows(run, rows)
+    folder = run / "tests/data_vector/survey_accuracy/shear"
+    folder.mkdir(parents=True)
+    issue = {"reason": "same_shear_grid", "points": [25],
+             "details": [{"row": 25, "delta_chi2": 0.0}]}
+    (folder / "grid_selection.json").write_text(json.dumps({
+        "broad_unresolved": {"integration_accuracy_ss": issue},
+        "broad_failures": {"integration_accuracy_gg": [26]},
+    }))
+    with pytest.raises(ValueError, match="missing or disagrees"):
+        check_run_complete(project, run, accept_failed=("projections_shear",))
+    entry = {"probe": "shear", "reason": "same_shear_grid", "row": 25,
+             "delta_chi2": 0.0, "control": "integration_accuracy_ss"}
+    warning_file = _write_broad_warning(run, "projections_shear", "projection", [entry])
+    assert check_run_complete(project, run,
+                              accept_failed=("projections_shear",)) is None
+    warning_file.unlink()
+    with pytest.raises(ValueError, match="missing or disagrees"):
+        collect_broad_warnings(run)
+
+
+def test_reference_warnings_survive_resume_and_invalidation(tmp_path):
+    project, run, rows = _publication_run(tmp_path)
+    rows = [(stage, "accuracy_shear" if step == "stage_3" else
+             "w0wa_native_post" if step == "stage_4" else step, status)
+            for stage, step, status in rows]
+    _write_publication_rows(run, rows)
+    root = run / "tests/data_vector/survey_accuracy"
+    for label, filename in (("shear", "results.json"),
+                            ("w0wa_shear", "native_postprocessing.json")):
+        folder = root / label
+        folder.mkdir(parents=True)
+        stability = [0.0] * 50
+        stability[25] = 1.0
+        (folder / filename).write_text(json.dumps({
+            "reference_to_finer": stability,
+            "broad_reference_warnings": [{"row": 25, "delta_chi2": 1.0}],
+            "excluded_broad_rows": [25],
+            "broad_failures": [{"point": 26, "distance": 2.0}],
+        }))
+    for step, kind, probe in (("accuracy_shear", "accuracy", "shear"),
+                              ("w0wa_native_post", "native_post", "w0wa_shear")):
+        _write_broad_warning(run, step, kind, [{
+            "probe": probe, "reason": "reference_unstable", "row": 25,
+            "delta_chi2": 1.0,
+        }])
+    with pytest.raises(ValueError, match="accuracy_shear|w0wa_native_post"):
+        check_run_complete(project, run)
+    accepted = ("accuracy_shear", "w0wa_native_post")
+    assert check_run_complete(project, run, accept_failed=accepted) is None
+    (run / "progress.txt").write_text(
+        (run / "progress.txt").read_text() + "accuracy_shear 0\n")
+    with pytest.raises(ValueError, match="accuracy_shear"):
+        check_run_complete(project, run, accept_failed=accepted)
+    (run / "progress.txt").write_text(
+        (run / "progress.txt").read_text() + "accuracy_shear 1\n")
+    assert check_run_complete(project, run, accept_failed=accepted) is None
+
+
+@pytest.mark.parametrize("step,kind,probe,filename,stage", [
+    ("accuracy_shear", "accuracy", "shear", "results.json", 3),
+    ("w0wa_native_post", "native_post", "w0wa_shear",
+     "native_postprocessing.json", 4),
+])
+def test_deleted_reference_warning_is_recovered_from_source(
+    tmp_path, step, kind, probe, filename, stage,
+):
+    project, run, rows = _publication_run(tmp_path)
+    rows = [(number, step if number == stage else name, status)
+            for number, name, status in rows]
+    _write_publication_rows(run, rows)
+    folder = run / "tests/data_vector/survey_accuracy" / probe
+    folder.mkdir(parents=True)
+    stability = [0.0] * 50
+    stability[25] = 0.4
+    (folder / filename).write_text(json.dumps({
+        "reference_to_finer": stability,
+        "broad_reference_warnings": [{"row": 25, "delta_chi2": 0.4}],
+        "excluded_broad_rows": [25],
+    }))
+    with pytest.raises(ValueError, match="missing or disagrees"):
+        check_run_complete(project, run, accept_failed=(step,))
+    path = _write_broad_warning(run, step, kind, [{
+        "probe": probe, "reason": "reference_unstable", "row": 25,
+        "delta_chi2": 0.4,
+    }])
+    assert check_run_complete(project, run, accept_failed=(step,)) is None
+    path.unlink()
+    with pytest.raises(ValueError, match="missing or disagrees"):
+        collect_broad_warnings(run)
+
+
+@pytest.mark.parametrize("entry", [
+    {"probe": "shear", "reason": "reference_unstable", "row": True,
+     "delta_chi2": 1.0},
+    {"probe": "shear", "reason": "reference_unstable", "row": 24,
+     "delta_chi2": 1.0},
+    {"probe": "shear", "reason": "reference_unstable", "row": 50,
+     "delta_chi2": 1.0},
+    {"probe": "shear", "reason": "reference_unstable", "row": 25,
+     "delta_chi2": -0.1},
+    {"probe": "shear", "reason": "reference_unstable", "row": 25,
+     "delta_chi2": float("nan")},
+    {"probe": "shear", "reason": "reference_unstable", "row": 25,
+     "delta_chi2": True},
+])
+def test_broad_warning_rejects_invalid_entries(tmp_path, entry):
+    project, run, _ = _publication_run(tmp_path)
+    _write_broad_warning(run, "accuracy_shear", "accuracy", [entry])
+    with pytest.raises(ValueError, match="broad-warning"):
+        check_run_complete(project, run)
+
+
+def test_broad_warning_rejects_links_malformed_and_orphan_files(tmp_path):
+    project, run, _ = _publication_run(tmp_path)
+    folder = run / "broad_warnings"
+    folder.mkdir()
+    target = run / "warning.json"
+    target.write_text("{}")
+    linked = folder / "accuracy_shear.json"
+    linked.symlink_to(target)
+    with pytest.raises(ValueError, match="regular broad-warning"):
+        check_run_complete(project, run)
+    linked.unlink()
+    bad = folder / "accuracy_shear.json"
+    bad.write_text("{")
+    with pytest.raises(ValueError, match="Malformed broad-warning"):
+        check_run_complete(project, run)
+    bad.unlink()
+    entry = {"probe": "shear", "reason": "reference_unstable", "row": 25,
+             "delta_chi2": 1.0}
+    _write_broad_warning(run, "accuracy_shear", "accuracy", [entry])
+    with pytest.raises(ValueError, match="Inconsistent"):
+        check_run_complete(project, run)
+    bad.unlink()
+    (folder / "not-json.txt").write_text("ignored")
+    with pytest.raises(ValueError, match="JSON"):
+        check_run_complete(project, run)
+
+
+def test_broad_warning_rejects_linked_directory(tmp_path):
+    project, run, _ = _publication_run(tmp_path)
+    outside = tmp_path / "warnings_elsewhere"
+    outside.mkdir()
+    (run / "broad_warnings").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(ValueError, match="directory"):
+        check_run_complete(project, run)
+
+
+@pytest.mark.parametrize("link_directory", [False, True])
+def test_broad_warning_rejects_linked_source(tmp_path, link_directory):
+    project, run, rows = _publication_run(tmp_path)
+    rows = [(stage, "projections_shear" if step == "stage_2" else step, status)
+            for stage, step, status in rows]
+    _write_publication_rows(run, rows)
+    _write_broad_warning(run, "projections_shear", "projection", [{
+        "probe": "shear", "reason": "same_shear_grid", "row": 25,
+        "delta_chi2": 0.0, "control": "integration_accuracy_ss",
+    }])
+    source = run / "tests/data_vector/survey_accuracy"
+    source.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "grid_selection.json").write_text("{}")
+    if link_directory:
+        (source / "shear").symlink_to(outside, target_is_directory=True)
+    else:
+        (source / "shear").mkdir()
+        (source / "shear/grid_selection.json").symlink_to(
+            outside / "grid_selection.json")
+    with pytest.raises(ValueError, match="Linked broad-warning source"):
+        check_run_complete(project, run, accept_failed=("projections_shear",))
+
+
+def test_broad_warning_source_rejects_boolean_exclusion(tmp_path):
+    project, run, rows = _publication_run(tmp_path)
+    rows = [(stage, "accuracy_shear" if step == "stage_3" else step, status)
+            for stage, step, status in rows]
+    _write_publication_rows(run, rows)
+    folder = run / "tests/data_vector/survey_accuracy/shear"
+    folder.mkdir(parents=True)
+    (folder / "results.json").write_text(json.dumps({
+        "reference_to_finer": [0.0] * 50,
+        "excluded_broad_rows": [True],
+    }))
+    with pytest.raises(ValueError, match="excluded_broad_rows"):
+        check_run_complete(project, run)
 
 
 @pytest.mark.parametrize("publisher", [publish_yamls, "survey_driver"])
