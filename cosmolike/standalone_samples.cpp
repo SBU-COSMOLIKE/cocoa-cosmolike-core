@@ -28,18 +28,6 @@ void require(bool valid, const char* message)
   }
 }
 
-int toggle(int enabled)
-{
-  require(enabled == 0 || enabled == 1, "Expected a switch of 0 or 1");
-  return enabled;
-}
-
-int sample_size(int n)
-{
-  require(n > 0 && n <= MAX_SIZE_ARRAYS, "Invalid number of tomographic bins");
-  return n;
-}
-
 arma::vec per_bin(py::handle input, const char* name, int bins)
 {
   auto x = owned_column(input, name);
@@ -82,7 +70,7 @@ arma::mat histogram(py::handle input, bool source)
   return data;
 }
 
-arma::Col<int> pairs(py::handle input, bool cross)
+arma::Col<int> pairs(py::handle input)
 {
   auto a = real_numeric_array(input, "pairs");
   require(a.ndim() == 1 && a.size() % 2 == 0 && a.size() <= INT_MAX,
@@ -91,24 +79,7 @@ arma::Col<int> pairs(py::handle input, bool cross)
   const auto x = owned_column(a, "pairs");
   require(x.min() >= 0 && x.max() < MAX_SIZE_ARRAYS &&
           arma::all(x == arma::floor(x)), "Invalid bin index");
-  auto result = arma::conv_to<arma::Col<int>>::from(x);
-  if (cross) {
-    require(a.size()/2 <= GG_CROSS_MAX_PAIRS, "Too many gg cross pairs");
-    for (arma::uword i = 0; i < x.n_elem; i += 2) {
-      require(x[i] < x[i+1] && x[i+1] < redshift.clustering_nbin,
-              "gg pairs require lens bins i < j");
-    }
-  } else {
-    // Report a bad exclusion to Python before the native fatal check.
-    // Callers can supply the list before declaring either sample size.
-    for (arma::uword i = 0; i < x.n_elem; i += 2) {
-      require(redshift.clustering_nbin <= 0 || x[i] < redshift.clustering_nbin,
-              "Excluded lens index exceeds the loaded lens sample");
-      require(redshift.shear_nbin <= 0 || x[i+1] < redshift.shear_nbin,
-              "Excluded source index exceeds the loaded source sample");
-    }
-  }
-  return result;
+  return arma::conv_to<arma::Col<int>>::from(x);
 }
 
 void bind_sampling(py::module_& target)
@@ -116,135 +87,69 @@ void bind_sampling(py::module_& target)
   standalone::guarded_scope m{target};
   m.mutate("init_survey_parameters", [](std::string name, double area, double sigma) {
     require(!name.empty() && name.size() < CHAR_MAX_SIZE, "Invalid survey name");
-    standalone::positive(area, "area in square degrees");
-    require(std::isfinite(sigma) && sigma >= 0., "Invalid ellipticity dispersion");
     init_survey(name, area, sigma);
   }, arg("surveyname"), arg("area"), arg("sigma_e"));
   m.mutate("init_probes", [](std::string probes) {
     boost::trim(probes);
     boost::to_lower(probes);
-    static const std::set<std::string> choices = {"xi", "gammat", "wtheta",
-      "2x2pt", "3x2pt", "xi_ggl", "xi_gg", "2x2pt_ss_sg", "2x2pt_ss_gg"};
-    require(choices.contains(probes), "Unrecognized optical probe combination");
     init_probes(probes);
   }, arg("possible_probes"));
-  m.mutate("init_binning", [](int count, double lo, double hi) {
-    require(count > 0 && lo > 0 && hi > lo && std::isfinite(hi),
-            "Angular bins require positive count and 0 < min < max in arcmin");
-    init_binning_real_space(count, lo, hi);
-  }, arg("ntheta_bins"), arg("theta_min_arcmin"), arg("theta_max_arcmin"));
-  m.mutate("init_binning_fourier", [](int count, int lo, int hi, int cut) {
-    require(count > 0 && lo > 0 && hi > lo && (cut == -1 || cut > 0),
-            "Invalid multipole binning or shear cut");
-    init_binning_fourier(count, lo, hi, cut);
-  }, py::kw_only(),
+  m.mutate("init_binning", &init_binning_real_space,
+      arg("ntheta_bins"), arg("theta_min_arcmin"), arg("theta_max_arcmin"));
+  m.mutate("init_binning_fourier", &init_binning_fourier, py::kw_only(),
       arg("nells"), arg("lmin"), arg("lmax"), arg("lmax_shear") = -1);
   m.mutate("init_binning_fourier_ells", [](py::handle ells, int cut) {
-    auto x = owned_column(ells, "ells");
-    standalone::multipoles(x);
-    require(x.is_sorted("strictascend") && x.max() <= INT_MAX &&
-            (cut == -1 || cut > 0), "Invalid multipole centers or shear cut");
-    init_binning_fourier_ells(std::move(x), cut);
+    init_binning_fourier_ells(owned_column(ells, "ells"), cut);
   }, arg("ells"), arg("lmax_shear") = -1);
 
-  m.mutate("init_adopt_limber_gg", [](int x) { init_adopt_limber_gg(toggle(x)); },
+  m.mutate("init_adopt_limber_gg", &init_adopt_limber_gg,
         arg("adopt_limber_gg"));
   // The redshift-space distortion (RSD) term of galaxy clustering, in
   // every clustering spectrum, autos and cross pairs: 1 keeps it (the
   // value initial_setup restores), 0 removes it. Galaxy-shear spectra
   // never carry it.
   //
-  // toggle and require raise ValueError before the native setter could
-  // end the process: for a value other than 0 or 1, and for 0 while the
-  // nonlinear Kaiser rows are on. The standalone wheel binds no nonlinear
-  // Kaiser setter, so that flag keeps its initial_setup value 0 here.
+  // The native setter rejects values outside 0 or 1 and disabling RSD
+  // while nonlinear Kaiser rows are on. The standalone wheel binds no
+  // nonlinear Kaiser setter, so that flag stays 0 here.
   //
   // As a mutator, a call that succeeds also marks every cached table out
   // of date (invalidate_tables). The C setter alone keeps Ntable.random:
   // there, only the three clustering caches that store the switch in
   // their keys rebuild.
-  m.mutate("init_include_RSD_GG", [](int x) {
-    x = toggle(x);
-    require(x || !get_use_nonlinear_kaiser_GG(),
-            "Disable nonlinear Kaiser gg before disabling gg RSD");
-    init_include_RSD_GG(x);
-  }, arg("include_RSD_GG"),
+  m.mutate("init_include_RSD_GG", &init_include_RSD_GG, arg("include_RSD_GG"),
      "Galaxy clustering RSD (autos and cross pairs): 1 (default) or 0.");
   m.def("get_include_RSD_GG", &get_include_RSD_GG,
         "Return the galaxy clustering RSD switch, 1 (default) or 0.");
-  m.mutate("init_adopt_limber_gs", [](int x) { init_adopt_limber_gs(toggle(x)); },
+  m.mutate("init_adopt_limber_gs", &init_adopt_limber_gs,
         arg("adopt_limber_gs"));
-  m.mutate("init_adopt_limber_ss", [](int x) { init_adopt_limber_ss(toggle(x)); },
+  m.mutate("init_adopt_limber_ss", &init_adopt_limber_ss,
         arg("adopt_limber_ss"));
   m.def("get_adopt_limber_ss", &get_adopt_limber_ss);
-  m.mutate("init_nonlimber_zmax", [](double z) {
-    require(z >= 4 && std::isfinite(z) && 1./(1.+z) >= limits.a_min,
-            "Non-Limber zmax must lie between 4 and the distance grid limit");
-    init_nonlimber_zmax(z);
-  }, arg("zmax") = 4.);
+  m.mutate("init_nonlimber_zmax", &init_nonlimber_zmax, arg("zmax") = 4.);
   m.def("get_nonlimber_zmax", []() { return Ntable.NL_zmax; });
-  // Real-space transforms need the project's full multipole range.
-  // Reject an incompatible cutoff before the native setter can exit.
-  m.mutate("init_ntable_lmax", [](int lmax) {
-    require(lmax > Ntable.LMIN_tab && lmax >= Ntable.LMAX_NOLIMBER &&
-            (!get_use_lowrank_DD_GG() || lmax >= get_lowrank_DD_GG_lmax()) &&
-            lmax < INT_MAX, "Invalid real-space multipole limit");
-    init_ntable_lmax(lmax);
-  }, arg("lmax"), "Set the highest multipole for real-space projections.");
-  m.mutate("init_lmax_nonlimber", [](int lmax) {
-    require(lmax >= 32 && lmax <= Ntable.LMAX, "Invalid non-Limber cap");
-    init_lmax_nonlimber(lmax);
-  }, arg("lmax"));
-  m.mutate("init_nonlimber_tolerance", [](double gg, double gs) {
-    require(std::isfinite(gg) && gg >= 0 && std::isfinite(gs) && gs >= 0,
-            "Tolerances must be finite and nonnegative");
-    init_nonlimber_tolerance(gg, gs);
-  }, arg("gg_tol") = 0.002, arg("gs_tol") = 0.01);
-  m.mutate("init_nonlimber_tolerance_ss", [](double ss) {
-    require(std::isfinite(ss) && ss >= 0.0,
-            "Shear tolerance must be finite and nonnegative");
-    init_nonlimber_tolerance_ss(ss);
-  }, arg("ss_tol") = 0.0);
+  m.mutate("init_ntable_lmax", &init_ntable_lmax, arg("lmax"),
+      "Set the highest multipole for real-space projections.");
+  m.mutate("init_lmax_nonlimber", &init_lmax_nonlimber, arg("lmax"));
+  m.mutate("init_nonlimber_tolerance", &init_nonlimber_tolerance,
+      arg("gg_tol") = 0.002, arg("gs_tol") = 0.01);
+  m.mutate("init_nonlimber_tolerance_ss", &init_nonlimber_tolerance_ss,
+      arg("ss_tol") = 0.0);
   m.def("get_nonlimber_tolerance_ss", &get_nonlimber_tolerance_ss);
-  m.mutate("init_lowrank_nonlimber_gg", [](int flag, int rank, int cap) {
-    require(rank >= 1 && rank <= 16 && cap >= 32 && cap <= Ntable.LMAX &&
-            !(flag && get_include_HOD_GX()), "Invalid low-rank or HOD configuration");
-    init_lowrank_nonlimber_gg(toggle(flag), rank, cap);
-  }, arg("flag") = 0, arg("nrank") = 5, arg("lmax") = 150);
+  m.mutate("init_lowrank_nonlimber_gg", &init_lowrank_nonlimber_gg,
+      arg("flag") = 0, arg("nrank") = 5, arg("lmax") = 150);
 }
 
 void bind_samples(py::module_& target)
 {
   standalone::guarded_scope m{target};
-  m.mutate("init_photoz_conventions", [](int interpolation, int zmid) {
-    require(interpolation >= 0, "Invalid photo-z interpolation type");
-    zmid = toggle(zmid);
-    // As for the reader below: a changed choice reloads the stored n(z).
-    if (interpolation != Ntable.photoz_interpolation_type ||
-        zmid != Ntable.photoz_zmid_convention) {
-      if (const char* reason = histogram_reload_error(1)) {
-        throw py::value_error(reason);
-      }
-      init_photoz_conventions(interpolation, zmid);
-    }
-  }, arg("interpolation_type"), arg("zmid_convention"));
-  m.mutate("init_photoz_histogram_akima", [](int flag, int factor) {
-    require(factor == 3 || factor == 5 || factor == 7, "Expected factor 3, 5 or 7");
-    flag = toggle(flag);
-    // Repeating the current choice reloads nothing. In particular a
-    // notebook may still be preparing a different number of bins.
-    if (flag != Ntable.photoz_histogram_akima ||
-        factor != Ntable.photoz_histogram_akima_factor) {
-      if (const char* reason = histogram_reload_error(flag)) {
-        throw py::value_error(reason);
-      }
-      init_photoz_histogram_akima(flag, factor);
-    }
-  }, arg("enabled"), arg("preparation_factor") = 3);
-  m.mutate("init_source_sample_size", [](int n) { set_source_sample_size(sample_size(n)); },
+  m.mutate("init_photoz_conventions", &init_photoz_conventions,
+      arg("interpolation_type"), arg("zmid_convention"));
+  m.mutate("init_photoz_histogram_akima", &init_photoz_histogram_akima,
+      arg("enabled"), arg("preparation_factor") = 3);
+  m.mutate("init_source_sample_size", &set_source_sample_size,
         arg("Ntomo"));
   m.mutate("init_lens_sample_size", [](int n) {
-    n = sample_size(n);
     for (int pair = 0; pair < gg_cross_npairs; ++pair) {
       require(gg_cross_j[pair] < n,
               "Installed gg cross pair exceeds the new lens bin count");
@@ -259,15 +164,10 @@ void bind_samples(py::module_& target)
     standalone::accuracy();
     install_lens_sample(histogram(x, false));
   }, arg("nofz"));
-  m.mutate("init_ntomo_powerspectra", []() {
-    require(redshift.shear_nbin > 0, "Declare the source sample first");
-    require(redshift.clustering_nbin > 0 || !(like.probe[1] || like.probe[2]),
-            "Galaxy probes require a lens sample");
-    init_ntomo_powerspectra();
-  });
-  m.mutate("init_ggl_exclude", [](py::handle x) { init_ggl_exclude(pairs(x, false)); },
+  m.mutate("init_ntomo_powerspectra", &init_ntomo_powerspectra);
+  m.mutate("init_ggl_exclude", [](py::handle x) { init_ggl_exclude(pairs(x)); },
         arg("ggl_exclude"));
-  m.mutate("init_gg_cross_pairs", [](py::handle x) { init_gg_cross_pairs(pairs(x, true)); },
+  m.mutate("init_gg_cross_pairs", [](py::handle x) { init_gg_cross_pairs(pairs(x)); },
         arg("pairs_flat"));
   m.mutate("set_nuisance_shear_photoz", [](py::handle x) {
     set_nuisance_shear_photoz(per_bin(x, "bias", redshift.shear_nbin));
@@ -292,41 +192,18 @@ void bind_samples(py::module_& target)
 void bind_nuisance(py::module_& target)
 {
   standalone::guarded_scope m{target};
-  m.mutate("init_include_HOD_GX", [](int x) {
-    require(!x || !get_use_lowrank_DD_GG(), "Disable low-rank gg before HOD");
-    init_include_HOD_GX(toggle(x));
-  }, arg("include_HOD_GX"));
-  m.mutate("init_include_halo_IA", [](int x) {
-    init_include_halo_IA(toggle(x));
-  }, arg("include_halo_IA"));
-  m.mutate("init_IA", [](int model, int evolution, int code) {
-    require(evolution == NO_IA || evolution == IA_REDSHIFT_BINNING ||
-            evolution == IA_REDSHIFT_EVOLUTION,
-            "ia_redshift_evolution must be 0 (none), 2 (per source bin) or "
-            "3 (power law). Value 1 needs a luminosity function that this "
-            "module cannot load");
-    init_IA_fastpt(toggle(model), evolution, toggle(code));
-  }, arg("ia_model"), arg("ia_redshift_evolution"), arg("ia_code"));
+  m.mutate("init_include_HOD_GX", &init_include_HOD_GX, arg("include_HOD_GX"));
+  m.mutate("init_include_halo_IA", &init_include_halo_IA, arg("include_halo_IA"));
+  m.mutate("init_IA", &init_IA_fastpt,
+      arg("ia_model"), arg("ia_redshift_evolution"), arg("ia_code"));
   m.mutate("set_nuisance_ia", [](py::handle a1, py::handle a2, py::handle bta) {
     auto x = owned_column(a1, "A1");
     auto y = owned_column(a2, "A2");
     auto b = owned_column(bta, "B_TA");
-    const bool power = nuisance.IA == IA_REDSHIFT_EVOLUTION;
-    const auto n = sample_size(redshift.shear_nbin);
-    require(x.n_elem >= (power ? 2 : n) && y.n_elem >= (power ? 2 : n) &&
-            b.n_elem >= (power ? 1 : n), "Incomplete IA amplitudes for the selected model");
     set_nuisance_IA(x, y, b);
   }, arg("A1"), arg("A2"), arg("B_TA"));
   m.mutate("init_bias", [](py::handle model) {
-    const int last[] = {B1_POWER_LAW, B2_FROM_B1, BS2_FROM_B1, B3_FROM_B1,
-                        BMAG_PER_BIN, BK_PER_BIN};
-    auto x = owned_column(model, "bias_model");
-    require(x.n_elem <= std::size(last), "Too many bias model switches");
-    for (arma::uword i = 0; i < x.n_elem; ++i) {
-      require(x[i] == std::trunc(x[i]) && x[i] >= 0 && x[i] <= last[i],
-              "Invalid bias model switch");
-    }
-    init_bias(std::move(x));
+    init_bias(owned_column(model, "bias_model"));
   }, arg("bias_model"));
   m.mutate("set_nuisance_bias", [](py::handle b1, py::handle b2, py::handle mag,
                                py::handle b3, py::handle k) {
@@ -335,9 +212,6 @@ void bind_nuisance(py::module_& target)
     const auto magnification = lens_values(mag, "B_MAG");
     const auto third = lens_values(b3, "B3nl");
     const auto nonlocal = lens_values(k, "BK");
-    if (const char* reason = derived_tidal_bias_error(quadratic)) {
-      throw py::value_error(reason);
-    }
     set_nuisance_bias_fastpt(linear, quadratic, magnification, third, nonlocal);
   }, py::kw_only(),
       arg("B1"), arg("B2"), arg("B_MAG"), arg("B3nl"), arg("BK"),
@@ -357,17 +231,6 @@ void bind_nuisance(py::module_& target)
     const auto magnification = lens_values(mag, "B_MAG");
     const auto third = lens_values(b3, "B3nl");
     const auto nonlocal = lens_values(k, "BK");
-    require(like.galaxy_bias_model[GB_BS2] == BS2_PER_BIN,
-            "Free BS2 needs a per-bin tidal bias model");
-    bool any_b2 = false;
-    bool any_bs2 = false;
-    for (int i = 0; i < redshift.clustering_nbin; ++i) {
-      any_b2 = any_b2 || !almost_equal(quadratic(i), 0.0);
-      any_bs2 = any_bs2 || !almost_equal(tidal(i), 0.0);
-    }
-    require(like.galaxy_bias_model[GB_B2] == B2_FROM_B1 ||
-            any_b2 || !any_bs2,
-            "BS2 needs nonzero B2 in some bin or b2 from b1");
     set_nuisance_bias_fastpt_tidal(linear, quadratic, tidal,
                                   magnification, third, nonlocal);
   }, py::kw_only(),
@@ -384,19 +247,14 @@ void bind_nuisance(py::module_& target)
 
 // Imported FAST-PT spectra use row-major storage. The final two rows
 // contain k and the linear spectrum in each table.
-arma::vec spectra(py::handle input, int rows, int n, double lo, double hi, double cutoff)
+arma::vec spectra(py::handle input, int rows, int n)
 {
-  require(lo > 0 && hi > lo && std::isfinite(hi*cosmology.coverH0) &&
-          std::isfinite(cutoff*cosmology.coverH0) && n >= 2 && n <= INT_MAX/rows,
-          "Invalid FAST-PT range or table length");
   if (real_numeric_array(input, "PS").ndim() == 2) {
     auto a = owned_matrix(input, "PS");
     require(a.n_rows == rows && a.n_cols == n, "Incorrect FAST-PT matrix shape");
     return arma::vectorise(a.t());
   }
-  auto a = owned_column(input, "PS");
-  require(a.n_elem == rows*n, "Incorrect FAST-PT array length");
-  return a;
+  return owned_column(input, "PS");
 }
 // The native parser and HDF5 loader use fatal error paths. Check the
 // standalone inputs first, including the same family names and aliases.
@@ -583,13 +441,12 @@ void bind_standalone_samples(py::module_& target)
   bind_samples(target);
   bind_nuisance(target);
   m.mutate("set_IA_PS", [](py::handle ps, double lo, double hi, double cutoff, int n) {
-    set_IA_PS(spectra(ps, 12, n, lo, hi, cutoff), lo, hi, cutoff, n);
+    set_IA_PS(spectra(ps, 12, n), lo, hi, cutoff, n);
   }, py::kw_only(),
       arg("PS"), arg("kmin"), arg("kmax"), arg("cutoff"), arg("N"));
   m.mutate("set_bias_PS", [](py::handle ps, double lo, double hi, double cutoff,
                           double sigma4, int n) {
-    standalone::finite(sigma4, "sigma4");
-    set_bias_PS(spectra(ps, 8, n, lo, hi, cutoff), lo, hi, cutoff, sigma4, n);
+    set_bias_PS(spectra(ps, 8, n), lo, hi, cutoff, sigma4, n);
   }, py::kw_only(),
       arg("PS"), arg("kmin"), arg("kmax"), arg("cutoff"), arg("sigma4"), arg("N"));
   m.mutate("init_baryons_contamination", &initialize_baryon_scenario,

@@ -16,8 +16,6 @@
 #include "cosmolike/cluster_data_vector/halo_cluster.h"
 #include "cosmolike/cluster_data_vector/redshift_spline_cluster.h"
 #include <algorithm>
-#include <cctype>
-#include <initializer_list>
 
 #include "cosmolike/standalone_threads.hpp"
 
@@ -30,18 +28,6 @@ void choice(int value, int lo, int hi, const char* name)
 {
   if (value < lo || value > hi) {
     throw py::value_error(std::string(name) + " is outside the supported range");
-  }
-}
-
-void check_probe(std::string value, std::initializer_list<std::string> names)
-{
-  const auto first = value.find_first_not_of(" \t");
-  const auto last = value.find_last_not_of(" \t");
-  value = first == std::string::npos ? "" : value.substr(first, last-first+1);
-  std::transform(value.begin(), value.end(), value.begin(),
-      [](unsigned char c) { return std::tolower(c); });
-  if (std::find(names.begin(), names.end(), value) == names.end()) {
-    throw py::value_error("Unsupported probe selection");
   }
 }
 
@@ -266,28 +252,12 @@ void bind_standalone_surveys(py::module_& target)
 {
   standalone::guarded_scope m{target};
   m.mutate("reset_cmb", &reset_cmb_struct, "Reset CMB settings and their cached filters.");
-  m.mutate("init_accuracy_boost_cmb", [](double gk, double ks, double kk) {
-    standalone::positive(gk, "integration_accuracy_gk");
-    standalone::positive(ks, "integration_accuracy_ks");
-    standalone::positive(kk, "integration_accuracy_kk");
-    init_accuracy_boost_cmb(gk, ks, kk);
-  }, py::arg("integration_accuracy_gk")=1.0, py::arg("integration_accuracy_ks")=1.0,
+  m.mutate("init_accuracy_boost_cmb", &init_accuracy_boost_cmb,
+     py::arg("integration_accuracy_gk")=1.0, py::arg("integration_accuracy_ks")=1.0,
      py::arg("integration_accuracy_kk")=1.0);
-  m.mutate("init_probes_cmb", [](const std::string& probes) {
-    check_probe(probes, {"5x2pt", "6x2pt", "3x2pt_ks_gk_kk", "3x2pt_ss_sk_sk",
-      "2x2pt_ss_sk", "2x2pt_ss_gk", "2x2pt_ss_kk", "xi", "gammat", "wtheta",
-      "2x2pt", "3x2pt", "xi_ggl", "xi_gg", "2x2pt_ss_sg", "2x2pt_ss_gg"});
-    init_probes_cmb(probes);
-  }, py::arg("possible_probes"));
-  m.mutate("init_cmb_kk_zmax", [](double zmax) {
-    if (!std::isfinite(zmax) || zmax <= 0.0 ||
-        1.0 / (1.0 + zmax) < limits.a_min ||
-        (1.0 / (1.0 + zmax)) * (1.0 + 1.e-5) >= 0.99999) {
-      throw std::invalid_argument(
-          "CMB lensing zmax must leave a nonempty integration interval and be at most 40");
-    }
-    init_cmb_kk_zmax(zmax);
-  }, py::arg("zmax"));
+  m.mutate("init_probes_cmb", &init_probes_cmb,
+           py::arg("possible_probes"));
+  m.mutate("init_cmb_kk_zmax", &init_cmb_kk_zmax, py::arg("zmax"));
   m.def("get_cmb_kk_zmax", &get_cmb_kk_zmax);
   m.mutate("init_cmb_cross_correlation", &set_cmb_filters,
     py::kw_only(),
@@ -404,51 +374,30 @@ void bind_standalone_surveys(py::module_& target)
 
   // Cluster configuration and array-valued selection functions.
   m.mutate("reset_cluster", &reset_cluster_struct, "Reset cluster model and caches.");
-  m.mutate("init_accuracy_boost_cluster", [](double cg, double cc, double cs, double n) {
-    standalone::positive(cg, "integration_accuracy_cg");
-    standalone::positive(cc, "integration_accuracy_cc");
-    standalone::positive(cs, "integration_accuracy_cs");
-    standalone::positive(n, "integration_accuracy_n");
-    init_accuracy_boost_cluster(cg, cc, cs, n);
-  }, py::kw_only(),
+  m.mutate("init_accuracy_boost_cluster", &init_accuracy_boost_cluster,
+     py::kw_only(),
       py::arg("integration_accuracy_cg")=1.0, py::arg("integration_accuracy_cc")=1.0,
      py::arg("integration_accuracy_cs")=1.0, py::arg("integration_accuracy_n")=1.0);
-  m.mutate("init_probes_cluster", [](const std::string& probes) {
-    check_probe(probes, {"4x2pt_n", "6x2pt_n", "n", "n_cc", "n_cs",
-      "cs", "cc", "cg", "3x2pt"});
-    init_probes_cluster(probes);
-  }, py::arg("possible_probes"));
-  m.mutate("init_cluster_probes", [](int n, int cs, int cc, int cg) {
-    choice(n,0,1,"N"); choice(cs,0,1,"cs");
-    choice(cc,0,1,"cc"); choice(cg,0,1,"cg");
-    init_cluster_probes(n,cs,cc,cg);
-  }, py::kw_only(),
+  m.mutate("init_probes_cluster", &init_probes_cluster,
+           py::arg("possible_probes"));
+  m.mutate("init_cluster_probes", &init_cluster_probes,
+     py::kw_only(),
       py::arg("N"), py::arg("cs"), py::arg("cc"), py::arg("cg"));
-  m.mutate("init_cluster_model", [](int mor, int kernel, int selection,
-      int ytransform, int include_ia, double magnification) {
-    choice(mor,0,0,"mor_model"); choice(kernel,0,1,"kernel_mode");
-    choice(selection,0,2,"selection_model"); choice(ytransform,0,1,"ytransform");
-    choice(include_ia,0,2,"include_ia"); standalone::finite(magnification, "magnification");
-    init_cluster_model(mor,kernel,selection,ytransform,include_ia,magnification);
-  }, py::kw_only(),
+  m.mutate("init_cluster_model", &init_cluster_model,
+     py::kw_only(),
       py::arg("mor_model"), py::arg("kernel_mode"), py::arg("selection_model"),
      py::arg("ytransform"), py::arg("include_ia"), py::arg("magnification"));
-  m.mutate("init_cluster_hmf_alpha_mode", [](int mode) {
-    choice(mode,0,1,"hmf_alpha_mode");
-    init_cluster_hmf_alpha_mode(mode);
-  }, py::arg("hmf_alpha_mode"));
-  m.mutate("init_cluster_adopt_limber", [](int cc, int cg) {
-    choice(cc,0,1,"adopt_limber_cc"); choice(cg,0,1,"adopt_limber_cg");
-    init_cluster_adopt_limber(cc,cg);
-  }, py::arg("adopt_limber_cc"), py::arg("adopt_limber_cg"),
+  m.mutate("init_cluster_hmf_alpha_mode", &init_cluster_hmf_alpha_mode,
+           py::arg("hmf_alpha_mode"));
+  m.mutate("init_cluster_adopt_limber", &init_cluster_adopt_limber,
+     py::arg("adopt_limber_cc"), py::arg("adopt_limber_cg"),
      "No effect in this module, which has no cluster data vector: pass "
      "limber to w_cc_tomo and w_cg_tomo.");
   m.mutate("init_cluster_richness_bins", [](py::object lower, py::object upper) {
     auto lo = owned_column(lower,"lambda_min");
     auto hi = owned_column(upper,"lambda_max");
-    if (lo.n_elem != hi.n_elem || lo.n_elem > MAX_SIZE_ARRAYS ||
-        lo.min() <= 0.0 || arma::any(hi <= lo)) {
-      throw py::value_error("Require paired richness edges 0 < lambda_min < lambda_max");
+    if (lo.n_elem > INT_MAX || hi.n_elem > INT_MAX) {
+      throw py::value_error("Richness edge array exceeds the supported length");
     }
     init_cluster_richness_bins(lo,hi);
   }, py::arg("lambda_min"), py::arg("lambda_max"));
@@ -495,15 +444,8 @@ void bind_standalone_surveys(py::module_& target)
       return;
     }
     const auto values = owned_matrix(area,"area");
-    if (values.n_rows > 0) {
-      if (values.n_cols != 2) {
-        throw py::value_error("Area table must contain columns z, area [deg^2]");
-      }
-      increasing_redshift(values);
-      if (values.col(1).min() < 0.0 || values.col(1).max() > 41253.0 ||
-          values.col(1).max() == 0.0) {
-        throw py::value_error("Survey area must lie between zero and full sky with positive support");
-      }
+    if (values.n_rows > INT_MAX || values.n_cols > INT_MAX) {
+      throw py::value_error("Area table dimensions exceed the supported range");
     }
     set_cluster_area(values);
   }, py::arg("area")=py::none());
@@ -522,17 +464,15 @@ void bind_standalone_surveys(py::module_& target)
   }, py::arg("cg_lens_bin"));
   m.mutate("set_nuisance_cluster_mor", [](py::object mor) {
     const auto values = owned_column(mor,"MOR");
-    if (values.n_elem != cluster_nmor_lognormal ||
-        !(values(2)>0.0 && values(2)*values(2)>0.0 && std::isfinite(values(2)*values(2)))) {
-      throw py::value_error("MOR needs ln(lambda0), slope, positive scatter and redshift slope");
+    if (values.n_elem > INT_MAX) {
+      throw py::value_error("MOR array exceeds the supported length");
     }
     set_nuisance_cluster_mor(values);
   }, py::arg("MOR"));
   m.mutate("set_nuisance_cluster_selection", [](py::object sel) {
     const auto values = owned_column(sel,"SEL");
-    if (values.n_elem != cluster_nselection ||
-        (cluster.selection_model == CLUSTER_SELECTION_Y6 && !(values(2)>0.0))) {
-      throw py::value_error("Require four selection parameters, with positive r0 for Y6");
+    if (values.n_elem > INT_MAX) {
+      throw py::value_error("Selection array exceeds the supported length");
     }
     set_nuisance_cluster_selection(values);
   }, py::arg("SEL"));

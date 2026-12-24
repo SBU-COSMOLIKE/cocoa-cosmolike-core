@@ -30,9 +30,9 @@ def test_initialize_accepts_overrides_and_a_small_multipole_limit():
     )
     assert cl.raw.get_nonlimber_zmax() == 5.0
     assert cl.raw.get_nonlimber_tolerance_ss() == 0.0004 / 5
-    with pytest.raises(ValueError, match="non-Limber cap"):
+    with pytest.raises(ValueError, match="init_lmax_nonlimber: invalid lmax = 101"):
         cl.raw.init_lmax_nonlimber(101)
-    with pytest.raises(ValueError, match="multipole limit"):
+    with pytest.raises(ValueError, match="init_ntable_lmax: lmax = 79 outside"):
         cl.raw.init_ntable_lmax(79)
 
 
@@ -84,7 +84,7 @@ def test_invalid_settings_preserve_survey_and_threads(kwargs, error, match):
 def test_native_fastpt_refinement_rejects_invalid_values():
     cl.initialize(1)
     for refinement in (0, 17):
-        with pytest.raises(ValueError, match="FAST-PT"):
+        with pytest.raises(ValueError, match=f"init_fastpt_refinement: refinement = {refinement} "):
             cl.raw.init_fastpt_refinement(refinement)
     cl.raw.init_fastpt_refinement(2)
     cl.raw.init_fastpt_refinement(1)
@@ -99,11 +99,11 @@ def test_shear_controls_validate_read_back_and_reset():
     assert cl.raw.get_adopt_limber_ss() == 0
     assert cl.raw.get_nonlimber_tolerance_ss() == 0.0
     for flag in (-1, 2):
-        with pytest.raises(ValueError, match="0 or 1"):
+        with pytest.raises(ValueError, match=f"invalid adopt_limber_ss = {flag}"):
             cl.raw.init_adopt_limber_ss(adopt_limber_ss=flag)
         assert cl.raw.get_adopt_limber_ss() == 0
     for tolerance in (-0.1, float("nan"), float("inf")):
-        with pytest.raises(ValueError, match="Shear tolerance"):
+        with pytest.raises(ValueError, match="init_nonlimber_tolerance_ss: invalid ss_tol"):
             cl.raw.init_nonlimber_tolerance_ss(ss_tol=tolerance)
         assert cl.raw.get_nonlimber_tolerance_ss() == 0.0
     cl.raw.initial_setup()

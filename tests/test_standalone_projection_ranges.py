@@ -854,7 +854,7 @@ def test_gg_rsd_validation_and_initial_setup_reset():
     raw.init_include_RSD_GG(include_RSD_GG=0)
     assert raw.get_include_RSD_GG() == 0
     for value in (-1, 2):
-        with pytest.raises(ValueError, match="0 or 1"):
+        with pytest.raises(ValueError, match=f"invalid include_RSD_GG = {value} "):
             raw.init_include_RSD_GG(include_RSD_GG=value)
         assert raw.get_include_RSD_GG() == 0
     raw.initial_setup()

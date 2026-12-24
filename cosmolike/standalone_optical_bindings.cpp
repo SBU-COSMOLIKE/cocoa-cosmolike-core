@@ -171,14 +171,6 @@ arma::Col<double> scale_cut_grid(py::handle input, double alpha)
   return kmax;
 }
 
-void check_hod_parameters(const arma::Col<double>& hod)
-{
-  if (hod.n_elem != 6 || !(hod(1) > 0.0) ||
-      !(hod(0) >= 10.0 && hod(0) <= 16.0) || !(hod(5) >= 0.0)) {
-    throw py::value_error("HOD requires six parameters, 10 <= lgMmin <= 16, sigma_lgM > 0 and f_c >= 0");
-  }
-}
-
 py::array_t<double> vector_result(const arma::Col<double>& values)
 {
   py::array_t<double> result(values.n_elem);
@@ -453,8 +445,6 @@ void bind_standalone_optical(py::module_& target)
 
   m.mutate("set_HOD", [](int ni) {
     standalone::lens();
-    standalone::bin(ni, redshift.clustering_nbin);
-    standalone::bin(ni, 5);
     standalone::variance(1.0, 1);
     standalone::power_redshift(std::max(redshift.clustering_zdist_zall[RANGE_MAX],
                                         zmax_lens_photoz()));
@@ -464,10 +454,7 @@ void bind_standalone_optical(py::module_& target)
      "also sets the concentration factor of the bin to 1 and replaces its "
      "linear bias b1 with the mean bias of the HOD.");
   m.mutate("set_nuisance_hod", [](int ni, py::handle hod, double gc) {
-    standalone::bin(ni, redshift.clustering_nbin);
     auto params = owned_column(hod,"hod");
-    check_hod_parameters(params);
-    standalone::positive(gc,"gc");
     set_nuisance_hod_cpp(ni, params, gc);
   }, py::arg("ni").noconvert(), py::arg("hod"), py::arg("gc"),
      "Install HOD {lgMmin, sigma_lgM, lgM1, lgM0, alpha, f_c} and satellite concentration factor gc.");
@@ -502,11 +489,6 @@ void bind_standalone_optical(py::module_& target)
     auto h = owned_column(halo,"ia_halo");
     auto r = owned_column(red,"ia_red");
     auto o = owned_column(hod,"ia_hod");
-    check_hod_parameters(o);
-    if (h.n_elem != 3 || r.n_elem != 4 || !(std::abs(h(0)) < 0.3) ||
-        !(h(2) > -1.0) || !(r(1) > 0.0) || !(r(3) > 0.0)) {
-      throw py::value_error("Require three IA halo parameters, |a_1h| < 0.3, z_pivot > -1, and four red-fraction parameters with positive widths");
-    }
     set_nuisance_ia_halo_cpp(h,r,o);
   }, py::arg("ia_halo"), py::arg("ia_red"), py::arg("ia_hod"));
   m.def("ia_f_red_central", [](double a) {

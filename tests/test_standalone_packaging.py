@@ -471,7 +471,7 @@ def test_excluded_pairs_respect_the_two_sample_sizes():
         with pytest.raises(ValueError):
             raw.init_ggl_exclude(pair)
     raw.init_ggl_exclude([])
-    with pytest.raises(ValueError, match="Too many bias"):
+    with pytest.raises(ValueError, match=r"init_bias: .*7 \(>6\)"):
         raw.init_bias([0]*7)
 
 
@@ -1169,7 +1169,7 @@ def test_source_only_shear_and_scale_cut(y1_fourier):
     high = raw.C_ss_kwindow_tomo(.35, 0)
     np.testing.assert_allclose(full + high, raw.C_ss_kwindow_tomo(0.), rtol=3.e-13)
     raw.init_probes("3x2pt")
-    with pytest.raises(ValueError, match="lens sample"):
+    with pytest.raises(ValueError, match=r"init_ntomo_powerspectra: redshift\.clustering_nbin not set"):
         raw.init_ntomo_powerspectra()
 
 
