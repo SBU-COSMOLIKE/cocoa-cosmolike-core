@@ -800,15 +800,16 @@ class RealSettingsScan:
         settings,  # the list of build_settings
         deltas,  # (n_points, n_settings) delta chi2
         held,  # (n_points,) boolean held flags
-        example,  # the example's setting, {"cap", "gg_tol", "gs_tol"}
+        example,  # the example's setting, {"cap", "gg_tol", "gs_tol"[, "ss_tol"]}
         bank="broad",  # the test sample: "focused" or "broad"
     ):
         """Choose the setting of one test sample by the rule below.
 
         Keeps the eligible settings (eligible_positions: every setting on the
-        focused sample, those at least as strict as the example's on the
-        broad sample), walks them in the cheapest-first order of
-        selection_order and selects the first whose delta chi2 is below
+        focused sample; on the broad sample, those at least as strict as the
+        example's, and with active FKEM shear only those with the shear early
+        exit off, ss tolerance exactly 0), walks them in the cheapest-first
+        order of selection_order and selects the first whose delta chi2 is below
         DELTA_CHI2_LIMIT at every point. The reference row is one of the settings
         and has delta chi2 = 0, so it is selected when every cheaper row fails.
         Its own error is in the stability line of the record. If a table without
@@ -821,6 +822,11 @@ class RealSettingsScan:
         are not an argument: the selection must not depend on the load of the
         machine.
 
+        On the broad sample, the rows with a positive ss tolerance keep
+        their errors in the table but are never chosen. The example's MCMC
+        setting is one of them when it is a scanned row with a positive ss
+        tolerance.
+
         Arguments:
           settings = the settings in the declared scan order.
           deltas   = (n_points, n_settings) delta chi2 against the reference.
@@ -828,20 +834,24 @@ class RealSettingsScan:
                      and the lens biases held at the fiducial; it only labels the
                      points of the warning.
           example  = the Lambda-CDM example's setting, from example_setting.
+                     It has "ss_tol", the shipped shear tolerance, when the
+                     scan has active shear and the example ships one; the
+                     broad rule does not read it.
           bank     = "focused" or "broad".
 
         Returns:
           dict with
             "eligible" = list of the eligible positions, in scan order;
             "order"    = the eligible positions, cheapest first;
-            "passing"  = list of the positions that pass, in scan order (looser
-                         settings included, for the table);
+            "passing"  = list of the positions that pass, in scan order (settings
+                         that are not eligible included, for the table);
             "chosen"   = the position of the selected setting;
             "chosen_note" = the table note of the selected row;
             "warning"  = list of warning lines, empty when a setting passes.
 
         Raises:
-          ValueError when no setting is at least as strict as the example.
+          ValueError when bank is neither "focused" nor "broad", or when no
+          setting is eligible on the broad sample (eligible_positions).
         """
         return scan_helpers.choose_setting(
             settings=settings,
@@ -4223,10 +4233,22 @@ class LimberScan:
              stays 0. These rows give the decision of each switch.
           2. With cosmic shear only: every combination of the switches, so
              the cross terms between blocks enter. A combination with FKEM
-             shear (adopt_limber_ss 0) uses self.shear_tolerance, the
-             shipped nonlimber_tolerance_ss; one with Limber shear uses 0.
+             shear (adopt_limber_ss 0) uses self.shear_tolerance; one with
+             Limber shear uses 0.
           3. The baseline settings again: the vector must equal the
              baseline bit for bit.
+
+        main sets self.shear_tolerance from the sample, with
+        shear_tolerance_for_bank:
+          - focused sample (MCMC decision): the shipped
+            nonlimber_tolerance_ss (the example's value, else the class
+            yaml's), so the combined scores include the shear early exit
+            of the MCMC setting;
+          - broad sample (postprocessing decision): 0, the shear early exit
+            off, the only ss tolerance the broad selection of
+            RealSettingsScan accepts (nonlimber_checks.eligible_positions).
+        The scan only sends these values to CosmoLike; the class yaml and
+        the example keep their nonlimber_tolerance_ss.
 
         Arguments:
           model       = the Cobaya model, built with every switch of
@@ -4804,10 +4826,12 @@ class LimberScan:
         # likelihood computes at 0, non-Limber.
         #
         # With cosmic shear, the baseline also sets nonlimber_tolerance_ss to
-        # 0 and lmax_nonlimber to at least 400. The shipped shear tolerance
-        # is kept for the combined scores of scan_point. These are scan
-        # settings only; the record's decision gives the choice for MCMC or
-        # postprocessing.
+        # 0 and lmax_nonlimber to at least 400. shear_tolerance_for_bank
+        # gives the shear tolerance of the combined scores of scan_point:
+        # the shipped nonlimber_tolerance_ss on the focused sample (MCMC),
+        # 0 on the broad sample (postprocessing). These are scan settings
+        # only; the class yaml and the example keep their values, and the
+        # record's decision gives the choice for MCMC or postprocessing.
         from copy import deepcopy
         from cobaya.input import update_info
 

@@ -608,7 +608,7 @@ def reference_stability(
 
 def eligible_positions(
     settings,  # the list of build_settings
-    example,  # the example's setting, {"cap", "gg_tol", "gs_tol"}
+    example,  # the example's setting, {"cap", "gg_tol", "gs_tol"[, "ss_tol"]}
     bank="broad",  # the test sample: "focused" or "broad"
 ):
     """Return the positions of the settings the selection may choose.
@@ -619,25 +619,43 @@ def eligible_positions(
     the postprocessing setting, which evaluates chain samples again after
     an MCMC run with the example's setting; a looser postprocessing
     setting would be less accurate than the run it checks.
-    A setting is at least as strict when its cap is not lower and neither
-    tolerance is larger. A tolerance of 0 disables the early exit and is
-    the strictest value, so the plain numerical comparison is right for it
-    too.
+
+    On the broad sample a setting is eligible when all of these hold:
+      - its cap is not lower than the example's cap;
+      - neither its gg nor its gs tolerance is larger than the example's.
+        A tolerance of 0 disables the early exit and is the strictest
+        value, so the plain numerical comparison is right for it too;
+      - its ss (cosmic shear) tolerance is exactly 0, when the setting
+        has "ss_tol". The postprocessing setting keeps the shear early
+        exit off, so the example's own ss tolerance is not a bound here.
+    A setting has "ss_tol" only in a real-space scan with active FKEM
+    shear (build_settings); without it, only the first two conditions
+    apply.
+
+    Rows with a positive ss tolerance are skipped, not removed: they stay
+    in settings and in the record's table with their errors. The
+    example's MCMC setting is one of them when it is a scanned row with a
+    positive ss tolerance.
 
     Arguments:
       settings = the list of build_settings.
-      example  = the example's setting, from example_setting.
+      example  = the example's setting, from example_setting. It has
+                 "ss_tol", the shipped shear tolerance, when the scan has
+                 active shear and the example ships one; the broad rule
+                 does not read it.
       bank     = "focused" (every setting) or "broad" (at least as strict as
-                 the example).
+                 the example, and ss tolerance 0 when present).
 
     Returns:
       list of positions in settings, in scan order.
 
     Raises:
-      ValueError when no setting is at least as strict as the example.
+      ValueError when bank is neither "focused" nor "broad", or when no
+      setting meets the broad conditions above.
     """
-    # Broad rows must be at least as strict as production before they can serve as
-    # comparison references.
+    # Broad rows must be at least as strict as the example, and have ss
+    # tolerance 0 when they have "ss_tol", before the postprocessing
+    # selection may choose them.
     if bank not in ("focused", "broad"):
         raise ValueError(
             f"sample bank {bank!r} is unsupported; use 'focused' or 'broad'"
@@ -675,26 +693,36 @@ def selection_order(settings):
     one that passes, so the order states which setting costs least. The
     key of a setting is
 
-        (number of zero tolerances, cap, -gg tolerance, -gs tolerance)
+        (number of zero tolerances, cap, -gg tolerance, -gs tolerance,
+         -ss tolerance, position in settings)
 
     and Python compares two keys entry by entry, like words in a
     dictionary: a later entry matters only when all earlier entries are
     equal. The entries, in that order:
       - a zero tolerance never takes the early exit, so it computes every
-        block of 16 multipoles up to the cap; fewer zeros is cheaper;
+        block of 16 multipoles up to the cap; fewer zeros is cheaper. The
+        count includes the ss (cosmic shear) tolerance when the setting
+        has "ss_tol", so the rows with gg, gs and ss all positive come
+        before every row with a zero;
       - a lower cap computes fewer multipoles with the non-Limber
         projection;
       - a larger tolerance exits earlier, so the tolerances enter with a
         minus sign (the larger tolerance sorts first);
       - the gg tolerance comes before the gs tolerance because the
-        clustering non-Limber block costs most.
+        clustering non-Limber block costs most;
+      - the ss tolerance comes after the gs tolerance. A setting without
+        "ss_tol" (no active FKEM shear) enters 0 here; every setting of
+        such a scan has the same 0, so this entry changes nothing;
+      - the position in settings goes last; it only separates two
+        identical rows.
     The key uses only the settings, never a measured time, so every run
-    walks the same order. The record's table keeps the SCAN_SETTINGS
-    order; only the selection walks this one.
+    walks the same order. The record's table keeps the order of
+    settings; only the selection walks this one.
 
     Arguments:
       settings = the list of build_settings, dictionaries {"cap", "gg_tol",
-                 "gs_tol"}.
+                 "gs_tol"}, plus "ss_tol" in a real-space scan with active
+                 FKEM shear (build_settings).
 
     Returns:
       list of positions in settings, cheapest setting first.
@@ -706,7 +734,8 @@ def selection_order(settings):
     keys = []
     for index in range(len(settings)):
         setting = settings[index]
-        # count the tolerances that disable the early exit (value 0)
+        # count the tolerances that disable the early exit (value 0); the
+        # ss tolerance counts only when the setting has "ss_tol"
         zeros = 0
         if 0.0 == setting["gg_tol"]:
             zeros += 1
@@ -714,8 +743,11 @@ def selection_order(settings):
             zeros += 1
         if "ss_tol" in setting and 0.0 == setting["ss_tol"]:
             zeros += 1
-        # the position goes last: it only separates two identical rows, so
-        # it never changes the order the four cost entries give
+        # five cost entries, then the position. setting.get("ss_tol", 0.0)
+        # gives 0 when the setting has no "ss_tol" (no active FKEM shear),
+        # the same for every setting of that scan. The position goes last:
+        # it only separates two identical rows, so it never changes the
+        # order the five cost entries give
         key = (
             zeros,
             setting["cap"],
