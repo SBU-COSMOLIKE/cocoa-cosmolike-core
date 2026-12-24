@@ -19,13 +19,14 @@ namespace cosmolike_interface
 //   cubes -> pybind11::list of carma-converted arrays -> np.stack(axis = 0)
 //     -> np.asfortranarray (the declared f_style return type)
 //
-// The 4d analogue of to_np3d (cmb_data_vector/cosmo2D_scuts_wrapper_cmb.cpp),
-// used by the batch wrappers whose per-k output is a (rows, cols, slices)
-// cube.
+// Used by the batch wrappers that build one (rows, cols, slices) cube
+// per wavenumber, angular bin or multipole.
 //
 // Parameters:
 //   cubes - field of equally shaped (rows, cols, slices) cubes; a shape
-//       mismatch aborts (spdlog::critical + exit)
+//       mismatch goes to fail_interactive (interactive_failure.hpp): a
+//       Python ValueError in the pip module, a log message and exit in
+//       a survey project module
 //
 // Returns:
 //   Fortran-ordered numpy array of shape (n_elem, rows, cols,

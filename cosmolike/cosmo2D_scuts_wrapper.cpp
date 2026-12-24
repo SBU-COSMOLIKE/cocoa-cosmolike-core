@@ -137,6 +137,15 @@ static void check_fourier_bands(const char* context)
 // overloads are the batch tools, scalar overloads are point
 // diagnostics that pay the full batch cost. The CMB-lensing wrappers
 // (w_ks, C_ks) are in cmb_data_vector/cosmo2D_scuts_wrapper_cmb.cpp.
+//
+// Invalid inputs. Each wrapper checks its inputs and the installed
+// tomography and binning, and passes a bad value to fail_interactive
+// (interactive_failure.hpp). "Rejected" in the headers below means:
+//   - the pip module _cosmolike_core raises a Python ValueError;
+//   - a survey project module logs the message and exits with status 1.
+// The checks run before the first C array is allocated, so a ValueError
+// leaves no C array behind. The C routines keep their own checks, which
+// can still end the process in both builds.
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
@@ -165,9 +174,8 @@ static void check_fourier_bands(const char* context)
 // (theta, ni, nj) cubes with both bin orderings filled (xi is symmetric).
 //
 // Parameters:
-//   k  - wavenumber in (Mpc/h)^-1; a k that is NaN, infinite or <= 0
-//        aborts (spdlog::critical + exit), as does a tomography with no
-//        shear spectra
+//   k  - wavenumber in (Mpc/h)^-1; a k that is NaN, infinite or <= 0 is
+//        rejected, as is an invalid shear tomography or angular binning
 //   XP - output xi+ cube (Ntheta, shear_nbin, shear_nbin)
 //   XM - output xi- cube (Ntheta, shear_nbin, shear_nbin)
 //
@@ -209,8 +217,8 @@ static void dlnxi_dlnk_cubes(
 // pairs and bins in one call).
 //
 // Parameters:
-//   k - wavenumber in (Mpc/h)^-1; dlnxi_dlnk_cubes aborts on a k that is
-//       NaN, infinite or <= 0
+//   k - wavenumber in (Mpc/h)^-1; a k that is NaN, infinite or <= 0 is
+//       rejected
 //
 // Returns:
 //   (xi+, xi-) tuple of numpy arrays of shape
@@ -248,7 +256,7 @@ py::tuple dlnxi_dlnk_pm_tomo_limber_cpp(
 //
 // Parameters:
 //   k - wavenumbers in (Mpc/h)^-1; an empty array, or any k(m) that is
-//       NaN, infinite or <= 0, aborts (spdlog::critical + exit)
+//       NaN, infinite or <= 0, is rejected
 //
 // Returns:
 //   (xi+, xi-) tuple of numpy arrays of shape
@@ -303,19 +311,24 @@ py::tuple dlnxi_dlnk_pm_tomo_limber_cpp(
 // ---------------------------------------------------------------------------
 // Shared batch engine of the two dlnC_ss_dlnk_tomo_limber_cpp overloads:
 // dlnC = dC/C computed exactly on the (ln k, ell) grid by the normalized
-// mode of dC_ss_dlnk_tomo_limber_work, indexed [2][NSIZE][nk][nl] with
-// row nz the pair (Z1(nz), Z2(nz)). The caller owns (and frees) the
-// returned array.
+// mode of dC_ss_dlnk_tomo_limber_work. That routine writes a temporary C
+// array [2][NSIZE][nk][nl] ([0] = EE, [1] = BB), with NSIZE =
+// tomo.shear_Npowerspectra and row nz the pair (Z1(nz), Z2(nz)). The
+// helper copies it into EE and BB and frees it before it returns.
+//
+// Only the pairs with Z1 <= Z2 are filled (the upper triangle in the two
+// bin indices). The reversed entries keep the zeros the caller wrote, so
+// the scalar overload sorts its bin pair before it reads.
 //
 // Parameters:
-//   lnkx  - ln k grid values (length nk), k in (Mpc/h)^-1
-//   nk    - number of k values
-//   lx    - multipole values (length nl)
-//   nl    - number of multipole values
-//   NSIZE - number of tomo shear power spectra
+//   lnk - ln k grid values (length nk), k in (Mpc/h)^-1
+//   l   - multipole values (length nl)
+//   EE  - E-mode output: field of nk cubes (nl, shear_nbin, shear_nbin),
+//         allocated and zero-filled by the caller
+//   BB  - B-mode output, same shape as EE
 //
 // Returns:
-//   malloc4d array [2][NSIZE][nk][nl] ([0] = EE, [1] = BB)
+//   nothing; the result is written into EE and BB
 // ---------------------------------------------------------------------------
 static void dlnC_ss_dlnk_cubes(
     const vector& lnk, const vector& l,
@@ -343,16 +356,20 @@ static void dlnC_ss_dlnk_cubes(
 // ordering; 0 when the Limber node chi = (l + 1/2)/k falls outside the
 // source support.
 //
-// Point diagnostic: runs the full batch of dlnC_ss_dlnk_grid at a
+// Point diagnostic: runs the full batch of dlnC_ss_dlnk_cubes at a
 // single (k, l) and reads one entry, so it pays the whole-tomography
 // batch cost per call. Loops over (k, l, ni, nj) should call the array
 // overload once and index the returned arrays instead.
 //
+// dlnC_ss_dlnk_cubes fills only the pairs with Z1 <= Z2, so the call
+// sorts the bin pair and reads (min(ni, nj), max(ni, nj)).
+//
 // Parameters:
-//   k  - wavenumber in (Mpc/h)^-1; a k that is NaN, infinite or <= 0
-//        aborts (spdlog::critical + exit)
-//   l  - multipole; an l that is NaN, infinite or <= 0 aborts
-//   ni - first source redshift bin; outside [0, shear_nbin) aborts
+//   k  - wavenumber in (Mpc/h)^-1; a k that is NaN, infinite or <= 0 is
+//        rejected
+//   l  - multipole; an l that is NaN, infinite or <= 0 is rejected
+//   ni - first source redshift bin; a bin outside [0, shear_nbin) is
+//        rejected
 //   nj - second source redshift bin; same validation as ni
 //
 // Returns:
@@ -388,15 +405,15 @@ py::tuple dlnC_ss_dlnk_tomo_limber_cpp(
 }
 
 // ---------------------------------------------------------------------------
-// dlnC_ss/dlnk on a (k, l) grid, scattered from one dlnC_ss_dlnk_grid
+// dlnC_ss/dlnk on a (k, l) grid, scattered from one dlnC_ss_dlnk_cubes
 // call; only the enumerated Z1 <= Z2 ordering is filled, the reversed
 // entries stay zero.
 //
 // Parameters:
 //   k - wavenumbers in (Mpc/h)^-1; an empty array, or any k(m) that is
-//       NaN, infinite or <= 0, aborts (spdlog::critical + exit)
+//       NaN, infinite or <= 0, is rejected
 //   l - multipoles; an empty array, or any l(i) that is NaN, infinite
-//       or <= 0, aborts
+//       or <= 0, is rejected
 //
 // Returns:
 //   (EE, BB) tuple of numpy arrays of shape
@@ -453,17 +470,23 @@ py::tuple dlnC_ss_dlnk_tomo_limber_cpp(
 
 // ---------------------------------------------------------------------------
 // Shared batch engine of the two RF_xi_tomo_limber_cpp overloads:
-// RF computed by RF_xi_tomo_limber_work on the ln kmax grid, indexed
-// [2][NSIZE][nk][Ntheta] with row nz the pair (Z1(nz), Z2(nz)). The
-// caller owns (and frees) the returned array.
+// RF computed by RF_xi_tomo_limber_work on the ln kmax grid. That
+// routine writes a temporary C array [2][NSIZE][nk][Ntheta]
+// ([0] = xi+, [1] = xi-), with NSIZE = tomo.shear_Npowerspectra and row
+// nz the pair (Z1(nz), Z2(nz)). The helper copies it into XP and XM and
+// frees it before it returns.
+//
+// xi is symmetric in the two source bins, so the helper fills both
+// orderings, (i, Z1, Z2) and (i, Z2, Z1).
 //
 // Parameters:
-//   lnkmaxx - ln kmax values (length nk), k in (Mpc/h)^-1
-//   nk      - number of kmax values
-//   NSIZE   - number of tomo shear power spectra
+//   lnkmax - ln kmax values (length nk), kmax in (Mpc/h)^-1
+//   XP     - xi+ output: field of nk cubes (Ntheta, shear_nbin,
+//            shear_nbin), allocated and zero-filled by the caller
+//   XM     - xi- output, same shape as XP
 //
 // Returns:
-//   malloc4d array [2][NSIZE][nk][Ntheta] ([0] = xi+, [1] = xi-)
+//   nothing; the result is written into XP and XM
 // ---------------------------------------------------------------------------
 static void RF_xi_cubes(
     const vector& lnkmax, arma::field<cube>& XP, arma::field<cube>& XM)
@@ -492,16 +515,20 @@ static void RF_xi_cubes(
 // Real-space response function RF(kmax, theta_nt) (2011.06469 eq 17)
 // for the (ni, nj) source pair in either ordering.
 //
-// Point diagnostic: runs the full batch of RF_xi_grid at a single kmax
+// Point diagnostic: runs the full batch of RF_xi_cubes at a single kmax
 // and reads one entry, so it pays the whole-tomography batch cost per
 // call. Loops over (kmax, nt, ni, nj) should call the array overload
 // once and index the returned arrays instead.
 //
+// RF_xi_cubes fills both bin orderings, so the call reads (nt, ni, nj)
+// as given.
+//
 // Parameters:
 //   k  - cutoff wavenumber kmax in (Mpc/h)^-1; a k that is NaN,
-//        infinite or <= 0 aborts (spdlog::critical + exit)
-//   nt - angular bin index; outside [0, Ntheta) aborts
-//   ni - first source redshift bin; outside [0, shear_nbin) aborts
+//        infinite or <= 0 is rejected
+//   nt - angular bin index; an index outside [0, Ntheta) is rejected
+//   ni - first source redshift bin; a bin outside [0, shear_nbin) is
+//        rejected
 //   nj - second source redshift bin; same validation as ni
 //
 // Returns:
@@ -536,13 +563,12 @@ py::tuple RF_xi_tomo_limber_cpp(
 
 // ---------------------------------------------------------------------------
 // Real-space response function RF(kmax, theta) (2011.06469 eq 17) on a
-// kmax grid, scattered from one RF_xi_grid call with both bin orderings
+// kmax grid, scattered from one RF_xi_cubes call with both bin orderings
 // filled (xi is symmetric).
 //
 // Parameters:
 //   k - cutoff wavenumbers kmax in (Mpc/h)^-1; an empty array, or any
-//       k(m) that is NaN, infinite or <= 0, aborts (spdlog::critical +
-//       exit)
+//       k(m) that is NaN, infinite or <= 0, is rejected
 //
 // Returns:
 //   (xi+, xi-) tuple of numpy arrays of shape
@@ -579,19 +605,25 @@ py::tuple RF_xi_tomo_limber_cpp(
 
 // ---------------------------------------------------------------------------
 // Shared batch engine of the two RF_C_ss_tomo_limber_cpp overloads:
-// RF computed by RF_C_ss_tomo_limber_work on the (ln kmax, ell) grid,
-// indexed [2][NSIZE][nk][nl] with row nz the pair (Z1(nz), Z2(nz)).
-// The caller owns (and frees) the returned array.
+// RF computed by RF_C_ss_tomo_limber_work on the (ln kmax, ell) grid.
+// That routine writes a temporary C array [2][NSIZE][nk][nl]
+// ([0] = EE, [1] = BB), with NSIZE = tomo.shear_Npowerspectra and row
+// nz the pair (Z1(nz), Z2(nz)). The helper copies it into EE and BB and
+// frees it before it returns.
+//
+// As in dlnC_ss_dlnk_cubes, only the pairs with Z1 <= Z2 are filled.
+// The reversed entries keep the zeros the caller wrote, so the scalar
+// overload sorts its bin pair before it reads.
 //
 // Parameters:
-//   lnkmaxx - ln kmax values (length nk), k in (Mpc/h)^-1
-//   nk      - number of kmax values
-//   lx      - multipole values (length nl)
-//   nl      - number of multipole values
-//   NSIZE   - number of tomo shear power spectra
+//   lnkmax - ln kmax values (length nk), kmax in (Mpc/h)^-1
+//   l      - multipole values (length nl)
+//   EE     - E-mode output: field of nk cubes (nl, shear_nbin,
+//            shear_nbin), allocated and zero-filled by the caller
+//   BB     - B-mode output, same shape as EE
 //
 // Returns:
-//   malloc4d array [2][NSIZE][nk][nl] ([0] = EE, [1] = BB)
+//   nothing; the result is written into EE and BB
 // ---------------------------------------------------------------------------
 static void RF_C_ss_cubes(
     const vector& lnkmax, const vector& l,
@@ -618,16 +650,20 @@ static void RF_C_ss_cubes(
 // Fourier-space response function RF(kmax, l) (2011.06469 eq 17) for
 // the (ni, nj) source pair in either ordering.
 //
-// Point diagnostic: runs the full batch of RF_C_ss_grid at a single
+// Point diagnostic: runs the full batch of RF_C_ss_cubes at a single
 // (kmax, l) and reads one entry, so it pays the whole-tomography batch
 // cost per call. Loops over (kmax, l, ni, nj) should call the array
 // overload once and index the returned arrays instead.
 //
+// RF_C_ss_cubes fills only the pairs with Z1 <= Z2, so the call sorts
+// the bin pair and reads (min(ni, nj), max(ni, nj)).
+//
 // Parameters:
 //   k  - cutoff wavenumber kmax in (Mpc/h)^-1; a k that is NaN,
-//        infinite or <= 0 aborts (spdlog::critical + exit)
-//   l  - multipole; an l that is NaN, infinite or <= 0 aborts
-//   ni - first source redshift bin; outside [0, shear_nbin) aborts
+//        infinite or <= 0 is rejected
+//   l  - multipole; an l that is NaN, infinite or <= 0 is rejected
+//   ni - first source redshift bin; a bin outside [0, shear_nbin) is
+//        rejected
 //   nj - second source redshift bin; same validation as ni
 //
 // Returns:
@@ -664,16 +700,15 @@ py::tuple RF_C_ss_tomo_limber_cpp(
 
 // ---------------------------------------------------------------------------
 // Fourier-space response function RF(kmax, l) (2011.06469 eq 17) on a
-// (kmax, l) grid, scattered from one RF_C_ss_grid call; only the
+// (kmax, l) grid, scattered from one RF_C_ss_cubes call; only the
 // enumerated Z1 <= Z2 ordering is filled, the reversed entries stay
 // zero.
 //
 // Parameters:
 //   k - cutoff wavenumbers kmax in (Mpc/h)^-1; an empty array, or any
-//       k(m) that is NaN, infinite or <= 0, aborts (spdlog::critical +
-//       exit)
+//       k(m) that is NaN, infinite or <= 0, is rejected
 //   l - multipoles; an empty array, or any l(i) that is NaN, infinite
-//       or <= 0, aborts
+//       or <= 0, is rejected
 //
 // Returns:
 //   (EE, BB) tuple of numpy arrays of shape
@@ -717,8 +752,8 @@ py::tuple RF_C_ss_tomo_limber_cpp(
 //
 // Parameters:
 //   kmax    - cut at z = 0 in h/Mpc; kmax <= 0 = no window; a NaN or
-//             infinite kmax aborts (spdlog::critical + exit)
-//   keep_ir - 1 = IR part, 0 = UV part; anything else aborts
+//             infinite kmax is rejected
+//   keep_ir - 1 = IR part, 0 = UV part; any other value is rejected
 //
 // Returns:
 //   (autos, pairs) tuple of numpy arrays, shapes
@@ -842,9 +877,9 @@ py::tuple C_gg_kwindow_white_noise_cpp(
 //
 // Parameters:
 //   kmax  - cuts at z = 0 in h/Mpc, strictly ascending; an empty array,
-//           or any kmax that is NaN, infinite or <= 0, aborts
-//           (spdlog::critical + exit); the engine checks the order
-//   alpha - allowed UV fraction, in (0, 1)
+//           any kmax that is NaN, infinite or <= 0, or an array that is
+//           not strictly ascending is rejected
+//   alpha - allowed UV fraction, in (0, 1); other values are rejected
 //
 // Returns:
 //   dict of numpy arrays; kmax and ell come out of CARMA as one-column
@@ -932,10 +967,10 @@ py::dict gg_scale_cuts_tomo_cpp(
 //
 // Parameters:
 //   kmax    - cut at z = 0 in h/Mpc; kmax <= 0 = no window; a NaN or
-//             infinite kmax aborts (spdlog::critical + exit)
-//   keep_ir - 1 = IR part, 0 = UV part; anything else aborts
+//             infinite kmax is rejected
+//   keep_ir - 1 = IR part, 0 = UV part; any other value is rejected
 //   ells    - the multipoles (length nell >= 1; need not be integers);
-//             an ells(i) that is NaN, infinite or <= 0 aborts
+//             an ells(i) that is NaN, infinite or <= 0 is rejected
 //
 // Returns:
 //   (autos, pairs) tuple of numpy arrays, shapes
@@ -994,8 +1029,8 @@ py::tuple C_gg_kwindow_tomo_ells_cpp(
 //
 // Parameters:
 //   kmax    - cut at z = 0 in h/Mpc; kmax <= 0 = no window; a NaN or
-//             infinite kmax aborts (spdlog::critical + exit)
-//   keep_ir - 1 = IR part, 0 = UV part; anything else aborts
+//             infinite kmax is rejected
+//   keep_ir - 1 = IR part, 0 = UV part; any other value is rejected
 //
 // Returns:
 //   arma::Mat (shear_Npowerspectra, nell): row s = the source pair
@@ -1040,8 +1075,8 @@ arma::Mat<double> C_ss_kwindow_tomo_cpp(
 //
 // Parameters:
 //   kmax    - cut at z = 0 in h/Mpc; kmax <= 0 = no window; a NaN or
-//             infinite kmax aborts (spdlog::critical + exit)
-//   keep_ir - 1 = IR part, 0 = UV part; anything else aborts
+//             infinite kmax is rejected
+//   keep_ir - 1 = IR part, 0 = UV part; any other value is rejected
 //
 // Returns:
 //   arma::Mat (ggl_Npowerspectra, nell): row s = the ggl pair
@@ -1100,9 +1135,9 @@ arma::Mat<double> C_gs_kwindow_tomo_cpp(
 //
 // Parameters:
 //   kmax  - cuts at z = 0 in h/Mpc, strictly ascending; an empty array,
-//           or any kmax that is NaN, infinite or <= 0, aborts
-//           (spdlog::critical + exit); the engine checks the order
-//   alpha - allowed UV fraction, in (0, 1)
+//           any kmax that is NaN, infinite or <= 0, or an array that is
+//           not strictly ascending is rejected
+//   alpha - allowed UV fraction, in (0, 1); other values are rejected
 //
 // Returns:
 //   dict of numpy arrays (nspec = shear_Npowerspectra, nell = band
@@ -1196,9 +1231,9 @@ py::dict ss_scale_cuts_tomo_cpp(
 //
 // Parameters:
 //   kmax  - cuts at z = 0 in h/Mpc, strictly ascending; an empty array,
-//           or any kmax that is NaN, infinite or <= 0, aborts
-//           (spdlog::critical + exit); the engine checks the order
-//   alpha - allowed UV fraction, in (0, 1)
+//           any kmax that is NaN, infinite or <= 0, or an array that is
+//           not strictly ascending is rejected
+//   alpha - allowed UV fraction, in (0, 1); other values are rejected
 //
 // Returns:
 //   dict of numpy arrays (nspec = ggl_Npowerspectra, nell = band
@@ -1299,8 +1334,8 @@ py::dict gs_scale_cuts_tomo_cpp(
 //
 // Parameters:
 //   kmax    - cut at z = 0 in h/Mpc; kmax <= 0 = no window; a NaN or
-//             infinite kmax aborts (spdlog::critical + exit)
-//   keep_ir - 1 = IR part, 0 = UV part; anything else aborts
+//             infinite kmax is rejected
+//   keep_ir - 1 = IR part, 0 = UV part; any other value is rejected
 //
 // Returns:
 //   arma::Mat (clustering_Npowerspectra, Ntheta): row = lens bin,
@@ -1360,9 +1395,9 @@ arma::Mat<double> w_gg_kwindow_tomo_cpp(
 //
 // Parameters:
 //   kmax  - cuts at z = 0 in h/Mpc, strictly ascending; an empty array,
-//           or any kmax that is NaN, infinite or <= 0, aborts
-//           (spdlog::critical + exit); the engine checks the order
-//   alpha - allowed UV fraction, in (0, 1)
+//           any kmax that is NaN, infinite or <= 0, or an array that is
+//           not strictly ascending is rejected
+//   alpha - allowed UV fraction, in (0, 1); other values are rejected
 //
 // Returns:
 //   dict of numpy arrays (nbin = clustering_nbin, nt = Ntheta,
