@@ -102,6 +102,41 @@ The script:
 The script copies nothing from the run's `incomplete/` folder, where a
 resume keeps the partial output of interrupted Fisher and FoM steps.
 
+**Interrupted and failed runs.** Before any copy, the script checks that
+the run finished. It copies nothing and stops when:
+
+- `progress.txt`, `summary.txt` or `recommended_settings.tsv` is
+  missing, a link or malformed;
+- a step was interrupted (its last line in `progress.txt` is `0` and
+  `summary.txt` has no row for it) or invalidated (it passed once, was
+  set back to `0`, and has not finished since);
+- the two files disagree on a step;
+- a stage is missing from `summary.txt`: stages 0 to 7 and 9 are
+  required, and stage 8 when the run used `--with-fisher` (column one of
+  the run's `options.txt`; an older run without that file is judged from
+  its stage 8 rows, `fom_*` folders and Fisher step names);
+- a step of stage 7, or of stage 8 with `--with-fisher`, is missing from
+  `progress.txt`;
+- a step failed (its last line in `progress.txt` is `0` and its last
+  `summary.txt` row has a nonzero status) and the command does not name
+  it.
+
+Only the last line of a step counts, in both files: a resumed step that
+failed first and passed later counts as passed. To publish a run with a
+failed step, name the step:
+
+```bash
+source projects/${COCOA_PROJECT:?}/tests/data_vector/publish_run.sh projects/${COCOA_PROJECT:?}/chains/data_vector_tests/JOB_ID --accept-failed fiducial_pytest
+```
+
+- Repeat `--accept-failed` for several steps, or give a comma list
+  (`--accept-failed STEP1,STEP2`); `--accept-failed=STEP` works too.
+- Only a step that finished with a failure can be named. A name that is
+  unknown, mistyped, passed, interrupted or invalidated stops the script.
+- A warning on stderr lists the accepted steps.
+- A named failure never skips the file-conflict check or the
+  current-record check of the joint refinement.
+
 **Step :two:**: Review the changed files.
 
 ```bash

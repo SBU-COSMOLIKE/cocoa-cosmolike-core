@@ -2254,9 +2254,26 @@ def apply_results(
 def publish(
     project,  # project root
     run,  # a finished run
-    accept_failed=(),
+    accept_failed=(),  # completed failures to publish anyway (--accept-failed)
 ):
-    """Publish the generated records separately from the ephemeral timings."""
+    """Publish the generated records separately from the ephemeral timings.
+
+    The checks run in this order, all before the first copy:
+    1. the run holds summary.txt and yamls/;
+    2. publication_guard.check_run_complete refuses a run that stopped early
+       or holds a failed step that accept_failed does not name;
+    3. require_current_record and the file-conflict check of changed_paths,
+       whatever accept_failed names.
+
+    Arguments:
+      project       = the project folder.
+      run           = the run folder (chains/data_vector_tests/<run>).
+      accept_failed = step names, or comma lists of them, passed unchanged to
+                      check_run_complete.
+
+    Raises:
+      ValueError when a check fails; nothing is copied then.
+    """
     # A completed run publishes reproducible records but excludes transient timings.
     import shutil
 
@@ -2266,6 +2283,7 @@ def publish(
     from . import publication_guard
     from . import reference_store
 
+    # interrupted steps, missing stages and unnamed failures stop here
     publication_guard.check_run_complete(
         project=project, run=run, accept_failed=accept_failed
     )
@@ -2333,6 +2351,8 @@ def main(
     parser.add_argument("--mpi", action="store_true")
     parser.add_argument("--recompute-references", action="store_true")
     parser.add_argument("--run", type=Path)
+    # publish only: a step that finished with a failure and is published
+    # anyway; repeat the flag or give a comma list (a,b)
     parser.add_argument("--accept-failed", action="append", default=[], metavar="STEP")
     args = parser.parse_args()
     if args.accept_failed and args.step != "publish":

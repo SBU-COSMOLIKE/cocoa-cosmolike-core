@@ -1,4 +1,16 @@
-"""Compare a run's copied records with the checkout at its start and today."""
+"""Compare a run's copied records with the checkout at its start and today.
+
+Before that comparison, check_run_complete refuses a run that stopped early or
+holds a failed step that the caller did not name with --accept-failed. The
+publishers survey_driver.publish and fisher_region.py publish_run call it
+directly. The command line, from Cocoa/:
+
+    python external_modules/code/cosmolike_core/shared_test_units/publication_guard.py \\
+        ACTION PROJECT RUN [--accept-failed STEP ...]
+
+ACTION is snapshot (run_end_to_end.sh), check or publish-yamls (publish_run.sh
+of lsst_y1, roman_real and des_y3); see main().
+"""
 
 import argparse
 import hashlib
@@ -16,6 +28,20 @@ REFERENCE_STORE = ("tests", "data_vector", "references")
 
 
 def _required_stages(scripts, with_fisher):
+    """Return the stage numbers that the run scripts of a project start.
+
+    Each line "begin_stage N" or "if begin_stage N" adds N. The scripts read
+    are run_end_to_end.sh, run_numerical_accuracy.sh, run_frozen_regression.sh
+    and run_hybrid_emulator.sh, and run_fom_convergence.sh (stage 8) only when
+    with_fisher is true.
+
+    Arguments:
+      scripts     = the project's tests/data_vector/ folder.
+      with_fisher = True when the run computed the Fisher stages.
+
+    Raises:
+      ValueError when a script is missing or is a link.
+    """
     names = (
         "run_end_to_end.sh", "run_numerical_accuracy.sh",
         "run_frozen_regression.sh", "run_hybrid_emulator.sh",
@@ -33,6 +59,26 @@ def _required_stages(scripts, with_fisher):
 
 
 def _required_tail_steps(scripts, with_fisher):
+    """Return the step names of the last stages, which a finished run records.
+
+    The names come from the "run_step NAME" lines of run_hybrid_emulator.sh
+    (stage 7) and, when with_fisher is true, of run_fom_convergence.sh
+    (stage 8). The steps of the other stages are not listed: some run only
+    under a condition, and some are newer than runs that finished. Their stage
+    numbers are still required (_required_stages).
+
+    Inside a loop that opens with a line "for VAR in WORDS; do" and closes with
+    "done", the name is expanded once per word: $VAR, ${VAR}, ${VAR:?...} and
+    ${VAR:-...} become the word.
+
+    Arguments:
+      scripts     = the project's tests/data_vector/ folder.
+      with_fisher = True when the run computed the Fisher stages.
+
+    Raises:
+      ValueError when a script is missing or is a link, when a loop has no
+      words, or when a name still holds a $ after the expansion.
+    """
     names = ("run_hybrid_emulator.sh",) + (
         ("run_fom_convergence.sh",) if with_fisher else ()
     )
@@ -79,12 +125,65 @@ def _required_tail_steps(scripts, with_fisher):
 
 
 def _regular_input(path):
+    """Raise ValueError unless path is a regular file and not a link."""
     if path.is_symlink() or not path.is_file():
         raise ValueError(f"Missing regular run input: {path}")
 
 
 def check_run_complete(project, run, accept_failed=()):
-    """Refuse publication until recorded steps and required stages are complete."""
+    """Refuse publication until recorded steps and required stages are complete.
+
+    The run folder must hold three regular files (not links):
+    - progress.txt: rows "STEP 0" (the step started) and "STEP 1" (it passed);
+      the last row of a step is its state;
+    - summary.txt: the tab-separated header "stage step status seconds", then
+      one row per attempt of a step; the last row of a step is its status, and
+      0 means success. Rows that start with # (the commits) are skipped;
+    - recommended_settings.tsv.
+
+    Each step then falls in one class:
+    - passed: state 1 and status 0;
+    - completed failure: state 0 and a nonzero status; the step finished and
+      failed. Only such a step can be published, and only when accept_failed
+      names it;
+    - interrupted or invalidated: state 0 with no summary row (the run stopped
+      during the step), or state 0 with status 0 (the step passed earlier, was
+      set back to 0 or started again, and has not finished since). Always
+      refused;
+    - inconsistent: state 1 without status 0, or a step of summary.txt that is
+      absent from progress.txt. Always refused.
+
+    When the project has tests/data_vector/run_end_to_end.sh, summary.txt must
+    also hold every stage that the run scripts start (stages 0 to 7 and 9, and
+    stage 8 for a Fisher run), and progress.txt every step of stage 7, and of
+    stage 8 for a Fisher run (_required_tail_steps). Column one of options.txt
+    tells whether the run computed the Fisher stages. An older run without
+    options.txt counts as a Fisher run when summary.txt has stage 8, when a
+    fom_* folder exists, or when a step name starts with fom_, fisher_prepare_,
+    fisher_summary_nmodels, fisher_summary_lcdm_ or fisher_summary_emulator_.
+
+    The file-conflict check (changed_paths) and, in the publishers, the
+    current-record check still run after this one; an accepted failure never
+    skips them.
+
+    Arguments:
+      project       = the project folder.
+      run           = the run folder (chains/data_vector_tests/<run>).
+      accept_failed = the failed steps to publish anyway: one string or a list
+                      of strings, each one step name or a comma list "a,b".
+
+    Raises:
+      ValueError when an input is missing, a link or malformed; when a name of
+      accept_failed is empty or has spaces around it; when a step is
+      interrupted, invalidated or inconsistent; when a completed failure is
+      not named; when a named step is not a completed failure (unknown,
+      passed, interrupted or invalidated); when tests/data_vector/ has run_*.sh
+      scripts but no run_end_to_end.sh; or when a stage or a step of the last
+      stages is missing.
+
+    When every check passes and accept_failed names steps, a warning on stderr
+    lists them.
+    """
     project = Path(project).resolve()
     run = Path(run).resolve()
     progress_file = run / "progress.txt"
@@ -93,6 +192,8 @@ def check_run_complete(project, run, accept_failed=()):
     _regular_input(summary_file)
     _regular_input(run / "recommended_settings.tsv")
 
+    # "--accept-failed a --accept-failed b" and "--accept-failed a,b" give
+    # the same set; an empty name or one with spaces around it stops
     accepted = set()
     if isinstance(accept_failed, str):
         accept_failed = (accept_failed,)
@@ -102,6 +203,7 @@ def check_run_complete(project, run, accept_failed=()):
                 raise ValueError(f"Invalid --accept-failed step: {item!r}")
             accepted.add(name)
 
+    # progress.txt: the last row of a step overwrites the earlier ones
     progress_state = {}
     for number, line in enumerate(progress_file.read_text().splitlines(), 1):
         if not line.strip():
@@ -113,6 +215,9 @@ def check_run_complete(project, run, accept_failed=()):
     if not progress_state:
         raise ValueError(f"{progress_file}: empty progress")
 
+    # summary.txt: the last row of a step is its status, so a resumed step
+    # that failed first and passed later counts as passed. A row count is
+    # not compared: setting a step back to 0 adds a progress row only.
     lines = summary_file.read_text().splitlines()
     if not lines or lines[0] != "stage\tstep\tstatus\tseconds":
         raise ValueError(f"{summary_file}: missing or invalid header")
@@ -131,6 +236,8 @@ def check_run_complete(project, run, accept_failed=()):
     if not summary_last:
         raise ValueError(f"{summary_file}: no data rows")
 
+    # the classes of the docstring; interrupted, invalidated and inconsistent
+    # steps stop before accept_failed is read, so naming them never helps
     completed_failures = set()
     interrupted = set()
     inconsistent = set(summary_last) - set(progress_state)
@@ -149,6 +256,7 @@ def check_run_complete(project, run, accept_failed=()):
     if interrupted:
         raise ValueError("Interrupted or invalidated steps: "
                          + ", ".join(sorted(interrupted)))
+    # a typo, an unknown step or a passed step stops here
     invalid_accepted = accepted - completed_failures
     if invalid_accepted:
         raise ValueError("--accept-failed names are not completed failures: "
@@ -158,6 +266,9 @@ def check_run_complete(project, run, accept_failed=()):
         raise ValueError("Failed steps require --accept-failed: "
                          + ", ".join(sorted(unaccepted)))
 
+    # A run can stop between two steps, so every step above may be complete
+    # while later stages never started. The run scripts tell what a finished
+    # run holds.
     scripts = project / "tests" / "data_vector"
     end_script = scripts / "run_end_to_end.sh"
     if any(scripts.glob("run_*.sh")) and not end_script.is_file():
@@ -173,8 +284,12 @@ def check_run_complete(project, run, accept_failed=()):
             raw = options.read_text().strip()
             if raw not in ("0 0", "0 1", "1 0", "1 1"):
                 raise ValueError(f"{options}: invalid options")
+            # column one is WITH_FISHER (--with-fisher of run_end_to_end.sh)
             with_fisher = raw.startswith("1 ")
         else:
+            # An older run has no options.txt: its records tell. The TATT
+            # Fisher steps (fisher_summary_tatt_*) are no sign: they also run
+            # without --with-fisher when the TATT summary is missing.
             fisher_prefixes = (
                 "fisher_prepare_", "fisher_summary_nmodels",
                 "fisher_summary_lcdm_", "fisher_summary_emulator_",
@@ -189,10 +304,13 @@ def check_run_complete(project, run, accept_failed=()):
         if missing_stages:
             raise ValueError("Missing run stages: "
                              + ", ".join(map(str, sorted(missing_stages))))
+        # a run stopped inside stage 7 or 8 has the stage rows but not every
+        # step; a step present here passed or is a named failure
         missing_steps = _required_tail_steps(scripts, with_fisher) - progress_state.keys()
         if missing_steps:
             raise ValueError("Missing tail steps: " + ", ".join(sorted(missing_steps)))
 
+    # every check passed; the accepted failures stay visible in the output
     if accepted:
         print("WARNING: publishing with accepted failed steps: "
               + ", ".join(sorted(accepted)), file=sys.stderr)
@@ -454,7 +572,11 @@ def check_replacement(
 
 
 def publish_yamls(project, run, accept_failed=()):
-    """Copy only working yamls changed by the run after the conflict check."""
+    """Copy only working yamls changed by the run after the conflict check.
+
+    check_run_complete runs first, with accept_failed as given, so a run that
+    stopped early or holds an unnamed failed step copies no yaml.
+    """
     import shutil
 
     project = Path(project).resolve()
@@ -472,12 +594,29 @@ def publish_yamls(project, run, accept_failed=()):
 
 
 def main():
-    """Support the shell run and publication scripts."""
+    """Support the shell run and publication scripts.
+
+    Actions (PROJECT and RUN are folders):
+    - snapshot: save the starting digests once (snapshot_run);
+    - check: check_run_complete, then the conflict check of changed_paths;
+      nothing is copied;
+    - publish-yamls: the same two checks, then copy the changed working yamls
+      into tests/baseline_yamls/.
+
+    --accept-failed STEP names a completed failure to publish anyway, for
+    check and publish-yamls only. Repeat the flag or give a comma list; a
+    warning on stderr lists the accepted steps. A failed check raises
+    ValueError, and the process exits with a nonzero status.
+    """
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=("snapshot", "check", "publish-yamls"))
     parser.add_argument("project", type=Path)
     parser.add_argument("run", type=Path)
-    parser.add_argument("--accept-failed", action="append", default=[], metavar="STEP")
+    # snapshot refuses the flag below; check and publish-yamls pass it on
+    parser.add_argument("--accept-failed", action="append", default=[], metavar="STEP",
+                        help="check, publish-yamls: a step that finished with a "
+                             "failure and is published anyway; repeat the flag or "
+                             "give a comma list (a,b)")
     args = parser.parse_args()
     if "snapshot" == args.action:
         if args.accept_failed:
