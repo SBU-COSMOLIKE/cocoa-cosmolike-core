@@ -24,21 +24,60 @@
 #include <variant>
 
 namespace py = pybind11;
+// ---------------------------------------------------------------------------
+// Matter, angular and CMB-lensing functions of the pip module
+// _cosmolike_core. With module_standalone.cpp and clusters_standalone.cpp
+// this file is the pip equivalent of a survey project's
+// interface/interface.cpp. No survey project compiles it.
+//
+// A project interface.cpp binds the data vector of its likelihood. This
+// file binds the single quantities behind it, so a notebook can evaluate
+// one power spectrum, kernel or angular spectrum at a time:
+//   - bind_standalone_physics: background, matter power, mass variance,
+//     halo model, n(z) and lensing efficiencies;
+//   - bind_standalone_optical: shear, galaxy-shear and clustering spectra
+//     and correlations, scale-cut tools, HOD and halo-model IA spectra,
+//     REPT spectra;
+//   - bind_standalone_cmb: CMB lensing filters and spectra.
+//
+// Units, unless a docstring says otherwise: k in (c/H0)^-1, P in
+// (c/H0)^3, distances in c/H0, masses in M_sun/h. The scale-cut
+// responses take k in h/Mpc, and the k windows take kmax in h/Mpc at
+// z = 0. Array results follow the axis order of each docstring, for
+// example [ell, source bin, source bin].
+//
+// Each function first checks the tables it reads (the helpers below and
+// the standalone:: checks), so a missing table or a bad input raises
+// RuntimeError or ValueError before the C call.
+// ---------------------------------------------------------------------------
 namespace cosmolike_interface
 {
 using standalone::shear_projection;
 
 namespace
 {
+// ---------------------------------------------------------------------------
+// True when NumPy sees value as a 0-D array, such as a Python number or a
+// NumPy scalar.
+//
+// Parameters:
+//   value - Python argument
+// ---------------------------------------------------------------------------
 bool is_scalar(py::handle value)
 {
   const py::array array = py::array::ensure(value);
   return array && 0 == array.ndim();
 }
 
+// ---------------------------------------------------------------------------
+// Read one finite real number: a Python number or a 0-D array of bool,
+// integer or float type. std::memcpy reads the double without assuming
+// an aligned address. Throws TypeError for other shapes and types, and
+// ValueError for NaN or infinity.
+// ---------------------------------------------------------------------------
 double scalar(
-    py::handle value,
-    const std::string_view name
+    py::handle value,              // Python argument
+    const std::string_view name    // argument name in the error messages
   )
 {
   py::array_t<double, py::array::forcecast> array =
@@ -53,6 +92,10 @@ double scalar(
   return result;
 }
 
+// Function-pointer types of the scalar and vector C++ readers that the
+// bind_* helpers below pair. ScalarOne takes one value; ScalarAtA also
+// takes a scale factor a, and ScalarAtBin a bin index. Each Vector* form
+// takes a column and returns a column of the same length.
 using Column = const arma::Col<double>&;
 using ScalarOne = double(*)(double);
 using VectorOne = arma::Col<double>(*)(Column);
@@ -61,11 +104,18 @@ using VectorAtA = arma::Col<double>(*)(Column, double);
 using ScalarAtBin = double(*)(double, int);
 using VectorAtBin = arma::Col<double>(*)(Column, int);
 
+// ---------------------------------------------------------------------------
+// Call the scalar reader for a scalar input. Otherwise copy the input
+// (owned_column) and call the vector reader.
+//
+// Returns:
+//   a Python float, or a 1-D NumPy array of the input's length
+// ---------------------------------------------------------------------------
 py::object scalar_or_vector(
-    py::handle input,
-    const std::string_view name,
-    ScalarOne scalar_function,
-    VectorOne vector_function
+    py::handle input,                // number or 1-D array from Python
+    const std::string_view name,     // argument name in the error messages
+    ScalarOne scalar_function,       // reader for one value
+    VectorOne vector_function        // reader for a column
   )
 {
   if (is_scalar(input)) {
@@ -74,12 +124,15 @@ py::object scalar_or_vector(
   return array_result(vector_function(owned_column(input, name)));
 }
 
+// ---------------------------------------------------------------------------
+// scalar_or_vector for readers that also take one scale factor a.
+// ---------------------------------------------------------------------------
 py::object scalar_or_vector_at_a(
-    py::handle input,
-    const std::string_view name,
-    double a,
-    ScalarAtA scalar_function,
-    VectorAtA vector_function
+    py::handle input,                // number or 1-D array from Python
+    const std::string_view name,     // argument name in the error messages
+    double a,                        // scale factor
+    ScalarAtA scalar_function,       // reader for one value
+    VectorAtA vector_function        // reader for a column
   )
 {
   if (is_scalar(input)) {
@@ -88,12 +141,15 @@ py::object scalar_or_vector_at_a(
   return array_result(vector_function(owned_column(input, name), a));
 }
 
+// ---------------------------------------------------------------------------
+// scalar_or_vector for readers that also take one tomographic bin.
+// ---------------------------------------------------------------------------
 py::object scalar_or_vector_at_bin(
-    py::handle input,
-    const std::string_view name,
-    int ni,
-    ScalarAtBin scalar_function,
-    VectorAtBin vector_function
+    py::handle input,                // number or 1-D array from Python
+    const std::string_view name,     // argument name in the error messages
+    int ni,                          // tomographic bin index
+    ScalarAtBin scalar_function,     // reader for one value
+    VectorAtBin vector_function      // reader for a column
   )
 {
   if (is_scalar(input)) {
@@ -102,13 +158,24 @@ py::object scalar_or_vector_at_bin(
   return array_result(vector_function(owned_column(input, name), ni));
 }
 
+// ---------------------------------------------------------------------------
+// Register a reader f(x) with m.def: the thread guard, and no cache
+// invalidation, because a reader changes no model state.
+//
+// Python passes x (keyword name: axis) as a number or a 1-D array; None
+// raises TypeError. A number returns a float, and an array returns a 1-D
+// array of the same length. The C++ readers check their inputs.
+//
+// The registered function keeps the pointer axis for its error messages,
+// so axis must outlive the module: the callers pass string literals.
+// ---------------------------------------------------------------------------
 void bind_one(
-    standalone::guarded_scope& m,
-    const char* name,
-    const char* axis,
-    const char* description,
-    ScalarOne sf,
-    VectorOne vf
+    standalone::guarded_scope& m,  // module with the call guards
+    const char* name,              // Python function name
+    const char* axis,              // keyword and error name of x
+    const char* description,       // Python docstring
+    ScalarOne sf,                  // reader for one value
+    VectorOne vf                   // reader for a column
   )
 {
   m.def(name, [axis, sf, vf](py::handle x) {
@@ -116,13 +183,17 @@ void bind_one(
   }, py::arg(axis).none(false), description);
 }
 
+// ---------------------------------------------------------------------------
+// bind_one for readers f(x, a): x as in bind_one, and a one scale factor
+// given as a number or a 0-D array (keyword a).
+// ---------------------------------------------------------------------------
 void bind_at_a(
-    standalone::guarded_scope& m,
-    const char* name,
-    const char* axis,
-    const char* description,
-    ScalarAtA sf,
-    VectorAtA vf
+    standalone::guarded_scope& m,  // module with the call guards
+    const char* name,              // Python function name
+    const char* axis,              // keyword and error name of x
+    const char* description,       // Python docstring
+    ScalarAtA sf,                  // reader for one value
+    VectorAtA vf                   // reader for a column
   )
 {
   m.def(name, [axis, sf, vf](py::handle x, py::handle a_input) {
@@ -131,13 +202,17 @@ void bind_at_a(
   }, py::arg(axis).none(false), py::arg("a"), description);
 }
 
+// ---------------------------------------------------------------------------
+// bind_one for readers f(x, ni): x as in bind_one, and ni an int bin index
+// (keyword ni). noconvert refuses a float such as 1.0 with TypeError.
+// ---------------------------------------------------------------------------
 void bind_at_bin(
-    standalone::guarded_scope& m,
-    const char* name,
-    const char* axis,
-    const char* description,
-    ScalarAtBin sf,
-    VectorAtBin vf
+    standalone::guarded_scope& m,  // module with the call guards
+    const char* name,              // Python function name
+    const char* axis,              // keyword and error name of x
+    const char* description,       // Python docstring
+    ScalarAtBin sf,                // reader for one value
+    VectorAtBin vf                 // reader for a column
   )
 {
   m.def(name, [axis, sf, vf](py::handle x, int ni) {
@@ -145,6 +220,13 @@ void bind_at_bin(
   }, py::arg(axis).none(false), py::arg("ni").noconvert(), description);
 }
 
+// ---------------------------------------------------------------------------
+// The checks below throw std::runtime_error (RuntimeError) for a missing
+// setup step and ValueError for an unsupported model choice.
+//
+// fourier_binning: require the Fourier band centers of
+// init_binning_fourier or init_binning_fourier_ells.
+// ---------------------------------------------------------------------------
 void fourier_binning()
 {
   if (!like.ell || 0 >= like.Ncl) {
@@ -152,6 +234,10 @@ void fourier_binning()
   }
 }
 
+// ---------------------------------------------------------------------------
+// Require the source sample and all shear_nbin (shear_nbin + 1)/2 source
+// pairs of init_ntomo_powerspectra.
+// ---------------------------------------------------------------------------
 void source_pairs()
 {
   standalone::source();
@@ -161,6 +247,9 @@ void source_pairs()
   }
 }
 
+// ---------------------------------------------------------------------------
+// Require the lens sample and one clustering spectrum per lens bin.
+// ---------------------------------------------------------------------------
 void lens_pairs()
 {
   standalone::lens();
@@ -169,6 +258,10 @@ void lens_pairs()
   }
 }
 
+// ---------------------------------------------------------------------------
+// Require both samples, their pairs, and a galaxy-shear pair count between
+// 0 and (lens bins) x (source bins).
+// ---------------------------------------------------------------------------
 void lens_source_pairs()
 {
   lens_pairs();
@@ -179,6 +272,11 @@ void lens_source_pairs()
   }
 }
 
+// ---------------------------------------------------------------------------
+// Require the inputs of halo-model IA: the source sample, the inputs of
+// the cold-matter variance at a = 1, power through the source support,
+// and the IA HOD and red-fraction parameters of set_nuisance_ia_halo.
+// ---------------------------------------------------------------------------
 void check_ia_halo()
 {
   standalone::source();
@@ -191,6 +289,10 @@ void check_ia_halo()
   }
 }
 
+// ---------------------------------------------------------------------------
+// standalone::hod, plus a positive galaxy concentration factor in every
+// lens bin.
+// ---------------------------------------------------------------------------
 void check_hod()
 {
   standalone::hod();
@@ -199,6 +301,13 @@ void check_hod()
   }
 }
 
+// ---------------------------------------------------------------------------
+// For a non-Limber request, require a non-Limber multipole cap
+// (init_lmax_nonlimber) between 2 and INT_MAX/2.
+//
+// Parameters:
+//   limber - true for a Limber projection, which needs no cap
+// ---------------------------------------------------------------------------
 void check_limber(bool limber)
 {
   if (!limber && (2 > Ntable.LMAX_NOLIMBER ||
@@ -207,6 +316,14 @@ void check_limber(bool limber)
   }
 }
 
+// ---------------------------------------------------------------------------
+// Check galaxy clustering: the background tables, lens pairs, tables
+// through the lens support (and through nonlimber_zmax without Limber),
+// and the one-loop bias terms. The HOD needs Limber and a complete HOD.
+//
+// Parameters:
+//   limber - false for the non-Limber projection
+// ---------------------------------------------------------------------------
 void galaxy_projection(bool limber)
 {
   standalone::projection();
@@ -225,6 +342,14 @@ void galaxy_projection(bool limber)
   }
 }
 
+// ---------------------------------------------------------------------------
+// Check galaxy-shear: galaxy_projection, the Limber shear checks and the
+// lens-source pairs. The HOD needs NLA intrinsic alignments, and
+// halo-model IA needs Limber and perturbative galaxy bias.
+//
+// Parameters:
+//   limber - false for the non-Limber projection
+// ---------------------------------------------------------------------------
 void galaxy_shear_projection(bool limber)
 {
   galaxy_projection(limber);
@@ -238,6 +363,13 @@ void galaxy_shear_projection(bool limber)
   }
 }
 
+// ---------------------------------------------------------------------------
+// Check the shear scale-cut responses: the Limber shear inputs without
+// halo-model IA, and the angular binning in real space.
+//
+// Parameters:
+//   realspace - true for the xi responses
+// ---------------------------------------------------------------------------
 void shear_response(bool realspace = false)
 {
   shear_projection();
@@ -249,6 +381,12 @@ void shear_response(bool realspace = false)
   }
 }
 
+// ---------------------------------------------------------------------------
+// Copy a multipole column and check it with standalone::multipoles.
+//
+// Parameters:
+//   input - multipoles from Python
+// ---------------------------------------------------------------------------
 arma::Col<double> multipoles(py::handle input)
 {
   arma::Col<double> ell = owned_column(input, "l");
@@ -256,11 +394,16 @@ arma::Col<double> multipoles(py::handle input)
   return ell;
 }
 
+// ---------------------------------------------------------------------------
+// Check a k-window request: a finite kmax and keep_ir 0 or 1. A window
+// (kmax > 0) needs perturbative galaxy bias for clustering, and no
+// halo-model IA for shear. Throws ValueError.
+// ---------------------------------------------------------------------------
 void check_window(
-    double kmax,
-    int keep_ir,
-    bool gg,
-    bool ia
+    double kmax,   // window edge in h/Mpc at z = 0; kmax <= 0: no window
+    int keep_ir,   // 1 keeps the power below kmax, 0 the power above
+    bool gg,       // the spectra include galaxy clustering
+    bool ia        // the spectra include shear and its IA
   )
 {
   standalone::finite(kmax, "kmax");
@@ -272,6 +415,10 @@ void check_window(
   }
 }
 
+// ---------------------------------------------------------------------------
+// HOD clustering has auto spectra only: refuse installed gg cross pairs
+// (init_gg_cross_pairs) while the HOD is on. Throws ValueError.
+// ---------------------------------------------------------------------------
 void check_gg_cross()
 {
   if (include_HOD_GX && 0 < gg_cross_npairs) {
@@ -279,9 +426,12 @@ void check_gg_cross()
   }
 }
 
+// ---------------------------------------------------------------------------
+// positive_column with at most INT_MAX entries. Throws ValueError.
+// ---------------------------------------------------------------------------
 arma::Col<double> bounded_positive_column(
-    py::handle input,
-    const std::string_view name
+    py::handle input,              // values from Python
+    const std::string_view name    // argument name in the error messages
   )
 {
   arma::Col<double> values = positive_column(input, name);
@@ -291,9 +441,13 @@ arma::Col<double> bounded_positive_column(
   return values;
 }
 
+// ---------------------------------------------------------------------------
+// Copy and check the kmax grid of the UV-fraction scale cuts: positive and
+// strictly increasing, with 0 < alpha < 1. Throws ValueError.
+// ---------------------------------------------------------------------------
 arma::Col<double> scale_cut_grid(
-    py::handle input,
-    double alpha
+    py::handle input,   // kmax grid in h/Mpc at z = 0
+    double alpha        // largest allowed UV response fraction
   )
 {
   arma::Col<double> kmax = bounded_positive_column(input, "kmax");
@@ -303,11 +457,16 @@ arma::Col<double> scale_cut_grid(
   return kmax;
 }
 
+// A positive wavenumber given either as one number or as a column.
 using PositiveInput = std::variant<double, arma::Col<double>>;
 
+// ---------------------------------------------------------------------------
+// Read a positive k from Python: a 0-D input gives a double, anything else
+// a bounded_positive_column. Throws TypeError or ValueError.
+// ---------------------------------------------------------------------------
 PositiveInput positive_input(
-    py::handle value,
-    const std::string_view name
+    py::handle value,              // number or 1-D array from Python
+    const std::string_view name    // argument name in the error messages
   )
 {
   const py::array_t<double, py::array::forcecast> input =
@@ -322,6 +481,10 @@ PositiveInput positive_input(
   return bounded_positive_column(input, name);
 }
 
+// ---------------------------------------------------------------------------
+// Require the background tables and a distance table that reaches
+// z = 1090, the source redshift of CMB lensing. Throws std::runtime_error.
+// ---------------------------------------------------------------------------
 void cmb_projection()
 {
   standalone::projection();
@@ -330,6 +493,10 @@ void cmb_projection()
   }
 }
 
+// ---------------------------------------------------------------------------
+// Real-space CMB cross-correlations need the angular binning and the
+// filters of init_cmb_cross_correlation. Throws std::runtime_error.
+// ---------------------------------------------------------------------------
 void check_cmb_filter()
 {
   check_theta();
@@ -338,6 +505,10 @@ void check_cmb_filter()
   }
 }
 
+// ---------------------------------------------------------------------------
+// Check galaxy x CMB lensing: cmb_projection, the lens sample with tables
+// through its support, and perturbative bias (no HOD).
+// ---------------------------------------------------------------------------
 void cmb_galaxy()
 {
   cmb_projection();
@@ -349,6 +520,13 @@ void cmb_galaxy()
   standalone::bias_terms();
 }
 
+// ---------------------------------------------------------------------------
+// Check CMB lensing x shear: cmb_projection, the source sample with tables
+// through its support, no halo-model IA, and the filters in real space.
+//
+// Parameters:
+//   realspace - true for the angular correlation w_ks and its responses
+// ---------------------------------------------------------------------------
 void cmb_shear(bool realspace = false)
 {
   cmb_projection();
@@ -362,6 +540,13 @@ void cmb_shear(bool realspace = false)
   }
 }
 
+// ---------------------------------------------------------------------------
+// Refuse a CMB multipole that is not finite or is negative; l = 0 is
+// allowed here. Throws ValueError.
+//
+// Parameters:
+//   ell - multipole
+// ---------------------------------------------------------------------------
 void cmb_multipole(double ell)
 {
   standalone::finite(ell, "l");
@@ -370,6 +555,13 @@ void cmb_multipole(double ell)
   }
 }
 
+// ---------------------------------------------------------------------------
+// Copy a CMB multipole column: entries >= 0, at most INT_MAX of them.
+// Throws TypeError or ValueError.
+//
+// Parameters:
+//   values - multipoles from Python
+// ---------------------------------------------------------------------------
 arma::Col<double> cmb_multipoles(py::handle values)
 {
   arma::Col<double> ell = owned_column(values, "l");
@@ -379,11 +571,21 @@ arma::Col<double> cmb_multipoles(py::handle values)
   return ell;
 }
 
+// ---------------------------------------------------------------------------
+// Python init_cmb_cross_correlation: install the multipole range, the
+// Gaussian beam and the optional pixel window of the CMB filters.
+//
+// pixel_window[l] is the window at integer multipole l and must cover
+// 0 to lmax. The function copies it into cmb.healpixwin, replacing the
+// previous window, and draws a new cmb.random. Refused (ValueError):
+// lmin < 0, lmax < lmin, lmax >= INT_MAX, a negative or nonfinite FWHM,
+// and a window shorter than lmax + 1.
+// ---------------------------------------------------------------------------
 void set_cmb_filters(
-    int lmin,
-    int lmax,
-    double fwhm,
-    py::object window
+    int lmin,          // lowest multipole of the filters
+    int lmax,          // highest multipole of the filters
+    double fwhm,       // beam FWHM in arcmin, stored in radians
+    py::object window  // pixel window per multipole, or None for none
   )
 {
   standalone::finite(fwhm, "fwhm");
@@ -419,6 +621,17 @@ void set_cmb_filters(
 }
 }
 
+// ---------------------------------------------------------------------------
+// Check cosmic shear (declared in checks_standalone.hpp).
+//   - Limber: background tables, all source pairs, tables through the
+//     source support, and the Python IA table for TATT with IA_code = 1;
+//     halo-model IA needs NLA and its own inputs (check_ia_halo);
+//   - non-Limber (FKEM) also: no halo-model IA, a non-Limber multipole
+//     cap between 2 and the real-space lmax (and INT_MAX/2), tables
+//     through nonlimber_zmax, source support up to nonlimber_zmax and on
+//     the FKEM grid, finite mean source redshifts, and the k window off.
+// Throws ValueError or RuntimeError.
+// ---------------------------------------------------------------------------
 void standalone::shear_projection(bool limber)
 {
   standalone::projection();
@@ -461,6 +674,20 @@ void standalone::shear_projection(bool limber)
   }
 }
 
+// ---------------------------------------------------------------------------
+// Register the readers of background, matter power, mass variance, halo
+// model, n(z) and lensing efficiencies. All use def: none changes the
+// model. Most take a number or a 1-D array and return a float or a 1-D
+// array of the same length (bind_one, bind_at_a, bind_at_bin).
+//
+// Units: a is the scale factor; k in (c/H0)^-1; P in (c/H0)^3; chi in
+// c/H0; masses in M_sun/h; the Gaussian radius R in Mpc/h. C_gs_tomo
+// (with the non-Limber correction) and C_gg_cross_tomo (Limber or not,
+// as init_adopt_limber_gg selects) return [ell, bin, bin] arrays.
+//
+// Parameters:
+//   target - the pip module
+// ---------------------------------------------------------------------------
 void bind_standalone_physics(py::module_& target)
 {
   standalone::guarded_scope m{target};
@@ -633,6 +860,24 @@ void bind_standalone_physics(py::module_& target)
       "P_hydro/P_DMO, k in (c/H0)^-1. For two vectors returns (len(k), len(a)).");
 }
 
+// ---------------------------------------------------------------------------
+// Register the angular two-point functions and the halo-model spectra:
+//   - xi_pm_tomo, w_gammat_tomo and w_gg_tomo at the init_binning angles,
+//     Limber or not as the init_adopt_limber_* switches select;
+//   - the Limber spectra C_ss, C_gs and C_gg in a scalar form (one l and
+//     the bin indices) and an array form (many l) that returns
+//     [ell, bin, bin]; C_ss_tomo and C_gg_tomo add the non-Limber terms;
+//   - the scale-cut responses dlnxi_*, dlnC_* and rf_*, with k in h/Mpc;
+//   - the k windows and UV-fraction scale cuts, kmax in h/Mpc at z = 0;
+//   - set_HOD and set_nuisance_hod, with p_gm and p_gg of the HOD;
+//   - set_nuisance_ia_halo and the ia_* halo-model IA spectra;
+//   - rept_spectra, the REPT one-loop notebook spectra.
+// The set_* functions are mutators; the others use def. Bin indices are
+// noconvert: a float such as 1.0 raises TypeError.
+//
+// Parameters:
+//   target - the pip module
+// ---------------------------------------------------------------------------
 void bind_standalone_optical(py::module_& target)
 {
   standalone::guarded_scope m{target};
@@ -968,6 +1213,21 @@ void bind_standalone_optical(py::module_& target)
      "Prepare named REPT notebook spectra and loop moments. k in h/Mpc, power in (Mpc/h)^3.");
 }
 
+// ---------------------------------------------------------------------------
+// Register CMB lensing:
+//   - mutators: reset_cmb, the CMB accuracy factors, the CMB probes, the
+//     kk redshift limit and init_cmb_cross_correlation (set_cmb_filters);
+//   - C_gk, C_ks and C_kk: a scalar form (one l >= 0, plus a bin index
+//     for C_gk and C_ks) and an array form (many l); C_kk_limber_table
+//     uses the likelihood's interpolation;
+//   - w_gk_tomo and w_ks_tomo at the init_binning angles, with the
+//     filters of init_cmb_cross_correlation;
+//   - the CMB-shear scale-cut responses, with k in h/Mpc.
+// Array results follow the axis order of each docstring.
+//
+// Parameters:
+//   target - the pip module
+// ---------------------------------------------------------------------------
 void bind_standalone_cmb(py::module_& target)
 {
   standalone::guarded_scope m{target};

@@ -1,6 +1,28 @@
 #include <string_view>
-// Standalone Python entry point. All surveys share one set of C tables.
-// Only the notebook registration functions below publish predictions.
+// ---------------------------------------------------------------------------
+// Standalone Python entry point: the module _cosmolike_core of the pip
+// package cosmolike_core. With projections_standalone.cpp and
+// clusters_standalone.cpp it is the pip equivalent of a survey project's
+// interface/interface.cpp. No survey project compiles these three files.
+//
+// The pip module and a project module serve different purposes:
+//   - a project interface.cpp registers what its Cobaya likelihood needs:
+//     readers of the n(z) and data files, and the data vector. Its
+//     setters log an invalid input and stop the process;
+//   - this module has no data vector. A notebook installs samples,
+//     cosmology and nuisance parameters as arrays and evaluates single
+//     spectra, kernels and tables. The bindings check their inputs before
+//     the C call and raise ValueError, TypeError or RuntimeError; the C++
+//     setters raise ValueError through fail_interactive.
+//
+// All surveys share one set of C tables, so one process holds one model,
+// and initial_setup starts a new one. Only the notebook registration
+// functions below publish predictions. PYBIND11_MODULE registers, once at
+// import: module setup, accuracy and cosmology (this file); samples and
+// nuisance parameters (bind_standalone_samples, end of this file); the
+// projections, CMB and clusters; then the shared FAST-PT, covariance and
+// 3PCF bindings.
+// ---------------------------------------------------------------------------
 #include <carma.h>
 #include <hdf5.h>
 #include <algorithm>
@@ -43,11 +65,30 @@ namespace py = pybind11;
 namespace ci = cosmolike_interface;
 namespace check = ci::standalone;
 namespace {
+// ---------------------------------------------------------------------------
+// Format a number with six significant digits for an error message.
+//
+// Parameters:
+//   value - number to print
+// ---------------------------------------------------------------------------
 std::string display_number(double value)
 {
   return spdlog::fmt_lib::format("{:.6g}", value);
 }
 
+// ---------------------------------------------------------------------------
+// Python initial_setup: reset every native table of the process.
+//
+// It runs the core initial_setup, then the resets of the optional modules
+// that the pip build links: CMB (reset_cmb), clusters (reset_cluster), the
+// one-loop power spectrum (reset_pk_1loop) and the 3PCF bridge
+// (reset_threepcf_core_bridge, reset_threepcf_state). A project
+// interface.cpp calls the resets of the modules it compiles from its own
+// initial_setup binding.
+//
+// The registration uses def, not mutate: initial_setup draws new cache
+// keys itself.
+// ---------------------------------------------------------------------------
 void reset_model()
 {
   ci::initial_setup();
@@ -58,22 +99,41 @@ void reset_model()
   ci::reset_threepcf_state();
 }
 
-// All factors refer to the same setup. Publish the new cache tag only
-// once every probe has received its resolution.
+// ---------------------------------------------------------------------------
+// Python init_accuracy_boost: the pip version of the project binding of
+// the same name, which also takes the cluster and CMB quadrature factors.
+//
+// All factors refer to the same setup. The checks of this function run
+// before the first apply_* call, so a value they refuse changes no grid.
+// Publish the new cache tag only once every probe has received its
+// resolution.
+//
+// internal_accuracyboost is the ratio of the FAST-PT convolution grid to
+// its output grid for this call, multiplied by boost; None uses the ratio
+// of the setup.
+//
+// Refused (ValueError; RuntimeError before initial_setup):
+//   - boost outside [1, 1024], or boost times the non-Limber boost
+//     (Ntable.NL_Nchi_boost) above 1024;
+//   - level outside [-126, 126];
+//   - a factor that is not finite and positive, or so large that its
+//     8192-node rule, over all panels of one integral, overflows an int;
+//   - an internal FAST-PT ratio that gives an invalid grid.
+// ---------------------------------------------------------------------------
 void set_accuracy(
-    double boost,
-    int level,
-    double ss,
-    double gs,
-    double gg,
-    double cg,
-    double cc,
-    double cs,
-    double n,
-    double gk,
-    double ks,
-    double kk,
-    std::optional<double> internal)
+    double boost,   // accuracy_boost: global multiplier of the table sizes
+    int level,      // integration_accuracy: quadrature level (magnitude)
+    double ss,      // quadrature factor of shear
+    double gs,      // quadrature factor of galaxy-shear
+    double gg,      // quadrature factor of galaxy clustering
+    double cg,      // quadrature factor of cluster-galaxy
+    double cc,      // quadrature factor of cluster clustering
+    double cs,      // quadrature factor of cluster-shear
+    double n,       // quadrature factor of cluster number counts
+    double gk,      // quadrature factor of galaxy-CMB lensing
+    double ks,      // quadrature factor of CMB lensing-shear
+    double kk,      // quadrature factor of the CMB lensing auto-spectrum
+    std::optional<double> internal)  // internal_accuracyboost, or None
 {
   check::accuracy();
   check::positive(boost, "accuracy_boost");
@@ -113,12 +173,19 @@ void set_accuracy(
   Ntable.random = ci::RandomNumber::get_instance().get();
 }
 
+// ---------------------------------------------------------------------------
 // The interpolator indexes uniform pieces directly. Reject a malformed
-// axis before a setter replaces any part of the previous cosmology.
+// axis before a setter replaces any part of the previous cosmology:
+//   - at least five strictly increasing nodes, at most INT_MAX;
+//   - log10 k: one uniform spacing;
+//   - z: a first node at z = 0, and at most MAX_GRID_SEGMENTS pieces of
+//     uniform spacing (a relative change above 1e-9 starts a new piece).
+// Throws ValueError.
+// ---------------------------------------------------------------------------
 void check_grid(
-    const arma::vec& x,
-    const std::string_view name,
-    bool logk = false)
+    const arma::vec& x,             // axis nodes
+    const std::string_view name,    // axis name in the error messages
+    bool logk = false)              // true for the log10 k axis
 {
   if (5 > x.n_elem || INT_MAX < x.n_elem || (!logk && 0.0 != x[0])) {
     throw py::value_error(std::string(name) +
@@ -141,9 +208,13 @@ void check_grid(
   }
 }
 
+// ---------------------------------------------------------------------------
+// Check a distance table: z passes check_grid, and chi has one value per
+// z, starts at chi >= 0 and increases strictly. Throws ValueError.
+// ---------------------------------------------------------------------------
 void check_distances(
-    const arma::vec& z,
-    const arma::vec& chi)
+    const arma::vec& z,     // redshift nodes, z_1D
+    const arma::vec& chi)   // comoving distance at each z, Mpc/h
 {
   check_grid(z, "z_1D");
   if (z.n_elem != chi.n_elem || 0.0 > chi[0] ||
@@ -152,16 +223,29 @@ void check_distances(
   }
 }
 
+// ---------------------------------------------------------------------------
+// Lend a column to the C++ setters as std::span (pointer and length). The
+// setters copy the values during the call and keep no pointer.
+//
+// Parameters:
+//   values - checked copy of a Python input
+// ---------------------------------------------------------------------------
 std::span<const double> view(const arma::vec& values)
 {
   return {values.memptr(), values.n_elem};
 }
 
+// ---------------------------------------------------------------------------
+// Return a power table in the flat order of the C++ setters,
+// flat[i * nz + j] = ln P(k_i, z_j), so z varies fastest. The input is a
+// 2-D array of shape (nk, nz), or a flat array of nk * nz entries already
+// in that order (NumPy C order). Throws ValueError for another shape.
+// ---------------------------------------------------------------------------
 arma::vec power_table(
-    py::handle value,
-    const std::string_view name,
-    arma::uword nk,
-    arma::uword nz)
+    py::handle value,               // ln P table from Python
+    const std::string_view name,    // argument name in the error messages
+    arma::uword nk,                 // number of k nodes
+    arma::uword nz)                 // number of z nodes
 {
   // Native row i holds all redshifts at k_i. Armadillo stores columns
   // consecutively, so transpose a 2-D input before flattening.
@@ -179,21 +263,38 @@ arma::vec power_table(
   return flat;
 }
 
+// ---------------------------------------------------------------------------
+// Python set_cosmology: install a flat cosmology from CAMB tables.
+//
+// The function copies and checks every input before the first C++ setter
+// runs, so an input refused here leaves the previous cosmology in place.
+// The setters of cosmo3D_interface.cpp then install the parameters, the
+// linear, cold-matter and nonlinear power, the growth and the distances.
+//
+// Units: k as log10(k in h/Mpc), P as ln(P in (Mpc/h)^3), chi in Mpc/h,
+// H0 in km/s/Mpc. The k axis must reach from log10(k in Mpc^-1) = -4.99
+// to 2, unless allow_narrow_k_range is true.
+//
+// Refused (ValueError): Omega_m or H0 not positive, a negative Omega_b or
+// omega_nu h^2, Omega_nu >= Omega_m, an axis that fails check_grid, a
+// table of the wrong size, a G that is not positive, and distances that
+// fail check_distances. TypeError for non-numeric inputs.
+// ---------------------------------------------------------------------------
 void set_cosmology(
-    double om,
-    double h0,
-    py::handle k,
-    py::handle z,
-    py::handle linear,
-    py::handle nonlinear,
-    py::handle G,
-    py::handle zd,
-    py::handle chi,
-    double ob,
-    py::handle zg,
-    double onu,
-    py::handle cb,
-    bool allow_narrow_k_range)
+    double om,                   // Omega_m today, massive neutrinos included
+    double h0,                   // H0 in km/s/Mpc
+    py::handle k,                // log10k_2D nodes, k in h/Mpc
+    py::handle z,                // z_2D nodes of the power tables
+    py::handle linear,           // ln P_lin, shape (nk, nz) or flat
+    py::handle nonlinear,        // ln P_nonlinear, same shape
+    py::handle G,                // growth G(z) = D(z)/a at the z_G nodes
+    py::handle zd,               // z_1D nodes of the distance table
+    py::handle chi,              // comoving distance at z_1D, Mpc/h
+    double ob,                   // Omega_b today; 0 = not given
+    py::handle zg,               // z_G nodes; None or empty uses z_2D
+    double onu,                  // omega_nu h^2 of the massive neutrinos
+    py::handle cb,               // ln P_lin of cold matter; None: no table
+    bool allow_narrow_k_range)   // true skips the k-range check
 {
   check::positive(om, "omegam");
   check::positive(h0, "H0");
@@ -250,6 +351,16 @@ void set_cosmology(
 }
 } // namespace
 
+// ---------------------------------------------------------------------------
+// Module registration, run once at import.
+//
+// The thread request starts from OMP_NUM_THREADS. Functions registered
+// through m (guarded_scope) run with the thread request; m.mutate marks
+// the functions that change the model, and a successful call to one of
+// them invalidates the cached tables. set_omp_threads and
+// _requested_omp_threads use target.def without guards: they only store
+// or read the request.
+// ---------------------------------------------------------------------------
 PYBIND11_MODULE(_cosmolike_core, target)
 {
   check::requested_threads.store(check::environment_threads(), std::memory_order_relaxed);
@@ -284,6 +395,9 @@ PYBIND11_MODULE(_cosmolike_core, target)
         py::arg("integration_accuracy_cs") = 1., py::arg("integration_accuracy_n") = 1.,
         py::arg("integration_accuracy_gk") = 1., py::arg("integration_accuracy_ks") = 1.,
         py::arg("integration_accuracy_kk") = 1., py::arg("internal_accuracyboost") = py::none());
+  // The non-Limber radial grid uses factor = nonlimber_boost x the global
+  // boost. Refuse a factor above the refinement cap 1024, or one that
+  // leaves fewer than 32 nodes on the default 512-node grid.
   m.mutate("init_nonlimber_accuracy_boost", [](double x) {
     check::accuracy();
     check::positive(x, "nonlimber_boost");
@@ -305,6 +419,8 @@ PYBIND11_MODULE(_cosmolike_core, target)
         py::arg("chi"), py::arg("omegab") = 0., py::arg("z_G") = py::none(),
         py::arg("omegan2") = 0., py::arg("lnP_linear_cb") = py::none(),
         py::arg("allow_narrow_k_range") = false);
+  // Replace only the distance table: z and chi (Mpc/h), checked as in
+  // set_cosmology.
   m.mutate("set_distances", [](py::handle z, py::handle chi) {
     const arma::vec x = ci::owned_column(z, "z");
     const arma::vec y = ci::owned_column(chi, "chi");
@@ -329,26 +445,39 @@ PYBIND11_MODULE(_cosmolike_core, target)
   ci::bind_threepcf_covariance_notebook(three);
 }
 
+// ---------------------------------------------------------------------------
+// Survey settings, samples and nuisance parameters (bind_standalone_samples).
+//
 // Notebook setup in dependency order: angular sampling, lens and source
 // distributions, galaxy bias and intrinsic alignments, then optional tables.
+// A project interface.cpp reads the n(z) from files (for example
+// init_redshift_distributions_from_files); here they arrive as arrays.
+// ---------------------------------------------------------------------------
 namespace cosmolike_interface {
 namespace py = pybind11;
 using py::arg;
 
 namespace {
+// ---------------------------------------------------------------------------
+// Throw ValueError with message when valid is false.
+// ---------------------------------------------------------------------------
 void require(
-    bool valid,
-    const char* message)
+    bool valid,           // result of the check
+    const char* message)  // error message for Python
 {
   if (!valid) {
     throw py::value_error(message);
   }
 }
 
+// ---------------------------------------------------------------------------
+// Copy one value per tomographic bin. Refuse a count other than bins, or
+// bins < 1 (no sample size yet). Throws ValueError.
+// ---------------------------------------------------------------------------
 arma::vec per_bin(
-    py::handle input,
-    const std::string_view name,
-    int bins)
+    py::handle input,              // values from Python
+    const std::string_view name,   // argument name in the error messages
+    int bins)                      // number of tomographic bins
 {
   arma::vec x = owned_column(input, name);
   if (1 > bins || x.n_elem != static_cast<arma::uword>(bins)) {
@@ -357,16 +486,32 @@ arma::vec per_bin(
   return x;
 }
 
+// ---------------------------------------------------------------------------
+// per_bin with one value per lens bin (redshift.clustering_nbin).
+// ---------------------------------------------------------------------------
 arma::vec lens_values(
-    py::handle input,
-    const std::string_view name)
+    py::handle input,              // values from Python
+    const std::string_view name)   // argument name in the error messages
 {
   return per_bin(input, name, redshift.clustering_nbin);
 }
 
+// ---------------------------------------------------------------------------
+// Copy and check an n(z) table for set_source_sample or set_lens_sample.
+//
+// Shape (number of z rows, bins + 1): column 0 holds z and column j holds
+// the n(z) of bin j - 1. init_source_sample_size or init_lens_sample_size
+// sets bins and must run first. Refused (ValueError):
+//   - fewer than three rows, or a column count other than bins + 1;
+//   - z negative or not strictly increasing; with the default reader
+//     (init_photoz_histogram_akima(0)), also unequal z spacing;
+//   - a bin with a negative value, or with fewer than two rows above the
+//     support threshold of validate_redshift_table;
+//   - a source bin whose support ends at z <= 1.001e-5.
+// ---------------------------------------------------------------------------
 arma::mat histogram(
-    py::handle input,
-    bool source)
+    py::handle input,  // n(z) table from Python
+    bool source)       // true for the source sample, false for lenses
 {
   int bins = source ? redshift.shear_nbin : redshift.clustering_nbin;
   arma::mat data = owned_matrix(input, "nofz");
@@ -394,6 +539,14 @@ arma::mat histogram(
   return data;
 }
 
+// ---------------------------------------------------------------------------
+// Copy a flat list of bin pairs (i0, j0, i1, j1, ...) as integers. An
+// empty list is allowed. Refused (ValueError): not 1-D, an odd length, or
+// an entry that is negative, not a whole number or >= MAX_SIZE_ARRAYS.
+//
+// Parameters:
+//   input - pair list from Python
+// ---------------------------------------------------------------------------
 arma::Col<int> pairs(py::handle input)
 {
   py::array_t<double, py::array::forcecast> a = real_numeric_array(input, "pairs");
@@ -406,6 +559,17 @@ arma::Col<int> pairs(py::handle input)
   return arma::conv_to<arma::Col<int>>::from(x);
 }
 
+// ---------------------------------------------------------------------------
+// Register the survey and projection settings: survey name, area (deg^2)
+// and shape noise sigma_e, probes, angular binning (arcmin), Fourier
+// binning, and the Limber and non-Limber controls. Most entries bind the
+// C++ setter that the project interfaces also bind, under the same Python
+// name; that setter checks its own input and raises ValueError here. The
+// setters are mutators; the get_* readers use def.
+//
+// Parameters:
+//   target - the pip module
+// ---------------------------------------------------------------------------
 void bind_sampling(py::module_& target)
 {
   standalone::guarded_scope m{target};
@@ -464,6 +628,19 @@ void bind_sampling(py::module_& target)
       arg("flag") = 0, arg("nrank") = 5, arg("lmax") = 150);
 }
 
+// ---------------------------------------------------------------------------
+// Register the redshift samples, all as mutators:
+//   - n(z) reader options and the bin counts (init_*_sample_size). A new
+//     lens count must still contain every installed gg cross pair;
+//   - the n(z) tables (set_source_sample, set_lens_sample; see histogram),
+//     which need a model setup first;
+//   - the pair lists init_ggl_exclude and init_gg_cross_pairs (see pairs);
+//   - per-bin source photo-z shifts and shear calibration M, and the lens
+//     photo-z shifts with optional stretches (positive).
+//
+// Parameters:
+//   target - the pip module
+// ---------------------------------------------------------------------------
 void bind_samples(py::module_& target)
 {
   standalone::guarded_scope m{target};
@@ -513,6 +690,20 @@ void bind_samples(py::module_& target)
      "initial_setup).");
 }
 
+// ---------------------------------------------------------------------------
+// Register the galaxy bias and intrinsic-alignment (IA) models and their
+// parameters, all as mutators:
+//   - the HOD and halo-model IA switches, the IA model (init_IA) and the
+//     bias model codes (init_bias);
+//   - set_nuisance_ia: the IA amplitudes A1, A2 and B_TA;
+//   - set_nuisance_bias and set_nuisance_bias_tidal: one value per lens
+//     bin of b1, b2, magnification bias, b3nl and bK, and in the tidal
+//     form also bs2. Their docstrings give the rules for bs2.
+// The C++ setters check the values against the selected models.
+//
+// Parameters:
+//   target - the pip module
+// ---------------------------------------------------------------------------
 void bind_nuisance(py::module_& target)
 {
   standalone::guarded_scope m{target};
@@ -569,12 +760,16 @@ void bind_nuisance(py::module_& target)
      "and B1[1] the exponent.");
 }
 
+// ---------------------------------------------------------------------------
 // Imported FAST-PT spectra use row-major storage. The final two rows
-// contain k and the linear spectrum in each table.
+// contain k and the linear spectrum in each table. The input is a 2-D
+// array of shape (rows, n), or a flat array already in row-major order;
+// set_IA_PS and set_bias_PS check its length.
+// ---------------------------------------------------------------------------
 arma::vec spectra(
-    py::handle input,
-    int rows,
-    int n)
+    py::handle input,  // FAST-PT table from Python
+    int rows,          // table rows: 12 for IA, 8 for galaxy bias
+    int n)             // number of k nodes per row
 {
   if (2 == real_numeric_array(input, "PS").ndim()) {
     arma::mat a = owned_matrix(input, "PS");
@@ -587,12 +782,15 @@ arma::vec spectra(
 // standalone inputs first, including the same family names and aliases.
 // Validate the library before the C reader releases the current grid.
 // Each open HDF5 handle is closed even when a Python exception is raised.
+//
+// BaryonH5Handle owns one HDF5 identifier and closes it in its destructor.
+// A negative identifier (a failed open) raises ValueError at once.
 class BaryonH5Handle {
 public:
   BaryonH5Handle(
-      hid_t id,
-      herr_t (*close)(hid_t),
-      const std::string& what)
+      hid_t id,                  // identifier from an HDF5 open or create
+      herr_t (*close)(hid_t),    // the matching HDF5 close function
+      const std::string& what)   // object name for the error message
       : id_(id), close_(close)
   {
     if (0 > id_) {
@@ -604,10 +802,15 @@ public:
   BaryonH5Handle& operator=(const BaryonH5Handle&) = delete;
   operator hid_t() const { return id_; }
 private:
-  hid_t id_;
-  herr_t (*close_)(hid_t);
+  hid_t id_;                // the HDF5 identifier
+  herr_t (*close_)(hid_t);  // function that closes it
 };
 
+// ---------------------------------------------------------------------------
+// Silence the automatic HDF5 error printout for one scope, so a failed
+// open reaches Python only as ValueError. The destructor restores the
+// caller's handler.
+// ---------------------------------------------------------------------------
 class BaryonH5Errors {
 public:
   BaryonH5Errors()
@@ -624,15 +827,20 @@ public:
   BaryonH5Errors(const BaryonH5Errors&) = delete;
   BaryonH5Errors& operator=(const BaryonH5Errors&) = delete;
 private:
-  H5E_auto2_t handler_ = nullptr;
-  void* data_ = nullptr;
-  bool saved_ = false;
+  H5E_auto2_t handler_ = nullptr;  // caller's error handler
+  void* data_ = nullptr;           // caller's handler data
+  bool saved_ = false;             // true when the handler was replaced
 };
 
+// ---------------------------------------------------------------------------
+// Read the node count of a baryon axis from an integer attribute of its
+// dataset. Refused (ValueError): an attribute that is missing or not a
+// single value, a value that is not a whole number, or a count below 2.
+// ---------------------------------------------------------------------------
 int baryon_axis_count(
-    hid_t dataset,
-    const char* attribute,
-    const std::string& name)
+    hid_t dataset,             // open axis dataset
+    const char* attribute,     // name of the count attribute
+    const std::string& name)   // dataset path for the error messages
 {
   const BaryonH5Handle count_attr(H5Aopen(dataset, attribute, H5P_DEFAULT),
       H5Aclose, name + "/" + attribute);
@@ -654,12 +862,20 @@ int baryon_axis_count(
 // double that overflows on conversion to float must be rejected here.
 enum class BaryonValueKind { redshift, logk, ratio };
 
+// ---------------------------------------------------------------------------
+// Check the shape and values of one baryon dataset, 16384 values at a time.
+//   - redshift: finite z > -1, with z strictly decreasing (the scale factor
+//     1/(1 + z) strictly increasing);
+//   - logk: finite and strictly increasing;
+//   - ratio: finite log power ratios.
+// Throws ValueError.
+// ---------------------------------------------------------------------------
 void validate_baryon_values(
-    hid_t dataset,
-    int rows,
-    int columns,
-    const std::string& name,
-    BaryonValueKind kind)
+    hid_t dataset,             // open HDF5 dataset
+    int rows,                  // expected length of axis 0
+    int columns,               // expected length of axis 1; 0 for a 1-D axis
+    const std::string& name,   // dataset path for the error messages
+    BaryonValueKind kind)      // kind of values, which selects the checks
 {
   const BaryonH5Handle space(H5Dget_space(dataset), H5Sclose, name + " dataspace");
   const int rank = 0 == columns ? 1 : 2;
@@ -724,11 +940,15 @@ void validate_baryon_values(
   }
 }
 
+// ---------------------------------------------------------------------------
+// Open one axis dataset of a baryon library, read its node count and check
+// its values. Returns the node count.
+// ---------------------------------------------------------------------------
 int validate_baryon_axis(
-    hid_t file,
-    const std::string& name,
-    const char* count_name,
-    bool redshift)
+    hid_t file,                // open HDF5 file
+    const std::string& name,   // dataset path, /<family>/zBins or logkBins
+    const char* count_name,    // count attribute, Na_bins or Nk_bins
+    bool redshift)             // true for the redshift axis
 {
   const BaryonH5Handle dataset(H5Dopen2(file, name.c_str(), H5P_DEFAULT),
       H5Dclose, name);
@@ -738,9 +958,22 @@ int validate_baryon_axis(
   return count;
 }
 
+// ---------------------------------------------------------------------------
+// Python init_baryons_contamination: select a baryonic power-ratio
+// scenario. sim names a simulation family and a tag, for example
+// BAHAMAS-2 (parsed by get_baryon_sim_name_and_tag).
+//   - path None: a built-in scenario; TNG100, HzAGN, mb2, illustris and
+//     eagle have tag 1, owls_AGN and BAHAMAS tags 1 to 3;
+//   - path given: an HDF5 library with the datasets /<family>/zBins,
+//     /<family>/logkBins and /<family>/logPkR/sim<tag>. Every axis and
+//     ratio is checked before init_baryons_contamination releases the
+//     current grid.
+// Refused (ValueError): an unknown or malformed label, a missing file,
+// HDF5 paths of 1000 characters or more, and invalid axes or values.
+// ---------------------------------------------------------------------------
 void initialize_baryon_scenario(
-    std::string sim,
-    py::object path)
+    std::string sim,    // simulation label
+    py::object path)    // HDF5 library file, or None for built-in tables
 {
   require(sim.find('\0') == std::string::npos, "Invalid simulation label");
   const auto& [name, tag] = get_baryon_sim_name_and_tag(std::move(sim), true);
@@ -780,6 +1013,19 @@ void initialize_baryon_scenario(
 }
 } // namespace
 
+// ---------------------------------------------------------------------------
+// Register the survey settings, samples and nuisance parameters
+// (bind_sampling, bind_samples, bind_nuisance), then the FAST-PT tables
+// computed in Python and the baryon scenarios. All are mutators:
+//   - set_IA_PS and set_bias_PS take a table of 12 (IA) or 8 (bias) rows
+//     of N values (see spectra), with k in h/Mpc and P in (Mpc/h)^3;
+//   - init_baryons_contamination, see initialize_baryon_scenario;
+//   - reset_bary_struct removes the baryon scenario and draws a new
+//     cosmology.random.
+//
+// Parameters:
+//   target - the pip module
+// ---------------------------------------------------------------------------
 void bind_standalone_samples(py::module_& target)
 {
   standalone::guarded_scope m{target};

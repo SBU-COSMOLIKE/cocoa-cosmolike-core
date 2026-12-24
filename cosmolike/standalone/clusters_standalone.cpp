@@ -17,21 +17,45 @@
 #include <string>
 
 namespace py = pybind11;
+// ---------------------------------------------------------------------------
+// Cluster functions of the pip module _cosmolike_core: part of the pip
+// equivalent of a survey project's interface/interface.cpp (see
+// module_standalone.cpp). No survey project compiles this file.
+//
+// A cluster project's interface.cpp binds the cluster data vector of its
+// likelihood. Here a notebook sets the cluster model step by step and
+// evaluates single quantities: selection functions, abundances, lensing
+// kernels, angular spectra and correlations, and counts. The module has no
+// cluster data vector, so w_cc_tomo and w_cg_tomo take limber as an
+// argument.
+//
+// Units: a is the scale factor, k in (c/H0)^-1, masses in M_sun/h with
+// lnM = ln M, abundances in (c/H0)^-3. Array results follow the axis order
+// of each docstring, for example [theta, richness, cluster bin, source
+// bin]. Each function checks the tables it reads before the C call.
+// ---------------------------------------------------------------------------
 namespace cosmolike_interface
 {
 namespace
 {
+// ---------------------------------------------------------------------------
+// Refuse an integer option outside [lo, hi]. Throws ValueError.
+// ---------------------------------------------------------------------------
 void choice(
-    int value,
-    int lo,
-    int hi,
-    const std::string_view name)
+    int value,                     // option from Python
+    int lo,                        // smallest allowed value
+    int hi,                        // largest allowed value
+    const std::string_view name)   // option name in the error message
 {
   if (value < lo || value > hi) {
     throw py::value_error(std::string(name) + " is outside the supported range");
   }
 }
 
+// ---------------------------------------------------------------------------
+// Require a model setup and the cluster redshift selection of
+// set_cluster_zdist. Throws std::runtime_error.
+// ---------------------------------------------------------------------------
 void cluster_zdist()
 {
   standalone::accuracy();
@@ -43,6 +67,11 @@ void cluster_zdist()
   }
 }
 
+// ---------------------------------------------------------------------------
+// Require the richness bins and a mass-observable relation with a
+// positive intrinsic scatter, mor[2] = sigma_int. Throws
+// std::runtime_error.
+// ---------------------------------------------------------------------------
 void cluster_mor()
 {
   if (0 >= cluster.richness_nbin || !(0.0 < cluster.mor[2])) {
@@ -50,6 +79,11 @@ void cluster_mor()
   }
 }
 
+// ---------------------------------------------------------------------------
+// Inputs of every cluster calculation: the redshift selection, the
+// richness bins and MOR, the background tables through the largest
+// cluster redshift, and the inputs of the cold-matter variance at a = 1.
+// ---------------------------------------------------------------------------
 void cluster_projection()
 {
   cluster_zdist();
@@ -59,9 +93,17 @@ void cluster_projection()
   standalone::variance(1.0, 1);
 }
 
+// ---------------------------------------------------------------------------
+// Inputs of cluster lensing: cluster_projection and the source sample
+// with tables through its support. With include_ia = CLUSTER_IA_MATCH the
+// IA model must reduce to the NLA amplitude A1: halo-model IA, and TATT
+// with a nonzero A2 or B_TA, raise ValueError (include_ia = 2 uses A1
+// explicitly). Real space also needs angular bins: five when the Y
+// transform is on and the caller applies it.
+// ---------------------------------------------------------------------------
 void cluster_shear(
-    bool realspace = false,
-    bool ytransform = false)
+    bool realspace = false,   // also check the angular binning
+    bool ytransform = false)  // the caller applies the Y transform
 {
   cluster_projection();
   standalone::source();
@@ -86,6 +128,17 @@ void cluster_shear(
   }
 }
 
+// ---------------------------------------------------------------------------
+// Inputs of cluster-galaxy clustering: cluster_projection, the lens
+// sample with tables through its support, perturbative bias without the
+// terms that unsupported_cg_bias names and without a selection bias
+// A_sel, and the pairs of init_cluster_pairs (lens indices below the lens
+// bin count, at least one cluster bin paired). Real space also needs
+// angular bins. Throws ValueError or std::runtime_error.
+//
+// Parameters:
+//   realspace - true for the angular correlation w_cg_tomo
+// ---------------------------------------------------------------------------
 void cluster_galaxy(bool realspace = false)
 {
   cluster_projection();
@@ -115,17 +168,24 @@ void cluster_galaxy(bool realspace = false)
   }
 }
 
+// ---------------------------------------------------------------------------
+// Refuse a cluster redshift bin or richness bin index out of range.
+// ---------------------------------------------------------------------------
 void cluster_bin(
-    int ni,
-    int nl)
+    int ni,   // cluster redshift bin
+    int nl)   // richness bin
 {
   standalone::bin(ni, cluster.zdist_nbin);
   standalone::bin(nl, cluster.richness_nbin);
 }
 
+// ---------------------------------------------------------------------------
+// Refuse a scale factor outside 0 < a <= 1; strict also refuses a = 1.
+// Throws ValueError.
+// ---------------------------------------------------------------------------
 void valid_scales(
-    const arma::Col<double>& a,
-    bool strict = false)
+    const arma::Col<double>& a,   // scale factors
+    bool strict = false)          // true for kernels that need a < 1
 {
   for (double value : a) {
     standalone::scale(value);
@@ -135,6 +195,12 @@ void valid_scales(
   }
 }
 
+// ---------------------------------------------------------------------------
+// Refuse a redshift that is not finite or is negative. Throws ValueError.
+//
+// Parameters:
+//   z - redshift
+// ---------------------------------------------------------------------------
 void valid_redshift(double z)
 {
   standalone::finite(z, "z");
@@ -143,6 +209,13 @@ void valid_redshift(double z)
   }
 }
 
+// ---------------------------------------------------------------------------
+// Check column 0 (z) of a selection table: 2 to INT_MAX rows, z >= 0 and
+// strictly increasing. Throws ValueError.
+//
+// Parameters:
+//   table - selection table, z followed by one column per cluster bin
+// ---------------------------------------------------------------------------
 void increasing_redshift(const arma::Mat<double>& table)
 {
   if (2 > table.n_rows || INT_MAX < table.n_rows ||
@@ -153,6 +226,25 @@ void increasing_redshift(const arma::Mat<double>& table)
 
 }
 
+// ---------------------------------------------------------------------------
+// Register the cluster functions, in three groups:
+//   1. the model and its inputs, all mutators: the cluster model and
+//      probes, richness bins, the redshift selection (set_cluster_zdist),
+//      the MOR and selection-bias parameters, the area table and the
+//      cluster-lens pairs. init_cluster_pairs needs the redshift
+//      selection, the richness bins and the lens sample first;
+//   2. readers, with def: selection, richness probabilities, abundance,
+//      bias, one-halo power, n(z), kernels and pair lists;
+//   3. observables, with def: w_gammat_cluster_tomo,
+//      w_sigma_cluster_tomo, w_cc_tomo, w_cg_tomo, N_cluster_tomo and the
+//      C_cs, C_cc and C_cg Limber spectra (a scalar form with bin indices
+//      and an array form over l).
+// Rejected inputs raise ValueError; missing setup steps raise
+// RuntimeError.
+//
+// Parameters:
+//   target - the pip module
+// ---------------------------------------------------------------------------
 void bind_standalone_clusters(py::module_& target)
 {
   standalone::guarded_scope m{target};
@@ -185,6 +277,11 @@ void bind_standalone_clusters(py::module_& target)
     }
     init_cluster_richness_bins(lo,hi);
   }, py::arg("lambda_min"), py::arg("lambda_max"));
+  // nofz has shape (z rows, 1 + cluster bins): z, then the selection
+  // probability of each bin. zmid_convention 1 (CLUSTER_ZDIST_ZMID) reads
+  // z as sample points; 0 (CLUSTER_ZDIST_ZLOW) reads left cell edges,
+  // which the support check below shifts to cell centers. Each bin needs
+  // zbin_min < zbin_max, and at most MAX_SIZE_ARRAYS bins are allowed.
   m.mutate("set_cluster_zdist", [](py::object nofz, py::object lower,
       py::object upper, int convention) {
     standalone::accuracy();
