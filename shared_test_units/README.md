@@ -864,22 +864,56 @@ of the same keys.
 ### Limber at every multipole <a name="survey_limber"></a>
 
 This check decides whether MCMC and postprocessing need the non-Limber
-calculation. It tests the two observables with a Limber switch:
-galaxy–galaxy lensing (`adopt_limber_gs`) and galaxy clustering
-(`adopt_limber_gg`). Cosmic shear always uses Limber.
+calculation. Each optical observable has a Limber switch: `1` uses
+Limber at every multipole, and `0` keeps the non-Limber calculation.
+
+- galaxy–galaxy lensing: `adopt_limber_gs`;
+- galaxy clustering: `adopt_limber_gg`;
+- cosmic shear: `adopt_limber_ss`.
+
+The check tests only the switches of the blocks that the likelihood
+computes. A cosmic-shear likelihood has only `adopt_limber_ss`, a 2×2pt
+likelihood has `adopt_limber_gs` and `adopt_limber_gg`, and a 3×2pt
+likelihood has all three. The block layout of the likelihood decides
+this, not the mask. The early-exit settings scan has its own test of
+whether the mask keeps cosmic-shear data points ([The non-Limber to
+Limber transition](#survey_transition)).
 
 The check uses the 3×2pt likelihood at the focused, broad and held
-points of [the N-random-models check](#survey_nmodels). At each point
-the reference is the MCMC prediction with the non-Limber calculation for
-both observables.
+points of [the N-random-models check](#survey_nmodels), so it tests all
+three switches. At each point the reference is the MCMC prediction with
+every tested switch at `0`. When cosmic shear is tested, the reference
+also changes two settings:
 
-The check then sets one switch to `1`: that observable uses Limber at
-every multipole, the other settings stay at their MCMC values, and the
-change of the prediction is scored as $`\Delta\chi^2`$.
+- `nonlimber_tolerance_ss` is 0, so cosmic shear has no early exit;
+- `lmax_nonlimber` is 400, or the example's value when that is higher.
+
+These two values serve only the comparison. The check chooses only the
+switches, and its records give that choice (see below).
+
+The check then sets one switch at a time to `1`: that observable uses
+Limber at every multipole, the other settings stay as in the reference,
+and the change of the prediction is scored as $`\Delta\chi^2`$. These
+scores give the decision for each switch.
+
+When cosmic shear is tested, the check also scores every combination of
+the switches against the reference. The covariance couples the blocks,
+so the score of a combination also has cross terms between the changes
+of different blocks, which the one-switch scores miss. In a combination
+where cosmic shear keeps FKEM, its early exit uses the
+`nonlimber_tolerance_ss` that the example ships. After the decision,
+two combinations must have $`\Delta\chi^2 < 0.2`$ at every point, or
+the run stops with an error before it writes the record:
+
+- every switch at `0`, which measures the shipped cosmic-shear early
+  exit;
+- the selected combination of switches.
 
 CosmoLike runs CAMB once per point, and the Limber evaluations reuse
-that cosmology. Each Limber prediction must differ from the reference,
-and restoring both switches must give the reference back bit for bit.
+that cosmology. Each one-switch prediction must differ from the
+reference. Restoring the reference settings (every switch at `0` and,
+with cosmic shear, its tolerance at 0) must give the reference back bit
+for bit.
 
 **Decision rule.** The non-Limber calculation is on by default; the check
 turns it off for an observable only when Limber passes at every point. A
@@ -889,7 +923,9 @@ single failing point keeps it on:
   $`\Delta\chi^2 \geq 0.2`$ at any focused point.
 - Postprocessing needs it when $`\Delta\chi^2 \geq 0.2`$ at any broad or
   held point. It also needs it when MCMC needs it, because the post
-  setting is at least as strict as the MCMC setting.
+  setting is at least as strict as the MCMC setting. When cosmic shear
+  is tested, a focused record without an `adopt_limber_ss` decision
+  counts as MCMC needing the non-Limber calculation for cosmic shear.
 
 Galaxy clustering, with its narrow lens kernels, is expected to need the
 non-Limber calculation. For galaxy–galaxy lensing the answer can change

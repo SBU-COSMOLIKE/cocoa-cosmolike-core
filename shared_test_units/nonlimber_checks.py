@@ -568,8 +568,10 @@ def reference_stability(
 
     Returns:
       lines: the record lines, the largest value and the median of the
-      STABILITY_CAP row (both exits off), then its value at every point
-      in point order (h after a held point's value).
+      STABILITY_CAP row (every exit off), then its value at every point
+      in point order (h after a held point's value). The row has gg_tol and
+      gs_tol 0, and also ss_tol 0 when any setting has ss_tol (a scan with
+      FKEM cosmic shear).
 
     Raises:
       ValueError when the scan has no STABILITY_CAP row.
@@ -1637,10 +1639,12 @@ def build_nonlimber_checks(u, ci, bias, likelihood):
 # the integration level? Every row compares two settings at the same point
 # with delta chi2 = (d_a - d_b)^T C^-1 (d_a - d_b). The candidate is the
 # MCMC setting read back from the initialized likelihood (MCMC_KEYS); the
-# reference is level REFERENCE_LEVEL at cap REFERENCE_CAP with both early
-# exits off and the MCMC radial boost. The rows (JOINT_ROWS): joint, cap
-# only, level only at either cap. The detail rows (detail_pairs) compare
-# higher caps and the doubled radial boost at the MCMC level.
+# reference is level REFERENCE_LEVEL at cap REFERENCE_CAP with every early
+# exit off (the gg, gs and ss tolerances 0) and the MCMC radial boost. The
+# rows (JOINT_ROWS): joint, cap only, level only at either cap. The detail
+# rows (detail_pairs) compare higher caps and the doubled radial boost at
+# the MCMC level. resolve_settings lists which tolerances each setting
+# keeps.
 #
 # The points are the 50 broad N-models points of the example and three
 # boundary points near the upper edge of the Omega_m prior. A project
@@ -1650,8 +1654,8 @@ def build_nonlimber_checks(u, ci, bias, likelihood):
 # Every setting keeps the example's projection: the switches of
 # JointRefinement.projection (low-rank gg, Limber-only gg or gs) are read
 # back and required, never changed. A setting changes only the integration
-# level, the cap lmax_nonlimber, the two early-exit tolerances and the
-# radial boost nonlimber_accuracyboost.
+# level, the cap lmax_nonlimber, the three early-exit tolerances (gg, gs
+# and ss) and the radial boost nonlimber_accuracyboost.
 #
 # A project binds the study with a thin driver,
 # projects/<project>/tests/data_vector/nonlimber_joint_refinement.py:
@@ -1687,12 +1691,13 @@ MCMC_KEYS = (
 )
 # The reference refines the level and the cap together: level 7 lies far
 # above every MCMC level of the projects (0 or 1), and cap 400 above every
-# MCMC cap (150 or 225), with both early exits off. The cap-only row uses
-# the same level.
+# MCMC cap (150 or 225), with every early exit off (the gg, gs and ss
+# tolerances 0). The cap-only row uses the same level.
 REFERENCE_LEVEL = 7
 REFERENCE_CAP = 400
-# The higher caps of the detail rows, at the MCMC level with both exits
-# off, up to the stability cap 600 of the non-Limber settings scan.
+# The higher caps of the detail rows, at the MCMC level with every early
+# exit off (the gg, gs and ss tolerances 0), up to the stability cap 600 of
+# the non-Limber settings scan.
 # setting_names and detail_pairs need three caps with REFERENCE_CAP first
 # (resolve_settings checks it); every cap must exceed the MCMC cap.
 DETAIL_CAPS = (400, 500, 600)
@@ -2511,12 +2516,19 @@ def resolve_settings(mcmc, *, adaptive_caps=False, refine_svd_cap=False,
                      active_probes=None):
     """Build every evaluated setting from the read-back MCMC values.
 
-    The settings, in order: the MCMC setting (the candidate); the caps of
-    DETAIL_CAPS with both exits off at the MCMC level and boost; the first
-    and last of those caps at twice the MCMC boost; level REFERENCE_LEVEL at
-    the MCMC cap with the MCMC exits; and the reference, level
-    REFERENCE_LEVEL at REFERENCE_CAP with both exits off. Every setting
-    keeps the MCMC radial boost but the two doubled ones.
+    The settings, in order:
+      1. the MCMC setting (the candidate), with the MCMC exits;
+      2. the caps of DETAIL_CAPS at the MCMC level and boost, exits off;
+      3. the first and last of those caps at twice the MCMC boost, exits off;
+      4. level REFERENCE_LEVEL at the MCMC cap, with the MCMC exits;
+      5. the reference, level REFERENCE_LEVEL at REFERENCE_CAP, exits off.
+    Every setting keeps the MCMC radial boost but the two doubled ones.
+
+    The early-exit tolerances of each setting:
+      - gg_tol and gs_tol: the MCMC values in settings 1 and 4, else 0.
+      - ss_tol: only when mcmc has nonlimber_tolerance_ss. The ordinary and
+        the raised-integration rows at the MCMC cap (settings 1 and 4) keep
+        the MCMC value; every higher-cap setting (2, 3 and 5) uses 0.
 
     Arguments:
       mcmc           = the read-back MCMC values (the keys of MCMC_KEYS).
@@ -2524,7 +2536,10 @@ def resolve_settings(mcmc, *, adaptive_caps=False, refine_svd_cap=False,
       refine_svd_cap = also refine the separate SVD clustering cap.
 
     Returns:
-      {name: {"level", "cap", "gg_tol", "gs_tol", "boost"}} in that order.
+      {name: {"level", "cap", "gg_tol", "gs_tol", "boost"}}, the settings in
+      the order above. A setting also holds "ss_tol" when mcmc has
+      nonlimber_tolerance_ss, and "gg_cap" and "gs_cap" when refine_svd_cap
+      is True and nonlimber_lowrank_gg is 1.
 
     Raises:
       ValueError when a cap of DETAIL_CAPS does not exceed the MCMC cap.
@@ -2562,7 +2577,8 @@ def resolve_settings(mcmc, *, adaptive_caps=False, refine_svd_cap=False,
         "boost": boost,
     }
 
-    # Disable both early exits when testing larger non-Limber caps.
+    # Turn off the gg and gs early exits at the larger non-Limber caps; the
+    # ss exit is set at the end, for every setting at once.
     for higher in detail_caps:
         settings[f"b1_c{higher}"] = {
             "level": level,
@@ -2608,6 +2624,8 @@ def resolve_settings(mcmc, *, adaptive_caps=False, refine_svd_cap=False,
             else:
                 setting["gg_cap"] = setting["cap"]
                 setting["gs_cap"] = setting["cap"]
+    # With a read-back shear tolerance, the two settings at the MCMC cap keep
+    # it, and every higher-cap setting turns the ss exit off.
     if ss_tol is not None:
         selected = {f"b1_c{cap}", f"l{REFERENCE_LEVEL}_b1_c{cap}"}
         for name, setting in settings.items():

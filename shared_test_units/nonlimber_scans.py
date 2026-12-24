@@ -637,11 +637,16 @@ class RealSettingsScan:
         """Open the reference store and look up the reference of this sample.
 
         The key: the name of the example and its likelihood, the resolved
-        likelihood block (Cobaya's update_info fills every class default)
-        with the reference cap and both tolerances 0, the CAMB extra_args,
-        the points of the sample and the computation identity. The MCMC cap
-        and tolerances the likelihood is built with do not enter: the
-        reference row sets its own with the compiled setters.
+        likelihood block (Cobaya's update_info fills every class default),
+        the CAMB extra_args, the points of the sample and the computation
+        identity. In the block, the reference settings replace three or four
+        values:
+          - lmax_nonlimber = REFERENCE_CAP;
+          - nonlimber_tolerance_gs and _gg = REFERENCE_PAIR, (0, 0) in the
+            projects, so these exits are off;
+          - nonlimber_tolerance_ss = 0, only when the block has that key.
+        The MCMC cap and tolerances the likelihood is built with do not
+        enter: the reference row sets its own with the compiled setters.
 
         Arguments:
           inputs    = the return value of load_scan_inputs.
@@ -1874,7 +1879,11 @@ class ReferenceConvergence:
         ci,  # the project's compiled interface
         cell,  # (cap, boost)
     ):
-        """Send one cell to cosmolike: both exits off, the boost, then the cap.
+        """Send one cell to cosmolike: every early exit off, the boost, then the cap.
+
+        The gg and gs tolerances are always set to 0. When the compiled
+        interface has init_nonlimber_tolerance_ss, the cosmic-shear tolerance
+        is set to 0 too and read back.
 
         The boost and the cap setters both draw a new table nonce, so every
         cosmolike table rebuilds at the next data-vector request.
@@ -1885,6 +1894,9 @@ class ReferenceConvergence:
 
         Returns:
           nothing; cosmolike's global non-Limber settings change.
+
+        Raises:
+          AssertionError when the cosmic-shear tolerance reads back nonzero.
         """
         ci.init_nonlimber_tolerance(
             gg_tol=0.0,
@@ -2211,9 +2223,13 @@ class ReferenceConvergence:
         """Return the store key of one stored cell.
 
         The key parts are those of the settings scan's reference: the resolved
-        likelihood block (every class default filled) with the cell's cap and
-        boost and both tolerances 0, the CAMB extra_args, the selected points
-        and the physics digest.
+        likelihood block (every class default filled), the CAMB extra_args,
+        the selected points and the physics digest. In the block, the cell
+        replaces these values:
+          - lmax_nonlimber and nonlimber_accuracyboost = the cell's cap and
+            boost;
+          - nonlimber_tolerance_gg and _gs = 0;
+          - nonlimber_tolerance_ss = 0, only when the block has that key.
 
         Arguments:
           store  = the reference-store context of reference_store.open_store.
@@ -3994,16 +4010,21 @@ class BoostScan:
         return status
 
 
-# Measure the cost of using Limber projection for two galaxy observables.
+# Measure the cost of using Limber projection for each optical observable.
 #
 # Limber projection replaces the explicit low-multipole non-Limber calculation.
-# This driver switches galaxy clustering and galaxy-galaxy lensing separately,
-# then scores each resulting data vector against the non-Limber baseline with
-# the masked inverse covariance. Project scripts supply survey inputs and
-# invoke ``LimberScan.main``; its record holds the selected switches.
+# This driver switches galaxy-galaxy lensing, galaxy clustering and cosmic
+# shear separately, but only those whose blocks the likelihood computes
+# (limber_observables). It scores each resulting data vector against the
+# non-Limber baseline with the masked inverse covariance.
+#
+# With cosmic shear, it also scores every combination of the switches, so
+# the cross terms between blocks enter. Project scripts supply survey inputs
+# and invoke ``LimberScan.main``; its record holds the selected switches.
 
-# The observables with a Limber switch, in the fixed order of the rows and
-# of the record: (likelihood key, name in the record).
+# The galaxy observables with a Limber switch: (likelihood key, name in the
+# record). The rows and the record list them in this order, then
+# SHEAR_SWITCH, each only when the likelihood computes its block.
 OBSERVABLES = (
     ("adopt_limber_gs", "galaxy-galaxy lensing"),
     ("adopt_limber_gg", "galaxy clustering"),
@@ -4036,6 +4057,7 @@ SELECTION_PREFIXES = {
 
 
 
+# The cosmic-shear Limber switch, (likelihood key, name in the record).
 SHEAR_SWITCH = ("adopt_limber_ss", "cosmic shear")
 
 
@@ -4088,7 +4110,7 @@ class LimberScan:
 
     def set_limber(self,
         ci,  # the project's compiled interface
-        key,  # "adopt_limber_gs" or "adopt_limber_gg"
+        key,  # "adopt_limber_gs", "adopt_limber_gg" or "adopt_limber_ss"
         value,  # 1 = Limber at every multipole, 0 = the non-Limber calculation
     ):
         """Send one Limber switch to CosmoLike.
@@ -4104,7 +4126,8 @@ class LimberScan:
           on the flag).
 
         Raises:
-          ValueError when key names no observable of OBSERVABLES.
+          ValueError when key is not adopt_limber_gs, adopt_limber_gg or
+          adopt_limber_ss.
         """
         if "adopt_limber_gs" == key:
             ci.init_adopt_limber_gs(adopt_limber_gs=value)
@@ -4118,7 +4141,7 @@ class LimberScan:
 
 
     def scan_point(self,
-        model,  # the Cobaya model of the example, built with both switches 0
+        model,  # the Cobaya model of the example, built as the baseline (see main)
         ci,  # the project's compiled interface
         read_vector,  # zero-argument function returning the masked theory vector
         precision,  # (n, n) masked inverse covariance
@@ -4127,11 +4150,24 @@ class LimberScan:
         """Evaluate one point with Cobaya once, then Limber for each observable.
 
         CAMB runs once per point: the Limber rows reuse the cosmology the
-        Cobaya evaluation loaded into CosmoLike and change one flag each.
+        Cobaya evaluation loaded into CosmoLike. They change only the
+        switches and, with cosmic shear, its early-exit tolerance.
+
+        The baseline has every switch of self.observables at 0. With cosmic
+        shear it also has nonlimber_tolerance_ss = 0 (main builds the model
+        that way, with lmax_nonlimber at least 400). The steps:
+          1. One switch at 1 at a time; with cosmic shear, its tolerance
+             stays 0. These rows give the decision of each switch.
+          2. With cosmic shear only: every combination of the switches, so
+             the cross terms between blocks enter. A combination with FKEM
+             shear (adopt_limber_ss 0) uses self.shear_tolerance, the
+             shipped nonlimber_tolerance_ss; one with Limber shear uses 0.
+          3. The baseline settings again: the vector must equal the
+             baseline bit for bit.
 
         Arguments:
-          model       = the Cobaya model, built with adopt_limber_gs = 0 and
-                        adopt_limber_gg = 0.
+          model       = the Cobaya model, built with every switch of
+                        self.observables at 0 (see main).
           ci          = the project's compiled interface.
           read_vector = zero-argument function returning the masked theory vector of
                         the state loaded in CosmoLike.
@@ -4139,13 +4175,17 @@ class LimberScan:
           point       = {sampled name: value}.
 
         Returns:
-          {likelihood key: delta chi2 of Limber against the baseline}.
+          {likelihood key: delta chi2 of Limber against the baseline}. With
+          cosmic shear, the key "joint" also holds {switch values, a tuple
+          in the order of self.observables: delta chi2} for every
+          combination.
 
         Raises:
-          AssertionError when a vector is not finite, when a Limber vector
-          equals the baseline (the flag did not reach the C code), or when the
-          baseline flags, restored, do not give back the Cobaya vector bit for
-          bit.
+          AssertionError when a vector or a score is not finite, when a
+          one-switch vector equals the baseline (the flag did not reach the C
+          code), when the shear tolerance reads back nonzero after it was set
+          to 0, or when the baseline settings, restored, do not give back the
+          Cobaya vector bit for bit.
         """
         from itertools import product
 
@@ -4245,7 +4285,7 @@ class LimberScan:
 
         Arguments:
           deltas = {likelihood key: float array (n_points,)}, one entry per observable
-                   of OBSERVABLES.
+                   of self.observables.
           bank   = "focused" or "broad".
           mcmc   = {likelihood key: 0 or 1} on the broad sample; ignored on the
                    focused sample.
@@ -4289,7 +4329,8 @@ class LimberScan:
           selected = {likelihood key: 0 or 1}, the return value of decide.
 
         Returns:
-          the keys in OBSERVABLES order, each followed by its value.
+          the keys of selected in the order of OBSERVABLES, then
+          SHEAR_SWITCH, each followed by its value.
         """
         parts = []
         for key, unused_name in (*OBSERVABLES, SHEAR_SWITCH):
@@ -4408,8 +4449,13 @@ class LimberScan:
         """Return (the MCMC decision, its source) for the broad decision.
 
         The non-Limber calculation is on by default: without the focused
-        record the bound keeps it on for both observables, and only a check
-        that passes at every point turns it off.
+        record the bound keeps it on for every observable of
+        self.observables, and only a check that passes at every point turns
+        it off.
+
+        With cosmic shear, a focused record without an adopt_limber_ss
+        decision gives adopt_limber_ss 0 (FKEM shear): no score in that
+        record tested Limber shear.
 
         Arguments:
           output_dir = the folder of the focused record.
@@ -4528,8 +4574,9 @@ class LimberScan:
 
         Arguments:
           gathered = list with one (results, failure) per process; results =
-                     {point index: {likelihood key: delta chi2}}, failure =
-                     None or the error text of the process.
+                     {point index: {likelihood key: delta chi2}}, plus "joint"
+                     with cosmic shear (see scan_point), failure = None or
+                     the error text of the process.
           inputs   = the return value of scan.load_scan_inputs.
           context  = dict of the header facts: camb_physics, recorded,
                      shipped, space, threads, size and record.
@@ -4689,8 +4736,15 @@ class LimberScan:
             configuration=inputs["configuration"],
         )
         points = inputs["points"]
-        # the values the example ships (update_info fills in the defaults of
-        # the class yaml), then the baseline: both switches at 0, non-Limber
+        # The values the example ships (update_info fills in the defaults of
+        # the class yaml), then the baseline: every switch of the blocks the
+        # likelihood computes at 0, non-Limber.
+        #
+        # With cosmic shear, the baseline also sets nonlimber_tolerance_ss to
+        # 0 and lmax_nonlimber to at least 400. The shipped shear tolerance
+        # is kept for the combined scores of scan_point. These are scan
+        # settings only; the record's decision gives the choice for MCMC or
+        # postprocessing.
         from copy import deepcopy
         from cobaya.input import update_info
 
