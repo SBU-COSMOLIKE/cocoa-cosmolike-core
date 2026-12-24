@@ -334,6 +334,146 @@ void physics_grid_defaults_3pcf(
   settings->residual_scaling = 0;
 }
 
+double physics_grid_shape_min_3pcf(
+  const physics_grid_settings_3pcf* settings)
+{
+  return settings->reference_mode ? 1.0e-6
+    : fmin(1.0e-6, 0.25*settings->ell_min/settings->ell_max);
+}
+
+const char* physics_grid_settings_error_3pcf(
+  const physics_grid_settings_3pcf* s, const physics_ia_3pcf* parameters)
+{
+  if (!s || !parameters) {
+    return "3pcf invalid interpolation settings: missing settings or IA";
+  }
+  if (!(s->ell_min > 0.0)) {
+    return "3pcf invalid interpolation settings: ell_min";
+  }
+  if (!(s->ell_max > s->ell_min && isfinite(s->ell_max)
+        && isfinite(sqrt(2.0)*s->ell_max)
+        && atan2(s->ell_min, s->ell_max) > 0.0)) {
+    return "3pcf invalid interpolation settings: ell_max";
+  }
+  if (!(s->epmu > 0.0 && s->epmu < 0.05
+        && 1.0 - s->epmu < 1.0)) {
+    return "3pcf invalid interpolation settings: epmu";
+  }
+  if (!(s->psi_scale >= 0.0 && isfinite(s->psi_scale)
+        && (0.0 == s->psi_scale || isfinite(M_PI_4/s->psi_scale)))) {
+    return "3pcf invalid interpolation settings: psi_scale";
+  }
+  if (!(s->shape_stretch > 0.0 && isfinite(s->shape_stretch)
+        && tanh(s->shape_stretch) < 1.0)) {
+    return "3pcf invalid interpolation settings: shape_stretch";
+  }
+  if (!(s->nr >= 2)) return "3pcf invalid interpolation settings: nr";
+  if (!(s->nu >= 2)) return "3pcf invalid interpolation settings: nu";
+  if (!(s->nv >= 2)) return "3pcf invalid interpolation settings: nv";
+  if (!(s->np >= 2)) return "3pcf invalid interpolation settings: np";
+  if (!(s->npu_log >= 2)) return "3pcf invalid interpolation settings: npu_log";
+  if (!(s->npu_linear >= 2)) return "3pcf invalid interpolation settings: npu_linear";
+  if (!(s->nell >= 2)) return "3pcf invalid interpolation settings: nell";
+  if (!(s->npsi_log >= 0)) return "3pcf invalid interpolation settings: npsi_log";
+  if (!(s->npsi_linear >= 2)) return "3pcf invalid interpolation settings: npsi_linear";
+  if (!(s->nmu_log >= 1)) return "3pcf invalid interpolation settings: nmu_log";
+  if (!(s->nmu_linear >= 2)) return "3pcf invalid interpolation settings: nmu_linear";
+  if (!(s->npsi >= 2)) return "3pcf invalid interpolation settings: npsi";
+  if (!(s->nshape >= 2)) return "3pcf invalid interpolation settings: nshape";
+  if (!(s->npu_log <= (INT_MAX - s->npu_linear - 2)/2)) {
+    return "3pcf invalid interpolation settings: npu_log overflows";
+  }
+  if (!(s->npsi_log <= INT_MAX - s->npsi_linear)) {
+    return "3pcf invalid interpolation settings: npsi_log overflows";
+  }
+  if (!(s->nmu_log <= INT_MAX - s->nmu_linear)) {
+    return "3pcf invalid interpolation settings: nmu_log overflows";
+  }
+  if (!(s->lmax >= 0 && s->lmax < INT_MAX/4 - 1)) {
+    return "3pcf invalid interpolation settings: lmax";
+  }
+  if (!(s->reference_mode >= 0 && s->reference_mode <= 1))
+    return "3pcf invalid interpolation settings: reference_mode";
+  if (!(s->prepare_multipoles >= 0 && s->prepare_multipoles <= 1))
+    return "3pcf invalid interpolation settings: prepare_multipoles";
+  if (!(s->signed_baseline >= 0 && s->signed_baseline <= 1))
+    return "3pcf invalid interpolation settings: signed_baseline";
+  if (!(s->residual_scaling >= 0 && s->residual_scaling <= 1))
+    return "3pcf invalid interpolation settings: residual_scaling";
+  if (!(s->table_boost >= 1))
+    return "3pcf invalid interpolation settings: table_boost";
+  if (!(s->multipole_boost >= 1))
+    return "3pcf invalid interpolation settings: multipole_boost";
+  if (!s->signed_baseline &&
+      (parameters->operator_component != 0
+        || parameters->intrinsic_legs != -1)) {
+    return "3pcf component grids require signed_baseline=1";
+  }
+
+  const int boost = s->reference_mode ? 1 : s->table_boost;
+  const int shape = s->reference_mode
+    ? 2*s->npu_log + s->npu_linear + 2 : s->nshape;
+  const int has_residual = parameters->a2 != 0.0
+    || parameters->bta != 0.0 || parameters->ct != 0.0;
+  const int counts[] = {s->nr, s->nu, s->nv, s->np, shape};
+  for (int index=0; index<5; index++) {
+    if (counts[index] - 1 > (INT_MAX - 1)/boost) {
+      return "3pcf invalid interpolation settings: dense table boost overflows";
+    }
+  }
+  const size_t r = (size_t)boost*(s->nr - 1) + 1;
+  const size_t u = (size_t)boost*(s->nu - 1) + 1;
+  const size_t v = (size_t)boost*(s->nv - 1) + 1;
+  const size_t p = has_residual ? (size_t)boost*(s->np - 1) + 1 : s->np;
+  const size_t pu = has_residual ? (size_t)boost*(shape - 1) + 1 : shape;
+  if (r > INT_MAX/u || r*u > INT_MAX/v
+      || p > INT_MAX/pu || p*pu > INT_MAX/pu) {
+    return "3pcf projected grid exceeds INT_MAX table elements";
+  }
+
+  const double psi_min = atan2(s->ell_min, s->ell_max);
+  const size_t npsi = s->reference_mode
+    ? (psi_min < 1.0e-3 ? s->npsi_log : 0) + s->npsi_linear : s->npsi;
+  const size_t nmu = (size_t)s->nmu_log + s->nmu_linear;
+  if (s->prepare_multipoles) {
+    const size_t orders = (size_t)s->lmax + 1;
+    const size_t planes = has_residual ? 3 : 1;
+    const size_t mb = s->reference_mode ? 1 : s->multipole_boost;
+    if ((size_t)s->nell - 1 > (INT_MAX - 1)/mb
+        || npsi - 1 > (INT_MAX - 1)/mb) {
+      return "3pcf invalid interpolation settings: dense multipole boost overflows";
+    }
+    const size_t nell = mb*(s->nell - 1) + 1;
+    const size_t psi = mb*(npsi - 1) + 1;
+    if (orders + 2 > INT_MAX/nmu || planes*orders > INT_MAX/nell
+        || planes*orders*nell > INT_MAX/psi) {
+      return "3pcf prepared multipole grid exceeds INT_MAX table elements";
+    }
+  }
+
+  // The log block has its tightest spacing beside epmu. The linear
+  // block has constant spacing; test its two ends and the join.
+  const int logarithmic = s->epmu < 0.05 ? s->nmu_log : 0;
+  const double log_step = log(0.05/s->epmu)/logarithmic;
+  const double second_log = logarithmic > 1
+    ? exp(log(s->epmu) + log_step) : 0.05;
+  const double last_log = logarithmic == 1 ? s->epmu
+    : exp(log(s->epmu)
+      + log(0.05/s->epmu)*(logarithmic - 1)/logarithmic);
+  const double first_linear = 0.05 + (2.0 - 0.05)
+    /(s->nmu_linear - 1);
+  const double before_last = 0.05 + (2.0 - 0.05)
+    *(s->nmu_linear - 2)/(s->nmu_linear - 1);
+  if (!(1.0 - s->epmu < 1.0
+        && 1.0 - s->epmu > 1.0 - second_log
+        && 1.0 - last_log > 1.0 - 0.05
+        && 1.0 - 0.05 > 1.0 - first_linear
+        && 1.0 - before_last > -1.0)) {
+    return "3pcf invalid interpolation settings: mu nodes collapse at this resolution";
+  }
+  return NULL;
+}
+
 
 // Count the nodes of a dense axis that places boost subintervals inside
 // each coarse interval, checking that the arithmetic fits in an int.
@@ -788,6 +928,34 @@ static double* loglinear_axis(
 // transform cannot abort an evaluation at the very edge of the domain.
 // The tolerance exists for that snap alone; a query clearly outside the
 // support still aborts below.
+double physics_grid_edge_tolerance_3pcf(const double bound,
+  const int reference_mode)
+{
+  return reference_mode ? 1.0e-5 + 1.0e-8*fabs(bound)
+    : 64.0*DBL_EPSILON*(1.0 + fabs(bound));
+}
+
+int physics_grid_snap_coordinate_3pcf(const double coordinate,
+  const double lower, const double upper, const int reference_mode,
+  double* out)
+{
+  if (!out) {
+    return 0;
+  }
+  if (coordinate < lower &&
+      lower - coordinate <= physics_grid_edge_tolerance_3pcf(lower,
+        reference_mode)) {
+    *out = lower;
+  } else if (coordinate > upper &&
+      coordinate - upper <= physics_grid_edge_tolerance_3pcf(upper,
+        reference_mode)) {
+    *out = upper;
+  } else {
+    *out = coordinate;
+  }
+  return isfinite(*out) && *out >= lower && *out <= upper;
+}
+
 static double corrected_coordinate(
   const double coordinate, // query coordinate on one table axis
   const double lower, // first node of that axis
@@ -808,25 +976,13 @@ static double corrected_coordinate(
   // Production branch. It allows 64 machine epsilons, scaled by
   // 1 + |bound| so the tolerance is absolute near zero and relative at
   // large bounds, and it never extrapolates farther.
-  const double lower_tolerance = reference_mode
-    ? 1.0e-5 + 1.0e-8*fabs(lower) : 64.0*DBL_EPSILON*(1.0 + fabs(lower));
-  const double upper_tolerance = reference_mode
-    ? 1.0e-5 + 1.0e-8*fabs(upper) : 64.0*DBL_EPSILON*(1.0 + fabs(upper));
-
-  if (coordinate < lower && lower - coordinate <= lower_tolerance) {
-    return lower;
-  }
-  if (coordinate > upper && coordinate - upper <= upper_tolerance) {
-    return upper;
-  }
-  if (!(isfinite(coordinate)
-        && coordinate >= lower
-        && coordinate <= upper)) {
+  double snapped;
+  if (!physics_grid_snap_coordinate_3pcf(coordinate, lower, upper,
+      reference_mode, &snapped)) {
     log_fatal("physics_grid_3pcf: query lies outside prepared grid support");
     exit(1);
   }
-
-  return coordinate;
+  return snapped;
 }
 
 
@@ -1607,56 +1763,6 @@ static physics_grid_3pcf* allocate_grid(
   const int has_residual // nonzero allocates the PUV residual storage
 )
 {
-  if (!(NULL != settings)) {
-    log_fatal("physics_grid_3pcf: missing grid settings");
-    exit(1);
-  }
-  if (!(settings->ell_min > 0.0
-        && settings->ell_max > settings->ell_min
-        && isfinite(settings->ell_max)
-        && settings->epmu > 0.0
-        && settings->epmu < 0.05
-        && 1.0 - settings->epmu < 1.0
-        && settings->psi_scale >= 0.0
-        && isfinite(settings->psi_scale)
-        && (0.0 == settings->psi_scale
-            || isfinite(M_PI_4/settings->psi_scale))
-        && settings->shape_stretch > 0.0
-        && isfinite(settings->shape_stretch)
-        && tanh(settings->shape_stretch) < 1.0
-        && settings->nr >= 2
-        && settings->nu >= 2
-        && settings->nv >= 2
-        && settings->np >= 2
-        && settings->npu_log >= 2
-        && settings->npu_linear >= 2
-        && settings->nell >= 2
-        && settings->npsi_log >= 0
-        && settings->npsi_linear >= 2
-        && settings->nmu_log >= 1
-        && settings->nmu_linear >= 2
-        && settings->lmax >= 0
-        && settings->lmax < INT_MAX/4 - 1
-        && settings->reference_mode >= 0
-        && settings->reference_mode <= 1
-        && settings->table_boost >= 1
-        && settings->multipole_boost >= 1
-        && settings->npsi >= 2
-        && settings->nshape >= 2
-        && settings->prepare_multipoles >= 0
-        && settings->prepare_multipoles <= 1
-        && settings->signed_baseline >= 0
-        && settings->signed_baseline <= 1
-        && settings->residual_scaling >= 0
-        && settings->residual_scaling <= 1)) {
-    log_fatal("physics_grid_3pcf: invalid interpolation settings");
-    exit(1);
-  }
-  if (!(settings->npu_log <= (INT_MAX - settings->npu_linear - 2)/2)) {
-    log_fatal("physics_grid_3pcf: PUV axis is too large");
-    exit(1);
-  }
-
   physics_grid_3pcf* grid = calloc1d_generic(1, sizeof(*grid));
 
   grid->settings = *settings;
@@ -1668,8 +1774,7 @@ static physics_grid_3pcf* allocate_grid(
   grid->nell = settings->nell;
 
   // The header derives every bound and layout constant that follows.
-  grid->shape_min = settings->reference_mode ? 1.0e-6
-    : fmin(1.0e-6, 0.25*settings->ell_min/settings->ell_max);
+  grid->shape_min = physics_grid_shape_min_3pcf(settings);
   const double psi_min = atan2(settings->ell_min, settings->ell_max);
   const double magnitude_min = sqrt(2.0)*settings->ell_min;
   const double magnitude_max = sqrt(2.0)*settings->ell_max;
@@ -1976,6 +2081,12 @@ int physics_grid_try_create_many_3pcf(
         || settings->signed_baseline)) {
     return PHYSICS_GRID_COMPONENT_REQUIRES_SIGNED_3PCF;
   }
+  const char* settings_error = physics_grid_settings_error_3pcf(settings,
+    parameters);
+  if (settings_error) {
+    log_fatal("%s", settings_error);
+    exit(1);
+  }
 
   // Pure NLA omits the residual entirely, including any scale table.
   const int has_residual = 0.0 != parameters->a2
@@ -2083,6 +2194,33 @@ int physics_grid_try_create_many_3pcf(
       &leg_stride) : NULL;
   int failed = 0;
   int nonpositive_baseline = 0;
+  int domain_error = 0;
+
+  // Check every sorted RUV corner and each optional equilateral scale
+  // before any worker can enter the fatal logarithmic table reader.
+  for (int ir=0; ir<first->nr; ir++) {
+    for (int iu=0; iu<first->nu; iu++) {
+      for (int iv=0; iv<first->nv; iv++) {
+        const double radius = radii[ir];
+        const double ratio = ratios[iu];
+        const double ell[3] = {radius*(1.0 + ratio*first->v[iv]),
+          radius, radius*ratio};
+        if (physics_los_domain_error_3pcf(model, 0, 3, ell, 0, 1,
+            parameters->feedback_amplitude)) {
+          domain_error = 1;
+          goto grid_cleanup;
+        }
+      }
+    }
+  }
+  for (int ip=0; ip<nscale; ip++) {
+    const double side = perimeters[ip]/3.0;
+    const double ell[3] = {side, side, side};
+    if (physics_los_domain_error_3pcf(model, 0, 3, ell, 0, 1, 0.0)) {
+      domain_error = 1;
+      goto grid_cleanup;
+    }
+  }
 
   #pragma omp parallel if(!omp_in_parallel())
   {
@@ -2231,7 +2369,10 @@ int physics_grid_try_create_many_3pcf(
     }
   }
 
-  const int status = failed ? PHYSICS_GRID_FAILED_3PCF
+grid_cleanup:
+  ;
+  const int status = domain_error ? PHYSICS_GRID_DOMAIN_ERROR_3PCF
+    : failed ? PHYSICS_GRID_FAILED_3PCF
     : nonpositive_baseline ? PHYSICS_GRID_NONPOSITIVE_BASELINE_3PCF
     : PHYSICS_GRID_SUCCESS_3PCF;
 
@@ -2295,6 +2436,8 @@ const char* physics_grid_status_message_3pcf(const int status)
     case PHYSICS_GRID_ALLOCATION_LIMIT_3PCF:
       return "physics_grid_3pcf: residual scale table exceeds the core "
         "allocator count";
+    case PHYSICS_GRID_DOMAIN_ERROR_3PCF:
+      return "3pcf logarithmic table: query exceeds its declared table domain";
     default:
       return "physics_grid_3pcf: projected baseline or residual is not representable";
   }
@@ -3364,6 +3507,22 @@ void feedback_destroy_3pcf(
 }
 
 
+static inline const char* log_table_domain_error(
+  const double* lower, const double* upper, const int clamp,
+  const double* coordinates, const int dimensions)
+{
+  for (int axis=0; axis<dimensions; axis++) {
+    const double value = coordinates[axis];
+    const double tolerance = 64.0*DBL_EPSILON*fmax(1.0, fabs(value));
+    if (!(isfinite(value) && (clamp ||
+          (value >= lower[axis] - tolerance
+            && value <= upper[axis] + tolerance)))) {
+      return "3pcf logarithmic table: query exceeds its declared table domain";
+    }
+  }
+  return NULL;
+}
+
 // read_log_table reads one logarithmic value from a prepared uniform
 // table by multilinear interpolation. The paired responses and the
 // supplied baseline B both call it, so both walk the cell corners in
@@ -3386,22 +3545,9 @@ static double read_log_table(
     const double low = lower[axis];
     const double high = upper[axis];
     const double value = coordinates[axis];
-
-    // Purpose of this domain tolerance: a caller often queries exactly
-    // at a table edge, and the coordinate it computed (a log(k), for
-    // example) can land a few rounding errors outside the stored
-    // boundary.
-    //
-    // With clamp = 0 the check accepts a coordinate within 64 machine
-    // epsilons (scaled by its magnitude) of the boundary and refuses a
-    // query genuinely outside the domain. With clamp = 1 every finite
-    // query passes, and the fmin/fmax below hold the boundary value.
-    const double tolerance = 64.0*DBL_EPSILON*fmax(1.0, fabs(value));
-    if (!(isfinite(value)
-          && (clamp
-              || (value >= low - tolerance && value <= high + tolerance)))) {
-      log_fatal("3pcf logarithmic table: query exceeds its declared table "
-        "domain");
+    if (log_table_domain_error(lower + axis, upper + axis, clamp,
+        coordinates + axis, 1)) {
+      log_fatal("3pcf logarithmic table: query exceeds its declared table domain");
       exit(1);
     }
 
@@ -3611,6 +3757,57 @@ struct baseline_3pcf {
   double* logarithm; // ln B [nz,nk,nu,nv], v varies fastest
   int clamp; // explicit boundary holding policy
 };
+
+// Private link between the model owner and these prepared table owners.
+// It is hidden from the shared-library API; only the two public model
+// domain functions are exported.
+__attribute__((visibility("hidden")))
+const char* physics_log_table_domain_error_internal_3pcf(
+  const baseline_3pcf* baseline, const feedback_3pcf* feedback,
+  const int table_kind, const double z,
+  const double k1, const double k2, const double k3)
+{
+  if (table_kind < 0 || table_kind > 2) {
+    return "3pcf logarithmic table: invalid table kind";
+  }
+  if (0 == table_kind && !baseline) {
+    return "3pcf logarithmic table: missing baseline";
+  }
+  if (table_kind != 0 && !feedback) {
+    return NULL;
+  }
+  const int clamp = 0 == table_kind ? baseline->clamp : feedback->clamp;
+  if (clamp) {
+    return NULL;
+  }
+  const double* lower = 0 == table_kind ? baseline->lower : feedback->lower;
+  const double* upper = 0 == table_kind ? baseline->upper : feedback->upper;
+  if (2 == table_kind) {
+    const double coordinates[2] = {z, log(k1)};
+    return log_table_domain_error(lower, upper, 0, coordinates, 2);
+  }
+  const char* triangle_error = physics_triangle_error_3pcf(k1, k2, k3);
+  if (triangle_error) {
+    return triangle_error;
+  }
+  const double small = fmin(k1, fmin(k2, k3));
+  const double large = fmax(k1, fmax(k2, k3));
+  const double middle = fmax(fmin(k1, k2), fmin(fmax(k1, k2), k3));
+  const double coordinates[4] = {z, log(middle), log(small/middle),
+    fmin(1.0, (large - middle)/small)};
+  return log_table_domain_error(lower, upper, 0, coordinates, 4);
+}
+
+__attribute__((visibility("hidden")))
+int physics_log_table_needs_check_internal_3pcf(
+  const baseline_3pcf* baseline, const feedback_3pcf* feedback,
+  const int table_kind)
+{
+  if (0 == table_kind) {
+    return !baseline || !baseline->clamp;
+  }
+  return feedback && !feedback->clamp;
+}
 
 
 // ---------------------------------------------------------------------------

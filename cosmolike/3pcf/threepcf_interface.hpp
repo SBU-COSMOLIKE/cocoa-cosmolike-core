@@ -7,14 +7,15 @@
 #include <algorithm>
 #include <pybind11/pybind11.h>
 #include <pybind11/numpy.h>
+#include <string_view>
 #include <climits>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <initializer_list>
-#include <type_traits>
 #include <vector>
+#include <cmath>
 #include <spdlog/spdlog.h>
 
 namespace py = pybind11;
@@ -78,22 +79,23 @@ inline size_t input_count_3pcf(
   const std::vector<pybind11::ssize_t>& shape
 )
 {
+  static constexpr std::string_view fname = "input_count_3pcf";
   size_t product = 1;
 
   for (const auto length : shape) {
     if (!(0 < length && INT_MAX >= length)) {
-      fail_interactive("3pcf interface: invalid array dimension");
+      fail_interactive("{}: 3pcf interface: invalid array dimension", fname);
     }
     if (!(static_cast<size_t>(length) <= SIZE_MAX/product)) {
-      fail_interactive("3pcf interface: array dimension product "
-        "overflows");
+      fail_interactive("{}: 3pcf interface: array dimension product "
+        "overflows", fname);
     }
     product *= static_cast<size_t>(length);
   }
 
   if (!(product <= static_cast<size_t>(PY_SSIZE_T_MAX)
         /sizeof(double))) {
-    fail_interactive("3pcf interface: array byte count overflows");
+    fail_interactive("{}: 3pcf interface: array byte count overflows", fname);
   }
 
   return product;
@@ -177,22 +179,72 @@ inline pybind11::array real_notebook_array_3pcf(
 //   a C-order array of the requested type: a view of the caller's
 //   buffer in production, a private copy in notebook mode
 // ---------------------------------------------------------------------------
-template <typename Number>
-pybind11::array_t<Number, pybind11::array::c_style> input_array_3pcf(
+inline void copy_strided_3pcf(
+  const pybind11::array& input, // validated NumPy source
+  char* destination, // owned output storage
+  const bool column_major_destination, // Armadillo storage order
+  const bool require_finite, // inspect copied real values
+  const std::string_view finite_error // refusal text
+)
+{
+  static constexpr std::string_view fname = "copy_strided_3pcf";
+  const size_t count = static_cast<size_t>(input.size());
+  if (0 == count) {
+    return;
+  }
+  const size_t element_size = static_cast<size_t>(input.itemsize());
+  const char* source = static_cast<const char*>(input.data());
+  const bool matching_order = column_major_destination
+      ? 0 != (input.flags() & pybind11::array::f_style)
+      : 0 != (input.flags() & pybind11::array::c_style);
+  if (matching_order) {
+    std::memcpy(destination, source, count*element_size);
+  } else {
+    const int rank = input.ndim();
+    for (size_t index=0; index<count; index++) {
+      size_t remainder = index;
+      pybind11::ssize_t offset = 0;
+      size_t destination_index = 0;
+      for (int axis=rank-1; axis>=0; axis--) {
+        const size_t length = static_cast<size_t>(input.shape(axis));
+        const size_t coordinate = remainder%length;
+        remainder /= length;
+        offset += static_cast<pybind11::ssize_t>(coordinate)
+            *input.strides(axis);
+        destination_index = destination_index*length+coordinate;
+      }
+      const size_t output_index = column_major_destination
+          ? destination_index : index;
+      std::memcpy(destination+output_index*element_size,
+          source+offset, element_size);
+    }
+  }
+  if (require_finite) {
+    for (size_t index=0; index<count; index++) {
+      double value;
+      std::memcpy(&value, destination+index*element_size, sizeof(value));
+      if (!std::isfinite(value)) {
+        fail_interactive("{}: {}", fname, finite_error);
+      }
+    }
+  }
+}
+
+inline pybind11::array input_array_source_3pcf(
   const pybind11::handle object, // Python buffer to validate or copy
   const int rank, // required number of array axes
   // true copies notebook inputs; false borrows production arrays
-  const bool notebook
+  const bool notebook,
+  const bool integer // true for C int, false for double
 )
 {
+  static constexpr std::string_view fname = "input_array_source_3pcf";
   pybind11::array input;
   if (notebook) {
-    if constexpr (std::is_integral<Number>::value) {
+    if (integer) {
       reject_masked_3pcf(object);
-      // Retain the original integer dtype for the range check below.
       input = pybind11::array::ensure(object);
     } else {
-      static_assert(std::is_same_v<Number, double>);
       input = real_notebook_array_3pcf(object);
     }
     if (!input) {
@@ -201,25 +253,25 @@ pybind11::array_t<Number, pybind11::array::c_style> input_array_3pcf(
   } else {
     reject_masked_3pcf(object);
     if (!(pybind11::isinstance<pybind11::array>(object))) {
-      fail_interactive("3pcf interface: numerical inputs must be "
-        "NumPy arrays");
+      fail_interactive("{}: 3pcf interface: numerical inputs must be "
+        "NumPy arrays", fname);
     }
     input = pybind11::reinterpret_borrow<pybind11::array>(object);
   }
   // check_ compares the data types. Comparing the two dtype objects would
   // refuse a float64 array that another process sent, because unpickling
   // makes a new dtype object.
-  if (!pybind11::array_t<Number>::check_(input)) {
+  const bool exact_dtype = integer
+      ? pybind11::array_t<int>::check_(input)
+      : pybind11::array_t<double>::check_(input);
+  if (!exact_dtype) {
     // The notebook route copies its inputs anyway, so an integer array of
     // another width (NumPy's default int64, for example) is converted
     // after a range check, as the other notebook adapters do. Production
     // borrows the buffer and keeps requiring the exact dtype.
     //
-    // if constexpr picks the branch at compile time: std::is_integral is
-    // true only when Number is an integer type, so the double
-    // instantiation of this template contains no conversion code at all.
     bool converted = false;
-    if constexpr (std::is_integral<Number>::value) {
+    if (integer) {
       const char kind = input.dtype().kind();
       if (notebook && ('i' == kind || 'u' == kind)) {
         // The range check guarantees that astype cannot wrap a value
@@ -227,16 +279,14 @@ pybind11::array_t<Number, pybind11::array::c_style> input_array_3pcf(
         if (input.size() > 0) {
           const double minimum = pybind11::cast<double>(input.attr("min")());
           const double maximum = pybind11::cast<double>(input.attr("max")());
-          if (!(static_cast<double>(std::numeric_limits<Number>::min()) <=
-                    minimum &&
-                static_cast<double>(std::numeric_limits<Number>::max()) >=
-                    maximum)) {
-            fail_interactive("3pcf interface: integer input exceeds the "
-              "range of its C type");
+          if (!(static_cast<double>(INT_MIN) <= minimum
+                && static_cast<double>(INT_MAX) >= maximum)) {
+            fail_interactive("{}: 3pcf interface: integer input exceeds the "
+              "range of its C type", fname);
           }
         }
         input = pybind11::reinterpret_borrow<pybind11::array>(
-          input.attr("astype")(pybind11::dtype::of<Number>()));
+          input.attr("astype")(pybind11::dtype::of<int>()));
         converted = true;
       }
     }
@@ -245,56 +295,62 @@ pybind11::array_t<Number, pybind11::array::c_style> input_array_3pcf(
     // of another width, or any dtype mismatch on the borrowing
     // production route.
     if (!converted) {
-      fail_interactive("3pcf interface: array has the wrong dtype; "
-        "require float64 or int32 as documented");
+      fail_interactive("{}: 3pcf interface: array has the wrong dtype; "
+        "require float64 or int32 as documented", fname);
     }
   }
 
   if (!(input.ndim() == rank)) {
-    fail_interactive("3pcf interface: array has the wrong rank");
+    fail_interactive("{}: 3pcf interface: array has the wrong rank", fname);
   }
 
   std::vector<pybind11::ssize_t> shape;
   for (int axis=0; axis<rank; axis++) {
     shape.push_back(input.shape(axis));
   }
-  const size_t count = input_count_3pcf(shape);
+  input_count_3pcf(shape);
 
   if (!notebook) {
     if (!(0 != (input.flags() & pybind11::array::c_style))) {
-      fail_interactive("3pcf interface: production requires "
-        "contiguous C-order inputs");
+      fail_interactive("{}: 3pcf interface: production requires "
+        "contiguous C-order inputs", fname);
     }
     // uintptr_t holds a pointer address for the alignment remainder.
     const auto address = reinterpret_cast<std::uintptr_t>(input.data());
-    if (!(0 == address%alignof(Number))) {
-      fail_interactive("3pcf interface: production input is not "
-        "aligned for its C element type");
+    const size_t alignment = integer ? alignof(int) : alignof(double);
+    if (!(0 == address%alignment)) {
+      fail_interactive("{}: 3pcf interface: production input is not "
+        "aligned for its C element type", fname);
     }
-    return pybind11::reinterpret_borrow<
-        pybind11::array_t<Number, pybind11::array::c_style>>(input);
+    return input;
   }
 
-  pybind11::array_t<Number, pybind11::array::c_style> result(shape);
-  const char* source = static_cast<const char*>(input.data());
-  Number* destination = result.mutable_data();
-
-  for (size_t index=0; index<count; index++) {
-    size_t remainder = index;
-    pybind11::ssize_t offset = 0;
-    for (int axis=rank - 1; 0 <= axis; axis--) {
-      const size_t coordinate = remainder%static_cast<size_t>(shape[axis]);
-      remainder /= static_cast<size_t>(shape[axis]);
-      offset += static_cast<pybind11::ssize_t>(coordinate)*input.strides(axis);
-    }
-    // A copy through bytes also accepts a valid but unaligned notebook
-    // view: no typed dereference happens until the owned buffer exists.
-    std::memcpy(destination + index, source + offset, sizeof(Number));
-  }
-
+  pybind11::array result(integer ? pybind11::dtype::of<int>()
+                                 : pybind11::dtype::of<double>(), shape);
+  copy_strided_3pcf(input, static_cast<char*>(result.mutable_data()),
+      false, false, "");
   return result;
 }
 
+inline array_3pcf input_array_3pcf(
+  const pybind11::handle object, // Python input
+  const int rank, // expected physical rank
+  const bool notebook // copy in notebook mode
+)
+{
+  return pybind11::reinterpret_borrow<array_3pcf>(
+      input_array_source_3pcf(object, rank, notebook, false));
+}
+
+inline int_array_3pcf input_int_array_3pcf(
+  const pybind11::handle object, // Python input
+  const int rank, // expected physical rank
+  const bool notebook // copy in notebook mode
+)
+{
+  return pybind11::reinterpret_borrow<int_array_3pcf>(
+      input_array_source_3pcf(object, rank, notebook, true));
+}
 
 
 
@@ -303,17 +359,19 @@ pybind11::array_t<Number, pybind11::array::c_style> input_array_3pcf(
 inline void rank_3pcf(
     const py::array& values, // borrowed NumPy argument
     const int rank, // required number of physical axes
-    const char* name // argument name for the diagnostic
+    const std::string_view name // argument name for the diagnostic
   )
 {
+  static constexpr std::string_view fname = "rank_3pcf";
   if (values.ndim() != rank) {
-    fail_interactive("3pcf interface: {} has the wrong rank", name);
+    fail_interactive("{}: 3pcf interface: {} has the wrong rank", fname, name);
   }
 
   for (int axis=0; axis<rank; axis++) {
     if (1 > values.shape(axis)
         || INT_MAX < values.shape(axis)) {
-      fail_interactive("3pcf interface: {} has an invalid axis", name);
+      fail_interactive("{}: 3pcf interface: {} has an invalid axis",
+        fname, name);
     }
   }
 }
@@ -326,13 +384,15 @@ inline void rank_3pcf(
 inline void aligned_3pcf(
     const py::array& values, // borrowed array before typed data access
     const std::size_t alignment, // alignof its C element type
-    const char* name // argument name for the diagnostic
+    const std::string_view name // argument name for the diagnostic
   )
 {
+  static constexpr std::string_view fname = "aligned_3pcf";
   // uintptr_t holds a pointer address for the alignment remainder.
   const auto address = reinterpret_cast<std::uintptr_t>(values.data());
   if (0 != address%alignment) {
-    fail_interactive("3pcf interface: {} has an unaligned buffer", name);
+    fail_interactive("{}: 3pcf interface: {} has an unaligned buffer",
+      fname, name);
   }
 }
 
@@ -342,14 +402,15 @@ inline void aligned_3pcf(
 // defined.
 inline void finite_3pcf(
     const array_3pcf& values, // real array in any physical units
-    const char* name // argument name for the diagnostic
+    const std::string_view name // argument name for the diagnostic
   )
 {
+  static constexpr std::string_view fname = "finite_3pcf";
   aligned_3pcf(values, alignof(double), name);
 
   for (py::ssize_t index=0; index<values.size(); index++) {
     if (!std::isfinite(values.data()[index])) {
-      fail_interactive("3pcf interface: {} must be finite", name);
+      fail_interactive("{}: 3pcf interface: {} must be finite", fname, name);
     }
   }
 }
@@ -362,14 +423,16 @@ inline void finite_3pcf(
 inline void lower_bound_3pcf(
     const array_3pcf& values, // real array; NaN or infinity is refused
     const bool strict, // true: >0, false: >=0
-    const char* name // argument name for the diagnostic
+    const std::string_view name // argument name for the diagnostic
   )
 {
+  static constexpr std::string_view fname = "lower_bound_3pcf";
   for (py::ssize_t index=0; index<values.size(); index++) {
     if (!std::isfinite(values.data()[index])
         || !(strict ? values.data()[index] > 0.0
                     : values.data()[index] >= 0.0)) {
-      fail_interactive("3pcf interface: {} violates its lower bound", name);
+      fail_interactive("{}: 3pcf interface: {} violates its lower bound",
+        fname, name);
     }
   }
 }
@@ -387,12 +450,13 @@ inline void lower_bound_3pcf(
 // for small cubes whose elements would otherwise live inside the C++
 // temporary. No input caster of CARMA, the NumPy-Armadillo bridge
 // library, runs on this route.
-template <typename Array>
-Array notebook_input_3pcf(
+inline py::array notebook_owned_array_3pcf(
     const py::object& input, // array-like; may be strided or read-only
-    const int rank // physical rank: vector, matrix or cube
+    const int rank, // physical rank: vector, matrix or cube
+    const bool integer // true for integer tables
   )
 {
+  static constexpr std::string_view fname = "notebook_owned_array_3pcf";
   reject_masked_3pcf(input);
   const py::array values = py::array::ensure(input);
   if (!values) {
@@ -400,16 +464,11 @@ Array notebook_input_3pcf(
   }
   rank_3pcf(values, rank, "notebook input");
 
-  // Element is the scalar type the container stores. if constexpr picks
-  // the dtype check at compile time: std::is_integral is true only for
-  // the integer (triplet) instantiation, so each instantiation compiles
-  // one branch. Integer triplets accept integer dtypes only; real
-  // inputs also accept integer arrays and convert them.
-  using Element = typename Array::elem_type;
-  if constexpr (std::is_integral<Element>::value) {
+  if (integer) {
     const char kind = values.dtype().kind();
     if ('i' != kind && 'u' != kind) {
-      fail_interactive("3pcf interface: triplets must have integer dtype");
+      fail_interactive("{}: 3pcf interface: triplets must have integer "
+        "dtype", fname);
     }
 
     // The values must fit int32 before astype narrows them.
@@ -417,40 +476,102 @@ Array notebook_input_3pcf(
     const double maximum = py::cast<double>(values.attr("max")());
     if (!(INT_MIN <= minimum
           && INT_MAX >= maximum)) {
-      fail_interactive("3pcf interface: triplets exceed int32 range");
+      fail_interactive("{}: 3pcf interface: triplets exceed int32 "
+        "range", fname);
     }
   } else {
     const char kind = values.dtype().kind();
     if ('f' != kind && 'i' != kind && 'u' != kind) {
-      fail_interactive("3pcf interface: physical inputs must have a real "
-        "numeric dtype");
+      fail_interactive("{}: 3pcf interface: physical inputs must have a real "
+        "numeric dtype", fname);
     }
   }
 
   const py::object owned = values.attr("astype")(
-      py::dtype::of<Element>(), py::arg("order") = "F",
-      py::arg("copy") = true);
-  const py::buffer_info buffer =
-      py::reinterpret_borrow<py::buffer>(owned).request();
+      integer ? py::dtype::of<int>() : py::dtype::of<double>(),
+      py::arg("order") = "F", py::arg("copy") = true);
+  return py::reinterpret_borrow<py::array>(owned);
+}
 
-  // Size the owning container from the copy's shape. if constexpr keeps
-  // only the set_size call valid for the container type: arma::is_Cube
-  // and arma::is_Col are compile-time tests of the Armadillo class.
-  Array output;
-  if constexpr (arma::is_Cube<Array>::value) {
-    output.set_size(buffer.shape[0], buffer.shape[1], buffer.shape[2]);
-  } else if constexpr (arma::is_Col<Array>::value) {
-    output.set_size(buffer.shape[0]);
-  } else {
-    output.set_size(buffer.shape[0], buffer.shape[1]);
-  }
-
-  std::copy_n(static_cast<const Element*>(buffer.ptr), buffer.size,
-      output.memptr());
-
+// The caller validates dtype and rank before these ownership copies. A byte
+// walk also accepts negative strides and unaligned notebook views.
+inline arma::Col<double> copy_column_3pcf(
+    const py::array& values, // validated rank-one real input
+    const bool require_finite, // check copied values
+    const std::string_view finite_error // refusal text
+  )
+{
+  arma::Col<double> output(values.shape(0));
+  copy_strided_3pcf(values, reinterpret_cast<char*>(output.memptr()),
+      true, require_finite, finite_error);
   return output;
 }
 
+inline arma::Mat<double> copy_matrix_3pcf(
+    const py::array& values, // validated rank-two real input
+    const bool require_finite, // check copied values
+    const std::string_view finite_error // refusal text
+  )
+{
+  arma::Mat<double> output(values.shape(0), values.shape(1));
+  copy_strided_3pcf(values, reinterpret_cast<char*>(output.memptr()),
+      true, require_finite, finite_error);
+  return output;
+}
+
+inline arma::Cube<double> copy_cube_3pcf(
+    const py::array& values, // validated rank-three real input
+    const bool require_finite, // check copied values
+    const std::string_view finite_error // refusal text
+  )
+{
+  arma::Cube<double> output(values.shape(0), values.shape(1),
+      values.shape(2));
+  copy_strided_3pcf(values, reinterpret_cast<char*>(output.memptr()),
+      true, require_finite, finite_error);
+  return output;
+}
+
+inline arma::Col<int> copy_int_column_3pcf(const py::array& values)
+{
+  arma::Col<int> output(values.shape(0));
+  copy_strided_3pcf(values, reinterpret_cast<char*>(output.memptr()),
+      true, false, "");
+  return output;
+}
+
+inline arma::Mat<int> copy_int_matrix_3pcf(const py::array& values)
+{
+  arma::Mat<int> output(values.shape(0), values.shape(1));
+  copy_strided_3pcf(values, reinterpret_cast<char*>(output.memptr()),
+      true, false, "");
+  return output;
+}
+
+
+
+inline arma::Col<double> notebook_column_3pcf(const py::object& input)
+{
+  return copy_column_3pcf(notebook_owned_array_3pcf(input, 1, false),
+      false, "");
+}
+
+inline arma::Mat<double> notebook_matrix_3pcf(const py::object& input)
+{
+  return copy_matrix_3pcf(notebook_owned_array_3pcf(input, 2, false),
+      false, "");
+}
+
+inline arma::Cube<double> notebook_cube_3pcf(const py::object& input)
+{
+  return copy_cube_3pcf(notebook_owned_array_3pcf(input, 3, false),
+      false, "");
+}
+
+inline arma::Mat<int> notebook_int_matrix_3pcf(const py::object& input)
+{
+  return copy_int_matrix_3pcf(notebook_owned_array_3pcf(input, 2, true));
+}
 
 
 // Clear the joint measurement singleton; the project calls this when

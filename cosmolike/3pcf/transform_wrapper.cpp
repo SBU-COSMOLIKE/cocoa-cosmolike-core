@@ -1,4 +1,5 @@
 #include "../interactive_failure.hpp"
+#include <string_view>
 #include <algorithm>
 #ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
 #include <cmath>
@@ -14,15 +15,24 @@
 namespace cosmolike_interface {
 
 #ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
-void validate_fftlog_3pcf(const size_t nell, const double* ell,
-  const int max_order, const double nu1, const double nu2, const double xy,
-  const double dlnt, const int padding, const double window_width)
+void validate_fftlog_3pcf(
+    const std::span<const double> ell,
+    const int max_order,
+    const double nu1,
+    const double nu2,
+    const double xy,
+    const double dlnt,
+    const int padding,
+    const double window_width
+  )
 {
-  if (!(nell >= 2 && nell <= INT_MAX && nell%2 == 0
+  static constexpr std::string_view fname = "validate_fftlog_3pcf";
+  const size_t nell = ell.size();
+  if (!(nell >= 2 && nell <= INT_MAX && 0 == nell%2
         && max_order >= 0 && max_order < INT_MAX-1
         && padding >= 0 && padding <= (INT_MAX-static_cast<int>(nell))/2)) {
-    fail_interactive("3pcf FFTLog requires even nell >= 2, valid max_order "
-      "and nonnegative padding within INT_MAX");
+    fail_interactive("{}: 3pcf FFTLog requires even nell >= 2, valid max_order "
+      "and nonnegative padding within INT_MAX", fname);
   }
   if (!(std::isfinite(nu1) && nu1 > 0.5 && nu1 < 2.5
         && std::isfinite(nu2) && nu2 > 0.5 && nu2 < 2.5
@@ -30,49 +40,60 @@ void validate_fftlog_3pcf(const size_t nell, const double* ell,
         && std::isfinite(dlnt) && dlnt >= 0.0
         && std::isfinite(window_width) && window_width >= 0.0
         && window_width <= 1.0)) {
-    fail_interactive("3pcf FFTLog needs 0.5 < nu1,nu2 < 2.5, xy > 0, "
-      "dlnt >= 0 and window_width in [0,1], all finite");
+    fail_interactive("{}: 3pcf FFTLog needs 0.5 < nu1,nu2 < 2.5, xy > 0, "
+      "dlnt >= 0 and window_width in [0,1], all finite", fname);
   }
   for (size_t i=0; i<nell; i++) {
     if (!(std::isfinite(ell[i]) && ell[i] > 0.0
           && std::isfinite(ell[i]*ell[i]) && std::isfinite(xy/ell[i]))) {
-      fail_interactive("3pcf FFTLog ell must be positive and finite with "
-        "representable ell squared and xy/ell");
+      fail_interactive("{}: 3pcf FFTLog ell must be positive and finite with "
+        "representable ell squared and xy/ell", fname);
     }
   }
   const double step = std::log(ell[1]/ell[0]);
-  if (!(std::isfinite(step) && step > 0.0)) {
-    fail_interactive("3pcf FFTLog ell must increase");
+  if (!std::isfinite(step) || step <= 0.0) {
+    fail_interactive("{}: 3pcf FFTLog ell must increase", fname);
   }
   for (size_t i=1; i<nell; i++) {
     const double actual = std::log(ell[i]/ell[i-1]);
+    // Negating the bound rejects a NaN spacing as well.
     if (!(std::fabs(actual-step) <= 1.0e-10*step)) {
-      fail_interactive("3pcf FFTLog ell must be uniformly spaced in logarithm");
+      fail_interactive(
+          "{}: 3pcf FFTLog ell must be uniformly spaced in logarithm", fname);
     }
   }
   const size_t padded = nell + 2*static_cast<size_t>(padding);
   const size_t frequency = padded/2+1;
   if (padded > SIZE_MAX/padded/sizeof(double) ||
       static_cast<size_t>(max_order+1) > SIZE_MAX/16/(padded+frequency)) {
-    fail_interactive("3pcf FFTLog padded FFT or kernel size overflows");
+    fail_interactive(
+        "{}: 3pcf FFTLog padded FFT or kernel size overflows", fname);
   }
 }
 
-void validate_coupling_3pcf(const size_t nquery, const double* psi,
-  const int lmax, const int mmax, const int npsi)
+void validate_coupling_3pcf(
+    const std::span<const double> psi,
+    const int lmax,
+    const int mmax,
+    const int npsi
+  )
 {
+  static constexpr std::string_view fname = "validate_coupling_3pcf";
+  const size_t nquery = psi.size();
   if (!(nquery >= 1 && nquery <= INT_MAX && lmax >= 0 && mmax >= 0
-        && lmax <= INT_MAX-1-mmax && npsi >= 0 && npsi != 1)) {
-    fail_interactive("3pcf Legendre coupling needs valid lmax and mmax "
-      "and npsi = 0 or npsi >= 2");
+        && lmax <= INT_MAX-1-mmax && npsi >= 0 && 1 != npsi)) {
+    fail_interactive("{}: 3pcf Legendre coupling needs valid lmax and mmax "
+      "and npsi = 0 or npsi >= 2", fname);
   }
   const size_t degree = static_cast<size_t>(lmax)+1;
   if (degree > INT_MAX/degree) {
-    fail_interactive("3pcf Legendre coupling polynomial table exceeds INT_MAX");
+    fail_interactive(
+        "{}: 3pcf Legendre coupling polynomial table exceeds INT_MAX", fname);
   }
   for (size_t i=0; i<nquery; i++) {
     if (!(std::isfinite(psi[i]) && psi[i] >= 0.0 && psi[i] <= M_PI*0.5)) {
-      fail_interactive("3pcf Legendre coupling psi must lie in [0,pi/2]");
+      fail_interactive(
+          "{}: 3pcf Legendre coupling psi must lie in [0,pi/2]", fname);
     }
   }
 }
@@ -127,6 +148,7 @@ arma::Cube<double> coupling_cpp_3pcf(
     const int npsi // interpolation grid length
   )
 {
+  static constexpr std::string_view fname = "coupling_cpp_3pcf";
   // One guard covers three groups of requirements: the angle grid is
   // populated, counts within a C int and holds finite values; each
   // cutoff is nonnegative and leaves room for the +1 of its table axis;
@@ -136,11 +158,12 @@ arma::Cube<double> coupling_cpp_3pcf(
         && psi.is_finite() && 0 <= lmax && INT_MAX-1 > lmax
         && 0 <= mmax && INT_MAX-1 > mmax
         && lmax <= INT_MAX-1-mmax)) {
-    fail_interactive("3pcf transform wrapper: invalid coupling input");
+    fail_interactive(
+        "{}: 3pcf transform wrapper: invalid coupling input", fname);
   }
 
 #ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
-  validate_coupling_3pcf(psi.n_elem, psi.memptr(), lmax, mmax, npsi);
+  validate_coupling_3pcf({psi.memptr(), psi.n_elem}, lmax, mmax, npsi);
 #endif
   const size_t mode_count = static_cast<size_t>(mmax)+1;
   const size_t degree_count = static_cast<size_t>(lmax)+1;
@@ -165,8 +188,8 @@ arma::Cube<double> coupling_cpp_3pcf(
     }
   }
 
-  if (!(result.is_finite())) {
-    fail_interactive("3pcf transform wrapper: nonfinite coupling");
+  if (!result.is_finite()) {
+    fail_interactive("{}: 3pcf transform wrapper: nonfinite coupling", fname);
   }
 
   return result;
@@ -200,6 +223,7 @@ arma::Mat<double> bessel_cpp_3pcf(
     const double window_width // taper fraction
   )
 {
+  static constexpr std::string_view fname = "bessel_cpp_3pcf";
   // One guard covers three groups of requirements: the Fourier grid is
   // populated and counts within a C int; the integrand is square on
   // that grid and every value, grid included, is finite; and both
@@ -208,11 +232,12 @@ arma::Mat<double> bessel_cpp_3pcf(
         && integrand.n_rows == ell.n_elem
         && integrand.n_cols == ell.n_elem && ell.is_finite()
         && integrand.is_finite() && 0 <= order1 && 0 <= order2)) {
-    fail_interactive("3pcf transform wrapper: invalid two-Bessel input");
+    fail_interactive(
+        "{}: 3pcf transform wrapper: invalid two-Bessel input", fname);
   }
 
 #ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
-  validate_fftlog_3pcf(ell.n_elem, ell.memptr(), std::max(order1, order2),
+  validate_fftlog_3pcf({ell.memptr(), ell.n_elem}, std::max(order1, order2),
     nu1, nu2, xy, dlnt, padding, window_width);
 #endif
   const int nell = static_cast<int>(ell.n_elem);
@@ -256,12 +281,14 @@ void bessel_forward_cpp_3pcf(
     const arma::Mat<double>& integrand // [nell,nell], notebook input
   )
 {
+  static constexpr std::string_view fname = "bessel_forward_cpp_3pcf";
   if (!(nullptr != work
         && 2 <= nell
         && integrand.n_rows == static_cast<arma::uword>(nell)
         && integrand.n_cols == static_cast<arma::uword>(nell)
         && integrand.is_finite())) {
-    fail_interactive("3pcf transform wrapper: invalid retained input");
+    fail_interactive(
+        "{}: 3pcf transform wrapper: invalid retained input", fname);
   }
 
   double* packed = fftlog_input_3pcf(work, 0);
@@ -296,9 +323,11 @@ arma::Mat<double> bessel_inverse_cpp_3pcf(
     const int order2 // second cylindrical Bessel order
   )
 {
+  static constexpr std::string_view fname = "bessel_inverse_cpp_3pcf";
   if (!(nullptr != work
         && 2 <= nell)) {
-    fail_interactive("3pcf transform wrapper: invalid retained workspace");
+    fail_interactive(
+        "{}: 3pcf transform wrapper: invalid retained workspace", fname);
   }
 
   const double* output = fftlog_inverse_3pcf(work, 0, order1, order2);
@@ -310,8 +339,8 @@ arma::Mat<double> bessel_inverse_cpp_3pcf(
     }
   }
 
-  if (!(result.is_finite())) {
-    fail_interactive("3pcf transform wrapper: nonfinite transform");
+  if (!result.is_finite()) {
+    fail_interactive("{}: 3pcf transform wrapper: nonfinite transform", fname);
   }
   return result;
 }
@@ -337,8 +366,10 @@ natural_result_cpp_3pcf natural_cpp_3pcf(
     const int nphi // output angular count
   )
 {
-  if (!(multipoles.is_finite())) {
-    fail_interactive("3pcf transform wrapper: nonfinite bispectrum multipoles");
+  static constexpr std::string_view fname = "natural_cpp_3pcf";
+  if (!multipoles.is_finite()) {
+    fail_interactive(
+        "{}: 3pcf transform wrapper: nonfinite bispectrum multipoles", fname);
   }
 
   // Pack b_L into the row-major order the C transform reads: cell
@@ -376,7 +407,7 @@ natural_result_cpp_3pcf natural_cpp_3pcf(
   // Unpack the row-major C output [4, ntheta*ntheta, nphi]: cell
   // (component, pair, angle) lives at (component*pairs + pair)*nphi +
   // angle, again pack_cube_3pcf's storage rule read in reverse.
-  for (int component=0; 4 > component; component++) {
+  for (int component=0; component < 4; component++) {
     for (arma::uword pair=0; pair<pairs; pair++) {
       for (int angle=0; angle<nphi; angle++) {
         const arma::uword cell = (component*pairs+pair)*nphi+angle;
@@ -388,7 +419,8 @@ natural_result_cpp_3pcf natural_cpp_3pcf(
 
   if (!(result.real.is_finite()
         && result.imag.is_finite())) {
-    fail_interactive("3pcf transform wrapper: nonfinite natural components");
+    fail_interactive(
+        "{}: 3pcf transform wrapper: nonfinite natural components", fname);
   }
 
   return result;
@@ -415,6 +447,7 @@ arma::Col<double> aperture_grid_cpp_3pcf(
     const int ntriangle // triangle count expected by the retained plan
   )
 {
+  static constexpr std::string_view fname = "aperture_grid_cpp_3pcf";
   // One guard covers four groups of requirements: the plan and grid
   // exist; the filter axis is populated and counts within a C int; the
   // component axis holds the four natural components and the triangle
@@ -426,8 +459,8 @@ arma::Col<double> aperture_grid_cpp_3pcf(
         && imag.n_rows == real.n_rows && imag.n_cols == real.n_cols
         && imag.n_slices == real.n_slices && real.is_finite()
         && imag.is_finite())) {
-    fail_interactive("3pcf transform wrapper: invalid notebook "
-      "prepared-grid aperture weights");
+    fail_interactive("{}: 3pcf transform wrapper: invalid notebook "
+      "prepared-grid aperture weights", fname);
   }
 
   // The cubes are dense owned Armadillo copies, stored with the first
@@ -438,7 +471,7 @@ arma::Col<double> aperture_grid_cpp_3pcf(
   arma::Col<double> packed_real(real.n_elem);
   arma::Col<double> packed_imag(imag.n_elem);
   for (arma::uword filter=0; filter<real.n_rows; filter++) {
-    for (int component=0; 4 > component; component++) {
+    for (int component=0; component < 4; component++) {
       for (int triangle=0; triangle<ntriangle; triangle++) {
         const arma::uword cell = (filter*4 + component)*ntriangle + triangle;
         packed_real(cell) = real(filter, component, triangle);
@@ -451,8 +484,9 @@ arma::Col<double> aperture_grid_cpp_3pcf(
   transform_aperture_grid_3pcf(plan, grid, static_cast<int>(real.n_rows),
       packed_real.memptr(), packed_imag.memptr(), result.memptr());
 
-  if (!(result.is_finite())) {
-    fail_interactive("3pcf transform wrapper: nonfinite aperture moment");
+  if (!result.is_finite()) {
+    fail_interactive(
+        "{}: 3pcf transform wrapper: nonfinite aperture moment", fname);
   }
 
   return result;

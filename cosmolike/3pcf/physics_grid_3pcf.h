@@ -153,6 +153,26 @@ typedef struct {
   int residual_scaling; // 1 scales PUV by positive GGG at equal p/3 sides
 } physics_grid_settings_3pcf;
 
+enum physics_grid_axis_3pcf {
+  PHYSICS_GRID_AXIS_LOG_R_3PCF = 0,
+  PHYSICS_GRID_AXIS_LOG_U_3PCF,
+  PHYSICS_GRID_AXIS_V_3PCF,
+  PHYSICS_GRID_AXIS_LOG_P_3PCF,
+  PHYSICS_GRID_AXIS_PU_3PCF,
+  PHYSICS_GRID_AXIS_LOG_ELL_3PCF,
+  PHYSICS_GRID_AXIS_LOG_SMALL_PSI_3PCF,
+  PHYSICS_GRID_AXIS_MU_3PCF
+};
+
+double physics_grid_edge_tolerance_3pcf(double bound, int reference_mode);
+int physics_grid_snap_coordinate_3pcf(
+  double coord, double lower, double upper, int reference_mode, double* out
+);
+double physics_grid_shape_min_3pcf(const physics_grid_settings_3pcf* settings);
+const char* physics_grid_settings_error_3pcf(
+  const physics_grid_settings_3pcf* settings, const physics_ia_3pcf* parameters
+);
+
 typedef struct physics_grid_3pcf physics_grid_3pcf;
 typedef struct physics_grid_query_3pcf physics_grid_query_3pcf;
 
@@ -164,7 +184,8 @@ enum physics_grid_status_3pcf {
   PHYSICS_GRID_MISSING_SETTINGS_3PCF,
   PHYSICS_GRID_COMPONENT_REQUIRES_SIGNED_3PCF,
   PHYSICS_GRID_APERTURE_REQUIRES_MULTIPOLES_3PCF,
-  PHYSICS_GRID_ALLOCATION_LIMIT_3PCF
+  PHYSICS_GRID_ALLOCATION_LIMIT_3PCF,
+  PHYSICS_GRID_DOMAIN_ERROR_3PCF
 };
 
 int physics_grid_try_create_many_3pcf(

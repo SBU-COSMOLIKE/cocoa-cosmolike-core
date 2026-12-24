@@ -1,4 +1,5 @@
 #include "../interactive_failure.hpp"
+#include <string_view>
 #include <algorithm>
 #include <array>
 #include <vector>
@@ -10,7 +11,7 @@
 #include <cstdlib>
 #include <memory>
 #include <string>
-#include <type_traits>
+#include <span>
 #include <carma.h>
 #include <spdlog/spdlog.h>
 #ifdef _OPENMP
@@ -65,7 +66,7 @@ static transform_indices cast_transform_indices(
   if (!original) {
     throw py::type_error("Transform bins must be integer arrays");
   }
-  return input_array_3pcf<int>(original, 2, true);
+  return input_int_array_3pcf(original, 2, true);
 }
 
 
@@ -161,29 +162,30 @@ static transform_indices cast_transform_indices(
 // NumPy array before the first typed read. C-contiguity describes
 // strides, not alignment: a buffer built with a one-byte offset can be
 // contiguous, yet a typed read through it is undefined behavior in C.
-template <typename Array>
 static void shape_transform(
-    const Array& values, // borrowed NumPy input
+    const py::array& values, // borrowed NumPy input
     const int rank // required number of axes
   )
 {
-  if (!(values.ndim() == rank)) {
-    fail_interactive("3pcf transform: array has wrong rank");
+  static constexpr std::string_view fname = "shape_transform";
+  if (values.ndim() != rank) {
+    fail_interactive("{}: 3pcf transform: array has wrong rank", fname);
   }
 
   for (int axis=0; axis<rank; axis++) {
     if (!(0 < values.shape(axis)
           && INT_MAX >= values.shape(axis))) {
-      fail_interactive("3pcf transform: invalid array axis");
+      fail_interactive("{}: 3pcf transform: invalid array axis", fname);
     }
   }
 
-  using scalar = typename Array::value_type;
+  const size_t alignment = sizeof(int) == values.itemsize()
+    ? alignof(int) : alignof(double);
   const std::uintptr_t address =
       // uintptr_t holds a pointer address for the alignment remainder.
       reinterpret_cast<std::uintptr_t>(values.data());
-  if (!(0 == address%alignof(scalar))) {
-    fail_interactive("3pcf transform: unaligned array");
+  if (0 != address%alignment) {
+    fail_interactive("{}: 3pcf transform: unaligned array", fname);
   }
 }
 
@@ -194,9 +196,11 @@ static void finite_transform(
     const transform_array& values // aligned real buffer
   )
 {
+  static constexpr std::string_view fname = "finite_transform";
   for (py::ssize_t index=0; index<values.size(); index++) {
-    if (!(std::isfinite(values.data()[index]))) {
-      fail_interactive("3pcf transform: array must contain finite values");
+    if (!std::isfinite(values.data()[index])) {
+      fail_interactive(
+          "{}: 3pcf transform: array must contain finite values", fname);
     }
   }
 }
@@ -223,15 +227,16 @@ static int projection_transform(
     const std::string& projection // phase-convention name
   )
 {
-  if (projection == "X") {
+  static constexpr std::string_view fname = "projection_transform";
+  if ("X" == projection) {
     return 0;
   }
-  if (projection == "centroid" || projection == "centroid_tatt") {
+  if ("centroid" == projection || "centroid_tatt" == projection) {
     return 1;
   }
-  if (!(projection == "centroid_main")) {
-    fail_interactive("3pcf transform: projection must be X, centroid (the "
-      "same as centroid_tatt) or centroid_main");
+  if ("centroid_main" != projection) {
+    fail_interactive("{}: 3pcf transform: projection must be X, centroid (the "
+      "same as centroid_tatt) or centroid_main", fname);
   }
   return 2;
 }
@@ -259,12 +264,12 @@ static int projection_transform(
 // astype(copy=True, order="F") then yields an aligned owning temporary
 // whose storage order matches Armadillo, and one further copy gives
 // Armadillo ownership, so no borrowed lifetime escapes.
-template <typename Array>
-static Array notebook_transform_input(
+static py::array notebook_transform_input(
     const py::object& values, // any NumPy-compatible notebook input
     const int rank // expected physical rank
   )
 {
+  static constexpr std::string_view fname = "notebook_transform_input";
   reject_masked_3pcf(values);
   py::module_ numpy = py::module_::import("numpy");
   py::array raw = numpy.attr("asarray")(values).cast<py::array>();
@@ -276,37 +281,39 @@ static Array notebook_transform_input(
       numpy.attr("float64"), py::arg("order")="F", py::arg("copy")=true);
   py::array_t<double, py::array::f_style> input(converted);
 
-  if (!(input.ndim() == rank)) {
-    fail_interactive("3pcf transform: wrong notebook array rank");
+  if (input.ndim() != rank) {
+    fail_interactive("{}: 3pcf transform: wrong notebook array rank", fname);
   }
   for (int axis=0; axis<rank; axis++) {
     if (!(0 < input.shape(axis)
           && INT_MAX >= input.shape(axis))) {
-      fail_interactive("3pcf transform: invalid notebook axis");
+      fail_interactive("{}: 3pcf transform: invalid notebook axis", fname);
     }
   }
 
-  // if constexpr selects the set_size call at compile time: std::is_same_v
-  // is true when Array is exactly that type, so each instantiation
-  // (column, matrix or cube) compiles only its own branch.
-  Array output;
-  if constexpr (std::is_same_v<Array, arma::Col<double>>) {
-    output.set_size(input.shape(0));
-  } else if constexpr (std::is_same_v<Array, arma::Mat<double>>) {
-    output.set_size(input.shape(0), input.shape(1));
-  } else {
-    output.set_size(input.shape(0), input.shape(1), input.shape(2));
-  }
-
-  std::copy_n(input.data(), input.size(), output.memptr());
-
-  if (!(output.is_finite())) {
-    fail_interactive("3pcf transform: nonfinite notebook input");
-  }
-
-  return output;
+  return input;
 }
 
+static constexpr std::string_view transform_finite_error =
+    "3pcf transform: nonfinite notebook input";
+
+static arma::Col<double> transform_column(const py::object& values)
+{
+  return copy_column_3pcf(notebook_transform_input(values, 1), true,
+                          transform_finite_error);
+}
+
+static arma::Mat<double> transform_matrix(const py::object& values)
+{
+  return copy_matrix_3pcf(notebook_transform_input(values, 2), true,
+                          transform_finite_error);
+}
+
+static arma::Cube<double> transform_cube(const py::object& values)
+{
+  return copy_cube_3pcf(notebook_transform_input(values, 3), true,
+                        transform_finite_error);
+}
 
 
 // ---------------------------------------------------------------------------
@@ -375,7 +382,7 @@ class bessel_owner_3pcf {
     )
   {
     const arma::Col<double> copied =
-        notebook_transform_input<arma::Col<double>>(ell, 1);
+        transform_column(ell);
     // new, not std::make_unique: the default constructor is private, so
     // only a member can call it. pybind11 owns the returned object.
     auto owner = std::unique_ptr<bessel_owner_3pcf>(new bessel_owner_3pcf());
@@ -391,11 +398,13 @@ class bessel_owner_3pcf {
       const py::object& raw_integrand // [nell,nell], dln ell integrand
     )
   {
+    static constexpr std::string_view fname = "forward";
     const transform_array integrand = original_transform_array(raw_integrand);
     shape_transform(integrand, 2);
     if (!(integrand.shape(0) == this->nell_
           && integrand.shape(1) == this->nell_)) {
-      fail_interactive("3pcf two-Bessel plan: integrand shape mismatch");
+      fail_interactive(
+          "{}: 3pcf two-Bessel plan: integrand shape mismatch", fname);
     }
     finite_transform(integrand);
     std::copy_n(integrand.data(), integrand.size(),
@@ -443,7 +452,7 @@ class bessel_owner_3pcf {
     )
   {
     const arma::Mat<double> copied =
-        notebook_transform_input<arma::Mat<double>>(integrand, 2);
+        transform_matrix(integrand);
     bessel_forward_cpp_3pcf(this->work_.get(), this->nell_, copied);
     this->ready_ = true;
   }
@@ -502,8 +511,8 @@ class bessel_owner_3pcf {
     )
   {
 #ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
-    validate_fftlog_3pcf(nell, ell, max_order, nu1, nu2, xy, dlnt, padding,
-      window_width);
+    validate_fftlog_3pcf({ell, static_cast<size_t>(nell)}, max_order, nu1,
+                          nu2, xy, dlnt, padding, window_width);
 #endif
     this->work_.reset(fftlog_create_3pcf(nell, ell, max_order, 1,
         nu1, nu2, xy, dlnt, padding, window, window_width));
@@ -523,11 +532,13 @@ class bessel_owner_3pcf {
       const int order2 // second requested Bessel order
     ) const
   {
+    static constexpr std::string_view fname = "validate_orders";
     if (!(0 <= order1
           && order1 <= this->max_order_
           && 0 <= order2
           && order2 <= this->max_order_)) {
-      fail_interactive("3pcf two-Bessel plan: orders must be in [0, {}]",
+      fail_interactive(
+          "{}: 3pcf two-Bessel plan: orders must be in [0, {}]", fname,
           this->max_order_);
     }
   }
@@ -539,9 +550,11 @@ class bessel_owner_3pcf {
       const int order2 // second requested Bessel order
     ) const
   {
+    static constexpr std::string_view fname = "validate_inverse";
     this->validate_orders(order1, order2);
     if (!this->ready_) {
-      fail_interactive("3pcf two-Bessel plan: call forward before inverse");
+      fail_interactive(
+          "{}: 3pcf two-Bessel plan: call forward before inverse", fname);
     }
   }
 
@@ -607,6 +620,7 @@ class transform_owner_3pcf {
       const bool ordered_legs // general ordered-bin angular transform
     )
   {
+   static constexpr std::string_view fname = "transform_owner_3pcf";
     const transform_array ell = original_transform_array(raw_ell);
     const transform_array phi = original_transform_array(raw_phi);
     const transform_indices indices = original_transform_indices(raw_indices);
@@ -616,11 +630,12 @@ class transform_owner_3pcf {
     finite_transform(ell);
     finite_transform(phi);
 
-    if (!(0 <= lmax && INT_MAX-1 > lmax)) {
-      fail_interactive("3pcf transform: invalid Legendre cutoff");
+    if (lmax < 0 || lmax >= INT_MAX-1) {
+      fail_interactive("{}: 3pcf transform: invalid Legendre cutoff", fname);
     }
-    if (!(convention == "fastnc" || convention == "treecorr")) {
-      fail_interactive("3pcf transform: convention must be fastnc or treecorr");
+    if ("fastnc" != convention && "treecorr" != convention) {
+      fail_interactive(
+          "{}: 3pcf transform: convention must be fastnc or treecorr", fname);
     }
     // The triangle count ntheta*ntheta*nphi is later passed as an int
     // and used in array shapes; refuse a plan whose count does not fit,
@@ -633,20 +648,20 @@ class transform_owner_3pcf {
     const size_t max_rows = static_cast<size_t>(INT_MAX)
       /static_cast<size_t>(phi.size());
     if (max_rows < pair_count) {
-      fail_interactive("3pcf transform: ntheta = {} and nphi = {} give "
-        "more than INT_MAX triangles", indices.size(), phi.size());
+      fail_interactive("{}: 3pcf transform: ntheta = {} and nphi = {} give "
+        "more than INT_MAX triangles", fname, indices.size(), phi.size());
     }
 
 #ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
     if (!(ell.size() <= (INT_MAX-1)/2 && mmax >= 0
           && mmax < (INT_MAX-1)/2 && lmax <= INT_MAX-1-mmax
-          && npsi >= 0 && npsi != 1
+          && npsi >= 0 && 1 != npsi
           && std::isfinite(dphi) && dphi >= 0.0 && dphi <= M_PI)) {
-      fail_interactive("3pcf transform needs valid nell, lmax, mmax, "
-        "npsi = 0 or npsi >= 2 and dphi in [0,pi]");
+      fail_interactive("{}: 3pcf transform needs valid nell, lmax, mmax, "
+        "npsi = 0 or npsi >= 2 and dphi in [0,pi]", fname);
     }
-    validate_fftlog_3pcf(ell.size(), ell.data(), mmax+3, nu1, nu2, xy,
-      dlnt, padding, window_width);
+    validate_fftlog_3pcf({ell.data(), static_cast<size_t>(ell.size())},
+                          mmax+3, nu1, nu2, xy, dlnt, padding, window_width);
     const size_t orders = static_cast<size_t>(lmax)+1;
     const size_t modes = ordered_legs ? 2*static_cast<size_t>(mmax)+1
       : static_cast<size_t>(mmax)+1;
@@ -654,19 +669,22 @@ class transform_owner_3pcf {
     if (pair_count > max_rows/8 || orders > INT_MAX/orders ||
         static_cast<size_t>(mmax+1) > INT_MAX/orders/ratios ||
         modes > INT_MAX/4/pair_count ||
-        static_cast<size_t>(mmax+1) > INT_MAX/2/static_cast<size_t>(phi.size())) {
-      fail_interactive("3pcf transform geometry exceeds INT_MAX elements");
+        static_cast<size_t>(mmax+1) >
+            INT_MAX/2/static_cast<size_t>(phi.size())) {
+      fail_interactive(
+          "{}: 3pcf transform geometry exceeds INT_MAX elements", fname);
     }
     for (py::ssize_t i=0; i<phi.size(); i++) {
-      if (!(phi.data()[i] > 0.0 && phi.data()[i] < M_PI)) {
-        fail_interactive("3pcf transform phi must lie in (0,pi)");
+      if (!std::isfinite(phi.data()[i]) || phi.data()[i] <= 0.0 ||
+          phi.data()[i] >= M_PI) {
+        fail_interactive("{}: 3pcf transform phi must lie in (0,pi)", fname);
       }
     }
     for (py::ssize_t i=0; i<indices.size(); i++) {
       if (indices.data()[i] < 0 || indices.data()[i] >= ell.size() ||
           (i > 0 && indices.data()[i] <= indices.data()[i-1])) {
-        fail_interactive("3pcf transform indices must strictly increase "
-          "within [0,nell)");
+        fail_interactive("{}: 3pcf transform indices must strictly increase "
+          "within [0,nell)", fname);
       }
     }
     this->projection_ = projection_transform(projection);
@@ -682,7 +700,7 @@ class transform_owner_3pcf {
         indices.data(), this->nphi_, phi.data(), lmax, mmax,
         worker_count_transform(), nu1, nu2, xy, dlnt, padding, window,
         window_width, npsi, dphi, projection_transform(projection),
-        convention == "treecorr", ordered_legs));
+        "treecorr" == convention, ordered_legs));
 
     // Build the two theta tables. FFTLog maps the rising logarithmic
     // ell grid onto the reversed reciprocal grid theta = xy/ell, so
@@ -741,16 +759,19 @@ class transform_owner_3pcf {
       const py::object& multipoles // copied b_L, [L,nell,nell]
     )
   {
+    static constexpr std::string_view fname = "natural_notebook";
     const arma::Cube<double> input =
-        notebook_transform_input<arma::Cube<double>>(multipoles, 3);
+        transform_cube(multipoles);
 
     if (!(input.n_rows == static_cast<arma::uword>(this->lmax_+1)
           && input.n_cols == static_cast<arma::uword>(this->nell_)
           && input.n_slices == static_cast<arma::uword>(this->nell_))) {
-      fail_interactive("3pcf transform: notebook multipoles mismatch plan");
+      fail_interactive(
+          "{}: 3pcf transform: notebook multipoles mismatch plan", fname);
     }
 
-    auto output = natural_cpp_3pcf(this->plan_.get(), input, this->ntheta_,
+    natural_result_cpp_3pcf output = natural_cpp_3pcf(this->plan_.get(),
+        input, this->ntheta_,
         this->nphi_);
     // std::move lets CARMA take ownership of the two cubes. The NumPy
     // arrays keep their storage alive through Python capsules.
@@ -779,6 +800,7 @@ class transform_owner_3pcf {
       const py::object& raw_imag // matching imaginary weights
     )
   {
+    static constexpr std::string_view fname = "aperture";
     const transform_array multipoles = original_transform_array(raw_multipoles);
     const transform_array real = original_transform_array(raw_real);
     const transform_array imag = original_transform_array(raw_imag);
@@ -790,13 +812,13 @@ class transform_owner_3pcf {
         static_cast<size_t>(this->ntheta_)*this->ntheta_*this->nphi_;
     if (!(4 == real.shape(1)
           && static_cast<size_t>(real.shape(2)) == triangles)) {
-      fail_interactive("3pcf transform: weights do not match this plan's "
-        "triangle grid");
+      fail_interactive("{}: 3pcf transform: weights do not match this plan's "
+        "triangle grid", fname);
     }
-    for (int axis=0; 3 > axis; axis++) {
-      if (!(real.shape(axis) == imag.shape(axis))) {
-        fail_interactive("3pcf transform: real and imaginary weight shapes "
-          "differ");
+    for (int axis=0; axis < 3; axis++) {
+      if (real.shape(axis) != imag.shape(axis)) {
+        fail_interactive("{}: 3pcf transform: real and imaginary weight shapes "
+          "differ", fname);
       }
     }
 
@@ -832,6 +854,7 @@ class transform_owner_3pcf {
       const py::object& raw_imag // same shape
     )
   {
+    static constexpr std::string_view fname = "aperture_grid";
     const transform_array real = original_transform_array(raw_real);
     const transform_array imag = original_transform_array(raw_imag);
     shape_transform(real, 3);
@@ -841,13 +864,13 @@ class transform_owner_3pcf {
         static_cast<size_t>(this->ntheta_)*this->ntheta_*this->nphi_;
     if (!(4 == real.shape(1)
           && static_cast<size_t>(real.shape(2)) == triangles)) {
-      fail_interactive("3pcf transform: weights do not match this plan's "
-        "triangle grid");
+      fail_interactive("{}: 3pcf transform: weights do not match this plan's "
+        "triangle grid", fname);
     }
-    for (int axis=0; 3 > axis; axis++) {
-      if (!(real.shape(axis) == imag.shape(axis))) {
-        fail_interactive("3pcf transform: real and imaginary weight shapes "
-          "differ");
+    for (int axis=0; axis < 3; axis++) {
+      if (real.shape(axis) != imag.shape(axis)) {
+        fail_interactive("{}: 3pcf transform: real and imaginary weight shapes "
+          "differ", fname);
       }
     }
 
@@ -878,23 +901,28 @@ class transform_owner_3pcf {
       const py::object& imag // matching imaginary weights
     )
   {
+    static constexpr std::string_view fname = "aperture_grid_notebook";
     const arma::Cube<double> real_copy =
-        notebook_transform_input<arma::Cube<double>>(real, 3);
+        transform_cube(real);
     const arma::Cube<double> imag_copy =
-        notebook_transform_input<arma::Cube<double>>(imag, 3);
+        transform_cube(imag);
 
 #ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
-    const auto& grid_owner = py::cast<const physics_grid_owner_3pcf&>(grid);
+    const physics_grid_owner_3pcf& grid_owner =
+        py::cast<const physics_grid_owner_3pcf&>(grid);
     if (grid_owner.lmax() != this->lmax_) {
-      fail_interactive("3pcf prepared grid lmax must match TransformPlan lmax");
+      fail_interactive(
+          "{}: 3pcf prepared grid lmax must match TransformPlan lmax", fname);
     }
-    if (this->projection_ == 0) {
-      fail_interactive("3pcf aperture contraction requires centroid projection");
+    if (0 == this->projection_) {
+      fail_interactive(
+          "{}: 3pcf aperture contraction requires centroid projection", fname);
     }
-    grid_owner.validate_multipole_support(this->ell_.data(), this->ell_.size());
+    grid_owner.validate_multipole_support(this->ell_);
     const size_t count = this->ell_.size();
     if (static_cast<size_t>(this->lmax_+1) > INT_MAX/count/count) {
-      fail_interactive("3pcf prepared-grid multipole size exceeds INT_MAX");
+      fail_interactive(
+          "{}: 3pcf prepared-grid multipole size exceeds INT_MAX", fname);
     }
 #endif
     const physics_grid_3pcf* physical = borrow_physics_grid_3pcf(grid);
@@ -976,7 +1004,7 @@ class transform_owner_3pcf {
       // ensure() converts the object to a NumPy array, or returns a null
       // handle instead of throwing; the bool ensure below gives C order.
       reject_masked_3pcf(side_keep);
-      auto raw = py::array::ensure(side_keep);
+      py::array raw = py::array::ensure(side_keep);
       if (!raw) {
         throw py::value_error("side_keep must be a Boolean array.");
       }
@@ -985,7 +1013,8 @@ class transform_owner_3pcf {
       }
       // ensure borrows or converts to a contiguous bool array; an
       // empty handle reports failure without throwing.
-      auto supplied = py::array_t<bool, py::array::c_style>::ensure(raw);
+      py::array_t<bool, py::array::c_style> supplied =
+          py::array_t<bool, py::array::c_style>::ensure(raw);
       if (!supplied || 1 != supplied.ndim() || supplied.size() !=
           this->ntheta_) {
         throw py::value_error("side_keep must match the radial-bin count.");
@@ -1011,9 +1040,9 @@ class transform_owner_3pcf {
     // lower edge, and the guard keeps the result inside its bin up
     // to rounding slack (the 1e-14 terms).
     double factor = std::exp(0.5*dlnt);
-    if (representative_rule == "area_weighted") {
+    if ("area_weighted" == representative_rule) {
       factor = (2.0/3.0)*std::expm1(3.0*dlnt)/std::expm1(2.0*dlnt);
-    } else if (representative_rule != "geometric") {
+    } else if ("geometric" != representative_rule) {
       throw py::value_error("Unknown side representative rule.");
     }
     factor += representative_offset;
@@ -1062,13 +1091,13 @@ class transform_owner_3pcf {
       // std::find returns end() when the triplet is not listed yet; the
       // offset t - begin() is then the index that push_back fills.
       const auto t = std::find(triplets.begin(), triplets.end(), triplet);
-      const auto triplet_index = t-triplets.begin();
+      const std::ptrdiff_t triplet_index = t-triplets.begin();
       row_triplet.push_back(triplet_index);
       if (t == triplets.end()) {
         triplets.push_back(triplet);
       }
       const auto r = std::find(radii.begin(), radii.end(), radius);
-      const auto filter_index = r-radii.begin();
+      const std::ptrdiff_t filter_index = r-radii.begin();
       row_filter.push_back(filter_index);
       if (r == radii.end()) {
         radii.push_back(radius);
@@ -1079,12 +1108,12 @@ class transform_owner_3pcf {
     std::vector<int> aperture_triplets;
 
     // Flatten the unique lists into the [count, 3] buffers of the C engines.
-    for (const auto& triplet : triplets) {
+    for (const std::array<int, 3>& triplet : triplets) {
       aperture_triplets.insert(aperture_triplets.end(),
         triplet.begin(), triplet.end());
     }
     std::vector<double> flat_filters;
-    for (const auto& radius : radii) {
+    for (const std::array<double, 3>& radius : radii) {
       flat_filters.insert(flat_filters.end(), radius.begin(), radius.end());
     }
 
@@ -1187,6 +1216,7 @@ class transform_owner_3pcf {
     const int component // total=0, NLA baseline=1, IA residual=2
   )
   {
+    static constexpr std::string_view fname = "aperture_vector";
     if (component < 0 || component > 2) {
       throw py::value_error("Aperture component must be 0, 1 or 2.");
     }
@@ -1204,7 +1234,7 @@ class transform_owner_3pcf {
     std::vector<double> calibration_factors(nrow, 1.0);
     if (!calibration.is_none()) {
       reject_masked_3pcf(calibration);
-      auto shear = transform_array::ensure(calibration);
+      transform_array shear = transform_array::ensure(calibration);
       if (!shear || 1 != shear.ndim()) {
         throw py::value_error(
             "Calibration must contain one offset per source.");
@@ -1236,7 +1266,8 @@ class transform_owner_3pcf {
     // apply fresh factors. There is no division by an old 1+m factor, so
     // m = -1 is valid. lock() identifies the live shared owner, avoiding
     // reuse after destruction even if a later allocation takes its address.
-    const auto handle = model.cast<std::shared_ptr<physics_owner_3pcf>>();
+    const std::shared_ptr<physics_owner_3pcf> handle =
+        model.cast<std::shared_ptr<physics_owner_3pcf>>();
     if (0 == component &&
         this->uncalibrated_.size() == static_cast<size_t>(nrow) &&
         this->last_aperture_model_.lock() == handle &&
@@ -1248,6 +1279,15 @@ class transform_owner_3pcf {
       finite_transform(result);
       return result;
     }
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+    if (!this->aperture_prepared_) {
+      if (const char* error = physics_los_domain_error_3pcf(
+            physical, 2, this->nell_, this->ell_.data(), this->aperture_nmu_,
+            component, parameters.feedback_amplitude)) {
+        fail_interactive("{}: 3pcf direct aperture: {}", fname, error);
+      }
+    }
+#endif
     const int ntriplet = this->aperture_triplets_.size()/3;
     std::vector<double> values(this->aperture_nfilter_);
 
@@ -1285,7 +1325,8 @@ class transform_owner_3pcf {
         // Only the total prepared aperture route consumes b_L directly.
         // Components and notebook grids retain their projected tables.
 #ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
-        const int status = physics_grid_try_create_many_3pcf(physical, &parameters,
+        const int status = physics_grid_try_create_many_3pcf(physical,
+            &parameters,
           count, this->aperture_triplets_.data()+static_cast<size_t>(3)*start,
           &this->aperture_settings_, grids.data(),
           0 == component && this->aperture_settings_.prepare_multipoles);
@@ -1561,11 +1602,13 @@ class transform_owner_3pcf {
       const transform_array& multipoles // borrowed real coefficients
     ) const
   {
+    static constexpr std::string_view fname = "validate";
     shape_transform(multipoles, 3);
     if (!(multipoles.shape(0) == this->lmax_+1
           && multipoles.shape(1) == this->nell_
           && multipoles.shape(2) == this->nell_)) {
-      fail_interactive("3pcf transform: multipoles mismatch plan shape");
+      fail_interactive(
+          "{}: 3pcf transform: multipoles mismatch plan shape", fname);
     }
     finite_transform(multipoles);
   }
@@ -1786,7 +1829,7 @@ static std::unique_ptr<transform_owner_3pcf> aperture_plan_3pcf(
     throw py::value_error(
         "An aperture plan needs projection_settings prepare_multipoles = 1.");
   }
-  if (projection_mode != "prepared" && projection_mode != "direct") {
+  if ("prepared" != projection_mode && "direct" != projection_mode) {
     throw py::value_error("projection_mode must be prepared or direct.");
   }
   const double settings_min = py::cast<double>(settings["ell_min"]);
@@ -1827,37 +1870,37 @@ static std::unique_ptr<transform_owner_3pcf> aperture_plan_3pcf(
   // key throws, so a misspelled option cannot pass unnoticed.
   for (const auto& item : transform_options) {
     const std::string key = py::cast<std::string>(item.first);
-    if (key == "nu1") {
+    if ("nu1" == key) {
       nu1 = py::cast<double>(item.second);
     }
-    else if (key == "nu2") {
+    else if ("nu2" == key) {
       nu2 = py::cast<double>(item.second);
     }
-    else if (key == "window_width") {
+    else if ("window_width" == key) {
       window_width = py::cast<double>(item.second);
     }
     // The option dphi is the plan's X-mode averaging width; it differs
     // from the argument dphi, the finite-SAS integration width.
-    else if (key == "dphi") {
+    else if ("dphi" == key) {
       averaging = py::cast<double>(item.second);
     }
-    else if (key == "padding") {
+    else if ("padding" == key) {
       padding = py::cast<int>(item.second);
     }
-    else if (key == "npsi") {
+    else if ("npsi" == key) {
       npsi = py::cast<int>(item.second);
     }
-    else if (key == "window") {
+    else if ("window" == key) {
       window = py::cast<bool>(item.second);
     }
-    else if (key == "ordered_legs") {
+    else if ("ordered_legs" == key) {
       ordered = py::cast<bool>(item.second);
     }
-    else if (key == "convention") {
+    else if ("convention" == key) {
       convention = py::cast<std::string>(item.second);
-    } else if (key == "projection" &&
-               py::cast<std::string>(item.second) == "centroid") {
-    } else if (key == "xy" && 1.0 == py::cast<double>(item.second)) {
+    } else if ("projection" == key &&
+               "centroid" == py::cast<std::string>(item.second)) {
+    } else if ("xy" == key && 1.0 == py::cast<double>(item.second)) {
     } else {
       throw py::value_error(
           "Unsupported aperture transform option or option value: "+key);
@@ -1873,7 +1916,7 @@ static std::unique_ptr<transform_owner_3pcf> aperture_plan_3pcf(
   plan->init_aperture_rows(
       bins, filters, theta_lower, phi, dlnt, dphi, side_keep,
       representative_rule, representative_offset, settings,
-      projection_batch_size, projection_mode == "prepared", nmu);
+      projection_batch_size, "prepared" == projection_mode, nmu);
   return plan;
 }
 
@@ -1898,7 +1941,7 @@ static void bind_transform_notebook_3pcf(
       const int npsi // interpolation length
     ) {
     const arma::Col<double> input =
-        notebook_transform_input<arma::Col<double>>(psi, 1);
+        transform_column(psi);
     return carma::cube_to_arr(coupling_cpp_3pcf(input, lmax, mmax, npsi));
   }, "Notebook twin of production.legendre_coupling: copy the opening "
       "angles psi through Armadillo, then evaluate the same C coupling "
@@ -1923,9 +1966,9 @@ static void bind_transform_notebook_3pcf(
     ) {
     // Owning Armadillo copies of both inputs, then the C transform.
     const arma::Col<double> ell_copy =
-        notebook_transform_input<arma::Col<double>>(ell, 1);
+        transform_column(ell);
     const arma::Mat<double> values =
-        notebook_transform_input<arma::Mat<double>>(integrand, 2);
+        transform_matrix(integrand);
     return carma::mat_to_arr(bessel_cpp_3pcf(ell_copy, values, order1,
         order2, nu1, nu2, xy, dlnt, padding, window, window_width));
   }, "Notebook twin of production.two_bessel: copy the grid and the "
@@ -2047,6 +2090,7 @@ static transform_array coupling_production(
     const int npsi // optional interpolation grid
   )
 {
+  static constexpr std::string_view fname = "coupling_production";
   const transform_array psi = original_transform_array(raw_psi);
   shape_transform(psi, 1);
   finite_transform(psi);
@@ -2054,7 +2098,7 @@ static transform_array coupling_production(
   if (!(0 <= lmax && INT_MAX-1 > lmax
         && 0 <= mmax && INT_MAX-1 > mmax
         && lmax <= INT_MAX-1-mmax)) {
-    fail_interactive("3pcf transform: invalid coupling cutoffs");
+    fail_interactive("{}: 3pcf transform: invalid coupling cutoffs", fname);
   }
 
   const int nquery = static_cast<int>(psi.size());
@@ -2100,6 +2144,7 @@ static transform_array bessel_production(
     const double window_width // tapered coefficient fraction
   )
 {
+  static constexpr std::string_view fname = "bessel_production";
   const transform_array ell = original_transform_array(raw_ell);
   const transform_array integrand = original_transform_array(raw_integrand);
   shape_transform(ell, 1);
@@ -2109,10 +2154,10 @@ static transform_array bessel_production(
 
   if (!(integrand.shape(0) == ell.size()
         && integrand.shape(1) == ell.size())) {
-    fail_interactive("3pcf transform: integrand shape mismatch");
+    fail_interactive("{}: 3pcf transform: integrand shape mismatch", fname);
   }
-  if (!(0 <= order1 && 0 <= order2)) {
-    fail_interactive("3pcf transform: negative Bessel order");
+  if (order1 < 0 || order2 < 0) {
+    fail_interactive("{}: 3pcf transform: negative Bessel order", fname);
   }
 
   const int nell = static_cast<int>(ell.size());
@@ -2418,14 +2463,15 @@ void bind_threepcf_transform_notebook(py::module_& module)
         int padding, bool window, double window_width, int npsi, double dphi,
         const std::string& projection, const std::string& convention,
         bool ordered_legs) {
-        const auto ell_copy = notebook_transform_input<arma::Col<double>>(ell, 1);
-        const auto phi_copy = notebook_transform_input<arma::Col<double>>(phi, 1);
+        const arma::Col<double> ell_copy = transform_column(ell);
+        const arma::Col<double> phi_copy = transform_column(phi);
         reject_masked_3pcf(indices);
         const py::array index_array = py::array::ensure(indices);
         if (!index_array) {
           throw py::type_error("Transform indices must be an integer array");
         }
-        const auto index_copy = input_array_3pcf<int>(index_array, 1, true);
+        const transform_indices index_copy =
+            input_int_array_3pcf(index_array, 1, true);
         // The Armadillo vectors and index buffer live until the constructor
         // has copied the geometry into the plan.
         const transform_array ell_array(ell_copy.n_elem, ell_copy.memptr());

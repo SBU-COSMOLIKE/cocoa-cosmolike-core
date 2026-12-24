@@ -5,11 +5,14 @@
 #include <cmath>
 #include <cstdlib>
 #include <limits>
+#include <string_view>
 #include <spdlog/spdlog.h>
 #include "covariance_wrapper.hpp"
 #include "threepcf_interface.hpp"
 
 namespace cosmolike_interface {
+
+static constexpr std::string_view fname = "covariance_wrapper.cpp";
 
 // ---------------------------------------------------------------------------
 // Notebook wrappers of the 3PCF covariance kernels. A notebook wrapper
@@ -74,7 +77,7 @@ arma::Cube<double> filtered_pair_cpp_3pcf(
         && power.n_rows == filters.n_rows
         && power.n_cols == filters.n_rows
         && power.n_slices == ell.n_elem)) {
-    fail_interactive("3pcf notebook: filtered-pair axes disagree");
+    fail_interactive("{}: 3pcf notebook: filtered-pair axes disagree", fname);
   }
 
   if (!(ell.is_finite()
@@ -82,12 +85,14 @@ arma::Cube<double> filtered_pair_cpp_3pcf(
         && radius.is_finite()
         && filters.is_finite()
         && power.is_finite())) {
-    fail_interactive("3pcf notebook: filtered-pair inputs must be finite");
+    fail_interactive("{}: 3pcf notebook: filtered-pair inputs must be "
+      "finite", fname);
   }
 
   if (!(0.0 <= ell.min()
         && 0.0 <= radius.min())) {
-    fail_interactive("3pcf notebook: multipoles and separations must be >=0");
+    fail_interactive("{}: 3pcf notebook: multipoles and separations "
+      "must be >=0", fname);
   }
 
   const arma::Col<double> packed_filters = pack_matrix_3pcf(filters);
@@ -102,7 +107,8 @@ arma::Cube<double> filtered_pair_cpp_3pcf(
       output.memptr());
 
   if (!(output.is_finite())) {
-    fail_interactive("3pcf notebook: filtered-pair result is not finite");
+    fail_interactive("{}: 3pcf notebook: filtered-pair result is not "
+      "finite", fname);
   }
 
   return unpack_cube_3pcf(output, nfield, nfield, nr);
@@ -122,15 +128,17 @@ arma::Mat<double> connected_gram_cpp_3pcf(
   const int nnode = count_3pcf(responses.n_cols, "response node");
 
   if (!(weights.n_elem == responses.n_cols)) {
-    fail_interactive("3pcf notebook: response-node and weight counts must "
-      "agree");
+    fail_interactive("{}: 3pcf notebook: response-node and weight counts must "
+      "agree", fname);
   }
   if (!(responses.is_finite()
         && weights.is_finite())) {
-    fail_interactive("3pcf notebook: response inputs must be finite");
+    fail_interactive("{}: 3pcf notebook: response inputs must be finite",
+      fname);
   }
   if (!(0.0 <= weights.min())) {
-    fail_interactive("3pcf notebook: Gram weights must be nonnegative");
+    fail_interactive("{}: 3pcf notebook: Gram weights must be "
+      "nonnegative", fname);
   }
 
   const arma::Col<double> packed_responses = pack_matrix_3pcf(responses);
@@ -142,7 +150,7 @@ arma::Mat<double> connected_gram_cpp_3pcf(
       weights.memptr(), output.memptr());
 
   if (!(output.is_finite())) {
-    fail_interactive("3pcf notebook: Gram result is not finite");
+    fail_interactive("{}: 3pcf notebook: Gram result is not finite", fname);
   }
 
   return unpack_matrix_3pcf(output, nrow, nrow);
@@ -173,16 +181,18 @@ arma::Mat<double> gaussian_aperture_covariance_cpp_3pcf(
         && pair_zero.n_rows == pair.n_rows
         && pair_zero.n_cols == pair.n_rows
         && radial_weights.n_elem == pair.n_slices)) {
-    fail_interactive("3pcf notebook: Gaussian covariance axes disagree");
+    fail_interactive("{}: 3pcf notebook: Gaussian covariance axes "
+      "disagree", fname);
   }
   if (!(pair.is_finite()
         && pair_zero.is_finite()
         && radial_weights.is_finite())) {
-    fail_interactive("3pcf notebook: Gaussian inputs must be finite");
+    fail_interactive("{}: 3pcf notebook: Gaussian inputs must be finite",
+      fname);
   }
   if (!(0.0 <= radial_weights.min())) {
-    fail_interactive("3pcf notebook: radial window weights must be "
-      "nonnegative");
+    fail_interactive("{}: 3pcf notebook: radial window weights must be "
+      "nonnegative", fname);
   }
 
   // Refuse asymmetric correlations before the C call: the kernel
@@ -191,12 +201,13 @@ arma::Mat<double> gaussian_aperture_covariance_cpp_3pcf(
     for (int second=0; second<first; second++) {
       if (!(symmetric_values_3pcf(pair_zero(first, second),
             pair_zero(second, first)))) {
-        fail_interactive("3pcf notebook: pair_zero must be symmetric");
+        fail_interactive("{}: 3pcf notebook: pair_zero must be symmetric",
+          fname);
       }
       for (int radial=0; radial<nr; radial++) {
         if (!(symmetric_values_3pcf(pair(first, second, radial),
               pair(second, first, radial)))) {
-          fail_interactive("3pcf notebook: pair must be symmetric");
+          fail_interactive("{}: 3pcf notebook: pair must be symmetric", fname);
         }
       }
     }
@@ -214,7 +225,7 @@ arma::Mat<double> gaussian_aperture_covariance_cpp_3pcf(
       radial_weights.memptr(), output.memptr());
 
   if (!(output.is_finite())) {
-    fail_interactive("3pcf notebook: Gaussian result is not finite");
+    fail_interactive("{}: 3pcf notebook: Gaussian result is not finite", fname);
   }
 
   return unpack_matrix_3pcf(output, nrow, nrow);
@@ -255,13 +266,13 @@ covariance_request_cpp_3pcf::covariance_request_cpp_3pcf(
     {"noise", {input.noise, (size_t)nsource*nsource}}
   };
 
-  for (const auto& item : arrays) {
-    const size_t count = item.second.second;
+  for (const auto& [key, source] : arrays) {
+    const size_t count = source.second;
     arma::Col<double> values(count);
-    std::copy_n(item.second.first, count, values.memptr());
+    std::copy_n(source.first, count, values.memptr());
     // std::move gives the map entry the column's buffer (tiny ones are
     // copied); map entries never move, so the memptr() pointers stay valid.
-    this->real.emplace(item.first, std::move(values));
+    this->real.emplace(key, std::move(values));
   }
 
   // Exact bin edges are optional in finite-band mode. Preserve absence as
@@ -302,10 +313,10 @@ covariance_request_cpp_3pcf::covariance_request_cpp_3pcf(
     {"row_fields", {input.row_fields, (size_t)input.nrow*3}}
   };
 
-  for (const auto& item : indices) {
-    arma::Col<int> values(item.second.second);
-    std::copy_n(item.second.first, item.second.second, values.memptr());
-    this->integer.emplace(item.first, std::move(values));
+  for (const auto& [key, source] : indices) {
+    arma::Col<int> values(source.second);
+    std::copy_n(source.first, source.second, values.memptr());
+    this->integer.emplace(key, std::move(values));
   }
 
   // Point the C request at the owned copies. The maps hold them for
@@ -364,6 +375,9 @@ std::pair<arma::Col<double>, arma::Cube<double>> covariance_physical_cpp_3pcf(
 )
 {
   const covariance_input_3pcf& request = input.get();
+  if (const char* error = covariance_physical_error_3pcf(model, &request)) {
+    fail_interactive("{}: {}", fname, error);
+  }
   const size_t n = request.nrow;
   arma::Col<double> mean(n);
   arma::Col<double> packed(checked_product_3pcf({6, n, n}));
@@ -393,7 +407,7 @@ std::pair<arma::Col<double>, arma::Cube<double>> covariance_physical_cpp_3pcf(
   // The C output is [term,row,column], with columns contiguous. An
   // Armadillo matrix instead stores rows contiguously within a column.
   // Naming all three indices makes the physical term order visible.
-  for (size_t term=0; 6 > term; term++) {
+  for (size_t term=0; term < 6; term++) {
     for (size_t row=0; row<n; row++) {
       for (size_t column=0; column<n; column++) {
         terms(row, column, term) = packed[(term*n+row)*n+column];
@@ -431,6 +445,17 @@ covariance_halo_tables_cpp_3pcf covariance_halos_cpp_3pcf(
 )
 {
   const covariance_input_3pcf& request = input.get();
+  for (size_t index=0; index<z.n_elem; index++) {
+    if (!std::isfinite(z[index]) || z[index] < 0.0
+        || z[index] > physics_model_zmax_3pcf(model)) {
+      fail_interactive("{}: 3pcf notebook: halo redshift exceeds the physics "
+        "model zmax or is invalid", fname);
+    }
+  }
+  if (const char* error = covariance_variance_error_3pcf(model, &request,
+        count_3pcf(z.n_elem, "halo redshift"), z.memptr())) {
+    fail_interactive("{}: {}", fname, error);
+  }
   const size_t mass_count = static_cast<size_t>(request.nmass);
   const size_t redshift_count = static_cast<size_t>(z.n_elem);
   const size_t count = checked_product_3pcf({redshift_count, mass_count});

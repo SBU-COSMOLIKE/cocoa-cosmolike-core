@@ -176,6 +176,23 @@ typedef struct {
   double halo_reference_rho;       // density defining snapshot mass radii
 } covariance_input_3pcf;
 
+// Return an immutable diagnostic, or NULL for a valid request. The
+// snapshot checker also applies to halo tables, including models with
+// a pixel window.
+const char* covariance_variance_error_3pcf(
+  const physics_model_3pcf* model,
+  const covariance_input_3pcf* input,
+  int nz,
+  const double* redshifts
+);
+
+// Physical covariance alone refuses pixel-smoothed means and checks
+// unclamped matter tables before entering the parallel kernels.
+const char* covariance_physical_error_3pcf(
+  const physics_model_3pcf* model,
+  const covariance_input_3pcf* input
+);
+
 // Full physical covariance. mean [nrow] excludes the additive noise
 // mean of the quadratic rows. terms [6,nrow,nrow] holds, in order:
 //

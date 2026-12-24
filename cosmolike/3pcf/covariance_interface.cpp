@@ -9,7 +9,9 @@
 #include <cstring>
 #include <limits>
 #include <map>
-#include <set>
+#include <array>
+#include <span>
+#include <string_view>
 #include <string>
 #include <vector>
 #include <pybind11/numpy.h>
@@ -22,6 +24,22 @@
 
 namespace py = pybind11;
 namespace cosmolike_interface {
+
+static constexpr std::string_view fname = "covariance_interface.cpp";
+
+// Look up one dictionary key in a small fixed name group.
+static bool covariance_key_3pcf(
+  std::string_view key, // dictionary key to find
+  std::span<const std::string_view> names // names in one type/rank group
+)
+{
+  for (std::string_view name : names) {
+    if (key == name) {
+      return true;
+    }
+  }
+  return false;
+}
 
 // ---------------------------------------------------------------------------
 // Pybind adapters for the 3PCF covariance: Python dictionaries in,
@@ -125,7 +143,7 @@ static array_3pcf filtered_pair_production_3pcf(
         && power.shape(0) == filters.shape(0)
         && power.shape(1) == filters.shape(0)
         && power.shape(2) == ell.size())) {
-    fail_interactive("3pcf interface: filtered-pair axes disagree");
+    fail_interactive("{}: 3pcf interface: filtered-pair axes disagree", fname);
   }
 
   finite_3pcf(ell, "ell");
@@ -170,8 +188,8 @@ static array_3pcf connected_gram_production_3pcf(
   rank_3pcf(weights, 1, "weights");
 
   if (!(responses.shape(1) == weights.size())) {
-    fail_interactive("3pcf interface: response-node and weight counts must "
-      "agree");
+    fail_interactive("{}: 3pcf interface: response-node and weight counts must "
+      "agree", fname);
   }
 
   finite_3pcf(responses, "responses");
@@ -221,7 +239,8 @@ static array_3pcf gaussian_covariance_production_3pcf(
         && pair_zero.shape(0) == pair.shape(0)
         && pair_zero.shape(1) == pair.shape(0)
         && radial_weights.size() == pair.shape(2))) {
-    fail_interactive("3pcf interface: Gaussian covariance axes disagree");
+    fail_interactive("{}: 3pcf interface: Gaussian covariance axes "
+      "disagree", fname);
   }
 
   finite_3pcf(pair, "pair");
@@ -240,12 +259,13 @@ static array_3pcf gaussian_covariance_production_3pcf(
     for (int second=0; second<first; second++) {
       if (!(symmetric_values_3pcf(*pair_zero.data(first, second),
             *pair_zero.data(second, first)))) {
-        fail_interactive("3pcf interface: pair_zero must be symmetric");
+        fail_interactive("{}: 3pcf interface: pair_zero must be "
+          "symmetric", fname);
       }
       for (int radial=0; radial<nr; radial++) {
         if (!(symmetric_values_3pcf(*pair.data(first, second, radial),
               *pair.data(second, first, radial)))) {
-          fail_interactive("3pcf interface: pair must be symmetric");
+          fail_interactive("{}: 3pcf interface: pair must be symmetric", fname);
         }
       }
     }
@@ -269,15 +289,15 @@ static array_3pcf gaussian_covariance_production_3pcf(
 
 // Stop when any element is not finite: a NaN or infinity in an input
 // or output marks a broken calculation, never valid physics.
-template <int Flags>
 static void covariance_finite(
-  const py::array_t<double, Flags>& array // real finite input or output
+  const py::array& array // validated real input or output, either flag set
 )
 {
+  const double* values = static_cast<const double*>(array.data());
   for (py::ssize_t index=0; index<array.size(); index++) {
-    if (!(std::isfinite(array.data()[index]))) {
-      fail_interactive("3pcf covariance interface: nonfinite numerical "
-        "input or output");
+    if (!std::isfinite(values[index])) {
+      fail_interactive("{}: 3pcf covariance interface: nonfinite numerical "
+        "input or output", fname);
     }
   }
 }
@@ -310,38 +330,38 @@ class covariance_arguments {
   std::map<std::string, py::array_t<int, py::array::c_style>> integer;
 
   covariance_arguments(
-    const physics_model_3pcf* model,  // immutable physical model retained for this call
+    const physics_model_3pcf* model, // retained physical model
     const py::dict& values, // named input arrays and scalar settings
-    const bool notebook  // true copies notebook inputs; false borrows production arrays
+    const bool notebook // copy notebook inputs, borrow production
   )
   {
-    // --- 1. KEY SETS ---
-    // The sets below name every key the dictionary may carry, by type
+    // --- 1. KEY GROUPS ---
+    // The arrays below name every key the dictionary may carry, by type
     // and rank. real_vectors and real_matrices hold float64 arrays;
     // integer_vectors hold int32; scalars are plain Python numbers.
     // The loop handles theta_edges (optional [nrow,2] real matrix) and
     // row_fields ([nrow,3] integer matrix) by name.
-    const std::set<std::string> real_vectors = {
+    constexpr std::array<std::string_view, 14> real_vectors = {
       "ell", "dell", "window_ell", "window_dell", "phi", "dphi",
       "radius", "dr", "profile_radius", "k", "dk", "mass", "dmass",
       "field_radius"
     };
-    const std::set<std::string> real_matrices = {
+    constexpr std::array<std::string_view, 3> real_matrices = {
       "theta", "theta_weight", "noise"
     };
 
     // The optional halo-variance snapshot (section 5 below).
-    const std::set<std::string> variance_vectors = {
+    constexpr std::array<std::string_view, 2> variance_vectors = {
       "halo_z", "halo_mass"
     };
-    const std::set<std::string> variance_matrices = {
+    constexpr std::array<std::string_view, 2> variance_matrices = {
       "halo_sigma2", "halo_dlnsigma_dlnm"
     };
 
-    const std::set<std::string> integer_vectors = {
+    constexpr std::array<std::string_view, 2> integer_vectors = {
       "field_source", "row_kind"
     };
-    const std::set<std::string> scalars = {
+    constexpr std::array<std::string_view, 18> scalars = {
       "area", "center_window", "large_area", "estimator", "ia_model",
       "noise_mode",
       "st_a", "st_p", "st_norm", "delta_c", "collapse_model",
@@ -353,44 +373,45 @@ class covariance_arguments {
 
     // --- 2. PARSING LOOP ---
     // Walk the dictionary once. Every key must belong to one of the
-    // sets above; an unknown key stops the run, so a typo cannot
+    // groups above; an unknown key stops the run, so a typo cannot
     // silently leave a default in place. Array values become owned
     // views or copies, and every real array must be finite.
     for (const auto& item : values) {
       if (!(py::isinstance<py::str>(item.first))) {
-        fail_interactive("3pcf covariance interface: input dictionary keys "
-          "must be strings");
+        fail_interactive("{}: 3pcf covariance interface: input dictionary keys "
+          "must be strings", fname);
       }
       const std::string name = py::cast<std::string>(item.first);
 
       // Real arrays: real_vectors and variance_vectors are rank 1;
       // real_matrices, variance_matrices and theta_edges are rank 2.
-      if (real_vectors.count(name)
-          || real_matrices.count(name)
-          || variance_vectors.count(name)
-          || variance_matrices.count(name)
-          || name == "theta_edges") {
-        const bool is_vector = real_vectors.count(name)
-          || variance_vectors.count(name);
+      if (covariance_key_3pcf(name, real_vectors)
+          || covariance_key_3pcf(name, real_matrices)
+          || covariance_key_3pcf(name, variance_vectors)
+          || covariance_key_3pcf(name, variance_matrices)
+          || "theta_edges" == name) {
+        const bool is_vector = covariance_key_3pcf(name, real_vectors)
+          || covariance_key_3pcf(name, variance_vectors);
         const int rank = is_vector ? 1 : 2;
         py::array_t<double, py::array::c_style> array =
-            input_array_3pcf<double>(item.second, rank, notebook);
+            input_array_3pcf(item.second, rank, notebook);
         covariance_finite(array);
         // emplace inserts (name, array); std::move passes the Python reference
         // on without a reference-count change and leaves array null.
         this->real.emplace(name, std::move(array));
-      } else if (integer_vectors.count(name) || name == "row_fields") {
+      } else if (covariance_key_3pcf(name, integer_vectors)
+          || "row_fields" == name) {
         // Integer arrays: row_fields is the one rank-2 entry.
-        const int rank = name == "row_fields" ? 2 : 1;
+        const int rank = "row_fields" == name ? 2 : 1;
         py::array_t<int, py::array::c_style> array =
-            input_array_3pcf<int>(item.second, rank, notebook);
+            input_int_array_3pcf(item.second, rank, notebook);
         this->integer.emplace(name, std::move(array));
       } else {
         // Scalars are read later (sections 5 and 7); here the name is
         // only checked against the known set.
-        if (!(0 != scalars.count(name))) {
-          fail_interactive("3pcf covariance interface: unknown covariance "
-            "dictionary key {}", name);
+        if (!covariance_key_3pcf(name, scalars)) {
+          fail_interactive("{}: 3pcf covariance interface: unknown covariance "
+            "dictionary key {}", fname, name);
         }
       }
     }
@@ -399,31 +420,33 @@ class covariance_arguments {
     // Every key of real_vectors and real_matrices is required;
     // theta_edges and the five halo-variance keys (section 5 below) are
     // optional. The survey area has no sensible default.
-    for (const auto& name : real_vectors) {
-      if (!(0 != this->real.count(name))) {
-        fail_interactive("3pcf covariance interface: missing real input "
-          "vector {}", name);
+    for (std::string_view name : real_vectors) {
+      if (0 == this->real.count(std::string(name))) {
+        fail_interactive("{}: 3pcf covariance interface: missing real input "
+          "vector {}", fname, name);
       }
     }
-    for (const auto& name : real_matrices) {
-      if (!(0 != this->real.count(name))) {
-        fail_interactive("3pcf covariance interface: missing real input "
-          "matrix {}", name);
+    for (std::string_view name : real_matrices) {
+      if (0 == this->real.count(std::string(name))) {
+        fail_interactive("{}: 3pcf covariance interface: missing real input "
+          "matrix {}", fname, name);
       }
     }
 
-    for (const auto& name : integer_vectors) {
-      if (!(0 != this->integer.count(name))) {
-        fail_interactive("3pcf covariance interface: missing integer "
-          "vector {}", name);
+    for (std::string_view name : integer_vectors) {
+      if (0 == this->integer.count(std::string(name))) {
+        fail_interactive("{}: 3pcf covariance interface: missing integer "
+          "vector {}", fname, name);
       }
     }
-    if (!(0 != this->integer.count("row_fields"))) {
-      fail_interactive("3pcf covariance interface: missing row_fields matrix");
+    if (0 == this->integer.count("row_fields")) {
+      fail_interactive("{}: 3pcf covariance interface: missing row_fields "
+        "matrix", fname);
     }
 
     if (!(values.contains("area"))) {
-      fail_interactive("3pcf covariance interface: survey area is required");
+      fail_interactive("{}: 3pcf covariance interface: survey area is "
+        "required", fname);
     }
 
     // --- 4. SOURCE COUNT FROM THE MODEL ---
@@ -462,16 +485,18 @@ class covariance_arguments {
     this->equal_length("dk", this->input.nk);
     this->equal_length("dmass", this->input.nmass);
 
-    const auto& field_source = this->integer.at("field_source");
+    const py::array_t<int, py::array::c_style>& field_source =
+      this->integer.at("field_source");
     if (field_source.size() != this->input.nfield) {
-      fail_interactive("3pcf covariance interface: field_source and "
-        "field_radius lengths disagree");
+      fail_interactive("{}: 3pcf covariance interface: field_source and "
+        "field_radius lengths disagree", fname);
     }
-    const auto& row_fields = this->integer.at("row_fields");
+    const py::array_t<int, py::array::c_style>& row_fields =
+      this->integer.at("row_fields");
     const py::ssize_t nrows = row_fields.shape(0);
     if (nrows != this->input.nrow || 3 != row_fields.shape(1)) {
-      fail_interactive("3pcf covariance interface: row_fields must have "
-        "shape [nrow,3]");
+      fail_interactive("{}: 3pcf covariance interface: row_fields must have "
+        "shape [nrow,3]", fname);
     }
 
     this->matrix_shape("theta", this->input.nrow, this->input.ntheta);
@@ -491,18 +516,20 @@ class covariance_arguments {
     // Its five keys must arrive together or not at all. The snapshot
     // keeps its own mass axis although mass already appears above: the
     // C consumer compares the two before it uses these values.
-    const char* variance_names[5] = {"halo_z", "halo_mass",
-      "halo_sigma2", "halo_dlnsigma_dlnm", "halo_reference_rho"};
+    constexpr std::array<std::string_view, 5> variance_names = {
+      "halo_z", "halo_mass", "halo_sigma2", "halo_dlnsigma_dlnm",
+      "halo_reference_rho"
+    };
     int variance_keys = 0;
-    for (const char* name : variance_names) {
-      variance_keys += values.contains(name) ? 1 : 0;
+    for (std::string_view name : variance_names) {
+      variance_keys += values.contains(py::str(std::string(name))) ? 1 : 0;
     }
 
     if (0 != variance_keys
         && 5 != variance_keys) {
-      fail_interactive("3pcf covariance interface: supply halo_z, "
+      fail_interactive("{}: 3pcf covariance interface: supply halo_z, "
         "halo_mass, halo_sigma2, halo_dlnsigma_dlnm and "
-        "halo_reference_rho together");
+        "halo_reference_rho together", fname);
     }
 
     // With the full snapshot present, check its shapes against the mass
@@ -523,8 +550,8 @@ class covariance_arguments {
           py::cast<double>(values["halo_reference_rho"]);
       if (!std::isfinite(this->input.halo_reference_rho)
           || 0.0 >= this->input.halo_reference_rho) {
-        fail_interactive("3pcf covariance interface: halo_reference_rho "
-          "must be finite and positive");
+        fail_interactive("{}: 3pcf covariance interface: halo_reference_rho "
+          "must be finite and positive", fname);
       }
     }
 
@@ -608,35 +635,36 @@ class covariance_arguments {
  private:
   // Length of an owned real vector, as the C struct's int size.
   int vector_length(
-    const char* name // dictionary key or array label checked here
+    std::string_view name // dictionary key or array label checked here
   ) const
   {
-    return static_cast<int>(this->real.at(name).size());
+    return static_cast<int>(this->real.at(std::string(name)).size());
   }
 
   // A quadrature's weight array must be exactly as long as its node array.
   void equal_length(
-    const char* name, // dictionary key or array label checked here
+    std::string_view name, // dictionary key or array label checked here
     const int expected // required array length
   ) const
   {
     if (!(this->vector_length(name) == expected)) {
-      fail_interactive("3pcf covariance interface: {} has {} values, but "
-        "its grid has {}", name, this->vector_length(name), expected);
+      fail_interactive("{}: 3pcf covariance interface: {} has {} values, but "
+        "its grid has {}", fname, name, this->vector_length(name), expected);
     }
   }
 
   // A labeled matrix must have the row and column counts its labels promise.
   void matrix_shape(
-    const char* name, // dictionary key or array label checked here
+    std::string_view name, // dictionary key or array label checked here
     const int rows, // required first-axis length
     const int columns // required second-axis length
   ) const
   {
-    const auto& values = this->real.at(name);
+    const py::array_t<double, py::array::c_style>& values =
+      this->real.at(std::string(name));
     if (!(values.shape(0) == rows && values.shape(1) == columns)) {
-      fail_interactive("3pcf covariance interface: matrix shape disagrees "
-        "with physical labels: {} is [{}, {}], expected [{}, {}]", name,
+      fail_interactive("{}: 3pcf covariance interface: matrix shape disagrees "
+        "with physical labels: {} is [{}, {}], expected [{}, {}]", fname, name,
         values.shape(0), values.shape(1), rows, columns);
     }
   }
@@ -645,14 +673,16 @@ class covariance_arguments {
   // key must be a finite number.
   static double scalar(
     const py::dict& values, // named input arrays and scalar settings
-    const char* name, // dictionary key or array label checked here
+    std::string_view name, // dictionary key or array label checked here
     const double fallback // default value when the dictionary omits this key
   )
   {
-    const double result = values.contains(name)
-      ? py::cast<double>(values[name]) : fallback;
+    const py::str key{std::string(name)};
+    const double result = values.contains(key)
+      ? py::cast<double>(values[key]) : fallback;
     if (!(std::isfinite(result))) {
-      fail_interactive("3pcf covariance interface: {} is not finite", name);
+      fail_interactive("{}: 3pcf covariance interface: {} is not finite",
+        fname, name);
     }
     return result;
   }
@@ -663,18 +693,20 @@ class covariance_arguments {
   // on/off switches center_window and large_area.
   static int integer_scalar(
     const py::dict& values, // named input arrays and scalar settings
-    const char* name, // dictionary key or array label checked here
+    std::string_view name, // dictionary key or array label checked here
     const int fallback // default value when the dictionary omits this key
   )
   {
-    if (!values.contains(name)) {
+    const py::str key{std::string(name)};
+    if (!values.contains(key)) {
       return fallback;
     }
-    if (!(py::isinstance<py::int_>(values[name]))) {
-      fail_interactive("3pcf covariance interface: {} must be a Python int, "
-        "not a float or a NumPy integer", name);
+    if (!(py::isinstance<py::int_>(values[key]))) {
+      fail_interactive("{}: 3pcf covariance interface: {} must be a Python "
+        "int, "
+        "not a float or a NumPy integer", fname, name);
     }
-    return py::cast<int>(values[name]);
+    return py::cast<int>(values[key]);
   }
 
   // Every node grid must increase strictly, from a nonnegative (or,
@@ -682,18 +714,18 @@ class covariance_arguments {
   static void increasing(
     const double* values, // integration nodes checked in their stored order
     const int count, // number of entries in the supplied array
-    const bool strictly_positive  // require positive nodes instead of allowing zero
+    const bool strictly_positive // require positive nodes
   )
   {
     for (int index=0; index<count; index++) {
       if (!(strictly_positive ? 0.0 < values[index]
             : 0.0 <= values[index])) {
-        fail_interactive("3pcf covariance interface: grid has an invalid "
-          "lower bound");
+        fail_interactive("{}: 3pcf covariance interface: grid has an invalid "
+          "lower bound", fname);
       }
       if (!(0 == index || values[index] > values[index - 1])) {
-        fail_interactive("3pcf covariance interface: integration grid must "
-          "be strictly increasing");
+        fail_interactive("{}: 3pcf covariance interface: integration grid must "
+          "be strictly increasing", fname);
       }
     }
   }
@@ -706,8 +738,8 @@ class covariance_arguments {
   {
     for (int index=0; index<count; index++) {
       if (!(0.0 < values[index])) {
-        fail_interactive("3pcf covariance interface: integration weights "
-          "must be positive");
+        fail_interactive("{}: 3pcf covariance interface: integration weights "
+          "must be positive", fname);
       }
     }
   }
@@ -735,18 +767,19 @@ class covariance_arguments {
 
     if (!(3 <= this->input.nprofile &&
           0.0 == this->input.profile_radius[0])) {
-      fail_interactive("3pcf covariance interface: profile_radius needs at "
-        "least three nodes and must start at zero");
+      fail_interactive("{}: 3pcf covariance interface: profile_radius needs at "
+        "least three nodes and must start at zero", fname);
     }
     if (!(1 <= this->input.profile_upsample
           && this->input.nprofile - 1 <= (INT_MAX -
               1)/this->input.profile_upsample)) {
-      fail_interactive("3pcf covariance interface: profile upsampling count "
-        "is invalid or overflows");
+      fail_interactive("{}: 3pcf covariance interface: profile upsampling "
+        "count "
+        "is invalid or overflows", fname);
     }
     if (!(2.0*arma::datum::pi >= this->input.phi[this->input.nphi - 1])) {
-      fail_interactive("3pcf covariance interface: relative angle lies "
-        "outside [0,2pi]");
+      fail_interactive("{}: 3pcf covariance interface: relative angle lies "
+        "outside [0,2pi]", fname);
     }
 
     // The relative-angle weights must close the full circle: their sum
@@ -758,8 +791,8 @@ class covariance_arguments {
       angle_measure += this->input.dphi[index];
     }
     if (!(1.0e-10 > std::abs(angle_measure - 2.0*arma::datum::pi))) {
-      fail_interactive("3pcf covariance interface: relative-angle "
-        "quadrature weights must sum to 2pi");
+      fail_interactive("{}: 3pcf covariance interface: relative-angle "
+        "quadrature weights must sum to 2pi", fname);
     }
 
     // Survey footprint: a solid angle in steradians, the shape of the
@@ -767,36 +800,36 @@ class covariance_arguments {
     // switch.
     if (!(0.0 < this->input.area &&
           4.0*arma::datum::pi >= this->input.area)) {
-      fail_interactive("3pcf covariance interface: survey solid angle must "
-        "lie in (0,4pi]");
+      fail_interactive("{}: 3pcf covariance interface: survey solid angle must "
+        "lie in (0,4pi]", fname);
     }
     if (!(1 == this->input.center_window ||
           2 == this->input.center_window)) {
-      fail_interactive("3pcf covariance interface: center_window must be 1 "
-        "(circle) or 2 (square)");
+      fail_interactive("{}: 3pcf covariance interface: center_window must be 1 "
+        "(circle) or 2 (square)", fname);
     }
     if (!(0 == this->input.large_area ||
           1 == this->input.large_area)) {
-      fail_interactive("3pcf covariance interface: large_area must be zero "
-        "or one");
+      fail_interactive("{}: 3pcf covariance interface: large_area must be zero "
+        "or one", fname);
     }
 
     // Model switches. Only the full-filter estimator with pure
     // gravitational lensing (no intrinsic alignment) is coded, and the
     // analytic xi noise needs the large-area limit and the bin edges.
     if (!(0 == this->input.estimator && 0 == this->input.ia_model)) {
-      fail_interactive("3pcf covariance interface: only full-filter map "
-        "products with gravitational covariance exist");
+      fail_interactive("{}: 3pcf covariance interface: only full-filter map "
+        "products with gravitational covariance exist", fname);
     }
     if (!(0 == this->input.noise_mode || 1 == this->input.noise_mode)) {
-      fail_interactive("3pcf covariance interface: noise_mode must be "
-        "finite-band (0) or uniform-area xi noise (1)");
+      fail_interactive("{}: 3pcf covariance interface: noise_mode must be "
+        "finite-band (0) or uniform-area xi noise (1)", fname);
     }
     if (!(0 == this->input.noise_mode
           || (1 == this->input.large_area && nullptr !=
               this->input.theta_edges))) {
-      fail_interactive("3pcf covariance interface: analytic xi noise "
-        "requires large_area=1 and theta_edges[nrow,2]");
+      fail_interactive("{}: 3pcf covariance interface: analytic xi noise "
+        "requires large_area=1 and theta_edges[nrow,2]", fname);
     }
 
     // Halo prescription: the Sheth-Tormen and concentration parameters
@@ -805,12 +838,13 @@ class covariance_arguments {
           && 0.0 < this->input.st_norm && 0.0 < this->input.delta_c
           && 0.0 < this->input.concentration_a && 0.0 <
               this->input.concentration_pivot)) {
-      fail_interactive("3pcf covariance interface: invalid halo prescription");
+      fail_interactive("{}: 3pcf covariance interface: invalid halo "
+        "prescription", fname);
     }
     if (!(0 == this->input.collapse_model ||
           1 == this->input.collapse_model)) {
-      fail_interactive("3pcf covariance interface: collapse_model must "
-        "select constant (0) or evolving (1) threshold");
+      fail_interactive("{}: 3pcf covariance interface: collapse_model must "
+        "select constant (0) or evolving (1) threshold", fname);
     }
 
     // Field labels: a valid source bin and a nonnegative aperture
@@ -818,12 +852,12 @@ class covariance_arguments {
     for (int field=0; field<this->input.nfield; field++) {
       if (!(0 <= this->input.field_source[field]
             && this->input.field_source[field] < this->nsource)) {
-        fail_interactive("3pcf covariance interface: field source index is "
-          "out of range");
+        fail_interactive("{}: 3pcf covariance interface: field source index is "
+          "out of range", fname);
       }
       if (!(0.0 <= this->input.field_radius[field])) {
-        fail_interactive("3pcf covariance interface: field aperture radius "
-          "must be nonnegative");
+        fail_interactive("{}: 3pcf covariance interface: field aperture radius "
+          "must be nonnegative", fname);
       }
     }
 
@@ -835,8 +869,9 @@ class covariance_arguments {
     for (int row=0; row<this->input.nrow; row++) {
       const int kind = this->input.row_kind[row];
       if (!(0 <= kind && 3 >= kind)) {
-        fail_interactive("3pcf covariance interface: unknown observable row "
-          "kind");
+        fail_interactive("{}: 3pcf covariance interface: unknown observable "
+          "row "
+          "kind", fname);
       }
 
       const int legs = 1 == kind ? 3 : 2;
@@ -844,14 +879,14 @@ class covariance_arguments {
         const int field = this->input.row_fields[static_cast<size_t>(row)*3 +
             leg];
         if (!(0 <= field && field < this->input.nfield)) {
-          fail_interactive("3pcf covariance interface: observable field "
-            "index is out of range");
+          fail_interactive("{}: 3pcf covariance interface: observable field "
+            "index is out of range", fname);
         }
         if (!(2 > kind ? 0.0 < this->input.field_radius[field]
               : 0.0 == this->input.field_radius[field])) {
-          fail_interactive("3pcf covariance interface: Map rows need "
+          fail_interactive("{}: 3pcf covariance interface: Map rows need "
             "positive filters and xi rows need bare shear "
-            "legs");
+            "legs", fname);
         }
       }
 
@@ -865,16 +900,16 @@ class covariance_arguments {
           const double upper = this->input.theta_edges[
             static_cast<size_t>(row)*2 + 1];
           if (!(0.0 < lower && upper > lower)) {
-            fail_interactive("3pcf covariance interface: analytic xi noise "
-              "needs positive ordered bin edges");
+            fail_interactive("{}: 3pcf covariance interface: analytic xi noise "
+              "needs positive ordered bin edges", fname);
           }
 
           for (int node=0; node<this->input.ntheta; node++) {
             const double theta = this->input.theta[
               static_cast<size_t>(row)*this->input.ntheta + node];
             if (!(theta >= lower && theta <= upper)) {
-              fail_interactive("3pcf covariance interface: xi node lies "
-                "outside its declared analytic-noise bin");
+              fail_interactive("{}: 3pcf covariance interface: xi node lies "
+                "outside its declared analytic-noise bin", fname);
             }
           }
         }
@@ -885,8 +920,8 @@ class covariance_arguments {
               node;
           if (!(0.0 < this->input.theta[index]
                 && 0.0 <= this->input.theta_weight[index])) {
-            fail_interactive("3pcf covariance interface: xi nodes must be "
-              "positive and their weights nonnegative");
+            fail_interactive("{}: 3pcf covariance interface: xi nodes must be "
+              "positive and their weights nonnegative", fname);
           }
           largest_theta = std::max(largest_theta, this->input.theta[index]);
           normalization += this->input.theta_weight[index];
@@ -895,16 +930,16 @@ class covariance_arguments {
         // would carry a spurious overall scale. 1.0e-10 forgives the
         // roundoff of accumulating ntheta weights, nothing larger.
         if (!(1.0e-10 >= std::abs(normalization - 1.0))) {
-          fail_interactive("3pcf covariance interface: xi-bin weights must "
-            "sum to one");
+          fail_interactive("{}: 3pcf covariance interface: xi-bin weights must "
+            "sum to one", fname);
         }
       }
     }
 
     if (!(this->input.profile_radius[this->input.nprofile - 1]
           >= this->input.radius[this->input.nr - 1] + 0.5*largest_theta)) {
-      fail_interactive("3pcf covariance interface: profile grid does not "
-        "cover shifted xi/shear evaluations");
+      fail_interactive("{}: 3pcf covariance interface: profile grid does not "
+        "cover shifted xi/shear evaluations", fname);
     }
 
     // A white-noise power matrix is a covariance between source maps.
@@ -930,8 +965,8 @@ class covariance_arguments {
         // Python while rejecting a transposed or corrupted input.
         if (!(std::abs(value - reverse)
               <= 64.0*std::numeric_limits<double>::epsilon()*scale)) {
-          fail_interactive("3pcf covariance interface: noise matrix is not "
-            "symmetric");
+          fail_interactive("{}: 3pcf covariance interface: noise matrix is not "
+            "symmetric", fname);
         }
         noise(row, column) = value;
         magnitude = std::max(magnitude, std::abs(value));
@@ -940,13 +975,13 @@ class covariance_arguments {
 
     arma::Col<double> eigenvalues;
     if (!(arma::eig_sym(eigenvalues, noise))) {
-      fail_interactive("3pcf covariance interface: noise eigenvalue check "
-        "failed");
+      fail_interactive("{}: 3pcf covariance interface: noise eigenvalue check "
+        "failed", fname);
     }
     if (!(eigenvalues.min() >= -64.0*this->nsource
           *std::numeric_limits<double>::epsilon()*magnitude)) {
-      fail_interactive("3pcf covariance interface: noise matrix is not "
-        "positive semidefinite");
+      fail_interactive("{}: 3pcf covariance interface: noise matrix is not "
+        "positive semidefinite", fname);
     }
   }
 };
@@ -992,11 +1027,15 @@ static py::tuple physical_covariance_binding(
   const py::handle owner, // owner of the immutable physics model (a
                           // projected grid is rejected: py::cast_error)
   const py::dict& values, // named input arrays and scalar settings
-  const bool notebook  // true copies notebook inputs; false borrows production arrays
+  const bool notebook // copy notebook inputs, borrow production
 )
 {
   const physics_model_3pcf* model = borrow_physics_model_3pcf(owner);
   covariance_arguments arguments(model, values, notebook);
+  if (const char* error = covariance_physical_error_3pcf(model,
+        &arguments.input)) {
+    fail_interactive("{}: {}", fname, error);
+  }
 
   const int count = arguments.input.nrow;
   // The 6 counts the covariance families listed above. The call's
@@ -1025,7 +1064,7 @@ static py::tuple physical_covariance_binding(
     for (int row=0; row<count; row++) {
       mean.mutable_data()[row] = result.first(row);
       for (int column=0; column<count; column++) {
-        for (int term=0; 6 > term; term++) {
+        for (int term=0; term < 6; term++) {
           terms.mutable_data()[(static_cast<size_t>(term)*count + row)*count
             + column] = result.second(row, column, term);
         }
@@ -1076,31 +1115,36 @@ static py::tuple halos_binding(
   const py::dict& values, // named input arrays and scalar settings
   const py::handle redshifts, // redshift nodes for the halo tables
   const py::handle wavenumbers, // profile wavenumbers in h/Mpc
-  const bool notebook  // true copies notebook inputs; false borrows production arrays
+  const bool notebook // copy notebook inputs, borrow production
 )
 {
   const physics_model_3pcf* model = borrow_physics_model_3pcf(owner);
   covariance_arguments arguments(model, values, notebook);
 
   const py::array_t<double, py::array::c_style> z =
-      input_array_3pcf<double>(redshifts, 1, notebook);
+      input_array_3pcf(redshifts, 1, notebook);
   const py::array_t<double, py::array::c_style> k =
-      input_array_3pcf<double>(wavenumbers, 1, notebook);
+      input_array_3pcf(wavenumbers, 1, notebook);
   covariance_finite(z);
   covariance_finite(k);
 
   for (py::ssize_t index=0; index<z.size(); index++) {
     if (!(0.0 <= z.data()[index]
           && (0 == index || z.data()[index] > z.data()[index - 1]))) {
-      fail_interactive("3pcf covariance interface: halo redshifts must be "
-        "nonnegative and strictly increasing");
+      fail_interactive("{}: 3pcf covariance interface: halo redshifts must be "
+        "nonnegative and strictly increasing", fname);
+    }
+    if (z.data()[index] > physics_model_zmax_3pcf(model)) {
+      fail_interactive("{}: 3pcf covariance interface: halo redshift exceeds "
+        "the physics model zmax", fname);
     }
   }
   for (py::ssize_t index=0; index<k.size(); index++) {
     if (!(0.0 <= k.data()[index]
           && (0 == index || k.data()[index] > k.data()[index - 1]))) {
-      fail_interactive("3pcf covariance interface: profile wavenumbers must "
-        "be nonnegative and strictly increasing");
+      fail_interactive("{}: 3pcf covariance interface: profile "
+        "wavenumbers must "
+        "be nonnegative and strictly increasing", fname);
     }
   }
 
@@ -1110,12 +1154,16 @@ static py::tuple halos_binding(
   // largest output, [z,M,k], fits its integer types before any
   // allocation.
   input_count_3pcf({z.size(), mass_count, k.size()});
+  if (const char* error = covariance_variance_error_3pcf(model,
+        &arguments.input, static_cast<int>(z.size()), z.data())) {
+    fail_interactive("{}: {}", fname, error);
+  }
 
   // The first four outputs share the [z,M] grid: sigma2 (the mass
   // variance), dndm (the halo abundance), bias and concentration.
   // The fifth is the NFW Fourier profile u on [z,M,k].
   std::vector<py::array_t<double>> result;
-  for (int index=0; 4 > index; index++) {
+  for (int index=0; index < 4; index++) {
     result.emplace_back(std::vector<py::ssize_t>{z.size(), mass_count});
   }
   result.emplace_back(std::vector<py::ssize_t>{z.size(), mass_count, k.size()});
@@ -1168,7 +1216,7 @@ static py::tuple halos_binding(
     }
   }
 
-  for (const auto& array : result) {
+  for (const py::array_t<double>& array : result) {
     covariance_finite(array);
   }
 
@@ -1210,9 +1258,9 @@ static py::array_t<double> shape_noise_3pcf(
 )
 {
   const py::array_t<double, py::array::c_style> n =
-      input_array_3pcf<double>(density, 1, true);
+      input_array_3pcf(density, 1, true);
   const py::array_t<double, py::array::c_style> sigma =
-      input_array_3pcf<double>(dispersion, 1, true);
+      input_array_3pcf(dispersion, 1, true);
   if (n.size() < 1 || sigma.size() != n.size()) {
     throw py::value_error("Shape-noise arrays must have matching source bins.");
   }
@@ -1312,9 +1360,9 @@ static py::dict covariance_inputs_3pcf(
     throw py::type_error("Covariance bins must be integer arrays");
   }
   const py::array_t<int, py::array::c_style> indices =
-      input_array_3pcf<int>(original_bins, 2, true);
+      input_int_array_3pcf(original_bins, 2, true);
   const py::array_t<double, py::array::c_style> radii =
-      input_array_3pcf<double>(angles, 2, true);
+      input_array_3pcf(angles, 2, true);
   if (indices.shape(0) != nrow || 3 != indices.shape(1)
       || radii.shape(0) != nrow || 3 != radii.shape(1) || 0 == nrow) {
     throw py::value_error("Covariance rows need [row,3] bins and angles.");
@@ -1334,25 +1382,28 @@ static py::dict covariance_inputs_3pcf(
 
   // Grid i stores its nodes under names[i] and its weights under
   // weights[i]; the two lists share one order.
-  const char* names[] = {"ell", "phi", "radius", "k", "mass", "window_ell"};
-  const char* weights[] = {"dell", "dphi", "dr", "dk", "dmass", "window_dell"};
+  constexpr std::array<std::string_view, 6> names = {
+    "ell", "phi", "radius", "k", "mass", "window_ell"};
+  constexpr std::array<std::string_view, 6> weights = {
+    "dell", "dphi", "dr", "dk", "dmass", "window_dell"};
   for (int i=0; i<6; i++) {
     const std::string stage = 5 == i ? "covariance_window_boost" :
-      std::string("covariance_")+names[i]+"_boost";
-    if (!grids.contains(names[i])) {
+      std::string("covariance_")+std::string(names[i])+"_boost";
+    const py::str name{std::string(names[i])};
+    if (!grids.contains(name)) {
       throw py::value_error(std::string("Missing covariance quadrature: ") +
-                            names[i]);
+                            std::string(names[i]));
     }
 
     const py::dict settings = accuracy_quadrature_3pcf(controls,
-      py::cast<py::dict>(grids[names[i]]), stage);
+      py::cast<py::dict>(grids[name]), stage);
     const py::tuple rule = quadrature_3pcf(
         py::cast<double>(settings["lower"]),
         py::cast<double>(settings["upper"]), py::cast<int>(settings["count"]),
         settings.contains("logarithmic") &&
             py::cast<bool>(settings["logarithmic"]));
-    result[names[i]] = rule[0];
-    result[weights[i]] = rule[1];
+    result[name] = rule[0];
+    result[py::str(std::string(weights[i]))] = rule[1];
   }
 
   // --- 3. PROFILE GRID REFINEMENT ---
@@ -1367,8 +1418,8 @@ static py::dict covariance_inputs_3pcf(
   if (!grids.contains("profile_radius")) {
     throw py::value_error("Missing covariance profile_radius grid.");
   }
-  const auto profile =
-      input_array_3pcf<double>(grids["profile_radius"], 1, true);
+  const py::array_t<double, py::array::c_style> profile =
+      input_array_3pcf(grids["profile_radius"], 1, true);
   covariance_finite(profile);
   if (profile.size() < 2 || 0.0 != profile.data()[0]) {
     throw py::value_error("Profile radius needs increasing nodes from zero.");
@@ -1432,7 +1483,8 @@ static py::dict covariance_inputs_3pcf(
   // The row tables record each row's observable code (1 = Map3,
   // 2 = xi+, 3 = xi-, the codes of covariance_3pcf.h) and the field
   // labels of its legs.
-  const auto noise_array = input_array_3pcf<double>(
+  const py::array_t<double, py::array::c_style> noise_array =
+    input_array_3pcf(
       noise, 2, true);
   covariance_finite(noise_array);
   result["noise"] = noise_array;
@@ -1443,13 +1495,13 @@ static py::dict covariance_inputs_3pcf(
   py::array_t<int> row_fields({nrow, 3}), row_kind(nrow);
   std::fill_n(row_fields.mutable_data(), row_fields.size(), 0);
   for (int row=0; row<nrow; row++) {
-    const bool aperture = kind[row] == "map3";
-    if (!aperture && kind[row] != "xip" && kind[row] != "xim") {
+    const bool aperture = "map3" == kind[row];
+    if (!aperture && "xip" != kind[row] && "xim" != kind[row]) {
       throw py::value_error("Unsupported covariance row kind.");
     }
     int code = 1;  // Map3
     if (!aperture) {
-      code = kind[row] == "xip" ? 2 : 3;
+      code = "xip" == kind[row] ? 2 : 3;
     }
     row_kind.mutable_data()[row] = code;
 
@@ -1469,8 +1521,9 @@ static py::dict covariance_inputs_3pcf(
       // std::find returns fields.end() when the pair is absent; the
       // offset found-fields.begin() is then the index push_back gives it.
       const std::pair<int,double> field(source, radius);
-      const auto found = std::find(fields.begin(), fields.end(), field);
-      const auto field_index = found-fields.begin();
+      const std::vector<std::pair<int, double>>::iterator found =
+        std::find(fields.begin(), fields.end(), field);
+      const size_t field_index = static_cast<size_t>(found-fields.begin());
       row_fields.mutable_data()[static_cast<size_t>(row)*3+leg] = field_index;
       if (found == fields.end()) {
         fields.push_back(field);
@@ -1515,7 +1568,7 @@ static py::dict covariance_inputs_3pcf(
   if (physical.contains("noise_mode") &&
       1 == py::cast<int>(physical["noise_mode"])) {
     if (!py::isinstance<py::str>(pair_weight) ||
-        py::cast<std::string>(pair_weight) != "uniform_area" ||
+        "uniform_area" != py::cast<std::string>(pair_weight) ||
         !physical.contains("large_area") ||
         1 != py::cast<int>(physical["large_area"])) {
       throw py::value_error(
@@ -1526,7 +1579,7 @@ static py::dict covariance_inputs_3pcf(
     py::array_t<double> edges({nrow,2});
     std::fill_n(edges.mutable_data(), edges.size(), 0.0);
     for (int row=0; row<nrow; row++) {
-      if (kind[row] != "map3") {
+      if ("map3" != kind[row]) {
         const size_t first = static_cast<size_t>(row)*3;
         edges.mutable_data()[static_cast<size_t>(2)*row] = radii.data()[first];
         edges.mutable_data()[static_cast<size_t>(2)*row+1] =
@@ -1568,7 +1621,7 @@ static py::dict covariance_inputs_3pcf(
 //   compute functions appear in the notebook submodule, and also in the
 //   production submodule when include_production is true
 // ---------------------------------------------------------------------------
-static void bind_threepcf_covariance_impl(py::module_& module, const bool include_production)
+static void bind_covariance_builders_3pcf(py::module_& module)
 {
   module.def("shape_noise", &shape_noise_3pcf,
     py::arg("number_density"), py::arg("sigma_component"),
@@ -1584,45 +1637,44 @@ static void bind_threepcf_covariance_impl(py::module_& module, const bool includ
     "Resolve the angular, mass and distance quadratures for the requested "
     "xi and aperture rows. Angles are in radians and area is in sr."
       COSMOLIKE_PIP_TEAM_GUARD);
-  py::module_ production;
-  py::module_ notebook = module.attr("notebook").cast<py::module_>();
+}
 
-  if (include_production) {
-    production = module.attr("production").cast<py::module_>();
-    production.def("filtered_pair", &filtered_pair_production_3pcf,
-        "Filtered pair correlations K[field, field, r] from the "
-        "caller's angular spectra: K_ij(r) = integral dell ell/(2 pi) "
-        "U_i U_j P_ij J0(ell r), with J0 the cylindrical Bessel function "
-        "of the first kind and order zero. ell_weights holds the d ell "
-        "quadrature; C inserts ell J0(ell r)/(2 pi).",
-        py::arg("ell").noconvert(), py::arg("ell_weights").noconvert(),
-        py::arg("r").noconvert(), py::arg("filters").noconvert(),
-        py::arg("power").noconvert());
+// Register production kernels that borrow their input arrays.
+static void bind_covariance_production_3pcf(py::module_& production)
+{
+  production.def("filtered_pair", &filtered_pair_production_3pcf,
+      "Filtered pair correlations K[field, field, r] from the "
+      "caller's angular spectra: K_ij(r) = integral dell ell/(2 pi) "
+      "U_i U_j P_ij J0(ell r), with J0 the cylindrical Bessel function "
+      "of the first kind and order zero. ell_weights holds the d ell "
+      "quadrature; C inserts ell J0(ell r)/(2 pi).",
+      py::arg("ell").noconvert(), py::arg("ell_weights").noconvert(),
+      py::arg("r").noconvert(), py::arg("filters").noconvert(),
+      py::arg("power").noconvert());
 
-    production.def("connected_gram", &connected_gram_production_3pcf,
-        "Connected covariance from responses on common nodes: "
-        "out[row, column] = sum_node weights * responses[row] * "
-        "responses[column]. The nonnegative weights carry the entire "
-        "physical measure; the kernel adds no factor of its own.",
-        py::arg("responses").noconvert(), py::arg("weights").noconvert());
+  production.def("connected_gram", &connected_gram_production_3pcf,
+      "Connected covariance from responses on common nodes: "
+      "out[row, column] = sum_node weights * responses[row] * "
+      "responses[column]. The nonnegative weights carry the entire "
+      "physical measure; the kernel adds no factor of its own.",
+      py::arg("responses").noconvert(), py::arg("weights").noconvert());
 
-    production.def("gaussian_aperture_covariance",
-        &gaussian_covariance_production_3pcf,
-        "Gaussian covariance of raw cubic aperture fields, keeping all "
-        "fifteen Wick pairings: the splittings of a Gaussian six-field "
-        "expectation into products of pairs. radial_weights carries the "
-        "radial area and window measure. pair and pair_zero must be "
-        "symmetric to 64 machine epsilons. The kernel subtracts no "
-        "distinct-galaxy catalogue exclusions.",
-        py::arg("triplets").noconvert(), py::arg("pair").noconvert(),
-        py::arg("pair_zero").noconvert(),
-        py::arg("radial_weights").noconvert());
-  }
+  production.def("gaussian_aperture_covariance",
+      &gaussian_covariance_production_3pcf,
+      "Gaussian covariance of raw cubic aperture fields, keeping all "
+      "fifteen Wick pairings: the splittings of a Gaussian six-field "
+      "expectation into products of pairs. radial_weights carries the "
+      "radial area and window measure. pair and pair_zero must be "
+      "symmetric to 64 machine epsilons. The kernel subtracts no "
+      "distinct-galaxy catalogue exclusions.",
+      py::arg("triplets").noconvert(), py::arg("pair").noconvert(),
+      py::arg("pair_zero").noconvert(),
+      py::arg("radial_weights").noconvert());
+}
 
-  // The notebook twins copy each input into Armadillo storage
-  // (notebook_input_3pcf), run the wrapper of covariance_wrapper.cpp
-  // and hand the Armadillo result to NumPy through CARMA. Each twin is a
-  // lambda, an unnamed function that def stores as the Python callable.
+// Register notebook kernels that copy their input arrays.
+static void bind_covariance_notebook_kernels_3pcf(py::module_& notebook)
+{
   notebook.def("filtered_pair", [](
       const py::object& ell, // [nell], angular multipoles
       const py::object& ell_weights, // [nell], d ell quadrature
@@ -1631,15 +1683,15 @@ static void bind_threepcf_covariance_impl(py::module_& module, const bool includ
       const py::object& power // [field,field,nell], angular power
     ) {
     const arma::Col<double> ell_input =
-        notebook_input_3pcf<arma::Col<double>>(ell, 1);
+        notebook_column_3pcf(ell);
     const arma::Col<double> weight_input =
-        notebook_input_3pcf<arma::Col<double>>(ell_weights, 1);
+        notebook_column_3pcf(ell_weights);
     const arma::Col<double> radius_input =
-        notebook_input_3pcf<arma::Col<double>>(radius, 1);
+        notebook_column_3pcf(radius);
     const arma::Mat<double> filters_input =
-        notebook_input_3pcf<arma::Mat<double>>(filters, 2);
+        notebook_matrix_3pcf(filters);
     const arma::Cube<double> power_input =
-        notebook_input_3pcf<arma::Cube<double>>(power, 3);
+        notebook_cube_3pcf(power);
 
     return carma::cube_to_arr(filtered_pair_cpp_3pcf(ell_input,
         weight_input, radius_input, filters_input, power_input));
@@ -1656,9 +1708,9 @@ static void bind_threepcf_covariance_impl(py::module_& module, const bool includ
       const py::object& weights // [node], nonnegative measure
     ) {
     const arma::Mat<double> response_input =
-        notebook_input_3pcf<arma::Mat<double>>(responses, 2);
+        notebook_matrix_3pcf(responses);
     const arma::Col<double> weight_input =
-        notebook_input_3pcf<arma::Col<double>>(weights, 1);
+        notebook_column_3pcf(weights);
 
     return carma::mat_to_arr(
         connected_gram_cpp_3pcf(response_input, weight_input));
@@ -1675,13 +1727,13 @@ static void bind_threepcf_covariance_impl(py::module_& module, const bool includ
       const py::object& radial_weights // [nr], radial window measure
     ) {
     const arma::Mat<int> triplet_input =
-        notebook_input_3pcf<arma::Mat<int>>(triplets, 2);
+        notebook_int_matrix_3pcf(triplets);
     const arma::Cube<double> pair_input =
-        notebook_input_3pcf<arma::Cube<double>>(pair, 3);
+        notebook_cube_3pcf(pair);
     const arma::Mat<double> zero_input =
-        notebook_input_3pcf<arma::Mat<double>>(pair_zero, 2);
+        notebook_matrix_3pcf(pair_zero);
     const arma::Col<double> weight_input =
-        notebook_input_3pcf<arma::Col<double>>(radial_weights, 1);
+        notebook_column_3pcf(radial_weights);
 
     return carma::mat_to_arr(gaussian_aperture_covariance_cpp_3pcf(
         triplet_input, pair_input, zero_input, weight_input));
@@ -1694,57 +1746,77 @@ static void bind_threepcf_covariance_impl(py::module_& module, const bool includ
       py::arg("radial_weights")
       COSMOLIKE_PIP_TEAM_GUARD);
 
-  // One pass per input convention: false registers into production
-  // (borrowing), true into notebook (copying).
-  for (const bool copying : {false, true}) {
-    if (!copying && !include_production) {
-      continue;
-    }
-    py::module_ target = copying ? notebook : production;
-    // [copying] captures the flag by value: each lambda keeps the value
-    // it had in its own pass of the loop.
-    target.def("physical_covariance",
-      [copying](
-        py::handle model, // immutable physical model retained for this call
-        const py::dict& inputs  // covariance grids, row definitions and physical settings
-      ) {
-        return physical_covariance_binding(model, inputs, copying);
-      }, py::arg("model"), py::arg("inputs"),
-      "Inputs use area in sr, field_radius in rad, k in h/Mpc and "
-      "mass in Msun/h. Return the mean[nrow] and terms[6,nrow,nrow] of "
-      "the gravitational map products. The six terms are, in order: "
-      "Gaussian, bispectrum-squared (BB), power times one-halo "
-      "trispectrum, power times bispectrum, connected one-halo, and the "
-      "selected halo-abundance response."
-        COSMOLIKE_PIP_TEAM_GUARD);
-
-    target.def("halo_tables",
-      [copying](
-        py::handle model, // immutable physical model retained for this call
-        const py::dict& inputs,  // covariance grids, row definitions and physical settings
-        py::handle z, // redshift nodes of the returned halo tables
-        py::handle k_profile // profile wavenumbers in h/Mpc
-      ) {
-        return halos_binding(model, inputs, z, k_profile, copying);
-      }, COSMOLIKE_PIP_KW_ONLY
-      py::arg("model"), py::arg("inputs"), py::arg("z"),
-      py::arg("k_profile"),
-      "Halo tables on the (z, M) grid, M in Msun/h: sigma2 is the mass "
-      "variance sigma^2(M,z), dndm the halo abundance dn/dM in "
-      "(Mpc/h)^-3 (Msun/h)^-1, bias the linear halo bias, and "
-      "concentration the Duffy et al. c(M,z), each with shape [z,M]; the "
-      "fifth output is the normalized NFW Fourier profile u(k|M,z) with "
-      "shape [z,M,k], k_profile in h/Mpc. All except dndm are "
-      "dimensionless."
-        COSMOLIKE_PIP_TEAM_GUARD);
-  }
 }
 
+// Register physical covariance and halo tables for one input convention.
+static void bind_covariance_physical_3pcf(
+  py::module_& target, // production or notebook submodule
+  bool copying // whether this convention owns copied inputs
+)
+{
+  target.def("physical_covariance",
+    [copying](
+      py::handle model, // immutable physical model retained for this call
+      const py::dict& inputs // grids, rows and physical settings
+    ) {
+      return physical_covariance_binding(model, inputs, copying);
+    }, py::arg("model"), py::arg("inputs"),
+    "Inputs use area in sr, field_radius in rad, k in h/Mpc and "
+    "mass in Msun/h. Return the mean[nrow] and terms[6,nrow,nrow] of "
+    "the gravitational map products. The six terms are, in order: "
+    "Gaussian, bispectrum-squared (BB), power times one-halo "
+    "trispectrum, power times bispectrum, connected one-halo, and the "
+    "selected halo-abundance response."
+      COSMOLIKE_PIP_TEAM_GUARD);
+
+  target.def("halo_tables",
+    [copying](
+      py::handle model, // immutable physical model retained for this call
+      const py::dict& inputs, // grids, rows and physical settings
+      py::handle z, // redshift nodes of the returned halo tables
+      py::handle k_profile // profile wavenumbers in h/Mpc
+    ) {
+      return halos_binding(model, inputs, z, k_profile, copying);
+    }, COSMOLIKE_PIP_KW_ONLY
+    py::arg("model"), py::arg("inputs"), py::arg("z"),
+    py::arg("k_profile"),
+    "Halo tables on the (z, M) grid, M in Msun/h: sigma2 is the mass "
+    "variance sigma^2(M,z), dndm the halo abundance dn/dM in "
+    "(Mpc/h)^-3 (Msun/h)^-1, bias the linear halo bias, and "
+    "concentration the Duffy et al. c(M,z), each with shape [z,M]; the "
+    "fifth output is the normalized NFW Fourier profile u(k|M,z) with "
+    "shape [z,M,k], k_profile in h/Mpc. All except dndm are "
+    "dimensionless."
+      COSMOLIKE_PIP_TEAM_GUARD);
+}
+
+// Install common builders, followed by the requested adapters.
+static void bind_threepcf_covariance_impl(
+  py::module_& module, // extension module receiving the bindings
+  const bool include_production // include the borrowing adapter
+)
+{
+  bind_covariance_builders_3pcf(module);
+  py::module_ production;
+  py::module_ notebook = module.attr("notebook").cast<py::module_>();
+  if (include_production) {
+    production = module.attr("production").cast<py::module_>();
+    bind_covariance_production_3pcf(production);
+  }
+  bind_covariance_notebook_kernels_3pcf(notebook);
+  if (include_production) {
+    bind_covariance_physical_3pcf(production, false);
+  }
+  bind_covariance_physical_3pcf(notebook, true);
+}
+
+// Register both production and notebook bindings.
 void bind_threepcf_covariance(py::module_& module)
 {
   bind_threepcf_covariance_impl(module, true);
 }
 
+// Register notebook bindings alone for standalone pip.
 void bind_threepcf_covariance_notebook(py::module_& module)
 {
   bind_threepcf_covariance_impl(module, false);

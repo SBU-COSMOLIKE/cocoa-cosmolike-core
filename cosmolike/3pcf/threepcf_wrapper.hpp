@@ -2,6 +2,7 @@
 #define COSMOLIKE_THREEPCF_WRAPPER_HPP
 
 #include "../interactive_failure.hpp"
+#include <string_view>
 #include <climits>
 #include <cstdlib>
 #include <spdlog/spdlog.h>
@@ -17,12 +18,13 @@ void bind_threepcf_notebook(pybind11::module_& module);
 // length of zero, or above the int range, is refused (fail_interactive).
 inline int count_3pcf(
     const arma::uword count, // axis length passed to a C int argument
-    const char* name // axis description for the error message
+    const std::string_view name // axis description for the error message
   )
 {
+  static constexpr std::string_view fname = "count_3pcf";
   if (1 > count
       || INT_MAX < count) {
-    fail_interactive("3pcf notebook: invalid {} count", name);
+    fail_interactive("{}: 3pcf notebook: invalid {} count", fname, name);
   }
 
   return static_cast<int>(count);
@@ -33,12 +35,26 @@ inline int count_3pcf(
 // matrix row together, so a [2,3] matrix maps entry (1,2) to flat
 // offset 1*3+2 = 5. The returned column owns a contiguous copy; the C
 // kernel never sees the caller's array or Armadillo's own layout.
-template <typename Element>
-arma::Col<Element> pack_matrix_3pcf(
-    const arma::Mat<Element>& input // matrix with physical axes unchanged
+inline arma::Col<double> pack_matrix_3pcf(
+    const arma::Mat<double>& input // matrix with physical axes unchanged
   )
 {
-  arma::Col<Element> packed(input.n_elem);
+  arma::Col<double> packed(input.n_elem);
+
+  for (arma::uword row=0; row<input.n_rows; row++) {
+    for (arma::uword column=0; column<input.n_cols; column++) {
+      packed[row*input.n_cols+column] = input(row, column);
+    }
+  }
+
+  return packed;
+}
+
+inline arma::Col<int> pack_matrix_3pcf(
+    const arma::Mat<int>& input // integer matrix with physical axes unchanged
+  )
+{
+  arma::Col<int> packed(input.n_elem);
 
   for (arma::uword row=0; row<input.n_rows; row++) {
     for (arma::uword column=0; column<input.n_cols; column++) {

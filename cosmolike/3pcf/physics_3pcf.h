@@ -231,7 +231,21 @@ int physics_matches_logb_3pcf(
 physics_model_3pcf* physics_create_3pcf(
   const physics_input_3pcf* input
 );
+const char* physics_try_create_3pcf(
+  const physics_input_3pcf* input,
+  physics_model_3pcf** out
+);
 void physics_destroy_3pcf(physics_model_3pcf* model);
+
+const char* physics_triangle_error_3pcf(double a, double b, double c);
+const char* physics_point_domain_error_3pcf(
+  const physics_model_3pcf* model, int table_kind, double z,
+  double k1, double k2, double k3
+);
+const char* physics_los_domain_error_3pcf(
+  const physics_model_3pcf* model, int mode, int nell, const double* ell,
+  int nmu, int component, double feedback_amplitude
+);
 // Largest tabulated redshift: valid queries lie in [0, zmax].
 double physics_model_zmax_3pcf(const physics_model_3pcf* model);
 void physics_default_ia_3pcf(physics_ia_3pcf* parameters);

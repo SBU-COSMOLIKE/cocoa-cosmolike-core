@@ -42,6 +42,7 @@ aperture_weights_result_3pcf aperture_weights_cpp_3pcf(
     const arma::Mat<double>& filters // [nfilter,3], radii in radians
   )
 {
+  static constexpr std::string_view fname = "aperture_weights_cpp_3pcf";
   const int nd2 = count_3pcf(d2.n_elem, "d2");
   const int nd3 = count_3pcf(d3.n_elem, "d3");
   const int nphi = count_3pcf(phi.n_elem, "phi");
@@ -49,13 +50,15 @@ aperture_weights_result_3pcf aperture_weights_cpp_3pcf(
 
   // Validation: three radii per filter and finite entries.
   if (!(3 == filters.n_cols)) {
-    fail_interactive("3pcf notebook: filters must have three columns");
+    fail_interactive("{}: 3pcf notebook: filters must have three "
+      "columns", fname);
   }
   if (!(d2.is_finite()
         && d3.is_finite()
         && phi.is_finite()
         && filters.is_finite())) {
-    fail_interactive("3pcf notebook: aperture inputs must be finite");
+    fail_interactive("{}: 3pcf notebook: aperture inputs must be "
+      "finite", fname);
   }
 
   // Physical domain: positive bin widths, side lengths and radii, and
@@ -64,27 +67,31 @@ aperture_weights_result_3pcf aperture_weights_cpp_3pcf(
         && 0.0 < dlnd
         && std::isfinite(dphi)
         && 0.0 < dphi)) {
-    fail_interactive("3pcf notebook: bin widths must be positive");
+    fail_interactive("{}: 3pcf notebook: bin widths must be positive", fname);
   }
   if (!(0.0 < d2.min()
         && 0.0 < d3.min()
         && 0.0 < filters.min())) {
-    fail_interactive("3pcf notebook: side lengths and radii must be positive");
+    fail_interactive("{}: 3pcf notebook: side lengths and radii must "
+      "be positive", fname);
   }
   if (!(0.0 < phi.min()
         && M_PI > phi.max())) {
-    fail_interactive("3pcf notebook: phi must lie strictly between zero and "
-      "pi");
+    fail_interactive("{}: 3pcf notebook: phi must lie strictly "
+      "between zero and "
+      "pi", fname);
   }
 
   // The C kernel counts triangles in an int, so nd2*nd3*nphi must not
   // exceed INT_MAX. Each test divides INT_MAX instead of multiplying,
   // so the check itself cannot overflow.
   if (!(nd2 <= INT_MAX/nd3)) {
-    fail_interactive("3pcf notebook: triangle count exceeds C int range");
+    fail_interactive("{}: 3pcf notebook: triangle count exceeds "
+      "C int range", fname);
   }
   if (!(nd2*nd3 <= INT_MAX/nphi)) {
-    fail_interactive("3pcf notebook: triangle count exceeds C int range");
+    fail_interactive("{}: 3pcf notebook: triangle count exceeds "
+      "C int range", fname);
   }
 
   const int ntriangle = nd2*nd3*nphi;
@@ -103,7 +110,8 @@ aperture_weights_result_3pcf aperture_weights_cpp_3pcf(
 
   if (!(weights_real.is_finite()
         && weights_imag.is_finite())) {
-    fail_interactive("3pcf notebook: aperture weights are not finite");
+    fail_interactive("{}: 3pcf notebook: aperture weights are not "
+      "finite", fname);
   }
 
   aperture_weights_result_3pcf result;
@@ -126,6 +134,7 @@ arma::Mat<double> aperture_apply_cpp_3pcf(
     const arma::Cube<double>& gamma_imag // matching imaginary components
   )
 {
+  static constexpr std::string_view fname = "aperture_apply_cpp_3pcf";
   const int nfilter = count_3pcf(weights_real.n_rows, "filter");
   const int ntriangle = count_3pcf(weights_real.n_slices, "triangle");
   const int nsample = count_3pcf(gamma_real.n_rows, "sample");
@@ -134,21 +143,21 @@ arma::Mat<double> aperture_apply_cpp_3pcf(
   // shapes on a common triangle axis, and finite entries.
   if (!(4 == weights_real.n_cols
         && 4 == gamma_real.n_cols)) {
-    fail_interactive("3pcf notebook: aperture cubes must have four natural "
-      "components");
+    fail_interactive("{}: 3pcf notebook: aperture cubes must have four natural "
+      "components", fname);
   }
   if (!(arma::size(weights_real) == arma::size(weights_imag)
         && arma::size(gamma_real) == arma::size(gamma_imag)
         && gamma_real.n_slices == weights_real.n_slices)) {
-    fail_interactive("3pcf notebook: real/imaginary cube shapes and "
-      "triangle counts must agree");
+    fail_interactive("{}: 3pcf notebook: real/imaginary cube shapes and "
+      "triangle counts must agree", fname);
   }
 
   if (!(weights_real.is_finite()
         && weights_imag.is_finite()
         && gamma_real.is_finite()
         && gamma_imag.is_finite())) {
-    fail_interactive("3pcf notebook: aperture cubes must be finite");
+    fail_interactive("{}: 3pcf notebook: aperture cubes must be finite", fname);
   }
 
   const arma::Col<double> packed_wr = pack_cube_3pcf(weights_real);
@@ -165,7 +174,7 @@ arma::Mat<double> aperture_apply_cpp_3pcf(
       output.memptr());
 
   if (!(output.is_finite())) {
-    fail_interactive("3pcf notebook: aperture result is not finite");
+    fail_interactive("{}: 3pcf notebook: aperture result is not finite", fname);
   }
 
   return unpack_matrix_3pcf(output, nsample, nfilter);

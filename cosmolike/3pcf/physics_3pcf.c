@@ -13,8 +13,16 @@
 #if defined(SIMDE_X86_AVX2_NATIVE)
 #include "cosmolike/exp4.h"
 #endif
+
 #include "cosmolike/structs.h"
 #include "log.c/src/log.h"
+__attribute__((visibility("hidden")))
+const char* physics_log_table_domain_error_internal_3pcf(
+  const baseline_3pcf*, const feedback_3pcf*, int, double,
+  double, double, double);
+__attribute__((visibility("hidden")))
+int physics_log_table_needs_check_internal_3pcf(
+  const baseline_3pcf*, const feedback_3pcf*, int);
 #ifdef _OPENMP
 #include <omp.h>
 #else
@@ -856,7 +864,7 @@ static double trapezoid(
 // term alone; field_kernel_physics multiplies it onto the combined
 // kernel. Dividing the shape kernel by chi (1 + z) here lets both
 // terms share that later factor without changing the alignment part.
-static void prepare_radial(physics_model_3pcf* model)
+static const char* prepare_radial(physics_model_3pcf* model)
 {
   const int nz = model->nsource;
   const int nlos = model->nlos;
@@ -941,6 +949,7 @@ static void prepare_radial(physics_model_3pcf* model)
 
   double* integrand = calloc1d(nz);
   double* source_shape = calloc1d(nz);
+  const char* error = NULL;
 
   // Lensing prefactor (3/2) Omega_m (H0/c)^2 of the Poisson equation.
   // cosmology.coverH0 = c/H0 in Mpc/h (structs.c), the speed of light of
@@ -963,8 +972,8 @@ static void prepare_radial(physics_model_3pcf* model)
     // out of every average below.
     const double redshift_norm = trapezoid(source_z, density, nz);
     if (!(redshift_norm > 0.0)) {
-      log_fatal("physics_3pcf: empty source distribution");
-      exit(1);
+      error = "physics_3pcf: empty source distribution";
+      goto radial_cleanup;
     }
 
     for (int node=0; node<nkernel; node++) {
@@ -994,8 +1003,8 @@ static void prepare_radial(physics_model_3pcf* model)
     const double nla_norm = trapezoid(model->kernel_chi,
       nla_shape, nkernel);
     if (!(nla_norm > 0.0)) {
-      log_fatal("physics_3pcf: empty sampled NLA source kernel");
-      exit(1);
+      error = "physics_3pcf: empty sampled NLA source kernel";
+      goto radial_cleanup;
     }
     for (int node=0; node<nkernel; node++) {
       nla_shape[node] /= nla_norm*model->kernel_chi[node]
@@ -1012,8 +1021,8 @@ static void prepare_radial(physics_model_3pcf* model)
 
     const double shape_norm = trapezoid(source_chi, integrand, nz);
     if (!(shape_norm > 0.0)) {
-      log_fatal("physics_3pcf: empty shape source kernel");
-      exit(1);
+      error = "physics_3pcf: empty shape source kernel";
+      goto radial_cleanup;
     }
 
     for (int source=0; source<nz; source++) {
@@ -1051,8 +1060,10 @@ static void prepare_radial(physics_model_3pcf* model)
     destroy_spline(&shape_spline);
   }
 
+radial_cleanup:
   free(integrand);
   free(source_shape);
+  return error;
 }
 
 
@@ -1063,8 +1074,13 @@ static void prepare_radial(physics_model_3pcf* model)
 // Prepare radial kernels on cubic tables, then install the dense linear
 // production readers and refresh the power rows and kernel growth samples.
 // Every worker subsequently reads immutable storage owned by this model.
-physics_model_3pcf* physics_create_3pcf(const physics_input_3pcf* input)
+const char* physics_try_create_3pcf(const physics_input_3pcf* input,
+  physics_model_3pcf** out)
 {
+  if (!out) {
+    return "physics_3pcf: missing model output";
+  }
+  *out = NULL;
   if (!(NULL != input)) {
     log_fatal("physics_3pcf: missing model input");
     exit(1);
@@ -1207,6 +1223,7 @@ physics_model_3pcf* physics_create_3pcf(const physics_input_3pcf* input)
   const int nz = model->nz;
   double* logk = calloc1d(nk);
   double* logpower = calloc1d(nk);
+  const char* creation_error = NULL;
   for (int index=0; index<nk; index++) {
     if (!(isfinite(input->p_linear0[index])
           && input->p_linear0[index] > 0.0)) {
@@ -1336,9 +1353,8 @@ physics_model_3pcf* physics_create_3pcf(const physics_input_3pcf* input)
     }
     increasing_physics(axis, count, 0);
     if (0.0 != axis[0] || model->zmax > axis[count - 1]) {
-      log_fatal(
-        "physics_3pcf: Omega_m(z) must cover [0,zmax]");
-      exit(1);
+      creation_error = "physics_3pcf: Omega_m(z) must cover [0,zmax]";
+      goto creation_cleanup;
     }
     physics_axis segments;
     segments.count = detect_uniform_segments(axis, count, 1.0e-9,
@@ -1356,7 +1372,10 @@ physics_model_3pcf* physics_create_3pcf(const physics_input_3pcf* input)
       ? make_reference_spline(axis, input->omega_m_z, count)
       : make_natural_spline(axis, input->omega_m_z, count);
   }
-  prepare_radial(model);
+  creation_error = prepare_radial(model);
+  if (creation_error) {
+    goto creation_cleanup;
+  }
   prepare_uniform_readers(model);
 
   // The per-LOS power rows and the kernel growth samples must
@@ -1385,6 +1404,24 @@ physics_model_3pcf* physics_create_3pcf(const physics_input_3pcf* input)
   free(logk);
   free(logpower);
 
+  *out = model;
+  return NULL;
+
+creation_cleanup:
+  free(logk);
+  free(logpower);
+  physics_destroy_3pcf(model);
+  return creation_error;
+}
+
+physics_model_3pcf* physics_create_3pcf(const physics_input_3pcf* input)
+{
+  physics_model_3pcf* model = NULL;
+  const char* error = physics_try_create_3pcf(input, &model);
+  if (error) {
+    log_fatal("%s", error);
+    exit(1);
+  }
   return model;
 }
 
@@ -1412,6 +1449,95 @@ double physics_model_zmax_3pcf(const physics_model_3pcf* model)
   return model ? model->zmax : -1.0;
 }
 
+const char* physics_point_domain_error_3pcf(
+  const physics_model_3pcf* model, const int table_kind,
+  const double z, const double k1, const double k2, const double k3)
+{
+  if (!model) {
+    return "physics_3pcf: missing model for logarithmic table query";
+  }
+  return physics_log_table_domain_error_internal_3pcf(model->baseline,
+    model->feedback, table_kind, z, k1, k2, k3);
+}
+
+const char* physics_los_domain_error_3pcf(
+  const physics_model_3pcf* model, const int mode, const int nell,
+  const double* ell, const int nmu, const int component,
+  const double feedback_amplitude)
+{
+  if (!model || !ell || nell <= 0 || mode < 0 || mode > 2
+      || (mode == 0 && nell != 3) || (mode == 2 && nmu < 2)
+      || component < 0 || component > 2) {
+    return "physics_3pcf: invalid line-of-sight domain query";
+  }
+  const int baseline = mode != 1 && component != 2
+    && physics_log_table_needs_check_internal_3pcf(model->baseline,
+      model->feedback, 0);
+  const int feedback_kind = mode == 1 ? 2 : 1;
+  const int feedback = feedback_amplitude != 0.0
+    && (mode == 1 || component != 2)
+    && physics_log_table_needs_check_internal_3pcf(model->baseline,
+      model->feedback, feedback_kind);
+  if (!baseline && !feedback) {
+    return NULL;
+  }
+  if (mode == 1) {
+    for (int index=0; index<nell; index++) {
+      for (int node=0; node<model->nlos; node++) {
+        const char* error = physics_point_domain_error_3pcf(model, 2,
+          model->los_z[node], ell[index]/model->los_chi[node], 0.0, 0.0);
+        if (error) {
+          return error;
+        }
+      }
+    }
+    return NULL;
+  }
+
+  gsl_integration_glfixed_table* rule = mode == 2
+    ? malloc_gslint_glfixed(nmu) : NULL;
+  const size_t pairs = mode == 0 ? 1 : (size_t)nell*nell;
+  for (size_t pair=0; pair<pairs; pair++) {
+    const double first = mode == 0 ? ell[0] : ell[pair/nell];
+    const double second = mode == 0 ? ell[1] : ell[pair%nell];
+    const int angles = mode == 0 ? 1 : nmu;
+    for (int angle=0; angle<angles; angle++) {
+      double third = mode == 0 ? ell[2] : 0.0;
+      if (mode == 2) {
+        double mu, weight;
+        gsl_integration_glfixed_point(-1.0, 1.0, angle,
+          &mu, &weight, rule);
+        const double difference = first - second;
+        third = sqrt(difference*difference
+          + 2.0*first*second*(1.0 - mu));
+      }
+      for (int node=0; node<model->nlos; node++) {
+        const double distance = model->los_chi[node];
+        const double z = model->los_z[node];
+        const double k1 = first/distance;
+        const double k2 = second/distance;
+        const double k3 = third/distance;
+        const char* error = baseline
+          ? physics_point_domain_error_3pcf(model, 0, z, k1, k2, k3) : NULL;
+        if (!error && feedback) {
+          error = physics_point_domain_error_3pcf(model, 1,
+            z, k1, k2, k3);
+        }
+        if (error) {
+          if (rule) {
+            gsl_integration_glfixed_table_free(rule);
+          }
+          return error;
+        }
+      }
+    }
+  }
+  if (rule) {
+    gsl_integration_glfixed_table_free(rule);
+  }
+  return NULL;
+}
+
 // physics_destroy_3pcf: free every owned table; a NULL model is a no-op.
 void physics_destroy_3pcf(physics_model_3pcf* model)
 {
@@ -1420,8 +1546,10 @@ void physics_destroy_3pcf(physics_model_3pcf* model)
   }
 
   destroy_spline(&model->linear);
-  for (int index=0; index<model->npower_z; index++) {
-    destroy_spline(model->nonlinear + index);
+  if (model->nonlinear) {
+    for (int index=0; index<model->npower_z; index++) {
+      destroy_spline(model->nonlinear + index);
+    }
   }
   free(model->nonlinear);
   free(model->power_z);
@@ -1963,17 +2091,23 @@ static double tree_sum_physics(
 // construction can overshoot a degenerate triangle by a few units in
 // the last place. A genuinely impossible triangle misses by far more
 // than the slack.
+const char* physics_triangle_error_3pcf(const double first,
+  const double second, const double third)
+{
+  const double largest = fmax(first, fmax(second, third));
+  const double sum = first + second + third;
+  return isfinite(sum) && first > 0.0 && second > 0.0
+      && third > 0.0 && 2.0*largest <= sum*(1.0 + 32.0*DBL_EPSILON)
+    ? NULL : "physics_3pcf: wavevector lengths do not form a finite triangle";
+}
+
 static void triangle_physics(
   const double first, // first wavevector length
   const double second, // second wavevector length
   const double third // third wavevector length
 )
 {
-  const double largest = fmax(first, fmax(second, third));
-  const double sum = first + second + third;
-
-  if (!(isfinite(sum) && first > 0.0 && second > 0.0
-        && third > 0.0 && 2.0*largest <= sum*(1.0 + 32.0*DBL_EPSILON))) {
+  if (physics_triangle_error_3pcf(first, second, third)) {
     log_fatal("physics_3pcf: wavevector lengths do not form a finite triangle");
     exit(1);
   }

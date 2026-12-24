@@ -4,6 +4,8 @@
 #include <carma.h>
 #include <armadillo>
 #include <memory>
+#include <span>
+#include <string_view>
 #include <vector>
 #include "physics_3pcf.h"
 #include "physics_grid_3pcf.h"
@@ -71,11 +73,16 @@ class physics_owner_3pcf {
   );
   const physics_model_3pcf* get() const;
 #ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
-  void validate_projection(const int* bins, size_t count,
-    const physics_ia_3pcf& parameters) const;
+  void validate_projection(
+      std::span<const int> bins,
+      const physics_ia_3pcf& parameters
+    ) const;
   void validate_feedback(double amplitude) const;
-  void validate_nla_power(const double* ell, size_t nell, const int* bins,
-    size_t count, const physics_ia_3pcf& parameters) const;
+  void validate_nla_power(
+      std::span<const double> ell,
+      std::span<const int> bins,
+      const physics_ia_3pcf& parameters
+    ) const;
 #endif
 
  private:
@@ -106,19 +113,14 @@ class physics_grid_owner_3pcf {
   // will destroy it. The public C interface exposes no reader for the
   // table's Legendre cutoff, so the caller passes lmax alongside.
   physics_grid_owner_3pcf(
-    // prepared C grid whose ownership is transferred here
-    physics_grid_3pcf* prepared,
-#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
-    const physics_grid_settings_3pcf& settings,
-    const physics_ia_3pcf& parameters
-#else
-    int lmax // largest retained Legendre degree L
-#endif
-  );
+      physics_grid_3pcf* prepared,
+      const physics_grid_settings_3pcf& settings,
+      const physics_ia_3pcf& parameters
+    );
   const physics_grid_3pcf* get() const;
   int lmax() const;
 #ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
-  void validate_multipole_support(const double* ell, size_t count) const;
+  void validate_multipole_support(std::span<const double> ell) const;
   void validate_triangle_support(double first, double second, double third,
     int component) const;
 #endif

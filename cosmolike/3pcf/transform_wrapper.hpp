@@ -2,16 +2,28 @@
 #define COSMOLIKE_TRANSFORM_WRAPPER_HPP
 #include <carma.h>
 #include <armadillo>
+#include <span>
 #include "transform_3pcf.h"
 
 namespace cosmolike_interface {
 
 #ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
-void validate_fftlog_3pcf(size_t nell, const double* ell, int max_order,
-  double nu1, double nu2, double xy, double dlnt, int padding,
-  double window_width);
-void validate_coupling_3pcf(size_t nquery, const double* psi,
-  int lmax, int mmax, int npsi);
+void validate_fftlog_3pcf(
+    std::span<const double> ell,
+    int max_order,
+    double nu1,
+    double nu2,
+    double xy,
+    double dlnt,
+    int padding,
+    double window_width
+  );
+void validate_coupling_3pcf(
+    std::span<const double> psi,
+    int lmax,
+    int mmax,
+    int npsi
+  );
 #endif
 
 // Register the copying notebook API without the production submodule.

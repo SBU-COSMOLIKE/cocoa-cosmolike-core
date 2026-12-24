@@ -977,59 +977,81 @@ static inline double covariance_nfw_3pcf(
 // read. Keeping its coordinates alongside its values makes a changed
 // mass or line-of-sight (LOS) grid an explicit mismatch, rather than a
 // table that silently describes another grid.
-static void covariance_variance_check_3pcf(
+const char* covariance_variance_error_3pcf(
+  const physics_model_3pcf* model, // halo density of this request
   const covariance_input_3pcf* input, // grids and optional variance snapshot
   const int nz, // redshift count of the actual halo request
-  const double* redshifts, // redshift nodes of that request [nz]
-  const double rho // density defining the current halo smoothing radii
+  const double* redshifts // redshift nodes of that request [nz]
 )
 {
+  if (NULL == model || NULL == input || 0 >= nz || NULL == redshifts) {
+    return "physical 3pcf covariance: missing variance request";
+  }
   if (0 == input->nhalo_z
       && NULL == input->halo_z
       && NULL == input->halo_mass
       && NULL == input->halo_sigma2
       && NULL == input->halo_dlnsigma_dlnm
       && 0.0 == input->halo_reference_rho) {
-    return;
+    return NULL;
   }
+  const double rho = critical_density_3pcf*physics_omega_m_3pcf(model);
   if (nz != input->nhalo_z
       || NULL == input->halo_z
       || NULL == input->halo_mass
       || NULL == input->halo_sigma2
       || NULL == input->halo_dlnsigma_dlnm
       || rho != input->halo_reference_rho) {
-    log_fatal(
+    return
       "physical 3pcf covariance: variance snapshot needs all arrays, the "
-      "requested redshift count and the current halo reference density");
-    exit(1);
+      "requested redshift count and the current halo reference density";
   }
   for (int iz=0; iz<nz; iz++) {
     if (redshifts[iz] != input->halo_z[iz]) {
-      log_fatal(
+      return
         "physical 3pcf covariance: variance redshifts differ from the "
-        "halo request; prepare a matching snapshot");
-      exit(1);
+        "halo request; prepare a matching snapshot";
     }
   }
   for (int im=0; im<input->nmass; im++) {
+    if (NULL == input->mass) {
+      return "physical 3pcf covariance: missing variance mass grid";
+    }
     if (input->mass[im] != input->halo_mass[im]) {
-      log_fatal(
+      return
         "physical 3pcf covariance: variance masses differ from the "
-        "halo request; prepare a matching snapshot");
-      exit(1);
+        "halo request; prepare a matching snapshot";
     }
   }
-  const size_t count = covariance_product_3pcf(nz, input->nmass);
+  if (0 >= input->nmass || (size_t)nz > SIZE_MAX/(size_t)input->nmass) {
+    return "physical 3pcf covariance: invalid variance dimensions";
+  }
+  const size_t count = (size_t)nz*(size_t)input->nmass;
   for (size_t index=0; index<count; index++) {
     if (!isfinite(input->halo_sigma2[index])
         || 0.0 >= input->halo_sigma2[index]
         || !isfinite(input->halo_dlnsigma_dlnm[index])
         || 0.0 <= input->halo_dlnsigma_dlnm[index]) {
-      log_fatal(
+      return
         "physical 3pcf covariance: snapshot variance must be positive "
-        "and its logarithmic mass slope negative");
-      exit(1);
+        "and its logarithmic mass slope negative";
     }
+  }
+  return NULL;
+}
+
+static void covariance_variance_check_3pcf(
+  const physics_model_3pcf* model,
+  const covariance_input_3pcf* input,
+  const int nz,
+  const double* redshifts
+)
+{
+  const char* error = covariance_variance_error_3pcf(model, input, nz,
+    redshifts);
+  if (NULL != error) {
+    log_fatal("%s", error);
+    exit(1);
   }
 }
 
@@ -1116,7 +1138,7 @@ void covariance_halos_3pcf(
     exit(1);
 
   }
-  covariance_variance_check_3pcf(input, nz, redshifts, rho);
+  covariance_variance_check_3pcf(model, input, nz, redshifts);
   const size_t halo_count = covariance_product_3pcf(nz, nmass);
   if (nk_profile > 0) {
     covariance_product_3pcf(halo_count, nk_profile);
@@ -2039,8 +2061,7 @@ static void covariance_prepare_3pcf(
   const double* shape;
   physics_radial_3pcf(work->model, &work->nsource, &work->nz, &work->z,
     &work->chi, &work->dchi, &lens, &shape);
-  covariance_variance_check_3pcf(in, work->nz, work->z,
-    critical_density_3pcf*physics_omega_m_3pcf(work->model));
+  covariance_variance_check_3pcf(work->model, in, work->nz, work->z);
 
   const int nsource = work->nsource;   // source bins
   const int nfield = in->nfield; // field labels
@@ -4170,6 +4191,105 @@ static void covariance_release_3pcf(
 }
 
 
+const char* covariance_physical_error_3pcf(
+  const physics_model_3pcf* model,
+  const covariance_input_3pcf* input
+)
+{
+  if (NULL == model || NULL == input) {
+    return "physical 3pcf covariance: missing model or input";
+  }
+  int pixel_count = 0;
+  physics_window_samples_3pcf(model, &pixel_count);
+  if (0 != pixel_count) {
+    return "physical 3pcf covariance: pixel-smoothed means require a "
+      "separately matched covariance";
+  }
+  if (0 != input->estimator) {
+    return "physical 3pcf covariance: finite-triangle or catalogue-mask "
+      "covariance is not this estimator";
+  }
+  if (0 != input->ia_model) {
+    return "physical 3pcf covariance: nonlinear IA connected covariance "
+      "requires additional cumulants";
+  }
+  if (0 >= input->nell || 0 >= input->nwindow || 0 >= input->nrow
+      || NULL == input->ell || NULL == input->window_ell
+      || NULL == input->row_kind || NULL == input->phi || 0 >= input->nphi) {
+    return "physical 3pcf covariance: invalid covariance dimensions or array";
+  }
+
+  int nsource = 0;
+  int nz = 0;
+  const double *z = NULL, *chi = NULL, *dchi = NULL;
+  const double *lens = NULL, *shape = NULL;
+  physics_radial_3pcf(model, &nsource, &nz, &z, &chi, &dchi, &lens, &shape);
+  if (0 >= nz || NULL == z || NULL == chi) {
+    return "physical 3pcf covariance: missing radial grid";
+  }
+  const char* error = covariance_variance_error_3pcf(model, input, nz, z);
+  if (NULL != error) {
+    return error;
+  }
+  int has_cubic = 0;
+  for (int row=0; row<input->nrow; row++) {
+    has_cubic |= 1 == input->row_kind[row];
+  }
+  for (int multipole=0; multipole<input->nell; multipole++) {
+    if (!isfinite(input->ell[multipole])) {
+      return "physical 3pcf covariance: nonfinite ell/chi";
+    }
+  }
+  for (int window_node=0; window_node<input->nwindow; window_node++) {
+    if (!isfinite(input->window_ell[window_node])) {
+      return "physical 3pcf covariance: nonfinite ell/chi";
+    }
+  }
+  for (int iz=0; iz<nz; iz++) {
+    if (!isfinite(z[iz]) || !isfinite(chi[iz]) || z[iz] < 0.0
+        || z[iz] > physics_model_zmax_3pcf(model)) {
+      return "physical 3pcf covariance: radial node outside model domain";
+    }
+    if (chi[iz] <= 0.0) {
+      continue;
+    }
+    for (int multipole=0; multipole<input->nell; multipole++) {
+      if (!isfinite(input->ell[multipole]/chi[iz])) {
+        return "physical 3pcf covariance: nonfinite ell/chi";
+      }
+    }
+    for (int window_node=0; window_node<input->nwindow; window_node++) {
+      if (!isfinite(input->window_ell[window_node]/chi[iz])) {
+        return "physical 3pcf covariance: nonfinite ell/chi";
+      }
+    }
+    if (!has_cubic) {
+      continue;
+    }
+    for (int first=0; first<input->nell; first++) {
+      for (int second=0; second<input->nell; second++) {
+        for (int angle=0; angle<input->nphi; angle++) {
+          const double closure = covariance_closure_3pcf(input->ell[first],
+            input->ell[second], input->phi[angle]);
+          if (closure <= 0.0) {
+            continue;
+          }
+          if (!isfinite(closure/chi[iz])) {
+            return "physical 3pcf covariance: nonfinite ell/chi";
+          }
+          error = physics_point_domain_error_3pcf(model, 0, z[iz],
+            input->ell[first]/chi[iz], input->ell[second]/chi[iz],
+            closure/chi[iz]);
+          if (NULL != error) {
+            return error;
+          }
+        }
+      }
+    }
+  }
+  return NULL;
+}
+
 // Public driver: validate the request, prepare the workspace, fill the
 // mean and the six covariance term slabs, and symmetrize. The refusal
 // checks below name the estimators this implementation does not cover,
@@ -4186,11 +4306,9 @@ void covariance_physical_3pcf(
     log_fatal("physical 3pcf covariance: missing model, input or output");
     exit(1);
   }
-  int pixel_count;
-  physics_window_samples_3pcf(model, &pixel_count);
-  if (!(0 == pixel_count)) {
-    log_fatal("physical 3pcf covariance: pixel-smoothed means require a "
-      "separately matched covariance");
+  const char* domain_error = covariance_physical_error_3pcf(model, input);
+  if (NULL != domain_error) {
+    log_fatal("%s", domain_error);
     exit(1);
   }
   // The engine reads the estimator selector only here. Only
@@ -4199,16 +4317,6 @@ void covariance_physical_3pcf(
   // every center. A finite side-angle-side triangle selection
   // (finite-SAS) defines a different estimator whose covariance is not
   // implemented here.
-  if (!(0 == input->estimator)) {
-    log_fatal("physical 3pcf covariance: finite-triangle or catalogue-mask "
-      "covariance is not this estimator");
-    exit(1);
-  }
-  if (!(0 == input->ia_model)) {
-    log_fatal("physical 3pcf covariance: nonlinear IA connected covariance "
-      "requires additional cumulants");
-    exit(1);
-  }
   if (!(0 == input->noise_mode
         || 1 == input->noise_mode)) {
     log_fatal("physical 3pcf covariance: noise_mode must select finite-band "

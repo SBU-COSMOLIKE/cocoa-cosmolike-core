@@ -146,13 +146,14 @@ static py::tuple aperture_weights_production_3pcf(
     const array_3pcf& filters // [nfilter,3], ordered radii in radians
   )
 {
+  static constexpr std::string_view fname = "aperture_weights_production_3pcf";
   rank_3pcf(d2, 1, "d2");
   rank_3pcf(d3, 1, "d3");
   rank_3pcf(phi, 1, "phi");
   rank_3pcf(filters, 2, "filters");
 
   if (!(3 == filters.shape(1))) {
-    fail_interactive("3pcf interface: filters need three columns");
+    fail_interactive("{}: 3pcf interface: filters need three columns", fname);
   }
 
   finite_3pcf(d2, "d2");
@@ -168,14 +169,15 @@ static py::tuple aperture_weights_production_3pcf(
         && 0.0 < dlnd
         && std::isfinite(dphi)
         && 0.0 < dphi)) {
-    fail_interactive("3pcf interface: bin widths must be finite and positive");
+    fail_interactive("{}: 3pcf interface: bin widths must be finite "
+      "and positive", fname);
   }
 
   for (py::ssize_t index=0; index<phi.size(); index++) {
     if (!(0.0 < phi.data()[index]
           && M_PI > phi.data()[index])) {
-      fail_interactive("3pcf interface: phi must lie strictly between zero "
-        "and pi");
+      fail_interactive("{}: 3pcf interface: phi must lie strictly between zero "
+        "and pi", fname);
     }
   }
 
@@ -187,10 +189,12 @@ static py::tuple aperture_weights_production_3pcf(
   const int nfilter = static_cast<int>(filters.shape(0));
 
   if (!(nd2 <= INT_MAX/nd3)) {
-    fail_interactive("3pcf interface: triangle count exceeds C int range");
+    fail_interactive("{}: 3pcf interface: triangle count exceeds "
+      "C int range", fname);
   }
   if (!(nd2*nd3 <= INT_MAX/nphi)) {
-    fail_interactive("3pcf interface: triangle count exceeds C int range");
+    fail_interactive("{}: 3pcf interface: triangle count exceeds "
+      "C int range", fname);
   }
 
   const int ntriangle = nd2*nd3*nphi;
@@ -226,6 +230,7 @@ static array_3pcf aperture_apply_production_3pcf(
     const array_3pcf& gamma_imag // matching imaginary components
   )
 {
+  static constexpr std::string_view fname = "aperture_apply_production_3pcf";
   rank_3pcf(weights_real, 3, "wr");
   rank_3pcf(weights_imag, 3, "wi");
   rank_3pcf(gamma_real, 3, "gr");
@@ -236,8 +241,8 @@ static array_3pcf aperture_apply_production_3pcf(
         && 4 == weights_real.shape(1)
         && 4 == gamma_real.shape(1)
         && weights_real.shape(2) == gamma_real.shape(2))) {
-    fail_interactive("3pcf interface: aperture component and triangle axes "
-      "disagree");
+    fail_interactive("{}: 3pcf interface: aperture component and triangle axes "
+      "disagree", fname);
   }
 
   finite_3pcf(weights_real, "wr");
@@ -273,16 +278,18 @@ static void set_threads_3pcf(
     const int nthreads // positive requested OpenMP team size
   )
 {
+  static constexpr std::string_view fname = "set_threads_3pcf";
 #ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
   standalone::request_threads(nthreads);
 #else
   if (!(0 < nthreads)) {
-    fail_interactive("3pcf interface: nthreads must be positive");
+    fail_interactive("{}: 3pcf interface: nthreads must be positive", fname);
   }
 
 #ifndef _OPENMP
   if (!(1 == nthreads)) {
-    fail_interactive("3pcf interface: this module was built without OpenMP");
+    fail_interactive("{}: 3pcf interface: this module was built "
+      "without OpenMP", fname);
   }
 #endif
 
@@ -311,7 +318,7 @@ static void set_threads_3pcf(
 // misaligned buffer or a nonfinite entry is refused (fail_interactive).
 static const double* bridge_vector_3pcf(
     const array_3pcf& values, // borrowed NumPy argument
-    const char* name // argument name for the diagnostic
+    const std::string_view name // argument name for the diagnostic
   )
 {
   rank_3pcf(values, 1, name);
@@ -348,14 +355,15 @@ static std::shared_ptr<physics_owner_3pcf> cached_model_3pcf;
 // ---------------------------------------------------------------------------
 static std::shared_ptr<physics_owner_3pcf> model_from_core_3pcf()
 {
+  static constexpr std::string_view fname = "model_from_core_3pcf";
   const physics_input_3pcf* input = threepcf_bridge_refresh();
   if (NULL == input && !cached_model_3pcf) {
     // the guard snapshot exists but this adapter never built: some
     // other caller consumed a refresh without the owner this factory
     // hands out; refuse rather than return an empty owner
-    fail_interactive("3pcf interface: the bridge guard is committed "
+    fail_interactive("{}: 3pcf interface: the bridge guard is committed "
       "but no cached model exists; model_from_core must be the only "
-      "threepcf_bridge_refresh consumer in this process");
+      "threepcf_bridge_refresh consumer in this process", fname);
   }
   if (NULL != input) {
     // The guard has already committed the new state, so a model that
@@ -368,8 +376,9 @@ static std::shared_ptr<physics_owner_3pcf> model_from_core_3pcf()
     catch (const std::exception& error) {
       cached_model_3pcf.reset();
       reset_threepcf_core_bridge();
-      fail_interactive("3pcf interface: model_from_core could not build the "
-        "model for the new core state ({})", error.what());
+      fail_interactive("{}: 3pcf interface: model_from_core could not "
+        "build the "
+        "model for the new core state ({})", fname, error.what());
     }
   }
   return cached_model_3pcf;
@@ -411,6 +420,7 @@ static void bridge_sources_3pcf(
     const py::object& sources // [nbin,nsource] densities, or None
   )
 {
+  static constexpr std::string_view fname = "bridge_sources_3pcf";
   if (source_z.is_none() && sources.is_none()) {
     threepcf_bridge_set_sources(NULL, NULL, 0, 0);
     return;
@@ -418,14 +428,14 @@ static void bridge_sources_3pcf(
 
   // Validation: both arrays present, contiguous float64 and finite.
   if (source_z.is_none() || sources.is_none()) {
-    fail_interactive("3pcf interface: supplied sources need both "
-      "source_z and sources, or None twice to clear");
+    fail_interactive("{}: 3pcf interface: supplied sources need both "
+      "source_z and sources, or None twice to clear", fname);
   }
   // check_ tests dtype and C order without converting; reinterpret_borrow
   // then wraps the same Python object, with no copy.
   if (!(array_3pcf::check_(source_z) && array_3pcf::check_(sources))) {
-    fail_interactive("3pcf interface: supplied sources must be "
-      "contiguous float64 arrays");
+    fail_interactive("{}: 3pcf interface: supplied sources must be "
+      "contiguous float64 arrays", fname);
   }
   const array_3pcf axis = py::reinterpret_borrow<array_3pcf>(source_z);
   const array_3pcf density = py::reinterpret_borrow<array_3pcf>(sources);
@@ -437,8 +447,8 @@ static void bridge_sources_3pcf(
   // Shape: one density row per bin, one column per redshift node. The
   // C bridge copies both arrays before it returns.
   if (!(density.shape(1) == axis.size())) {
-    fail_interactive("3pcf interface: sources must hold one column "
-      "per source_z node");
+    fail_interactive("{}: 3pcf interface: sources must hold one column "
+      "per source_z node", fname);
   }
   threepcf_bridge_set_sources(axis.data(), density.data(),
       static_cast<int>(density.shape(0)),
@@ -456,10 +466,11 @@ static void bridge_feedback_3pcf(
     const double amplitude // shared log-response amplitude
   )
 {
+  static constexpr std::string_view fname = "bridge_feedback_3pcf";
   if (feedback.empty()) {
     if (0.0 != amplitude) {
-      fail_interactive("3pcf interface: a feedback amplitude without "
-        "response tables has no meaning");
+      fail_interactive("{}: 3pcf interface: a feedback amplitude without "
+        "response tables has no meaning", fname);
     }
     threepcf_bridge_set_feedback(NULL, 0, NULL, 0, NULL, 0, NULL, 0,
         NULL, NULL, 0, 0, 0.0);
@@ -472,16 +483,16 @@ static void bridge_feedback_3pcf(
     "log_bispectrum"};
   if (!(8 == feedback.size()
         && feedback.contains("boost") && feedback.contains("clamp"))) {
-    fail_interactive("3pcf interface: feedback requires six arrays "
-      "plus boost and clamp");
+    fail_interactive("{}: 3pcf interface: feedback requires six arrays "
+      "plus boost and clamp", fname);
   }
 
   std::vector<array_3pcf> arrays;
-  for (int index=0; 6 > index; index++) {
+  for (int index=0; index < 6; index++) {
     if (!(feedback.contains(names[index])
           && array_3pcf::check_(feedback[names[index]]))) {
-      fail_interactive("3pcf interface: feedback arrays must be "
-        "contiguous float64 vectors");
+      fail_interactive("{}: 3pcf interface: feedback arrays must be "
+        "contiguous float64 vectors", fname);
     }
     arrays.push_back(py::reinterpret_borrow<array_3pcf>(
       feedback[names[index]]));
@@ -501,8 +512,8 @@ static void bridge_feedback_3pcf(
         && nz*nk*nu <= SIZE_MAX/nv
         && static_cast<size_t>(arrays[4].size()) == nz*nk
         && static_cast<size_t>(arrays[5].size()) == nz*nk*nu*nv)) {
-    fail_interactive("3pcf interface: flattened feedback arrays "
-      "disagree with their axes");
+    fail_interactive("{}: 3pcf interface: flattened feedback arrays "
+      "disagree with their axes", fname);
   }
 
   // The C bridge copies every table before it releases the old ones.
@@ -591,7 +602,7 @@ static void bridge_baseline_3pcf(
   // the C int storage bound before the bridge allocates anything.
   std::vector<array_3pcf> arrays;
   size_t size = 1;
-  for (int axis=0; 5 > axis; axis++) {
+  for (int axis=0; axis < 5; axis++) {
     if (!(dictionary.contains(names[axis]))) {
       throw py::value_error(
         "baseline array is missing");
@@ -700,20 +711,21 @@ static py::dict bridge_variance_snapshot_3pcf(
   const bool include_fit // include Gaussian radius, slope and sigma8
 )
 {
+  static constexpr std::string_view fname = "bridge_variance_snapshot_3pcf";
   bridge_vector_3pcf(z, "variance redshifts");
 
   // Masses are optional: None leaves an empty mass vector and halo block.
   array_3pcf mass(0);
   if (!mass_values.is_none()) {
     if (!array_3pcf::check_(mass_values)) {
-      fail_interactive("3pcf variance snapshot: masses must be contiguous "
-        "float64 values");
+      fail_interactive("{}: 3pcf variance snapshot: masses must be contiguous "
+        "float64 values", fname);
     }
     mass = py::reinterpret_borrow<array_3pcf>(mass_values);
     if (1 != mass.ndim()
         || INT_MAX < mass.size()) {
-      fail_interactive("3pcf variance snapshot: masses must be one vector "
-        "with at most INT_MAX entries");
+      fail_interactive("{}: 3pcf variance snapshot: masses must be one vector "
+        "with at most INT_MAX entries", fname);
     }
     finite_3pcf(mass, "variance masses");
   }
@@ -721,8 +733,8 @@ static py::dict bridge_variance_snapshot_3pcf(
   // The halo block has nz*nmass entries; that count must fit a C int.
   if (0 < mass.size()
       && INT_MAX/mass.size() < z.size()) {
-    fail_interactive("3pcf variance snapshot: redshift times mass count "
-      "exceeds INT_MAX");
+    fail_interactive("{}: 3pcf variance snapshot: redshift times mass count "
+      "exceeds INT_MAX", fname);
   }
 
   // Allocate the outputs the C snapshot fills. Skipping the fit block
@@ -766,15 +778,8 @@ static py::dict bridge_variance_snapshot_3pcf(
 
 // Register the core submodule: the bridge between Cosmolike's global
 // structs and the three-point model (threepcf.h).
-static void bind_threepcf_core_bridge(
-  py::module_& module // Python module receiving the bindings
-)
+static void bind_threepcf_core_variance(py::module_& core)
 {
-  py::module_ core = module.def_submodule("core",
-      "Bridge between Cosmolike's global structs and the three-point "
-      "model: struct installers, supplied-tier setters and the cached "
-      "model_from_core factory (threepcf.h).");
-
   // --- shared variance tables --------------------------------------------
   core.def("variance_snapshot", &bridge_variance_snapshot_3pcf,
       py::arg("z").noconvert(), py::arg("mass") = py::none(),
@@ -841,6 +846,11 @@ static void bind_threepcf_core_bridge(
       py::arg("gaussian_scale_factor_nodes").noconvert(),
       py::arg("gaussian_inverse_nodes").noconvert());
 
+}
+
+static void bind_threepcf_core_supplied(py::module_& core)
+{
+  static constexpr std::string_view fname = "bind_threepcf_core_supplied";
   // --- supplied tier -----------------------------------------------------
   core.def("set_scalars", &threepcf_bridge_set_scalars,
       "Supply the background scalars the global structs do not hold: "
@@ -871,15 +881,15 @@ static void bind_threepcf_core_bridge(
       py::arg("source_z") = py::none(), py::arg("sources") = py::none());
 
   core.def("set_pixel_window", [](
-    const py::object& window  // optional W(ell) at integer multipoles; None clears it
+    const py::object& window  // W(ell) at integer multipoles; None clears
   ) {
     if (window.is_none()) {
       threepcf_bridge_set_pixel_window(NULL, 0);
       return;
     }
     if (!(array_3pcf::check_(window))) {
-      fail_interactive("3pcf interface: the pixel window must be a "
-        "contiguous float64 vector");
+      fail_interactive("{}: 3pcf interface: the pixel window must be a "
+        "contiguous float64 vector", fname);
     }
     const array_3pcf values = py::reinterpret_borrow<array_3pcf>(window);
     threepcf_bridge_set_pixel_window(
@@ -911,6 +921,11 @@ static void bind_threepcf_core_bridge(
       py::arg("power_mode") = 1, py::arg("ct_mode") = 0,
       py::arg("suppress_only") = 0);
 
+}
+
+static void bind_threepcf_core_structs(py::module_& core)
+{
+  static constexpr std::string_view fname = "bind_threepcf_core_structs";
   // --- struct installers (standalone-module equivalents) -----------------
   core.def("set_cosmological_parameters",
       &threepcf_core_set_cosmological_parameters,
@@ -928,7 +943,7 @@ static void bind_threepcf_core_bridge(
     finite_3pcf(z, "z");
     finite_3pcf(chi, "chi");
     if (!(z.size() == chi.size())) {
-      fail_interactive("3pcf interface: z and chi sizes disagree");
+      fail_interactive("{}: 3pcf interface: z and chi sizes disagree", fname);
     }
     threepcf_core_set_distances(z.data(), chi.data(),
         static_cast<int>(z.size()));
@@ -944,7 +959,7 @@ static void bind_threepcf_core_bridge(
     finite_3pcf(z, "z");
     finite_3pcf(G, "G");
     if (!(z.size() == G.size())) {
-      fail_interactive("3pcf interface: z and G sizes disagree");
+      fail_interactive("{}: 3pcf interface: z and G sizes disagree", fname);
     }
     threepcf_core_set_growth(z.data(), G.data(),
         static_cast<int>(z.size()));
@@ -956,7 +971,7 @@ static void bind_threepcf_core_bridge(
     const array_3pcf& log10k, // uniform log10 k coordinates, k in h/Mpc
     const array_3pcf& z, // redshift coordinates of the supplied values
     const array_3pcf& lnP, // flattened ln P [k,z], P in (Mpc/h)^3
-    const bool linear  // true installs linear power; false installs nonlinear power
+    const bool linear  // true: linear power; false: nonlinear power
   ) {
     rank_3pcf(log10k, 1, "log10k");
     rank_3pcf(z, 1, "z");
@@ -965,8 +980,8 @@ static void bind_threepcf_core_bridge(
     finite_3pcf(z, "z");
     finite_3pcf(lnP, "lnP");
     if (!(lnP.size() == log10k.size()*z.size())) {
-      fail_interactive("3pcf interface: lnP must hold nk*nz entries "
-        "flattened as lnP[i*nz + j]");
+      fail_interactive("{}: 3pcf interface: lnP must hold nk*nz entries "
+        "flattened as lnP[i*nz + j]", fname);
     }
 
     // The flag alone picks the core table; layout and units agree.
@@ -1017,8 +1032,8 @@ static void bind_threepcf_core_bridge(
     rank_3pcf(nofz, 2, "nofz");
     finite_3pcf(nofz, "nofz");
     if (!(2 <= nofz.shape(1))) {
-      fail_interactive("3pcf interface: the n(z) table needs a z "
-        "column plus at least one bin column");
+      fail_interactive("{}: 3pcf interface: the n(z) table needs a z "
+        "column plus at least one bin column", fname);
     }
     threepcf_core_set_source_sample(nofz.data(),
         static_cast<int>(nofz.shape(0)),
@@ -1040,8 +1055,8 @@ static void bind_threepcf_core_bridge(
                          const int ia_redshift_evolution,
                          const int ia_code) {
       if (0 != ia_code) {
-        fail_interactive("3pcf bridge supports only IA_code = 0 "
-                         "(C-FAST-PT); got {}", ia_code);
+        fail_interactive("{}: 3pcf bridge supports only IA_code = 0 "
+                         "(C-FAST-PT); got {}", fname, ia_code);
       }
       threepcf_core_init_ia(ia_model, ia_redshift_evolution, ia_code);
     },
@@ -1053,7 +1068,7 @@ static void bind_threepcf_core_bridge(
   core.def("set_nuisance_ia", [](
     const array_3pcf& A1, // linear tidal-alignment parameters
     const array_3pcf& A2, // quadratic tidal-torquing parameters
-    const array_3pcf& B_TA  // density-weighting parameters of the alignment model
+    const array_3pcf& B_TA  // alignment density-weighting parameters
   ) {
     rank_3pcf(A1, 1, "A1");
     rank_3pcf(A2, 1, "A2");
@@ -1062,7 +1077,8 @@ static void bind_threepcf_core_bridge(
     finite_3pcf(A2, "A2");
     finite_3pcf(B_TA, "B_TA");
     if (!(A1.size() == A2.size() && A1.size() == B_TA.size())) {
-      fail_interactive("3pcf interface: IA amplitude sizes disagree");
+      fail_interactive("{}: 3pcf interface: IA amplitude sizes "
+        "disagree", fname);
     }
     threepcf_core_set_nuisance_ia(A1.data(), A2.data(), B_TA.data(),
         static_cast<int>(A1.size()));
@@ -1086,6 +1102,10 @@ static void bind_threepcf_core_bridge(
   }, "Reset the global structs, the bridge and the joint dataset. Settings "
      "stored in the project module stay; its initial_setup resets them too.");
 
+}
+
+static void bind_threepcf_core_factory(py::module_& core)
+{
   // --- translations and the factory --------------------------------------
   core.def("ia_parameters_from_core", &ia_parameters_from_core_3pcf,
       "Translate the stored nuisance IA state into the model's "
@@ -1101,9 +1121,22 @@ static void bind_threepcf_core_bridge(
     return threepcf_bridge_generation();
   }, "Return the build generation of the cached model: it starts at "
      "zero and advances on every rebuild, so a caller can observe "
-     "rebuilds without comparing model objects.");
-}
+     "rebuilds without comparing model objects.");}
 
+static void bind_threepcf_core_bridge(
+  py::module_& module
+)
+{
+  py::module_ core = module.def_submodule("core",
+      "Bridge between Cosmolike's global structs and the three-point "
+      "model: struct installers, supplied-tier setters and the cached "
+      "model_from_core factory (threepcf.h).");
+
+  bind_threepcf_core_variance(core);
+  bind_threepcf_core_supplied(core);
+  bind_threepcf_core_structs(core);
+  bind_threepcf_core_factory(core);
+}
 
 
 // ---------------------------------------------------------------------------
@@ -1131,7 +1164,7 @@ static void bind_threepcf_core_bridge(
 // ---------------------------------------------------------------------------
 static void symmetric_covariance_3pcf(
   arma::mat& matrix, // square, finite covariance; averaged in place
-  const char* name // matrix named in the refusal
+  const std::string_view name // matrix named in the refusal
 )
 {
   const arma::vec diagonal = matrix.diag();
@@ -1925,27 +1958,28 @@ static py::array_t<double> xi_binding(
   const py::handle ell_object, // angular-multipole quadrature nodes
   const py::handle dell_object, // weights for integration over ell
   const py::handle theta_object, // separations [row,node], in radians
-  const py::handle weight_object,  // normalized separation-bin weights [row,node]
+  const py::handle weight_object,  // separation weights [row,node]
   const py::handle e_object, // E-mode angular power [row,ell]
   const py::handle b_object, // B-mode angular power [row,ell]
   const py::handle sign_object, // +1 for xi+, -1 for xi-
-  const bool notebook  // true copies notebook inputs; false borrows production arrays
+  const bool notebook  // true copies; false borrows production arrays
 )
 {
+  static constexpr std::string_view fname = "xi_binding";
   const py::array_t<double, py::array::c_style> ell =
-      input_array_3pcf<double>(ell_object, 1, notebook);
+      input_array_3pcf(ell_object, 1, notebook);
   const py::array_t<double, py::array::c_style> dell =
-      input_array_3pcf<double>(dell_object, 1, notebook);
+      input_array_3pcf(dell_object, 1, notebook);
   const py::array_t<double, py::array::c_style> theta =
-      input_array_3pcf<double>(theta_object, 2, notebook);
+      input_array_3pcf(theta_object, 2, notebook);
   const py::array_t<double, py::array::c_style> weight =
-      input_array_3pcf<double>(weight_object, 2, notebook);
+      input_array_3pcf(weight_object, 2, notebook);
   const py::array_t<double, py::array::c_style> spectra_e =
-      input_array_3pcf<double>(e_object, 2, notebook);
+      input_array_3pcf(e_object, 2, notebook);
   const py::array_t<double, py::array::c_style> spectra_b =
-      input_array_3pcf<double>(b_object, 2, notebook);
+      input_array_3pcf(b_object, 2, notebook);
   const py::array_t<int, py::array::c_style> sign =
-      input_array_3pcf<int>(sign_object, 1, notebook);
+      input_int_array_3pcf(sign_object, 1, notebook);
 
   finite_3pcf(ell, "ell");
   finite_3pcf(dell, "dell");
@@ -1967,35 +2001,35 @@ static py::array_t<double> xi_binding(
         && weight.shape(1) == ntheta && spectra_e.shape(0) == nrow
         && spectra_e.shape(1) == nell && spectra_b.shape(0) == nrow
         && spectra_b.shape(1) == nell && sign.size() == nrow)) {
-    fail_interactive("3pcf interface: xi input shapes disagree");
+    fail_interactive("{}: 3pcf interface: xi input shapes disagree", fname);
   }
   for (int node=0; node<nell; node++) {
     if (!(0.0 < ell.data()[node] && 0.0 < dell.data()[node]
           && (0 == node || ell.data()[node] > ell.data()[node - 1]))) {
-      fail_interactive("3pcf interface: xi Fourier nodes must "
-        "increase and have positive weights");
+      fail_interactive("{}: 3pcf interface: xi Fourier nodes must "
+        "increase and have positive weights", fname);
     }
   }
 
   for (int row=0; row<nrow; row++) {
     if (!(1 == sign.data()[row] || -1 == sign.data()[row])) {
-      fail_interactive("3pcf interface: xi sign must be +1 or -1");
+      fail_interactive("{}: 3pcf interface: xi sign must be +1 or -1", fname);
     }
 
     double normalization = 0.0;
     for (int node=0; node<ntheta; node++) {
       const size_t index = static_cast<size_t>(row)*ntheta + node;
       if (!(0.0 < theta.data()[index] && 0.0 <= weight.data()[index])) {
-        fail_interactive("3pcf interface: xi separation nodes "
-          "must be positive and weights nonnegative");
+        fail_interactive("{}: 3pcf interface: xi separation nodes "
+          "must be positive and weights nonnegative", fname);
       }
       normalization += weight.data()[index];
     }
     // A bin average needs weights that sum to one (the same rule and
     // 1.0e-10 roundoff allowance as in covariance_arguments).
     if (!(1.0e-10 >= std::abs(normalization - 1.0))) {
-      fail_interactive("3pcf interface: xi-bin weights must sum "
-        "to one");
+      fail_interactive("{}: 3pcf interface: xi-bin weights must sum "
+        "to one", fname);
     }
   }
 
@@ -2194,7 +2228,7 @@ py::tuple xi_bin_weights_3pcf(
 )
 {
   const py::array_t<double, py::array::c_style> edges =
-      input_array_3pcf<double>(angles, 2, true);
+      input_array_3pcf(angles, 2, true);
   const int nrow = kind.size();
   if (count < 2 || edges.shape(0) != nrow || 3 != edges.shape(1)) {
     throw py::value_error("Xi bins require [row,3] edges and count>=2.");
@@ -2206,7 +2240,7 @@ py::tuple xi_bin_weights_3pcf(
   const bool uniform = py::isinstance<py::str>(pair_weight);
   py::array_t<double, py::array::c_style|py::array::forcecast> supplied;
   if (uniform) {
-    if (py::cast<std::string>(pair_weight) != "uniform_area") {
+    if ("uniform_area" != py::cast<std::string>(pair_weight)) {
       throw py::value_error("Pair-weight name must be uniform_area.");
     }
   } else {
@@ -2232,12 +2266,12 @@ py::tuple xi_bin_weights_3pcf(
   py::array_t<double> theta({nrow, count}), weights({nrow, count});
   for (int row=0; row<nrow; row++) {
     const size_t offset = static_cast<size_t>(row)*static_cast<size_t>(count);
-    if (kind[row] == "map3") {
+    if ("map3" == kind[row]) {
       std::fill_n(theta.mutable_data()+offset, count, 1.0);
       std::fill_n(weights.mutable_data()+offset, count, 1.0/count);
       continue;
     }
-    if (kind[row] != "xip" && kind[row] != "xim") {
+    if ("xip" != kind[row] && "xim" != kind[row]) {
       throw py::value_error("Unknown measurement row kind.");
     }
     if (!(edges.data()[static_cast<size_t>(row)*3] > 0.0)) {
@@ -2295,9 +2329,9 @@ static py::tuple shear_power_rows_3pcf(
 )
 {
   const py::array_t<double, py::array::c_style> nodes =
-      input_array_3pcf<double>(ell, 1, true);
+      input_array_3pcf(ell, 1, true);
   const py::array_t<int, py::array::c_style> bins =
-      input_array_3pcf<int>(pairs, 2, true);
+      input_int_array_3pcf(pairs, 2, true);
   if (2 != bins.shape(1)) {
     throw py::value_error("Shear pairs require a nonempty [row,2] array.");
   }
@@ -2316,9 +2350,9 @@ static py::tuple shear_power_rows_3pcf(
   const arma::Col<double> copied(nodes.data(), nodes.size());
   const py::tuple cubes = C_ss_tomo_limber_cpp(copied);
   const py::array_t<double, py::array::c_style> even =
-      input_array_3pcf<double>(cubes[0], 3, true);
+      input_array_3pcf(cubes[0], 3, true);
   const py::array_t<double, py::array::c_style> odd =
-      input_array_3pcf<double>(cubes[1], 3, true);
+      input_array_3pcf(cubes[1], 3, true);
 
   // Copy out the requested rows. The batch fills only the bin order
   // first <= second (the reversed entries stay zero), so (min, max)
@@ -2373,6 +2407,7 @@ static py::array_t<double> nla_power_rows_3pcf(
   const py::dict& ia // NLA parameters; nonlinear IA requires CFASTPT
 )
 {
+  static constexpr std::string_view fname = "nla_power_rows_3pcf";
   // The isolated route covers NLA alone; refuse every other IA term.
   const physics_ia_3pcf parameters = parameters_physics(ia);
   if (0.0 != parameters.a2 || 0.0 != parameters.bta
@@ -2381,24 +2416,30 @@ static py::array_t<double> nla_power_rows_3pcf(
   }
 
   const py::array_t<double, py::array::c_style> nodes =
-      input_array_3pcf<double>(ell,1,true);
+      input_array_3pcf(ell,1,true);
   const py::array_t<int, py::array::c_style> bins =
-      input_array_3pcf<int>(pairs, 2, true);
+      input_int_array_3pcf(pairs, 2, true);
   if (2 != bins.shape(1)) {
     throw py::value_error("NLA source pairs require [row,2].");
   }
+  const int nrow = bins.shape(0);
+  const int nell = nodes.size();
 
   // previous maps each computed (min, max) pair to its first row, so a
   // repeated pair copies that row instead of recomputing it.
 #ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
   const auto& owner = py::cast<const physics_owner_3pcf&>(model);
-  owner.validate_nla_power(nodes.data(), nodes.size(), bins.data(),
-      bins.size(), parameters);
+  owner.validate_nla_power(
+      {nodes.data(), static_cast<size_t>(nodes.size())},
+      {bins.data(), static_cast<size_t>(bins.size())}, parameters);
   const physics_model_3pcf* physical = owner.get();
 #else
   const physics_model_3pcf* physical = borrow_physics_model_3pcf(model);
+  if (const char* error = physics_los_domain_error_3pcf(physical, 1,
+          nell, nodes.data(), 0, 1, parameters.feedback_amplitude)) {
+    fail_interactive("{}: {}", fname, error);
+  }
 #endif
-  const int nrow=bins.shape(0), nell=nodes.size();
   py::array_t<double> result({nrow,nell});
   std::map<std::pair<int,int>, int> previous;
 
@@ -2434,7 +2475,10 @@ static py::array_t<double> nla_power_rows_3pcf(
 // the shape and strides of each result before passing its storage to
 // native code.
 // ---------------------------------------------------------------------------
-static void bind_threepcf_impl(py::module_& module, const bool include_production)
+static void bind_threepcf_shared(
+  py::module_& module, // module receiving shared functions
+  const bool include_production // publish joint-state bindings
+)
 {
   // Shared integration rules and spectrum selectors. Each function's
   // header above documents its contract.
@@ -2483,7 +2527,7 @@ static void bind_threepcf_impl(py::module_& module, const bool include_productio
       if (1 != indices_array.ndim() || 0 == indices_array.size()) {
         throw py::value_error("Joint indices need a nonempty vector");
       }
-      const int_array_3pcf indices = input_array_3pcf<int>(
+      const int_array_3pcf indices = input_int_array_3pcf(
           indices_array, 1, true);
       const array_3pcf compression = checked_float_3pcf(raw_compression);
       IP3PCF::get_instance().set_data(data, covariance, indices, compression,
@@ -2499,9 +2543,11 @@ static void bind_threepcf_impl(py::module_& module, const bool include_productio
     // Scoring a full prediction: select (and compress) its rows, then
     // contract the residual with the stored Cholesky factor. reshape
     // flattens CARMA's column export to a 1-D vector.
-    module.def("select_joint_data_vector", [](const py::object& raw_prediction) {
+    module.def("select_joint_data_vector",
+      [](const py::object& raw_prediction) {
       const array_3pcf prediction = checked_float_3pcf(raw_prediction);
-      auto result = carma::col_to_arr(IP3PCF::get_instance().select(prediction));
+      auto result = carma::col_to_arr(
+          IP3PCF::get_instance().select(prediction));
       return result.reshape({result.size()});
     }, py::arg("prediction"),
       "Select and compress prediction rows in the stored joint-data order.");
@@ -2555,6 +2601,10 @@ static void bind_threepcf_impl(py::module_& module, const bool include_productio
       "Return the stored normalization of the joint log likelihood.");
   }
 
+}
+
+static void bind_threepcf_accuracy(py::module_& module)
+{
   // Accuracy resolution. The helpers in the section above turn a
   // boost dictionary and a saved baseline into resolved counts that
   // Python passes on to the native setters during initialization.
@@ -2622,6 +2672,13 @@ static void bind_threepcf_impl(py::module_& module, const bool include_productio
 #endif
   }, "Return the maximum OpenMP team size for subsequent C calls.");
 
+}
+
+static void bind_threepcf_routes(
+  py::module_& module, // module receiving two routes
+  const bool include_production // publish borrowed production route
+)
+{
   // Production route: the aperture kernels on borrowed arrays.
   py::module_ production;
   if (include_production) {
@@ -2686,9 +2743,9 @@ static void bind_threepcf_impl(py::module_& module, const bool include_productio
             throw py::value_error("Xi calibration requires source bins.");
           }
           const py::array_t<int, py::array::c_style> sources =
-              input_array_3pcf<int>(bins, 2, true);
+              input_int_array_3pcf(bins, 2, true);
           const py::array_t<double, py::array::c_style> shear =
-              input_array_3pcf<double>(calibration, 1, true);
+              input_array_3pcf(calibration, 1, true);
           finite_3pcf(shear, "xi calibration");
           if (sources.shape(0) != result.size() ||
               2 != sources.shape(1)) {
@@ -2733,13 +2790,13 @@ static void bind_threepcf_impl(py::module_& module, const bool include_productio
       const py::object& filters // [filter,3], radii in radians
     ) {
     const arma::Col<double> d2_input =
-        notebook_input_3pcf<arma::Col<double>>(d2, 1);
+        notebook_column_3pcf(d2);
     const arma::Col<double> d3_input =
-        notebook_input_3pcf<arma::Col<double>>(d3, 1);
+        notebook_column_3pcf(d3);
     const arma::Col<double> phi_input =
-        notebook_input_3pcf<arma::Col<double>>(phi, 1);
+        notebook_column_3pcf(phi);
     const arma::Mat<double> filters_input =
-        notebook_input_3pcf<arma::Mat<double>>(filters, 2);
+        notebook_matrix_3pcf(filters);
 
     auto result = aperture_weights_cpp_3pcf(d2_input, d3_input, phi_input,
         dlnd, dphi, filters_input);
@@ -2763,13 +2820,13 @@ static void bind_threepcf_impl(py::module_& module, const bool include_productio
       const py::object& gi // matching imaginary components
     ) {
     const arma::Cube<double> weights_real =
-        notebook_input_3pcf<arma::Cube<double>>(wr, 3);
+        notebook_cube_3pcf(wr);
     const arma::Cube<double> weights_imag =
-        notebook_input_3pcf<arma::Cube<double>>(wi, 3);
+        notebook_cube_3pcf(wi);
     const arma::Cube<double> gamma_real =
-        notebook_input_3pcf<arma::Cube<double>>(gr, 3);
+        notebook_cube_3pcf(gr);
     const arma::Cube<double> gamma_imag =
-        notebook_input_3pcf<arma::Cube<double>>(gi, 3);
+        notebook_cube_3pcf(gi);
 
     return carma::mat_to_arr(aperture_apply_cpp_3pcf(weights_real,
         weights_imag, gamma_real, gamma_imag));
@@ -2782,14 +2839,24 @@ static void bind_threepcf_impl(py::module_& module, const bool include_productio
       py::arg("wr"), py::arg("wi"), py::arg("gr"), py::arg("gi")
       COSMOLIKE_PIP_TEAM_GUARD);
 
+}
+
+static void bind_threepcf_impl(
+  py::module_& module, // module receiving all bindings
+  const bool include_production // publish production and core bridge
+)
+{
+  bind_threepcf_shared(module, include_production);
+  bind_threepcf_accuracy(module);
+  bind_threepcf_routes(module, include_production);
+
   // The core-struct bridge registers last: its factory returns the
   // PhysicsModel owner type that bind_threepcf_physics registers at
   // import, and pybind only needs that class registered before the
   // first call, not before this def.
   if (include_production) {
     bind_threepcf_core_bridge(module);
-  }
-}
+  }}
 
 void bind_threepcf(py::module_& module)
 {
