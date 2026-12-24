@@ -407,7 +407,7 @@ def _scan_point_impl(
     point,  # {sampled name: value}
     settings,  # the list of build_settings
     reference_index,  # position of the reference in settings
-    production,  # the likelihood's own setting, {"cap", "gs_tol", "gg_tol"}
+    production,  # the likelihood's own setting; "ss_tol" is optional
     rotation,  # position of the first timed setting
     threads,  # OpenMP threads of the timed calls
     warm_up,  # True runs one untimed pass over the settings first
@@ -431,7 +431,13 @@ def _scan_point_impl(
 
       settings         = the list of build_settings.
       reference_index  = position of the reference in settings.
-      production       = the likelihood's own setting.
+      production       = the likelihood's own setting, {"cap", "gs_tol",
+                         "gg_tol"}, plus "ss_tol" when the caller adds it.
+                         RealSettingsScan adds it when the likelihood
+                         declares nonlimber_tolerance_ss; apply_setting then
+                         also sends that shear tolerance. A row of settings
+                         has "ss_tol" only in a real-space scan with
+                         retained FKEM shear (build_settings).
 
       rotation         = position of the first timed setting; rotating it from
                          point to point spreads any order effect over all

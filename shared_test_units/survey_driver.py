@@ -2163,8 +2163,12 @@ def _subset_choices(label, ladder, scores, parent):
             if active(shared) != active(ladder[name]):
                 raise ValueError(f"{label} differs from 3×2pt in {name} native controls")
             return name
-        # Switching the shear approximation has no 2x2pt counterpart.
-        # Use an existing measured row only when every active setting matches.
+        # A 3x2pt stage that changed only shear controls can be missing from the
+        # subset, which has no shear rows: nonlimber_ss switches shear to FKEM,
+        # and no_early_exit may change only the shear tolerance. Reuse a
+        # measured subset row of the same kind (MCMC or post) only when its
+        # CAMB controls and every active native control (all but the three
+        # shear keys) match.
         if name.removeprefix("post_") in ("nonlimber_ss", "no_early_exit"):
             for other in scores:
                 if (other.startswith("post_") == post

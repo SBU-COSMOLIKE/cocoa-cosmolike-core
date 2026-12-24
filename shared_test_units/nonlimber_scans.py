@@ -70,7 +70,7 @@ class RealSettingsScan:
         TESTS_DIR,  # project tests folder
         u,  # project test harness
         DELTA_CHI2_LIMIT,  # strict covariance-weighted error limit
-        SCAN_SETTINGS,  # ordered (cap, gg tolerance, gs tolerance) rows
+        SCAN_SETTINGS,  # ordered (cap, gg tolerance, gs tolerance[, ss tolerance]) rows
         REFERENCE_CAP,  # cap of the high-accuracy reference
         REFERENCE_PAIR,  # reference tolerances in the order (gs, gg)
         STABILITY_CAP,  # cap compared with the reference cap
@@ -92,7 +92,13 @@ class RealSettingsScan:
           u                        = project test harness.
 
           DELTA_CHI2_LIMIT         = strict covariance-weighted error limit.
-          SCAN_SETTINGS            = ordered (cap, gg, gs) scan rows.
+          SCAN_SETTINGS            = ordered (cap, gg, gs) scan rows. A row may
+                                     add a fourth value, the ss tolerance. A
+                                     real-space scan with retained FKEM shear
+                                     uses it (a three-value row means ss 0);
+                                     another real-space scan ignores it. A
+                                     Fourier-space scan keeps only rows with
+                                     every tolerance 0 (nonlimber_checks.build_settings).
           REFERENCE_CAP            = cap of the high-accuracy reference.
           REFERENCE_PAIR           = reference tolerances, in the order (gs, gg).
           STABILITY_CAP            = cap compared with REFERENCE_CAP.
@@ -691,7 +697,7 @@ class RealSettingsScan:
         point,  # {sampled name: value}
         settings,  # the list of build_settings
         reference_index,  # position of the reference in settings
-        production,  # the likelihood's own setting, {"cap", "gs_tol", "gg_tol"}
+        production,  # the likelihood's own setting; "ss_tol" when the likelihood has one
         rotation,  # position of the first timed setting
         threads,  # OpenMP threads of the timed calls
         warm_up,  # True runs one untimed pass over the settings first

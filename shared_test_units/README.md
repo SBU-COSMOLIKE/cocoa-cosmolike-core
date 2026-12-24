@@ -1943,21 +1943,43 @@ density check tests that grid alone in ΛCDM.
 The check starts from the ΛCDM numerical setting: the numerical settings
 of the baseline copy of the ΛCDM example, with $`w_0`$ and $`w_a`$ free.
 A w0waCDM cosmology changes the expansion history and the growth of
-structure, so the check raises these settings again. Each candidate of
-its ladder adds one family of settings to the candidate before it:
+structure, so the check raises these settings again.
 
-1. non-Limber early exits off: galaxy clustering and galaxy–galaxy
-   lensing use the exact projection below `lmax_nonlimber`, with no
-   early hand-over to the Limber approximation;
-2. non-Limber $`\ell_{\max}`$: a higher `lmax_nonlimber`, so the exact
-   projection covers more multipoles;
-3. CAMB accuracy: a higher CAMB `AccuracyBoost`, more wavenumber
-   samples (`k_per_logint`) and a larger maximum wavenumber (`kmax`);
-4. all raised: CosmoLike also raises `accuracyboost` and
-   `internal_accuracyboost`, the integration level, `lmax` (the largest
-   multipole of the sums that turn angular power spectra into
-   correlation functions) and `kmax_boltzmann` (the k range it asks of
-   CAMB).
+The ΛCDM setting is the first candidate of the ladder (`base` in the
+records). Each later candidate keeps every change of the candidate
+before it and adds one family of settings, in the order of the list
+below. Two candidates are optional and enter only when their condition
+holds. The others always enter, for both probes, cosmic shear and
+3×2pt:
+
+1. FKEM cosmic shear (`nonlimber_ss`), optional: only when the ΛCDM
+   example computes cosmic shear with Limber (`adopt_limber_ss: 1`).
+   It changes only `adopt_limber_ss` to 0, so cosmic shear uses FKEM
+   below `lmax_nonlimber`. The example's `lmax_nonlimber` and early
+   exits stay.
+2. non-Limber early exits off (`zero_early_exit`): the cosmic-shear
+   early exit (`nonlimber_tolerance_ss`) becomes 0, and for 3×2pt also
+   the clustering and galaxy–galaxy lensing ones. Each active non-Limber
+   projection then uses FKEM at every multipole below `lmax_nonlimber`,
+   with no early hand-over to the Limber approximation.
+3. non-Limber $`\ell_{\max}`$ (`cap400`): `lmax_nonlimber` at least
+   400, so the exact projection covers more multipoles. A larger value
+   of the example stays.
+4. the project's `kmax_boltzmann` (`kmax` and the value, for example
+   `kmax10`), optional: only when the project sets `PRE_CAMB_KMAX`.
+   That value becomes `kmax_boltzmann`.
+5. CAMB accuracy (`camb2`): a higher CAMB `AccuracyBoost` and
+   `lAccuracyBoost` (the number of multipoles in CAMB's Boltzmann
+   hierarchy), more wavenumber samples (`k_per_logint`) and a larger
+   maximum wavenumber (`kmax`).
+6. raised sampler setting (`mcmc_high`): CosmoLike also raises
+   `accuracyboost` and `internal_accuracyboost`, the integration level,
+   `lmax` (the largest multipole of the sums that turn angular power
+   spectra into correlation functions) and `kmax_boltzmann` (the k
+   range it asks of CAMB).
+7. all raised (`high`): CAMB's `lAccuracyBoost` once more. Cosmic shear
+   stays FKEM with its early exit off. The MCMC never selects this last
+   candidate.
 
 The order is fixed in the code and follows the expected cost; it is not
 a measured ranking. Each candidate adds settings to the one before, so

@@ -310,8 +310,12 @@ def mcmc_grid_row(
     return found, integration
 
 
-# The early-exit tolerances; a reference that sets both to 0 reads "with
-# both early exits off".
+# The three non-Limber early-exit tolerances: clustering (gg), galaxy-galaxy
+# lensing (gs) and cosmic shear (ss). controls_text counts those present in
+# the controls it formats, so one, two or all three can appear. When all of
+# them are 0, it writes "with its early exit off" (one), "with both early
+# exits off" (two) or "with all three early exits off" (three) in place of
+# the keys.
 EARLY_EXIT_KEYS = ("nonlimber_tolerance_gg", "nonlimber_tolerance_gs",
                    "nonlimber_tolerance_ss")
 
@@ -737,9 +741,11 @@ def ladder_settings(
 ):
     """Return the setting of every `w0wa_scan_settings` column for one probe.
 
-    Legacy shear scans omitted the galaxy early-exit and cap changes.
-    Those columns retain the previous setting. The optional FKEM shear
-    row is shown only when the record explicitly includes it.
+    A record can lack some LADDER candidates. A missing nonlimber_ss or
+    mcmc_high is left out of the result: the table shows a dash for this
+    probe, and drops the column when neither probe has it. Any other
+    missing candidate, for example zero_early_exit or cap400 in a shear
+    record without them, takes the setting of the column before it.
 
     Arguments:
       result = the content of one probe's results.json.
@@ -751,7 +757,11 @@ def ladder_settings(
     Raises:
       KeyError when the record has no base or finer setting.
     """
-    # Absent shear-only rungs inherit the previous setting, preserving table alignment.
+    # Two kinds of missing candidates:
+    #   - nonlimber_ss and mcmc_high are left out; they never inherit, and
+    #     previous keeps the column before them;
+    #   - any other one copies the setting of previous, so the table stays
+    #     aligned. A missing base has no column before it and raises.
     candidates = field(result, "candidate_settings", path)
     settings = {}
     previous = None
