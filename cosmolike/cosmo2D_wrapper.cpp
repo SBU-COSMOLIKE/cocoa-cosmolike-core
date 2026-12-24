@@ -42,6 +42,15 @@ namespace py = pybind11;
 //
 // Thread safety: call from one thread at a time. The engines share their
 // static tables and run their own OpenMP loops.
+//
+// Invalid input. A wrapper that checks its input passes a bad value to
+// fail_interactive (interactive_failure.hpp). "Rejected" below means:
+//   - the pip module _cosmolike_core raises a Python ValueError;
+//   - a survey project module logs the message and exits with status 1.
+// C_ss_tomo_cpp, C_gs_tomo_cpp and C_gg_cross_tomo_cpp instead throw in
+// every build (standalone/checks_standalone.hpp): std::invalid_argument
+// becomes a Python ValueError, std::runtime_error a RuntimeError. The C
+// engines keep their own checks, which can still end the process.
 // ---------------------------------------------------------------------------
 namespace cosmolike_interface
 {
@@ -261,8 +270,8 @@ static void C_ss_tomo_limber_cubes(
 // entries stay zero.
 //
 // Parameters:
-//   l - multipole values (need not be integers); an empty array aborts
-//       (spdlog::critical + exit)
+//   l - multipole values (need not be integers); an empty array, or an
+//       l(i) that is NaN, infinite or <= 0, is rejected
 //
 // Returns:
 //   (EE, BB) tuple of numpy arrays of shape
@@ -310,9 +319,8 @@ py::tuple C_ss_tomo_limber_cpp(
 // overload once and index the returned cubes instead.
 //
 // Parameters:
-//   l  - multipole
-//   ni - first source redshift bin; outside [0, shear_nbin) aborts
-//        (spdlog::critical + exit)
+//   l  - multipole; an l that is NaN, infinite or <= 0 is rejected
+//   ni - first source redshift bin; outside [0, shear_nbin) is rejected
 //   nj - second source redshift bin; same validation as ni
 //
 // Returns:
@@ -356,6 +364,42 @@ py::tuple C_ss_tomo_limber_cpp(
   return py::make_tuple(EE(0, zmin, zmax), BB(0, zmin, zmax));
 }
 
+// ---------------------------------------------------------------------------
+// Cosmic shear C_l with the FKEM non-Limber correction, at any multipoles:
+// one C_ss_tomo_ells call (nonlimber/cosmo2D_nonlimber_fkem.c).
+//
+// For 2 <= l < Ntable.LMAX_NOLIMBER - 1, EE is the Limber value at l plus
+// the non-Limber correction interpolated linearly between the integers
+// around l. Elsewhere EE is Limber. BB is always Limber. There is no
+// early exit, so every pair gets its correction.
+//
+// Checks, each a throw in every build:
+//   - l nonempty, finite and > 0 (ValueError);
+//   - initialize(), the cosmology, distance, growth and power tables, a
+//     source sample, and for TATT with IA_code = 1 the Python IA table
+//     (RuntimeError);
+//   - nbin (nbin + 1)/2 shear spectra and at least two source n(z)
+//     samples (RuntimeError);
+//   - no halo-model IA, no active k window, and
+//     2 <= LMAX_NOLIMBER <= INT_MAX/2 (ValueError);
+//   - a finite source support zmax_ss_limber that reaches the FKEM grid
+//     (1/(1 + zmax) < ss_fkem_amax) and stays at or below
+//     Ntable.NL_zmax (ValueError).
+// The pip build also needs tables that reach zmax_ss_limber and NL_zmax,
+// and a finite mean redshift >= 0 in every source bin. These checks
+// mirror require_ss_fkem, which would end the process instead.
+//
+// Side effect: nz_source_photoz(0, 0) builds or reuses the source n(z)
+// splines on this thread before the support is read.
+//
+// Parameters:
+//   l - multipoles (need not be integers or sorted)
+//
+// Returns:
+//   (EE, BB) tuple of numpy arrays of shape (nell, shear_nbin,
+//   shear_nbin), dimensionless: rows = multipole, entry (i, Z1, Z2)
+//   filled for the enumerated pairs Z1 <= Z2 only, the rest zero
+// ---------------------------------------------------------------------------
 py::tuple C_ss_tomo_cpp(const arma::Col<double>& l)
 {
   standalone::multipoles(l);
@@ -406,6 +450,8 @@ py::tuple C_ss_tomo_cpp(const arma::Col<double>& l)
   arma::Cube<double> BB(l.n_elem, nbin, nbin, arma::fill::zeros);
   arma::Mat<double> spectra_EE(l.n_elem, n_spectra, arma::fill::none);
   arma::Mat<double> spectra_BB(l.n_elem, n_spectra, arma::fill::none);
+  // C_ss_tomo_ells writes pair nz through rows_EE[nz] and rows_BB[nz]:
+  // column nz of spectra_EE and spectra_BB, which own the memory.
   std::vector<double*> rows_EE(n_spectra);
   std::vector<double*> rows_BB(n_spectra);
   for (int nz = 0; nz < n_spectra; ++nz) {
@@ -449,8 +495,8 @@ arma::Mat<double> gs_bins()
 // the data-vector convention.
 //
 // Parameters:
-//   l - multipole values (need not be integers); an empty array aborts
-//       (spdlog::critical + exit)
+//   l - multipole values (need not be integers); an empty array, or an
+//       l(i) that is NaN, infinite or <= 0, is rejected
 //
 // Returns:
 //   arma::Cube (nell, clustering_nbin, shear_nbin): rows = multipole,
@@ -508,10 +554,9 @@ arma::Cube<double> C_gs_tomo_limber_cpp(
 // call the array overload once and index the returned cube instead.
 //
 // Parameters:
-//   l  - multipole
-//   ni - lens redshift bin; outside [0, clustering_nbin) aborts
-//        (spdlog::critical + exit)
-//   nj - source redshift bin; outside [0, shear_nbin) aborts
+//   l  - multipole; checked by the array overload
+//   ni - lens redshift bin; outside [0, clustering_nbin) is rejected
+//   nj - source redshift bin; outside [0, shear_nbin) is rejected
 //
 // Returns:
 //   C_l^gs of the (ni, nj) pair; 0 for a pair outside the enumerated
@@ -542,8 +587,8 @@ double C_gs_tomo_limber_cpp(
 // bin at every multipole (the likelihood's auto-only gg enumeration).
 //
 // Parameters:
-//   l - multipole values (need not be integers); an empty array aborts
-//       (spdlog::critical + exit)
+//   l - multipole values (need not be integers); an empty array, or an
+//       l(i) that is NaN, infinite or <= 0, is rejected
 //
 // Returns:
 //   arma::Cube (nell, clustering_nbin, clustering_nbin): rows =
@@ -601,9 +646,9 @@ arma::Cube<double> C_gg_tomo_limber_cpp(
 // call the array overload once and index the returned cube instead.
 //
 // Parameters:
-//   l  - multipole
+//   l  - multipole; checked by the array overload
 //   nz - lens redshift bin (auto pair nz-nz); outside
-//        [0, clustering_nbin) aborts (spdlog::critical + exit)
+//        [0, clustering_nbin) is rejected
 //
 // Returns:
 //   C_l^gg of the (nz, nz) auto pair
@@ -649,8 +694,11 @@ double C_gg_tomo_limber_cpp(
 // the wrapper does not average over a band.
 //
 // Parameters:
-//   l - multipole values (need not be integers); an empty array aborts
-//       (spdlog::critical + exit)
+//   l - multipole values (need not be integers); an empty array, or an
+//       l(i) that is NaN, infinite or <= 0, is rejected
+//
+// Also rejected: no lens bins, or a gg list other than one auto spectrum
+// per lens bin (tomo.clustering_Npowerspectra = clustering_nbin).
 //
 // Returns:
 //   arma::Cube (nell, clustering_nbin, clustering_nbin): rows =
@@ -704,6 +752,37 @@ arma::Cube<double> C_gg_tomo_cpp(
 }
 
 
+// ---------------------------------------------------------------------------
+// Galaxy-galaxy lensing C_l with the non-Limber correction, at any
+// multipoles: one C_gs_tomo_ells call. For 2 <= l < LMAX_NOLIMBER - 1
+// the result is the Limber value at l plus the non-Limber correction
+// interpolated linearly between the integers around l; elsewhere it is
+// Limber (C_gs_tomo_ells header). There is no early exit.
+//
+// Checks, each a throw in every build:
+//   - l nonempty, finite and > 0 (ValueError);
+//   - initialize(), the cosmology, distance, growth and power tables,
+//     source and lens samples, and for TATT with IA_code = 1 the Python
+//     IA table (RuntimeError);
+//   - the one-loop bias terms (standalone::bias_terms): bK, b3 or a free
+//     bs2 needs a nonzero b2, and a nonzero b2 needs a bs2 model that
+//     fits the b1 model and, with IA_code = 1, the Python bias table;
+//   - one gg spectrum per lens bin, nbin (nbin + 1)/2 shear spectra, and
+//     0 <= ggl_Npowerspectra <= lens bins x source bins (RuntimeError);
+//   - no HOD galaxies and no halo-model IA (ValueError);
+//   - when a ggl pair exists, 2 <= LMAX_NOLIMBER <= INT_MAX/2
+//     (ValueError).
+// The pip build also needs tables that reach the source and lens
+// photo-z support and Ntable.NL_zmax.
+//
+// Parameters:
+//   l - multipoles (need not be integers or sorted)
+//
+// Returns:
+//   arma::Cube (nell, clustering_nbin, shear_nbin), dimensionless:
+//   rows = multipole, entry (i, ZL(nz), ZS(nz)) filled for the
+//   enumerated ggl pairs only, the rest zero; all zero without pairs
+// ---------------------------------------------------------------------------
 arma::Cube<double> C_gs_tomo_cpp(const arma::Col<double>& l)
 {
   standalone::multipoles(l);
@@ -739,6 +818,7 @@ arma::Cube<double> C_gs_tomo_cpp(const arma::Col<double>& l)
     throw std::invalid_argument("Invalid non-Limber multipole cap");
   }
 
+  // C_gs_tomo_ells writes pair nz through rows[nz], column nz of spectra.
   arma::Mat<double> spectra(l.n_elem, n_spectra, arma::fill::none);
   std::vector<double*> rows(n_spectra);
   for (int nz = 0; nz < n_spectra; ++nz) {
@@ -752,6 +832,37 @@ arma::Cube<double> C_gs_tomo_cpp(const arma::Col<double>& l)
   return result;
 }
 
+// ---------------------------------------------------------------------------
+// Galaxy clustering C_l of every lens auto pair and of the installed
+// cross pairs, at any multipoles. Pair p joins the lens bins
+// i = gg_cross_i[p] and j = gg_cross_j[p].
+//
+// like.adopt_limber[0] selects the autos: C_gg_tomo_limber_cpp when 1,
+// C_gg_tomo_cpp (with the non-Limber correction) when 0. Then
+// C_gg_cross_tomo_ells computes the pairs: Limber plus the correction
+// that the auto call stashed when non-Limber, Limber alone otherwise.
+//
+// Checks, each a throw in every build:
+//   - l nonempty, finite and > 0 (ValueError);
+//   - initialize(), the cosmology, distance, growth and power tables and
+//     a lens sample (RuntimeError);
+//   - the one-loop bias terms, as in C_gs_tomo_cpp;
+//   - one gg spectrum per lens bin (RuntimeError);
+//   - with HOD galaxies: Limber autos and no cross pairs (ValueError),
+//     and the HOD of every lens bin (standalone::hod);
+//   - non-Limber: 2 <= LMAX_NOLIMBER <= INT_MAX/2 (ValueError).
+// The pip build also needs tables that reach the lens photo-z support
+// and, for non-Limber, Ntable.NL_zmax. The auto wrappers keep their own
+// checks, rejected through fail_interactive.
+//
+// Parameters:
+//   l - multipoles (need not be integers or sorted)
+//
+// Returns:
+//   arma::Cube (nell, clustering_nbin, clustering_nbin), dimensionless:
+//   rows = multipole, the diagonal holds the autos, and pair p fills
+//   both (i, j) and (j, i); other entries stay zero
+// ---------------------------------------------------------------------------
 arma::Cube<double> C_gg_cross_tomo_cpp(const arma::Col<double>& l)
 {
   standalone::multipoles(l);
@@ -788,6 +899,8 @@ arma::Cube<double> C_gg_cross_tomo_cpp(const arma::Col<double>& l)
     return result;
   }
 
+  // C_gg_cross_tomo_ells writes pair p through rows[p], column p of
+  // spectra; C_l^gg is symmetric, so both orderings receive it.
   arma::Mat<double> spectra(l.n_elem, gg_cross_npairs, arma::fill::none);
   std::vector<double*> rows(gg_cross_npairs);
   for (int pair = 0; pair < gg_cross_npairs; ++pair) {

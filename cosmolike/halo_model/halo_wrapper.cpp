@@ -25,10 +25,13 @@
 //   scalar overload = one C call, one number back
 //   array overload  = the same C call in a serial loop over the k array,
 //                     one number per k, returned as arma::Col<double>
-//   bad input       = spdlog::critical + exit(1), the same way the C
-//                     code itself fails (a bad bin or k <= 0 would
+//   bad input       = rejected through fail_interactive
+//                     (interactive_failure.hpp): a survey module logs
+//                     the message and exits with status 1, as the C
+//                     code itself fails, and the pip module raises a
+//                     Python ValueError. A bad bin or k <= 0 would
 //                     otherwise index a table out of bounds or take
-//                     log(0)); the spectra also refuse a nonfinite k and
+//                     log(0); the spectra also refuse a nonfinite k and
 //                     a scale factor outside 0 < a <= 1
 //
 // carma converts at the pybind11 boundary. A float64 numpy array that is
@@ -90,10 +93,9 @@ namespace cosmolike_interface
 // thread-private scratch) changes.
 //
 // Parameters:
-//   k  - wavenumber in (c/H0)^-1; a nonfinite k or k <= 0 aborts
-//        (spdlog::critical + exit)
-//   a  - scale factor; outside 0 < a <= 1 (or nonfinite) aborts
-//   ni - lens bin; outside [0, clustering_nbin) aborts
+//   k  - wavenumber in (c/H0)^-1; a nonfinite k or k <= 0 is rejected
+//   a  - scale factor; outside 0 < a <= 1 (or nonfinite) is rejected
+//   ni - lens bin; outside [0, clustering_nbin) is rejected
 //
 // Returns:
 //   P_gm(k, a) in (c/H0)^3
@@ -122,9 +124,9 @@ double p_gm_cpp(
 //
 // Parameters:
 //   k  - wavenumbers in (c/H0)^-1; an empty array, or any nonfinite or
-//        nonpositive k(i), aborts
-//   a  - scale factor; outside 0 < a <= 1 (or nonfinite) aborts
-//   ni - lens bin; outside [0, clustering_nbin) aborts
+//        nonpositive k(i), is rejected
+//   a  - scale factor; outside 0 < a <= 1 (or nonfinite) is rejected
+//   ni - lens bin; outside [0, clustering_nbin) is rejected
 //
 // Returns:
 //   arma::Col of P_gm(k(i), a) in (c/H0)^3, same length and order as k
@@ -160,12 +162,11 @@ arma::Col<double> p_gm_cpp(
 // halo.c aborts when ni != nj.
 //
 // Parameters:
-//   k  - wavenumber in (c/H0)^-1; a nonfinite k or k <= 0 aborts
-//        (spdlog::critical + exit)
-//   a  - scale factor; outside 0 < a <= 1 (or nonfinite) aborts
-//   ni - lens bin; outside [0, clustering_nbin) aborts
-//   nj - second lens bin; outside [0, clustering_nbin) aborts here, and
-//        halo.c aborts unless nj = ni
+//   k  - wavenumber in (c/H0)^-1; a nonfinite k or k <= 0 is rejected
+//   a  - scale factor; outside 0 < a <= 1 (or nonfinite) is rejected
+//   ni - lens bin; outside [0, clustering_nbin) is rejected
+//   nj - second lens bin; outside [0, clustering_nbin) is rejected here,
+//        and halo.c aborts unless nj = ni
 //
 // Returns:
 //   P_gg(k, a) in (c/H0)^3
@@ -198,9 +199,9 @@ double p_gg_cpp(
 //
 // Parameters:
 //   k  - wavenumbers in (c/H0)^-1; an empty array, or any nonfinite or
-//        nonpositive k(i), aborts
-//   a  - scale factor; outside 0 < a <= 1 (or nonfinite) aborts
-//   ni - lens bin; outside [0, clustering_nbin) aborts
+//        nonpositive k(i), is rejected
+//   a  - scale factor; outside 0 < a <= 1 (or nonfinite) is rejected
+//   ni - lens bin; outside [0, clustering_nbin) is rejected
 //   nj - second lens bin; as for the scalar overload, it must equal ni
 //
 // Returns:
@@ -263,8 +264,8 @@ arma::Col<double> p_gg_cpp(
 // cosmo2D.c see a changed key too.
 //
 // Parameters:
-//   ni - lens bin; outside [0, clustering_nbin) aborts (halo.c itself
-//        has values for bins 0-4 only)
+//   ni - lens bin; outside [0, clustering_nbin) is rejected, and so is
+//        ni > 4: halo.c has values for bins 0-4 only
 //
 // Returns:
 //   void
@@ -301,13 +302,13 @@ void set_HOD_cpp(
 // draws a new nuisance.random_galaxy_bias when any value changed (fdiff);
 // unchanged input leaves the key alone.
 //
-// Validation, each failure spdlog::critical + exit(1) before any value
-// changes: ni in [0, clustering_nbin); hod of length 6 with every entry
+// Validation, each failure rejected before any value changes:
+// ni in [0, clustering_nbin); hod of length 6 with every entry
 // finite, lg M_min = hod(0) in [10, 16], sigma_lgM = hod(1) > 0 and
 // f_c = hod(5) >= 0; gc finite and > 0.
 //
 // Parameters:
-//   ni  - lens bin; outside [0, clustering_nbin) aborts
+//   ni  - lens bin; outside [0, clustering_nbin) is rejected
 //   hod - the six HOD parameters above
 //   gc  - galaxy concentration factor f_g (> 0)
 //
@@ -369,8 +370,9 @@ void set_nuisance_hod_cpp(
 // Checked readers of halo.c for the general-purpose Python module.
 //
 // These functions do not end the program on bad input. They throw a C++
-// exception (standalone/checks_standalone.hpp), and pybind11 turns it into a Python
-// ValueError or RuntimeError, so a notebook session continues.
+// exception (standalone/checks_standalone.hpp), and pybind11 turns it
+// into a Python ValueError (bad value) or RuntimeError (missing table),
+// so a notebook session continues.
 //
 // Limits that are easy to miss:
 //   - fnu needs a < 1;
@@ -379,8 +381,29 @@ void set_nuisance_hod_cpp(
 //     end of the table, without a message;
 //   - with the Bhattacharya et al. 2013 concentration, conc shares the
 //     a >= limits.a_min and mass-clamp limits of dlognudlogm.
+//
+// "The cb variance checks" below are standalone::variance(a, 1):
+// initialize() has run; 0 < a <= 1 and a >= limits.a_min; the linear and
+// cb power tables are installed; Omega_m is finite, > 0 and > Omega_nu.
+// The pip build also needs a power table that reaches z = 1/a - 1.
+//
+// Each array overload repeats the scalar call in a serial loop
+// (standalone::evaluate), because the first call can build a halo.c
+// table. The result has the length and order of the array input. No
+// reader changes a cache key.
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Linear halo bias b(nu) (halo.c hb1nu). like.halo_model[1] selects the
+// fit, Tinker et al. 2010 by default.
+//
+// Parameters:
+//   nu - peak height delta_c/sigma_cb(M, a); finite and > 0
+//   a  - scale factor; 0 < a <= 1 (the Tinker fit does not use it)
+//
+// Returns:
+//   b(nu), dimensionless
+// ---------------------------------------------------------------------------
 double hb1nu_cpp(double nu, double a)
 {
   standalone::positive(nu, "nu");
@@ -388,6 +411,20 @@ double hb1nu_cpp(double nu, double a)
   return hb1nu(nu, a);
 }
 
+// ---------------------------------------------------------------------------
+// Halo multiplicity function f(nu, a) (halo.c fnu): the mass function
+// written per unit peak height. like.halo_model[0] selects the fit.
+//
+// Parameters:
+//   nu - peak height; finite and > 0
+//   a  - scale factor; 0 < a < 1. The C fit stops the process at a = 1,
+//        so the wrapper refuses it first.
+//
+// Needs initialize() (RuntimeError).
+//
+// Returns:
+//   f(nu, a), dimensionless
+// ---------------------------------------------------------------------------
 double fnu_cpp(double nu, double a)
 {
   standalone::positive(nu, "nu");
@@ -399,6 +436,19 @@ double fnu_cpp(double nu, double a)
   return fnu(nu, a);
 }
 
+// ---------------------------------------------------------------------------
+// Halo concentration c = r_Delta/r_s of the NFW profile (halo.c conc).
+// like.halo_model[2] selects the fit, Bhattacharya et al. 2013 by
+// default.
+//
+// Parameters:
+//   m - halo mass in M_sun/h; finite and > 0
+//   a - scale factor; 0 < a <= 1. The Bhattacharya fit reads sigma_cb,
+//       so it also needs the cb variance checks.
+//
+// Returns:
+//   c, dimensionless
+// ---------------------------------------------------------------------------
 double conc_cpp(double m, double a)
 {
   standalone::positive(m, "m");
@@ -409,6 +459,17 @@ double conc_cpp(double m, double a)
   return conc(m, a);
 }
 
+// ---------------------------------------------------------------------------
+// Slope d ln nu / d ln M of the peak height with halo mass (halo.c
+// dlognudlogm): the Jacobian between f(nu) dnu and dn/dlnM.
+//
+// Parameters:
+//   M - halo mass in M_sun/h; finite and > 0
+//   a - scale factor; the cb variance checks
+//
+// Returns:
+//   d ln nu / d ln M, dimensionless
+// ---------------------------------------------------------------------------
 double dlognudlogm_cpp(double M, double a)
 {
   standalone::positive(M, "M");
@@ -416,6 +477,16 @@ double dlognudlogm_cpp(double M, double a)
   return dlognudlogm(M, a);
 }
 
+// ---------------------------------------------------------------------------
+// Bias-weighted multiplicity integral int b(nu) f(nu, a) dnu over the
+// tabulated mass range (halo.c bias_norm).
+//
+// Parameters:
+//   a - scale factor; the cb variance checks
+//
+// Returns:
+//   bias_norm(a), dimensionless
+// ---------------------------------------------------------------------------
 double bias_norm_cpp(double a)
 {
   standalone::scale(a);
@@ -423,6 +494,21 @@ double bias_norm_cpp(double a)
   return bias_norm(a);
 }
 
+// ---------------------------------------------------------------------------
+// Normalized Fourier transform u(k|M) of the NFW profile truncated at
+// r_Delta (halo.c u_nfw_c); u -> 1 as k -> 0.
+//
+// Parameters:
+//   c - concentration r_Delta/r_s; finite and > 0
+//   k - wavenumber in (c/H0)^-1; k and k/coverH0 finite and > 0
+//   m - halo mass in M_sun/h; finite and > 0
+//   a - scale factor; 0 < a <= 1
+//
+// Needs initialize() and a finite Omega_m > 0 (RuntimeError).
+//
+// Returns:
+//   u(k|M), dimensionless
+// ---------------------------------------------------------------------------
 double u_nfw_c_cpp(double c, double k, double m, double a)
 {
   standalone::positive(c, "c");
@@ -434,6 +520,23 @@ double u_nfw_c_cpp(double c, double k, double m, double a)
   return u_nfw_c(c, k, m, a);
 }
 
+// ---------------------------------------------------------------------------
+// Comoving galaxy number density of lens bin ni (halo.c ngal): the mass
+// function times the mean HOD occupation, integrated over halo mass. It
+// is 0 outside the bin's tabulated a range.
+//
+// Parameters:
+//   ni - lens bin in [0, clustering_nbin)
+//   a  - scale factor; 0 < a <= 1
+//
+// Needs the HOD of every lens bin (standalone::hod): a lens sample, the
+// cb variance checks at a = 1, lg M_min in [10, 16] and sigma_lgM > 0 in
+// each bin. The pip build also needs a power table that reaches the
+// lens support. Each failed check throws.
+//
+// Returns:
+//   ngal(a) in (c/H0)^-3
+// ---------------------------------------------------------------------------
 double ngal_cpp(int ni, double a)
 {
   standalone::scale(a);
@@ -442,6 +545,14 @@ double ngal_cpp(int ni, double a)
   return ngal(ni, a);
 }
 
+// ---------------------------------------------------------------------------
+// Mean halo bias of the galaxies of lens bin ni (halo.c bgal): b(nu)
+// weighted by the galaxy count of each halo mass. Same arguments and
+// checks as ngal_cpp; 0 outside the bin's tabulated a range.
+//
+// Returns:
+//   bgal(a), dimensionless
+// ---------------------------------------------------------------------------
 double bgal_cpp(int ni, double a)
 {
   standalone::scale(a);
@@ -450,6 +561,10 @@ double bgal_cpp(int ni, double a)
   return bgal(ni, a);
 }
 
+// Array overloads of the readers above: entry i is the scalar call on
+// entry i of the array argument, and the other arguments are shared.
+// u_nfw_c_cpp has one overload for an array of k and one for an array
+// of m.
 arma::Col<double> hb1nu_cpp(const arma::Col<double>& nu, double a)
 {
   return standalone::evaluate(nu, [a](double value) {

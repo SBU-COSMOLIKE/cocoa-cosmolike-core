@@ -20,6 +20,22 @@
 #include "cosmolike/standalone/checks_standalone.hpp"
 
 
+// ---------------------------------------------------------------------------
+// Python access to the C-FAST-PT tables of pt_cfastpt.c: the native
+// output tables, the raw IA kernels and the IA templates at one scale
+// factor. bind_pt_cfastpt registers them in every survey module and, with
+// interactive = true, in the pip module _cosmolike_core.
+//
+// "Rejected" below means fail_interactive (interactive_failure.hpp):
+//   - the pip module raises a Python ValueError;
+//   - a survey module logs the message and exits with status 1.
+// In the pip module the bindings first run C++ checks that throw
+// ValueError or RuntimeError, so most bad requests stop there.
+//
+// Units: pt_cfastpt.c works in code units, k in (c/H0)^-1 and P in
+// (c/H0)^3. The native tables convert to h/Mpc and (Mpc/h)^3; the
+// templates keep code units.
+// ---------------------------------------------------------------------------
 namespace py = pybind11;
 namespace cosmolike_interface
 {
@@ -39,6 +55,11 @@ constexpr const char* kaiser_names[FPTKAISER_NROWS] = {
     "P22_dt", "P22_tt", "P13_d", "P13_t", "k", "P_lin"
   };
 
+// Reject a table request before a linear matter power spectrum is
+// installed: C-FAST-PT convolves P_lin(k).
+//
+// Parameters:
+//   caller - name of the calling wrapper, for the message
 void require_linear_power(std::string_view caller)
 {
   if (NULL == cosmology.lnPL) {
@@ -47,6 +68,8 @@ void require_linear_power(std::string_view caller)
   }
 }
 
+// coverH0^3: the factor that turns a power spectrum in (c/H0)^3 code
+// units into (Mpc/h)^3.
 double power_unit()
 {
   const double c = cosmology.coverH0;
@@ -56,6 +79,18 @@ double power_unit()
 // Copy the output rows into Python-owned arrays. pt_cfastpt.c uses
 // dimensionless code units, whereas the Python FAST-PT producers use
 // k / coverH0 and P * coverH0^3 (see pt_cfastpt_interface.cpp).
+//
+// Parameters:
+//   table - FAST-PT table; table.tab[row] holds table.N values
+//   names - dict key of each row, nrows entries
+//   nrows - number of rows to copy
+//   k_row - the wavenumber row, converted to h/Mpc; every other row is
+//           a power spectrum, converted to (Mpc/h)^3
+//
+// Returns:
+//   dict of one float64 array of length N per row name, plus N, units_k
+//   and units_P. Each array is a copy, so a later rebuild of the table
+//   does not change it.
 py::dict copy_table(
     const FPT& table,
     const char* const* names,
@@ -91,6 +126,15 @@ py::dict copy_table(
 //
 // When N_int differs from N, the spectra have been regridded, and P_lin
 // has been evaluated directly at the output grid nodes.
+//
+// get_cfastpt_IA_table_cpp builds or reuses the native IA table at a = 1
+// (get_FPT_IA, rebuilt when the cosmology or Ntable changes) and copies
+// it. A request without a linear power table is rejected.
+//
+// Returns:
+//   dict of the ten IA spectra, k and P_lin (float64 arrays of length N,
+//   in h/Mpc and (Mpc/h)^3), with N, N_int, units_k, units_P and
+//   k_cutoff in h/Mpc
 py::dict get_cfastpt_IA_table_cpp()
 {
   static constexpr std::string_view fname = "get_cfastpt_IA_table_cpp";
@@ -102,6 +146,8 @@ py::dict get_cfastpt_IA_table_cpp()
   return result;
 }
 
+// The same for the galaxy-bias table (get_FPT_bias): the six bias
+// templates, k and P_lin, plus sigma4 in (Mpc/h)^3.
 py::dict get_cfastpt_bias_table_cpp()
 {
   static constexpr std::string_view fname = "get_cfastpt_bias_table_cpp";
@@ -114,6 +160,8 @@ py::dict get_cfastpt_bias_table_cpp()
   return result;
 }
 
+// The same for the nonlinear Kaiser velocity templates (get_FPT_kaiser),
+// without k_cutoff.
 py::dict get_cfastpt_kaiser_table_cpp()
 {
   static constexpr std::string_view fname = "get_cfastpt_kaiser_table_cpp";
@@ -131,6 +179,15 @@ py::dict get_cfastpt_kaiser_table_cpp()
 // and mix_b = r^3*(Z1(r)-29/315)/2, in the conventions of Blazek et al.
 // (2019). The kernels' finite midpoint limits and far-tail expansions
 // come directly from fpt_ia_kernels.
+//
+// Parameters:
+//   Nk   - number of nodes of the ln k grid, 2 <= Nk <= INT_MAX/3
+//   dlnk - spacing of that grid in ln k, finite and > 0
+// The grid must span 3 <= (Nk-1)*dlnk <= 700; other grids are rejected.
+//
+// Returns:
+//   dict of three float64 arrays of length 2*Nk-1: k_ratio = q/k and the
+//   dimensionless kernels delta_e2 and mix_b
 // ---------------------------------------------------------------------------
 py::dict get_cfastpt_IA_kernels_cpp(
     const int Nk,
@@ -165,6 +222,20 @@ py::dict get_cfastpt_IA_kernels_cpp(
 // zero outside krange, and the last sample held over the final grid
 // interval. The projected IA LERP paths in cosmo2D.c instead clamp that
 // final interval to the penultimate sample.
+//
+// Validation, each failure rejected: k nonempty, finite and > 0; a
+// growth table, and a linear power table for the native backend
+// (IA_code = 0); 0 < a <= 1 with 1/a finite. With IA_code = 1 and no
+// installed Python table, FPT_IA_tables ends the process; the pip
+// binding checks that first.
+//
+// Parameters:
+//   k - wavenumbers in (c/H0)^-1
+//   a - scale factor
+//
+// Returns:
+//   dict of the ten IA spectra in (c/H0)^3, each D(a)^4 times the table
+//   value, as an (n, 1) array
 // ---------------------------------------------------------------------------
 py::dict FPT_IA_templates_cpp(
     const arma::Col<double> k,
@@ -207,6 +278,17 @@ py::dict FPT_IA_templates_cpp(
 }
 
 // A notebook can request templates before installing the power tables.
+// The pip bindings call this preflight first, so the request raises
+// std::runtime_error (Python RuntimeError) instead of ending the process
+// in C. It requires:
+//   - initialize() has run (standalone::accuracy);
+//   - a finite coverH0 > 0, FPTboost >= 0, FPT_refinement >= 1, and a
+//     FAST-PT grid that valid_fpt_grid accepts;
+//   - when need_linear_power is true, a linear power table with at least
+//     two k and two z nodes.
+//
+// Parameters:
+//   need_linear_power - true when the native backend will convolve P_lin
 static void check_fastpt_inputs(bool need_linear_power)
 {
   standalone::accuracy();
@@ -224,6 +306,28 @@ static void check_fastpt_inputs(bool need_linear_power)
 
 // ---------------------------------------------------------------------------
 // Shared pybind11 bindings, with the existing bias signature preserved.
+//
+// Registers init_cfastpt_diagnostic_grid, the three native table
+// readers, get_cfastpt_IA_kernels, FPT_IA_templates and
+// FPT_bias_templates.
+//
+// Parameters:
+//   module      - the Python module that receives the functions
+//   interactive - false in survey modules; true in the pip module, which
+//                 adds the C++ checks below so that a bad request raises
+//                 an exception instead of ending the process
+//
+// Interactive mode:
+//   - the table readers first run check_fastpt_inputs(true);
+//   - get_cfastpt_IA_kernels repeats the grid test of
+//     get_cfastpt_IA_kernels_cpp and raises ValueError;
+//   - the template readers run check_fastpt_inputs (with linear power
+//     for IA_code = 0), copy k into an owning column (owned_column), and
+//     require k > 0, 0 < a <= 1, a growth table and, with IA_code = 1,
+//     the installed Python table (ValueError or RuntimeError).
+// The COSMOLIKE_PIP_* macros attach the pip thread guard, and for the
+// grid setter also the renewal of the table tags after a successful
+// call. Survey builds define them empty.
 // ---------------------------------------------------------------------------
 void bind_pt_cfastpt(py::module_& module, bool interactive)
 {
