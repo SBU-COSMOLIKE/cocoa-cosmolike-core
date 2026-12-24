@@ -356,10 +356,18 @@ def build_settings(
       space = "real" or "fourier", the space of the scored data vector.
               Fourier-space vectors never take the early exit, so there the only
               tolerance pair is the reference pair.
+      shear_active = True for a real-space scan that retains FKEM shear rows.
+                     Every setting then also has "ss_tol" (the fourth value of
+                     its row, else 0). Otherwise no setting has "ss_tol".
+      ss_tolerances = extra shear early-exit values, read only with
+                      shear_active. Each adds one setting, unless present,
+                      with gg and gs at 0 and the smallest cap of the rows
+                      that have both at 0.
 
     Returns:
       (settings, reference_index): a list of dictionaries {"cap", "gs_tol",
-      "gg_tol"} in SCAN_SETTINGS order, and the position of the reference.
+      "gg_tol"}, plus "ss_tol" with active shear, in SCAN_SETTINGS order and
+      then the ss_tolerances settings, and the position of the reference.
     """
     if space not in ("real", "fourier"):
         raise ValueError(

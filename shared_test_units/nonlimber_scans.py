@@ -1113,7 +1113,8 @@ class RealSettingsScan:
         if "nonlimber_tolerance_ss" in shipped:
             shipped_text.append(f"nonlimber_tolerance_ss {shipped['nonlimber_tolerance_ss']}")
         # the eligible settings in the order the selection walks them, written
-        # in the order of a SCAN_SETTINGS row: (cap, gg tolerance, gs tolerance)
+        # in the order of a SCAN_SETTINGS row: (cap, gg tolerance, gs tolerance),
+        # then the ss tolerance when the scan has active shear
         order_text = []
         for index in selection["order"]:
             setting = settings[index]

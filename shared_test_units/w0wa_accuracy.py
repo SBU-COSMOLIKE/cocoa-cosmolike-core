@@ -240,7 +240,8 @@ class W0waAccuracyCore:
 
         Each rung keeps the changes of the rung before it:
           - base: the CosmoLike controls of the LCDM example, and LCDM_CAMB;
-          - nonlimber_ss: enable FKEM shear if the example uses Limber;
+          - nonlimber_ss: enable FKEM shear if the example uses Limber, keeping
+            the example's shear early exit;
           - zero_early_exit: turn off early exits for active FKEM projections;
           - cap400: refine to at least 400 for either probe;
           - kmax<value>: kmax_boltzmann, only when PRE_CAMB_KMAX is set;

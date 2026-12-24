@@ -2406,9 +2406,10 @@ class W0waAccuracyDriver(W0waAccuracyCore):
 
         Returns:
           a three-line string: the label, the global CosmoLike and CAMB controls,
-          then the per-probe integration levels, the non-Limber cap and three
-          early-exit tolerances. Records without controls (the saved LCDM
-          record) give label + ' (saved ordinary LCDM)'.
+          then the per-probe integration levels, the non-Limber cap, the gg
+          and gs early-exit tolerances, adopt_limber_ss and the ss tolerance
+          ('unrecorded' when the record lacks a shear key). Records without
+          controls (the saved LCDM record) give label + ' (saved ordinary LCDM)'.
         """
         if label + '_controls' not in record:
             return label + ' (saved ordinary LCDM)'

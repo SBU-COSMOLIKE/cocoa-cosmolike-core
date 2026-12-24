@@ -882,7 +882,7 @@ def test_subset_maps_only_inactive_shear_changes_to_a_measured_row():
 @pytest.mark.parametrize("floor", [{}, {"pk_z_refinement": 3}])
 @pytest.mark.parametrize("selection", ["nonlimber_ss", "no_early_exit", "higher_multipoles"])
 def test_subset_matches_a_real_joint_ladder(floor, selection):
-    """Ignore only the shear switch when matching a measured subset candidate."""
+    """Ignore only the inactive shear controls when matching a measured subset row."""
     full = settings(info=_info(), case=Case(1, "combo_3x2pt", "."), local=floor)
     subset = settings(info=_info(), case=Case(1, "combo_2x2pt", "3x2pt"), local=floor)
     baseline = "local_grids" if floor else "ordinary"

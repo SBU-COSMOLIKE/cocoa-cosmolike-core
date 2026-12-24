@@ -992,7 +992,8 @@ def table_limber_everywhere(records):
 
 
 # The likelihood keys of one settings-scan setting, in the order of the
-# README label: the cap, then the clustering, lensing and shear tolerances.
+# README label: the cap, then the clustering and lensing tolerances.
+# scan_row adds the shear tolerance when the record has a "tol ss" column.
 SCAN_KEYS = (
     "lmax_nonlimber",
     "nonlimber_tolerance_gg",
@@ -1012,6 +1013,9 @@ def scan_row(
     path,  # the record path, for the error message
 ):
     """Return the settings-scan table row of one cap and tolerance setting.
+
+    A record with a "tol ss" column also matches nonlimber_tolerance_ss.
+    A record without it matches the cap and the gg and gs tolerances only.
 
     Arguments:
       lines   = the settings-scan record lines.
@@ -1073,6 +1077,7 @@ def setting_label(
 
     Returns:
       the label, e.g. "MCMC: $`\\ell_{\\max}=225`$, gg 0.001, gs 0.0002".
+      A setting with nonlimber_tolerance_ss adds ", ss" and its value.
     """
     cap = setting["lmax_nonlimber"]
     gg = setting["nonlimber_tolerance_gg"]

@@ -2664,9 +2664,10 @@ def cache_ladder_suite(
 # nonlimber_endpoint_suite. The sequence starts at the library default
 # endpoint, 4.0. Both clustering engines compute non-Limber up to the same
 # multipole (lmax_nonlimber = nonlimber_lowrank_lmax), the low-rank SVD
-# engine at rank 5, and both early exits are off, so the switch to Limber
-# cannot move between two evaluations. The suite adds the engine and, for
-# a likelihood with galaxy-galaxy lensing, NONLIMBER_ENDPOINT_GS_OVERRIDES.
+# engine at rank 5, and all three early exits (gg, gs and ss) are off, so
+# the switch to Limber cannot move between two evaluations. The suite adds
+# the engine and, for a likelihood with galaxy-galaxy lensing,
+# NONLIMBER_ENDPOINT_GS_OVERRIDES.
 NONLIMBER_ENDPOINT_OVERRIDES = {
     "nonlimber_zmax": 4.0,
     "adopt_limber_gg": 0,

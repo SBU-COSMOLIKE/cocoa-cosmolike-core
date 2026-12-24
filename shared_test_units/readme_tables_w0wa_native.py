@@ -778,14 +778,18 @@ def table_w0wa_scan_settings(records):
     Records (written by the run into RUN/tests):
       data_vector/w0wa_accuracy/shear/results.json
       data_vector/w0wa_accuracy/3x2pt/results.json
-    Each holds candidate_settings (the ladder base, nonlimber_ss,
-    zero_early_exit and cap400 for 3x2pt only, camb2, mcmc_high, high) and finer_setting (the
-    reference), each with a likelihood and a camb block.
+    Each holds candidate_settings and finer_setting (the reference), each
+    with a likelihood and a camb block. The candidates follow LADDER: base,
+    nonlimber_ss (only when the example uses Limber shear), zero_early_exit,
+    cap400, camb2, mcmc_high and high. Both probes have zero_early_exit and
+    cap400; a shear record without them takes the previous setting
+    (ladder_settings).
 
     Rows: the keys of SCAN_SETTING_ROWS under three section titles.
-    Columns: the LambdaCDM setting, the five candidates and the reference. A
-    row of both probes shows one value when the probes agree and
-    "shear / 3x2pt" when they differ (lmax).
+    Columns: the LambdaCDM setting, the LADDER candidates (nonlimber_ss and
+    mcmc_high only when a record holds them) and the reference. A row of
+    both probes shows one value when the probes agree and "shear / 3x2pt"
+    when they differ (lmax).
 
     Arguments:
       records = function(relative) -> absolute path of an existing file;
@@ -2880,8 +2884,10 @@ def table_nmodels_settings(
         comment lines.
       yamls/EXAMPLE_EVALUATE1.yaml: the cosmic shear MCMC settings; a cell
         whose shear value differs from the 3x2pt one shows both (the check
-        itself runs only 3x2pt). Non-Limber grid rows show shear values
-        when FKEM shear is active.
+        itself runs only 3x2pt). The adopt_limber_ss row always compares
+        the shear value. With FKEM shear active, the lmax_nonlimber,
+        nonlimber_tolerance_ss, nonlimber_accuracyboost and nonlimber_zmax
+        rows also do; the gg and gs tolerance rows show 3x2pt only.
       data_vector/figures/accuracy_diagnostic/diagnostic.json: the finer
         independent angular and native refinement at the cost-search point.
         Older records carry only the first native refinement. The measured
