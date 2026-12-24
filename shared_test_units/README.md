@@ -2995,7 +2995,10 @@ checks that:
 - `integration_accuracy_gs: 2` in the yaml and through the accuracy
   setter of the notebook wrapper give the same vector bit for bit;
 - a multiplier of 0, −1, nan or inf stops the run with an error that
-  names the setting and says it must be finite and positive.
+  names the setting and says it must be finite, positive and within the
+  quadrature node limit, floor(INT_MAX / panels) / 8192 for the largest
+  panel count of the probe. The check tries only these four values, not a
+  positive multiplier above the limit.
 
 **Step :one:**: Choose the project, four OpenMP threads and one BLAS
 thread. This check measures no times, so the thread count does not

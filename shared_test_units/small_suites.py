@@ -2179,12 +2179,15 @@ def invalid_probe_quadrature_factor(
 ):
     """Check that the native setter refuses an invalid multiplier.
 
-    A multiplier must be finite and positive. The C++ code
-    (cosmolike_core, cosmo2D_interface.cpp)
-    prints an error and exits the process for 0, -1, nan and inf, so
-    each call runs in a child Python process; the test checks its
-    nonzero exit status and that the message names the key and the
-    condition.
+    The C++ setter require_quadrature_factor (cosmolike_core,
+    cosmo2D_interface.cpp) accepts a multiplier that is finite, positive
+    and within the quadrature node limit, floor(INT_MAX / panels) / 8192,
+    where panels is the largest panel count the probe allows. The test
+    tries 0, -1, nan and inf, which a survey module refuses by printing an
+    error and exiting, so each call runs in a child Python process. It
+    checks the nonzero exit status and that the message names the key and
+    the full condition. It does not try a positive multiplier above the
+    limit.
 
     Arguments:
       keyword = the multiplier key passed to init_accuracy_boost.
@@ -2231,8 +2234,9 @@ def invalid_probe_quadrature_factor(
     diagnostic = result.stdout + result.stderr
     if 0 == result.returncode:
         raise ValueError(
-            f"{keyword}={value} was accepted; a multiplier must be finite "
-            f"and positive. Check the native setter:\n{diagnostic}"
+            f"{keyword}={value} was accepted; a multiplier must be finite, "
+            f"positive and within the quadrature node limit. Check the "
+            f"native setter:\n{diagnostic}"
         )
     if keyword not in diagnostic:
         raise ValueError(
