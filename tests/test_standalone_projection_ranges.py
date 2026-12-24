@@ -83,6 +83,92 @@ def optical_samples():
     return z, lens
 
 
+def test_fkem_shear_binding_keeps_limber_bb_and_high_multipoles():
+    optical_samples()
+    raw.set_cosmology(**cosmology_tables())
+    ells = np.array([2., 3., 10., 20., 31., 32., 40.])
+    ee, bb = raw.C_ss_tomo(l=ells)
+    limber_ee, limber_bb = raw.C_ss_tomo_limber(l=ells)
+    assert ee.shape == bb.shape == (len(ells), 1, 1)
+    assert np.isfinite(ee).all() and np.isfinite(bb).all()
+    assert np.any(ee[ells < 31.] != limber_ee[ells < 31.])
+    np.testing.assert_array_equal(bb, limber_bb)
+    np.testing.assert_array_equal(ee[ells >= 31.], limber_ee[ells >= 31.])
+
+
+@pytest.mark.parametrize("short_axis, match", [
+    ("power_end", "power grid z_2D"),
+    ("growth_end", "growth z_G"),
+    ("distance_end", "Distance z_1D"),
+])
+def test_fkem_shear_checks_full_nonlimber_redshift_range(short_axis, match):
+    optical_samples()
+    raw.set_cosmology(**cosmology_tables(**{short_axis: 4.2}))
+    with pytest.raises(ValueError, match=match):
+        raw.C_ss_tomo(l=[2.])
+
+
+def test_fkem_shear_rejects_halo_ia_before_native_exit():
+    optical_samples()
+    raw.set_cosmology(**cosmology_tables())
+    raw.init_include_halo_IA(include_halo_IA=1)
+    raw.init_adopt_limber_ss(adopt_limber_ss=0)
+    with pytest.raises(ValueError, match="include_halo_IA=0"):
+        raw.C_ss_tomo(l=[2.])
+    with pytest.raises(ValueError, match="include_halo_IA=0"):
+        raw.xi_pm_tomo()
+
+
+def test_fkem_shear_rejects_source_support_past_nonlimber_zmax():
+    optical_samples()
+    raw.set_cosmology(**cosmology_tables())
+    raw.set_nuisance_shear_photoz(bias=[4.0])
+    with pytest.raises(ValueError, match="Shear support exceeds nonlimber_zmax"):
+        raw.C_ss_tomo(l=[2.])
+
+
+def test_fkem_shear_preserves_tatt_b_modes_and_restores_xi():
+    """Only linear E modes receive the radial correction, including with TATT."""
+    optical_samples()
+    raw.set_cosmology(**cosmology_tables())
+    raw.init_binning(ntheta_bins=4, theta_min_arcmin=2., theta_max_arcmin=250.)
+    ell = np.array([1., 2., 8., 15., 29.5, 30., 31., 32., 45.])
+    raw.init_nonlimber_tolerance_ss(ss_tol=0.)
+
+    # With both tidal terms zero, TATT must reduce to the NLA prediction.
+    for model, a2, bta in ((0, 0., 0.), (1, 0., 0.), (1, 0.9, 1.)):
+        raw.init_IA(ia_model=model, ia_redshift_evolution=3, ia_code=0)
+        raw.set_nuisance_ia(A1=[1., 0.], A2=[a2, 0.], B_TA=[bta])
+        raw.init_adopt_limber_ss(1)
+        limber_xi = raw.xi_pm_tomo()
+        limber_ee, limber_bb = raw.C_ss_tomo_limber(ell)
+        nodes = raw.get_shear_quadrature_nodes()
+
+        raw.init_adopt_limber_ss(0)
+        ee, bb = raw.C_ss_tomo(ell)
+        xi = raw.xi_pm_tomo()
+        assert raw.get_shear_quadrature_nodes() == nodes > 0
+        assert np.all(ee[0] == 0.) and np.all(bb[0] == 0.)
+        assert np.isfinite(xi).all()
+        assert np.any(ee != limber_ee)
+        assert np.any(np.asarray(xi) != np.asarray(limber_xi))
+        np.testing.assert_array_equal(bb, limber_bb)
+        np.testing.assert_array_equal(ee[ell >= 31.], limber_ee[ell >= 31.])
+        if model == 0:
+            nla_ee, nla_xi = ee, xi
+        elif a2 == 0.:
+            np.testing.assert_array_equal(ee, nla_ee)
+            np.testing.assert_array_equal(xi, nla_xi)
+        else:
+            assert np.any(bb[1:] != 0.)
+            assert np.any(ee != nla_ee)
+
+        raw.init_adopt_limber_ss(1)
+        np.testing.assert_array_equal(limber_xi, raw.xi_pm_tomo())
+        raw.init_adopt_limber_ss(0)
+        np.testing.assert_array_equal(xi, raw.xi_pm_tomo())
+
+
 def cluster_samples():
     z, lens = optical_samples()
     raw.init_probes_cluster(possible_probes="cg")

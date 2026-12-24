@@ -22,6 +22,7 @@ class AccuracySettings:
     nonlimber_zmax: float
     nonlimber_tolerance_gg: float
     nonlimber_tolerance_gs: float
+    nonlimber_tolerance_ss: float
     fastpt_refinement: int
     pk_z_refinement: int
     pk_k_refinement: int
@@ -65,6 +66,7 @@ ACCURACY_SETTINGS = MappingProxyType({
         nonlimber_accuracyboost=1.0,
         nonlimber_tolerance_gg=0.001,
         nonlimber_tolerance_gs=0.0002,
+        nonlimber_tolerance_ss=0.0002,
         fastpt_refinement=1,
         kmax_boltzmann=7.5,
         camb_kmax=10.0,
@@ -82,6 +84,7 @@ ACCURACY_SETTINGS = MappingProxyType({
         nonlimber_accuracyboost=1.0,
         nonlimber_tolerance_gg=0.0,
         nonlimber_tolerance_gs=0.0,
+        nonlimber_tolerance_ss=0.0,
         fastpt_refinement=2,
         kmax_boltzmann=40.0,
         camb_kmax=50.0,
@@ -99,6 +102,7 @@ ACCURACY_SETTINGS = MappingProxyType({
         nonlimber_accuracyboost=4.0,
         nonlimber_tolerance_gg=0.0,
         nonlimber_tolerance_gs=0.0,
+        nonlimber_tolerance_ss=0.0,
         fastpt_refinement=1,
         kmax_boltzmann=7.5,
         camb_kmax=10.0,

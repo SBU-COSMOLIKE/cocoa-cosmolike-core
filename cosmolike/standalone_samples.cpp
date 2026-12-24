@@ -11,6 +11,8 @@
 #include "cosmolike/standalone_inputs.hpp"
 #include "cosmolike/standalone_checks.hpp"
 #include "cosmolike/redshift_spline_interface.hpp"
+#include "cosmolike/cosmo2D_interface.hpp"
+#include "cosmolike/nonlimber/cosmo2D_nonlimber_interface.hpp"
 
 #include "cosmolike/standalone_threads.hpp"
 
@@ -172,6 +174,9 @@ void bind_sampling(py::module_& target)
         "Return the galaxy clustering RSD switch, 1 (default) or 0.");
   m.mutate("init_adopt_limber_gs", [](int x) { init_adopt_limber_gs(toggle(x)); },
         arg("adopt_limber_gs"));
+  m.mutate("init_adopt_limber_ss", [](int x) { init_adopt_limber_ss(toggle(x)); },
+        arg("adopt_limber_ss"));
+  m.def("get_adopt_limber_ss", &get_adopt_limber_ss);
   m.mutate("init_nonlimber_zmax", [](double z) {
     require(z >= 4 && std::isfinite(z) && 1./(1.+z) >= limits.a_min,
             "Non-Limber zmax must lie between 4 and the distance grid limit");
@@ -195,6 +200,12 @@ void bind_sampling(py::module_& target)
             "Tolerances must be finite and nonnegative");
     init_nonlimber_tolerance(gg, gs);
   }, arg("gg_tol") = 0.002, arg("gs_tol") = 0.01);
+  m.mutate("init_nonlimber_tolerance_ss", [](double ss) {
+    require(std::isfinite(ss) && ss >= 0.0,
+            "Shear tolerance must be finite and nonnegative");
+    init_nonlimber_tolerance_ss(ss);
+  }, arg("ss_tol") = 0.0);
+  m.def("get_nonlimber_tolerance_ss", &get_nonlimber_tolerance_ss);
   m.mutate("init_lowrank_nonlimber_gg", [](int flag, int rank, int cap) {
     require(rank >= 1 && rank <= 16 && cap >= 32 && cap <= Ntable.LMAX &&
             !(flag && get_include_HOD_GX()), "Invalid low-rank or HOD configuration");

@@ -301,7 +301,7 @@ inline void hod()
   }
 }
 
-void shear_projection();
+void shear_projection(bool limber = true);
 
 inline void projection()
 {

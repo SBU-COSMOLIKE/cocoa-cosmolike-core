@@ -16,7 +16,7 @@ Derivatives of the data vector:
   FIVE_POINT_OFFSETS, FIVE_POINT_WEIGHTS
                       the five-point stencil every derivative uses
   nonlimber_derivative_mode
-                      set galaxy early-exit tolerances to zero during
+                      set galaxy and shear early-exit tolerances to zero during
                       derivative evaluation, then restore the supplied
                       production bases even if evaluation raises
   get_ddv             five-point finite-difference derivative of dv
@@ -206,12 +206,14 @@ def nonlimber_derivative_mode(
     interface,  # the caller's compiled interface
     production_gg,  # production non-Limber stopping tolerance for clustering
     production_gs,  # production non-Limber stopping tolerance for galaxy shear
+    production_ss=None,  # optional production tolerance for cosmic shear
 ):
     """Disable real-space non-Limber early exits during derivatives.
 
-    The real-space galaxy projections can stop their non-Limber calculation
-    when it agrees with Limber within a tolerance. The stopping multipole is
-    an integer that can change between nearby parameter values. Its jump can
+    The real-space galaxy and cosmic-shear projections can stop their
+    non-Limber calculation when it agrees with Limber within a tolerance.
+    The stopping multipole is an integer that can change between nearby
+    parameter values. Its jump can
     enter a finite difference as false information.
 
     Zero tolerances keep the non-Limber calculation through the configured
@@ -227,18 +229,23 @@ def nonlimber_derivative_mode(
       production_gg, production_gs = finite, nonnegative base tolerances configured
           in the likelihood or notebook. Do not pass get_nonlimber_tolerance(): that
           getter returns the effective values after division by the accuracy factor.
+      production_ss = optional finite, nonnegative cosmic-shear base tolerance.
+          Pass the configured base when the interface exposes the shear setter;
+          None preserves the older two-tolerance calling convention. If None
+          and the shear getter exists, its effective value must already be zero.
 
     Returns:
       a context manager for a with block; it yields no value.
 
     Side effects:
-      Sets both base tolerances to zero on entry and restores the supplied
+      Sets the supplied base tolerances to zero on entry and restores the
       production bases in finally, including when the evaluation raises.
       It does not restore the accuracy boost or change the multipole cap.
-      Fourier galaxy spectra do not use this early exit.
+      Fourier spectra do not use this early exit.
 
     Raises:
-      ValueError before mutation if either production tolerance is invalid.
+      ValueError before mutation if a production tolerance is invalid, or if
+      production_ss is omitted while the exposed shear tolerance is nonzero.
       This context must not contain initial_setup(), which resets C state,
       or another explicit call that changes the non-Limber tolerances.
     """
@@ -254,12 +261,36 @@ def nonlimber_derivative_mode(
             f"production_gs = {production_gs}; pass the finite, nonnegative "
             "base tolerance from the likelihood configuration",
         )
-    interface.init_nonlimber_tolerance(gg_tol=0.0, gs_tol=0.0)
+    if production_ss is not None:
+        production_ss = float(production_ss)
+        if not np.isfinite(production_ss) or 0.0 > production_ss:
+            raise ValueError(
+                f"production_ss = {production_ss}; pass the finite, nonnegative "
+                "base tolerance from the likelihood configuration",
+            )
+        if not (hasattr(interface, "init_nonlimber_tolerance_ss") and
+                hasattr(interface, "get_nonlimber_tolerance_ss")):
+            raise AttributeError("production_ss requires shear tolerance setter and getter")
+    elif hasattr(interface, "get_nonlimber_tolerance_ss"):
+        if float(interface.get_nonlimber_tolerance_ss()) != 0.0:
+            raise ValueError(
+                "The shear early-exit tolerance is nonzero; pass production_ss "
+                "from the likelihood configuration",
+            )
     try:
+        interface.init_nonlimber_tolerance(gg_tol=0.0, gs_tol=0.0)
+        if production_ss is not None:
+            interface.init_nonlimber_tolerance_ss(ss_tol=0.0)
+            if float(interface.get_nonlimber_tolerance_ss()) != 0.0:
+                raise ValueError("The shear early-exit tolerance did not become zero")
         yield
     finally:
-        interface.init_nonlimber_tolerance(
-            gg_tol=production_gg, gs_tol=production_gs)
+        try:
+            interface.init_nonlimber_tolerance(
+                gg_tol=production_gg, gs_tol=production_gs)
+        finally:
+            if production_ss is not None:
+                interface.init_nonlimber_tolerance_ss(ss_tol=production_ss)
 
 
 def get_ddv(

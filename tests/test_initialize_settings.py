@@ -8,10 +8,15 @@ import pytest
 import cosmolike_core as cl
 
 
-@pytest.mark.parametrize("settings", ("mcmc", "post", "fisher"))
-def test_initialize_installs_named_settings(settings):
+@pytest.mark.parametrize("settings, expected_ss", (
+    ("mcmc", 0.0002), ("post", 0.0), ("fisher", 0.0),
+))
+def test_initialize_installs_named_settings(settings, expected_ss):
     cl.initialize(1, settings=settings)
     assert cl.raw.get_nonlimber_zmax() == cl.accuracy_settings(settings).nonlimber_zmax
+    assert cl.accuracy_settings(settings).nonlimber_tolerance_ss == expected_ss
+    assert cl.raw.get_nonlimber_tolerance_ss() == expected_ss
+    assert cl.raw.get_adopt_limber_ss() == 1
     cl.raw.init_fastpt_refinement(cl.accuracy_settings(settings).fastpt_refinement)
 
 
@@ -19,10 +24,12 @@ def test_initialize_accepts_overrides_and_a_small_multipole_limit():
     cl.initialize(
         1, settings="post", lmax=100, lmax_nonlimber=80,
         nonlimber_zmax=5.0, nonlimber_tolerance_gg=0.0,
-        nonlimber_tolerance_gs=0.0, fastpt_refinement=1,
+        nonlimber_tolerance_gs=0.0, nonlimber_tolerance_ss=0.0004,
+        fastpt_refinement=1,
         integration_accuracy_cg=2.0, integration_accuracy_gk=2.0,
     )
     assert cl.raw.get_nonlimber_zmax() == 5.0
+    assert cl.raw.get_nonlimber_tolerance_ss() == 0.0004 / 5
     with pytest.raises(ValueError, match="non-Limber cap"):
         cl.raw.init_lmax_nonlimber(101)
     with pytest.raises(ValueError, match="multipole limit"):
@@ -51,6 +58,10 @@ def test_explicit_none_keeps_native_fastpt_fraction_available():
     ({"nonlimber_zmax": 40.1}, ValueError, "nonlimber_zmax"),
     ({"nonlimber_tolerance_gg": -0.1}, ValueError, "nonlimber_tolerance_gg"),
     ({"nonlimber_tolerance_gs": float("nan")}, ValueError, "nonlimber_tolerance_gs"),
+    ({"nonlimber_tolerance_ss": -0.1}, ValueError, "nonlimber_tolerance_ss"),
+    ({"nonlimber_tolerance_ss": float("nan")}, ValueError, "nonlimber_tolerance_ss"),
+    ({"nonlimber_tolerance_ss": float("inf")}, ValueError, "nonlimber_tolerance_ss"),
+    ({"nonlimber_tolerance_ss": True}, ValueError, "nonlimber_tolerance_ss"),
     ({"fastpt_refinement": 0}, ValueError, "fastpt_refinement"),
     ({"fastpt_refinement": 17}, ValueError, "fastpt_refinement"),
     ({"fastpt_refinement": 1.5}, ValueError, "fastpt_refinement"),
@@ -77,3 +88,49 @@ def test_native_fastpt_refinement_rejects_invalid_values():
             cl.raw.init_fastpt_refinement(refinement)
     cl.raw.init_fastpt_refinement(2)
     cl.raw.init_fastpt_refinement(1)
+
+
+def test_shear_controls_validate_read_back_and_reset():
+    cl.initialize(1, settings="mcmc")
+    assert cl.raw.get_adopt_limber_ss() == 1
+    assert cl.raw.get_nonlimber_tolerance_ss() == 0.0002
+    cl.raw.init_adopt_limber_ss(adopt_limber_ss=0)
+    cl.raw.init_nonlimber_tolerance_ss(ss_tol=0.0)
+    assert cl.raw.get_adopt_limber_ss() == 0
+    assert cl.raw.get_nonlimber_tolerance_ss() == 0.0
+    for flag in (-1, 2):
+        with pytest.raises(ValueError, match="0 or 1"):
+            cl.raw.init_adopt_limber_ss(adopt_limber_ss=flag)
+        assert cl.raw.get_adopt_limber_ss() == 0
+    for tolerance in (-0.1, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="Shear tolerance"):
+            cl.raw.init_nonlimber_tolerance_ss(ss_tol=tolerance)
+        assert cl.raw.get_nonlimber_tolerance_ss() == 0.0
+    cl.raw.initial_setup()
+    assert cl.raw.get_adopt_limber_ss() == 1
+    assert cl.raw.get_nonlimber_tolerance_ss() == 0.0
+    cl.initialize(1, settings="mcmc")
+    assert cl.raw.get_nonlimber_tolerance_ss() == 0.0002
+
+
+def test_fisher_shear_tolerance_restored_after_exception():
+    from cosmolike_notebook_utils.fisher import nonlimber_derivative_mode
+
+    cl.initialize(1, settings="mcmc")
+    raw = cl.raw
+    with pytest.raises(ValueError, match="production_ss"):
+        with nonlimber_derivative_mode(raw, 0.001, 0.0002):
+            pytest.fail("The caller omitted a nonzero production tolerance")
+
+    # Base tolerances must survive both a successful and a failed stencil.
+    for fail in (False, True):
+        try:
+            with nonlimber_derivative_mode(
+                raw, 0.001, 0.0002, production_ss=0.0002,
+            ):
+                assert raw.get_nonlimber_tolerance_ss() == 0.0
+                if fail:
+                    raise ArithmeticError("interrupted stencil")
+        except ArithmeticError as error:
+            assert fail and str(error) == "interrupted stencil"
+        assert raw.get_nonlimber_tolerance_ss() == 0.0002

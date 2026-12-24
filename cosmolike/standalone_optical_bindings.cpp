@@ -6,6 +6,7 @@
 #include "cosmolike/halo_model/halo_ia_wrapper.hpp"
 #include "cosmolike/pk_1loop/rept_wrapper.hpp"
 #include "cosmolike/IA.h"
+#include "cosmolike/cosmo2D.h"
 #include <algorithm>
 
 #include "cosmolike/standalone_threads.hpp"
@@ -199,17 +200,42 @@ py::object positive_scalar_or_vector(py::handle value, const char* name,
 }
 }
 
-void standalone::shear_projection()
+void standalone::shear_projection(bool limber)
 {
   standalone::projection();
   source_pairs();
   standalone::projection_redshift(zmax_source_photoz());
   standalone::ia_tables();
+  if (!limber && include_halo_IA) {
+    throw py::value_error("Non-Limber shear requires include_halo_IA=0");
+  }
   if (include_halo_IA) {
     if (nuisance.IA_MODEL != IA_MODEL_NLA) {
       throw py::value_error("Halo-model IA requires NLA");
     }
     check_ia_halo();
+  }
+  if (limber) return;
+  if (Ntable.LMAX_NOLIMBER < 2 || Ntable.LMAX_NOLIMBER > INT_MAX/2 ||
+      Ntable.LMAX_NOLIMBER > Ntable.LMAX) {
+    throw py::value_error("Invalid non-Limber shear multipole cap");
+  }
+  standalone::projection_redshift(Ntable.NL_zmax);
+  const double zmax = zmax_ss_limber();
+  if (!std::isfinite(zmax) || zmax > Ntable.NL_zmax) {
+    throw py::value_error("Shear support exceeds nonlimber_zmax");
+  }
+  if (1./(1. + zmax) >= ss_fkem_amax()) {
+    throw py::value_error("No source support on the FKEM shear grid");
+  }
+  for (int b = 0; b < redshift.shear_nbin; ++b) {
+    const double mean = zmean_source(b);
+    if (!std::isfinite(mean) || mean < 0.) {
+      throw py::value_error("Invalid mean source redshift");
+    }
+  }
+  if (gg_kwin.active != 0) {
+    throw py::value_error("Non-Limber shear requires the k window to be off");
   }
 }
 
@@ -229,7 +255,7 @@ void bind_standalone_optical(py::module_& target)
   m.def("gs_bins", gs_pairs, "Galaxy-shear pairs [lens bin, source bin].");
 
   m.def("xi_pm_tomo", []() {
-    shear_projection();
+    standalone::shear_projection(1 == like.adopt_limber[2]);
     angular_binning();
     return xi_pm_tomo_cpp();
   }, "Shear xi+ and xi- [theta, source bin, source bin].");
@@ -256,6 +282,13 @@ void bind_standalone_optical(py::module_& target)
     shear_projection();
     return C_ss_tomo_limber_cpp(multipoles(l));
   }, py::arg("l"), "Shear EE and BB [ell, source bin, source bin], upper triangle.");
+  m.def("get_shear_quadrature_nodes", &get_shear_quadrature_nodes,
+        "Number of nodes used for the last full shear quadrature.");
+  m.def("C_ss_tomo", [](py::handle l) {
+    standalone::shear_projection(false);
+    return C_ss_tomo_cpp(multipoles(l));
+  }, py::arg("l"),
+     "FKEM shear EE and BB [ell, source bin, source bin], upper triangle.");
 
   m.def("C_gs_tomo_limber", [](double l, int nl, int ns) {
     galaxy_shear_projection(true);

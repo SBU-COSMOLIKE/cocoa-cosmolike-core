@@ -51,6 +51,7 @@ _NATIVE_FIELDS = frozenset((
     "internal_accuracyboost", "lmax", "lmax_nonlimber",
     "nonlimber_accuracyboost", "nonlimber_zmax",
     "nonlimber_tolerance_gg", "nonlimber_tolerance_gs",
+    "nonlimber_tolerance_ss",
     "fastpt_refinement",
 )) | _PROBE_FACTORS
 _ACCURACY_KWARGS = frozenset((
@@ -262,7 +263,8 @@ def initialize(
     native = {name: getattr(preset, name) for name in (
         "accuracy_boost", "integration_accuracy", "internal_accuracyboost",
         "lmax", "lmax_nonlimber", "nonlimber_accuracyboost", "nonlimber_zmax",
-        "nonlimber_tolerance_gg", "nonlimber_tolerance_gs", "fastpt_refinement",
+        "nonlimber_tolerance_gg", "nonlimber_tolerance_gs",
+        "nonlimber_tolerance_ss", "fastpt_refinement",
         "integration_accuracy_ss", "integration_accuracy_gs", "integration_accuracy_gg",
     )}
     native.update({name: 1.0 for name in _PROBE_FACTORS - native.keys()})
@@ -297,7 +299,8 @@ def initialize(
     native["nonlimber_zmax"] = _positive_factor(native["nonlimber_zmax"], "nonlimber_zmax")
     if not 4.0 <= native["nonlimber_zmax"] <= 40.0:
         raise ValueError("nonlimber_zmax must be in [4, 40].")
-    for name in ("nonlimber_tolerance_gg", "nonlimber_tolerance_gs"):
+    for name in ("nonlimber_tolerance_gg", "nonlimber_tolerance_gs",
+                 "nonlimber_tolerance_ss"):
         native[name] = _nonnegative_factor(native[name], name)
     native["fastpt_refinement"] = _integer_setting(
         native["fastpt_refinement"], "fastpt_refinement", 1, 16,
@@ -330,6 +333,7 @@ def initialize(
     raw.init_nonlimber_tolerance(
         native["nonlimber_tolerance_gg"], native["nonlimber_tolerance_gs"],
     )
+    raw.init_nonlimber_tolerance_ss(native["nonlimber_tolerance_ss"])
     raw.init_fastpt_refinement(native["fastpt_refinement"])
     if n_threads is not None:
         set_omp_threads(n_threads)
