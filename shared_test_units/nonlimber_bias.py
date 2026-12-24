@@ -44,8 +44,11 @@ What a stage needs in the --output folder:
 A project that publishes the study (BiasStudy.main with published=FOLDER)
 refreshes the 25 + 25 points and the comparison without a copy step:
   --bias-study points --output NEW --seed-published
-      fill the new folder NEW with the published Fisher inputs (every file
-      but the points, the comparison and the radial records), then draw;
+      copy into the new folder NEW only the published inputs of the points
+      (SEED_INPUTS: the Fisher matrix and its configuration, the step
+      checks, the contours, the sampling checks and the optional clustering
+      windows), then draw. Checkpoints, receipts and other files of earlier
+      runs are never copied;
   --bias-study compare --output NEW [--mpi]
       compare the engines at the new points, at the study cap and at
       every cap of BiasStudy.compare_caps (or of --compare-cap);
@@ -96,8 +99,8 @@ from shared_test_units.projection_suites import _check_native_threads
 from shared_test_units.suites import nmodels_current_info
 
 
-# Records of one set of points: written by points, compare and radial;
-# everything else of a published study folder is an input of the points.
+# Records of one set of points: written by points, compare and radial.
+# A seeded run (--seed-published) never copies them; see SEED_INPUTS.
 STUDY_POINT_RECORDS = (
     "bias_points.npz",
     "bias_comparison.json",
@@ -114,10 +117,11 @@ STUDY_INSTALLED = STUDY_POINT_RECORDS[:5]
 # always holds the inputs its points were drawn from: the Fisher of the
 # point draw and its configuration (fisher), the step checks (steps), the
 # configurations of the compared engines (written by every stage), the
-# contours (contours) and the optional clustering windows (windows). A
-# run seeded from the published folder (--seed-published) holds the
-# published copies, so its install writes the same bytes back; a run that
-# computed them installs its own. Each is installed when the run holds it.
+# contours (contours), the sampling checks of the point draw (points) and
+# the optional clustering windows (windows).
+#
+# This is the install list: --install copies each one that the run holds.
+# The seed list (SEED_INPUTS below) is derived from it but is separate.
 STUDY_INPUTS = (
     "fisher.npz",
     "fisher_config.yaml",
@@ -133,6 +137,18 @@ STUDY_INPUTS = (
     "clustering_windows.npz",
     "clustering_windows.png",
 )
+# The seed list: the ten files that --seed-published copies (seed_study).
+# They are STUDY_INPUTS without the engine configurations, except
+# fisher_config.yaml. The stages write the FKEM and SVD configurations of
+# the current model into the run, so a seeded run never starts from
+# published ones.
+#
+# seed_study copies a name only when the published folder holds it as a
+# regular file, not a link. Nothing else is copied, so a new run never
+# reuses the output of an earlier run:
+#   - partial checkpoints (*_partial.npz) and MPI rank checkpoints;
+#   - receipts (receipt.json) and bounded_samples.npz;
+#   - temporary files, stray files and links.
 SEED_INPUTS = tuple(
     name for name in STUDY_INPUTS
     if not name.endswith("_config.yaml") or name == "fisher_config.yaml"
@@ -397,7 +413,33 @@ def seed_study(
     published,  # published study folder
     fisher_settings=None,  # resolved Fisher YAML, including current defaults
 ):
-    """Seed the points stage only while its Fisher and partial files agree."""
+    """Copy the published inputs of the points stage into a new run folder.
+
+    Only the names in SEED_INPUTS are copied, each one only when published
+    holds it as a regular file (not a link). Partial and MPI rank
+    checkpoints, receipts, bounded_samples.npz, stray files and links are
+    never copied.
+
+    The checks, all before the first copy:
+      - published exists and is a directory;
+      - with fisher_settings, published holds a regular fisher_config.yaml
+        whose settings equal fisher_settings apart from the numerical
+        accuracy controls (_check_seed_settings);
+      - an existing output is a directory (not a link), separate from
+        published, that holds only regular files: seed inputs found in
+        published, the work files of an interrupted point draw
+        (_POINT_WORK_FILES) or *_config.yaml (_check_unfinished_seed). So a
+        partial or rank checkpoint in output refuses the seed, also when
+        published holds the same file;
+      - an existing fisher.npz in output equals the published one. It is
+        kept; every other seed input is copied again.
+
+    Raises:
+      FileNotFoundError when published or its regular fisher_config.yaml
+      is missing; NotADirectoryError when published is not a directory;
+      ValueError when the Fisher settings differ; FileExistsError when
+      output holds other work.
+    """
     if not published.exists():
         raise FileNotFoundError(published)
     if not published.is_dir():
@@ -2866,8 +2908,9 @@ class BiasStudy:
         parser.add_argument(
             "--seed-published",
             action="store_true",
-            help="points: first fill the new --output folder with the published "
-                 "Fisher inputs (not the points, comparison or radial records)",
+            help="points: first copy into the new --output folder only the "
+                 "published inputs of the points (SEED_INPUTS); checkpoints, "
+                 "receipts and other files of earlier runs are never copied",
         )
         parser.add_argument(
             "--install",

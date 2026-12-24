@@ -2265,6 +2265,10 @@ def publish(
     3. require_current_record and the file-conflict check of changed_paths,
        whatever accept_failed names.
 
+    The copy then skips every file that publication_guard.is_ignored skips,
+    the filter of the snapshot and of changed_paths, so local checkpoints
+    and temporary files of a run never reach the project.
+
     Arguments:
       project       = the project folder.
       run           = the run folder (chains/data_vector_tests/<run>).
@@ -2311,6 +2315,12 @@ def publish(
             if not path.is_file() or path.is_symlink():
                 continue
             destination = target / path.relative_to(source)
+            # Never copied: the files named here and every file that
+            # publication_guard.is_ignored skips, among them code, temporary
+            # files, bounded_samples.npz, *_partial.npz and MPI rank
+            # checkpoints. The snapshot and changed_paths use the same
+            # filter. bias_ranks.npz, high_rank_spot.npz and a regular
+            # receipt.json still publish.
             if (
                 path.name in ("timing.json", "reference.npz",
                               "native_post_reference.npz",

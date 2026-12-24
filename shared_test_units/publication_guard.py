@@ -25,6 +25,9 @@ import tempfile
 
 SNAPSHOT = "publication_start.json"
 REFERENCE_STORE = ("tests", "data_vector", "references")
+# An MPI rank checkpoint: the whole file name ends in _rank, then digits,
+# then .npz (fkem_rank0.npz, svd16_cap600_rank12.npz). Published records
+# such as bias_ranks.npz and high_rank_spot.npz do not match.
 _RANK_CHECKPOINT = re.compile(r".*_rank\d+\.npz")
 
 
@@ -332,7 +335,28 @@ def _digest(path):
 
 
 def is_ignored(relative):
-    """Skip local working files and the two merged reference-store indexes."""
+    """Skip local working files and the two merged reference-store indexes.
+
+    One filter for the start snapshot (snapshot_run), the conflict check
+    (changed_paths) and the copy of survey_driver.publish, so the three
+    skip the same working files.
+
+    Arguments:
+      relative = file path relative to the project folder.
+
+    Returns:
+      True for a file that is never hashed or published:
+        - code (.py, .pyc) and anything under __pycache__ or .pytest_cache;
+        - .DS_Store;
+        - temporary files: names ending in .tmp or .tmp.npz;
+        - bias-study checkpoints: bounded_samples.npz, *_partial.npz and
+          MPI rank checkpoints (_RANK_CHECKPOINT);
+        - manifest.json and checks.json of the reference store, which
+          reference_store.publish_store merges.
+      False for every other file. So the Roman KL records bias_ranks.npz
+      and high_rank_spot.npz still publish, and so does a regular
+      receipt.json (a bias study never seeds from it).
+    """
     if relative.suffix in (".py", ".pyc", ".tmp"):
         return True
     name = relative.name
