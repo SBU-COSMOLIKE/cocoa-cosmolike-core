@@ -113,8 +113,10 @@ void reset_model()
 // of the setup.
 //
 // Refused (ValueError; RuntimeError before initial_setup):
-//   - boost outside [1, 1024], or boost times the non-Limber boost
-//     (Ntable.NL_Nchi_boost) above 1024;
+//   - boost outside [1, 1024];
+//   - boost times the non-Limber boost (Ntable.NL_Nchi_boost) outside
+//     [32/512, 1024]: the radial grid keeps at least 32 of its default
+//     512 nodes (exactly 32 is valid);
 //   - level outside [-126, 126];
 //   - a factor that is not finite and positive, or so large that its
 //     8192-node rule, over all panels of one integral, overflows an int;
