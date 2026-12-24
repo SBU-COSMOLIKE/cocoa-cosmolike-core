@@ -63,6 +63,7 @@
     3. [FAQ: How much RAM should I allow for a data-vector run?](#memory)
     4. [FAQ: How do I move a run to a laptop?](#dv_laptop)
     5. [FAQ: How do I resume a run or repeat a step?](#dv_resume)
+    6. [FAQ: Why can a run end with status 1 when its steps passed?](#dv_broad_warnings)
 15. [Appendices about the test points and their cost](#appendix_points)
     1. [FAQ: How do the priors shape the focused points?](#focused_covariance)
     2. [FAQ: Why do galaxy nodes cost more than shear nodes?](#node_cost)
@@ -464,10 +465,18 @@ file or folder and what it holds.
 | `tests/` | The run's copy of the committed records. |
 | `recommended_settings.tsv` | The settings in which the working copies end up differing from the baseline copies. |
 | `incomplete/` | Only after a resume: the folder that an unfinished Fisher or FoM step left, moved here as `<step>_<YYYYMMDD>T<HHMMSS>` before the step ran again ([FAQ: How do I resume a run or repeat a step?](#dv_resume)). A complete Fisher output with a failed FoM verdict is not moved. No publish step reads this folder. |
+| `broad_warnings/<step>.json` | Only in projects whose accuracy steps run through `tests/data_vector/accuracy_run.py`: the broad points at which a finished step found an unstable reference, each with its row and $`\Delta\chi^2`$ ([FAQ: Why can a run end with status 1 when its steps passed?](#dv_broad_warnings)). The publish step reads this folder but does not copy it. |
 
 A failed test is recorded in `summary.txt` and the run goes on. A failed
 setup step, one whose output later steps read (such as the run's yaml
 copies), stops the run.
+
+In the projects whose accuracy steps run through
+`tests/data_vector/accuracy_run.py`, a run can also end with status 1
+when every step passed. This happens when a step found an unstable
+reference at broad points only and saved them in `broad_warnings/`
+([FAQ: Why can a run end with status 1 when its steps
+passed?](#dv_broad_warnings)).
 
 The run changes no yaml of the repository: to adopt the selected
 settings, copy them from `recommended_settings.tsv` into your own yamls,
@@ -5307,6 +5316,106 @@ for the survey projects with `run_numerical_accuracy.sh`.
 
 A failed setup step stops the run; fix its cause before the resume. A
 failed test is recorded in `summary.txt`, and the run continued past it.
+A resume does not repeat a finished step that saved broad-point
+warnings: it prints the warnings again and ends with status 1 ([FAQ: Why
+can a run end with status 1 when its steps passed?](#dv_broad_warnings)).
+
+## FAQ: Why can a run end with status 1 when its steps passed? <a name="dv_broad_warnings"></a>
+
+In the projects whose accuracy steps run through
+`tests/data_vector/accuracy_run.py` (des_y6, des_cluster, desy1xplanck,
+roman_fourier and roman_kl), a step can pass and still leave a warning.
+The warning marks a broad point at which the reference itself is not
+accurate enough. The whole run then ends with status 1.
+
+**Where the reference is checked.** Each of these steps compares the
+reference prediction with a finer one at all 50 points. The rows are
+counted from zero: rows 0 to 24 are the focused points and rows 25 to 49
+the broad points.
+
+- `projections_<probe>`, the grid checks: neighboring refinements of each
+  grid, for example ×4 against ×8;
+- `accuracy_<probe>`, the scores: the reference against the finer
+  prediction (`reference_to_finer`);
+- `w0wa_native_post`, the w0waCDM native postprocessing: the same
+  comparison for every w0wa probe of the project, in one step.
+
+The reference is stable at a point when the two predictions differ by
+$`\Delta\chi^2 < 0.2`$, strictly below 0.2.
+
+**An unstable reference at broad points only.** The step then:
+
+1. prints a warning with the rows and their $`\Delta\chi^2`$, in yellow
+   on a terminal;
+2. saves each row and its $`\Delta\chi^2`$ in `broad_warnings/<step>.json`
+   of the run folder and in the probe's record (list below);
+3. leaves these rows out of the broad part of the selection and goes on;
+4. finishes with status 0, so `progress.txt` marks it finished and
+   `--resume` skips it.
+
+At its end, `run_end_to_end.sh` prints the warnings of every finished
+step again, one line for each saved row, and ends with status 1. A
+resume with no step left to run does the same. When the step runs again
+([FAQ: How do I resume a run or repeat a step?](#dv_resume)) and finds
+every broad reference stable, it removes its warning file.
+
+The probe's record sits in `tests/data_vector/survey_accuracy/<probe>/`
+of the run folder:
+
+- grid checks: `grid_selection.json`, key `broad_unresolved`;
+- scores: `results.json` and `distances.json`, keys
+  `excluded_broad_rows` and `broad_reference_warnings`;
+- native postprocessing: `native_postprocessing.json` of each w0wa
+  probe, the same two keys.
+
+**Publishing.** `publish_run.sh` treats a step with warnings like a
+failed step: it refuses the run until `--accept-failed STEP` names that
+step. Repeat the option, or give a comma list (`a,b`), for several steps.
+Even with the option, it refuses the run when:
+
+- the warning file of a finished step is missing or does not match the
+  probe record, for example after the file was deleted;
+- a warning file belongs to a step that was interrupted or set back to
+  0, or to a step that `progress.txt` does not list;
+- a file of `broad_warnings/` is a link, or is not a valid warning
+  record in JSON.
+
+**What still stops the step.** The warning covers broad points only.
+The step fails, and the run stops with it, when:
+
+- a focused point has an unstable reference, or one of the two shear
+  failures below;
+- no candidate passes every focused point;
+- any of the 50 distances is not a number, is infinite or is negative.
+
+**A candidate that fails at a broad point.** When the reference of that
+point is stable, this is a separate diagnostic: it writes no warning
+file and does not change the status of the step or of the run. The
+records list such points: `broad_failures` of `grid_selection.json` and
+of `native_postprocessing.json`, and the broad scores of `results.json`.
+
+**Cosmic-shear grids.** The cosmic-shear rule of CosmoLike can double its
+number of quadrature nodes by itself, to resolve the edges of the source
+redshift distributions. Two requested refinements, for example ×4 and
+×8, can then run on the same number of nodes, and their agreement tests
+nothing. The grid check of `integration_accuracy_ss` therefore reads the
+node count of every trial:
+
+- When all reference refinements of a point (×4 and finer) ran on one
+  node count, the step runs further doublings, up to 65,536 requested
+  nodes, until the count changes.
+- The step judges each point on two genuinely distinct grids: the
+  probe's common pair when its node counts differ, otherwise the finest
+  neighboring pair whose node count increases. The key
+  `shear_reference_pairs` of `grid_selection.json` names the pair of
+  each point and its two node counts.
+- A point without such a pair fails as `same_shear_grid`.
+- A node count of zero means that the shear rule could not resolve the
+  cutoffs of the source distributions. The point fails as
+  `unresolved_cutoff`.
+
+At a focused point these failures stop the step; at a broad point they
+give the warning above.
 
 # Appendices about the test points and their cost <a name="appendix_points"></a>
 
