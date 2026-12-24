@@ -133,6 +133,10 @@ STUDY_INPUTS = (
     "clustering_windows.npz",
     "clustering_windows.png",
 )
+SEED_INPUTS = tuple(
+    name for name in STUDY_INPUTS
+    if not name.endswith("_config.yaml") or name == "fisher_config.yaml"
+)
 # The figure of each compared cap other than the study cap: written by
 # compare, published by --install (cap_figures lists them).
 CAP_FIGURE_PREFIX = "bias_comparison_cap"
@@ -394,18 +398,21 @@ def seed_study(
     fisher_settings=None,  # resolved Fisher YAML, including current defaults
 ):
     """Seed the points stage only while its Fisher and partial files agree."""
-    if fisher_settings is not None:
-        _check_seed_settings(
-            saved=published / "fisher_config.yaml",
-            current=fisher_settings,
-        )
-    skipped = set(STUDY_POINT_RECORDS) | set(cap_figures(published))
-    skipped.add("bounded_samples.npz")
+    if not published.exists():
+        raise FileNotFoundError(published)
+    if not published.is_dir():
+        raise NotADirectoryError(published)
     inputs = {
-        path.name: path for path in sorted(published.iterdir())
-        if path.is_file() and path.name not in skipped
-        and (not path.name.endswith("_config.yaml") or path.name == "fisher_config.yaml")
+        name: path
+        for name in SEED_INPUTS
+        if not (path := published / name).is_symlink() and path.is_file()
     }
+    if fisher_settings is not None:
+        if "fisher_config.yaml" not in inputs:
+            raise FileNotFoundError(
+                f"Missing regular Fisher configuration: {published / 'fisher_config.yaml'}"
+            )
+        _check_seed_settings(saved=inputs["fisher_config.yaml"], current=fisher_settings)
     _check_unfinished_seed(output, published, inputs)
     output.mkdir(parents=True, exist_ok=True)
     for name, path in inputs.items():

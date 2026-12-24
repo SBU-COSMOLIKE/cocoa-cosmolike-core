@@ -2310,11 +2310,14 @@ def publish(
         for path in sorted(source.rglob("*")):
             if not path.is_file() or path.is_symlink():
                 continue
-            if path.name in ("timing.json", ".DS_Store", "reference.npz",
-                             "native_post_reference.npz",
-                             "table1_paired.md", "table1_paired.json") or path.suffix in (".py", ".pyc"):
-                continue
             destination = target / path.relative_to(source)
+            if (
+                path.name in ("timing.json", "reference.npz",
+                              "native_post_reference.npz",
+                              "table1_paired.md", "table1_paired.json")
+                or publication_guard.is_ignored(destination.relative_to(project))
+            ):
+                continue
             if source == run / "tests" and store in path.relative_to(source).parents:
                 continue
             if str(destination.relative_to(project)) not in changed:

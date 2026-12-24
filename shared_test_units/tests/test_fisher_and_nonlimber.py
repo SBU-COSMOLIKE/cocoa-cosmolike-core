@@ -55,6 +55,7 @@ from shared_test_units.fisher import prepare_amplitude_bias_cuts
 from shared_test_units.nonlimber_bias import (
     BOUNDED_BIAS_METHOD,
     BiasStudy,
+    SEED_INPUTS,
     _check_bounded_points,
     _receipt_differences,
     _save_bias_points,
@@ -2305,6 +2306,60 @@ def test_published_seed_omits_large_sampling_cloud(tmp_path):
     ]
 
 
+def test_published_seed_copies_only_declared_inputs(tmp_path):
+    expected = (
+        "fisher.npz", "fisher_config.yaml", "quadratic_stencils.json",
+        "quadratic_stencils.npz", "bias_contours.json", "sampling_checks.txt",
+        "sampling_convergence.txt", "sampling_definition.txt",
+        "clustering_windows.npz", "clustering_windows.png",
+    )
+    assert SEED_INPUTS == expected
+    published = tmp_path / "published"
+    published.mkdir()
+    for name in expected:
+        (published / name).write_bytes(name.encode())
+    for name in (
+        "fkem_w_partial.npz", "fkem_Cl_partial.tmp.npz", "fkem_rank0.npz",
+        "svd16_cap600_rank1.npz", "bounded_samples.npz", "receipt.json",
+        "receipt.json.tmp", ".gitignore", ".DS_Store", "extra.txt",
+        "fkem_config.yaml",
+    ):
+        (published / name).write_bytes(name.encode())
+    (published / "optional_link.npz").symlink_to(published / "fisher.npz")
+
+    output = tmp_path / "seeded"
+    seed_study(output, published)
+    assert {path.name for path in output.iterdir()} == set(expected)
+    for name in expected:
+        assert (output / name).read_bytes() == name.encode()
+
+
+def test_published_seed_skips_symlink_with_declared_name(tmp_path):
+    published = tmp_path / "published"
+    published.mkdir()
+    (published / "fisher.npz").write_bytes(b"Fisher")
+    (published / "fisher_config.yaml").symlink_to(published / "fisher.npz")
+    output = tmp_path / "seeded"
+    seed_study(output, published)
+    assert {path.name for path in output.iterdir()} == {"fisher.npz"}
+
+    checked = tmp_path / "checked"
+    with pytest.raises(FileNotFoundError, match="fisher_config.yaml"):
+        seed_study(checked, published, fisher_settings="Fisher")
+    assert not checked.exists()
+
+
+def test_bias_seed_requires_a_published_directory(tmp_path):
+    published = tmp_path / "missing"
+    output = tmp_path / "output"
+    with pytest.raises(FileNotFoundError):
+        seed_study(output, published)
+    published.write_text("file instead of directory")
+    with pytest.raises(NotADirectoryError):
+        seed_study(output, published)
+    assert not output.exists()
+
+
 def test_bias_seed_checks_fisher_before_creating_output(tmp_path):
     """The old full cold-matter input is compatible only with explicit false."""
     published = tmp_path / "published"
@@ -2456,6 +2511,22 @@ def test_reseed_resumes_only_the_interrupted_points_stage(tmp_path):
     before = {p.name: p.read_bytes() for p in output.iterdir()}
     seed_study(output, published)
     assert before == {p.name: p.read_bytes() for p in output.iterdir()}
+
+
+@pytest.mark.parametrize("checkpoint", ["fkem_w_partial.npz", "fkem_rank0.npz"])
+def test_reseed_refuses_checkpoints_also_present_in_published(tmp_path, checkpoint):
+    published = tmp_path / "published"
+    published.mkdir()
+    (published / "fisher.npz").write_bytes(b"published Fisher")
+    (published / checkpoint).write_bytes(b"published checkpoint")
+    output = tmp_path / "run"
+    output.mkdir()
+    (output / "fisher.npz").write_bytes(b"published Fisher")
+    (output / checkpoint).write_bytes(b"interrupted checkpoint")
+    before = {path.name: path.read_bytes() for path in output.iterdir()}
+    with pytest.raises(FileExistsError):
+        seed_study(output, published)
+    assert before == {path.name: path.read_bytes() for path in output.iterdir()}
 
 
 @pytest.mark.parametrize("item", [

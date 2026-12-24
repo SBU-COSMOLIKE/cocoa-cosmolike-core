@@ -25,6 +25,7 @@ import tempfile
 
 SNAPSHOT = "publication_start.json"
 REFERENCE_STORE = ("tests", "data_vector", "references")
+_RANK_CHECKPOINT = re.compile(r".*_rank\d+\.npz")
 
 
 def _required_stages(scripts, with_fisher):
@@ -330,17 +331,23 @@ def _digest(path):
         return _hash_stream(stream)
 
 
-def _ignored(relative):
-    """Skip code and the two reference-store indexes, which are merged."""
-    if relative.suffix in (".py", ".pyc"):
+def is_ignored(relative):
+    """Skip local working files and the two merged reference-store indexes."""
+    if relative.suffix in (".py", ".pyc", ".tmp"):
         return True
-    if relative.name == ".DS_Store" or any(
-        part in ("__pycache__", ".pytest_cache") for part in relative.parts
-    ):
+    name = relative.name
+    if (name in (".DS_Store", "bounded_samples.npz")
+            or name.endswith(("_partial.npz", ".tmp.npz"))
+            or _RANK_CHECKPOINT.fullmatch(name) is not None):
+        return True
+    if any(part in ("__pycache__", ".pytest_cache") for part in relative.parts):
         return True
     if relative.parts[:3] == REFERENCE_STORE:
-        return relative.name in ("manifest.json", "checks.json")
+        return name in ("manifest.json", "checks.json")
     return False
+
+
+_ignored = is_ignored
 
 
 def _copied_files(run):

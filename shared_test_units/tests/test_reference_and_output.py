@@ -5584,6 +5584,38 @@ def _working_copies(tmp_path):
     return project, run
 
 
+def test_publication_guard_excludes_checkpoints_and_keeps_rank_records(tmp_path):
+    project = tmp_path / "project"
+    run = tmp_path / "run"
+    relative = Path("tests/data_vector/survey_bias/6x2pt")
+    published = project / relative
+    working = run / relative
+    published.mkdir(parents=True)
+    working.mkdir(parents=True)
+    (run / "yamls").mkdir()
+
+    checkpoints = (
+        "bounded_samples.npz", "fkem_w_partial.npz",
+        "fkem_w_partial.tmp.npz", "receipt.json.tmp", "fkem_rank0.npz",
+        "svd16_cap600_rank12.npz",
+    )
+    records = ("bias_ranks.npz", "high_rank_spot.npz")
+    for name in checkpoints + records:
+        (published / name).write_bytes(b"before")
+        (working / name).write_bytes(b"before")
+
+    snapshot_run(project=project, run=run)
+    before = json.loads((run / "publication_start.json").read_text())
+    assert {str(relative / name) for name in records} <= before.keys()
+    assert not {str(relative / name) for name in checkpoints} & before.keys()
+
+    for name in checkpoints + records:
+        (working / name).write_bytes(b"after")
+    assert changed_paths(project=project, run=run) == {
+        str(relative / name) for name in records
+    }
+
+
 def test_three_way_check_and_derived_outputs(tmp_path):
     """Publish changed results only when nobody changed the destination."""
     project, run = _working_copies(tmp_path)

@@ -1109,6 +1109,14 @@ def test_publish_preserves_science_records_and_excludes_paired_times(tmp_path):
     (source / "native_post_reference.npz").write_bytes(b"ephemeral")
     (source / "table1_paired.json").write_text("ephemeral\n")
     (source / "table1_paired.md").write_text("ephemeral\n")
+    checkpoints = (
+        "bounded_samples.npz", "fkem_w_partial.npz",
+        "fkem_w_partial.tmp.npz", "receipt.json.tmp", "fkem_rank0.npz",
+        "svd16_cap600_rank12.npz",
+    )
+    rank_records = ("bias_ranks.npz", "high_rank_spot.npz")
+    for name in checkpoints + rank_records:
+        (source / name).write_bytes(name.encode())
     # Timing records belong to this machine; science selections have their
     # own checked setting and input identities for publication.
     paired = run / "paired_times" / "shear.json"
@@ -1121,8 +1129,10 @@ def test_publish_preserves_science_records_and_excludes_paired_times(tmp_path):
         assert (target / name).read_text() == name + "\n"
     for name in ("timing.json", "reference.npz", "native_post_reference.npz",
                  "table1_paired.json",
-                 "table1_paired.md"):
+                 "table1_paired.md") + checkpoints:
         assert not (target / name).exists()
+    for name in rank_records:
+        assert (target / name).read_bytes() == name.encode()
     assert not (project / "paired_times/shear.json").exists()
     assert paired.read_text() == "ephemeral\n"
 
