@@ -91,63 +91,52 @@ repository. They run from a checkout and are not part of the wheel.
 import os
 import sys
 
-# The wheel installs cosmolike_notebook_utils beside this package. Its
-# camb_cosmology module holds the CAMB calculation shared with the Cocoa
-# notebooks. The leading underscores keep its two functions out of the
-# public names: the wrappers below restore the thread request after CAMB,
-# and get_camb_cosmology below returns a dictionary instead of a tuple.
-# _check_camb_version stays reachable as cosmolike_core._check_camb_version.
-from cosmolike_notebook_utils import covariance, fisher
-from cosmolike_notebook_utils.camb_cosmology import (
-    CambRun,
-    CambSettings,
-    TableGrids,
-    _CAMB_TABLE_KEYS,
-    _check_camb_version,
-    get_camb_cosmology as _get_camb_tables,
-    run_camb as _run_camb,
-)
-from .accuracy import ACCURACY_SETTINGS, AccuracySettings, accuracy_settings, camb_settings
+# OpenBLAS can initialize OpenMP during any of these imports, before the C++
+# module validates OMP_NUM_THREADS. An overflowing count can terminate Python.
+# Each comma-separated token is one nesting level: after ASCII whitespace and
+# leading zeros, it must be a positive decimal count at most 2**31 - 1.
+def _valid_thread_setting(value):
+    """Check each requested OpenMP nesting level before loading a runtime."""
+    for token in value.split(","):
+        digits = token.strip(" \t\n\r\v\f").lstrip("0")
+        if (not digits.isascii() or not digits.isdecimal()
+                or len(digits) > 10 or int(digits) > 2**31 - 1):
+            return False
+    return True
 
 
-def _load_extension():
-    """Import the compiled extension, hiding an invalid OMP_NUM_THREADS.
+_saved_threads = os.environ.get("OMP_NUM_THREADS")
+_hide_threads = _saved_threads is not None and not _valid_thread_setting(_saved_threads)
+if _hide_threads:
+    del os.environ["OMP_NUM_THREADS"]
 
-    Returns:
-      The module object of _cosmolike_core.
+try:
+    # _state reads raw when it is imported, so bind the extension first.
+    from . import _cosmolike_core as raw
 
-    Side effects:
-      Loads the native libraries. OMP_NUM_THREADS is the same afterwards.
-    """
-    # OpenBLAS can initialize OpenMP while the dynamic loader resolves the
-    # extension, before the C++ module can validate OMP_NUM_THREADS. An
-    # overflowing count can terminate Python during that initialization.
-    # Each comma-separated token is the count of one nesting level. A token
-    # is valid when, without spaces and leading zeros, it is a decimal
-    # number of at most 10 digits and at most 2**31 - 1. "0", an empty token
-    # and any other text are invalid: the variable is then removed for the
-    # import only, so the native module reads no request, and the finally
-    # block puts the original text back.
-    setting = os.environ.get("OMP_NUM_THREADS")
-    if setting is not None:
-        for token in setting.split(","):
-            digits = token.strip().lstrip("0")
-            if (not digits.isascii() or not digits.isdecimal()
-                    or 10 < len(digits) or 2**31 - 1 < int(digits)):
-                del os.environ["OMP_NUM_THREADS"]
-                try:
-                    from . import _cosmolike_core
-                    return _cosmolike_core
-                finally:
-                    os.environ["OMP_NUM_THREADS"] = setting
-    from . import _cosmolike_core
-    return _cosmolike_core
-
-
-# _state reads raw when it is imported.
-raw = _load_extension()
-from . import analytic_nz
-from ._state import _current_requested_threads, initialize, set_omp_threads
+    # The wheel installs cosmolike_notebook_utils beside this package. Its
+    # camb_cosmology module holds the CAMB calculation shared with the Cocoa
+    # notebooks. The leading underscores keep its two functions out of the
+    # public names: the wrappers below restore the thread request after CAMB,
+    # and get_camb_cosmology below returns a dictionary instead of a tuple.
+    # _check_camb_version stays reachable as cosmolike_core._check_camb_version.
+    from cosmolike_notebook_utils import covariance, fisher
+    from cosmolike_notebook_utils.camb_cosmology import (
+        CambRun,
+        CambSettings,
+        TableGrids,
+        _CAMB_TABLE_KEYS,
+        _check_camb_version,
+        get_camb_cosmology as _get_camb_tables,
+        run_camb as _run_camb,
+    )
+    from .accuracy import ACCURACY_SETTINGS, AccuracySettings, accuracy_settings, camb_settings
+    from . import analytic_nz
+    from ._state import _current_requested_threads, initialize, set_omp_threads
+finally:
+    if _hide_threads:
+        os.environ["OMP_NUM_THREADS"] = _saved_threads
+    del _saved_threads, _hide_threads
 
 # Python checks sys.modules before loading a module. These two entries
 # make "import cosmolike_core.covariance" (and .fisher) return the module

@@ -35,6 +35,8 @@ From the Cocoa directory, run one example with::
 
 import json
 import os
+import subprocess
+import sys
 from hashlib import sha256
 from pathlib import Path
 
@@ -2685,6 +2687,13 @@ def test_forecast_archive_destination_and_failed_replace(tmp_path):
     with np.load(saved, allow_pickle=False) as archive:
         np.testing.assert_array_equal(archive["total"], original)
 
+    # A ragged input cannot be saved as a numerical array.
+    before = saved.read_bytes()
+    with pytest.raises(ValueError):
+        _savez_atomic(filename=target, total=[[1.0], [1.0, 2.0]])
+    assert saved.read_bytes() == before
+    assert set(target.parent.iterdir()) == {saved}
+
     # A directory in place of a file makes the final rename fail. Neither
     # the staging file nor a second .npz extension may survive the error.
     directory = target.parent / "directory.npz"
@@ -2697,6 +2706,35 @@ def test_forecast_archive_destination_and_failed_replace(tmp_path):
     stream.seek(0)
     with np.load(stream, allow_pickle=False) as archive:
         np.testing.assert_array_equal(archive["total"], original)
+
+
+@pytest.mark.parametrize("mask, expected", [(0o022, 0o644), (0o027, 0o640)])
+def test_forecast_archive_respects_process_umask(tmp_path, mask, expected):
+    """A child process gives the archive an isolated, explicit umask."""
+    script = """
+import os
+from pathlib import Path
+import stat
+import sys
+import numpy as np
+from cosmolike_notebook_utils.covariance.forecast import _savez_atomic
+
+folder = Path(sys.argv[1])
+os.umask(int(sys.argv[2], 8))
+_savez_atomic(folder / "forecast", total=np.eye(2))
+archive = folder / "forecast.npz"
+assert stat.S_IMODE(archive.stat().st_mode) == int(sys.argv[3], 8)
+with np.load(archive, allow_pickle=False) as data:
+    np.testing.assert_array_equal(data["total"], np.eye(2))
+assert list(folder.iterdir()) == [archive]
+"""
+    root = Path(__file__).resolve().parents[2]
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join((str(root), env.get("PYTHONPATH", "")))
+    subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path), oct(mask), oct(expected)],
+        env=env, check=True, timeout=60,
+    )
 
 
 def test_mask_geometry_and_pair_fraction():

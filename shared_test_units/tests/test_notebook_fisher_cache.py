@@ -1,6 +1,9 @@
 """Regression checks for precision symmetry, Fisher names and cache result keys."""
 
+import os
 from pathlib import Path
+import subprocess
+import sys
 import warnings
 
 import numpy as np
@@ -502,6 +505,39 @@ def test_cache_conversion_collisions_preserve_previous_result(tmp_path, nested):
     assert path.read_bytes() == previous
     assert len(nested) == 2
     assert not list(tmp_path.glob("*.partial"))
+
+
+@pytest.mark.parametrize("mask, expected", [(0o022, 0o644), (0o027, 0o640)])
+def test_fisher_cache_respects_process_umask(tmp_path, mask, expected):
+    """Both publication routes keep the permissions of the staging file."""
+    script = """
+import os
+from pathlib import Path
+import stat
+import sys
+import numpy as np
+from cosmolike_notebook_utils import caches
+
+folder = Path(sys.argv[1])
+os.umask(int(sys.argv[2], 8))
+for overwrite in (False, True):
+    matrix = np.eye(2) * (2 if overwrite else 1)
+    path = Path(caches.write_fisher_cache(
+        result={"matrix": matrix}, name="permissions", settings={},
+        folder=folder, overwrite=overwrite,
+    ))
+    assert stat.S_IMODE(path.stat().st_mode) == int(sys.argv[3], 8)
+    with np.load(path, allow_pickle=False) as data:
+        np.testing.assert_array_equal(data["matrix"], matrix)
+assert not list(folder.glob("*.partial"))
+"""
+    root = Path(__file__).resolve().parents[2]
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join((str(root), env.get("PYTHONPATH", "")))
+    subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path), oct(mask), oct(expected)],
+        env=env, check=True, timeout=60,
+    )
 
 
 def test_numeric_settings_stay_invalid(tmp_path):

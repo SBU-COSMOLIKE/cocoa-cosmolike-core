@@ -93,11 +93,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import tempfile
 from weakref import WeakKeyDictionary
 
 import numpy as np
 
+from .._atomic import _open_atomic_temp
 from ..camb_cosmology import get_camb_cosmology
 from .kernels import correlation_pair_area, footprint_area, noise_powers, refine_power_tables
 from .survey import (
@@ -1006,20 +1006,19 @@ def _savez_atomic(
         np.savez(file=filename, **arrays)
         return
 
+    # NumPy 1.x opens the ZIP before converting each value. A conversion
+    # error there can leave the ZIP trying to close an already closed file.
+    arrays = {name: np.asanyarray(value) for name, value in arrays.items()}
     target = Path(filename)
     if not str(target).endswith(".npz"):
         target = Path(str(target) + ".npz")
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
     try:
-        with tempfile.NamedTemporaryFile(
-            mode="wb",
-            dir=target.parent,
-            prefix=f".{target.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as stream:
-            temporary = Path(stream.name)
+        stream, temporary = _open_atomic_temp(
+            target.parent, prefix=f".{target.name}.", suffix=".tmp"
+        )
+        with stream:
             np.savez(stream, **arrays)
         os.replace(temporary, target)
     except BaseException:

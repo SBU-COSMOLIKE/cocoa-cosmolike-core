@@ -88,10 +88,11 @@ import os
 from pathlib import Path
 import re
 import sys
-import tempfile
 import time
 
 import numpy as np
+
+from ._atomic import _open_atomic_temp
 
 
 def checked_chains_path(
@@ -757,21 +758,16 @@ def write_fisher_cache(
     # leaves no truncated cache under the real name.
     # Concurrent jobs need distinct temporary files. A hard link publishes
     # the completed file only if no other job has claimed the name.
-    with tempfile.NamedTemporaryFile(
-        dir=folder,
-        suffix=".partial",
-        delete=False,
-    ) as stream:
-        partial = Path(stream.name)
-        try:
+    stream, partial = _open_atomic_temp(folder, prefix="tmp", suffix=".partial")
+    try:
+        with stream:
             np.savez_compressed(stream, **arrays)
-            stream.close()
-            if overwrite:
-                os.replace(partial, path)
-            else:
-                _publish_without_overwrite(partial=partial, path=path)
-        finally:
-            partial.unlink(missing_ok=True)
+        if overwrite:
+            os.replace(partial, path)
+        else:
+            _publish_without_overwrite(partial=partial, path=path)
+    finally:
+        partial.unlink(missing_ok=True)
 
     print(f"wrote {path}", flush=True)
     return path
