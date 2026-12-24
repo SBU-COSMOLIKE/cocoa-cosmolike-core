@@ -1126,21 +1126,23 @@ def stability_row(
         prefix="reference stability: cap ",
         path=path,
     )
-    match = re.match(r"^(\d+) against the reference cap \d+ \(both exits off\): "
-                     r"maximum delta chi2 (\S+) over the (\d+) points", text)
+    match = re.match(
+        r"^(\d+) against the reference cap \d+ "
+        r"\((both exits off|gg, gs, and ss exits off)\): "
+        r"maximum delta chi2 (\S+) over the (\d+) points", text)
     if match is None:
         raise ValueError(f"{path}: cannot read the stability line {text!r}")
     total, unused_held = point_counts(
         lines=lines,
         path=path,
     )
-    if int(match.group(3)) != total:
-        raise ValueError(f"{path}: the stability line counts {match.group(3)} points; "
+    if int(match.group(4)) != total:
+        raise ValueError(f"{path}: the stability line counts {match.group(4)} points; "
                          f"the record has {total}")
     return [
-        f"{lmax_text(match.group(1))}, both exits off (stability)",
+        f"{lmax_text(match.group(1))}, {match.group(2)} (stability)",
         label,
-        dchi2_text(float(match.group(2))),
+        dchi2_text(float(match.group(3))),
     ]
 
 

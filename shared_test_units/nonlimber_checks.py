@@ -581,9 +581,11 @@ def reference_stability(
     row = {"cap": STABILITY_CAP, "gg_tol": 0.0, "gs_tol": 0.0}
     if any("ss_tol" in setting for setting in settings):
         row["ss_tol"] = 0.0
+    exits_off = ("gg, gs, and ss exits off" if "ss_tol" in row
+                 else "both exits off")
     if row not in settings:
         raise ValueError(
-            f"the scan has no row (cap {STABILITY_CAP}, both exits off); "
+            f"the scan has no row (cap {STABILITY_CAP}, {exits_off}); "
             "add it to SCAN_SETTINGS",
         )
     column = deltas[:, settings.index(row)]
@@ -596,7 +598,7 @@ def reference_stability(
         values.append(f"{float(column[point]):.4g}{mark}")
     lines = [
         f"reference stability: cap {STABILITY_CAP} against the reference cap "
-        f"{REFERENCE_CAP} (both exits off): maximum delta chi2 "
+        f"{REFERENCE_CAP} ({exits_off}): maximum delta chi2 "
         f"{float(np.max(column)):.4g} over the {n_points} points, median "
         f"{float(np.median(column)):.4g}",
         f"reference stability: delta chi2 per point (h = held): {' '.join(values)}",
@@ -650,14 +652,16 @@ def eligible_positions(
         if (setting["cap"] >= example["cap"]
                 and setting["gg_tol"] <= example["gg_tol"]
                 and setting["gs_tol"] <= example["gs_tol"]
-                and ("ss_tol" not in setting or setting["ss_tol"]
-                     <= example.get("ss_tol", 0.0))):
+                and ("ss_tol" not in setting or setting["ss_tol"] == 0.0)):
             eligible.append(index)
     if 0 == len(eligible):
+        shear_requirement = (", ss = 0" if any("ss_tol" in setting
+                                              for setting in settings) else "")
         raise ValueError(
             f"no scanned setting is at least as strict as the Lambda-CDM "
             f"example's (cap {example['cap']}, tolerances gg "
-            f"{example['gg_tol']:g}, gs {example['gs_tol']:g}): add such a "
+            f"{example['gg_tol']:g}, gs {example['gs_tol']:g}"
+            f"{shear_requirement}): add such a "
             "row to SCAN_SETTINGS, or raise REFERENCE_CAP to at least the "
             "example's cap",
         )

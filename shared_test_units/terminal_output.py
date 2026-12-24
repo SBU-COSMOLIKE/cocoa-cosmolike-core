@@ -272,7 +272,8 @@ def nonlimber_result(
     """Label the two comparisons separately. The scan keeps the unrounded values."""
     example = re.fullmatch(
         r"# Lambda-CDM example setting: maximum delta chi2 (\S+) "
-        r"over the (\d+) (\w+) points against cap (\d+) with both exits off", line,
+        r"over the (\d+) (\w+) points against cap (\d+) with "
+        r"(both exits off|gg, gs, and ss exits off)", line,
     )
     if example:
         print(f"      Non-Limber accuracy over {example[2]} {sample}")
@@ -285,14 +286,17 @@ def nonlimber_result(
     # results.
     stability = re.fullmatch(
         r"# reference stability: cap (\d+) against the reference cap (\d+) "
-        r"\(both exits off\): maximum delta chi2 (\S+) over the (\d+) points, "
-        r"median (\S+)", line,
+        r"\((both exits off|gg, gs, and ss exits off)\): "
+        r"maximum delta chi2 (\S+) over the (\d+) points, median (\S+)", line,
     )
     if stability:
         name = f"Reference stability, ℓ_max {stability[1]} vs {stability[2]}"
-        print(f"        {name:<40} {float(stability[3]):>10.2g} "
-              f"{float(stability[5]):>12.2g}")
-        print("      Both early exits are off for the reference calculations.")
+        print(f"        {name:<40} {float(stability[4]):>10.2g} "
+              f"{float(stability[6]):>12.2g}")
+        if stability[3] == "both exits off":
+            print("      Both early exits are off for the reference calculations.")
+        else:
+            print("      The gg, gs, and ss early exits are off for the reference calculations.")
         return
     if line.startswith(("# selected ", "# Lambda-CDM example setting:",
                         "# reference stability: cap")):

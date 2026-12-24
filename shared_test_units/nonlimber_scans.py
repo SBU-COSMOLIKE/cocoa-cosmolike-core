@@ -59,6 +59,25 @@ import shutil
 # call ``RealSettingsScan.main``; records contain the focused MCMC choice and
 # the broad-sample postprocessing choice.
 
+COMBINED_SHEAR_SCAN_SETTINGS = (
+    (225, 0.001, 0.0002, 0.0002),
+    (225, 0.001, 0.0002, 0.0001),
+    (225, 0.0005, 0.0005, 0.0005),
+    (225, 0.0005, 0.0001, 0.0002),
+    (225, 0.0005, 0.0001, 0.0001),
+    (225, 0.0002, 0.0002, 0.0002),
+    (225, 0.0001, 0.0001, 0.0001),
+)
+
+
+def shear_tolerance_for_bank(options, bank):
+    if bank == "focused":
+        return float(options["nonlimber_tolerance_ss"])
+    if bank == "broad":
+        return 0.0
+    raise ValueError(f"Unknown shear point bank {bank!r}")
+
+
 class RealSettingsScan:
     """Run one project's cap and early-exit scan with explicit survey settings."""
 
@@ -616,15 +635,17 @@ class RealSettingsScan:
 
     def build_settings(self, space, shear_active=False, production_ss=None):
         """Pair each multipole cap with the requested stopping tolerances."""
+        rows = self.SCAN_SETTINGS
         levels = ()
         if space == "real" and shear_active:
+            rows = (*rows, *COMBINED_SHEAR_SCAN_SETTINGS)
             levels = {float(production_ss)} if production_ss is not None else set()
             levels.update(float(value) for row in self.SCAN_SETTINGS
                           for value in row[1:3] if value > 0.0)
             levels = tuple(sorted(value for value in levels if value > 0.0))
         return scan_helpers.build_settings(
             space=space,
-            SCAN_SETTINGS=self.SCAN_SETTINGS,
+            SCAN_SETTINGS=rows,
             REFERENCE_CAP=self.REFERENCE_CAP,
             shear_active=shear_active,
             ss_tolerances=levels,
@@ -846,6 +867,7 @@ class RealSettingsScan:
         reference_index,  # position of the reference in settings
         footer,  # list of lines after the table (choice and verdict)
         record,  # path of the record to write
+        example=None,  # shipped setting, to identify shear-only exclusions
     ):
         """Print the table and write it to record.
 
@@ -944,7 +966,15 @@ class RealSettingsScan:
             if index == reference_index:
                 notes.append("reference")
             if index not in selection["eligible"]:
-                notes.append("looser than the example, not eligible")
+                shear_only_exclusion = (
+                    example is not None and setting.get("ss_tol", 0.0) > 0.0
+                    and setting["cap"] >= example["cap"]
+                    and setting["gg_tol"] <= example["gg_tol"]
+                    and setting["gs_tol"] <= example["gs_tol"]
+                )
+                notes.append("shear early exit on, not eligible"
+                             if shear_only_exclusion else
+                             "looser than the example, not eligible")
             if index == chosen:
                 notes.append(selection["chosen_note"])
             passes = "no"
@@ -1172,11 +1202,20 @@ class RealSettingsScan:
             eligible_text = (
                 f"eligible: cap >= {shipped_setting['cap']}, tol gg <= "
                 f"{shipped_setting['gg_tol']:g}, tol gs <= {shipped_setting['gs_tol']:g}" +
-                (f", tol ss <= {shipped_setting['ss_tol']:g}"
-                 if "ss_tol" in settings[reference_index] and "ss_tol" in shipped_setting
+                (", tol ss = 0" if "ss_tol" in settings[reference_index]
                  else "") + " "
                 "(at least as strict as the Lambda-CDM example)")
             chosen_label = "selected postprocessing setting"
+        reference_text = (
+            f"reference: lmax_nonlimber {self.REFERENCE_CAP}, tolerances (gs, gg) = "
+            f"({self.REFERENCE_PAIR[0]:g}, {self.REFERENCE_PAIR[1]:g}), the exit off"
+        )
+        if "ss_tol" in settings[reference_index]:
+            reference_text = (
+                f"reference: lmax_nonlimber {self.REFERENCE_CAP}, tolerances "
+                f"(gs, gg, ss) = ({self.REFERENCE_PAIR[0]:g}, "
+                f"{self.REFERENCE_PAIR[1]:g}, 0), all exits off"
+            )
         header = purpose + [
             "script: tests/data_vector/nonlimber_settings_scan.py",
             f"configuration: {inputs['configuration']}, the N-random-models "
@@ -1186,8 +1225,7 @@ class RealSettingsScan:
             "CAMB: " + ", ".join(camb_text),
             "likelihood before the trial setters: " + ", ".join(likelihood_text),
             f"threads: {threads} OpenMP per process, {size} process(es)",
-            f"reference: lmax_nonlimber {self.REFERENCE_CAP}, tolerances (gs, gg) = "
-            f"({self.REFERENCE_PAIR[0]:g}, {self.REFERENCE_PAIR[1]:g}), the exit off",
+            reference_text,
             "delta chi2 = (d - d_ref)^T C^-1 (d - d_ref), C^-1 the masked "
             f"inverse covariance; '>= 0.2' counts the points at or above {self.DELTA_CHI2_LIMIT}",
             "time: one cosmolike data-vector computation after a table "
@@ -1243,7 +1281,9 @@ class RealSettingsScan:
             largest = float(deltas[:, shipped_index].max())
             footer.append(f"Lambda-CDM example setting: maximum delta chi2 {largest:.4g} "
                           f"over the {n_points} {bank} points against cap "
-                          f"{self.REFERENCE_CAP} with both exits off")
+                          f"{self.REFERENCE_CAP} with "
+                          + ("gg, gs, and ss exits off" if "ss_tol" in settings[reference_index]
+                             else "both exits off"))
         # the reference itself: the STABILITY_CAP row against it (a report)
         stability_lines = self.reference_stability(
             settings=settings,
@@ -1267,6 +1307,7 @@ class RealSettingsScan:
             reference_index=reference_index,
             footer=footer,
             record=record,
+            example=shipped_setting,
         )
         return status
 
@@ -4775,7 +4816,7 @@ class LimberScan:
         self.observables = limber_observables(inputs["likelihood"])
         options = resolved["likelihood"][inputs["likelihood"]]
         if SHEAR_SWITCH in self.observables:
-            self.shear_tolerance = float(options["nonlimber_tolerance_ss"])
+            self.shear_tolerance = shear_tolerance_for_bank(options, args.bank)
             block["nonlimber_tolerance_ss"] = 0.0
             block["lmax_nonlimber"] = max(400, options["lmax_nonlimber"])
         shipped = {}
