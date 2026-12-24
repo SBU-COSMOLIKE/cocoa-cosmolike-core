@@ -35,7 +35,6 @@ From the Cocoa directory, run one example with::
 
 import json
 import os
-import subprocess
 import sys
 from hashlib import sha256
 from pathlib import Path
@@ -84,6 +83,7 @@ from shared_test_units.fourier_scans import (
     summarize_scores,
 )
 from shared_test_units.fisher import _bounded_native_covariance
+from shared_test_units.worker_process import run_worker
 
 # ---------------------------------------------------------------------------
 # covariance camb
@@ -2731,7 +2731,7 @@ assert list(folder.iterdir()) == [archive]
     root = Path(__file__).resolve().parents[2]
     env = os.environ.copy()
     env["PYTHONPATH"] = os.pathsep.join((str(root), env.get("PYTHONPATH", "")))
-    subprocess.run(
+    run_worker(
         [sys.executable, "-c", script, str(tmp_path), oct(mask), oct(expected)],
         env=env, check=True, timeout=60,
     )

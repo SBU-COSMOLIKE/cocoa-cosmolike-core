@@ -2,7 +2,6 @@
 
 import os
 from pathlib import Path
-import subprocess
 import sys
 import warnings
 
@@ -10,6 +9,7 @@ import numpy as np
 import pytest
 
 from cosmolike_notebook_utils import caches, fisher
+from shared_test_units.worker_process import run_worker
 
 
 @pytest.fixture
@@ -534,7 +534,7 @@ assert not list(folder.glob("*.partial"))
     root = Path(__file__).resolve().parents[2]
     env = os.environ.copy()
     env["PYTHONPATH"] = os.pathsep.join((str(root), env.get("PYTHONPATH", "")))
-    subprocess.run(
+    run_worker(
         [sys.executable, "-c", script, str(tmp_path), oct(mask), oct(expected)],
         env=env, check=True, timeout=60,
     )
