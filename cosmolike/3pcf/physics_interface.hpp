@@ -11,13 +11,15 @@ namespace cosmolike_interface {
 // parameters_physics fills physics_ia_3pcf (physics_3pcf.h) and
 // settings_physics_grid fills physics_grid_settings_3pcf
 // (physics_grid_3pcf.h); absent keys keep the C defaults, and an
-// unknown key stops the program.
+// unknown key goes to fail_interactive.
 physics_ia_3pcf parameters_physics(const pybind11::dict& values);
 physics_grid_settings_3pcf settings_physics_grid(const pybind11::dict& values);
 
 // Registers PhysicsModel, ProjectionGrid and the model factories on
 // the module, then aliases the model constructors into the production
-// and notebook submodules, which bind_threepcf must create first.
+// and notebook submodules, which bind_threepcf must create first. A
+// survey interface.cpp calls it; it registers the borrowing production
+// methods and their copying notebook twins.
 void bind_threepcf_physics(
   pybind11::module_& module // Python module receiving the bindings
 );

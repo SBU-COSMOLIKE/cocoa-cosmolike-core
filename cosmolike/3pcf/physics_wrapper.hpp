@@ -13,6 +13,8 @@
 namespace cosmolike_interface {
 
 // Register the copying notebook API without the production submodule.
+// The pip module calls it (module_standalone.cpp); a survey build calls
+// bind_threepcf_physics (physics_interface.hpp) instead.
 void bind_threepcf_physics_notebook(pybind11::module_& module);
 
 // Notebook (Armadillo) twins of the 3PCF physics bindings; the physics
@@ -72,16 +74,18 @@ class physics_owner_3pcf {
     const physics_input_3pcf& input
   );
   const physics_model_3pcf* get() const;
+  // Pip-only request checks (physics_wrapper.cpp): each refuses through
+  // fail_interactive before any C call could stop the process.
 #ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
   void validate_projection(
-      std::span<const int> bins,
-      const physics_ia_3pcf& parameters
+      std::span<const int> bins, // source-bin labels
+      const physics_ia_3pcf& parameters // IA and feedback parameters
     ) const;
-  void validate_feedback(double amplitude) const;
+  void validate_feedback(double amplitude) const; // shared log amplitude
   void validate_nla_power(
-      std::span<const double> ell,
-      std::span<const int> bins,
-      const physics_ia_3pcf& parameters
+      std::span<const double> ell, // multipoles of the C_ell
+      std::span<const int> bins, // source bins of the pair
+      const physics_ia_3pcf& parameters // NLA and feedback parameters
     ) const;
 #endif
 
@@ -90,8 +94,8 @@ class physics_owner_3pcf {
   // (decltype(&physics_destroy_3pcf) is that function's pointer type)
   std::unique_ptr<physics_model_3pcf, decltype(&physics_destroy_3pcf)> model;
 #ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
-  int nbin_;
-  bool has_feedback_;
+  int nbin_; // source-bin count, for the bin checks
+  bool has_feedback_; // true when the model owns paired feedback tables
 #endif
 };
 
@@ -113,12 +117,15 @@ class physics_grid_owner_3pcf {
   // will destroy it. The public C interface exposes no reader for the
   // table's Legendre cutoff, so the caller passes lmax alongside.
   physics_grid_owner_3pcf(
-      physics_grid_3pcf* prepared,
-      const physics_grid_settings_3pcf& settings,
-      const physics_ia_3pcf& parameters
+      physics_grid_3pcf* prepared, // table to adopt; this owner frees it
+      const physics_grid_settings_3pcf& settings, // its build settings
+      const physics_ia_3pcf& parameters // its IA parameters
     );
   const physics_grid_3pcf* get() const;
   int lmax() const;
+  // Pip-only checks (physics_wrapper.cpp) that a query stays on the
+  // prepared axes: the ell of a b_L read, or one triangle of sides
+  // ell1, ell2, ell3 with its component (total=0, NLA=1, residual=2).
 #ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
   void validate_multipole_support(std::span<const double> ell) const;
   void validate_triangle_support(double first, double second, double third,
@@ -130,8 +137,8 @@ class physics_grid_owner_3pcf {
   std::unique_ptr<physics_grid_3pcf, decltype(&physics_grid_destroy_3pcf)> grid;
   int maximum_order; // largest Legendre degree L stored in the table
 #ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
-  physics_grid_settings_3pcf settings_;
-  bool has_residual_;
+  physics_grid_settings_3pcf settings_; // settings the table was built with
+  bool has_residual_; // true when a2, bta or ct is nonzero (TATT residual)
 #endif
 };
 
@@ -160,9 +167,10 @@ std::shared_ptr<physics_owner_3pcf> physics_model_cpp_3pcf(
   const arma::Col<double>& source_z = arma::Col<double>(), // optional axis
   const physics_feedback_tables_cpp_3pcf* feedback = nullptr, // optional
   const arma::Col<double>* pixel_window = nullptr, // W(ell) at integer ell
-  // absolute matter B; required at the C layer (nullptr aborts)
+  // absolute matter B; required: nullptr raises ValueError in pip and
+  // stops the process inside C in a survey build
   const physics_baseline_table_cpp_3pcf* baseline = nullptr,
-  // exact matter fraction; required at the C layer (nullptr aborts)
+  // exact matter fraction; required with baseline (fail_interactive)
   const arma::Col<double>* omega_m_z = nullptr,
   // compatibility snapshots; validated, never read by the C model
   const physics_variance_tables_cpp_3pcf* variance = nullptr,

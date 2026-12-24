@@ -274,6 +274,12 @@ static array_3pcf aperture_apply_production_3pcf(
 // loops with OpenMP, and a BLAS call that spawned its own team inside
 // an OpenMP region would oversubscribe the cores: more threads than
 // cores, all competing for them.
+//
+// The pip module only stores the request (standalone::request_threads);
+// its call guard applies it during each later call and then restores
+// the caller's setting. A count below one, or above one in a build
+// without OpenMP, raises ValueError there; a survey module refuses it
+// through fail_interactive, which logs the message and exits.
 static void set_threads_3pcf(
     const int nthreads // positive requested OpenMP team size
   )
@@ -338,7 +344,7 @@ static std::shared_ptr<physics_owner_3pcf> cached_model_3pcf;
 // chain never rebuild and downstream grids keep borrowing one model.
 //
 // When the guard reports a change, the physics_owner_3pcf constructor
-// rebuilds through physics_create_3pcf, the same factory path the
+// rebuilds through physics_try_create_3pcf, the same factory path the
 // direct Python constructor uses. The previous owner lives on until its
 // last Python reference drops, which keeps borrowed projections valid.
 //
@@ -776,8 +782,19 @@ static py::dict bridge_variance_snapshot_3pcf(
   return result;
 }
 
-// Register the core submodule: the bridge between Cosmolike's global
-// structs and the three-point model (threepcf.h).
+// ---------------------------------------------------------------------------
+// Register the shared variance functions of the core submodule:
+// variance_snapshot (bridge_variance_snapshot_3pcf above), the default
+// and current node counts of the shared variance tables, and
+// set_variance_sampling, which installs all five counts together.
+//
+// pybind accepts only integers for the counts (noconvert); anything else
+// raises TypeError before the call. The C setter refuses a count below
+// two (log_fatal, exit in every build).
+//
+// Parameters:
+//   core - the core submodule that bind_threepcf_core_bridge created
+// ---------------------------------------------------------------------------
 static void bind_threepcf_core_variance(py::module_& core)
 {
   // --- shared variance tables --------------------------------------------
@@ -848,6 +865,24 @@ static void bind_threepcf_core_variance(py::module_& core)
 
 }
 
+// ---------------------------------------------------------------------------
+// Register the supplied-tier setters of the core submodule (threepcf.h):
+// the quantities that no global struct holds.
+//
+// Checks happen at three levels:
+//   - set_scalars, set_los, set_resolution and set_prescriptions call the
+//     C setters directly, so their checks are C fatal errors (log_fatal,
+//     exit in every build);
+//   - set_sources, set_pixel_window and set_feedback first check their
+//     arrays here (fail_interactive);
+//   - set_baseline_bispectrum raises ValueError directly for a malformed
+//     dictionary or an array that is not contiguous float64, and checks
+//     rank and finiteness through fail_interactive.
+// Each C setter stores its own copy, so the caller may reuse its arrays.
+//
+// Parameters:
+//   core - the core submodule that bind_threepcf_core_bridge created
+// ---------------------------------------------------------------------------
 static void bind_threepcf_core_supplied(py::module_& core)
 {
   static constexpr std::string_view fname = "bind_threepcf_core_supplied";
@@ -923,6 +958,24 @@ static void bind_threepcf_core_supplied(py::module_& core)
 
 }
 
+// ---------------------------------------------------------------------------
+// Register the struct installers of the core submodule: equivalents of
+// the ordinary setters (cosmological parameters, distances, growth,
+// linear and nonlinear power, source n(z), photo-z shifts and IA) that
+// fill the global structs from plain arrays (threepcf.h), plus
+// initial_setup.
+//
+// The array installers borrow C-order float64 arrays: pybind refuses any
+// other dtype or layout with TypeError (noconvert). The lambdas check
+// rank, finiteness and matching lengths (fail_interactive), and the C
+// installers keep their own checks (log_fatal, exit). init_IA refuses
+// every IA_code but 0, C-FAST-PT (fail_interactive). initial_setup resets
+// the structs and the bridge (threepcf_core_initial_setup), then drops
+// the cached model and the joint dataset (reset_threepcf_state).
+//
+// Parameters:
+//   core - the core submodule that bind_threepcf_core_bridge created
+// ---------------------------------------------------------------------------
 static void bind_threepcf_core_structs(py::module_& core)
 {
   static constexpr std::string_view fname = "bind_threepcf_core_structs";
@@ -1104,6 +1157,10 @@ static void bind_threepcf_core_structs(py::module_& core)
 
 }
 
+// Register the IA translation and the model factory of the core
+// submodule: ia_parameters_from_core, model_from_core (the cached owner
+// of model_from_core_3pcf) and model_generation, the rebuild counter of
+// threepcf_bridge_generation.
 static void bind_threepcf_core_factory(py::module_& core)
 {
   // --- translations and the factory --------------------------------------
@@ -1123,6 +1180,20 @@ static void bind_threepcf_core_factory(py::module_& core)
      "zero and advances on every rebuild, so a caller can observe "
      "rebuilds without comparing model objects.");}
 
+// ---------------------------------------------------------------------------
+// Create the core submodule: the bridge between Cosmolike's global
+// structs and the three-point model (threepcf.h). The four helpers above
+// register its shared variance tables, supplied-tier setters, struct
+// installers and cached model factory.
+//
+// bind_threepcf_impl calls it only when include_production is true, so
+// only a survey project module has this submodule, never the pip module.
+// There fail_interactive logs the message and exits, while the
+// ValueError and TypeError raised directly still reach Python.
+//
+// Parameters:
+//   module - the extension module that receives the core submodule
+// ---------------------------------------------------------------------------
 static void bind_threepcf_core_bridge(
   py::module_& module
 )
@@ -1936,7 +2007,9 @@ void reset_threepcf_joint_data()
 //   - sign -1 forms xi- from J4 and C_ell^E - C_ell^B.
 //
 // This binding validates shapes and domains; the integral is in
-// threepcf.c. Production keeps the Bessel kernels between calls
+// threepcf.c. Its refusals go through fail_interactive; the input
+// conversion adds its own errors (input_array_source_3pcf).
+// Production keeps the Bessel kernels between calls
 // (xi_kernel_plan_create_3pcf, xi_kernel_plan_evaluate_3pcf). The
 // notebook route builds them on every call
 // (covariance_xi_from_power_3pcf).
@@ -2320,8 +2393,12 @@ py::tuple xi_bin_weights_3pcf(
 // Returns:
 //   (E, B) spectra, each [row, ell]
 //
-// Refuses: multipoles that are not finite and positive, a pair table
-// not shaped [row, 2] and a bin outside the current source sample.
+// Refuses (ValueError, raised directly): multipoles that are not finite
+// and positive, a pair table not shaped [row, 2] and a bin outside the
+// current source sample. The inputs are copied by input_array_3pcf and
+// input_int_array_3pcf, with their own errors. The pip module also
+// checks the shear projection inputs first (standalone::shear_projection,
+// ValueError or RuntimeError).
 // ---------------------------------------------------------------------------
 static py::tuple shear_power_rows_3pcf(
   const py::array_t<double>& ell, // angular Fourier multipoles
@@ -2395,10 +2472,19 @@ static py::tuple shear_power_rows_3pcf(
 // Returns:
 //   spectra [row, ell]
 //
-// Refuses: IA parameters beyond NLA (a2, bta or ct nonzero), which
-// would require the CFASTPT machinery of the ordinary core; a nonzero
-// baryon-feedback fraction fb, which this isolated NLA route does not
-// apply; and a pair table not shaped [row, 2].
+// Refuses (ValueError, raised directly): IA parameters beyond NLA (a2,
+// bta or ct nonzero), which would require the CFASTPT machinery of the
+// ordinary core; a nonzero baryon-feedback fraction fb, which this
+// isolated NLA route does not apply; and a pair table not shaped
+// [row, 2].
+//
+// Before the C loop, a nonzero feedback_amplitude with a feedback power
+// table that refuses out-of-domain queries (clamp = 0) needs, at every
+// line-of-sight node, the redshift and each k = ell/chi inside that
+// table (physics_los_domain_error_3pcf, mode 1). The pip module runs this
+// check inside physics_owner_3pcf::validate_nla_power, which also checks
+// the bins, multipoles and amplitude; a survey module runs only the
+// domain check. Both refuse through fail_interactive.
 // ---------------------------------------------------------------------------
 static py::array_t<double> nla_power_rows_3pcf(
   const py::object& model, // immutable physical input owner
@@ -2425,8 +2511,8 @@ static py::array_t<double> nla_power_rows_3pcf(
   const int nrow = bins.shape(0);
   const int nell = nodes.size();
 
-  // previous maps each computed (min, max) pair to its first row, so a
-  // repeated pair copies that row instead of recomputing it.
+  // Domain check before the C loop (see the header): the pip module
+  // checks through the owner, a survey module through the C helper.
 #ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
   const auto& owner = py::cast<const physics_owner_3pcf&>(model);
   owner.validate_nla_power(
@@ -2441,6 +2527,8 @@ static py::array_t<double> nla_power_rows_3pcf(
   }
 #endif
   py::array_t<double> result({nrow,nell});
+  // previous maps each computed (min, max) pair to its first row, so a
+  // repeated pair copies that row instead of recomputing it.
   std::map<std::pair<int,int>, int> previous;
 
   for (int row=0; row<nrow; row++) {
@@ -2464,16 +2552,17 @@ static py::array_t<double> nla_power_rows_3pcf(
 
 
 // ---------------------------------------------------------------------------
-// Register every binding of this stage. Python names repeat across
-// the production and notebook submodules; only ownership and storage
-// conversion differ between the two routes. Results keep the
-// documented physical axes.
+// Register the module-level functions of both builds: quadrature,
+// xi_bin_weights, shear_power_rows and nla_power_rows, each documented
+// at its definition above.
 //
-// CARMA is the library that converts Armadillo matrices to NumPy
-// arrays. It can export column-major storage (first index fastest),
-// while the physics adapters request C order (last index fastest). Read
-// the shape and strides of each result before passing its storage to
-// native code.
+// With include_production it also registers the joint measurement
+// functions on the IP3PCF singleton: init_joint_data, reset_joint_data,
+// the scoring functions and the getters. checked_float_3pcf refuses a
+// MaskedArray before pybind casts an input to a C-order float64 array.
+// Most checks raise ValueError directly (IP3PCF), and indices NumPy
+// cannot convert raise TypeError. The alignment checks and the index
+// copy (input_int_array_3pcf) refuse through fail_interactive.
 // ---------------------------------------------------------------------------
 static void bind_threepcf_shared(
   py::module_& module, // module receiving shared functions
@@ -2603,6 +2692,18 @@ static void bind_threepcf_shared(
 
 }
 
+// ---------------------------------------------------------------------------
+// Register the accuracy resolvers (init_3pcf_accuracy, accuracy_count,
+// accuracy_los_count and the four accuracy_*_settings functions, whose
+// checks raise ValueError directly) and the thread controls
+// set_omp_threads and get_omp_threads. Both builds register them.
+//
+// Side effect at registration, that is at import: OpenBLAS is pinned to
+// one thread (set_threads_3pcf explains why).
+//
+// Parameters:
+//   module - the module that receives the functions
+// ---------------------------------------------------------------------------
 static void bind_threepcf_accuracy(py::module_& module)
 {
   // Accuracy resolution. The helpers in the section above turn a
@@ -2674,6 +2775,17 @@ static void bind_threepcf_accuracy(py::module_& module)
 
 }
 
+// ---------------------------------------------------------------------------
+// Register the two routes to the aperture and xi kernels:
+//   - production, only with include_production: aperture_weights and
+//     aperture_apply on borrowed C-order float64 arrays (noconvert), and
+//     xi_from_power on arrays that input_array_3pcf borrows;
+//   - notebook: the same three functions on copies.
+// Both xi_from_power routes copy the optional bins and calibration and
+// apply the shear calibration. Calibration without bins, with bins not
+// shaped [row, 2], or with a bin index outside the calibration vector,
+// raises ValueError directly.
+// ---------------------------------------------------------------------------
 static void bind_threepcf_routes(
   py::module_& module, // module receiving two routes
   const bool include_production // publish borrowed production route
@@ -2841,6 +2953,24 @@ static void bind_threepcf_routes(
 
 }
 
+// ---------------------------------------------------------------------------
+// Register every binding of this file. Python names repeat across the
+// production and notebook submodules; only ownership and storage
+// conversion differ between the two routes. Results keep the documented
+// physical axes.
+//
+// include_production = true (bind_threepcf, survey project modules) adds
+// the production submodule, the joint measurement functions and the
+// core bridge. false (bind_threepcf_notebook, the pip module) keeps the
+// shared functions, the accuracy and thread controls and the notebook
+// submodule.
+//
+// CARMA is the library that converts Armadillo matrices to NumPy
+// arrays. It can export column-major storage (first index fastest),
+// while the physics adapters request C order (last index fastest). Read
+// the shape and strides of each result before passing its storage to
+// native code.
+// ---------------------------------------------------------------------------
 static void bind_threepcf_impl(
   py::module_& module, // module receiving all bindings
   const bool include_production // publish production and core bridge
@@ -2858,11 +2988,17 @@ static void bind_threepcf_impl(
     bind_threepcf_core_bridge(module);
   }}
 
+// Full registration for a survey project module. Its interface.cpp calls
+// this once at import, before bind_threepcf_physics,
+// bind_threepcf_transform and bind_threepcf_covariance, which add to the
+// production and notebook submodules created here.
 void bind_threepcf(py::module_& module)
 {
   bind_threepcf_impl(module, true);
 }
 
+// Registration for the pip module (module_standalone.cpp, on its threepcf
+// submodule): no production submodule, joint data or core bridge.
 void bind_threepcf_notebook(py::module_& module)
 {
   bind_threepcf_impl(module, false);

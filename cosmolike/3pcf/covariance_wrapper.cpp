@@ -57,6 +57,11 @@ static bool symmetric_values_3pcf(
 // the filtered angular power. The caller supplies the d ell
 // quadrature weights; C inserts the factor ell/(2 pi).
 //
+// Refuses (fail_interactive) an empty or oversized axis, disagreeing
+// axes, a NaN or infinity, a negative ell or r and a nonfinite result.
+// The C kernel itself stops the process in every build when nell*nr
+// exceeds INT_MAX.
+//
 // Returns the cube K[field, field, r], unpacked from the C order.
 arma::Cube<double> filtered_pair_cpp_3pcf(
     const arma::Col<double>& ell, // [nell], angular multipoles
@@ -119,6 +124,11 @@ arma::Cube<double> filtered_pair_cpp_3pcf(
 // kernel forms sum_node w H_row H_column. The caller places the entire
 // physical measure in the weights; this wrapper adds no area, abundance
 // or distance factor and chooses no halo model.
+//
+// Refuses (fail_interactive) an empty or oversized axis, disagreeing
+// counts, a NaN or infinity, a negative weight and a nonfinite result.
+//
+// Returns the symmetric [row, row] matrix.
 arma::Mat<double> connected_gram_cpp_3pcf(
     const arma::Mat<double>& responses, // [row,node], halo responses
     const arma::Col<double>& weights // [node], nonnegative weights
@@ -165,6 +175,12 @@ arma::Mat<double> connected_gram_cpp_3pcf(
 // The kernel keeps the self-pair noise terms that a distinct-galaxy
 // catalogue estimator drops. This wrapper checks symmetry, packs the
 // Armadillo inputs into C order and returns the [row, row] matrix.
+//
+// Refuses (fail_interactive) an empty or oversized axis, disagreeing
+// axes, a NaN or infinity, a negative radial weight, asymmetric pair
+// tables and a nonfinite result. The field labels are not range-checked
+// here: a label outside [0, nfield) stops the process in the C kernel
+// (log_fatal + exit) in every build.
 arma::Mat<double> gaussian_aperture_covariance_cpp_3pcf(
     const arma::Mat<int>& triplets, // [row,3], field labels
     const arma::Cube<double>& pair, // [field,field,r], correlations
@@ -358,6 +374,12 @@ const covariance_input_3pcf& covariance_request_cpp_3pcf::get() const
 // The C engine writes the terms as one flat [term,row,column] array;
 // the loop below unpacks it into a cube indexed (row, column, term).
 //
+// Refuses (fail_interactive) every request that
+// covariance_physical_error_3pcf rejects, a model with a pixel window
+// included; physical_covariance_binding lists the conditions. The GIL
+// is released only around the C call, whose own log_fatal checks end
+// the process in every build.
+//
 // Parameters:
 //   model - borrowed immutable physical tables
 //   input - privately owned quadrature arrays
@@ -425,6 +447,14 @@ std::pair<arma::Col<double>, arma::Cube<double>> covariance_physical_cpp_3pcf(
 
 // ---------------------------------------------------------------------------
 // Notebook halo tables on the (z, M) grid.
+//
+// Refuses (fail_interactive) an empty z, a redshift that is not
+// finite, is negative or exceeds the model zmax, and a variance
+// snapshot that covariance_variance_error_3pcf rejects for this z. A
+// model with a pixel window is accepted. Its caller, halos_binding,
+// has already required strictly increasing z and k_profile. Without a
+// snapshot the C engine stops the process in every build when the k
+// quadrature gives a nonpositive variance or a nonnegative slope.
 //
 // Parameters:
 //   model     - read-only cosmology

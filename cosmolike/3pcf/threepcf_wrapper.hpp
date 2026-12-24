@@ -50,6 +50,8 @@ inline arma::Col<double> pack_matrix_3pcf(
   return packed;
 }
 
+// Integer overload with the same row-major packing, for label tables
+// such as the covariance's source-bin triplets [row, 3].
 inline arma::Col<int> pack_matrix_3pcf(
     const arma::Mat<int>& input // integer matrix with physical axes unchanged
   )

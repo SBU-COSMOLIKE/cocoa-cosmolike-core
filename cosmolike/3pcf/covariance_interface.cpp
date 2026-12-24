@@ -63,6 +63,9 @@ static bool covariance_key_3pcf(
 //   each one into a private buffer. The notebook request keeps owned
 //   Armadillo copies while the C kernels run.
 //
+// The pip module _cosmolike_core registers the notebook convention
+// only.
+//
 // The two input builders, shape_noise and covariance_inputs, register
 // once on the parent module and always copy: they assemble the
 // dictionary the compute bindings consume. Neither adapter changes a
@@ -123,6 +126,21 @@ static bool symmetric_values_3pcf(
 // of the first kind and order zero. The caller supplies the d ell
 // quadrature weights; the kernel inserts the factor ell J0(ell r) and
 // the 1/(2 pi).
+//
+// Production contract, also for the two kernels below:
+//   - the registration marks each array noconvert(), so pybind11
+//     raises a Python TypeError for an argument that is not a
+//     C-contiguous float64 (int32 for triplets) NumPy array; no array
+//     is copied;
+//   - the body refuses (fail_interactive) a wrong rank, an empty axis,
+//     disagreeing axes, an unaligned buffer, a NaN or infinity, a
+//     value below its lower bound (here a negative ell or r) and a
+//     nonfinite result.
+// The C kernel itself stops the process (log_fatal + exit) in every
+// build when nell*nr exceeds INT_MAX.
+//
+// Returns:
+//   a new NumPy array K[field, field, r] that the caller owns
 // ---------------------------------------------------------------------------
 static array_3pcf filtered_pair_production_3pcf(
     const array_3pcf& ell, // [nell], nonnegative multipoles
@@ -178,6 +196,12 @@ static array_3pcf filtered_pair_production_3pcf(
 //
 // The caller places the entire physical measure, any survey-area factor
 // included, in the weights; the kernel adds nothing of its own.
+//
+// Production contract as for filtered_pair above; the lower bound
+// here is a nonnegative weight.
+//
+// Returns:
+//   a new NumPy array [row, row] that the caller owns
 // ---------------------------------------------------------------------------
 static array_3pcf connected_gram_production_3pcf(
     const array_3pcf& responses, // [row,node], caller's halo responses
@@ -220,6 +244,14 @@ static array_3pcf connected_gram_production_3pcf(
 // pairs joining two fields at the same aperture center included. A
 // catalogue estimator over distinct galaxies drops those self-pair
 // noise terms; this kernel does not subtract them.
+//
+// Production contract as for filtered_pair above, plus symmetric pair
+// tables (see symmetric_values_3pcf). The field labels in triplets are
+// not range-checked here: a label outside [0, nfield) reaches the C
+// kernel, which stops the process (log_fatal + exit) in every build.
+//
+// Returns:
+//   a new NumPy array [row, row] that the caller owns
 // ---------------------------------------------------------------------------
 static array_3pcf gaussian_covariance_production_3pcf(
     const int_array_3pcf& triplets, // [row,3], zero-based field labels
@@ -319,6 +351,11 @@ static void covariance_finite(
 //
 // validate() checks every physical and numerical domain before any
 // expensive C calculation starts.
+//
+// Refusals go through fail_interactive, with two exceptions from the
+// array readers (input_array_3pcf, threepcf_interface.hpp): a
+// MaskedArray raises ValueError, and in notebook mode a real-valued
+// entry that is not a real numeric array raises TypeError.
 // ---------------------------------------------------------------------------
 class covariance_arguments {
  public:
@@ -373,9 +410,9 @@ class covariance_arguments {
 
     // --- 2. PARSING LOOP ---
     // Walk the dictionary once. Every key must belong to one of the
-    // groups above; an unknown key stops the run, so a typo cannot
-    // silently leave a default in place. Array values become owned
-    // views or copies, and every real array must be finite.
+    // groups above; an unknown key goes to fail_interactive, so a typo
+    // cannot silently leave a default in place. Array values become
+    // owned views or copies, and every real array must be finite.
     for (const auto& item : values) {
       if (!(py::isinstance<py::str>(item.first))) {
         fail_interactive("{}: 3pcf covariance interface: input dictionary keys "
@@ -408,7 +445,7 @@ class covariance_arguments {
         this->integer.emplace(name, std::move(array));
       } else {
         // Scalars are read later (sections 5 and 7); here the name is
-        // only checked against the known set.
+        // only checked against the scalars group.
         if (!covariance_key_3pcf(name, scalars)) {
           fail_interactive("{}: 3pcf covariance interface: unknown covariance "
             "dictionary key {}", fname, name);
@@ -516,6 +553,11 @@ class covariance_arguments {
     // Its five keys must arrive together or not at all. The snapshot
     // keeps its own mass axis although mass already appears above: the
     // C consumer compares the two before it uses these values.
+    //
+    // The C engine then reads the snapshot exactly as supplied, with no
+    // interpolation, and skips its own k quadrature of the variance
+    // (covariance_3pcf.h). The checks compare its coordinates and
+    // signs; they never change its values.
     constexpr std::array<std::string_view, 5> variance_names = {
       "halo_z", "halo_mass", "halo_sigma2", "halo_dlnsigma_dlnm",
       "halo_reference_rho"
@@ -670,7 +712,8 @@ class covariance_arguments {
   }
 
   // Real scalar with a default: an absent key falls back, a present
-  // key must be a finite number.
+  // key must be a finite number. A value that is not a number raises
+  // the pybind11 cast error (Python RuntimeError) before this check.
   static double scalar(
     const py::dict& values, // named input arrays and scalar settings
     std::string_view name, // dictionary key or array label checked here
@@ -1015,6 +1058,26 @@ class covariance_arguments {
 //                         two-halo model, not a complete super-sample
 //                         covariance)
 //
+// Checks before the outputs exist, each through fail_interactive apart
+// from the array-reader exceptions that covariance_arguments lists:
+//   - the dictionary itself (covariance_arguments above);
+//   - then covariance_physical_error_3pcf (covariance_3pcf.h):
+//       - the model has no pixel window: pixel-smoothed means need a
+//         separately matched covariance;
+//       - estimator and ia_model are 0;
+//       - a variance snapshot, if supplied, matches the model's
+//         line-of-sight redshifts and the mass grid, its
+//         halo_reference_rho is the model's mean matter density, its
+//         variances are positive and its slopes negative;
+//       - every line-of-sight node lies in [0, zmax], with finite
+//         ell/chi;
+//       - with a Map3 row, every baseline-bispectrum query stays
+//         inside the baseline table, unless that table clamps.
+// halo_tables accepts a model with a pixel window: the window acts on
+// the projected means, not on the halo ingredients. The C engine
+// keeps its own log_fatal checks, which end the process in every
+// build.
+//
 // Parameters:
 //   owner    - the Python object that owns the prepared physics model
 //   values   - the input dictionary (arrays, scalars, model switches)
@@ -1097,6 +1160,20 @@ static py::tuple physical_covariance_binding(
 // halo bias and the Duffy et al. concentration, each with shape
 // [z,M], and the normalized NFW Fourier profile u(k|M,z) with shape
 // [z,M,k].
+//
+// Checks, with the same exception types as physical_covariance:
+//   - the complete dictionary, as for physical_covariance, so a halo
+//     call also needs the rows, noise and area;
+//   - z nonempty, finite, nonnegative, strictly increasing and at
+//     most the model zmax, where valid model queries end;
+//   - k_profile nonempty, finite, nonnegative and strictly increasing;
+//   - output sizes that fit their integer types;
+//   - a variance snapshot, if supplied, that passes the snapshot
+//     checks above with z in place of the line-of-sight redshifts
+//     (covariance_variance_error_3pcf).
+// A model with a pixel window is accepted. Without a snapshot the C
+// engine stops the process (log_fatal + exit) in every build when the
+// k quadrature gives a nonpositive variance or a nonnegative slope.
 //
 // Parameters:
 //   owner       - the Python object that owns the physics model
@@ -1247,10 +1324,14 @@ static py::tuple halos_binding(
 //   dispersion - [nsource] rms of one ellipticity component per bin
 //
 // Returns:
-//   [nsource,nsource] white-noise power: the noise entry of
-//   covariance_inputs
+//   [nsource,nsource] white-noise power in steradians, a new NumPy
+//   array: the noise entry of covariance_inputs
 //
-// Refuses mismatched lengths and nonpositive densities or dispersions.
+// Refuses mismatched lengths, a density or dispersion that is not
+// finite and positive, and a nonfinite power, each with a ValueError
+// in every build. The array reader adds TypeError for an input that is
+// not a real numeric array and fail_interactive for a rank other than
+// one or an empty array.
 // ---------------------------------------------------------------------------
 static py::array_t<double> shape_noise_3pcf(
   const py::object& density, // effective sources per square arcminute
@@ -1330,13 +1411,17 @@ static py::array_t<double> shape_noise_3pcf(
 // Returns:
 //   the completed input dictionary of physical_covariance
 //
-// Refuses:
+// Refuses, each with a ValueError in every build:
 //   - a malformed row description or a missing quadrature;
+//   - an unknown, nonfinite or sub-unity accuracy control;
 //   - a non-increasing profile grid, or a boost product beyond 1024
 //     profile subdivisions;
 //   - a theta refinement under measured pair weights;
 //   - analytic xi noise without uniform-area weights in the
 //     large-area limit.
+// The array readers add TypeError for an input that is not a real
+// numeric array, and fail_interactive for a wrong rank, a bins array
+// of non-integer dtype, and a nonfinite noise matrix or profile grid.
 // ---------------------------------------------------------------------------
 static py::dict covariance_inputs_3pcf(
   const std::vector<std::string>& kind, // measurement type per row
@@ -1597,29 +1682,12 @@ static py::dict covariance_inputs_3pcf(
 // ============================================================================
 
 // ---------------------------------------------------------------------------
-// Register the covariance bindings.
-//
-// The input builders shape_noise and covariance_inputs register once,
+// Register the input builders shape_noise and covariance_inputs once,
 // on the module itself: they always copy, so no input-convention split
 // applies to them.
 //
-// filtered_pair, connected_gram and gaussian_aperture_covariance are
-// registered one by one, first for production, then for the notebook.
-//
-// physical_covariance and halo_tables are registered in a loop:
-// copying = false defines the production versions, which borrow
-// contiguous buffers, and copying = true defines the notebook
-// versions, which copy any view. Each lambda captures only that flag
-// and forwards to its binding above.
-//
 // Parameters:
-//   module - the extension module; its production and notebook
-//            submodules already exist
-//
-// Returns:
-//   nothing; the two builders appear on the module and the five
-//   compute functions appear in the notebook submodule, and also in the
-//   production submodule when include_production is true
+//   module - the module that receives the covariance bindings
 // ---------------------------------------------------------------------------
 static void bind_covariance_builders_3pcf(py::module_& module)
 {
@@ -1639,7 +1707,10 @@ static void bind_covariance_builders_3pcf(py::module_& module)
       COSMOLIKE_PIP_TEAM_GUARD);
 }
 
-// Register production kernels that borrow their input arrays.
+// Register filtered_pair, connected_gram and gaussian_aperture_covariance
+// on the production submodule. noconvert() on each array argument makes
+// pybind11 raise TypeError rather than copy a mismatched array, so these
+// kernels always borrow the caller's buffers.
 static void bind_covariance_production_3pcf(py::module_& production)
 {
   production.def("filtered_pair", &filtered_pair_production_3pcf,
@@ -1672,7 +1743,11 @@ static void bind_covariance_production_3pcf(py::module_& production)
       py::arg("radial_weights").noconvert());
 }
 
-// Register notebook kernels that copy their input arrays.
+// Register the notebook twins of the three kernels above. Each lambda
+// copies its inputs through notebook_owned_array_3pcf
+// (threepcf_interface.hpp): a MaskedArray raises ValueError, an object
+// NumPy cannot turn into an array raises TypeError, and a wrong rank or
+// dtype goes to fail_interactive. The results return through CARMA.
 static void bind_covariance_notebook_kernels_3pcf(py::module_& notebook)
 {
   notebook.def("filtered_pair", [](
@@ -1749,6 +1824,9 @@ static void bind_covariance_notebook_kernels_3pcf(py::module_& notebook)
 }
 
 // Register physical covariance and halo tables for one input convention.
+// Each lambda captures only the copying flag and forwards to its binding
+// above: false borrows contiguous buffers (production), true copies any
+// view (notebook).
 static void bind_covariance_physical_3pcf(
   py::module_& target, // production or notebook submodule
   bool copying // whether this convention owns copied inputs
@@ -1790,7 +1868,19 @@ static void bind_covariance_physical_3pcf(
       COSMOLIKE_PIP_TEAM_GUARD);
 }
 
-// Install common builders, followed by the requested adapters.
+// ---------------------------------------------------------------------------
+// Register every covariance binding, in this order:
+//   - the two input builders, on module itself;
+//   - with include_production, the three generic kernels on
+//     module.production;
+//   - their notebook twins on module.notebook;
+//   - physical_covariance and halo_tables, borrowing on production
+//     (with include_production) and copying on notebook.
+//
+// bind_threepcf (project) or bind_threepcf_notebook (pip) must run
+// first: they create the submodules, and a missing one makes the
+// module import fail.
+// ---------------------------------------------------------------------------
 static void bind_threepcf_covariance_impl(
   py::module_& module, // extension module receiving the bindings
   const bool include_production // include the borrowing adapter
@@ -1810,13 +1900,14 @@ static void bind_threepcf_covariance_impl(
   bind_covariance_physical_3pcf(notebook, true);
 }
 
-// Register both production and notebook bindings.
+// Register both production and notebook bindings (project modules).
 void bind_threepcf_covariance(py::module_& module)
 {
   bind_threepcf_covariance_impl(module, true);
 }
 
-// Register notebook bindings alone for standalone pip.
+// Register notebook bindings alone for standalone pip: module is the
+// threepcf submodule of _cosmolike_core (module_standalone.cpp).
 void bind_threepcf_covariance_notebook(py::module_& module)
 {
   bind_threepcf_covariance_impl(module, false);

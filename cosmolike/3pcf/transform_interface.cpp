@@ -33,6 +33,12 @@ namespace cosmolike_interface {
 using transform_array = py::array_t<double, py::array::c_style>;
 using transform_indices = py::array_t<int, py::array::c_style>;
 
+// Borrow an input array without copying it. In every build a
+// MaskedArray raises ValueError and any object that is not a
+// C-contiguous float64 NumPy array raises TypeError: this reader never
+// converts. The result holds a new reference to the caller's array,
+// which keeps its buffer alive during the call; rank, alignment and
+// finiteness are checked later (shape_transform, finite_transform).
 static transform_array original_transform_array(const py::object& supplied)
 {
   reject_masked_3pcf(supplied);
@@ -42,6 +48,7 @@ static transform_array original_transform_array(const py::object& supplied)
   return py::reinterpret_borrow<transform_array>(supplied);
 }
 
+// The same borrowing reader for C-contiguous int32 radial indices.
 static transform_indices original_transform_indices(
     const py::object& supplied)
 {
@@ -52,12 +59,23 @@ static transform_indices original_transform_indices(
   return py::reinterpret_borrow<transform_indices>(supplied);
 }
 
+// Read a real input of TransformPlan.for_aperture or aligned_fft_grid.
+// Unlike the borrowing reader above, py::cast converts: lists and
+// arrays that NumPy can safely cast become a new C-order float64
+// array. A MaskedArray raises ValueError; for an input NumPy cannot
+// convert, NumPy raises its own TypeError or ValueError.
 static transform_array cast_transform_array(const py::object& supplied)
 {
   reject_masked_3pcf(supplied);
   return py::cast<transform_array>(supplied);
 }
 
+// Copy the [row, 3] bins table of TransformPlan.for_aperture into a
+// C-order int32 matrix. A MaskedArray raises ValueError and an object
+// NumPy cannot turn into an array raises TypeError. Then
+// input_int_array_3pcf refuses (fail_interactive) a non-integer dtype,
+// a value outside the int32 range, a rank other than two and an empty
+// axis.
 static transform_indices cast_transform_indices(
     const py::object& supplied)
 {
@@ -257,6 +275,10 @@ static int projection_transform(
 // an imaginary part or fail on text. Boolean arrays are refused too.
 // Integer arrays convert to float64.
 //
+// These dtype refusals, like a MaskedArray, raise ValueError in every
+// build: a project module raises too, rather than exit. A wrong rank,
+// an empty axis or an axis beyond INT_MAX goes to fail_interactive.
+//
 // asarray runs before any Armadillo caster, avoiding the zero-filled
 // result that can occur when a long Python list enters through a
 // binding-level caster.
@@ -297,18 +319,24 @@ static py::array notebook_transform_input(
 static constexpr std::string_view transform_finite_error =
     "3pcf transform: nonfinite notebook input";
 
+// Copy a rank-1 notebook input into an owning Armadillo column:
+// notebook_transform_input converts and checks it, then
+// copy_column_3pcf copies it and refuses a NaN or infinity
+// (fail_interactive, with transform_finite_error as the message).
 static arma::Col<double> transform_column(const py::object& values)
 {
   return copy_column_3pcf(notebook_transform_input(values, 1), true,
                           transform_finite_error);
 }
 
+// The same for a rank-2 input, copied into an Armadillo matrix.
 static arma::Mat<double> transform_matrix(const py::object& values)
 {
   return copy_matrix_3pcf(notebook_transform_input(values, 2), true,
                           transform_finite_error);
 }
 
+// The same for a rank-3 input, copied into an Armadillo cube.
 static arma::Cube<double> transform_cube(const py::object& values)
 {
   return copy_cube_3pcf(notebook_transform_input(values, 3), true,
@@ -344,6 +372,10 @@ static arma::Cube<double> transform_cube(const py::object& values)
 // ---------------------------------------------------------------------------
 class bessel_owner_3pcf {
  public:
+  // Production constructor on a borrowed grid ell. An array that is not
+  // C-contiguous float64 raises TypeError (original_transform_array); a
+  // wrong rank, an unaligned buffer or a nonfinite value goes to
+  // fail_interactive. initialize() then checks the FFTLog settings.
   bessel_owner_3pcf(
       const py::object& raw_ell, // positive logarithmic Fourier grid
       const int max_order, // largest prepared cylindrical Bessel order
@@ -497,6 +529,11 @@ class bessel_owner_3pcf {
   // Shared constructor body: build the C workspace, which copies the
   // grid, then tabulate the reversed reciprocal output grid
   // theta[i] = xy/ell[nell-1-i].
+  //
+  // The pip build first runs validate_fftlog_3pcf, so invalid FFTLog
+  // settings raise ValueError. A survey build leaves them to the
+  // log_fatal checks of fftlog_create_3pcf (an odd or nonuniform grid,
+  // a bias outside (0.5, 2.5), ...), which end the process.
   void initialize(
       const int nell, // physical grid length
       const double* ell, // coordinates copied by the C workspace
@@ -600,6 +637,20 @@ class bessel_owner_3pcf {
 // ---------------------------------------------------------------------------
 class transform_owner_3pcf {
  public:
+  // Constructor of every route: production, the notebook factory and
+  // for_aperture. ell, phi and indices must be C-contiguous
+  // float64, float64 and int32 arrays (TypeError otherwise). Both
+  // builds refuse through fail_interactive a wrong rank, an empty axis,
+  // an unaligned buffer, a nonfinite ell or phi, an lmax outside
+  // [0, INT_MAX-1), a convention other than fastnc or treecorr, more
+  // than INT_MAX triangles and an unknown projection name.
+  //
+  // The pip build also refuses, before transform_create_3pcf runs, what
+  // that C constructor and fftlog_create_3pcf would stop on: the grid
+  // length, mmax, npsi, dphi, the FFTLog settings, table sizes, phi
+  // outside (0, pi) and indices that do not increase strictly within
+  // [0, nell). In a survey build these C checks end the process
+  // (log_fatal + exit).
   transform_owner_3pcf(
       const py::object& raw_ell, // [nell], positive logarithmic grid
       const py::object& raw_phi, // [nphi], opening angles in radians
@@ -794,6 +845,10 @@ class transform_owner_3pcf {
   // them to the TreeCorr component convention -[Gamma_0, Gamma_1,
   // Gamma_3, Gamma_2], and contract with the caller's finite-bin
   // aperture weights, all inside the C engine.
+  //
+  // The weights must match this plan's triangle grid (fail_interactive).
+  // The projection is not checked here: on an X-projection plan the C
+  // contraction stops the process (log_fatal + exit) in every build.
   transform_array aperture(
       const py::object& raw_multipoles, // b_L, [L,nell,nell]
       const py::object& raw_real, // [filter,4,triangle], real weights
@@ -848,6 +903,12 @@ class transform_owner_3pcf {
   // Aperture moments refreshed from a physical grid: the C engine reads
   // fresh b_L from the grid on every call and reuses only this plan's
   // query geometry and temporary storage.
+  //
+  // An object that is not a projection grid raises the pybind11 cast
+  // error (RuntimeError). Unlike the pip notebook twin, this method
+  // does not compare the grid with the plan: an X-projection plan, or
+  // a grid whose lmax differs from the plan's, stops the process in
+  // the C engine (log_fatal + exit) in every build.
   transform_array aperture_grid(
       const py::object& grid, // physical grid, kept alive by Python
       const py::object& raw_real, // [filter,4,triangle], real weights
@@ -894,7 +955,10 @@ class transform_owner_3pcf {
   }
 
   // Notebook twin of aperture_grid: copy the weights through Armadillo
-  // and reuse the plan's prepared C interpolation.
+  // and reuse the plan's prepared C interpolation. The pip build first
+  // requires a grid with the plan's lmax, prepared b_L covering the
+  // plan's ell, and a centroid projection (fail_interactive); a survey
+  // build leaves these to the C engine, which ends the process.
   py::object aperture_grid_notebook(
       const py::object& grid, // prepared physical grid
       const py::object& real, // real weights [filter,4,triangle]
@@ -955,10 +1019,12 @@ class transform_owner_3pcf {
   // triplets share one weight table, however many rows request them.
   //
   // Returns nothing; it only fills this plan's aperture_* members.
-  // Refuses row tables whose bin and radius counts disagree, a side
-  // mask that drops every radial bin, a representative side outside
-  // its bin, nonpositive bin widths and an angular quadrature count
-  // nmu <= lmax, which could not resolve every Legendre degree.
+  // Refuses, with a ValueError in every build, row tables whose bin and
+  // radius counts disagree, a side mask that drops every radial bin, a
+  // representative side outside its bin, nonpositive bin widths and an
+  // angular quadrature count nmu <= lmax, which could not resolve every
+  // Legendre degree. The shared array checks and an unknown or
+  // mistyped projection setting go to fail_interactive instead.
   void init_aperture_rows(
     const transform_indices& bins, // [row,3], source-bin indices
     const transform_array& filters, // [row,3], aperture radii in radians
@@ -1208,7 +1274,19 @@ class transform_owner_3pcf {
   // Returns one aperture moment per initialized row, scaled by the
   // optional shear-calibration factor of that row's sources. Refuses
   // to run before init_aperture_rows and refuses a calibration
-  // vector that omits a requested source bin.
+  // vector that omits a requested source bin (ValueError in every
+  // build).
+  //
+  // Only project modules bind this method (production TransformPlan).
+  // There, a query outside an unclamped logarithmic table of the model
+  // (clamp = 0) stops the process (log_fatal + exit): the C grid
+  // constructors check the grid corners before their parallel fill,
+  // and on the direct route (projection_mode = direct) the C table
+  // reader stops. The pip branches below check the same queries first
+  // and raise ValueError: physics_los_domain_error_3pcf on the direct
+  // route, and the PHYSICS_GRID_DOMAIN_ERROR_3PCF status of
+  // physics_grid_try_create_many_3pcf on the prepared route. A clamped
+  // table (clamp = 1) serves every query.
   transform_array aperture_vector(
     const py::object& model, // immutable physical model for this evaluation
     const py::dict& ia, // IA and feedback parameters in CosmoLike convention
@@ -1430,9 +1508,9 @@ class transform_owner_3pcf {
   //   closure - [nrow] sum of all terms minus total; a cross-check
   //             that must vanish to rounding
   //
-  // Refuses a preselected operator or leg placement in ia and, on the
-  // prepared route, an unsigned baseline, because the decomposition
-  // must control both choices itself.
+  // Refuses (ValueError) a preselected operator or leg placement in ia
+  // and, on the prepared route, an unsigned baseline, because the
+  // decomposition must control both choices itself.
   py::dict aperture_components(
     const py::object& model, // same physical input as the total prediction
     const py::dict& ia, // full IA choice, without a preselected operator
@@ -1658,6 +1736,8 @@ class transform_owner_3pcf {
 // nonpositive or disordered bounds, side edges that are not equally
 // log-spaced at width dlnt, and a grid beyond 65536 nodes, a cap
 // that keeps the quadratic [nell, nell] transform stages affordable.
+// These refusals raise ValueError in every build; the shared array
+// checks on theta (rank, finiteness) go to fail_interactive.
 // ---------------------------------------------------------------------------
 static py::tuple aligned_fft_grid_3pcf(
   const py::object& raw_theta, // lower side edges in radians
@@ -1752,7 +1832,8 @@ static py::tuple aligned_fft_grid_3pcf(
 // fail to cover the FFT multipole range or disagree with lmax, an
 // opening-angle grid that is not uniform inside (0, pi), an unknown
 // projection mode, and any transform option this route does not
-// support.
+// support, each with a ValueError in every build. The plan
+// constructor and init_aperture_rows add their own refusals.
 // ---------------------------------------------------------------------------
 static std::unique_ptr<transform_owner_3pcf> aperture_plan_3pcf(
   const py::object& raw_bins, // [row,3], ordered source bins
@@ -1925,8 +2006,9 @@ static std::unique_ptr<transform_owner_3pcf> aperture_plan_3pcf(
 // ============================================================================
 
 // Register the notebook twins on the notebook submodule that
-// bind_threepcf created. Each def wraps its production sibling behind
-// an Armadillo copy, so arbitrary NumPy-compatible input works there.
+// bind_threepcf (project) or bind_threepcf_notebook (pip) created. Each
+// def wraps its production sibling behind an Armadillo copy, so
+// arbitrary NumPy-compatible input works there.
 static void bind_transform_notebook_3pcf(
     py::module_& module // owning extension
   )
@@ -2080,6 +2162,13 @@ static void bind_transform_notebook_3pcf(
 // The cutoff guard also keeps lmax + mmax within int range, because
 // the coupling's Fourier sum reaches the combined harmonic M + L.
 //
+// Only project modules register this production entry. It refuses
+// (fail_interactive) a wrong rank, an empty axis, an unaligned or
+// nonfinite psi and cutoffs outside the int range. An angle outside
+// [0, pi/2], a negative npsi or npsi = 1, or an (lmax+1)^2 table
+// beyond INT_MAX reaches the checks of legendre_coupling_3pcf, which
+// end the process (log_fatal + exit).
+//
 // Returns:
 //   NumPy array [mmax+1, lmax+1, nquery] of coupling values.
 // ---------------------------------------------------------------------------
@@ -2126,6 +2215,13 @@ static transform_array coupling_production(
 // A positive dlnt averages each output over the radial bin
 // [theta, theta e^dlnt] with measure theta dtheta instead of returning
 // point values.
+//
+// Only project modules register this production entry. It refuses
+// (fail_interactive) a wrong rank, an empty axis, an unaligned or
+// nonfinite input, an integrand that is not [nell, nell] and a
+// negative order. Invalid FFTLog settings (an odd or nonuniform grid,
+// a bias outside (0.5, 2.5), ...) reach the checks of
+// fftlog_create_3pcf, which end the process (log_fatal + exit).
 //
 // Returns:
 //   NumPy array [nell, nell]: g on the theta = xy/reversed(ell) grid.
@@ -2200,7 +2296,12 @@ static transform_array bessel_production(
 
 // Register the production transform entries and the TransformPlan class
 // on the production submodule that bind_threepcf created, then add the
-// notebook twins. bind_threepcf must therefore run first.
+// notebook twins. bind_threepcf must therefore run first. Project
+// modules call this; the pip module calls the notebook variant below.
+//
+// next_fft_size forwards straight to the C next_even_fft_size, which
+// stops the process (log_fatal + exit) in every build for a minimum
+// below 2 or at INT_MAX - 2 and above.
 void bind_threepcf_transform(
     py::module_& module // owning project extension
   )
@@ -2422,6 +2523,13 @@ void bind_threepcf_transform(
 // Register the owner types needed by the existing copying functions. The
 // notebook constructors consume independent storage before C prepares a
 // retained workspace. None of the borrowed production methods are bound.
+//
+// The pip module calls this with its threepcf submodule, after
+// bind_threepcf_notebook has created module.notebook. The classes are
+// module_local. TransformPlan offers natural_components,
+// aperture_from_grid and the grid properties; for_aperture and
+// aperture_vector stay project-only. next_fft_size keeps the C stop of
+// next_even_fft_size.
 void bind_threepcf_transform_notebook(py::module_& module)
 {
   py::module_ notebook = module.attr("notebook").cast<py::module_>();

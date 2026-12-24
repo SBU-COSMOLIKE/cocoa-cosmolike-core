@@ -33,6 +33,18 @@ namespace cosmolike_interface {
 // radius at its vertex, and the final factor 1/4, so the two returned
 // cubes contract directly with natural components; the caller applies
 // no further factor.
+//
+// Refused through fail_interactive: an empty axis or one longer than
+// INT_MAX, filters without three columns, a NaN or infinite value, a
+// bin width, side or radius that is not positive, phi outside (0, pi),
+// more than INT_MAX triangles, and nonfinite weights from the kernel.
+// An output whose element or byte count overflows size_t raises
+// ValueError directly (checked_product_3pcf). The C kernel keeps its own
+// fatal checks (log_fatal, exit).
+//
+// Returns:
+//   real and imaginary weights, each [nfilter, 4, ntriangle] with
+//   ntriangle = nd2*nd3*nphi, in cubes that own their memory
 aperture_weights_result_3pcf aperture_weights_cpp_3pcf(
     const arma::Col<double>& d2, // [nd2], side-bin centers in radians
     const arma::Col<double>& d3, // [nd3], side-bin centers in radians
@@ -127,6 +139,13 @@ aperture_weights_result_3pcf aperture_weights_cpp_3pcf(
 // caller must pass both imaginary arrays: the real part of a complex
 // product mixes them with the real parts. The output [sample,filter]
 // holds one real aperture moment per sample and radius triplet.
+//
+// Refused through fail_interactive: an empty filter, triangle or sample
+// axis or one longer than INT_MAX, a component axis other than four,
+// real and imaginary cubes of different shapes, weights and components
+// on different triangle counts, a NaN or infinite entry, and a
+// nonfinite result. An output size overflow raises ValueError directly,
+// as above. The C kernel keeps its own fatal checks.
 arma::Mat<double> aperture_apply_cpp_3pcf(
     const arma::Cube<double>& weights_real, // [filter,4,triangle]
     const arma::Cube<double>& weights_imag, // matching imaginary weights

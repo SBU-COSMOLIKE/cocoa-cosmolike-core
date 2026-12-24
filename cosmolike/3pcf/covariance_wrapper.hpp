@@ -61,6 +61,7 @@ class covariance_request_cpp_3pcf {
   covariance_request_cpp_3pcf& operator=(
     const covariance_request_cpp_3pcf& // assigning this owner is disabled
   ) = delete;
+  // The packed C request; its pointers stay valid while this object lives.
   const covariance_input_3pcf& get() const;
 
  private:
@@ -71,7 +72,9 @@ class covariance_request_cpp_3pcf {
 
 // Returns (mean, terms): mean[nrow], and a cube indexed
 // (row, column, term) holding the six covariance families in the
-// order covariance_3pcf.h documents.
+// order covariance_3pcf.h documents. A request that
+// covariance_physical_error_3pcf rejects, such as a model with a
+// pixel window, goes to fail_interactive.
 std::pair<arma::Col<double>, arma::Cube<double>> covariance_physical_cpp_3pcf(
   const physics_model_3pcf* model,          // immutable physical tables
   const covariance_request_cpp_3pcf& input  // owned covariance inputs
@@ -86,13 +89,16 @@ struct covariance_halo_tables_cpp_3pcf {
   )
     : sigma2(count), dndm(count), bias(count), concentration(count),
       profile(count*nk_profile) {}
-  arma::Col<double> sigma2;
-  arma::Col<double> dndm;
-  arma::Col<double> bias;
-  arma::Col<double> concentration;
-  arma::Col<double> profile;
+  arma::Col<double> sigma2; // mass variance sigma^2(M,z), dimensionless
+  arma::Col<double> dndm; // dn/dM in (Mpc/h)^-3 (Msun/h)^-1
+  arma::Col<double> bias; // linear halo bias, dimensionless
+  arma::Col<double> concentration; // Duffy et al. c(M,z), dimensionless
+  arma::Col<double> profile; // NFW u(k|M,z), u(k=0) = 1
 };
 
+// Halo tables of one notebook request at the redshifts z. Unlike the
+// physical covariance, a model with a pixel window is accepted;
+// covariance_wrapper.cpp lists the refusals.
 covariance_halo_tables_cpp_3pcf covariance_halos_cpp_3pcf(
   const physics_model_3pcf* model,          // read-only cosmology
   const covariance_request_cpp_3pcf& input, // owned halo quadratures

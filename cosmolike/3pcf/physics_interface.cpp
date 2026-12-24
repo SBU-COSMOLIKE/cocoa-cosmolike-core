@@ -224,6 +224,9 @@ static arma::Col<double> copy_column_physics(
       "3pcf physics interface: notebook input contains a nonfinite value");
 }
 
+// The two-dimensional twin: copy into a fresh arma::Mat of shape
+// [shape(0), shape(1)] that keeps every element (i, j); slices are
+// accepted, and a nonfinite element goes to fail_interactive.
 static arma::Mat<double> copy_matrix_physics(
     const physics_notebook_array& values
   )
@@ -319,13 +322,14 @@ static arma::Mat<int> copy_matrix_physics(
 //
 // physics_3pcf.h documents the integer modes (power_mode, ct_mode,
 // suppress_only, operator_component, intrinsic_legs) field by field.
-// An unknown key stops the program: a silently ignored typo would run
-// the wrong physics.
+// An unknown key goes to fail_interactive: a silently ignored typo would
+// run the wrong physics.
 //
 // The values are checked after the loop, and each failure raises a
 // Python ValueError: a nonfinite number, zpivot <= -1, c1rho <= 0, fb
 // and feedback_amplitude both nonzero, a mode outside the range of
-// physics_3pcf.h, or a Python bool given for an integer mode.
+// physics_3pcf.h, or (checked inside the loop) a Python bool given for
+// an integer mode.
 //
 // Parameters:
 //   values - Python dictionary; absent keys keep their defaults
@@ -435,7 +439,7 @@ physics_ia_3pcf parameters_physics(
 // - The four on/off switches reference_mode, prepare_multipoles,
 //   signed_baseline and residual_scaling also accept True and False,
 //   as YAML writes them.
-// - An unknown key stops the program.
+// - An unknown key goes to fail_interactive.
 //
 // Parameters:
 //   values - Python dictionary; absent keys keep their defaults
@@ -534,10 +538,22 @@ physics_grid_settings_3pcf settings_physics_grid(
 
 // ---------------------------------------------------------------------------
 // Production model factory. It borrows the caller's NumPy tables,
-// validates them, and hands their pointers to physics_create_3pcf,
-// which copies every physical value into an immutable C model.
-// physics_3pcf.h defines the table contract and the units: k in h/Mpc,
-// chi in Mpc/h, P in (Mpc/h)^3, a redshift grid that includes zero.
+// validates them, and hands their pointers to physics_owner_3pcf,
+// whose physics_try_create_3pcf call copies every physical value into
+// an immutable C model. physics_3pcf.h defines the table contract and
+// the units: k in h/Mpc, chi in Mpc/h, P in (Mpc/h)^3, a redshift grid
+// that includes zero.
+//
+// Only survey builds register this factory. Its refusals:
+//   - TypeError, from the two forwarders below: a required table that
+//     is not C-contiguous float64 (original_physics_array);
+//   - ValueError thrown directly: an empty baseline, a MaskedArray,
+//     and the omega_m_z, omega_m_redshift and variance rules below;
+//   - fail_interactive, which logs and exits in a survey build:
+//     shapes, nonfinite values, alignment, the dtype and layout of
+//     the optional arrays, and the feedback and baseline dictionary
+//     layout;
+//   - the C constructor: see physics_owner_3pcf in physics_wrapper.cpp.
 //
 // The model carries no internal matter-bispectrum fit, so the
 // baseline dictionary (the theory-supplied absolute bispectrum table
@@ -684,8 +700,8 @@ static std::shared_ptr<physics_owner_3pcf> model_physics_common(
   input.source_readers = source_readers ? 1 : 0;
   input.table_boost = table_boost;
 
-  // Borrowed table pointers; physics_create_3pcf copies every table
-  // before the constructor returns.
+  // Borrowed table pointers; physics_try_create_3pcf copies every
+  // table before the constructor returns.
   input.k = k.data();
   input.p_linear0 = p_linear0.data();
   input.z = z.data();
@@ -712,8 +728,8 @@ static std::shared_ptr<physics_owner_3pcf> model_physics_common(
   // The optional paired hydro/DMO response arrives as a dictionary of
   // exactly eight entries: six arrays plus the two integers boost and
   // clamp (physics_3pcf.h documents each field). The borrowed arrays
-  // stay alive in response_arrays until physics_create_3pcf has copied
-  // them.
+  // stay alive in response_arrays until physics_try_create_3pcf has
+  // copied them.
   feedback_input_3pcf response = {};
   std::vector<physics_array> response_arrays;
   if (!feedback.empty()) {
@@ -975,6 +991,16 @@ static std::shared_ptr<physics_owner_3pcf> model_physics_common(
   return std::make_shared<physics_owner_3pcf>(input);
 }
 
+// ---------------------------------------------------------------------------
+// Input readers of the two routes. Each first refuses a NumPy
+// MaskedArray (reject_masked_3pcf raises ValueError in every build),
+// because a conversion would drop its mask.
+//
+// original_physics_array: a production array must already be a
+// C-contiguous float64 NumPy array. Anything else raises TypeError in
+// every build rather than a hidden copy. The result is a second
+// reference to the caller's array, so the data are not copied.
+// ---------------------------------------------------------------------------
 static physics_array original_physics_array(const py::object& supplied)
 {
   reject_masked_3pcf(supplied);
@@ -985,6 +1011,8 @@ static physics_array original_physics_array(const py::object& supplied)
 }
 
 
+// The same rule for source-bin labels: C-contiguous int32, else
+// TypeError.
 static physics_int_array original_physics_int_array(
     const py::object& supplied)
 {
@@ -996,6 +1024,11 @@ static physics_int_array original_physics_int_array(
 }
 
 
+// Notebook real input: py::cast asks NumPy for a float64 array with no
+// layout requirement and no forced cast. NumPy returns a float64 array
+// as it is, converts a list or another dtype when the cast is safe,
+// and otherwise raises its own error. The copy helpers above then walk
+// any strides into owned Armadillo storage.
 static physics_notebook_array notebook_physics_array(
     const py::handle supplied)
 {
@@ -1003,6 +1036,9 @@ static physics_notebook_array notebook_physics_array(
   return py::cast<physics_notebook_array>(supplied);
 }
 
+// Notebook labels: py::cast returns a NumPy array of any dtype (NumPy
+// turns a list into one); integer_notebook_physics checks the dtype
+// and the int32 range before the copy.
 static physics_notebook_int notebook_physics_int(
     const py::handle supplied)
 {
@@ -1474,6 +1510,12 @@ model_notebook_physics_with_bispectrum(
 // Refuses (ValueError): an unknown operation, a component outside the
 // range of operations 0 and 2, sides that do not form a positive finite
 // triangle, and a redshift outside [0, z_max] of the model.
+//
+// Those ValueErrors, and the one for a nonfinite fb or response
+// amplitude, are thrown directly. Shapes, nonfinite arrays and
+// misaligned buffers go to fail_interactive. Table domains are not
+// checked here: C stops the process for a query outside an unclamped
+// B or feedback table (read_log_table).
 // ---------------------------------------------------------------------------
 static physics_array points_physics(
   const physics_owner_3pcf& owner, // owner of the immutable physical model
@@ -2150,20 +2192,32 @@ const physics_grid_3pcf* borrow_physics_grid_3pcf(
 // below; each def(...) call attaches one method together with its
 // argument names, defaults and docstring.
 //
-// The function proceeds in bannered stages: projection-grid table
-// bindings, model construction, point and angular queries,
-// projection-grid factories, notebook point queries, power
-// diagnostics, and the submodule aliases.
+// bind_threepcf_physics_impl runs one helper per bannered stage:
+// projection-grid table bindings, model construction, point and
+// angular queries, projection-grid factories, notebook point queries
+// and power diagnostics. It then adds the submodule aliases.
 //
-// Parameters:
-//   module - the extension module under construction
+// include_production is true in a survey build (bind_threepcf_physics)
+// and false in the pip module (bind_threepcf_physics_notebook):
+//   - true registers the borrowing production methods as well as the
+//     copying notebook methods. In that build fail_interactive logs
+//     and exits, and no production method checks table domains first:
+//     a query outside an unclamped B or feedback table stops the
+//     process inside C (read_log_table);
+//   - false registers the notebook methods alone, and
+//     py::module_local(true) keeps the two classes private to the pip
+//     extension module.
+//
+// PhysicsClass is the pybind11 class of PhysicsModel, held by
+// std::shared_ptr; the stage helpers pass it along.
 // ---------------------------------------------------------------------------
 using PhysicsClass = py::class_<physics_owner_3pcf,
     std::shared_ptr<physics_owner_3pcf>>;
 
+// Stage 1: the ProjectionGrid class and its query methods.
 static void bind_projection_grid(
-    py::module_& module,
-    const bool include_production
+    py::module_& module, // module that receives the class
+    const bool include_production // true adds the borrowing methods
   )
 {
   // --- 1. PROJECTION-GRID TABLE BINDINGS ---------------------------------
@@ -2307,9 +2361,13 @@ static void bind_projection_grid(
       COSMOLIKE_PIP_TEAM_GUARD);
 }
 
+// Stage 2: the PhysicsModel class and the module-level model factories.
+// The production constructor, physics_model_production_with_bispectrum
+// and matches_bispectrum exist only with include_production. Returns
+// the class, which the later stages extend.
 static PhysicsClass bind_physics_model(
-    py::module_& module,
-    const bool include_production
+    py::module_& module, // module that receives the class and factories
+    const bool include_production // true adds the borrowing constructors
   )
 {
   // --- 2. MODEL CONSTRUCTION ---------------------------------------------
@@ -2317,8 +2375,8 @@ static PhysicsClass bind_physics_model(
   // bispectrum, the TATT intrinsic-alignment vertices, radial kernels
   // and power tables that every later query reads. The production
   // constructor borrows NumPy arrays and the notebook factory copies
-  // them; both end in physics_create_3pcf, which owns its data, so
-  // Python may discard the inputs afterwards.
+  // them; both end in physics_try_create_3pcf, whose model owns its
+  // data, so Python may discard the inputs afterwards.
   PhysicsClass model(
     module, "PhysicsModel", py::module_local(!include_production),
     "One immutable matter and TATT intrinsic-alignment model, built "
@@ -2505,9 +2563,12 @@ static PhysicsClass bind_physics_model(
   return model;
 }
 
+// Stage 3: direct queries on PhysicsModel (matter, ia, ia_same_shape,
+// projected, multipoles, aperture_full) and the notebook twins
+// ia_same_shape_notebook, multipoles_notebook and aperture_full_notebook.
 static void bind_angular_queries(
-    PhysicsClass& model,
-    const bool include_production
+    PhysicsClass& model, // PhysicsModel class from bind_physics_model
+    const bool include_production // true adds the borrowing methods
   )
 {
   // --- 3. POINT AND ANGULAR QUERIES --------------------------------------
@@ -2651,9 +2712,12 @@ static void bind_angular_queries(
       COSMOLIKE_PIP_TEAM_GUARD);
 }
 
+// Stage 4: PhysicsModel methods that build ProjectionGrid tables, one
+// per ordered source triplet. Their diagnostics carry this function's
+// name (fname).
 static void bind_grid_factories(
-    PhysicsClass& model,
-    const bool include_production
+    PhysicsClass& model, // PhysicsModel class from bind_physics_model
+    const bool include_production // true adds the borrowing methods
   )
 {
   static constexpr std::string_view fname = "bind_grid_factories";
@@ -2732,6 +2796,12 @@ static void bind_grid_factories(
       const int batch_count = static_cast<int>(bins.shape(0));
       const int* bin_values = bins.data();
       physics_grid_3pcf** prepared_values = prepared.data();
+      // With COSMOLIKE_STANDALONE_EXCEPTIONS a failed status, including
+      // the domain check that the C batch runs before its OpenMP region
+      // (create_validated_grid in physics_wrapper.cpp), goes to
+      // fail_interactive. Otherwise physics_grid_create_many_3pcf stops
+      // the process for any failed status. Only survey builds register
+      // this method, so the second branch is the one that runs.
 #ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
       const int status = physics_grid_try_create_many_3pcf(owner.get(), &ia,
         batch_count, bin_values, &configuration, prepared_values, 0);
@@ -2813,8 +2883,10 @@ static void bind_grid_factories(
       COSMOLIKE_PIP_TEAM_GUARD);
 }
 
+// Stage 5: matter_notebook, ia_notebook and projected_notebook, the
+// copying twins of three stage 3 queries; both builds register them.
 static void bind_notebook_queries(
-    PhysicsClass& model
+    PhysicsClass& model // PhysicsModel class from bind_physics_model
   )
 {
   // --- 5. NOTEBOOK POINT QUERIES -----------------------------------------
@@ -2826,7 +2898,8 @@ static void bind_notebook_queries(
     const py::object& raw_sides,  // Fourier triangles [point,3], in h/Mpc
     const py::object& raw_redshifts,  // redshift at which each physical query
     // is evaluated
-    int component, // 0 = supplied full B, 1 = tree level; others abort
+    int component, // 0 = supplied full B, 1 = tree level; any other
+                   // value: ValueError in pip, a C stop in a survey build
     double fb // bispectrum-only feedback amplitude
   ) {
     const physics_notebook_array sides = notebook_physics_array(raw_sides);
@@ -2885,9 +2958,12 @@ static void bind_notebook_queries(
       COSMOLIKE_PIP_TEAM_GUARD);
 }
 
+// Stage 6: power readers, feedback responses, the NLA shear C_ell,
+// Omega_m(z) and the radial-kernel tables, as PhysicsModel methods.
+// Their diagnostics carry this function's name (fname).
 static void bind_power_diagnostics(
-    PhysicsClass& model,
-    const bool include_production
+    PhysicsClass& model, // PhysicsModel class from bind_physics_model
+    const bool include_production // true adds the borrowing methods
   )
 {
   static constexpr std::string_view fname = "bind_power_diagnostics";
@@ -3155,9 +3231,11 @@ static void bind_power_diagnostics(
       COSMOLIKE_PIP_TEAM_GUARD);
 }
 
+// Run stages 1 to 6 in order, then alias the model factories into the
+// production and notebook submodules (stage 7).
 static void bind_threepcf_physics_impl(
-    py::module_& module,
-    const bool include_production
+    py::module_& module, // module that receives every binding
+    const bool include_production // true in a survey build, false in pip
   )
 {
   bind_projection_grid(module, include_production);
@@ -3186,11 +3264,13 @@ static void bind_threepcf_physics_impl(
     = module.attr("physics_model_notebook");
 }
 
+// Survey entry (physics_interface.hpp): production and notebook methods.
 void bind_threepcf_physics(py::module_& module)
 {
   bind_threepcf_physics_impl(module, true);
 }
 
+// Pip entry (physics_wrapper.hpp): the copying notebook methods alone.
 void bind_threepcf_physics_notebook(py::module_& module)
 {
   bind_threepcf_physics_impl(module, false);

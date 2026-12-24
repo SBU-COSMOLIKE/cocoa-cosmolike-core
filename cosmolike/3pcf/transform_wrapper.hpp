@@ -8,21 +8,25 @@
 namespace cosmolike_interface {
 
 #ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+// pip build only: refuse (fail_interactive, a Python ValueError) the
+// FFTLog settings that fftlog_create_3pcf would stop on with log_fatal.
 void validate_fftlog_3pcf(
-    std::span<const double> ell,
-    int max_order,
-    double nu1,
-    double nu2,
-    double xy,
-    double dlnt,
-    int padding,
-    double window_width
+    std::span<const double> ell, // [nell], logarithmic Fourier grid
+    int max_order, // largest Bessel order the workspace prepares
+    double nu1, // first FFTLog bias (power-law tilt)
+    double nu2, // second FFTLog bias
+    double xy, // constant in theta = xy/ell
+    double dlnt, // log radial-bin width; 0 = point values
+    int padding, // zero cells added at each grid end
+    double window_width // tapered coefficient fraction
   );
+// pip build only: the same for the requests legendre_coupling_3pcf
+// would stop on.
 void validate_coupling_3pcf(
-    std::span<const double> psi,
-    int lmax,
-    int mmax,
-    int npsi
+    std::span<const double> psi, // [nquery], opening angles, radians
+    int lmax, // largest Legendre degree L
+    int mmax, // largest angular Fourier mode M
+    int npsi // 0 = exact sum; >= 2 = uniform table length
   );
 #endif
 
@@ -98,6 +102,8 @@ void bessel_forward_cpp_3pcf(
     const arma::Mat<double>& integrand // [nell,nell], copied notebook input
   );
 
+// Returns the transform [theta1, theta2] of the latest forward for one
+// order pair, copied out of the workspace scratch.
 arma::Mat<double> bessel_inverse_cpp_3pcf(
     fftlog_workspace_3pcf* work, // workspace with prepared coefficients
     int nell, // owner's physical grid length
@@ -105,6 +111,8 @@ arma::Mat<double> bessel_inverse_cpp_3pcf(
     int order2 // second Bessel order within the prepared capacity
   );
 
+// Split-complex natural components Gamma_0..Gamma_3: the pair axis
+// packs the radial bins (first, second) as first*ntheta + second.
 struct natural_result_cpp_3pcf {
   arma::Cube<double> real; // [4,ntheta*ntheta,nphi]
   arma::Cube<double> imag; // identical axes

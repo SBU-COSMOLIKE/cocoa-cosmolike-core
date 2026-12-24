@@ -29,7 +29,25 @@ namespace cosmolike_interface {
 // ---------------------------------------------------------------------------
 
 
-// The C model copies the tables it needs during construction.
+// Build the immutable C model with physics_try_create_3pcf
+// (physics_3pcf.h). The C model copies every table it keeps, so the
+// caller may change or free the input arrays afterwards.
+//
+// physics_try_create_3pcf returns a message, instead of stopping, for
+// these input errors:
+//   - Omega_m(z) does not cover [0, zmax];
+//   - a source bin whose n(z), sampled NLA kernel or shape kernel
+//     integrates to zero.
+// Before it returns, it frees its scratch arrays and passes the partly
+// built model to physics_destroy_3pcf, which frees every table already
+// allocated (the others are still NULL). The owner hands the message
+// to fail_interactive:
+//   - the pip module raises ValueError; model still holds nullptr, so
+//     nothing is left to free;
+//   - a survey build logs the message and exits.
+// For every other invalid input physics_try_create_3pcf itself stops
+// the process (log_fatal and exit) in both builds; the pip adapters
+// check most of those inputs before this call.
 physics_owner_3pcf::physics_owner_3pcf(
   const physics_input_3pcf& input  // validated arrays and scalars copied into
   // this owner
@@ -56,6 +74,39 @@ const physics_model_3pcf* physics_owner_3pcf::get() const
 
 
 #ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+// ---------------------------------------------------------------------------
+// Pip-only checks. CMake defines COSMOLIKE_STANDALONE_EXCEPTIONS for the
+// pip module alone, so only that build compiles the helpers between
+// here and the matching #endif. Each refuses a request through
+// fail_interactive (a Python ValueError) before a C call could stop
+// the process for the same input. A survey build keeps the C checks.
+//
+// Domain checks. read_log_table (physics_grid_3pcf.c) reads the
+// supplied matter B and the feedback tables. With clamp = 0 it stops
+// the process for a query outside the declared table domain.
+// physics_point_domain_error_3pcf and physics_los_domain_error_3pcf
+// (physics_3pcf.c) apply the same test first and return its message:
+//   - table_kind 0 is the supplied B, 1 the feedback B ratio and 2 the
+//     feedback P ratio;
+//   - a B query must form a valid triangle; its sides map to the
+//     sorted coordinates (z, ln k, ln u, v) of physics_3pcf.h, with k
+//     the middle side; a P query uses (z, ln k);
+//   - every coordinate must be finite and lie between the first and
+//     the last node, widened by 64 DBL_EPSILON max(1, |x|) for rounding;
+//   - a clamped table (clamp = 1) or an absent feedback table returns
+//     NULL at once, without a loop.
+// physics_los_domain_error_3pcf repeats the point test at every
+// line-of-sight node, at the node's z with k_i = ell_i/chi, for the
+// tables that the requested component reads: the residual IA
+// (component 2) reads no B table, and feedback enters only at a
+// nonzero amplitude.
+//
+// An unclamped table therefore need not cover the model. Construction
+// accepts, for example, a B table that ends below zmax. Every query
+// inside the table is served; only a query that leaves it is refused.
+// ---------------------------------------------------------------------------
+// The shared feedback amplitude must be finite, and a nonzero value
+// needs the paired response tables in this model.
 void physics_owner_3pcf::validate_feedback(const double amplitude) const
 {
   static constexpr std::string_view fname = "validate_feedback";
@@ -65,9 +116,11 @@ void physics_owner_3pcf::validate_feedback(const double amplitude) const
   }
 }
 
+// A projection request needs a valid feedback amplitude and every
+// source bin in [0, nbin).
 void physics_owner_3pcf::validate_projection(
-    const std::span<const int> bins,
-    const physics_ia_3pcf& parameters
+    const std::span<const int> bins, // source-bin labels, borrowed
+    const physics_ia_3pcf& parameters // IA and feedback parameters
   ) const
 {
   static constexpr std::string_view fname = "validate_projection";
@@ -82,11 +135,19 @@ void physics_owner_3pcf::validate_projection(
 }
 
 // The single-pair and many-pair notebook paths share the same C kernel.
-// Check every pair before starting the first line-of-sight integral.
+// Check every pair before starting the first line-of-sight integral:
+//   - the bins and the amplitude (validate_projection);
+//   - a2 = bta = ct = 0 (no TATT loops) and fb = 0 (fb scales only
+//     the bispectrum);
+//   - 0 < nell <= INT_MAX, and nlos min(nell, 256) <= INT_MAX, the
+//     workspace limit of physics_nla_power_batch_3pcf;
+//   - every ell positive and finite;
+//   - the feedback P table at k = ell/chi on every line-of-sight node
+//     (physics_los_domain_error_3pcf, mode 1).
 void physics_owner_3pcf::validate_nla_power(
-    const std::span<const double> ell,
-    const std::span<const int> bins,
-    const physics_ia_3pcf& parameters
+    const std::span<const double> ell, // multipoles of the C_ell
+    const std::span<const int> bins, // source bins of the pair
+    const physics_ia_3pcf& parameters // NLA and feedback parameters
   ) const
 {
   static constexpr std::string_view fname = "validate_nla_power";
@@ -115,7 +176,10 @@ void physics_owner_3pcf::validate_nla_power(
   }
 }
 
-static void increasing_axis(const arma::Col<double>& axis,
+// Refuse an axis with fewer than two finite nodes, or one that does not
+// strictly increase.
+static void increasing_axis(const arma::Col<double>& axis, // nodes
+  // axis label for the message
   const std::string_view name)
 {
   static constexpr std::string_view fname = "increasing_axis";
@@ -130,6 +194,17 @@ static void increasing_axis(const arma::Col<double>& axis,
   }
 }
 
+// Refuse an axis that is not piecewise uniform with at most maximum
+// segments. A segment ends where the spacing changes by more than
+// 1e-9 of the current spacing, the rule of detect_uniform_segments
+// (basics.c), which stops the process for too many segments. The C
+// model allows ten segments for z, source_z and Omega_m(z), and one
+// for ln k.
+//
+// Parameters:
+//   axis    - nodes; must strictly increase
+//   maximum - largest permitted number of uniform segments
+//   name    - axis label for the messages
 static void uniform_segments(const arma::Col<double>& axis,
   const int maximum, const std::string_view name)
 {
@@ -155,6 +230,21 @@ static void uniform_segments(const arma::Col<double>& axis,
   }
 }
 
+// Check one supplied B or feedback table with the rules that
+// baseline_create_3pcf and feedback_create_3pcf enforce by stopping
+// the process:
+//   - boost >= 1 and clamp 0 or 1;
+//   - each axis strictly increasing, with at least four nodes, uniform
+//     within 64 DBL_EPSILON max(1, |first|, |last|);
+//   - each dense axis of boost (n - 1) + 1 nodes, and the product of
+//     those dense counts, within INT_MAX;
+//   - z >= 0, ln u <= 0 and v in [0, 1], the sorted-triangle ranges.
+//
+// Parameters:
+//   table_name    - "baseline" or "feedback", the axis label in messages
+//   z, logk, logu - redshift, ln k and ln u axes
+//   v             - shape axis (largest - middle)/smallest
+//   boost, clamp  - the table's dense factor and boundary policy
 static void validate_log_table(
   const std::string_view table_name,
   const arma::Col<double>& z,
@@ -204,10 +294,12 @@ static void validate_log_table(
   }
 }
 
+// Refuse sides that do not form a finite triangle; the rule and its
+// 32 DBL_EPSILON slack belong to physics_triangle_error_3pcf.
 static void validate_triangle(
-    const double first,
-    const double second,
-    const double third
+    const double first, // first side, h/Mpc or a multipole
+    const double second, // second side, same units
+    const double third // third side, same units
   )
 {
   static constexpr std::string_view fname = "validate_triangle";
@@ -217,9 +309,14 @@ static void validate_triangle(
   }
 }
 
+// Refuse invalid grid settings with the one-setting message of
+// physics_grid_settings_error_3pcf; the C grid constructor would stop
+// the process for the same settings. The IA parameters matter because
+// a component selector needs signed_baseline = 1, and a TATT residual
+// adds the PUV tables to the size limits.
 static void validate_grid_settings(
-    const physics_grid_settings_3pcf& settings,
-    const physics_ia_3pcf& parameters
+    const physics_grid_settings_3pcf& settings, // grid bounds and counts
+    const physics_ia_3pcf& parameters // IA parameters of the grid
   )
 {
   if (const char* error = physics_grid_settings_error_3pcf(
@@ -228,6 +325,28 @@ static void validate_grid_settings(
   }
 }
 
+// Pip route of the single-grid constructor: check the model, the three
+// bins (validate_projection) and the settings, then call
+// physics_grid_try_create_many_3pcf for one triplet.
+//
+// That C call refuses an out-of-domain grid before its OpenMP region.
+// It visits every node of the sorted (r, u, v) baseline chart and,
+// with residual_scaling and a TATT residual, the equilateral triangle
+// of side p/3 at each perimeter node, and passes those sides to
+// physics_los_domain_error_3pcf. On the first failure it frees its
+// scratch and every grid of the batch and returns
+// PHYSICS_GRID_DOMAIN_ERROR_3PCF, whose message is the text that
+// read_log_table would print. Any status other than success goes to
+// fail_interactive here.
+//
+// Parameters:
+//   model      - owner of the physical model, kept alive by the caller
+//   parameters - IA and feedback parameters of the grid
+//   bins       - [3] ordered source bins, borrowed
+//   settings   - grid bounds, node counts and cutoffs
+//
+// Returns:
+//   the new grid; the calling physics_grid_owner_3pcf owns it
 static physics_grid_3pcf* create_validated_grid(
   const std::shared_ptr<physics_owner_3pcf>& model,
   const physics_ia_3pcf& parameters, const int* bins,
@@ -250,11 +369,15 @@ static physics_grid_3pcf* create_validated_grid(
 }
 #endif
 
-// Build the table of one ordered source triplet through
-// physics_grid_create_3pcf (physics_grid_3pcf.h); maximum_order keeps
-// settings.lmax for the multipole readers. A missing model or bins
-// pointer leaves grid empty, and the body then refuses the call
-// (fail_interactive).
+// Build the table of one ordered source triplet; maximum_order keeps
+// settings.lmax for the multipole readers.
+//   - pip: create_validated_grid checks the request, and the C batch
+//     refuses an out-of-domain grid before any OpenMP work;
+//     has_residual_ records whether a2, bta or ct is nonzero;
+//   - survey: physics_grid_create_3pcf (physics_grid_3pcf.h) stops the
+//     process for invalid settings or any failed status. A missing
+//     model or bins pointer leaves grid empty, and the body then
+//     refuses the call (fail_interactive).
 physics_grid_owner_3pcf::physics_grid_owner_3pcf(
   const std::shared_ptr<physics_owner_3pcf>& model,  // retained during setup
   const physics_ia_3pcf& parameters,  // intrinsic-alignment and feedback
@@ -284,9 +407,9 @@ physics_grid_owner_3pcf::physics_grid_owner_3pcf(
 // Adopt a table the batch factory already built; physics_wrapper.hpp
 // explains why lmax travels alongside it.
 physics_grid_owner_3pcf::physics_grid_owner_3pcf(
-    physics_grid_3pcf* prepared,
-    const physics_grid_settings_3pcf& settings,
-    [[maybe_unused]] const physics_ia_3pcf& parameters
+    physics_grid_3pcf* prepared, // table to adopt; this owner frees it
+    const physics_grid_settings_3pcf& settings, // settings it was built with
+    [[maybe_unused]] const physics_ia_3pcf& parameters // its IA parameters
   ) : grid(prepared, physics_grid_destroy_3pcf), maximum_order(settings.lmax)
 #ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
   , settings_(settings), has_residual_(0.0 != parameters.a2 ||
@@ -312,6 +435,19 @@ int physics_grid_owner_3pcf::lmax() const
 
 
 #ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+// Pip support checks for the prepared grid. The C grid reader stops the
+// process for a coordinate outside an axis; these refuse it first.
+//
+// validate_coordinate refuses x outside [lower, upper] after the snap
+// of physics_grid_snap_coordinate_3pcf, the rule the reader applies: a
+// coordinate just outside an edge moves onto it when the gap is at most
+//   - 64 DBL_EPSILON (1 + |edge|) on the production charts;
+//   - 1e-5 + 1e-8 |edge|, the fastnc tolerance, in reference mode.
+//
+// Parameters:
+//   x            - query coordinate on one table axis
+//   lower, upper - first and last node of that axis
+//   reference    - true for the reference charts (reference_mode = 1)
 static void validate_coordinate(const double x, const double lower,
   const double upper, const bool reference)
 {
@@ -324,6 +460,14 @@ static void validate_coordinate(const double x, const double lower,
   }
 }
 
+// Check x against the first and last node of one prepared axis, read
+// with physics_grid_axis_3pcf.
+//
+// Parameters:
+//   grid      - prepared grid, borrowed
+//   axis      - PHYSICS_GRID_AXIS_*_3PCF code (physics_grid_3pcf.h)
+//   x         - query coordinate on that axis
+//   reference - true for the reference charts (reference_mode = 1)
 static void validate_axis_coordinate(const physics_grid_3pcf* grid,
   int axis, double x, bool reference)
 {
@@ -333,6 +477,20 @@ static void validate_axis_coordinate(const physics_grid_3pcf* grid,
   validate_coordinate(x, values[0], values[count-1], reference);
 }
 
+// Pip check before a b_L read, with the limits that the C multipole
+// reader enforces by stopping the process:
+//   - the table holds b_L (prepare_multipoles = 1);
+//   - ell is nonempty and nell^2 <= INT_MAX/4, the weight count of the
+//     C query;
+//   - every ell positive and finite;
+//   - the two-leg magnitude ELL = sqrt(ell1^2 + ell2^2) at its two
+//     extremes, sqrt(2) min ell and sqrt(2) max ell, lies on the
+//     log ELL axis;
+//   - the smallest opening angle PSI = atan2(min ell, max ell) lies on
+//     the PSI axis, which ends at pi/4. That axis stores log PSI.
+//     Outside reference mode with psi_scale > 0, the production chart
+//     adds PSI/scale, so the check adds it to the coordinate and to
+//     both bounds.
 void physics_grid_owner_3pcf::validate_multipole_support(
     const std::span<const double> ell) const
 {
@@ -381,6 +539,18 @@ void physics_grid_owner_3pcf::validate_multipole_support(
   validate_coordinate(coordinate, lower, upper, reference);
 }
 
+// Pip check before one projected-bispectrum read from the table: a
+// valid triangle, a component in [0, 2], and coordinates on the axes
+// that component reads.
+//   - components 0 and 1 read the sorted chart: ln r (middle side) and
+//     ln u (smallest/middle);
+//   - components 0 and 2 read the residual chart when the model has a
+//     TATT residual: ln p (perimeter), and u = ell1/p and v = ell2/p in
+//     [physics_grid_shape_min_3pcf, 1/2].
+//
+// Parameters:
+//   first, second, third - ordered Fourier sides ell1, ell2, ell3
+//   component            - total=0, NLA baseline=1, residual IA=2
 void physics_grid_owner_3pcf::validate_triangle_support(
   const double first, const double second, const double third,
   const int component) const
@@ -411,6 +581,25 @@ void physics_grid_owner_3pcf::validate_triangle_support(
   }
 }
 
+// Pip check of a full-aperture request before the quadrature runs:
+//   - positive finite ell, dell, dphi and radii; phi in [0, 2 pi];
+//     increasing ell and phi; dphi summing to 2 pi within 1e-10;
+//   - sizes that keep the C counts within INT_MAX and SIZE_MAX;
+//   - every quadrature triangle (ell1, ell2, phi) inside the support,
+//     with the closing side ell3 = hypot(ell1 + ell2 cos phi,
+//     ell2 sin phi). With a grid, validate_triangle_support checks it
+//     (component 0); without one, the triangle rule and
+//     physics_los_domain_error_3pcf check it on the model.
+// A zero ell3, and equal legs at phi = pi, are skipped: the C
+// quadrature gives those points zero weight and reads no bispectrum.
+//
+// Parameters:
+//   ell, dell          - Fourier quadrature nodes and weights
+//   phi, dphi          - angle nodes and weights, radians
+//   filters            - [nfilter,3] aperture radii, radians
+//   grid               - prepared table, or nullptr for the direct route
+//   model              - physical model of the direct route
+//   feedback_amplitude - shared log-response amplitude (direct route)
 static void validate_aperture(const arma::Col<double>& ell,
   const arma::Col<double>& dell, const arma::Col<double>& phi,
   const arma::Col<double>& dphi, const arma::Mat<double>& filters,
@@ -473,10 +662,15 @@ static void validate_aperture(const arma::Col<double>& ell,
 // ---------------------------------------------------------------------------
 // Notebook model factory. It validates the Armadillo tables, repacks
 // the two matrices into row-major C storage, and hands the pointers to
-// physics_create_3pcf, which copies every physical value into an
-// immutable model. physics_3pcf.h defines the table contract and the
-// units: k in h/Mpc, chi in Mpc/h, P in (Mpc/h)^3, a redshift grid
-// that includes zero.
+// physics_owner_3pcf, whose physics_try_create_3pcf call copies every
+// physical value into an immutable model. physics_3pcf.h defines the
+// table contract and the units: k in h/Mpc, chi in Mpc/h, P in
+// (Mpc/h)^3, a redshift grid that includes zero.
+//
+// Both builds check the shapes below. The pip build also repeats the
+// C constructor's value rules (grids, positivity, sizes, and the B and
+// feedback tables through validate_log_table), so a bad input raises
+// ValueError there instead of stopping the process inside C.
 //
 // Parameters:
 //   documented argument by argument in physics_wrapper.hpp
@@ -644,8 +838,8 @@ std::shared_ptr<physics_owner_3pcf> physics_model_cpp_3pcf(
   input.table_boost = table_boost;
 
   // Table pointers: the vectors as they arrive, the two matrices as
-  // their row-major repacks above. physics_create_3pcf copies every
-  // table before it returns.
+  // their row-major repacks above. physics_try_create_3pcf copies
+  // every table before it returns.
   input.k = k.memptr();
   input.p_linear0 = p_linear0.memptr();
   input.z = z.memptr();
@@ -823,7 +1017,8 @@ std::shared_ptr<physics_owner_3pcf> physics_model_cpp_3pcf(
       fail_interactive("{}: 3pcf baseline table must be finite", fname);
     }
 #endif
-    // Lend the Armadillo storage to the C input; physics_create_3pcf copies it.
+    // Lend the Armadillo storage to the C input;
+    // physics_try_create_3pcf copies it.
     supplied.nz = static_cast<int>(counts[0]);
     supplied.nk = static_cast<int>(counts[1]);
     supplied.nu = static_cast<int>(counts[2]);
@@ -862,6 +1057,13 @@ std::shared_ptr<physics_owner_3pcf> physics_model_cpp_3pcf(
 // This route stays serial on purpose, while the production route
 // parallelizes over triangles: the notebook adapter serves interactive
 // exploration, where a plain serial loop is worth more than speed.
+//
+// The pip build checks every row before any C call: the triangle rule,
+// z in [0, zmax], the common shape of operation 3, and the domain of
+// each table the operation reads. physics_point_domain_error_3pcf
+// covers the supplied B (operation 0, component 0) and the feedback B
+// (operation 4, nonzero amplitude); physics_los_domain_error_3pcf
+// covers operation 2.
 //
 // Parameters:
 //   documented argument by argument in physics_wrapper.hpp
@@ -1052,6 +1254,10 @@ arma::Mat<double> physics_points_cpp_3pcf(
 // takes the DMO (dark-matter-only) power to the feedback power, so an
 // amplitude of zero returns 1, not the power spectrum itself.
 //
+// The pip build checks the amplitude, k > 0 and z >= 0, and at a
+// nonzero amplitude each (z, ln k) on the feedback P table
+// (physics_point_domain_error_3pcf, table_kind 2).
+//
 // Parameters:
 //   k, z      - equal-length wavenumber and redshift arrays
 //   amplitude - shared log-response amplitude
@@ -1107,6 +1313,10 @@ arma::Col<double> physics_feedback_power_cpp_3pcf(
 // (physics_3pcf.h) evaluates the Legendre multipoles b_L(ell1,ell2)
 // of the projected bispectrum; this wrapper sizes the C buffer and
 // unpacks it into an Armadillo cube.
+//
+// The pip build checks the bins, ell, nmu and the component, then the
+// B tables at every (ell1, ell2) pair, mu node and line-of-sight node
+// (physics_los_domain_error_3pcf, mode 2), before the C call.
 //
 // Parameters:
 //   documented argument by argument in physics_wrapper.hpp
@@ -1193,7 +1403,8 @@ arma::Cube<double> physics_multipoles_cpp_3pcf(
 // Notebook twin of aperture_full_physics: physics_aperture_full_3pcf
 // (physics_3pcf.h) evaluates the third-order aperture statistic by
 // direct (ell, phi) quadrature. This wrapper packs the radii into C
-// order and returns one value per filter-radius triple.
+// order and returns one value per filter-radius triple. The pip build
+// checks the bins and then the request with validate_aperture.
 //
 // Parameters:
 //   documented argument by argument in physics_wrapper.hpp; phi, dphi
@@ -1259,7 +1470,8 @@ arma::Col<double> physics_aperture_full_cpp_3pcf(
 // ---------------------------------------------------------------------------
 // Notebook twin of projected_grid_physics: one serial read of the
 // prepared table (physics_grid_projected_3pcf in physics_grid_3pcf.h)
-// per row of multipole triangles.
+// per row of multipole triangles. The pip build checks each row first
+// (validate_triangle_support).
 //
 // Parameters:
 //   sides     - [point,3] angular Fourier triangles
@@ -1305,7 +1517,8 @@ arma::Col<double> physics_grid_projected_cpp_3pcf(
 
 // ---------------------------------------------------------------------------
 // Interpolated Legendre multipoles b_L from the prepared grid table;
-// the owner carries the Legendre cutoff the table was built with.
+// the owner carries the Legendre cutoff the table was built with. The
+// pip build checks ell (validate_multipole_support) and the component.
 //
 // Parameters:
 //   ell       - Fourier sides of the b_L output grid
@@ -1374,6 +1587,13 @@ arma::Cube<double> physics_grid_multipoles_cpp_3pcf(
 // triplet. physics_grid_create_many_3pcf shares the triangle and
 // redshift preparation across the whole batch, which is why building
 // many tables together beats building them one by one.
+//
+// The pip build checks the bins, the settings and 8 nlos ntriplet <=
+// INT_MAX, then calls physics_grid_try_create_many_3pcf, which refuses
+// an out-of-domain batch before its OpenMP region (see
+// create_validated_grid); a failed status goes to fail_interactive. A
+// survey build calls physics_grid_create_many_3pcf, which stops the
+// process for any failed status.
 //
 // Parameters:
 //   bins - [ntriplet,3] ordered source triplets; parameters and
@@ -1464,7 +1684,8 @@ physics_grids_cpp_3pcf(
 // ---------------------------------------------------------------------------
 // Aperture statistic from the prepared grid table: the same (ell, phi)
 // quadrature as the direct route, reading interpolated values instead
-// of line-of-sight projections.
+// of line-of-sight projections. The pip build checks the request with
+// validate_aperture against the grid axes.
 //
 // Parameters:
 //   documented argument by argument in physics_wrapper.hpp; phi, dphi
@@ -1528,7 +1749,8 @@ arma::Col<double> physics_grid_aperture_cpp_3pcf(
 // ---------------------------------------------------------------------------
 // Shear power spectrum C_ell with NLA kernels for one source-bin pair,
 // through physics_nla_power_batch_3pcf; no TATT loop integrals enter
-// this diagnostic.
+// this diagnostic. The pip build checks the request with
+// validate_nla_power.
 //
 // Parameters:
 //   ell  - output multipoles of the shear C_ell

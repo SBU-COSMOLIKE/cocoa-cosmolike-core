@@ -103,7 +103,8 @@ inline size_t input_count_3pcf(
 
 
 // Check the original Python object before pybind11 can discard the
-// MaskedArray subclass while casting to a typed NumPy array.
+// MaskedArray subclass while casting to a typed NumPy array. A
+// MaskedArray raises ValueError directly, in every build.
 inline void reject_masked_3pcf(const pybind11::handle supplied)
 {
   const pybind11::object masked =
@@ -123,6 +124,10 @@ inline array_3pcf checked_float_3pcf(const pybind11::object& supplied)
 
 // Notebook real-valued inputs keep float and integer NumPy dtypes,
 // including arrays made from lists, while refusing masks and non-real kinds.
+// The result is float64 and can share the caller's memory when the input
+// already is float64. A MaskedArray raises ValueError; an object NumPy cannot
+// convert, or a bool, complex, text or object dtype, raises TypeError.
+// Both are raised directly, in every build.
 inline pybind11::array real_notebook_array_3pcf(
     const pybind11::handle supplied)
 {
@@ -144,47 +149,45 @@ inline pybind11::array real_notebook_array_3pcf(
 }
 
 // ---------------------------------------------------------------------------
-// One validated input array, as a borrowed view or a private copy.
+// Copy every element of a NumPy array, in any memory layout, into
+// storage the caller has already allocated: a new NumPy array or an
+// Armadillo object. Nothing is allocated here, and the input is never
+// modified.
 //
-// The object must be a NumPy array of the dtype Number and the
-// requested rank. Production requires the exact dtype.
+// The bytes of each element are copied unchanged, without a dtype
+// conversion. destination must therefore hold input.size() elements of
+// the input's own type, input.itemsize() bytes each.
 //
-// Notebook mode also accepts a list. For a real quantity it converts
-// integer and float32 arrays to float64; for an integer quantity it
-// range-checks and converts an integer array of another width.
+// column_major_destination selects the output order:
+//   - false: C order (row-major, the last index changing fastest);
+//   - true: Armadillo order (the first index changing fastest).
+// An input already stored in that order is copied with one memcpy.
 //
-// - Production (notebook = false) returns a view, an array object that
-//   shares the caller's memory. It checks that the buffer is contiguous
-//   C order (row-major, the last index changing fastest) and aligned for
-//   the element type. The returned object holds a Python reference that
-//   keeps the caller's buffer alive while the adapter reads it.
-// - Notebook mode returns a copy that owns its storage, so slices and
-//   transposed views are welcome.
-//
-// The copy loop walks the flat output index and decodes it into one
-// coordinate per axis, like reading a mixed-radix number: the remainder
-// modulo the last dimension is the last coordinate, and the quotient
-// continues with the next axis.
+// Otherwise the loop walks the flat C-order index and decodes it into
+// one coordinate per axis, like reading a mixed-radix number: the
+// remainder modulo the last dimension is the last coordinate, and the
+// quotient continues with the next axis. The same coordinates give the
+// position in an Armadillo destination.
 //
 // Each coordinate then multiplies that axis's stride (NumPy strides
-// count bytes, not elements) to find the source element wherever the
-// view scattered it.
+// count bytes, not elements, and can be negative) to find the source
+// element wherever the view scattered it. std::memcpy also reads an
+// element that is not aligned to its type.
 //
-// Parameters:
-//   object   - the Python object the dictionary supplied
-//   rank     - the required number of dimensions
-//   notebook - false borrows a contiguous buffer; true copies any view
+// require_finite reads the copied values as double, so only float64
+// copies set it. A NaN or infinity then goes to fail_interactive with
+// finite_error as the message: the pip module raises ValueError, and a
+// survey module logs the message and exits.
 //
-// Returns:
-//   a C-order array of the requested type: a view of the caller's
-//   buffer in production, a private copy in notebook mode
+// An empty input copies nothing. The copy runs on the calling thread
+// and starts no OpenMP region.
 // ---------------------------------------------------------------------------
 inline void copy_strided_3pcf(
-  const pybind11::array& input, // validated NumPy source
-  char* destination, // owned output storage
-  const bool column_major_destination, // Armadillo storage order
-  const bool require_finite, // inspect copied real values
-  const std::string_view finite_error // refusal text
+  const pybind11::array& input, // validated NumPy source; read only
+  char* destination, // caller's storage, input.size()*itemsize bytes
+  const bool column_major_destination, // true: Armadillo order
+  const bool require_finite, // refuse NaN or infinity (float64 only)
+  const std::string_view finite_error // message for that refusal
 )
 {
   static constexpr std::string_view fname = "copy_strided_3pcf";
@@ -230,6 +233,35 @@ inline void copy_strided_3pcf(
   }
 }
 
+// ---------------------------------------------------------------------------
+// One validated input array, as a borrowed view or a private copy, of
+// float64 (integer = false) or C int, that is int32 (integer = true).
+//
+//   - Production (notebook = false) requires a NumPy array of exactly
+//     that dtype, stored as one C-order block (row-major, the last index
+//     changing fastest) and aligned for the element type. It returns a
+//     view: the same Python object, sharing the caller's memory. The
+//     returned object holds a reference that keeps the caller's buffer
+//     alive while the binding reads it; the caller still owns the data.
+//   - Notebook (notebook = true) also accepts a list or a strided view.
+//     A real input becomes float64 (real_notebook_array_3pcf). An integer
+//     input of another width is range-checked and converted to int32. It
+//     returns a new C-order array that owns its storage, so a later
+//     change to the caller's array cannot reach the result.
+//
+// Both routes require the requested rank and every axis length in
+// [1, INT_MAX] (input_count_3pcf). Values are not checked for finiteness.
+//
+// Errors:
+//   - ValueError, raised directly in every build, for a MaskedArray;
+//   - TypeError, raised directly, when the notebook route cannot convert
+//     the object, or a real input has no float or integer dtype;
+//   - fail_interactive for the other refusals: a production input that
+//     is not a NumPy array, a wrong dtype, rank or axis length, an
+//     integer outside the int32 range, and a production buffer that is
+//     not C-order or not aligned. The pip module raises ValueError; a
+//     survey module logs the message and exits.
+// ---------------------------------------------------------------------------
 inline pybind11::array input_array_source_3pcf(
   const pybind11::handle object, // Python buffer to validate or copy
   const int rank, // required number of array axes
@@ -332,6 +364,10 @@ inline pybind11::array input_array_source_3pcf(
   return result;
 }
 
+// input_array_source_3pcf for float64 data. The result already has the
+// exact dtype and C order, so reinterpret_borrow only relabels it as
+// array_3pcf: no check, conversion or copy happens there. Ownership and
+// errors as in input_array_source_3pcf.
 inline array_3pcf input_array_3pcf(
   const pybind11::handle object, // Python input
   const int rank, // expected physical rank
@@ -342,6 +378,8 @@ inline array_3pcf input_array_3pcf(
       input_array_source_3pcf(object, rank, notebook, false));
 }
 
+// The same for C int (int32) data, such as source-bin pairs and xi
+// signs, relabeled as int_array_3pcf.
 inline int_array_3pcf input_int_array_3pcf(
   const pybind11::handle object, // Python input
   const int rank, // expected physical rank
@@ -355,7 +393,8 @@ inline int_array_3pcf input_int_array_3pcf(
 
 
 // Check the rank and axis lengths of a borrowed NumPy argument, naming
-// the offending argument in the diagnostic.
+// the offending argument in the diagnostic. A wrong rank, or an axis
+// length outside [1, INT_MAX], is refused (fail_interactive).
 inline void rank_3pcf(
     const py::array& values, // borrowed NumPy argument
     const int rank, // required number of physical axes
@@ -438,18 +477,35 @@ inline void lower_bound_3pcf(
 }
 
 
-// Convert a notebook input into an owning Armadillo array.
+// ---------------------------------------------------------------------------
+// Convert one notebook input into a new NumPy array of float64
+// (integer = false) or C int, that is int32 (integer = true), stored
+// first index fastest, ready for an Armadillo copy.
 //
-// This converter insists on a NumPy array and rejects everything else:
-// a long Python list that enters through a binding-level caster (the
-// automatic Python-to-C++ conversion of a binding argument) can arrive
-// zero-filled. A caller converts a list safely with numpy.asarray first.
+// The bindings pass the raw Python object, so no binding-level caster
+// (the automatic Python-to-C++ conversion of a binding argument) sees
+// it: such a caster can zero-fill a long Python list. py::array::ensure
+// converts the object as numpy.asarray does, so lists, slices, read-only
+// and Fortran-order arrays are accepted. No input caster of CARMA, the
+// NumPy-Armadillo bridge library, runs on this route.
 //
-// A private Fortran-order copy matches Armadillo's first-index-fastest
-// storage, and a second explicit copy gives Armadillo ownership, also
-// for small cubes whose elements would otherwise live inside the C++
-// temporary. No input caster of CARMA, the NumPy-Armadillo bridge
-// library, runs on this route.
+// astype(order="F", copy=True) then makes a private copy that Python
+// owns. Its Fortran order matches Armadillo's first-index-fastest
+// storage, so copy_column_3pcf and its siblings move it with one memcpy
+// into memory the Armadillo object owns. The notebook_* helpers below
+// drop this temporary right after that copy. The caller's array is only
+// read. Finite values are not checked here: the wrapper that receives
+// the Armadillo copy checks them.
+//
+// Errors:
+//   - ValueError, raised directly in every build, for a MaskedArray;
+//   - TypeError, raised directly, when NumPy cannot convert the object;
+//   - fail_interactive for a wrong rank, an axis length outside
+//     [1, INT_MAX] (rank_3pcf), a real input without a float or integer
+//     dtype, and an integer input without an integer dtype or with
+//     values outside the int32 range. The pip module raises ValueError; a
+//     survey module logs the message and exits.
+// ---------------------------------------------------------------------------
 inline py::array notebook_owned_array_3pcf(
     const py::object& input, // array-like; may be strided or read-only
     const int rank, // physical rank: vector, matrix or cube
@@ -495,6 +551,13 @@ inline py::array notebook_owned_array_3pcf(
 
 // The caller validates dtype and rank before these ownership copies. A byte
 // walk also accepts negative strides and unaligned notebook views.
+//
+// Each copy allocates an Armadillo object of the input's shape, which
+// owns its memory, and fills it with copy_strided_3pcf in Armadillo
+// order. The bytes are copied without conversion, so a float64 copy
+// needs a float64 input and an int copy an int32 input. With
+// require_finite, a NaN or infinity is refused through fail_interactive
+// with finite_error as the message.
 inline arma::Col<double> copy_column_3pcf(
     const py::array& values, // validated rank-one real input
     const bool require_finite, // check copied values
@@ -507,6 +570,7 @@ inline arma::Col<double> copy_column_3pcf(
   return output;
 }
 
+// Rank two: entry (row, column) of the matrix is input[row, column].
 inline arma::Mat<double> copy_matrix_3pcf(
     const py::array& values, // validated rank-two real input
     const bool require_finite, // check copied values
@@ -519,6 +583,7 @@ inline arma::Mat<double> copy_matrix_3pcf(
   return output;
 }
 
+// Rank three: rows, columns and slices are NumPy axes 0, 1 and 2.
 inline arma::Cube<double> copy_cube_3pcf(
     const py::array& values, // validated rank-three real input
     const bool require_finite, // check copied values
@@ -532,6 +597,8 @@ inline arma::Cube<double> copy_cube_3pcf(
   return output;
 }
 
+// int32 column, for example source-bin labels. Integers need no finite
+// check.
 inline arma::Col<int> copy_int_column_3pcf(const py::array& values)
 {
   arma::Col<int> output(values.shape(0));
@@ -540,6 +607,7 @@ inline arma::Col<int> copy_int_column_3pcf(const py::array& values)
   return output;
 }
 
+// int32 matrix, for example source-bin triplets [row, 3].
 inline arma::Mat<int> copy_int_matrix_3pcf(const py::array& values)
 {
   arma::Mat<int> output(values.shape(0), values.shape(1));
@@ -550,24 +618,32 @@ inline arma::Mat<int> copy_int_matrix_3pcf(const py::array& values)
 
 
 
+// Notebook inputs as Armadillo objects that own their memory:
+// notebook_owned_array_3pcf, then one of the copies above, without a
+// finite check. Errors as in notebook_owned_array_3pcf. This one returns
+// a float64 column.
 inline arma::Col<double> notebook_column_3pcf(const py::object& input)
 {
   return copy_column_3pcf(notebook_owned_array_3pcf(input, 1, false),
       false, "");
 }
 
+// Float64 matrix of the input's shape [rows, columns].
 inline arma::Mat<double> notebook_matrix_3pcf(const py::object& input)
 {
   return copy_matrix_3pcf(notebook_owned_array_3pcf(input, 2, false),
       false, "");
 }
 
+// Float64 cube of the input's shape [rows, columns, slices].
 inline arma::Cube<double> notebook_cube_3pcf(const py::object& input)
 {
   return copy_cube_3pcf(notebook_owned_array_3pcf(input, 3, false),
       false, "");
 }
 
+// int32 matrix of integer labels, such as the covariance's source-bin
+// triplets [row, 3].
 inline arma::Mat<int> notebook_int_matrix_3pcf(const py::object& input)
 {
   return copy_int_matrix_3pcf(notebook_owned_array_3pcf(input, 2, true));

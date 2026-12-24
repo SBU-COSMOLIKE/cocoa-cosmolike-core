@@ -15,15 +15,32 @@
 namespace cosmolike_interface {
 
 #ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+// ---------------------------------------------------------------------------
+// pip build only. Refuse through fail_interactive (a Python ValueError)
+// the FFTLog settings that fftlog_create_3pcf (transform_3pcf.c)
+// validates with log_fatal + exit, before that C call runs:
+//   - nell even, between 2 and INT_MAX; max_order in [0, INT_MAX-1);
+//     padding in [0, (INT_MAX - nell)/2];
+//   - nu1 and nu2 strictly inside (0.5, 2.5), where every kernel table
+//     entry stays finite; xy > 0; dlnt >= 0; window_width in [0, 1];
+//     all finite;
+//   - ell positive and finite, here also with representable ell^2 and
+//     xy/ell;
+//   - ell increasing and uniform in ln(ell), to 1e-10 of the first
+//     step;
+//   - padded FFT and Bessel-kernel sizes that fit size_t.
+// A survey build skips this call and keeps the C stop. The function
+// reads ell only and changes no state.
+// ---------------------------------------------------------------------------
 void validate_fftlog_3pcf(
-    const std::span<const double> ell,
-    const int max_order,
-    const double nu1,
-    const double nu2,
-    const double xy,
-    const double dlnt,
-    const int padding,
-    const double window_width
+    const std::span<const double> ell, // [nell], logarithmic Fourier grid
+    const int max_order, // largest Bessel order the workspace prepares
+    const double nu1, // first FFTLog bias (power-law tilt)
+    const double nu2, // second FFTLog bias
+    const double xy, // constant in theta = xy/ell
+    const double dlnt, // log radial-bin width; 0 = point values
+    const int padding, // zero cells added at each grid end
+    const double window_width // tapered coefficient fraction
   )
 {
   static constexpr std::string_view fname = "validate_fftlog_3pcf";
@@ -71,11 +88,18 @@ void validate_fftlog_3pcf(
   }
 }
 
+// pip build only. Refuse through fail_interactive (a Python ValueError)
+// the coupling requests that legendre_coupling_3pcf (transform_3pcf.c)
+// stops on with log_fatal + exit: no query angle or more than INT_MAX,
+// a negative lmax or mmax, lmax + mmax beyond INT_MAX - 1, npsi other
+// than 0 or >= 2, an (lmax+1)^2 Legendre table beyond INT_MAX, and an
+// angle that is not finite or lies outside [0, pi/2]. A survey build
+// skips this call and keeps the C stop.
 void validate_coupling_3pcf(
-    const std::span<const double> psi,
-    const int lmax,
-    const int mmax,
-    const int npsi
+    const std::span<const double> psi, // [nquery], opening angles, radians
+    const int lmax, // largest Legendre degree L
+    const int mmax, // largest angular Fourier mode M
+    const int npsi // 0 = exact sum; >= 2 = uniform table length
   )
 {
   static constexpr std::string_view fname = "validate_coupling_3pcf";
@@ -137,6 +161,12 @@ void validate_coupling_3pcf(
 // npsi >= 2 builds a uniform table of that length and interpolates it
 // linearly, which reproduces fastnc's tabulation convention (the
 // reference table holds 200 nodes).
+//
+// Refuses (fail_interactive) an empty or oversized psi, a nonfinite
+// angle and cutoffs outside the int range, then, in the pip build,
+// everything validate_coupling_3pcf refuses. In a survey build an angle
+// outside [0, pi/2] or an invalid npsi reaches the checks of
+// legendre_coupling_3pcf, which end the process (log_fatal + exit).
 //
 // Returns:
 //   arma::Cube [mmax+1, lmax+1, nquery] of coupling values.
@@ -206,8 +236,14 @@ arma::Cube<double> coupling_cpp_3pcf(
 // dlnt > 0 returns bin averages over [theta, theta e^dlnt], with
 // measure theta dtheta; dlnt = 0 returns point values.
 //
+// Refuses (fail_interactive) an empty or oversized grid, an integrand
+// that is not [nell, nell], a nonfinite value and a negative order,
+// then, in the pip build, the FFTLog settings validate_fftlog_3pcf
+// refuses. In a survey build those settings reach the checks of
+// fftlog_create_3pcf, which end the process (log_fatal + exit).
+//
 // Returns:
-//   arma::Mat [nell, nell] of g on the theta = xy/reversed(ell) grid.
+//   arma::Mat [nell, nell] of F on the theta = xy/reversed(ell) grid.
 // ---------------------------------------------------------------------------
 arma::Mat<double> bessel_cpp_3pcf(
     const arma::Col<double>& ell, // logarithmic Fourier grid
@@ -314,7 +350,9 @@ void bessel_forward_cpp_3pcf(
 // [theta1, theta2], the same order as the row-major C result.
 //
 // Refuses a null workspace, a grid shorter than two nodes and a
-// nonfinite transform (fail_interactive).
+// nonfinite transform (fail_interactive). An order outside
+// [0, max_order] stops the process in fftlog_inverse_3pcf (log_fatal
+// + exit); the owner's validate_orders refuses it first.
 // ---------------------------------------------------------------------------
 arma::Mat<double> bessel_inverse_cpp_3pcf(
     fftlog_workspace_3pcf* work, // workspace with a completed forward
@@ -358,6 +396,13 @@ arma::Mat<double> bessel_inverse_cpp_3pcf(
 // The output pair axis has length ntheta*ntheta and packs the two
 // radial bins (first, second) as first*ntheta + second; the caller
 // splits it back into two axes.
+//
+// Refuses (fail_interactive) a nonfinite b_L or result. The caller,
+// natural_notebook, has already matched the cube to the plan's
+// [lmax+1, nell, nell] and passes the plan's ntheta and nphi.
+//
+// Returns:
+//   real and imaginary cubes, each [4, ntheta*ntheta, nphi]
 // ---------------------------------------------------------------------------
 natural_result_cpp_3pcf natural_cpp_3pcf(
     transform_plan_3pcf* plan, // prepared geometry
@@ -437,6 +482,17 @@ natural_result_cpp_3pcf natural_cpp_3pcf(
 // order. The weight cubes carry the real and imaginary parts of the
 // integration weights for the four natural components on every
 // triangle bin.
+//
+// Refuses (fail_interactive) a missing plan or grid, an empty or
+// oversized filter axis, a component axis other than 4, a triangle
+// axis other than ntriangle, mismatched real and imaginary shapes, and
+// nonfinite weights or moments. The C engine stops the process
+// (log_fatal + exit) for a plan without centroid projection or a grid
+// that does not match the plan; aperture_grid_notebook checks these
+// first in the pip build.
+//
+// Returns:
+//   arma::Col [nfilter]: one real aperture third moment per filter
 // ---------------------------------------------------------------------------
 arma::Col<double> aperture_grid_cpp_3pcf(
     // retained transform geometry and scratch owned by the caller
