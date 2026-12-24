@@ -73,7 +73,7 @@ static transform_array cast_transform_array(const py::object& supplied)
 // Copy the [row, 3] bins table of TransformPlan.for_aperture into a
 // C-order int32 matrix. A MaskedArray raises ValueError and an object
 // NumPy cannot turn into an array raises TypeError. Then
-// input_int_array_3pcf refuses (fail_interactive) a non-integer dtype,
+// input_array_3pcf<int> refuses (fail_interactive) a non-integer dtype,
 // a value outside the int32 range, a rank other than two and an empty
 // axis.
 static transform_indices cast_transform_indices(

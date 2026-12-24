@@ -27,7 +27,8 @@ static constexpr std::string_view fname = "covariance_wrapper.cpp";
 //
 // GIL means Python's global interpreter lock: only the thread that
 // holds it may run Python code or touch a Python object.
-// covariance_physical_cpp_3pcf and covariance_halos_cpp_3pcf release
+// covariance_validated_cpp_3pcf, which covariance_physical_cpp_3pcf
+// calls after its domain check, and covariance_halos_cpp_3pcf release
 // it only around the C call, and only when the calling thread holds it.
 // The C engine then reads owned Armadillo copies, never a Python object.
 // ---------------------------------------------------------------------------
@@ -378,9 +379,10 @@ const covariance_input_3pcf& covariance_request_cpp_3pcf::get() const
 //
 // Refuses (fail_interactive) every request that
 // covariance_physical_error_3pcf rejects, a model with a pixel window
-// included; physical_covariance_binding lists the conditions. The GIL
-// is released only around the C call, whose own log_fatal checks end
-// the process in every build.
+// included; physical_covariance_binding lists the conditions. After
+// that one check, covariance_validated_cpp_3pcf below releases the GIL
+// only around the C call, whose own log_fatal checks end the process
+// in every build.
 //
 // Parameters:
 //   model - borrowed immutable physical tables
@@ -405,7 +407,10 @@ std::pair<arma::Col<double>, arma::Cube<double>> covariance_physical_cpp_3pcf(
   return covariance_validated_cpp_3pcf(model, input);
 }
 
-// Both entry points validate before this helper allocates the output.
+// The physical covariance without a second domain check. Its two
+// callers, covariance_physical_cpp_3pcf above and the notebook route
+// of physical_covariance_binding, run covariance_physical_error_3pcf
+// before this helper allocates the output.
 std::pair<arma::Col<double>, arma::Cube<double>> covariance_validated_cpp_3pcf(
   const physics_model_3pcf* model, // borrowed immutable physical tables
   const covariance_request_cpp_3pcf& input // checked private quadrature arrays
@@ -505,7 +510,7 @@ covariance_halo_tables_cpp_3pcf covariance_halos_cpp_3pcf(
 
   covariance_halo_tables_cpp_3pcf result(count, k_profile.n_elem);
 
-  // Same GIL pattern as covariance_physical_cpp_3pcf above.
+  // Same GIL pattern as covariance_validated_cpp_3pcf above.
   covariance_nfw_warmup_3pcf();
   const int nz = (int)z.n_elem;
   const int nk = (int)k_profile.n_elem;

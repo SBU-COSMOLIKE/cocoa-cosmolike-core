@@ -193,8 +193,12 @@ const char* covariance_physical_error_3pcf(
   const covariance_input_3pcf* input
 );
 
-// Internal only. The caller has checked this same model and input
-// with covariance_physical_error_3pcf before allocating the outputs.
+// Internal only: covariance_physical_3pcf after its domain check. Each
+// route here runs covariance_physical_error_3pcf once, on this same
+// model and input, before this call: covariance_physical_3pcf below,
+// and the C++ wrapper and binding (covariance_wrapper.cpp,
+// covariance_interface.cpp). The engine's own log_fatal checks still
+// run.
 __attribute__((visibility("hidden")))
 void covariance_physical_validated_internal_3pcf(
   const physics_model_3pcf* model, const covariance_input_3pcf* input,
@@ -217,6 +221,10 @@ void covariance_physical_validated_internal_3pcf(
 // The same Fourier and radial rules define every term, so accuracy is
 // established by refining each grid the caller passes in. The call
 // allocates its workspaces serially and frees them before returning.
+//
+// This is the direct C entry: it runs covariance_physical_error_3pcf
+// first, and a refusal stops the process (log_fatal + exit) before any
+// covariance work.
 void covariance_physical_3pcf(
   const physics_model_3pcf* model, // immutable matter/source model
   const covariance_input_3pcf* input, // physical and numerical definitions

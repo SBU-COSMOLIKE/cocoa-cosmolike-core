@@ -49,8 +49,9 @@ static bool covariance_key_3pcf(
 //   Python dict of NumPy arrays and scalars
 //     -> covariance_arguments (type, shape and domain checks)
 //     -> covariance_input_3pcf (documented in covariance_3pcf.h)
-//     -> covariance_physical_3pcf / covariance_halos_3pcf (the C
-//        kernels)
+//     -> the C kernels: covariance_physical_validated_internal_3pcf,
+//        after one covariance_physical_error_3pcf check, or
+//        covariance_halos_3pcf
 //
 // Each compute binding registers twice, with one input convention per
 // submodule:
@@ -353,9 +354,10 @@ static void covariance_finite(
 // expensive C calculation starts.
 //
 // Refusals go through fail_interactive, with two exceptions from the
-// array readers (input_array_3pcf, threepcf_interface.hpp): a
-// MaskedArray raises ValueError, and in notebook mode a real-valued
-// entry that is not a real numeric array raises TypeError.
+// array readers (input_array_3pcf<double> and input_array_3pcf<int>,
+// threepcf_interface.hpp): a MaskedArray raises ValueError, and in
+// notebook mode an entry NumPy cannot convert, or a real-valued entry
+// without a float or integer dtype, raises TypeError.
 // ---------------------------------------------------------------------------
 class covariance_arguments {
  public:
@@ -1117,7 +1119,8 @@ static py::tuple physical_covariance_binding(
       arguments.nsource);
     std::pair<arma::Col<double>, arma::Cube<double>> result;
 
-    // The wrapper allocates under the GIL, then releases it only for C.
+    // covariance_validated_cpp_3pcf does not repeat the domain check
+    // above. It allocates under the GIL, then releases it only for C.
     result = covariance_validated_cpp_3pcf(model, request);
 
     // Repack the Armadillo cube, indexed (row, column, term), into the
@@ -1136,6 +1139,8 @@ static py::tuple physical_covariance_binding(
   } else {
     // Production: build the shared NFW table, then run the C engine on
     // the borrowed inputs with the GIL held, as in halos_binding below.
+    // covariance_physical_validated_internal_3pcf does not repeat the
+    // domain check above.
     covariance_nfw_warmup_3pcf();
     double* mean_data = mean.mutable_data();
     double* terms_data = terms.mutable_data();
@@ -1747,10 +1752,12 @@ static void bind_covariance_production_3pcf(py::module_& production)
 }
 
 // Register the notebook twins of the three kernels above. Each lambda
-// copies its inputs through notebook_owned_array_3pcf
+// copies its inputs into Armadillo objects through notebook_input_3pcf
 // (threepcf_interface.hpp): a MaskedArray raises ValueError, an object
-// NumPy cannot turn into an array raises TypeError, and a wrong rank or
-// dtype goes to fail_interactive. The results return through CARMA.
+// NumPy cannot turn into an array raises TypeError, and a wrong rank,
+// an axis length outside [1, INT_MAX], a wrong dtype or a triplet label
+// outside the int32 range goes to fail_interactive. The results return
+// through CARMA.
 static void bind_covariance_notebook_kernels_3pcf(py::module_& notebook)
 {
   notebook.def("filtered_pair", [](

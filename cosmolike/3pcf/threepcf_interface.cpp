@@ -2008,7 +2008,8 @@ void reset_threepcf_joint_data()
 //
 // This binding validates shapes and domains; the integral is in
 // threepcf.c. Its refusals go through fail_interactive; the input
-// conversion adds its own errors (input_array_source_3pcf).
+// conversion adds its own errors (input_array_3pcf<double> and
+// input_array_3pcf<int>).
 // Production keeps the Bessel kernels between calls
 // (xi_kernel_plan_create_3pcf, xi_kernel_plan_evaluate_3pcf). The
 // notebook route builds them on every call
@@ -2395,8 +2396,8 @@ py::tuple xi_bin_weights_3pcf(
 //
 // Refuses (ValueError, raised directly): multipoles that are not finite
 // and positive, a pair table not shaped [row, 2] and a bin outside the
-// current source sample. The inputs are copied by input_array_3pcf and
-// input_int_array_3pcf, with their own errors. The pip module also
+// current source sample. The inputs are copied by input_array_3pcf<double>
+// and input_array_3pcf<int>, with their own errors. The pip module also
 // checks the shear projection inputs first (standalone::shear_projection,
 // ValueError or RuntimeError).
 // ---------------------------------------------------------------------------
@@ -2562,7 +2563,7 @@ static py::array_t<double> nla_power_rows_3pcf(
 // MaskedArray before pybind casts an input to a C-order float64 array.
 // Most checks raise ValueError directly (IP3PCF), and indices NumPy
 // cannot convert raise TypeError. The alignment checks and the index
-// copy (input_int_array_3pcf) refuse through fail_interactive.
+// copy (input_array_3pcf<int>) refuse through fail_interactive.
 // ---------------------------------------------------------------------------
 static void bind_threepcf_shared(
   py::module_& module, // module receiving shared functions

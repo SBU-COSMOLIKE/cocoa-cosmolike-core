@@ -235,8 +235,14 @@ inline void copy_strided_3pcf(
 }
 
 // ---------------------------------------------------------------------------
-// One validated input array, as a borrowed view or a private copy, of
-// the requested Number type (float64 or C int, that is int32).
+// One validated input array, as a borrowed view or a private copy.
+//
+// Number is the C element type: double (float64) or int (C int, that
+// is int32). The result type, array_t<Number, c_style>, is array_3pcf
+// for double and int_array_3pcf for int. The compiler decides each
+// if constexpr: the version for double keeps only the real branches,
+// and the version for int only the integer ones. A real Number other
+// than double does not compile (static_assert).
 //
 //   - Production (notebook = false) requires a NumPy array of exactly
 //     that dtype, stored as one C-order block (row-major, the last index
@@ -246,9 +252,10 @@ inline void copy_strided_3pcf(
 //     alive while the binding reads it; the caller still owns the data.
 //   - Notebook (notebook = true) also accepts a list or a strided view.
 //     A real input becomes float64 (real_notebook_array_3pcf). An integer
-//     input of another width is range-checked and converted to int32. It
-//     returns a new C-order array that owns its storage, so a later
-//     change to the caller's array cannot reach the result.
+//     input of another width is range-checked and converted to int32.
+//     copy_strided_3pcf then fills a new C-order array that owns its
+//     storage, so a later change to the caller's array cannot reach the
+//     result.
 //
 // Both routes require the requested rank and every axis length in
 // [1, INT_MAX] (input_count_3pcf). Values are not checked for finiteness.
@@ -292,12 +299,15 @@ pybind11::array_t<Number, pybind11::array::c_style> input_array_3pcf(
     input = pybind11::reinterpret_borrow<pybind11::array>(object);
   }
 
-  // check_ compares dtype values rather than the identity of dtype objects.
+  // check_ compares dtype values rather than the identity of dtype objects:
+  // an array unpickled from another process carries a new dtype object.
   if (!pybind11::array_t<Number>::check_(input)) {
     bool converted = false;
     if constexpr (std::is_integral<Number>::value) {
       const char kind = input.dtype().kind();
       if (notebook && ('i' == kind || 'u' == kind)) {
+        // The range check ensures that astype cannot wrap a value when
+        // it converts the array to Number.
         if (input.size() > 0) {
           const double minimum = pybind11::cast<double>(input.attr("min")());
           const double maximum = pybind11::cast<double>(input.attr("max")());
@@ -339,6 +349,8 @@ pybind11::array_t<Number, pybind11::array::c_style> input_array_3pcf(
       fail_interactive("{}: 3pcf interface: production input is not "
         "aligned for its C element type", fname);
     }
+    // reinterpret_borrow only relabels the checked array, with a new
+    // reference: no check, conversion or copy happens here.
     return pybind11::reinterpret_borrow<
         pybind11::array_t<Number, pybind11::array::c_style>>(input);
   }
@@ -436,8 +448,16 @@ inline void lower_bound_3pcf(
 
 
 // ---------------------------------------------------------------------------
-// Convert one notebook input into an owning Armadillo Array of float64
-// or C int (int32), stored first index fastest.
+// Convert one notebook input into an Armadillo Array that owns its
+// memory, stored first index fastest.
+//
+// Array is arma::Col, arma::Mat or arma::Cube, of double (float64) or
+// int (C int, that is int32). The compiler decides each if constexpr:
+// the element type (Array::elem_type) selects the dtype checks, and the
+// kind of Array selects the set_size call. rank must match Array: 1 for
+// a Col, 2 for a Mat and 3 for a Cube. The template does not compare
+// the two; it sizes the output by the kind of Array and copies every
+// input element.
 //
 // The bindings pass the raw Python object, so no binding-level caster
 // (the automatic Python-to-C++ conversion of a binding argument) sees
@@ -447,12 +467,12 @@ inline void lower_bound_3pcf(
 // NumPy-Armadillo bridge library, runs on this route.
 //
 // astype(order="F", copy=True) then makes a private copy that Python
-// owns. Its Fortran order matches Armadillo's first-index-fastest
-// storage, so copy_column_3pcf and its siblings move it with one memcpy
-// into memory the Armadillo object owns. This template drops the temporary
-// right after that copy. The caller's array is only
-// read. Finite values are not checked here: the wrapper that receives
-// the Armadillo copy checks them.
+// owns, already of the element type. Its Fortran order matches
+// Armadillo's first-index-fastest storage, so copy_strided_3pcf moves
+// it with one memcpy into memory the Armadillo object owns. The
+// temporary is released when the template returns. The caller's array
+// is only read. Finite values are not checked here: the wrapper that
+// receives the Armadillo copy checks them.
 //
 // Errors:
 //   - ValueError, raised directly in every build, for a MaskedArray;
@@ -527,6 +547,10 @@ Array notebook_input_3pcf(
 // needs a float64 input and an int copy an int32 input. With
 // require_finite, a NaN or infinity is refused through fail_interactive
 // with finite_error as the message.
+//
+// The notebook readers of physics_interface.cpp and
+// transform_interface.cpp call these five copies; the two templates
+// above call copy_strided_3pcf directly.
 inline arma::Col<double> copy_column_3pcf(
     const py::array& values, // validated rank-one real input
     const bool require_finite, // check copied values

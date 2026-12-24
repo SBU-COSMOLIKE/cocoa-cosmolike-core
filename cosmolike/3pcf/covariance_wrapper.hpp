@@ -34,7 +34,8 @@ arma::Mat<double> connected_gram_cpp_3pcf(
   );
 
 // Returns the [row, row] Gaussian covariance of the cubic aperture
-// fields; pair and pair_zero must be symmetric.
+// fields; pair and pair_zero must be symmetric, and each triplet label
+// must lie in [0, nfield), with nfield the field-axis length of pair.
 arma::Mat<double> gaussian_aperture_covariance_cpp_3pcf(
     const arma::Mat<int>& triplets, // [row,3], field labels
     const arma::Cube<double>& pair, // [field,field,r], pair correlations
@@ -80,7 +81,11 @@ std::pair<arma::Col<double>, arma::Cube<double>> covariance_physical_cpp_3pcf(
   const covariance_request_cpp_3pcf& input  // owned covariance inputs
 );
 
-// Internal notebook path after the Python or C++ entry checks domains.
+// Internal: the same result without a second domain check. The caller
+// has already run covariance_physical_error_3pcf on this model and
+// request: covariance_physical_cpp_3pcf above, or the notebook route
+// of the Python binding. Hidden visibility keeps the symbol out of the
+// shared library's exported interface.
 __attribute__((visibility("hidden")))
 std::pair<arma::Col<double>, arma::Cube<double>> covariance_validated_cpp_3pcf(
   const physics_model_3pcf* model, // immutable physical tables

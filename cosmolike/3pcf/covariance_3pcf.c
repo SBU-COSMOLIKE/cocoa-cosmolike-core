@@ -4352,11 +4352,12 @@ const char* covariance_physical_error_3pcf(
   return radial_error;
 }
 
-// Public driver: validate the request, prepare the workspace, fill the
-// mean and the six covariance term slabs, and symmetrize. The refusal
-// checks below name the estimators this implementation does not cover,
-// so a caller learns which physical assumption failed rather than
-// receiving a silently wrong matrix.
+// Public driver: validate the request once (covariance_physical_error_3pcf),
+// then let covariance_physical_validated_internal_3pcf below prepare the
+// workspace, fill the mean and the six covariance term slabs, and
+// symmetrize. The refusals of both steps name the estimators and settings
+// this implementation does not cover, so a caller learns which physical
+// assumption failed rather than receiving a silently wrong matrix.
 void covariance_physical_3pcf(
   const physics_model_3pcf* model, // immutable matter/source model
   const covariance_input_3pcf* input, // physical and numerical definitions
@@ -4385,12 +4386,12 @@ void covariance_physical_validated_internal_3pcf(
     log_fatal("physical 3pcf covariance: missing model, input or output");
     exit(1);
   }
-  // The engine reads the estimator selector only here. Only
-  // estimator = 0 is implemented: the full-filter aperture estimator,
-  // whose map statistics apply the complete compensated filter around
-  // every center. A finite side-angle-side triangle selection
-  // (finite-SAS) defines a different estimator whose covariance is not
-  // implemented here.
+  // covariance_physical_error_3pcf, which runs before this call, checks
+  // the estimator selector. Only estimator = 0 is implemented: the
+  // full-filter aperture estimator, whose map statistics apply the
+  // complete compensated filter around every center. A finite
+  // side-angle-side triangle selection (finite-SAS) defines a different
+  // estimator whose covariance is not implemented here.
   if (!(0 == input->noise_mode
         || 1 == input->noise_mode)) {
     log_fatal("physical 3pcf covariance: noise_mode must select finite-band "
