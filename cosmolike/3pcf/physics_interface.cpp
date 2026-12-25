@@ -244,8 +244,10 @@ static arma::Mat<double> copy_matrix_physics(
 // them, so the function takes the raw array and checks it first.
 //
 // The labels must carry an integer dtype, may arrive sliced, and must
-// fit in int32 before the copy into Armadillo storage. The aperture
-// adapter in threepcf_interface.cpp applies the same rule.
+// fit in int32 before the copy into Armadillo storage. In
+// threepcf_interface.cpp, xi_from_power checks its optional calibration
+// bins with the same two checks, integer dtype and int32 range, through
+// input_array_3pcf<int>. Its shape and storage differ.
 //
 // Returns:
 //   the same data as an int32 array, ready for copy_column/matrix
