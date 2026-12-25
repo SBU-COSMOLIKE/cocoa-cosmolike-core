@@ -2336,40 +2336,47 @@ class W0waAccuracyDriver(W0waAccuracyCore):
             record[row_kind].append(row)
         path = tmp_path / 'cosmolike_postprocessing.json'
         path.write_text(json.dumps(record))
-        result = self.cosmolike_post_reselect('shear', scan, points, path)
-        assert 'all three + (0,4,1,1)' == result['post_label']
-        assert '' == result['post_warning']
-        assert result['excluded_broad_rows'] == [1]
-        assert result['broad_reference_warnings'][0]['row'] == 1
-        assert self.digest(path) == result['reselected']['from_sha256']
-        # other broad points, or a row of another scan: refused
-        with pytest.raises(ValueError):
-            self.cosmolike_post_reselect('shear', scan, points[:1], path)
-        # another threshold, or another setting of the stored choice: refused
-        # Reject a stale cap even if the stored distances still match.
-        removed_cap = record['nonlimber'][0].pop('cap')
-        path.write_text(json.dumps(record))
-        with pytest.raises(ValueError, match='expected cap'):
-            self.cosmolike_post_reselect('shear', scan, points, path)
-        record['nonlimber'][0]['cap'] = removed_cap
-        record['threshold'] = 0.1
-        path.write_text(json.dumps(record))
-        with pytest.raises(ValueError):
-            self.cosmolike_post_reselect('shear', scan, points, path)
-        record['threshold'] = self.LIMIT
-        record['post_controls'] = layout['settings'][1]
-        path.write_text(json.dumps(record))
-        with pytest.raises(ValueError):
-            self.cosmolike_post_reselect('shear', scan, points, path)
-        record['post_controls'] = layout['settings'][0]
-        del record['combined'][0]['control']
-        path.write_text(json.dumps(record))
-        with pytest.raises(ValueError, match='another scan'):
-            self.cosmolike_post_reselect('shear', scan, points, path)
-        record['combined'][0]['control'] = 'another row'
-        path.write_text(json.dumps(record))
-        with pytest.raises(ValueError):
-            self.cosmolike_post_reselect('shear', scan, points, path)
+        previous_run = os.environ.pop('COCOA_TEST_RUN', None)
+        try:
+            result = self.cosmolike_post_reselect('shear', scan, points, path)
+            assert 'all three + (0,4,1,1)' == result['post_label']
+            assert '' == result['post_warning']
+            assert result['excluded_broad_rows'] == [1]
+            assert result['broad_reference_warnings'][0]['row'] == 1
+            assert self.digest(path) == result['reselected']['from_sha256']
+            # other broad points, or a row of another scan: refused
+            with pytest.raises(ValueError):
+                self.cosmolike_post_reselect('shear', scan, points[:1], path)
+            # another threshold, or another setting of the stored choice: refused
+            # Reject a stale cap even if the stored distances still match.
+            removed_cap = record['nonlimber'][0].pop('cap')
+            path.write_text(json.dumps(record))
+            with pytest.raises(ValueError, match='expected cap'):
+                self.cosmolike_post_reselect('shear', scan, points, path)
+            record['nonlimber'][0]['cap'] = removed_cap
+            record['threshold'] = 0.1
+            path.write_text(json.dumps(record))
+            with pytest.raises(ValueError):
+                self.cosmolike_post_reselect('shear', scan, points, path)
+            record['threshold'] = self.LIMIT
+            record['post_controls'] = layout['settings'][1]
+            path.write_text(json.dumps(record))
+            with pytest.raises(ValueError):
+                self.cosmolike_post_reselect('shear', scan, points, path)
+            record['post_controls'] = layout['settings'][0]
+            del record['combined'][0]['control']
+            path.write_text(json.dumps(record))
+            with pytest.raises(ValueError, match='another scan'):
+                self.cosmolike_post_reselect('shear', scan, points, path)
+            record['combined'][0]['control'] = 'another row'
+            path.write_text(json.dumps(record))
+            with pytest.raises(ValueError):
+                self.cosmolike_post_reselect('shear', scan, points, path)
+        finally:
+            if previous_run is None:
+                os.environ.pop('COCOA_TEST_RUN', None)
+            else:
+                os.environ['COCOA_TEST_RUN'] = previous_run
 
     def test_lcdm_post_record_values(self, tmp_path):
         """The LCDM records: one selected row and one selected line, else refused.

@@ -3381,27 +3381,35 @@ def test_reference_drift_saved_before_selection(tmp_path, method, difference, ba
                                        tolerance_line="tolerance"),
         )
 
-    if difference == 0.10 or (method == "boost" and bank == "broad"
-                              and np.isfinite(difference)):
-        assert run() == 0
-        label = "MCMC" if bank == "focused" else "postprocessing"
-        assert f"selected {label}" in record.read_text()
-        if method == "boost" and bank == "broad" and difference != 0.10:
-            assert "excluded broad reference rows (0-based): 1" in record.read_text()
-    else:
-        with pytest.raises(RuntimeError, match="Unconverged reference"):
-            run()
-        assert "Unconverged reference" in record.read_text()
-        assert "selected MCMC" not in record.read_text()
-        if bank == "broad":
-            from shared_test_units.readme_tables_w0wa_native import selected_post
+    # The driver exports its run folder. Planted warnings must not land there.
+    previous_run = os.environ.pop("COCOA_TEST_RUN", None)
+    try:
+        if difference == 0.10 or (method == "boost" and bank == "broad"
+                                  and np.isfinite(difference)):
+            assert run() == 0
+            label = "MCMC" if bank == "focused" else "postprocessing"
+            assert f"selected {label}" in record.read_text()
+            if method == "boost" and bank == "broad" and difference != 0.10:
+                assert "excluded broad reference rows (0-based): 1" in record.read_text()
+        else:
+            with pytest.raises(RuntimeError, match="Unconverged reference"):
+                run()
+            assert "Unconverged reference" in record.read_text()
+            assert "selected MCMC" not in record.read_text()
+            if bank == "broad":
+                from shared_test_units.readme_tables_w0wa_native import selected_post
 
-            def records(relative):
-                return tmp_path / relative
+                def records(relative):
+                    return tmp_path / relative
 
-            assert selected_post(records, record.name, allow_none=True) is None
-            with pytest.raises(ValueError, match="no postprocessing setting passed"):
-                selected_post(records, record.name)
+                assert selected_post(records, record.name, allow_none=True) is None
+                with pytest.raises(ValueError, match="no postprocessing setting passed"):
+                    selected_post(records, record.name)
+    finally:
+        if previous_run is None:
+            os.environ.pop("COCOA_TEST_RUN", None)
+        else:
+            os.environ["COCOA_TEST_RUN"] = previous_run
     if "grid" == method:
         with np.load(record.with_suffix(".npz")) as measured:
             np.testing.assert_equal(measured["deltas"][1, -1], difference**2 * precision[0, 0])

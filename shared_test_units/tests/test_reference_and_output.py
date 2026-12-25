@@ -6661,9 +6661,16 @@ def test_des_y3_fisher_inputs_survive_lcdm_selection(tmp_path, project, expected
     for n in (5, 6):
         path = tmp_path / f"EXAMPLE_EVALUATE{n}.yaml"
         path.write_text(f"likelihood:\n  {project}.cosmic_shear:\n    integration_accuracy: 1\n")
-    reporting.apply_working(
-        folder=tmp_path, likelihoods=(f"{project}.cosmic_shear",),
-        values={"integration_accuracy": 0}, selection="LCDM",
-    )
+    previous_run = os.environ.pop("COCOA_TEST_RUN", None)
+    try:
+        reporting.apply_working(
+            folder=tmp_path, likelihoods=(f"{project}.cosmic_shear",),
+            values={"integration_accuracy": 0}, selection="LCDM",
+        )
+    finally:
+        if previous_run is None:
+            os.environ.pop("COCOA_TEST_RUN", None)
+        else:
+            os.environ["COCOA_TEST_RUN"] = previous_run
     for path in tmp_path.glob("*.yaml"):
         assert f"integration_accuracy: {expected}" in path.read_text()
