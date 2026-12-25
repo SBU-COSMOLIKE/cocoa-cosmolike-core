@@ -161,8 +161,11 @@ model. The CosmoLike core works this way in every project.
   the non-Limber calculation by default (`limber=0`) at low multipoles,
   up to the non-Limber transition: multipole 225 for `mcmc` and
   `fisher`, 800 for `post`. `limber=1` selects the Limber
-  approximation. `C_ss_tomo_limber` and `C_gs_tomo_limber`
-  use Limber at every multipole.
+  approximation. With the two real-space surveys, `xi` and the shear
+  rows of `datavector` take the FKEM split of cosmic shear below the
+  same transition, as the LSST Y1 and Roman likelihoods do.
+  `C_ss_tomo_limber`, `C_gs_tomo_limber` and the shear rows of the
+  `"romanfourier"` `datavector` use Limber at every multipole.
 - **Real and Fourier space.** `xi`, `gamma_t` and `w_theta` need a
   real-space survey, `"lssty1"` or `"romanreal"`; with `"romanfourier"`
   they raise `ValueError`. The spectra need `ell` with the two
@@ -482,8 +485,9 @@ Three named settings fix every native accuracy control of
   near the best fit, where a chain spends most of its time;
 - `"post"`: slow, for postprocessing, where points far from the best
   fit need more accuracy;
-- `"fisher"`: smooth derivatives for Fisher forecasts. Both non-Limber
-  early exits are off.
+- `"fisher"`: smooth derivatives for Fisher forecasts. All three
+  non-Limber early exits, of galaxy clustering, galaxy–galaxy lensing
+  and cosmic shear, are off.
 
 The values copy the 3x2pt MCMC, w0waCDM postprocessing and Fisher
 columns of Table 1 in `tests/data_vector/README.md` of the Cocoa project
@@ -544,6 +548,18 @@ Notes on the values:
   `roman_real` sits beside `cosmolike_core` in a Cocoa installation,
   `tests/test_accuracy_settings.py` compares all three columns with
   that table. A wheel tested outside Cocoa skips the comparison.
+- **FKEM cosmic shear.** All three settings set `adopt_limber_ss = 0`,
+  as the roman_real likelihood YAMLs do; Table 1 of the Roman tests does
+  not list this key. `raw.xi_pm_tomo` then takes the FKEM split below
+  the non-Limber cap. Its early exit, `nonlimber_tolerance_ss`, is
+  0.0002 for `"mcmc"`, the value of those YAMLs, and 0 (off) for
+  `"post"` and `"fisher"`. `raw.C_ss_tomo_limber` is Limber and
+  `raw.C_ss_tomo` is FKEM whatever the switch.
+- **Limber cosmic shear.** `cl.initialize(adopt_limber_ss=1)`, or
+  `raw.init_adopt_limber_ss(adopt_limber_ss=1)` after it, selects
+  Limber shear at every multipole. The DES scripts with shear rows,
+  `des_y3_6x2pt_n.py` and `des_y3_6x2pt_cmb.py`, select it, like the
+  DES likelihoods.
 - **Cost.** Table 1 of the Roman tests records that the w0waCDM 3x2pt
   post column takes about 54 times the CosmoLike time of the MCMC
   column. `"post"` follows that column except for `fastpt_refinement`.

@@ -442,7 +442,8 @@ without `cl.set_cosmology`.
 | `lmax_nonlimber` | 225 | 800 | 225 |
 | `nonlimber_accuracyboost` | 1 | 1 | 4 |
 | `nonlimber_zmax` | 4.5 | 4.5 | 4.5 |
-| `nonlimber_tolerance_gg`, `_gs` | 0.001, 0.0002 | 0, 0 | 0, 0 |
+| `nonlimber_tolerance_gg`, `_gs`, `_ss` | 0.001, 0.0002, 0.0002 | 0, 0, 0 | 0, 0, 0 |
+| `adopt_limber_ss` | 0 | 0 | 0 |
 | `fastpt_refinement` | 1 | 2 | 1 |
 | `pk_z_refinement`, `pk_k_refinement` | 1, 1 | 1, 1 | 1, 1 |
 | `kmax_boltzmann` (1/Mpc) | 7.5 | 40 | 7.5 |
@@ -462,12 +463,26 @@ the name in `mean_settings_key` and each value in a scalar key
 `mean_<field>`, with the field names of `accuracy.py`; `mean_kmax` is
 the effective cutoff.
 
-The values copy Table 1 of the Roman real-space tests in Cocoa. They are
-a starting point for the standalone means, and they do not replace the
-tested MCMC settings of the Cocoa projects.
+`adopt_limber_ss` 0 selects FKEM cosmic shear below the non-Limber cap,
+as in the LSST Y1 and Roman likelihoods:
+
+- it changes the real-space $`\xi_\pm`$ of `lsst_y1_3x2pt.py` and
+  `roman_real_3x2pt.py`;
+- the EE spectra of `roman_fourier_3x2pt.py` come from
+  `C_ss_tomo_limber`, Limber at every multipole, although its archive
+  records `mean_adopt_limber_ss` 0;
+- the two DES scripts with shear rows, `des_y3_6x2pt_n.py` and
+  `des_y3_6x2pt_cmb.py`, replace the value with 1, Limber at every
+  multipole, as the DES likelihoods do.
+
+The values copy Table 1 of the Roman real-space tests in Cocoa, which
+does not list the two shear keys `nonlimber_tolerance_ss` and
+`adopt_limber_ss`. They are a starting point for the standalone means,
+and they do not replace the tested MCMC settings of the Cocoa projects.
 [Named accuracy settings](../../STANDALONE.md#named-accuracy-settings)
-explains the three columns, why the `post` non-Limber cap of 800 is
-provisional and why `post` uses `fastpt_refinement` 2.
+explains the three columns, the two shear keys, why the `post`
+non-Limber cap of 800 is provisional and why `post` uses
+`fastpt_refinement` 2.
 
 # A complete walk-through <a name="walkthrough"></a>
 
@@ -901,9 +916,9 @@ $`\xi_-`$, the tangential shear $`\gamma_t`$ and the angular clustering
 $`w`$ in 15 logarithmic annuli from 2.5 to 250 arcminutes, for eight
 lens and eight source bins split from one Smail parent over 2415 square
 degrees. The prediction uses the nonlinear alignment model with
-amplitude 0.6 and redshift exponent −1.5. Both galaxy probes use FKEM
-below the non-Limber cap, with the early-exit tolerances of the named
-setting.
+amplitude 0.6 and redshift exponent −1.5. Cosmic shear and both galaxy
+probes use FKEM below the non-Limber cap, with the early-exit
+tolerances of the named setting.
 
 The scale cut is physical. A fixed proper separation of 1.5 Mpc/h
 subtends the angle $`\theta = 1.5\,{\rm Mpc}/h \,/\, D_A(\bar z)`$ at a
@@ -1038,7 +1053,9 @@ The DES per-source-pair angular cuts apply to
 $`\xi_\pm`$, and $`\gamma_t`$ keeps comoving separations above 6 Mpc/h.
 The joint matrix includes cross-correlations between clusters and shear.
 Both cluster scripts compute the mean at the named setting of
-`--settings` (Table 3).
+`--settings` (Table 3), except that they fix `adopt_limber_ss` at 1:
+the shear rows of the mean use Limber at every multipole, as in the
+des_cluster likelihoods.
 
 ![The ten distinct source pairs in the DES-like shear correlation.](figures/des_y3_6x2pt_n_xi_minus.png)
 

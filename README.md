@@ -389,7 +389,7 @@ each responsibility lives.
 | [cosmolike/covariances/](cosmolike/covariances/README.md) | Covariance components with their own numerical grids and integrations. |
 | [cosmolike/3pcf/](cosmolike/3pcf/README.md) | Physical three-point predictions and the declared joint covariance model, with separate production and notebook adapters. |
 | [cosmolike/pk_1loop/](cosmolike/pk_1loop/README.md) | The one-loop redshift-space galaxy power spectrum and its multipoles. |
-| [cosmolike/nonlimber/](cosmolike/nonlimber/README.md) | The non-Limber projections of galaxy clustering and galaxy–galaxy lensing at low multipoles. |
+| [cosmolike/nonlimber/](cosmolike/nonlimber/README.md) | The non-Limber projections of galaxy clustering, galaxy–galaxy lensing and, with `adopt_limber_ss: 0`, cosmic shear at low multipoles. |
 | [cosmolike/cmb_data_vector/](cosmolike/cmb_data_vector/README.md) | The cross correlations of galaxies and shear with CMB lensing, and the CMB-lensing auto spectrum. |
 | [cosmolike/cluster_data_vector/](cosmolike/cluster_data_vector/README.md) | Cluster counts, cluster clustering and cluster lensing, and their joint data vector with the 3x2pt blocks. |
 | [cfastpt/](cfastpt/) | C implementation of FAST-PT mode-coupling integrals. |
@@ -422,7 +422,7 @@ files under `tests/frozen/`.
 | [redshift_spline.c](cosmolike/redshift_spline.c) | Lens/source redshift distributions, photo-z changes and allowed tomographic pairs. |
 | [radial_weights.c](cosmolike/radial_weights.c) | Galaxy-density and lensing weights along the line of sight. |
 | [cosmo2D.c](cosmolike/cosmo2D.c) | Limber angular spectra, the choice between the Limber and non-Limber routes, full-sky real-space transforms and angular-bin averages. Includes the cross-bin galaxy pair spectra of the [thin-bin clustering extensions](cosmolike/README.md#thin_bins). |
-| [nonlimber/](cosmolike/nonlimber/README.md) | The non-Limber galaxy clustering and galaxy–galaxy-lensing spectra, and the optional non-Limber cosmic-shear spectra (`adopt_limber_ss: 0`): the shared FFTLog transforms, the FKEM split and the low-rank clustering engine of the thin-bin extensions. |
+| [nonlimber/](cosmolike/nonlimber/README.md) | The non-Limber galaxy clustering and galaxy–galaxy-lensing spectra, and the non-Limber cosmic-shear spectra (`adopt_limber_ss: 0`): the shared FFTLog transforms, the FKEM split and the low-rank clustering engine of the thin-bin extensions. |
 | [bias.c](cosmolike/bias.c) | Galaxy-bias parameters and redshift dependence, including the redshift-space counterterm $`\alpha_2`$ and the orientation-dependent selection $`A_{\rm sel}`$. |
 | [IA.c](cosmolike/IA.c) | Intrinsic-alignment amplitudes and their redshift parameterizations. |
 | [pt_cfastpt.c](cosmolike/pt_cfastpt.c) | Perturbation-theory and intrinsic-alignment tables built with the shared C FAST-PT engine. |
@@ -1324,9 +1324,18 @@ from the FKEM split of Fang, Krause, Eifler & MacCrann
 (arXiv:1911.11947), and `1` uses the Limber approximation at every
 multipole.
 
-Cosmic shear has an optional path of its own. Its key,
-`adopt_limber_ss`, has the default `1`, Limber at every multipole. With
-`0`, the shear E-mode spectra below the same cap take the FKEM split.
+Cosmic shear has a key of its own, `adopt_limber_ss`. With `0`, the
+shear E-mode spectra below the same cap take the FKEM split; with `1`,
+shear uses Limber at every multipole. The core (`cosmolike/structs.c`)
+and the likelihood code (`likelihood/_cosmolike_prototype_base.py`)
+fall back to `1` when the key is absent. The project YAMLs set it:
+
+- `0` in every lsst_y1, roman_real, roman_fourier and roman_kl
+  likelihood with a cosmic-shear block, and in the LSST shear
+  likelihoods of lssty1xdesi;
+- `1` in every des_y3, des_y6, des_cluster and desy1xplanck likelihood;
+- `1` in the data-vector emulator examples of lsst_y1 and roman_real
+  (`use_emulator: 1`), because the trained emulators use Limber shear.
 
 In the FKEM split, a spherical-Bessel FFTLog integral projects the
 separable linear power spectrum without the Limber approximation, and
@@ -1499,7 +1508,8 @@ factor. The weights and additional terms depend on the chosen observable,
 galaxy-bias and intrinsic-alignment model.
 
 The Limber approximation simplifies radial mode coupling. On large angular
-scales, the non-Limber galaxy and galaxy–shear calculations retain radial
+scales, the non-Limber galaxy, galaxy–shear and (with
+`adopt_limber_ss: 0`) shear calculations retain radial
 oscillations through spherical-Bessel transforms. Their FFTLog algorithm
 uses fast Fourier transforms on a logarithmic radial grid. A non-Limber
 data-vector implementation does not by itself provide all the crossed
@@ -1687,10 +1697,12 @@ The settings fall into four groups (Table 18):
   settings set the number of nodes.
 - **Non-Limber projection.** At low multipoles, galaxy clustering and
   galaxy–galaxy lensing use the exact (non-Limber) projection. Cosmic
-  shear can use it too: `adopt_limber_ss: 0` turns on its FKEM split
-  ([Non-Limber checks](#dv_nonlimber)), and the default, `1`, keeps
-  Limber at every multipole. These settings set its multipole range,
-  its distance grid and its early exit to Limber
+  shear uses it with `adopt_limber_ss: 0`, its FKEM split, as the LSST
+  Y1 and Roman likelihoods do; `1`, the choice of the DES likelihoods,
+  keeps Limber at every multipole
+  ([Non-Limber checks](#dv_nonlimber) lists the projects). These
+  settings set its multipole range, its distance grid and its early
+  exit to Limber
   ([non-Limber guide](cosmolike/nonlimber/README.md#controls)).
 - **Cutoffs.** The highest multipole of the real-space transforms and the
   highest wavenumber of the input power spectrum.
