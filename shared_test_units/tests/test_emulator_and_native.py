@@ -3986,6 +3986,85 @@ class TestProjectionMemory(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 
+def _native_control_stubs(tmp_path, monkeypatch, probe):
+    """Supply class defaults and a 3x2pt Evaluate source without a model."""
+    import cobaya.yaml as cobaya_yaml
+    from shared_test_units import freeze
+
+    baseline = dict(
+        accuracyboost=1.0, internal_accuracyboost=1.0,
+        kmax_boltzmann=5.0, nonlimber_accuracyboost=1.0,
+        nonlimber_zmax=4.0, lmax_nonlimber=225,
+        nonlimber_tolerance_gg=0.001, nonlimber_tolerance_gs=0.0002,
+        adopt_limber_ss=0, nonlimber_tolerance_ss=0.0002,
+        integration_accuracy=0, integration_accuracy_ss=1.0,
+        integration_accuracy_gs=1.0, integration_accuracy_gg=1.0,
+    )
+    source = {"likelihood": {"toy.combo_3x2pt": dict(baseline)}}
+    monkeypatch.setattr(cobaya_yaml, "yaml_load_file", lambda path: dict(baseline))
+    monkeypatch.setattr(freeze, "_read_freeze_source", lambda **kwargs: source)
+    u = SimpleNamespace(TESTS_DIR=str(tmp_path / "tests"))
+    case = dict(likelihood=f"toy.{probe}", source_likelihood="toy.combo_3x2pt",
+                provenance="EXAMPLE_EVALUATE2.yaml")
+    return u, case, source
+
+
+@pytest.mark.parametrize("probe,retained", (
+    ("combo_2x2pt", ()),
+    ("combo_4x2pt_N", ()),
+    ("combo_3x2pt_ks_gk_kk", ()),
+    ("combo_6x2ptN", ("gg", "cg", "N", "cc", "cs")),
+    ("combo_3x2pt", ("gs", "gg")),
+))
+@pytest.mark.parametrize("shear_key,changed", (
+    ("adopt_limber_ss", 1), ("nonlimber_tolerance_ss", 0.01),
+))
+def test_native_mcmc_controls_ignore_inactive_shear(
+        tmp_path, monkeypatch, probe, retained, shear_key, changed):
+    """A mask without cosmic shear leaves the other controls active."""
+    u, case, source = _native_control_stubs(tmp_path, monkeypatch, probe)
+    case["retained_blocks"] = retained
+    found, ordinary = native_integration._native_mcmc_controls(
+        u, probe, case, {shear_key: changed}, "frozen")
+    assert found is source
+    assert ordinary == (0, 1.0, 1.0, 1.0)
+    for key, value in (("nonlimber_zmax", 4.5),
+                       ("nonlimber_tolerance_gs", 0.02),
+                       ("nonlimber_tolerance_gg", 0.02)):
+        with pytest.raises(AssertionError, match=key):
+            native_integration._native_mcmc_controls(
+                u, probe, case, {shear_key: changed, key: value}, "frozen")
+
+
+@pytest.mark.parametrize("probe", (
+    "cosmic_shear", "combo_3x2pt", "combo_6x2pt", "combo_6x2pt_N",
+    "combo_6x2ptN", "combo_xi_gg", "combo_xi_ggl", "combo_2x2pt_ss_sg",
+    "combo_2x2pt_ss_sk", "combo_3x2pt_ss_sk_sk", "custom_probe",
+))
+@pytest.mark.parametrize("shear_key,changed", (
+    ("adopt_limber_ss", 1), ("nonlimber_tolerance_ss", 0.01),
+))
+def test_native_mcmc_controls_keep_shear_and_unknown_layouts_strict(
+        tmp_path, monkeypatch, probe, shear_key, changed):
+    """Known shear and unknown custom layouts fail closed on shear drift."""
+    u, case, _ = _native_control_stubs(tmp_path, monkeypatch, probe)
+    with pytest.raises(AssertionError, match=shear_key):
+        native_integration._native_mcmc_controls(
+            u, probe, case, {shear_key: changed}, "benchmark")
+
+
+@pytest.mark.parametrize("retained", ((), ("ss", "gs", "gg")))
+def test_native_mcmc_controls_y6_shear_mask(tmp_path, monkeypatch, retained):
+    """DES Y6 needs an explicit mask without ss to omit shear checks."""
+    probe = "combo_6x2ptN"
+    u, case, _ = _native_control_stubs(tmp_path, monkeypatch, probe)
+    case["retained_blocks"] = retained
+    for key, value in (("adopt_limber_ss", 1), ("nonlimber_tolerance_ss", 0.01)):
+        with pytest.raises(AssertionError, match=key):
+            native_integration._native_mcmc_controls(
+                u, probe, case, {key: value}, "frozen")
+
+
 def test_integration_exports():
     """Survey wrappers and shared scans must use the same objects.
 

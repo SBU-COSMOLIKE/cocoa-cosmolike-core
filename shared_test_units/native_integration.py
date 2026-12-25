@@ -3069,11 +3069,11 @@ def _native_mcmc_controls(
     block,  # likelihood block of the model the trials build
     label,  # name of that model in an error ("benchmark" or "frozen")
 ):
-    """Check every non-native control of a trial model against the MCMC example.
+    """Compare active non-native controls with the MCMC example.
 
     The MCMC example is the family's Evaluate yaml (case["provenance"])
     over the class yaml defaults. Only the native keys (NATIVE_KEYS) may
-    differ between the trials, so every other numerical control of the
+    differ between the trials, so every other active control of the
     model (accuracy boosts, kmax, non-Limber controls, lmax, the
     clustering projection method) must equal the example's.
 
@@ -3095,9 +3095,11 @@ def _native_mcmc_controls(
     from pathlib import Path
     from cobaya.yaml import yaml_load_file
     from .freeze import _read_freeze_source
+    from .survey_driver import BLOCKS
 
     like = case["likelihood"]
-    class_file = like.split(".")[-1] + ".yaml"
+    probe = like.rsplit(".", 1)[-1]
+    class_file = probe + ".yaml"
     project = Path(u.TESTS_DIR).parent
     defaults = yaml_load_file(str(project / "likelihood" / class_file))
     source = _read_freeze_source(
@@ -3124,6 +3126,19 @@ def _native_mcmc_controls(
     ):
         if key in live or key in model:
             controls += (key,)
+    # A reduced trial can inherit shear settings from a 3x2pt example.
+    # DES Y6 uses combo_6x2ptN for several masks, some retaining shear.
+    retained = case.get("retained_blocks")
+    if retained:
+        blocks = tuple(retained)
+    elif probe == "combo_6x2ptN":
+        blocks = None
+    elif probe == "combo_3x2pt_ks_gk_kk":
+        blocks = ("gk", "ks", "kk")
+    else:
+        blocks = BLOCKS.get(probe)
+    if blocks is not None and "ss" not in blocks:
+        controls = tuple(key for key in controls if not key.endswith("_ss"))
     for key in controls:
         assert live[key] == model[key], (
             f"{family}: {label} {key}={model[key]}, MCMC baseline {live[key]}"
