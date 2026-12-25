@@ -534,8 +534,15 @@ def table_native_w0wa(
     (the JSON twins of the cosmolike_postprocessing.txt records the README
     links; same rows, same numbers).
 
-    Rows, each with the largest Delta chi2 over the broad points and, in
-    parentheses, the points at or above the record's threshold:
+    Rows, each with the largest Delta chi2 over all broad points and, in
+    parentheses, the number of broad points at or above the record's
+    threshold (the driver's LIMIT, 0.2 in lsst_y1, roman_real and des_y3).
+    Both numbers are the record row's max_delta_chi2 and failures. They
+    include the broad points the scan left out of the choice, so the
+    selected row 4 can count a point that the choice did not read. Those
+    points are a separate list, the record's excluded_broad_rows: there
+    the reference moved by at least BROAD_STABILITY_LIMIT (0.02,
+    common.py) from the finer reference.
       1. the grid row at the MCMC integration setting (the integration
          keys of the record's mcmc_controls);
       2. the grid row with the smallest largest Delta chi2 (ties: the
@@ -553,9 +560,11 @@ def table_native_w0wa(
          defined;
       6. the finer reference (finer_label), with the largest distance of
          the reference from it, the record's reference_stability. The
-         count in parentheses uses the record's threshold, not the cutoff
-         BROAD_STABILITY_LIMIT (common.py) at which the scan leaves a broad
-         point out of the choice (the record's excluded_broad_rows).
+         count in parentheses is the number of these distances at or
+         above the record's threshold (0.2), not at or above the cutoff
+         BROAD_STABILITY_LIMIT (0.02) at which the scan leaves a broad
+         point out of the choice: this row can show "(0)" while
+         excluded_broad_rows is not empty.
     Columns: cosmic shear and 3x2pt, both with NLA.
 
     Arguments:

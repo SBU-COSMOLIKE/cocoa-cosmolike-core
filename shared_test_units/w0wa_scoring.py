@@ -1331,6 +1331,12 @@ class W0waAccuracyDriver(W0waAccuracyCore):
         "all three" with each grid row, and the non-Limber caps of
         POST_NONLIMBER_CAPS alone and combined.
 
+        Both probes get the non-Limber rows; a cap below the MCMC
+        lmax_nonlimber is left out. Each such row, and both references, use
+        nonlimber_controls: every early exit off (gg, gs and ss tolerances 0)
+        and FKEM cosmic shear (adopt_limber_ss 0). The other rows keep the
+        MCMC cap, early exits and adopt_limber_ss.
+
         The reference raises every CosmoLike control to finer with
         NATIVE_REFERENCE; the finer reference uses NATIVE_FINER. Their
         distance at each broad point (reference_stability) decides which
@@ -2048,16 +2054,28 @@ class W0waAccuracyDriver(W0waAccuracyCore):
     def cosmolike_post_lines(self, record):
         """Return the text record of the CosmoLike postprocessing scan.
 
+        Cosmic shear and 3x2pt have the same groups of rows: the grid rows,
+        the rungs, the combined rows and the non-Limber caps, alone and
+        combined. A non-Limber row sets its cap with every early exit off
+        and FKEM cosmic shear (nonlimber_controls). A group without rows
+        gets no block: the non-Limber groups are empty when every cap of
+        POST_NONLIMBER_CAPS lies below the MCMC cap.
+
+        The numbers of each row (largest and median delta chi2, points at or
+        above the threshold) cover every broad point, the points left out
+        of the choice included. A header line lists the points left out
+        (the record calls a point a broad row).
+
         Arguments:
           record = the record of cosmolike_post_scan().
 
         Returns:
           list of lines: '#' header lines (what was compared, the reference,
           its stability and the broad rows left out, the store entries, the
-          order, the floor and the
-          rule), one table row per grid row in the native row order, then one
-          block per group (rungs, combined rows and, for 3x2pt, the non-Limber
-          rows alone and combined), and the choice with its warning.
+          order, the floor and the rule), one table row per grid row in the
+          native row order, then one block per group (rungs, combined rows,
+          non-Limber rows alone and combined), and the choice with its
+          warning.
         """
         import numpy as np
         from shared_test_units import reference_store

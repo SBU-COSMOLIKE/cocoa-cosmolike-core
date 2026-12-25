@@ -859,6 +859,7 @@ integration keys, the CAMB settings, `kmax_boltzmann`, `lmax`,
 `accuracyboost` and the other non-Limber keys. The quadratic-bias study
 and the endpoint test set their own non-Limber settings: Tables 4 to 6
 give those of the study and Tables 7 and 8 those of the endpoint test.
+The radial grid density scan turns the early exits off.
 
 The Cosmolike Core README, [Non-Limber
 checks](../README.md#dv_nonlimber), explains the fiducial pytest checks
@@ -1278,11 +1279,19 @@ reference, boost 8, and boost 16 checks that the reference has
 converged. A project may pass its own ladder: lsst_y1 and roman_real
 score boosts 1, 2, 4 and 8 against boost 16 and check it with boost 32.
 
+At the focused and the broad points the scan turns the early exits off
+at every boost: it sets `nonlimber_tolerance_gg`,
+`nonlimber_tolerance_gs` and, when the likelihood has it,
+`nonlimber_tolerance_ss` to 0. Each boost then computes the non-Limber
+projection at every multipole below `lmax_nonlimber`, so the
+predictions at two boosts differ only in the radial grid. The script
+reads the tolerances back at every boost and stops if one is not 0.
+After the scan it restores the MCMC values.
+
 At the focused points the scan selects the MCMC boost: the first
 candidate, in ladder order, with $`\Delta\chi^2 < 0.2`$ at every point.
 The reference must also stay below $`\Delta\chi^2 = 0.2`$ from the finer
-reference at every focused point. The early-exit tolerances stay at
-their MCMC values at every boost, and the script stops if they differ.
+reference at every focused point.
 
 At the broad points, held points included, the scan selects the post
 boost among the candidates at or above the MCMC boost:
@@ -1985,7 +1994,8 @@ This scan finds the CosmoLike post settings at the broad w0wa points;
 the focused points already pass at the MCMC settings. In w0waCDM the
 integration settings alone may not bring every broad point below 0.2,
 so the scan also raises the other CosmoLike settings: `accuracyboost`,
-`internal_accuracyboost`, `lmax` and, for 3×2pt, `lmax_nonlimber`.
+`internal_accuracyboost`, `lmax` and `lmax_nonlimber`, for cosmic shear
+and for 3×2pt.
 
 CAMB keeps the MCMC settings of the w0wa example in the candidates and
 in the reference. The candidates also request the same k range from
@@ -2003,14 +2013,20 @@ The scan walks its candidates in this fixed order:
 3. `accuracyboost: 3`, `internal_accuracyboost: 2` and `lmax: 200000`
    together, first at the MCMC integration setting, then with each
    integration setting of the grid;
-4. for 3×2pt, `lmax_nonlimber: 400`, `600` and `800`, each with both
-   early exits off, at the MCMC settings otherwise;
-5. for 3×2pt, each of these `lmax_nonlimber` values, with both early
-   exits off, together with the three settings of candidate 3 and each
-   integration setting of the grid.
+4. `lmax_nonlimber: 400`, `600` and `800`, each with every early exit
+   off and FKEM cosmic shear (`adopt_limber_ss: 0`), at the MCMC
+   settings otherwise;
+5. each of these `lmax_nonlimber` values, with the same early exits and
+   cosmic shear, together with the three settings of candidate 3 and
+   each integration setting of the grid.
 
-The candidates that do not raise `lmax_nonlimber` keep its MCMC value
-and the MCMC early exits. A candidate is eligible only when it is at
+Both probes run items 4 and 5, which leave out a value below the MCMC
+`lmax_nonlimber`. The reference and the finer reference use at least
+the largest value, with the same early exits and cosmic shear. The
+other candidates keep the MCMC `lmax_nonlimber`, early exits and
+`adopt_limber_ss`.
+
+A candidate is eligible only when it is at
 least as strict, key by key, as both the MCMC setting and the ΛCDM
 postprocessing setting. The scan compares `kmax_boltzmann` as
 `kmax_boltzmann` × `accuracyboost`, the k range a candidate requests
@@ -2040,14 +2056,24 @@ candidate with the smallest median $`\Delta\chi^2`$ over those points
 (ties: the earlier candidate) and prints a warning. If every broad
 point is left out, it keeps the first eligible candidate.
 
+The record of each probe gives, for every candidate, the largest
+$`\Delta\chi^2`$ and the number of points with
+$`\Delta\chi^2 \geq 0.2`$ over all broad points, the points left out
+included. The project guide's results table shows these numbers. Its
+finer-reference row, where the table has one, counts the
+reference-to-finer distances at or above the same 0.2, not at 0.02.
+The record lists the points left out at 0.02 on its line
+`# excluded broad rows (zero-based)`.
+
 ### The limited N-random-models check in w0waCDM <a name="survey_w0wa_nmodels"></a>
 
 This check compares the MCMC prediction in w0waCDM with a reference that
 raises several numerical settings simultaneously, `lmax_nonlimber` and
-the early exits included. It keeps `nonlimber_accuracyboost` at its MCMC
-value, although the global `accuracyboost` of its last candidate and of
-the reference also refines the non-Limber radial grid; the radial grid
-density check tests that grid alone in ΛCDM.
+the early exits included. The candidates of its ladder keep
+`nonlimber_accuracyboost` at the MCMC value, although the global
+`accuracyboost` of the last candidate and of the reference also refines
+the non-Limber radial grid; the radial grid density check tests that
+grid alone in ΛCDM.
 
 The check starts from the ΛCDM numerical setting: the numerical settings
 of the baseline copy of the ΛCDM example, with $`w_0`$ and $`w_a`$ free.
@@ -2102,6 +2128,15 @@ integration multipliers, `kmax_boltzmann` and the CAMB accuracy once
 more. The distance of the last candidate from the reference at the
 focused points must stay far below 0.2 for the reference to count as
 converged.
+
+The shared ladder, which des_y3 uses, keeps the MCMC
+`nonlimber_accuracyboost` and an `lmax_nonlimber` of at least 400 in
+the reference too. lsst_y1 and roman_real raise their reference to at
+least `nonlimber_accuracyboost: 4`, the radial grid $`m = 16`$ of
+[Radial grid density](#survey_density) at its `accuracyboost: 3`, and
+`lmax_nonlimber: 800`, the largest cap of [Native integration accuracy
+in w0waCDM](#survey_w0wa_native), whose references start from this
+one. The MCMC examples of all three keep `nonlimber_accuracyboost: 1`.
 
 The MCMC setting stays the ΛCDM setting when that setting passes at
 every focused point, unless a stricter candidate qualifies as an
