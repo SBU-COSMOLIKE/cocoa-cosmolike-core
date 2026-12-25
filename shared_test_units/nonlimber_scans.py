@@ -3692,7 +3692,12 @@ class BoostScan:
                 excluded = [i for i, value in enumerate(column)
                             if value >= BROAD_STABILITY_LIMIT]
         selected = None
+        failing = []
         if stable:
+            for candidate in self.candidates:
+                values = deltas[:, boosts.index(candidate)]
+                if not values.size or not np.all(np.isfinite(values) & (values >= 0)):
+                    raise ValueError(f"Invalid candidate distances for boost {candidate:g}")
             if bank == "broad":
                 eligible = [c for c in self.candidates if c >= lower_bound]
                 if eligible:
@@ -3700,6 +3705,8 @@ class BoostScan:
                     rows = stable_broad_rows(excluded, start=0, stop=len(points))
                     selected = post_choice(scores, eligible, rows,
                                            limit=self.scan.DELTA_CHI2_LIMIT)
+                    failing = [f"{i}: {scores[selected][i]:.3g}" for i in rows
+                               if scores[selected][i] >= self.scan.DELTA_CHI2_LIMIT]
             else:
                 selected = self.select_boost(
                     deltas=deltas, boosts=boosts, lower_bound=lower_bound,
@@ -3770,6 +3777,11 @@ class BoostScan:
                              f"require 0 <= delta chi2 < {self.scan.DELTA_CHI2_LIMIT:g}"))
         if stable:
             footer.append(f"selected {label} setting: nonlimber_accuracyboost {selected_text}")
+            if failing:
+                footer.append(f"WARNING: no eligible boost brings every stable broad row below "
+                              f"{self.scan.DELTA_CHI2_LIMIT:g}. Selected nonlimber_accuracyboost "
+                              f"{selected:g} (smallest median delta chi2) still fails at broad "
+                              f"rows (0-based, with delta chi2) {', '.join(failing)}")
         else:
             footer.append("Unconverged reference. No boost selection is valid.")
             if bank == "broad":

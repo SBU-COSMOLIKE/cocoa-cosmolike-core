@@ -42,7 +42,8 @@ def test_project_ladders_and_default_des_compatibility():
         assert "CANDIDATES = _driver.candidates" in wrapper
 
 
-def test_broad_boost_excludes_unstable_row_and_publishes_warning(tmp_path, monkeypatch):
+def _boost_summary(tmp_path, monkeypatch, *, bank, finer_rows, scores=None,
+                   precision=None):
     scan = SimpleNamespace(
         DELTA_CHI2_LIMIT=0.2,
         format_number=nonlimber_checks.format_number,
@@ -52,37 +53,147 @@ def test_broad_boost_excludes_unstable_row_and_publishes_warning(tmp_path, monke
     driver = nonlimber_scans.BoostScan(
         scan, "survey", "unused.py", "scratch", candidates=(1., 2., 4., 8.),
         reference=16., finer=32.)
-    boosts = [1., 2., 4., 8., 16., 32.]
-    squared = {
-        1.: [0.4, 0.4], 2.: [0.1, 0.4], 4.: [0.01, 0.01],
-        8.: [0.001, 0.001], 16.: [0., 0.], 32.: [0.01, 0.05],
-    }
+    if precision is None:
+        precision = np.eye(1)
+    boosts = (1., 2., 4., 8., 16., 32.)
+    count = len(finer_rows)
+    scores = scores or {boost: [0.01] * count for boost in driver.candidates}
+    run = tmp_path / "run"
+    run.mkdir()
+    monkeypatch.setenv("COCOA_TEST_RUN", str(run))
+    record = tmp_path / "nonlimber_boost_scan.txt"
+
+    # A second component lets the test give only the candidate a negative norm.
+    def vector(value):
+        if len(precision) == 1:
+            return np.array([np.sqrt(value)])
+        return (np.array([np.sqrt(-value), 0.]) if value < 0 else
+                np.array([0., np.sqrt(value)]))
+
     results = {}
-    for row in range(2):
-        vectors = {boost: np.array([np.sqrt(values[row])])
-                   for boost, values in squared.items()}
+    for row in range(count):
+        vectors = {boost: vector(scores[boost][row]) for boost in driver.candidates}
+        vectors[16.] = np.zeros(len(precision))
+        vectors[32.] = vector(finer_rows[row])
         results[row] = vectors, dict.fromkeys(boosts, 0.)
-    inputs = dict(points=[{}, {}], archive="bank", archive_sha256="abc",
-                  bank="broad", held=np.array([False, False]),
-                  likelihood="example", example="example", configuration="case")
-    record = tmp_path / "scan.txt"
+    inputs = dict(points=[{} for _ in range(count)], archive="bank",
+                  archive_sha256="abc", bank=bank,
+                  held=np.zeros(count, dtype=bool), likelihood="example",
+                  example="example", configuration="case")
     context = dict(record=str(record), recorded={}, threads=2, size=1,
                    production=1., camb_physics={}, space="real",
                    tolerance_line="zero exits")
-    monkeypatch.setenv("COCOA_TEST_RUN", str(tmp_path))
-    assert driver.summarize([(results, None, "A/B/A", {})], inputs, boosts,
-                            np.eye(1), ({"used": []}, {}, {}), context) == 0
+
+    def summarize():
+        return driver.summarize([(results, None, "A/B/A", {})], inputs, boosts,
+                                precision, ({"used": []}, {}, {}), context)
+
+    return summarize, record, run
+
+
+def test_broad_boost_excludes_unstable_row_and_publishes_warning(tmp_path, monkeypatch):
+    scores = {1.: [0.4, 0.4], 2.: [0.1, 0.4], 4.: [0.01, 0.01], 8.: [0.001, 0.001]}
+    summarize, record, run = _boost_summary(
+        tmp_path, monkeypatch, bank="broad", finer_rows=[0.01, 0.05], scores=scores)
+    assert summarize() == 0
     text = record.read_text()
     assert "# reference to finer: boost 16 against 32:" in text
     assert "# selected postprocessing setting: nonlimber_accuracyboost 2\n" in text
     assert "excluded broad reference rows (0-based): 1" in text
-    warning = json.loads((tmp_path / "broad_warnings/nonlimber_boost_broad.json").read_text())
+    warning = json.loads((run / "broad_warnings/nonlimber_boost_broad.json").read_text())
     assert warning["kind"] == "nonlimber_boost"
     assert warning["entries"] == [{"probe": "3x2pt", "reason": "reference_unstable",
                                    "row": 1, "delta_chi2": pytest.approx(0.05)}]
+
+
+@pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf, -0.1, "bad"])
+def test_post_choice_validates_every_eligible_candidate(bad):
+    scores = {1: np.array([0.01]), 2: np.array([bad])}
+    with pytest.raises(ValueError):
+        common.post_choice(scores, [1, 2], [0], limit=0.2)
+
+
+@pytest.mark.parametrize("stable", [[], [0]])
+def test_post_choice_rejects_empty_eligible(stable):
+    with pytest.raises(ValueError):
+        common.post_choice({}, [], stable, limit=0.2)
+
+
+@pytest.mark.parametrize("bank,finer,bad_row,bad_value,indefinite", [
+    ("broad", [0.01, 0.05], 1, np.nan, False),  # excluded row
+    ("broad", [0.05, 0.06], 0, np.nan, False),  # all rows excluded
+    ("broad", [0.01, 0.05], 1, np.inf, False),
+    ("broad", [0.01, 0.05], 1, -0.1, True),
+    ("broad", [0.05, 0.06], 0, -0.1, True),
+    ("focused", [0.01], 0, np.nan, False),
+    ("focused", [0.01], 0, np.inf, False),
+    ("focused", [0.01], 0, -0.1, True),
+])
+def test_boost_summary_rejects_invalid_candidate_even_if_row_excluded(
+    tmp_path, monkeypatch, bank, finer, bad_row, bad_value, indefinite,
+):
+    scores = {boost: [0.01] * len(finer) for boost in (1., 2., 4., 8.)}
+    scores[2.][bad_row] = bad_value
+    precision = np.diag([-1., 1.]) if indefinite else np.eye(1)
+    summarize, _, _ = _boost_summary(
+        tmp_path, monkeypatch, bank=bank, finer_rows=finer,
+        scores=scores, precision=precision)
+    with np.errstate(invalid="ignore"), pytest.raises(ValueError, match="candidate distances"):
+        summarize()
+
+
+def test_boost_summary_rejects_empty_candidate_columns(tmp_path, monkeypatch):
+    summarize, _, _ = _boost_summary(
+        tmp_path, monkeypatch, bank="broad", finer_rows=[])
+    with pytest.raises(ValueError, match="candidate distances"):
+        summarize()
+
+
+def test_invalid_finer_keeps_unconverged_reference_priority(tmp_path, monkeypatch):
+    scores = {boost: [0.01] for boost in (1., 2., 4., 8.)}
+    summarize, _, _ = _boost_summary(
+        tmp_path, monkeypatch, bank="broad", finer_rows=[0.01],
+        scores=scores, precision=-np.eye(1))
     with pytest.raises(RuntimeError, match="Unconverged reference"):
-        driver.summarize([(results, None, "A/B/A", {})], inputs, boosts,
-                         -np.eye(1), ({"used": []}, {}, {}), context)
+        summarize()
+
+
+@pytest.mark.parametrize("exclude_last", [False, True])
+def test_broad_fallback_warns_only_for_stable_failing_rows_and_parses(
+    tmp_path, monkeypatch, exclude_last,
+):
+    from shared_test_units import readme_tables_dv, w0wa_scoring
+
+    finer = [0.01, 0.01, 0.01] + ([0.05] if exclude_last else [])
+    scores = {
+        1.: [0.4, 0.6, 0.4],
+        2.: [0.25, 0.1, 0.3],
+        4.: [0.3, 0.3, 0.3],
+        8.: [0.35, 0.35, 0.35],
+    }
+    if exclude_last:
+        for boost in scores:
+            scores[boost].append(0.8)
+    summarize, record, run = _boost_summary(
+        tmp_path, monkeypatch, bank="broad", finer_rows=finer, scores=scores)
+    assert summarize() == 0
+    lines = record.read_text().splitlines()
+    warnings = [line for line in lines if line.startswith("# WARNING: ")]
+    assert len(warnings) == 1
+    assert "selected nonlimber_accuracyboost 2" in warnings[0].lower()
+    assert "0: 0.25" in warnings[0] and "2: 0.3" in warnings[0]
+    assert "1:" not in warnings[0] and "3:" not in warnings[0]
+    assert readme_tables_dv.selected_settings(
+        lines, "selected postprocessing setting: ", record
+    ) == {"nonlimber_accuracyboost": "2"}
+    assert readme_tables_dv.finer_maximum(lines, record) == pytest.approx(max(finer))
+    assert w0wa_scoring.W0waAccuracyDriver.selected_post_line(
+        None, record) == {"nonlimber_accuracyboost": "2"}
+    warning_file = run / "broad_warnings/nonlimber_boost_broad.json"
+    if exclude_last:
+        assert json.loads(warning_file.read_text())["entries"][0]["row"] == 3
+    else:
+        assert not warning_file.exists()
 
 
 @pytest.mark.parametrize("step,kind,probe,row,last", [

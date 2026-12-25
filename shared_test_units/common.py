@@ -162,8 +162,14 @@ def post_choice(scores, eligible, stable, *, limit=CHI2_TOLERANCE):
     """Use the first focused pass if there is no usable broad measurement."""
     import numpy as np
 
+    if not eligible:
+        raise ValueError("No eligible postprocessing candidate")
     if not stable:
         return eligible[0]
+    for key in eligible:
+        values = np.asarray([scores[key][i] for i in stable])
+        if values.dtype.kind not in "iuf" or not np.all(np.isfinite(values) & (values >= 0)):
+            raise ValueError(f"Invalid broad candidate distances for {key}")
     for key in eligible:
         if all(scores[key][i] < limit for i in stable):
             return key
@@ -172,7 +178,7 @@ def post_choice(scores, eligible, stable, *, limit=CHI2_TOLERANCE):
 
 def write_broad_warning(run, step, kind, entries):
     """Replace this step's warning atomically. A successful retry clears it."""
-    if run is None:
+    if not run:
         return
     if not step or Path(step).name != step or step in (".", ".."):
         raise ValueError(f"Invalid broad-warning step {step!r}")
