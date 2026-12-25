@@ -1179,9 +1179,9 @@ computes the derivative steps and the Fisher matrix of the point draw:
 one column per setting. The project's CAMB settings, when it sets any,
 replace those of the example.
 
-| Engine | `lmax_nonlimber` | `nonlimber_lowrank_lmax` | `nonlimber_tolerance_gg` | `nonlimber_tolerance_gs` | `accuracyboost` | `integration_accuracy` | CAMB settings |
-| --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| FKEM | study cap | study cap | `0` | `0` | `2` | project's value | project's values, if any |
+| Engine | `lmax_nonlimber` | `nonlimber_lowrank_lmax` | `nonlimber_tolerance_gg` | `nonlimber_tolerance_gs` | `nonlimber_tolerance_ss` | `accuracyboost` | `integration_accuracy` | CAMB settings |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| FKEM | study cap | study cap | `0` | `0` | `0` | `2` | project's value | project's values, if any |
 
 <!-- results: bias_study_comparison -->
 **Table 5.** The comparison stage of the quadratic-bias study: one row
@@ -1245,9 +1245,9 @@ lensing leaves out `adopt_limber_gs`; one with clusters also sets
 `cluster_adopt_limber_cc` and `cluster_adopt_limber_cg` as
 `adopt_limber_gg`.
 
-| `lmax_nonlimber` | `nonlimber_lowrank_lmax` | `nonlimber_tolerance_gg` | `nonlimber_tolerance_gs` | `adopt_limber_gg` | `adopt_limber_gs` |
-| --- | :---: | :---: | :---: | :---: | :---: |
-| `200` | `200` | `0` | `0` | `0` | `0` |
+| `lmax_nonlimber` | `nonlimber_lowrank_lmax` | `nonlimber_tolerance_gg` | `nonlimber_tolerance_gs` | `nonlimber_tolerance_ss` | `adopt_limber_gg` | `adopt_limber_gs` |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `200` | `200` | `0` | `0` | `0` | `0` | `0` |
 
 <!-- results: endpoint_sequence -->
 **Table 8.** The endpoint sequence: one row per step, in order, with

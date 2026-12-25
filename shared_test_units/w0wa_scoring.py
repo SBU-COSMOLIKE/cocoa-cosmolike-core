@@ -2124,7 +2124,7 @@ class W0waAccuracyDriver(W0waAccuracyCore):
         lines = [
             f'# {self.PROJECT.name} w0wa CosmoLike postprocessing scan, {record["probe"]}: the '
             'native integration grid, single-control rungs, the grid combined with '
-            'the raised controls and, for 3x2pt, the non-Limber caps alone and combined, '
+            'the raised controls, and the non-Limber caps alone and combined, '
             f'at the {len(record["points"])} broad w0wa points, scored against the '
             'reference',
             f'# reference: {changed(record["reference_controls"])}; every other control '
@@ -2163,7 +2163,7 @@ class W0waAccuracyDriver(W0waAccuracyCore):
         lines += [
             '# selection order: the grid rows with the fewest galaxy-rule then shear-rule '
             'Gauss-Legendre nodes first, then the rungs, then the combined rows in the '
-            'grid order, then (3x2pt) the non-Limber caps in ascending order, then '
+            'grid order, then the non-Limber caps in ascending order, then '
             'the non-Limber combined rows cap by cap in the grid order: '
             + ' | '.join(labels[row] for row in record['order']),
             f'# MCMC floor, the integration controls of the w0wa example (level as absolute '
@@ -2181,8 +2181,9 @@ class W0waAccuracyDriver(W0waAccuracyCore):
             '# time_s = mean CosmoLike time per evaluation over the broad points '
             f'({record["omp_threads"]} OpenMP threads; MPI ranks share the machine); '
             'for information only, the rule never reads it',
-            '# for 3x2pt the grid, rung and combined rows keep the MCMC non-Limber cap '
-            'and early exits; the non-Limber rows set the cap with both early exits off',
+            '# the grid, rung and combined rows keep the MCMC non-Limber cap, early '
+            'exits and adopt_limber_ss; the non-Limber rows set the cap with every '
+            'early exit off and FKEM cosmic shear (adopt_limber_ss 0)',
             '# grid rows: the integration setting on the MCMC setting',
             '# ' + ' '.join(keys) + ' max_delta_chi2 median_delta_chi2 '
             f'points_ge_{limit} time_s eligible passes selected',
@@ -2200,12 +2201,14 @@ class W0waAccuracyDriver(W0waAccuracyCore):
                           f'the last is all three: {three}'),
                 ('combined', f'# combined rows: all three ({three}) with each grid '
                              'setting, in the grid row order'),
-                ('nonlimber', '# non-Limber rows: one cap with both early exits off on '
-                              'the MCMC setting, caps ascending'),
+                ('nonlimber', '# non-Limber rows: one cap with every early exit off and '
+                              'FKEM cosmic shear on the MCMC setting, caps ascending'),
                 ('nonlimber_combined', f'# non-Limber combined rows: all three ({three}) '
-                                       '+ one cap with both early exits off, with each '
-                                       'grid setting; caps ascending, grid row order')]:
-            # an empty group (shear has no non-Limber rows) gets no table
+                                       '+ one cap with every early exit off and FKEM '
+                                       'cosmic shear, with each grid setting; caps '
+                                       'ascending, grid row order')]:
+            # an empty group gets no table: the non-Limber groups are empty when
+            # every cap of POST_NONLIMBER_CAPS lies below the MCMC cap
             if not record[block]:
                 continue
             lines += [title,

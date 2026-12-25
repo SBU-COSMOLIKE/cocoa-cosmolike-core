@@ -1130,34 +1130,52 @@ def select(
     """Choose the MCMC setting and the postprocessing setting of one probe.
 
     Each list in scores holds Delta chi^2 against the finer prediction: 25
-    focused points first, then 25 broad points.
+    focused points first (rows 0 to 24), then 25 broad points (rows 25 to
+    49).
+
+    A broad row counts only when its reference is stable. run_case passes
+    excluded_broad: the broad rows where the reference and the finer
+    prediction differ by Delta chi^2 >= LIMIT (0.2), as
+    _check_reference_stability finds them. The stable broad rows are the
+    other rows from 25 to 49 (stable_broad_rows in common.py). Every focused
+    row always counts: an unstable reference at a focused row stops the step
+    before select runs.
 
       1. base = the first setting, in ladder order, below 0.2 at every focused
          point.
       2. selected = the last later setting that also passes, lowers the focused
-         or the broad median by at least 0.1, and is cheap: it adds less than
-         10% or less than 0.01 s to the CosmoLike time and to the CAMB time of
-         base. If there is none, selected = base.
-      3. post = the first post_ setting, from selected upwards, below 0.2 at
-         every focused and every broad point. If none passes every broad point,
-         post is the one with the smallest broad median among those that pass
-         every focused point.
+         median or the median over the stable broad rows by at least 0.1, and
+         is cheap: it adds less than 10% or less than 0.01 s to the CosmoLike
+         time and to the CAMB time of base. If there is none, selected = base.
+         With no stable broad row, only the focused median counts.
+      3. post = common.post_choice over the post_ settings, from selected
+         upwards, that pass every focused point: the first below 0.2 at every
+         stable broad row. If none passes, it is the one with the smallest
+         median over the stable broad rows (ties: the earlier setting). With
+         no stable broad row, it is the first of them.
 
     Arguments:
-      scores = {setting: list of 50 Delta chi^2}, with the post_ trials.
-      times  = {setting: array [n,2]} of CosmoLike and CAMB seconds; no post_
-               trials.
+      scores         = {setting: list of 50 Delta chi^2}, with the post_
+                       trials.
+      times          = {setting: array [n,2]} of CosmoLike and CAMB seconds;
+                       no post_ trials.
+      excluded_broad = row numbers, from 25 to 49, of the broad points without
+                       a stable reference; () keeps every broad row.
 
     Returns:
       (base, selected, post), three setting names.
 
     Raises:
-      ValueError for missing or nonfinite scores, or when no MCMC setting or no
-      post_ setting passes every focused point.
+      ValueError for missing or nonfinite scores, when no MCMC setting or no
+      post_ setting passes every focused point, or (from stable_broad_rows)
+      when an entry of excluded_broad is not an integer from 25 to 49.
     """
 
-    # The focused bank sets the pass condition for the ordinary MCMC base.
+    # stable = the broad rows 25 to 49 not in excluded_broad, in increasing
+    # order; only these enter the broad median of step 2 and the broad test
+    # of step 3. The focused rows 0 to 24 always count.
     stable = stable_broad_rows(excluded_broad)
+    # The focused bank sets the pass condition for the ordinary MCMC base.
     scores = {key: _checked_scores(key, values) for key, values in scores.items()}
     passing = []
     for name, values in scores.items():
