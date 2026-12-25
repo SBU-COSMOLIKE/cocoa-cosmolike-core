@@ -23,7 +23,11 @@ common:
   N-models and focused samples, written out or seeded so every run of
   every project evaluates the same cosmologies;
 - report printers: the report_* functions print one short, uniform
-  block per check so project logs read alike.
+  block per check so project logs read alike;
+- broad-sample selection: stable_broad_rows, post_choice and
+  write_broad_warning, the one postprocessing rule of the survey scans
+  (survey_driver.py, survey_points_and_blocks.py), the radial-grid scan
+  (BoostScan in nonlimber_scans.py) and the w0wa scans (w0wa_scoring.py).
 
 A chi2 here is always the Gaussian statistic of a survey data vector
 against its covariance; a prediction distance between two settings uses
@@ -140,15 +144,57 @@ TIMING_OMP_THREADS = str(min(5, _USABLE_CORES))
 # Their delta chi2 is the squared prediction distance e^T C^-1 e. Reports
 # retain enough decimals to show changes below the bound.
 CHI2_TOLERANCE = 0.2
-# A cutoff error proportional to 1/m gives nine times the squared shift
-# at m=8 vs 32 as at m=16 vs 32. Keep the latter below 0.2/9.
+# The cutoff of the reference check at the broad points of BoostScan
+# (nonlimber_scans.py) and of the w0wa CosmoLike postprocessing scan
+# (w0wa_scoring.py). At each point the reference is compared with a finer
+# reference. A finite distance at or above this cutoff leaves the point
+# out of the broad selection and saves it as a warning. A NaN, infinite or
+# negative distance stays an error. The survey scans (survey_driver.py)
+# keep their cutoff at CHI2_TOLERANCE.
+#
+# Why 0.02. Let m be the radial-grid multiplier: accuracyboost x
+# nonlimber_accuracyboost rounded up to a power of two (set_nl_nchi).
+# Take the largest candidate at m = 8, the reference at m = 16 and the
+# finer reference at m = 32. When the grid error falls as 1/m, as it does
+# at a step edge of a radial kernel, the squared shift from m = 8 to
+# m = 32 is ((1/8 - 1/32) / (1/16 - 1/32))^2 = 9 times the squared shift
+# from m = 16 to m = 32. A reference-to-finer distance below 0.2/9 = 0.022
+# then keeps the m = 8 candidate within 0.2 of the finer grid. The cutoff
+# rounds 0.022 down to 0.02.
 BROAD_STABILITY_LIMIT = 0.02
 
 
 def stable_broad_rows(excluded=(), *, start=25, stop=50):
-    """Only broad samples with unreliable references may be omitted."""
+    """Return the broad rows that count in the postprocessing choice.
+
+    Only a broad row whose reference is unreliable may be left out: there
+    the reference and the finer reference differ by at least the caller's
+    cutoff (CHI2_TOLERANCE in survey_driver.py, BROAD_STABILITY_LIMIT in
+    BoostScan and in the w0wa CosmoLike postprocessing scan). A candidate
+    that fails at a row is never a reason to leave the row out.
+
+    The default range, rows 25 to 49, is the broad half of the 50 rows of
+    a survey bank (rows 0 to 24 are the focused points). BoostScan passes
+    start = 0 and stop = the number of points of its broad bank (50), and
+    w0wa_scoring.py passes start = 0 and stop = the number of broad w0wa
+    points (25).
+
+    Arguments:
+      excluded = row numbers to leave out, Python or numpy integers.
+      start    = the first broad row.
+      stop     = one past the last broad row.
+
+    Returns:
+      list of the rows start, ..., stop - 1 that are not in excluded, in
+      increasing order. It is empty when every row is excluded.
+
+    Raises:
+      ValueError when an entry of excluded is a bool, is not an integer or
+      lies outside start to stop - 1.
+    """
     import numpy as np
 
+    # isinstance(True, int) is true in Python, so bools are refused first
     indices = set()
     for i in excluded:
         if (isinstance(i, (bool, np.bool_)) or not isinstance(i, (int, np.integer))
@@ -159,13 +205,47 @@ def stable_broad_rows(excluded=(), *, start=25, stop=50):
 
 
 def post_choice(scores, eligible, stable, *, limit=CHI2_TOLERANCE):
-    """Use the first focused pass if there is no usable broad measurement."""
+    """Choose the postprocessing setting from the distances at the broad rows.
+
+    The broad rows cover the whole prior, so no setting of the list may
+    pass at all of them. The rule therefore has three cases:
+
+    - stable is empty (every broad row was left out): the first eligible
+      key; the caller's reference warnings show why;
+    - else the first eligible key below limit at every stable row;
+    - else the eligible key with the smallest median over the stable rows.
+      On a tie the earlier key wins: min keeps the first of equal values.
+
+    Only distances enter, never times. The caller filters and orders
+    eligible: survey_driver.select and run_native_post
+    (survey_points_and_blocks.py) pass the trials that pass every focused
+    point, BoostScan the candidates at or above the MCMC boost,
+    W0waAccuracyDriver.postprocessing the ladder from the MCMC setting up,
+    and cosmolike_post_choice the eligible rows in its walk order.
+
+    Arguments:
+      scores   = {key: distances} or a 2-D array; scores[key][row] is the
+                 delta chi2 of key at broad row row.
+      eligible = nonempty list of keys, in the order of the walk.
+      stable   = the rows that count (stable_broad_rows).
+      limit    = the pass threshold, CHI2_TOLERANCE (0.2) by default.
+
+    Returns:
+      one key of eligible.
+
+    Raises:
+      ValueError when eligible is empty, or when a distance of an eligible
+      key at a stable row is not a finite nonnegative number (checked only
+      when stable is not empty).
+    """
     import numpy as np
 
     if not eligible:
         raise ValueError("No eligible postprocessing candidate")
     if not stable:
         return eligible[0]
+    # every eligible key is checked at every stable row before the walk, so
+    # a NaN can never pass a comparison or enter a median
     for key in eligible:
         values = np.asarray([scores[key][i] for i in stable])
         if values.dtype.kind not in "iuf" or not np.all(np.isfinite(values) & (values >= 0)):
@@ -173,11 +253,37 @@ def post_choice(scores, eligible, stable, *, limit=CHI2_TOLERANCE):
     for key in eligible:
         if all(scores[key][i] < limit for i in stable):
             return key
+    # the median over the stable rows only; min returns the first key with
+    # the smallest value, which is the earlier key on a tie
     return min(eligible, key=lambda key: np.median([scores[key][i] for i in stable]))
 
 
 def write_broad_warning(run, step, kind, entries):
-    """Replace this step's warning atomically. A successful retry clears it."""
+    """Replace one step's broad-warning file, or remove it when entries is empty.
+
+    The file run/broad_warnings/<step>.json holds {"step", "kind",
+    "entries"}. publication_guard.py validates it, and refuses to publish
+    the run until --accept-failed names the step. The text goes to a
+    temporary file in the same folder, is flushed to disk and is then
+    renamed over the old file, so a reader never sees half a file. A rerun
+    of the step that leaves no row out removes the file.
+
+    Arguments:
+      run     = the run folder (COCOA_TEST_RUN), or None or an empty string
+                outside a test run: then nothing is written or removed.
+      step    = the step name of progress.txt, a plain file name.
+      kind    = the kind publication_guard._warning_kind gives for step.
+      entries = list of {"probe", "reason", "row", "delta_chi2"} dicts,
+                optionally with "control"; delta_chi2 finite.
+
+    Raises:
+      ValueError when step is empty, "." or "..", or holds a folder, when
+      the folder or the file is a link or the file is not a regular file,
+      and (from json) when a delta_chi2 is NaN or infinite.
+
+    Side effects:
+      creates run/broad_warnings/ when entries is not empty.
+    """
     if not run:
         return
     if not step or Path(step).name != step or step in (".", ".."):
