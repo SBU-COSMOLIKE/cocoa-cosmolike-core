@@ -673,16 +673,16 @@ def table_native_w0wa(
     elif shear_pick["base"] == combo_pick["base"] and shear_pick["cap"] is None:
         selected_label = (f"Selected: {shear_pick['base']}; for 3×2pt also "
                           f"`lmax_nonlimber` at {setting_text(combo_pick['cap'])} "
-                          f"with both early exits off")
+                          f"with every early exit off")
     else:
         shear_cap_text = ""
         if shear_pick["cap"] is not None:
             shear_cap_text = (f", `lmax_nonlimber` at {setting_text(shear_pick['cap'])} "
-                              f"with both early exits off")
+                              f"with every early exit off")
         cap_text = ""
         if combo_pick["cap"] is not None:
             cap_text = (f", `lmax_nonlimber` at {setting_text(combo_pick['cap'])} "
-                        f"with both early exits off")
+                        f"with every early exit off")
         selected_label = (f"Selected: cosmic shear {shear_pick['base']}{shear_cap_text}; "
                           f"3×2pt {combo_pick['base']}{cap_text}")
 
@@ -1142,8 +1142,8 @@ def table_cosmolike_postprocessing(records):
         description = selected["base"]
         if selected["cap"] is not None:
             description += (f", `lmax_nonlimber` at "
-                            f"{setting_text(selected['cap'])} with both early "
-                            "exits off")
+                            f"{setting_text(selected['cap'])} with every early "
+                            "exit off")
         stability = field(scan, "reference_stability", path)
         scores = []
         for row in (mcmc_row, selected_row):
