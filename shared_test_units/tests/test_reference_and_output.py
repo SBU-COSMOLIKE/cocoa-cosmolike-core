@@ -1565,6 +1565,23 @@ def test_optical_replay_refuses_a_linked_module(tmp_path, source):
         )
 
 
+@pytest.mark.parametrize("suffix", [".md", ".Md", ".MD", ".c", ".cpp", ".h"])
+def test_w0wa_identity_ignores_only_markdown(suffix):
+    """Adding, changing or removing a guide leaves the original file map intact."""
+    class Survey(W0waAccuracyCore):
+        COMPUTATION_ROOTS = ("external_modules/code/",)
+        THREE_POINT_ROOT = "external_modules/code/cosmolike_core/cosmolike/3pcf/"
+
+    path = Survey.COMPUTATION_ROOTS[0] + "example" + suffix
+    record = {"files": {path: "old"}, "prior_physics_sha256": "model",
+              "candidates": "base", "finer": "fine"}
+    identity = Survey().computation_identity
+    expected = identity(record)
+    for files in ({path: "changed"}, {path: "old", path + ".extra" + suffix: "added"}, {}):
+        assert (identity(dict(record, files=files)) == expected) == (suffix.lower() == ".md")
+    assert record["files"] == {path: "old"}
+
+
 @pytest.mark.parametrize("module", ["cluster", "cmb"])
 def test_w0wa_sources_are_build_specific(module):
     """A module edit invalidates only builds that can use those kernels."""

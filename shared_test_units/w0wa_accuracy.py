@@ -830,6 +830,9 @@ class W0waAccuracyCore:
                 self.THREE_POINT_ROOT
             ):
                 continue
+            # Retain guide hashes in the receipt, but ignore them for this comparison.
+            if path.lower().endswith('.md'):
+                continue
             # Keep the full record. Only the comparison omits the separate
             # cluster kernels when the project's interface does not use them.
             if self.CLUSTER_FREE_BUILD:
