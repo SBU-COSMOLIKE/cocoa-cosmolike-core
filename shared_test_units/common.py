@@ -140,6 +140,60 @@ TIMING_OMP_THREADS = str(min(5, _USABLE_CORES))
 # Their delta chi2 is the squared prediction distance e^T C^-1 e. Reports
 # retain enough decimals to show changes below the bound.
 CHI2_TOLERANCE = 0.2
+# A cutoff error proportional to 1/m gives nine times the squared shift
+# at m=8 vs 32 as at m=16 vs 32. Keep the latter below 0.2/9.
+BROAD_STABILITY_LIMIT = 0.02
+
+
+def stable_broad_rows(excluded=(), *, start=25, stop=50):
+    """Only broad samples with unreliable references may be omitted."""
+    import numpy as np
+
+    indices = set()
+    for i in excluded:
+        if (isinstance(i, (bool, np.bool_)) or not isinstance(i, (int, np.integer))
+                or not start <= i < stop):
+            raise ValueError(f"Invalid excluded broad row {i!r}")
+        indices.add(int(i))
+    return [i for i in range(start, stop) if i not in indices]
+
+
+def post_choice(scores, eligible, stable, *, limit=CHI2_TOLERANCE):
+    """Use the first focused pass if there is no usable broad measurement."""
+    import numpy as np
+
+    if not stable:
+        return eligible[0]
+    for key in eligible:
+        if all(scores[key][i] < limit for i in stable):
+            return key
+    return min(eligible, key=lambda key: np.median([scores[key][i] for i in stable]))
+
+
+def write_broad_warning(run, step, kind, entries):
+    """Replace this step's warning atomically. A successful retry clears it."""
+    if run is None:
+        return
+    if not step or Path(step).name != step or step in (".", ".."):
+        raise ValueError(f"Invalid broad-warning step {step!r}")
+    folder = Path(run) / "broad_warnings"
+    path = folder / f"{step}.json"
+    if folder.is_symlink() or path.is_symlink() or (path.exists() and not path.is_file()):
+        raise ValueError(f"Invalid broad-warning path {path}")
+    if not entries:
+        path.unlink(missing_ok=True)
+        return
+    import json
+
+    text = json.dumps({"step": step, "kind": kind, "entries": entries},
+                      indent=2, allow_nan=False)
+    folder.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", dir=folder, delete=False) as handle:
+        handle.write(text + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(handle.name, path)
+
 
 # The CAMB accuracy ladders raise lAccuracyBoost separately from
 # AccuracyBoost. lAccuracyBoost sets how many multipoles CAMB keeps in the

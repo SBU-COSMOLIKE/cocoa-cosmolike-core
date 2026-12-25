@@ -23,6 +23,9 @@ import sys
 import traceback
 import numpy as np
 from shared_test_units import nonlimber_checks as scan_helpers
+from shared_test_units.common import (
+    BROAD_STABILITY_LIMIT, post_choice, stable_broad_rows, write_broad_warning,
+)
 from shared_test_units.nonlimber_checks import (
     apply_setting,
     eligible_positions,
@@ -3145,6 +3148,9 @@ class BoostScan:
         project_name,  # name printed in the record
         source_file,  # path of the project wrapper
         module_doc,  # project wrapper's help text
+        candidates=CANDIDATES,
+        reference=REFERENCE,
+        finer=FINER,
     ):
         """Bind the radial-grid scan to one project's inputs.
 
@@ -3158,6 +3164,9 @@ class BoostScan:
         self.project_name = project_name
         self.source_file = source_file
         self.module_doc = module_doc
+        self.candidates = candidates
+        self.reference = reference
+        self.finer = finer
 
     @staticmethod
     def zero_exits(ci, production_tolerances):
@@ -3222,26 +3231,26 @@ class BoostScan:
         """
 
         # A/B/A catches a retained grid after the boost changes and returns.
-        first = self.vector_at(ci=ci, read_vector=read_vector, boost=CANDIDATES[0])
-        other = self.vector_at(ci=ci, read_vector=read_vector, boost=REFERENCE)
-        again = self.vector_at(ci=ci, read_vector=read_vector, boost=CANDIDATES[0])
+        first = self.vector_at(ci=ci, read_vector=read_vector, boost=self.candidates[0])
+        other = self.vector_at(ci=ci, read_vector=read_vector, boost=self.reference)
+        again = self.vector_at(ci=ci, read_vector=read_vector, boost=self.candidates[0])
 
         # The first and last boost-one vectors must match bit for bit.
         if np.array_equal(first, other):
             raise AssertionError(
-                f"boost {REFERENCE:g} gave the boost-{CANDIDATES[0]:g} vector bit "
+                f"boost {self.reference:g} gave the boost-{self.candidates[0]:g} vector bit "
                 "for bit: init_nonlimber_accuracy_boost did not rebuild the tables",
             )
         if not np.array_equal(first, again):
             largest = float(np.max(np.abs(first - again)))
             raise AssertionError(
-                f"A/B/A: boost {CANDIDATES[0]:g} after {REFERENCE:g} differs from "
-                f"the first boost-{CANDIDATES[0]:g} vector by up to {largest:.3e}: "
+                f"A/B/A: boost {self.candidates[0]:g} after {self.reference:g} differs from "
+                f"the first boost-{self.candidates[0]:g} vector by up to {largest:.3e}: "
                 "a cached table keeps the old grid, so the scan is not valid",
             )
-        return (f"A/B/A at the first point: boosts {CANDIDATES[0]:g}, {REFERENCE:g}, "
-                f"{CANDIDATES[0]:g}: the two boost-{CANDIDATES[0]:g} vectors are "
-                f"identical bit for bit; boost {REFERENCE:g} differs from them")
+        return (f"A/B/A at the first point: boosts {self.candidates[0]:g}, {self.reference:g}, "
+                f"{self.candidates[0]:g}: the two boost-{self.candidates[0]:g} vectors are "
+                f"identical bit for bit; boost {self.reference:g} differs from them")
 
 
     def _scan_point_impl(self,
@@ -3356,7 +3365,7 @@ class BoostScan:
                         deltas.
           lower_bound = float, the smallest candidate allowed.
         """
-        for candidate in CANDIDATES:
+        for candidate in self.candidates:
             if candidate < lower_bound:
                 continue
             column = deltas[:, boosts.index(candidate)]
@@ -3436,7 +3445,7 @@ class BoostScan:
                 chosen = float(choices[0])
             except ValueError:
                 chosen = None
-            if chosen in CANDIDATES:
+            if chosen in self.candidates:
                 return chosen, f"the MCMC setting of {BOOST_RECORD_NAMES['focused']}"
         raise ValueError(f"{path} has focused choices {choices!r}. Expected one "
                          "recognized MCMC boost. Repeat the focused scan.")
@@ -3445,7 +3454,7 @@ class BoostScan:
     def reference_key(self,
         store,  # the reference-store context
         inputs,  # the return value of scan.load_scan_inputs
-        boost,  # REFERENCE or FINER
+        boost,  # reference or finer boost
     ):
         """Return the store key of one reference value.
 
@@ -3456,7 +3465,7 @@ class BoostScan:
         Arguments:
           store  = the reference-store context of reference_store.open_store.
           inputs = the return value of scan.load_scan_inputs.
-          boost  = REFERENCE or FINER.
+          boost  = reference or finer boost.
 
         Returns:
           the store key of reference_store.reference_key (a dict; its
@@ -3539,9 +3548,9 @@ class BoostScan:
             boost = boosts[position]
             column = deltas[:, position]
             role = "candidate"
-            if REFERENCE == boost:
+            if self.reference == boost:
                 role = "reference"
-            if FINER == boost:
+            if self.finer == boost:
                 role = "finer reference, stability check"
 
             # Each point group contributes a separate max, median, and failure count.
@@ -3643,7 +3652,7 @@ class BoostScan:
         for index in range(len(points)):
             vectors, times = results[index]
             for position in range(len(boosts)):
-                difference = vectors[boosts[position]] - vectors[REFERENCE]
+                difference = vectors[boosts[position]] - vectors[self.reference]
                 # @ is the matrix product: d^T C^-1 d, one number
                 deltas[index, position] = float(difference @ precision @ difference)
                 seconds[index, position] = times[boosts[position]]
@@ -3664,7 +3673,7 @@ class BoostScan:
                 )
         # Step 3: the selection (it reads only delta chi2).
         label = "MCMC"
-        lower_bound = CANDIDATES[0]
+        lower_bound = self.candidates[0]
         bound_source = "the smallest candidate"
         if "broad" == bank:
             label = "postprocessing"
@@ -3673,15 +3682,28 @@ class BoostScan:
                 example_value=context["production"],
             )
         stable = True
-        if FINER in boosts:
-            column = deltas[:, boosts.index(FINER)]
-            stable = np.all(np.isfinite(column) & (column >= 0)
-                            & (column < self.scan.DELTA_CHI2_LIMIT))
+        excluded = []
+        if self.finer in boosts:
+            column = deltas[:, boosts.index(self.finer)]
+            stable = bool(np.all(np.isfinite(column) & (column >= 0)))
+            if bank == "focused":
+                stable = stable and bool(np.all(column < self.scan.DELTA_CHI2_LIMIT))
+            elif stable:
+                excluded = [i for i, value in enumerate(column)
+                            if value >= BROAD_STABILITY_LIMIT]
         selected = None
         if stable:
-            selected = self.select_boost(
-                deltas=deltas, boosts=boosts, lower_bound=lower_bound,
-            )
+            if bank == "broad":
+                eligible = [c for c in self.candidates if c >= lower_bound]
+                if eligible:
+                    scores = {c: deltas[:, boosts.index(c)] for c in eligible}
+                    rows = stable_broad_rows(excluded, start=0, stop=len(points))
+                    selected = post_choice(scores, eligible, rows,
+                                           limit=self.scan.DELTA_CHI2_LIMIT)
+            else:
+                selected = self.select_boost(
+                    deltas=deltas, boosts=boosts, lower_bound=lower_bound,
+                )
         status = 0
         selected_text = "none (no candidate passes at every point)"
         if selected is not None:
@@ -3696,11 +3718,11 @@ class BoostScan:
         for key in context["recorded"]:
             likelihood_text.append(f"{key} {context['recorded'][key]}")
         candidate_text = []
-        for candidate in CANDIDATES:
+        for candidate in self.candidates:
             candidate_text.append(f"{candidate:g}")
         n_held = int(np.sum(inputs["held"]))
         finer_text = "evaluated at every point"
-        if FINER not in boosts:
+        if self.finer not in boosts:
             finer_text = "not evaluated on this sample"
         header = [
             f"nonlimber_accuracyboost scan: {self.project_name} {inputs['example']} "
@@ -3718,8 +3740,8 @@ class BoostScan:
             "padding that scales with it (cosmolike set_nl_nchi)",
             f"threads: {context['threads']} OpenMP per process, "
             f"{context['size']} process(es)",
-            f"reference: nonlimber_accuracyboost {REFERENCE:g}; finer reference "
-            f"{FINER:g}, {finer_text}",
+            f"reference: nonlimber_accuracyboost {self.reference:g}; finer reference "
+            f"{self.finer:g}, {finer_text}",
             "delta chi2 = (d - d_ref)^T C^-1 (d - d_ref), C^-1 the masked inverse "
             f"covariance; '>= 0.2' counts the points at or above {self.scan.DELTA_CHI2_LIMIT}",
             "time: one cosmolike data-vector computation after the table refresh, "
@@ -3731,12 +3753,21 @@ class BoostScan:
             f"({bound_source}) with delta chi2 < {self.scan.DELTA_CHI2_LIMIT} at every one "
             f"of the {len(points)} points; none passing selects nothing",
         ]
-        if FINER in boosts:
-            column = deltas[:, boosts.index(FINER)]
-            footer.append(f"reference to finer: boost {REFERENCE:g} against {FINER:g}: "
+        if bank == "broad":
+            footer[0] = (f"rule: first eligible candidate passing every stable broad row "
+                         f"at delta chi2 < {self.scan.DELTA_CHI2_LIMIT:g}; otherwise "
+                         "smallest median distance on stable rows; if none remain, "
+                         "the first eligible candidate")
+            footer.append("excluded broad reference rows (0-based): "
+                          + (", ".join(map(str, excluded)) if excluded else "none"))
+        if self.finer in boosts:
+            column = deltas[:, boosts.index(self.finer)]
+            footer.append(f"reference to finer: boost {self.reference:g} against {self.finer:g}: "
                           f"maximum delta chi2 {column.max():.4g}, median "
-                          f"{np.median(column):.4g}; require 0 <= delta chi2 "
-                          f"< {self.scan.DELTA_CHI2_LIMIT:g}")
+                          f"{np.median(column):.4g}; "
+                          + (f"exclude rows >= {BROAD_STABILITY_LIMIT:g} after "
+                             "finite/nonnegative validation" if bank == "broad" else
+                             f"require 0 <= delta chi2 < {self.scan.DELTA_CHI2_LIMIT:g}"))
         if stable:
             footer.append(f"selected {label} setting: nonlimber_accuracyboost {selected_text}")
         else:
@@ -3755,6 +3786,11 @@ class BoostScan:
             footer=footer,
             record=context["record"],
         )
+        if bank == "broad" and stable:
+            entries = [{"probe": "3x2pt", "reason": "reference_unstable", "row": i,
+                        "delta_chi2": float(column[i])} for i in excluded]
+            write_broad_warning(os.environ.get("COCOA_TEST_RUN"),
+                                "nonlimber_boost_broad", "nonlimber_boost", entries)
         if not stable:
             raise RuntimeError(
                 f"Unconverged reference in {context['record']}. Refine the radial grid."
@@ -3771,7 +3807,7 @@ class BoostScan:
     ):
         """Run the A/B/A check and time one evaluation per boost at one point.
 
-        Every value, FINER included, is timed after one untimed pass, so the
+        Every value, the finer boost included, is timed after one untimed pass, so the
         times compare as in the scan. Nothing is written.
 
         Arguments:
@@ -3791,7 +3827,7 @@ class BoostScan:
             self.scan.evaluate_point(model=model, point=point)
             cobaya_seconds = time.perf_counter() - start
             print(self.check_leftover_state(ci=ci, read_vector=read_vector), flush=True)
-            every_boost = list(CANDIDATES) + [REFERENCE, FINER]
+            every_boost = list(self.candidates) + [self.reference, self.finer]
             for boost in every_boost:
                 self.vector_at(ci=ci, read_vector=read_vector, boost=boost)
             timing = {}
@@ -3801,9 +3837,9 @@ class BoostScan:
                 timing[boost] = time.perf_counter() - start
             print(f"first point: Cobaya evaluation (CAMB + likelihood) {cobaya_seconds:.2f} s")
             for boost in every_boost:
-                ratio = timing[boost] / timing[REFERENCE]
+                ratio = timing[boost] / timing[self.reference]
                 print(f"  boost {boost:g}: {1000.0 * timing[boost]:.1f} ms, "
-                      f"{ratio:.2f} x boost {REFERENCE:g}")
+                      f"{ratio:.2f} x boost {self.reference:g}")
             print("dry run: nothing written", flush=True)
         finally:
             ci.init_nonlimber_accuracy_boost(nonlimber_boost=production)
@@ -3886,9 +3922,9 @@ class BoostScan:
             configuration=inputs["configuration"],
         )
         points = inputs["points"]
-        boosts = list(CANDIDATES) + [REFERENCE]
+        boosts = list(self.candidates) + [self.reference]
         if args.bank in FINER_BANKS:
-            boosts.append(FINER)
+            boosts.append(self.finer)
 
         # Step 2: the stored references; rank 0 looks them up, every process
         # receives them.
@@ -3905,7 +3941,7 @@ class BoostScan:
                 producer=os.path.abspath(self.source_file),
                 recompute=args.recompute_references,
             )
-            for boost in (REFERENCE, FINER):
+            for boost in (self.reference, self.finer):
                 if boost not in boosts:
                     continue
                 keys[boost] = self.reference_key(store=store, inputs=inputs, boost=boost)
@@ -3957,7 +3993,7 @@ class BoostScan:
             tolerances = {}
             try:
                 with self.zero_exits(ci, production_tolerances):
-                    for boost in list(CANDIDATES) + [REFERENCE, FINER]:
+                    for boost in list(self.candidates) + [self.reference, self.finer]:
                         ci.init_nonlimber_accuracy_boost(nonlimber_boost=boost)
                         gg_tol, gs_tol = ci.get_nonlimber_tolerance()
                         row = (float(gg_tol), float(gs_tol))
@@ -3975,7 +4011,7 @@ class BoostScan:
                 )
             tolerance_line = (f"early-exit tolerances in use (gg, gs"
                               f"{', ss' if 'ss_tol' in production_tolerances else ''}) "
-                              f"{tolerances[REFERENCE]} at every boost, read back")
+                              f"{tolerances[self.reference]} at every boost, read back")
             print(f"plan: {args.bank} sample, {len(points)} points ({inputs['archive']}), "
                   f"{space} space, boosts {boosts}, {threads} OpenMP threads x "
                   f"{size} process(es); record {record}", flush=True)

@@ -3381,10 +3381,13 @@ def test_reference_drift_saved_before_selection(tmp_path, method, difference, ba
                                        tolerance_line="tolerance"),
         )
 
-    if difference == 0.10:
+    if difference == 0.10 or (method == "boost" and bank == "broad"
+                              and np.isfinite(difference)):
         assert run() == 0
         label = "MCMC" if bank == "focused" else "postprocessing"
         assert f"selected {label}" in record.read_text()
+        if method == "boost" and bank == "broad" and difference != 0.10:
+            assert "excluded broad reference rows (0-based): 1" in record.read_text()
     else:
         with pytest.raises(RuntimeError, match="Unconverged reference"):
             run()

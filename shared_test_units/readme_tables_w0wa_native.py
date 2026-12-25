@@ -490,18 +490,23 @@ def finer_label(
       ValueError when the finer reference differs from the reference in a
       control other than the integration keys, or between the probes.
     """
-    # Finer and reference differ only in integration, so one shared label is valid.
+    # Finer and reference may also differ in radial non-Limber refinement.
     texts = set()
     for probe in PROBES:
         scan = scans[probe]
         path = paths[probe]
         finer = raised_controls(scan=scan, name="finer_controls", path=path)
         reference = raised_controls(scan=scan, name="reference_controls", path=path)
+        finer_boost = finer.pop("nonlimber_accuracyboost", None)
+        reference_boost = reference.pop("nonlimber_accuracyboost", None)
         if finer != reference:
             raise ValueError(f"{path}: the finer reference raises {finer}, the "
                              f"reference {reference}; only the integration "
-                             "keys may differ")
-        texts.add(integration_text(field(scan, "finer_integration", path)))
+                             "keys and nonlimber_accuracyboost may differ")
+        label = integration_text(field(scan, "finer_integration", path))
+        if finer_boost != reference_boost:
+            label += f", nonlimber_accuracyboost {finer_boost:g}"
+        texts.add(label)
     if 1 != len(texts):
         raise ValueError(f"the probes have different finer references: {sorted(texts)}")
     return (f"Finer reference: integration {texts.pop()}, the other settings "
@@ -635,21 +640,23 @@ def table_native_w0wa(
 
     shear_pick = selected["shear"]
     combo_pick = selected["3x2pt"]
-    if shear_pick["cap"] is not None:
-        raise ValueError(f"{paths['shear']}: the cosmic-shear selection has a "
-                         f"non-Limber cap")
-    if shear_pick["base"] == combo_pick["base"] and combo_pick["cap"] is None:
+    if (shear_pick["base"] == combo_pick["base"]
+            and shear_pick["cap"] is None and combo_pick["cap"] is None):
         selected_label = f"Selected: {shear_pick['base']}"
-    elif shear_pick["base"] == combo_pick["base"]:
+    elif shear_pick["base"] == combo_pick["base"] and shear_pick["cap"] is None:
         selected_label = (f"Selected: {shear_pick['base']}; for 3×2pt also "
                           f"`lmax_nonlimber` at {setting_text(combo_pick['cap'])} "
                           f"with both early exits off")
     else:
+        shear_cap_text = ""
+        if shear_pick["cap"] is not None:
+            shear_cap_text = (f", `lmax_nonlimber` at {setting_text(shear_pick['cap'])} "
+                              f"with both early exits off")
         cap_text = ""
         if combo_pick["cap"] is not None:
             cap_text = (f", `lmax_nonlimber` at {setting_text(combo_pick['cap'])} "
                         f"with both early exits off")
-        selected_label = (f"Selected: cosmic shear {shear_pick['base']}; "
+        selected_label = (f"Selected: cosmic shear {shear_pick['base']}{shear_cap_text}; "
                           f"3×2pt {combo_pick['base']}{cap_text}")
 
     # Step 7: the cells, largest delta chi2 (points at or above the limit)

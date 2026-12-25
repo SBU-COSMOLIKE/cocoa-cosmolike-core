@@ -59,6 +59,9 @@ from .common import (
     FOCUSED_INNER,
     FOCUSED_SHELL,
     CHI2_TOLERANCE,
+    post_choice,
+    stable_broad_rows,
+    write_broad_warning,
 )
 from .projection_suites import _check_native_threads, _masked_vector_fn
 from .reference_store import previous_run_folders
@@ -1113,52 +1116,6 @@ def _checked_scores(label, values):
         raise ValueError(f"Missing or invalid scores for {label}. "
                          f"Expected {2 * COUNT} finite nonnegative distances.")
     return scores
-
-
-def stable_broad_rows(excluded=()):
-    """Only broad samples with unreliable references may be omitted."""
-    indices = set()
-    for i in excluded:
-        if (isinstance(i, (bool, np.bool_)) or not isinstance(i, (int, np.integer))
-                or not COUNT <= i < 2 * COUNT):
-            raise ValueError(f"Invalid excluded broad row {i!r}")
-        indices.add(int(i))
-    return [i for i in range(COUNT, 2 * COUNT) if i not in indices]
-
-
-def post_choice(scores, eligible, stable):
-    """Use the first focused pass if there is no usable broad measurement."""
-    if not stable:
-        return eligible[0]
-    for key in eligible:
-        if all(scores[key][i] < LIMIT for i in stable):
-            return key
-    return min(eligible, key=lambda key: np.median([scores[key][i] for i in stable]))
-
-
-def write_broad_warning(run, step, kind, entries):
-    """Replace this step's warning atomically. A successful retry clears it."""
-    if run is None:
-        return
-    if not step or Path(step).name != step or step in (".", ".."):
-        raise ValueError(f"Invalid broad-warning step {step!r}")
-    folder = Path(run) / "broad_warnings"
-    path = folder / f"{step}.json"
-    if folder.is_symlink() or path.is_symlink() or (path.exists() and not path.is_file()):
-        raise ValueError(f"Invalid broad-warning path {path}")
-    if not entries:
-        path.unlink(missing_ok=True)
-        return
-    import tempfile
-
-    text = json.dumps({"step": step, "kind": kind, "entries": entries},
-                         indent=2, allow_nan=False)
-    folder.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile("w", dir=folder, delete=False) as handle:
-        handle.write(text + "\n")
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(handle.name, path)
 
 
 def _reference_entries(label, details):

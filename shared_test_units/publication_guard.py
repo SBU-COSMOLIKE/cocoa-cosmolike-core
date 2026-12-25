@@ -150,6 +150,10 @@ def _warning_kind(step):
         return "accuracy"
     if step == "w0wa_native_post":
         return "native_post"
+    if step == "nonlimber_boost_broad":
+        return "nonlimber_boost"
+    if step in ("w0wa_cosmolike_post_shear", "w0wa_cosmolike_post_3x2pt"):
+        return "w0wa_cosmolike_post"
     raise ValueError(f"Unknown broad-warning step {step!r}")
 
 
@@ -165,7 +169,10 @@ def _warning_entry(entry, path):
                                 or not entry["control"].strip()):
         raise ValueError(f"{path}: invalid broad-warning control")
     row = entry["row"]
-    if type(row) is not int or not 25 <= row < 50:
+    kind = _warning_kind(path.stem)
+    first, last = ((0, 50) if kind == "nonlimber_boost" else
+                   (0, 25) if kind == "w0wa_cosmolike_post" else (25, 50))
+    if type(row) is not int or not first <= row < last:
         raise ValueError(f"{path}: invalid broad-warning row {row!r}")
     value = entry["delta_chi2"]
     if type(value) not in (int, float) or not math.isfinite(value) or value < 0.0:
@@ -196,7 +203,12 @@ def _warning_record(path):
     seen = set()
     for entry in entries:
         _warning_entry(entry, path)
-        if record["kind"] != "native_post" and entry["probe"] != step.split("_", 1)[1]:
+        probe = ("3x2pt" if record["kind"] == "nonlimber_boost" else
+                 step[len("w0wa_cosmolike_post_"):]
+                 if record["kind"] == "w0wa_cosmolike_post" else
+                 None if record["kind"] == "native_post"
+                 else step.split("_", 1)[1])
+        if probe is not None and entry["probe"] != probe:
             raise ValueError(f"{path}: broad-warning probe does not match step")
         key = (entry["probe"], entry["reason"], entry["row"],
                entry.get("control"))
@@ -348,8 +360,10 @@ def collect_broad_warnings(run, progress_state=None):
     completed = {step for step, state in progress_state.items()
                  if state == "1" and summary_last.get(step) == 0}
     for step in completed:
-        kind = _warning_kind(step) if step.startswith(("projections_", "accuracy_")) or step == "w0wa_native_post" else None
-        if kind is None or not sources.exists():
+        kind = (_warning_kind(step) if step in warnings or
+                step.startswith(("projections_", "accuracy_")) or
+                step == "w0wa_native_post" else None)
+        if kind is None or kind in ("nonlimber_boost", "w0wa_cosmolike_post") or not sources.exists():
             continue
         paths = []
         if kind != "native_post":
