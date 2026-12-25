@@ -465,16 +465,17 @@ file or folder and what it holds.
 | `tests/` | The run's copy of the committed records. |
 | `recommended_settings.tsv` | The settings in which the working copies end up differing from the baseline copies. |
 | `incomplete/` | Only after a resume: the folder that an unfinished Fisher or FoM step left, moved here as `<step>_<YYYYMMDD>T<HHMMSS>` before the step ran again ([FAQ: How do I resume a run or repeat a step?](#dv_resume)). A complete Fisher output with a failed FoM verdict is not moved. No publish step reads this folder. |
-| `broad_warnings/<step>.json` | Only in projects whose accuracy steps run through `tests/data_vector/accuracy_run.py`: the broad points at which a finished step found an unstable reference, each with its row and $`\Delta\chi^2`$ ([FAQ: Why can a run end with status 1 when its steps passed?](#dv_broad_warnings)). The publish step reads this folder but does not copy it. |
+| `broad_warnings/<step>.json` | Only in projects whose accuracy steps run through `tests/data_vector/accuracy_run.py`, and in lsst_y1, roman_real and des_y3 (steps `nonlimber_boost_broad` and `w0wa_cosmolike_post_<probe>`): the broad points at which a finished step found an unstable reference, each with its row and $`\Delta\chi^2`$ ([FAQ: Why can a run end with status 1 when its steps passed?](#dv_broad_warnings)). The publish step reads this folder but does not copy it. |
 
 A failed test is recorded in `summary.txt` and the run goes on. A failed
 setup step, one whose output later steps read (such as the run's yaml
 copies), stops the run.
 
 In the projects whose accuracy steps run through
-`tests/data_vector/accuracy_run.py`, a run can also end with status 1
-when every step passed. This happens when a step found an unstable
-reference at broad points only and saved them in `broad_warnings/`
+`tests/data_vector/accuracy_run.py`, and in lsst_y1, roman_real and
+des_y3, a run can also end with status 1 when every step passed. This
+happens when a step found an unstable reference at broad points only
+and saved them in `broad_warnings/`
 ([FAQ: Why can a run end with status 1 when its steps
 passed?](#dv_broad_warnings)).
 
@@ -625,11 +626,13 @@ and the post settings. A reference counts as converged only when a
 finer reference stays far below $`\Delta\chi^2 = 0.2`$ from it; each
 check reports that distance.
 
-**No selection.** In the grid checks and the radial grid density scan,
-when no candidate passes, or the reference has not converged, the scan
-selects nothing and says so in its record: the selection line names
-`none` and gives the reason in parentheses, for example
-`none (unconverged reference)`. The record still holds every measured
+**No selection.** In the grid checks and at the focused points of the
+radial grid density scan, when no candidate passes, or the reference
+has not converged, the scan selects nothing and says so in its record:
+the selection line names `none` and gives the reason in parentheses,
+for example `none (unconverged reference)`. At the broad points the
+radial grid density scan follows its own rule ([Radial grid
+density](#survey_density)). The record still holds every measured
 distance, so the README tables, and the figures of the grid checks,
 show the measurements with `none` as the choice. A focused record that
 does not name exactly one candidate is never written into the yaml
@@ -1270,33 +1273,60 @@ slower.
 
 The scan measures how the density changes the fit at the N-random-models
 points, with the 3×2pt example of that check, NLA or TATT depending on
-the project. It scores boosts 1, 2 and 4 against the reference, boost 8,
-and boost 16 checks that the reference has converged.
+the project. By default it scores boosts 1, 2 and 4 against the
+reference, boost 8, and boost 16 checks that the reference has
+converged. A project may pass its own ladder: lsst_y1 and roman_real
+score boosts 1, 2, 4 and 8 against boost 16 and check it with boost 32.
 
-It selects in the order 1, 2, 4 with [the selection
-rule](#survey_points), with the held points required for the post
-setting. The early-exit tolerances stay at their MCMC values at every
-boost, and the script stops if they differ.
+At the focused points the scan selects the MCMC boost: the first
+candidate, in ladder order, with $`\Delta\chi^2 < 0.2`$ at every point.
+The reference must also stay below $`\Delta\chi^2 = 0.2`$ from the finer
+reference at every focused point. The early-exit tolerances stay at
+their MCMC values at every boost, and the script stops if they differ.
+
+At the broad points, held points included, the scan selects the post
+boost among the candidates at or above the MCMC boost:
+
+1. A broad point where the reference and the finer reference differ by
+   $`\Delta\chi^2 \geq 0.02`$ is left out and saved as a warning ([FAQ:
+   Why can a run end with status 1 when its steps
+   passed?](#dv_broad_warnings)).
+2. The post boost is the first candidate with $`\Delta\chi^2 < 0.2`$ at
+   every point left in.
+3. If none passes, it is the candidate with the smallest median
+   $`\Delta\chi^2`$ over those points (ties: the smaller boost). The
+   record then adds a `WARNING` line with the points it still fails.
+4. If every point is left out, it is the first candidate at or above
+   the MCMC boost.
+
+The broad record lists the points left out on its line
+`# excluded broad reference rows (0-based)`. The cutoff 0.02 is lower than 0.2
+because the largest candidate grid is a quarter of the finer one: with
+an error that falls as $`1/m`$, its squared distance from the finer grid
+is nine times that of the reference, and $`0.2/9 \approx 0.022`$
+(`BROAD_STABILITY_LIMIT` in [common.py](common.py)).
 
 The broad scan starts its post search at the MCMC boost of the focused
 record in the same folder. Only a missing focused record falls back to
 the example's own `nonlimber_accuracyboost`. A focused record that does
-not name exactly one of the boosts 1, 2 or 4 stops the broad scan;
-repeat the focused scan.
+not name exactly one of the candidates stops the broad scan; repeat the
+focused scan.
 
-When the reference has not converged, or no boost passes at every broad
-point, the broad record states it:
+When a reference-to-finer distance is not a number, is infinite or is
+negative, the reference has not converged. The broad record then
+states it:
 `# selected postprocessing setting: nonlimber_accuracyboost none`,
-followed by the reason in parentheses. An unconverged reference also
-makes the broad step fail. The README tables show `none` for the post
-boost, and the terminal prints this line without a "Selected
-postprocessing setting" heading. The 3×2pt w0waCDM checks stop on such
-a record: they read the post boost as part of the ΛCDM postprocessing
-setting, their lower bound.
+followed by the reason in parentheses, and the broad step fails.
+The README tables show `none` for the post boost, and the terminal
+prints this line without a "Selected postprocessing setting" heading.
+The 3×2pt w0waCDM checks stop on such a record: they read the post
+boost as part of the ΛCDM postprocessing setting, their lower bound. A
+candidate distance that is not a number, is infinite or is negative
+stops the scan before it writes a record.
 
-Before scoring, the script evaluates boost 1, then 8, then 1 again at
-the first point: the two boost-1 predictions must be identical, so no
-table of one grid is reused on another.
+Before scoring, the script evaluates boost 1, then the reference boost,
+then boost 1 again at the first point: the two boost-1 predictions must
+be identical, so no table of one grid is reused on another.
 
 ### Running the non-Limber checks <a name="survey_nonlimber_running"></a>
 
@@ -1984,13 +2014,31 @@ and the MCMC early exits. A candidate is eligible only when it is at
 least as strict, key by key, as both the MCMC setting and the ΛCDM
 postprocessing setting. The scan compares `kmax_boltzmann` as
 `kmax_boltzmann` × `accuracyboost`, the k range a candidate requests
-from CAMB.
+from CAMB, and `nonlimber_accuracyboost` as the radial-grid multiplier
+$`m`$ of [Radial grid density](#survey_density).
+
+The scan also compares the reference with a finer reference at every
+broad point. A broad point where the two differ by
+$`\Delta\chi^2 \geq 0.02`$ is left out of the selection and saved as a
+warning ([FAQ: Why can a run end with status 1 when its steps
+passed?](#dv_broad_warnings)). A distance that is not a number, is
+infinite or is negative stops the scan. The cutoff is the one of the
+radial grid density scan, for the same reason.
+
+When the project's reference raises `nonlimber_accuracyboost` above the
+MCMC value, the finer reference doubles it, and the candidates of items
+3 and 5 set it to half the reference value (never below the MCMC
+value). The reference-to-finer distance then also measures the radial
+grid. For example, at `accuracyboost: 3`, an MCMC value of 1 and a
+reference value of 4, these candidates, the reference and the finer
+reference use 2, 4 and 8: nested grids with $`m`$ = 8, 16 and 32.
 
 For each probe the scan selects among the eligible candidates with the
-post rule of [the selection rule](#survey_points). If no eligible
-candidate passes, it keeps the eligible candidate with the lowest
-maximum $`\Delta\chi^2`$ (ties: the smaller median, then the earlier
-candidate) and prints a warning.
+post rule of [the selection rule](#survey_points), at the broad points
+left in. If no eligible candidate passes, it keeps the eligible
+candidate with the smallest median $`\Delta\chi^2`$ over those points
+(ties: the earlier candidate) and prints a warning. If every broad
+point is left out, it keeps the first eligible candidate.
 
 ### The limited N-random-models check in w0waCDM <a name="survey_w0wa_nmodels"></a>
 
@@ -2072,9 +2120,9 @@ The check chooses its own post setting with the post rule of
 [the selection rule](#survey_points): among the candidates at least as
 strict as its MCMC setting, the first with $`\Delta\chi^2 < 0.2`$ at
 every broad point. If none passes, it keeps the candidate with the
-lowest maximum $`\Delta\chi^2`$ (ties: the smaller median, then the
+smallest median $`\Delta\chi^2`$ over the broad points (ties: the
 earlier candidate) and prints a warning that lists the broad points
-still at or above 0.2.
+still at or above 0.2. This walk leaves no broad point out.
 
 The w0waCDM post setting of the project guide's settings table joins
 two checks. Its CosmoLike numerical keys come from the selected row of
@@ -5427,13 +5475,17 @@ can a run end with status 1 when its steps passed?](#dv_broad_warnings)).
 
 ## FAQ: Why can a run end with status 1 when its steps passed? <a name="dv_broad_warnings"></a>
 
-In the projects whose accuracy steps run through
-`tests/data_vector/accuracy_run.py` (des_y6, des_cluster, desy1xplanck,
-roman_fourier and roman_kl), a step can pass and still leave a warning.
-The warning marks a broad point at which the reference itself is not
-accurate enough. The whole run then ends with status 1.
+A step can pass and still leave a warning. The warning marks a broad
+point at which the reference itself is not accurate enough. The whole
+run then ends with status 1. Two groups of steps can leave one:
 
-**Where the reference is checked.** Each of these steps compares the
+- the survey steps below, in the projects whose accuracy steps run
+  through `tests/data_vector/accuracy_run.py` (des_y6, des_cluster,
+  desy1xplanck, roman_fourier and roman_kl);
+- the radial grid and w0waCDM CosmoLike scans of lsst_y1, roman_real
+  and des_y3 (their own paragraph below).
+
+**Where the reference is checked.** Each survey step compares the
 reference prediction with a finer one at all 50 points. The rows are
 counted from zero: rows 0 to 24 are the focused points and rows 25 to 49
 the broad points.
@@ -5473,13 +5525,37 @@ of the run folder:
 - native postprocessing: `native_postprocessing.json` of each w0wa
   probe, the same two keys.
 
+**The radial grid and w0waCDM CosmoLike scans.** In lsst_y1, roman_real
+and des_y3, two more kinds of steps check their reference at broad
+points, with the cutoff $`\Delta\chi^2 \geq 0.02`$ instead of 0.2
+([Radial grid density](#survey_density) explains the value):
+
+- `nonlimber_boost_broad`, the radial grid density scan at its 50 broad
+  points, rows 0 to 49. Its record `nonlimber_boost_scan.txt` lists the
+  points left out on the line
+  `# excluded broad reference rows (0-based)`.
+- `w0wa_cosmolike_post_shear` and `w0wa_cosmolike_post_3x2pt`, the
+  native integration check in w0waCDM at its 25 broad points, rows 0 to
+  24. The probe's record `cosmolike_postprocessing.json` holds the keys
+  `excluded_broad_rows` and `broad_reference_warnings`.
+
+These steps save the rows in `broad_warnings/<step>.json`, leave them
+out of the selection and finish with status 0, as in items 2 to 4
+above; `run_end_to_end.sh` prints their warnings at its end. A
+reference-to-finer distance that is not a number, is infinite or is
+negative stops the step. At the focused points the radial grid density
+scan stays strict: there an unstable reference stops the step.
+
 **Publishing.** `publish_run.sh` treats a step with warnings like a
 failed step: it refuses the run until `--accept-failed STEP` names that
 step. Repeat the option, or give a comma list (`a,b`), for several steps.
 Even with the option, it refuses the run when:
 
-- the warning file of a finished step is missing or does not match the
-  probe record, for example after the file was deleted;
+- the warning file of a finished survey step is missing or does not
+  match the probe record, for example after the file was deleted. The
+  check has no source record for `nonlimber_boost_broad` and
+  `w0wa_cosmolike_post_<probe>`, so it cannot see a deleted warning
+  file of these steps;
 - a warning file belongs to a step that was interrupted or set back to
   0, or to a step that `progress.txt` does not list;
 - a file of `broad_warnings/` is a link, or is not a valid warning

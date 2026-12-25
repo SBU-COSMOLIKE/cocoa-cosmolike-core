@@ -478,19 +478,27 @@ def finer_label(
 ):
     """Describe the finer reference: its integration, the rest as the reference.
 
+    When the finer reference also raises nonlimber_accuracyboost (the
+    scan doubles it when finer refines the radial grid,
+    cosmolike_post_settings in w0wa_scoring.py), the label names that value
+    after the integration.
+
     Arguments:
       scans = {probe: content of cosmolike_postprocessing.json}.
       paths = {probe: its file}, for errors.
 
     Returns:
       the label, for example "Finer reference: integration (7, 4, 4, 4),
-      the other settings of the reference".
+      the other settings of the reference", or with "(7, 4, 4, 4),
+      nonlimber_accuracyboost 8" when the radial grid differs too.
 
     Raises:
       ValueError when the finer reference differs from the reference in a
-      control other than the integration keys, or between the probes.
+      control other than the integration keys and nonlimber_accuracyboost,
+      or between the probes.
     """
-    # Finer and reference may also differ in radial non-Limber refinement.
+    # Finer and reference may differ in integration and in the radial grid
+    # (nonlimber_accuracyboost); every other control must match.
     texts = set()
     for probe in PROBES:
         scan = scans[probe]
@@ -531,16 +539,23 @@ def table_native_w0wa(
       1. the grid row at the MCMC integration setting (the integration
          keys of the record's mcmc_controls);
       2. the grid row with the smallest largest Delta chi2 (ties: the
-         smaller median, then the earlier row);
+         smaller median, then the earlier row); this row only shows the
+         best integration-only setting, while the selected row 4 follows
+         the rule of cosmolike_post_choice (w0wa_scoring.py);
       3. the rung that raises the three controls of the record's "three"
          field together, at its integration setting;
-      4. the selected row (the record's "post" and "post_label");
+      4. the selected row (the record's "post" and "post_label"); its label
+         names the non-Limber cap of each probe whose choice has one,
+         cosmic shear included;
     with reference_rows, two more rows:
       5. the reference, its settings from the record's reference_controls
          (reference_label); the cells are empty, the distance is not
          defined;
       6. the finer reference (finer_label), with the largest distance of
-         the reference from it, the record's reference_stability.
+         the reference from it, the record's reference_stability. The
+         count in parentheses uses the record's threshold, not the cutoff
+         BROAD_STABILITY_LIMIT (common.py) at which the scan leaves a broad
+         point out of the choice (the record's excluded_broad_rows).
     Columns: cosmic shear and 3x2pt, both with NLA.
 
     Arguments:
@@ -638,6 +653,9 @@ def table_native_w0wa(
         rung_label = (f"{three_label}, at integration (shear {rung_shear}; "
                       f"3×2pt {rung_3x2pt})")
 
+    # One shared text when both probes chose the same settings without a cap,
+    # or when only 3x2pt adds a cap; else one text per probe, each with its
+    # own cap (FKEM cosmic shear may select a non-Limber cap too)
     shear_pick = selected["shear"]
     combo_pick = selected["3x2pt"]
     if (shear_pick["base"] == combo_pick["base"]

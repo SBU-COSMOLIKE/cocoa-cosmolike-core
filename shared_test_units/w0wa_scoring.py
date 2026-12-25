@@ -39,6 +39,20 @@ from .w0wa_accuracy import W0waAccuracyCore
 
 
 def _effective_nonlimber_m(likelihood):
+    """Return the radial-grid multiplier m of one likelihood block.
+
+    CosmoLike's set_nl_nchi refines the non-Limber radial grid by m, the
+    product accuracyboost x nonlimber_accuracyboost rounded up to a power of
+    two, so the nodes of a coarser grid stay nodes of every finer one. Two
+    settings with the same m use the same radial grid. A product at or
+    below one counts as m = 1 here.
+
+    Arguments:
+      likelihood = dict with 'accuracyboost' and 'nonlimber_accuracyboost'.
+
+    Returns:
+      int, a power of two: 1, 2, 4, ...
+    """
     return 2 ** math.ceil(math.log2(max(
         1.0, float(likelihood['accuracyboost']) * float(likelihood['nonlimber_accuracyboost']))))
 
@@ -882,10 +896,15 @@ class W0waAccuracyDriver(W0waAccuracyCore):
     ):
         """Choose the postprocessing setting: the first in ladder order below LIMIT.
 
+        The walk starts at the MCMC setting (selected) and stops at the first
+        setting below LIMIT at every broad point. If none passes,
+        common.post_choice returns the setting with the smallest median broad
+        distance; on a tie the earlier setting of the ladder wins. Every broad
+        point counts: this walk leaves no point out. Only distances determine
+        the choice.
+
         Under MPI, prepared maps filenames to broad results computed ahead
         of the walk. Only a requested setting can affect the verdict.
-        Stop at the first setting that passes all broad points. Only distances
-        determine the choice.
 
         Arguments:
           probe           = 'shear' or '3x2pt'.
@@ -906,8 +925,12 @@ class W0waAccuracyDriver(W0waAccuracyCore):
 
         Returns:
           (name, warning). When no candidate passes, name has the smallest
-          median broad distance (ties keep the earlier candidate) and warning lists the
-          rows still at or above LIMIT.
+          median broad distance (ties keep the earlier candidate) and
+          warning lists the rows still at or above LIMIT.
+
+        Raises:
+          ValueError when a setting has missing, NaN, infinite or negative
+          broad distances.
         """
         import numpy as np
         settings = dict(ladder)
@@ -932,7 +955,8 @@ class W0waAccuracyDriver(W0waAccuracyCore):
                 raise ValueError(f"{name} has missing or invalid broad distances")
             if np.all(values < self.LIMIT):
                 return name, ''
-        # The shared broad rule uses median distance when no candidate passes.
+        # No setting passes. post_choice (common.py) over every broad row
+        # returns the smallest median; min keeps the earlier setting on a tie.
         best = post_choice(broad_scores, order,
                            stable_broad_rows((), start=0, stop=len(points['broad'])),
                            limit=self.LIMIT)
@@ -958,7 +982,8 @@ class W0waAccuracyDriver(W0waAccuracyCore):
         name, warning = self.postprocessing('3x2pt', ladder, 'cap400', {'broad': [None] * 3}, None,
                                        scores, {}, None)
         assert 'camb2' == name and '' == warning
-        # none passes: the shared broad rule picks the smallest median.
+        # none passes: camb2 and high share the smallest median 0.05, and
+        # camb2 comes first in the ladder
         scores['base'] = np.array([0.5, 0.4, 0.4])
         scores['camb2'] = np.array([0.3, 0.05, 0.05])
         scores['high'] = np.array([0.3, 0.05, 0.05])
@@ -1255,6 +1280,10 @@ class W0waAccuracyDriver(W0waAccuracyCore):
         reads it. kmax_boltzmann is compared as the k range asked of CAMB,
         kmax_boltzmann x accuracyboost: the scan lowers kmax_boltzmann where it
         raises accuracyboost and keeps that range (post_rung).
+        nonlimber_accuracyboost is compared as the radial-grid multiplier m
+        (_effective_nonlimber_m), so accuracyboost 3 with
+        nonlimber_accuracyboost 2 (m = 8) meets a floor of accuracyboost 1 and
+        nonlimber_accuracyboost 8 (m = 8).
 
         Arguments:
           likelihood = the likelihood block of one setting.
@@ -1271,8 +1300,9 @@ class W0waAccuracyDriver(W0waAccuracyCore):
             if 'integration_accuracy' == key:
                 value = abs(value)
 
-            # Compare effective wavenumber limits. A smaller non-Limber tolerance is
-            # stricter, reversing the usual floor comparison.
+            # Compare effective wavenumber limits and radial grids (the
+            # multiplier m). A smaller non-Limber tolerance is stricter,
+            # reversing the usual floor comparison.
             if 'kmax_boltzmann' == key:
                 value = value * float(likelihood['accuracyboost'])
                 limit = limit * float(floor['accuracyboost'])
@@ -1302,8 +1332,23 @@ class W0waAccuracyDriver(W0waAccuracyCore):
         POST_NONLIMBER_CAPS alone and combined.
 
         The reference raises every CosmoLike control to finer with
-        NATIVE_REFERENCE; the finer reference uses NATIVE_FINER (stability
-        report only).
+        NATIVE_REFERENCE; the finer reference uses NATIVE_FINER. Their
+        distance at each broad point (reference_stability) decides which
+        points count in the choice: cosmolike_reference_warnings leaves out
+        the points at or above BROAD_STABILITY_LIMIT.
+
+        When finer raises nonlimber_accuracyboost above the MCMC value, the
+        reference check also covers the radial grid, with no extra row:
+        - the finer reference doubles the nonlimber_accuracyboost of the
+          reference;
+        - "all three" sets it to half the reference value, never below the
+          MCMC value. The last rung, the combined rows and the non-Limber
+          combined rows all use "all three".
+        For example, at accuracyboost 3, an MCMC value of 1 and a reference
+        value of 4, "all three", the reference and the finer reference use 2,
+        4 and 8: nested radial grids with m = 8, 16 and 32
+        (_effective_nonlimber_m). When finer keeps the MCMC value, all rows
+        and both references keep it too.
 
         Arguments:
           info  = Cobaya input from configuration().
@@ -1332,6 +1377,9 @@ class W0waAccuracyDriver(W0waAccuracyCore):
         reference_cap = max(start_cap, raised['lmax_nonlimber'],
                             *self.POST_NONLIMBER_CAPS)
         raised.update(self.nonlimber_controls(reference_cap))
+        # True when finer refines the radial grid beyond the MCMC setting; the
+        # finer reference and "all three" then follow the nested m ladder
+        # of the docstring
         raised_nl = raised['nonlimber_accuracyboost'] > mcmc['likelihood']['nonlimber_accuracyboost']
         settings = {}
         for label, row in [('reference', self.NATIVE_REFERENCE), ('finer_reference', self.NATIVE_FINER)]:
@@ -1351,6 +1399,8 @@ class W0waAccuracyDriver(W0waAccuracyCore):
                     raise ValueError(f'{label}: {key} = {value} is looser than the MCMC value '
                                      f'{mcmc["likelihood"][key]}; raise it in finer')
             self.set_integration(setting, row)
+            # twice the reference grid (m to 2m), so reference_stability also
+            # measures the convergence of the radial grid
             if label == 'finer_reference' and raised_nl:
                 setting['likelihood']['nonlimber_accuracyboost'] *= 2.0
             settings[label] = setting
@@ -1366,6 +1416,9 @@ class W0waAccuracyDriver(W0waAccuracyCore):
         three = {}
         for key in ('accuracyboost', 'internal_accuracyboost', 'lmax'):
             three[key] = finer['likelihood'][key]
+        # half the reference grid (m to m/2), never below the MCMC value: every
+        # row with "all three" is then a candidate on the coarser nested grid,
+        # and the rung label shows nonlimber_accuracyboost too
         if raised_nl:
             three['nonlimber_accuracyboost'] = max(
                 mcmc['likelihood']['nonlimber_accuracyboost'],
@@ -1439,23 +1492,36 @@ class W0waAccuracyDriver(W0waAccuracyCore):
 
         A row is eligible when no integration control is below the MCMC floor
         and, with strict, it is at least as strict as the LCDM postprocessing
-        setting. The rows are walked in a fixed node order (grid first, then each
-        group) and the first eligible row below LIMIT at every stable broad row is
-        chosen; otherwise the eligible row with the smallest median distance,
-        with a warning. Timings never enter.
+        setting. The rows are walked in a fixed node order (grid first, then
+        each group), and common.post_choice picks among the eligible rows:
+        - the first eligible row below LIMIT at every stable broad row;
+        - if none passes, the eligible row with the smallest median distance
+          over the stable broad rows (ties: the earlier row of the walk), with
+          a warning that lists its stable broad rows at or above LIMIT;
+        - if no broad row is stable, the first eligible row of the walk, with
+          no warning here; the caller's broad_reference_warnings list every
+          broad row.
+        A broad row is stable when it is not in excluded. Timings never enter.
 
         Arguments:
-          scores = array (rows, broad rows) of delta chi2, grid rows first.
-          grid   = list of (level, m_ss, m_gs, m_gg), one per grid row.
-          floor  = the MCMC integration controls in the same order.
-          groups = list of (name, rows, node_order) of the other row groups.
-          strict = one bool per row (lcdm_floor_problems), or None.
+          scores   = array (rows, broad rows) of delta chi2, grid rows first.
+          grid     = list of (level, m_ss, m_gs, m_gg), one per grid row.
+          floor    = the MCMC integration controls in the same order.
+          groups   = list of (name, rows, node_order) of the other row groups.
+          strict   = one bool per row (lcdm_floor_problems), or None.
+          excluded = zero-based broad rows (columns of scores) whose reference
+                     is unstable (cosmolike_reference_warnings).
 
         Returns:
-          (order, eligible, passes, chosen, warning).
+          (order, eligible, passes, chosen, warning): the walk order, one
+          eligible flag and one pass flag per row (eligible and below LIMIT
+          at every stable broad row), the chosen row, and the warning ('' when
+          the chosen row passes).
 
         Raises:
-          ValueError when no row reaches the floor or the shapes differ.
+          ValueError when no row reaches the floor, the shapes differ, an
+          eligible row has a missing, NaN, infinite or negative distance, or
+          excluded holds a column outside scores (stable_broad_rows).
         """
         import numpy as np
         suites = self.native_helpers()
@@ -1470,6 +1536,8 @@ class W0waAccuracyDriver(W0waAccuracyCore):
         if len(strict) != count:
             raise ValueError(f'Require one strict flag per row: {len(strict)} flags for '
                              f'{count} rows')
+        # stable = the broad rows (columns of scores) that count; it also
+        # refuses an excluded column outside 0 to scores.shape[1] - 1
         stable = stable_broad_rows(excluded, start=0, stop=scores.shape[1])
         order = suites._native_selection_order(candidates=grid)
         labels = []
@@ -1501,6 +1569,9 @@ class W0waAccuracyDriver(W0waAccuracyCore):
         if not any(eligible):
             raise ValueError(f'No row reaches the MCMC floor {floor} and the LCDM '
                              'postprocessing floor')
+        # the eligible rows in walk order; post_choice returns the first that
+        # passes, else the smallest median (earlier row on a tie), and the
+        # first eligible row when stable is empty (then passes[chosen] holds)
         chosen = post_choice(scores, [row for row in order if eligible[row]], stable,
                              limit=self.LIMIT)
         if passes[chosen]:
@@ -1592,9 +1663,11 @@ class W0waAccuracyDriver(W0waAccuracyCore):
         serves LCDM chains.
 
         Arguments:
-          scan   = cosmolike_post_settings() with 'lcdm_floor'.
-          layout = cosmolike_post_rows(scan).
-          scores = array (rows, broad rows) of delta chi2 in the row order.
+          scan     = cosmolike_post_settings() with 'lcdm_floor'.
+          layout   = cosmolike_post_rows(scan).
+          scores   = array (rows, broad rows) of delta chi2 in the row order.
+          excluded = zero-based broad rows with an unstable reference
+                     (cosmolike_reference_warnings), left out of the choice.
 
         Returns:
           (order, eligible, passes, chosen, warning) of cosmolike_post_choice.
@@ -1607,7 +1680,29 @@ class W0waAccuracyDriver(W0waAccuracyCore):
                                      strict=strict, excluded=excluded)
 
     def cosmolike_reference_warnings(self, stability, count, probe):
-        """Validate reference distances and identify broad rows to omit."""
+        """Validate the reference stability and list the broad rows to leave out.
+
+        stability holds, per broad row, the delta chi2 of the reference from
+        the finer reference. A NaN, infinite or negative value means the
+        comparison itself failed, so the scan stops. A finite value at or
+        above BROAD_STABILITY_LIMIT (0.02, common.py) marks a row whose
+        reference is not converged enough: the row leaves the choice and is
+        reported.
+
+        Arguments:
+          stability = sequence of delta chi2, one per broad row.
+          count     = the number of broad rows.
+          probe     = 'shear' or '3x2pt', written into each entry.
+
+        Returns:
+          (excluded, entries): the rows left out (zero-based, increasing) and
+          one {'probe', 'reason': 'reference_unstable', 'row', 'delta_chi2'}
+          dict per row left out, the entries of the broad-warning file of the
+          step w0wa_cosmolike_post_<probe>.
+
+        Raises:
+          ValueError when stability is not count finite nonnegative values.
+        """
         values = np.asarray(stability, dtype=float)
         if values.shape != (count,) or not np.all(np.isfinite(values) & (values >= 0)):
             raise ValueError('Invalid CosmoLike postprocessing reference stability distances')
@@ -1629,6 +1724,13 @@ class W0waAccuracyDriver(W0waAccuracyCore):
         the same scan (probe, settings, references, caps, floor, points and rows);
         the current rules then choose again (cosmolike_post_pick).
 
+        The stored reference_stability decides again which broad rows count
+        (cosmolike_reference_warnings: rows at or above BROAD_STABILITY_LIMIT
+        leave the choice); a record without reference_stability leaves no
+        row out. In a test run (COCOA_TEST_RUN set) the warning file
+        broad_warnings/w0wa_cosmolike_post_<probe>.json is replaced, or
+        removed when no row is left out.
+
         Arguments:
           probe = 'shear' or '3x2pt'.
           scan  = cosmolike_post_settings() with 'lcdm_floor'.
@@ -1636,11 +1738,14 @@ class W0waAccuracyDriver(W0waAccuracyCore):
           path  = the stored cosmolike_postprocessing.json.
 
         Returns:
-          the record with the new flags, choice, 'lcdm_floor' and 'reselected'
+          the record with the new flags, choice, 'lcdm_floor',
+          'excluded_broad_rows', 'broad_reference_warnings' and 'reselected'
           (the sha256 of the stored record).
 
         Raises:
-          ValueError when the record is missing or holds another scan.
+          ValueError when the record is missing or holds another scan, or
+          when its reference_stability is not one finite nonnegative value
+          per broad point.
         """
         import numpy as np
         if not path.is_file():
@@ -1706,6 +1811,8 @@ class W0waAccuracyDriver(W0waAccuracyCore):
         for row in stored:
             scores.append(row['delta_chi2'])
         scores = np.asarray(scores)
+        # the stored reference-to-finer distances decide again which broad
+        # rows count; a record without them leaves no row out
         stability = record.get('reference_stability')
         excluded, entries = (self.cosmolike_reference_warnings(stability, len(rows), probe)
                              if stability is not None else ([], []))
@@ -1758,7 +1865,18 @@ class W0waAccuracyDriver(W0waAccuracyCore):
 
         Returns:
           the record (see main): per-row distances and times, the choice of
-          cosmolike_post_choice and the reference stability.
+          cosmolike_post_choice, the reference stability, the broad rows left
+          out ('excluded_broad_rows') and their warnings
+          ('broad_reference_warnings'). None on the other MPI ranks.
+
+        Raises:
+          ValueError when a reference-stability distance is NaN, infinite or
+          negative (cosmolike_reference_warnings).
+
+        Side effects:
+          on rank 0 in a test run (COCOA_TEST_RUN set), replaces
+          broad_warnings/w0wa_cosmolike_post_<probe>.json of the run folder,
+          or removes it when no broad row is left out.
         """
         import numpy as np
         from shared_test_units import reference_store
@@ -1872,6 +1990,9 @@ class W0waAccuracyDriver(W0waAccuracyCore):
                                      root)
         refined = self.reference_result(references['post_finer'],
                                    references['post_finer']['measured'], anchor, store, root)
+        # stability = delta chi2 of the reference from the finer reference at
+        # each broad row; rows at or above BROAD_STABILITY_LIMIT leave the
+        # choice, and a NaN, infinite or negative value stops the scan
         stability = self.distances(reference, refined)
         excluded, entries = self.cosmolike_reference_warnings(stability, len(rows), probe)
         scores = []
@@ -1931,8 +2052,9 @@ class W0waAccuracyDriver(W0waAccuracyCore):
           record = the record of cosmolike_post_scan().
 
         Returns:
-          list of lines: '#' header lines (what was compared, the reference
-          and its stability, the store entries, the order, the floor and the
+          list of lines: '#' header lines (what was compared, the reference,
+          its stability and the broad rows left out, the store entries, the
+          order, the floor and the
           rule), one table row per grid row in the native row order, then one
           block per group (rungs, combined rows and, for 3x2pt, the non-Limber
           rows alone and combined), and the choice with its warning.
@@ -2084,7 +2206,7 @@ class W0waAccuracyDriver(W0waAccuracyCore):
         return lines
 
     def test_cosmolike_post_choice(self):
-        """The postprocessing choice: walk order, MCMC floor, smallest-largest fallback."""
+        """The postprocessing choice: walk order, MCMC floor, smallest-median fallback."""
         import numpy as np
         import pytest
         # level 1; MCMC (0,1,1,1); shear multiplier 4; shear multiplier 0.5
@@ -2285,7 +2407,7 @@ class W0waAccuracyDriver(W0waAccuracyCore):
         assert problems[0].startswith('integration_accuracy_ss')
 
     def test_cosmolike_post_choice_combined(self):
-        """Combined rows: walked in grid node order; the smallest largest of all rows."""
+        """Combined rows: walked in grid node order; the smallest median of all rows."""
         import numpy as np
         grid = [(1, 1.0, 1.0, 1.0), (0, 1.0, 1.0, 1.0), (0, 4.0, 1.0, 1.0),
                 (0, 0.5, 1.0, 1.0)]
@@ -2296,9 +2418,10 @@ class W0waAccuracyDriver(W0waAccuracyCore):
         groups = [('the single controls',
                    [('accuracyboost=3', floor), ('lmax=200000', floor)], False),
                   ('all three + a grid setting', combined, True)]
-        # an intrinsic-alignment tail: every grid row and rung fails with a
-        # large largest value; the grid alone would pick row 2 (largest 9e3),
-        # the controls alone the rung 4 (largest 30)
+        # an intrinsic-alignment tail: every grid row and rung fails at the
+        # first broad row; the eligible grid rows share the median 1.0, so the
+        # grid alone would pick row 1, the first in the walk, and the controls
+        # alone the rung 4 (median 0.1)
         scores = np.array([[1e4, 1.0, 1.0], [1e4, 1.0, 1.0], [9e3, 1.0, 1.0],
                            [1e4, 1.0, 1.0], [30.0, 0.1, 0.1], [1e4, 1.0, 1.0],
                            [0.1, 0.01, 0.01],   # all three + level 1: passes
@@ -2311,8 +2434,9 @@ class W0waAccuracyDriver(W0waAccuracyCore):
         assert [3, 1, 2, 0, 4, 5, 9, 7, 8, 6] == order
         assert not eligible[9]
         assert 6 == chosen and '' == warning
-        # nothing passes: the combined row with the smallest largest value of
-        # all rows wins over the grid-alone pick (row 2) and the rungs
+        # nothing passes: rows 8 and 6 share the smallest median 0.01; row 8
+        # comes first in the walk and wins over the grid-alone pick (row 1)
+        # and the rungs
         scores[6] = [0.5, 0.01, 0.01]
         order, eligible, passes, chosen, warning = self.cosmolike_post_choice(
             scores, grid, floor, groups)
@@ -2338,7 +2462,8 @@ class W0waAccuracyDriver(W0waAccuracyCore):
         # level 0 before level 1 inside each grid block; caps ascending
         assert [1, 0, 2, 3, 5, 4, 7, 6] == order
         assert 7 == chosen and '' == warning
-        # nothing passes: the smallest largest value over every row
+        # nothing passes: rows 7 and 6 share the smallest median 0.3, and row
+        # 7 comes first in the walk
         scores[6] = [0.3] * 3
         scores[7] = [0.25, 0.3, 0.3]
         order, eligible, passes, chosen, warning = self.cosmolike_post_choice(
@@ -2929,7 +3054,9 @@ class W0waAccuracyDriver(W0waAccuracyCore):
                             help='--cosmolike-postprocessing: no model; pick the row again '
                                  'from the distances of the stored '
                                  'cosmolike_postprocessing.json with the current eligibility '
-                                 'rules and rewrite the records')
+                                 'rules, leaving out the broad points whose stored '
+                                 'reference stability is at or above 0.02, and '
+                                 'rewrite the records')
         parser.add_argument('--recompute-references', action='store_true',
                             help='--run and --cosmolike-postprocessing: compute their '
                                  'references again and rewrite their entries of the '
@@ -4014,10 +4141,11 @@ def score(
 
     Raises:
       ValueError when the setting is looser than the LCDM postprocessing
-      setting, when its non-Limber cap exceeds the reference's, when the
-      preflight receipt or a stored reference does not match, when the
-      committed record would get times of another thread count, or when a
-      stored reference fails its row check.
+      setting, when its non-Limber cap exceeds the reference's, when its
+      radial-grid multiplier m (_effective_nonlimber_m) exceeds the
+      reference's, when the preflight receipt or a stored reference does
+      not match, when the committed record would get times of another
+      thread count, or when a stored reference fails its row check.
 
     Side effects:
       writes the evaluation files in <work_root>/<probe>/ and, on rank 0,
@@ -4089,6 +4217,8 @@ def score(
         raise ValueError(f"The combined postprocessing setting has the non-Limber cap {cap}, above the "
                          f"cap {reference_cap} of the finer reference; the score would "
                          "measure the reference's truncation, not the setting.")
+    # Likewise the radial grid: the reference's multiplier m must be at least
+    # the setting's, or the score would measure the reference's grid error.
     if _effective_nonlimber_m(setting['likelihood']) > _effective_nonlimber_m(finer['likelihood']):
         raise ValueError('The combined postprocessing setting has a finer effective non-Limber grid than its reference.')
     # A standalone reselect writes a new scan but performs no preflight.

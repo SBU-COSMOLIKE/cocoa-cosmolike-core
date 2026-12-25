@@ -3103,6 +3103,19 @@ class ReferenceConvergence:
 # reference and a finer reference. Covariance-weighted delta chi2 determines
 # whether a candidate passes each stored point. Project scripts supply survey
 # settings and invoke ``BoostScan.main`` for focused or broad samples.
+#
+# The two samples check the reference and select differently
+# (BoostScan.summarize):
+# - focused (the MCMC setting): the reference must stay below
+#   DELTA_CHI2_LIMIT from the finer reference at every point, or the scan
+#   stops; then the first candidate below DELTA_CHI2_LIMIT at every point;
+# - broad (the postprocessing setting): a point where the reference moves
+#   by at least BROAD_STABILITY_LIMIT (common.py) from the finer reference
+#   is left out and saved as a warning; common.post_choice then chooses
+#   among the candidates at or above the MCMC setting.
+#
+# The ladder below is the default. A project wrapper may pass its own
+# candidates, reference and finer boost to BoostScan.
 
 # The candidates, in the order the selection walks them (cheapest first).
 CANDIDATES = (1.0, 2.0, 4.0)
@@ -3148,9 +3161,9 @@ class BoostScan:
         project_name,  # name printed in the record
         source_file,  # path of the project wrapper
         module_doc,  # project wrapper's help text
-        candidates=CANDIDATES,
-        reference=REFERENCE,
-        finer=FINER,
+        candidates=CANDIDATES,  # boosts to select from, cheapest first
+        reference=REFERENCE,  # boost every candidate is scored against
+        finer=FINER,  # boost that checks the reference
     ):
         """Bind the radial-grid scan to one project's inputs.
 
@@ -3159,6 +3172,11 @@ class BoostScan:
           project_name = name printed in the record.
           source_file  = path of the project wrapper.
           module_doc   = wrapper text used for command help.
+          candidates   = tuple of nonlimber_accuracyboost values in the
+                         order the selection walks them, cheapest first.
+          reference    = the boost every candidate is scored against.
+          finer        = the boost of the finer reference, which checks the
+                         reference at every point.
         """
         self.scan = scan
         self.project_name = project_name
@@ -3359,6 +3377,10 @@ class BoostScan:
     ):
         """Return the first candidate >= lower_bound passing at every point, or None.
 
+        This is the strict rule of the focused sample: every point counts and
+        none is left out. The broad sample uses common.post_choice instead
+        (summarize).
+
         Arguments:
           deltas      = (n_points, n_boosts) delta chi2 against the reference.
           boosts      = list of the evaluated boosts, the column order of
@@ -3427,7 +3449,8 @@ class BoostScan:
 
         The bound is the MCMC setting of the focused record in output_dir.
         Only an absent file falls back to the example's own value. An existing
-        record must name exactly one recognized candidate.
+        record must name exactly one recognized candidate. The broad
+        selection walks only the candidates at or above this bound.
 
         Arguments:
           output_dir    = folder of the records.
@@ -3601,6 +3624,25 @@ class BoostScan:
     ):
         """Score, select, store the references and write the record (rank 0).
 
+        The distances of the reference from the finer reference decide what
+        the selection may use:
+        - focused sample: every distance must be finite, nonnegative and below
+          DELTA_CHI2_LIMIT, or nothing is selected and the scan raises;
+        - broad sample: every distance must be finite and nonnegative, or
+          nothing is selected and the scan raises. A point at or above
+          BROAD_STABILITY_LIMIT (0.02, common.py) is left out of the
+          selection, listed in the record footer and saved as a warning.
+
+        The focused selection is select_boost. The broad selection
+        (common.post_choice) walks the candidates at or above the MCMC
+        setting of the focused record (mcmc_lower_bound): the first one below
+        DELTA_CHI2_LIMIT at every point left in is chosen; if none passes, the
+        one with the smallest median distance over those points, the earlier
+        (cheaper) one on a tie, and a WARNING line of the footer lists the
+        points left in that it still fails. If every point is left out, the
+        first of these candidates is chosen, and the warning file lists every
+        point.
+
         Arguments:
           gathered  = list with one (results, failure, A/B/A line, CAMB
                       settings) per process; failure = None or the error text
@@ -3618,11 +3660,20 @@ class BoostScan:
           the exit status: 1 when the focused sample selects nothing, else 0.
 
         Raises:
-          RuntimeError when a process failed or a point has no result.
+          RuntimeError when a process failed or a point has no result, and
+          "Unconverged reference" (after the record is written) when the
+          reference check above fails.
+          ValueError, before the record is written, when a candidate distance
+          at any point is NaN, infinite or negative, or when the focused
+          record names no recognized boost (mcmc_lower_bound).
 
         Side effects:
           saves the references this run computed into the reference store;
-          writes and prints the record.
+          writes and prints the record. On the broad sample with a converged
+          reference, it replaces broad_warnings/nonlimber_boost_broad.json of
+          the run folder COCOA_TEST_RUN with the points left out, or removes
+          the file when no point is left out (common.write_broad_warning;
+          nothing when COCOA_TEST_RUN is unset or empty).
         """
         from shared_test_units import reference_store
 
@@ -3681,6 +3732,11 @@ class BoostScan:
                 output_dir=os.path.dirname(context["record"]),
                 example_value=context["production"],
             )
+        # The reference check: column = delta chi2 of the reference from the
+        # finer reference at each point. A NaN, infinite or negative value is
+        # an error on both samples. The focused sample also needs every value
+        # below DELTA_CHI2_LIMIT; the broad sample instead leaves out the
+        # points at or above BROAD_STABILITY_LIMIT (excluded, zero-based).
         stable = True
         excluded = []
         if self.finer in boosts:
@@ -3692,12 +3748,19 @@ class BoostScan:
                 excluded = [i for i, value in enumerate(column)
                             if value >= BROAD_STABILITY_LIMIT]
         selected = None
+        # failing = the stable broad points at or above DELTA_CHI2_LIMIT for
+        # the selected boost; nonempty only after the smallest-median fallback
         failing = []
         if stable:
+            # every candidate distance must be a finite nonnegative number at
+            # every point before any selection reads it
             for candidate in self.candidates:
                 values = deltas[:, boosts.index(candidate)]
                 if not values.size or not np.all(np.isfinite(values) & (values >= 0)):
                     raise ValueError(f"Invalid candidate distances for boost {candidate:g}")
+            # broad: post_choice over the candidates at or above the MCMC
+            # setting, on the points left in (rows); focused: the strict
+            # select_boost over every point
             if bank == "broad":
                 eligible = [c for c in self.candidates if c >= lower_bound]
                 if eligible:
@@ -3798,6 +3861,10 @@ class BoostScan:
             footer=footer,
             record=context["record"],
         )
+        # The points left out become the warning file of the step, one entry
+        # per point with its reference-to-finer delta chi2; an empty list
+        # removes the file of an earlier run. publication_guard.py then
+        # refuses to publish the run until --accept-failed names the step.
         if bank == "broad" and stable:
             entries = [{"probe": "3x2pt", "reason": "reference_unstable", "row": i,
                         "delta_chi2": float(column[i])} for i in excluded]
@@ -3819,8 +3886,8 @@ class BoostScan:
     ):
         """Run the A/B/A check and time one evaluation per boost at one point.
 
-        Every value, the finer boost included, is timed after one untimed pass, so the
-        times compare as in the scan. Nothing is written.
+        Every value, the finer boost included, is timed after one untimed
+        pass, so the times compare as in the scan. Nothing is written.
 
         Arguments:
           model       = the Cobaya model of the example.
@@ -3877,7 +3944,7 @@ class BoostScan:
                             help="folder of the records "
                                  "(default chains/nonlimber_boost_scan)")
         parser.add_argument("--recompute-references", action="store_true",
-                            help="compute the boost 8 and 16 vectors again")
+                            help="compute the reference and finer vectors again")
         parser.add_argument("--dry-run", action="store_true",
                             help="check and time each boost at the first point; "
                                  "write nothing")

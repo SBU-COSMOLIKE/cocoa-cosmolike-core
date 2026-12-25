@@ -144,6 +144,22 @@ def _highlight_yellow(message):
 
 
 def _warning_kind(step):
+    """Return the broad-warning kind of a step name.
+
+    The kinds, their writers and the rows an entry may name (zero-based):
+    - projections_<probe> -> "projection" and accuracy_<probe> ->
+      "accuracy" (survey_driver.py): rows 25 to 49;
+    - w0wa_native_post -> "native_post" (survey_points_and_blocks.py):
+      rows 25 to 49;
+    - nonlimber_boost_broad -> "nonlimber_boost" (BoostScan in
+      nonlimber_scans.py): rows 0 to 49, probe 3x2pt;
+    - w0wa_cosmolike_post_shear and w0wa_cosmolike_post_3x2pt ->
+      "w0wa_cosmolike_post" (w0wa_scoring.py): rows 0 to 24, the probe of
+      the step name.
+
+    Raises:
+      ValueError for any other step name.
+    """
     if step.startswith("projections_") and len(step) > len("projections_"):
         return "projection"
     if step.startswith("accuracy_") and len(step) > len("accuracy_"):
@@ -158,6 +174,15 @@ def _warning_kind(step):
 
 
 def _warning_entry(entry, path):
+    """Validate one entry of a broad-warning file; store delta_chi2 as a float.
+
+    An entry is {"probe", "reason", "row", "delta_chi2"} with an optional
+    "control". row is a plain int in the row range of the step's kind
+    (_warning_kind), and delta_chi2 is finite and nonnegative.
+
+    Raises:
+      ValueError naming path for a missing, extra or invalid field.
+    """
     if not isinstance(entry, dict) or not {"probe", "reason", "row", "delta_chi2"} <= entry.keys():
         raise ValueError(f"{path}: invalid broad-warning entry")
     if set(entry) - {"probe", "reason", "row", "delta_chi2", "control"}:
@@ -169,6 +194,8 @@ def _warning_entry(entry, path):
                                 or not entry["control"].strip()):
         raise ValueError(f"{path}: invalid broad-warning control")
     row = entry["row"]
+    # rows count from 0: the survey kinds name the broad half (25 to 49) of
+    # 50 rows, the boost scan its 50 broad points, the w0wa scan its 25
     kind = _warning_kind(path.stem)
     first, last = ((0, 50) if kind == "nonlimber_boost" else
                    (0, 25) if kind == "w0wa_cosmolike_post" else (25, 50))
@@ -181,6 +208,22 @@ def _warning_entry(entry, path):
 
 
 def _warning_record(path):
+    """Read and validate one file of broad_warnings/.
+
+    The file is a regular JSON file named <step>.json with exactly the keys
+    step, kind and entries. kind must be the kind of step (_warning_kind),
+    entries a nonempty list of valid, distinct entries (_warning_entry), and
+    the probe of every entry must match the step: the suffix of
+    projections_<probe>, accuracy_<probe> and w0wa_cosmolike_post_<probe>,
+    3x2pt for nonlimber_boost_broad, any probe for w0wa_native_post.
+
+    Returns:
+      the record dict.
+
+    Raises:
+      ValueError naming path for a link, a file that is not JSON, or an
+      invalid field.
+    """
     if path.is_symlink() or not stat.S_ISREG(path.lstat().st_mode):
         raise ValueError(f"Not a regular broad-warning file: {path}")
     if path.suffix != ".json":
@@ -341,7 +384,29 @@ def _grid_entries(record, probe, path):
 
 
 def collect_broad_warnings(run, progress_state=None):
-    """Validate warning files and catch deleted files from completed JSON records."""
+    """Validate warning files and catch deleted files from completed JSON records.
+
+    Every file of RUN/broad_warnings/ is validated (_warning_record). For a
+    completed step (state 1, status 0) of the kinds projection, accuracy and
+    native_post, the expected warnings are rebuilt from the step's JSON
+    records in tests/data_vector/survey_accuracy/, where they exist, and
+    must equal the file's entries of those probes, so removing a file cannot
+    silently clear a warning. The kinds
+    nonlimber_boost and w0wa_cosmolike_post have no such source record
+    here: their files are validated, but a deleted file is not detected.
+
+    Arguments:
+      run            = the run folder.
+      progress_state = {step: "0" or "1"} from progress.txt, or None to read
+                       it.
+
+    Returns:
+      {step: validated record} of every warning file.
+
+    Raises:
+      ValueError for an invalid warning file, folder or source record, or a
+      warning file that disagrees with the completed source records.
+    """
     run = Path(run)
     progress_state, summary_last = _step_states(run, progress_state)
     folder = run / "broad_warnings"
@@ -408,10 +473,13 @@ def check_run_complete(project, run, accept_failed=()):
     Each step then falls in one class:
     - passed: state 1 and status 0;
     - passed with unresolved broad references: state 1, status 0 and a
-      validated broad-warning record; publication requires --accept-failed;
+      validated broad-warning record (any kind of _warning_kind, the
+      nonlimber_boost_broad and w0wa_cosmolike_post_<probe> steps
+      included); it counts as a completed failure, so publication
+      requires --accept-failed;
     - completed failure: state 0 and a nonzero status; the step finished and
-      failed. Only such a step can be published, and only when accept_failed
-      names it;
+      failed. Only such a step, or one of the class above, can be
+      published, and only when accept_failed names it;
     - interrupted or invalidated: state 0 with no summary row (the run stopped
       during the step), or state 0 with status 0 (the step passed earlier, was
       set back to 0 or started again, and has not finished since). Always
@@ -447,8 +515,11 @@ def check_run_complete(project, run, accept_failed=()):
       scripts but no run_end_to_end.sh; or when a stage or a step of the last
       stages is missing.
 
-    Completed broad-warning records are checked against any existing probe
-    JSON records, so removing a warning file cannot silently clear one.
+    Completed broad-warning records of the survey steps are checked against
+    any existing probe JSON records, so removing a warning file cannot
+    silently clear one. The files of nonlimber_boost_broad and
+    w0wa_cosmolike_post_<probe> are validated, but no source record is
+    compared with them (collect_broad_warnings).
     When every check passes and accept_failed names steps, stderr lists them.
     """
     project = Path(project).resolve()
@@ -903,8 +974,9 @@ def main():
     - publish-yamls: the same two checks, then copy the changed working yamls
       into tests/baseline_yamls/.
 
-    --accept-failed STEP names a completed failure to publish anyway, for
-    check and publish-yamls only. Repeat the flag or give a comma list; a
+    --accept-failed STEP names a completed failure, or a passed step with
+    broad-point warnings, to publish anyway, for check and publish-yamls
+    only. Repeat the flag or give a comma list; a
     warning on stderr lists the accepted steps. A failed check raises
     ValueError, and the process exits with a nonzero status.
     """
@@ -916,8 +988,8 @@ def main():
     # snapshot refuses the flag below; check and publish-yamls pass it on
     parser.add_argument("--accept-failed", action="append", default=[], metavar="STEP",
                         help="check, publish-yamls: a step that finished with a "
-                             "failure and is published anyway; repeat the flag or "
-                             "give a comma list (a,b)")
+                             "failure, or with broad-point warnings, and is published "
+                             "anyway; repeat the flag or give a comma list (a,b)")
     args = parser.parse_args()
     if "snapshot" == args.action:
         if args.accept_failed:
