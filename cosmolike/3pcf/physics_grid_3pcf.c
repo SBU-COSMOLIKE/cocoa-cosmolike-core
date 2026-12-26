@@ -2483,7 +2483,9 @@ const char* physics_grid_status_message_3pcf(const int status)
       return "";
     case PHYSICS_GRID_NONPOSITIVE_BASELINE_3PCF:
       return "physics_grid_3pcf: non-positive projected baseline "
-        "or BiHalofit matter bispectrum";
+        "or BiHalofit matter bispectrum. For a signed NLA projection, "
+        "set signed_baseline=1. The gravity-only projection and the matter "
+        "bispectrum must remain positive.";
     case PHYSICS_GRID_MISSING_INPUTS_3PCF:
       return "physics_grid_3pcf: missing batch grid inputs";
     case PHYSICS_GRID_MISSING_SETTINGS_3PCF:
