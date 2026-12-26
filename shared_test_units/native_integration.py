@@ -361,6 +361,19 @@ def _open_tatt_coefficients(
     return True
 
 
+def _working_native_block(u, case):
+    """Read the likelihood block from the run's working Evaluate example."""
+    from pathlib import Path
+    from .freeze import _read_freeze_source
+
+    source = _read_freeze_source(
+        project_dir=str(Path(u.TESTS_DIR).parent),
+        source=case["provenance"],
+    )
+    source_name = case.get("source_likelihood", case["likelihood"])
+    return source["likelihood"][source_name] or {}
+
+
 def _native_trial_info(
     u,  # project test inputs and native interface
     config,  # example key and intrinsic-alignment model of this family
@@ -439,16 +452,7 @@ def _native_trial_info(
         )
     info["likelihood"][like_name].update(zip(NATIVE_NONLIMBER_KEYS, nonlimber))
     if inputs is None and os.environ.get("COCOA_TEST_YAMLS"):
-        from pathlib import Path
-        from .freeze import _read_freeze_source
-
-        case = u.EXAMPLES[example]
-        source = _read_freeze_source(
-            project_dir=str(Path(u.TESTS_DIR).parent),
-            source=case["provenance"],
-        )
-        source_name = case.get("source_likelihood", like_name)
-        selected = source["likelihood"][source_name] or {}
+        selected = _working_native_block(u, u.EXAMPLES[example])
         block = info["likelihood"][like_name]
         for key in NATIVE_RUN_SELECTED_KEYS:
             if key in selected:
@@ -1458,7 +1462,8 @@ def _native_mcmc_floor(
     configuration keeps the controls of the day it was frozen, while the
     MCMC default lives in the likelihood class yaml (a focused selection
     may have raised it since), so for a frozen configuration each key the
-    class yaml states also enters the floor.
+    class yaml states also enters the floor. In a run, the working
+    Evaluate example also supplies any controls selected during the run.
 
     Arguments:
       u              = project test inputs; supplies EXAMPLES and load_frozen_info.
@@ -1481,7 +1486,8 @@ def _native_mcmc_floor(
     floor = None
     for family in families:
         config = families[family]
-        like_name = u.EXAMPLES[config["example"]]["likelihood"]
+        case = u.EXAMPLES[config["example"]]
+        like_name = case["likelihood"]
         if inputs_factory is None:
             info = u.load_frozen_info(
                 example=config["example"],
@@ -1517,14 +1523,19 @@ def _native_mcmc_floor(
                 name=like_name.split(".")[-1] + ".yaml",
                 keys=keys,
             )
-            for index in range(len(keys)):
-                value = class_values.get(keys[index])
-                if value is None:
-                    continue
-                if 0 == index:
-                    value = abs(value)
-                if value > values[index]:
-                    values[index] = value
+            sources = [class_values]
+            if os.environ.get("COCOA_TEST_YAMLS"):
+                sources.append(_working_native_block(u, case))
+            for source in sources:
+                for index, key in enumerate(keys):
+                    if key not in source:
+                        continue
+                    value = float(source[key])
+                    if not math.isfinite(value):
+                        raise ValueError(f"{family}: {key} = {source[key]} is not a finite number.")
+                    if 0 == index:
+                        value = abs(value)
+                    values[index] = max(value, values[index])
         if floor is None:
             floor = values
         else:

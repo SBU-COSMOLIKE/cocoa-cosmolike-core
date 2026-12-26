@@ -714,8 +714,10 @@ class GridScan:
         """Return the Cobaya input of a family at the MCMC settings and the points.
 
         The input is the trial input of the native check at the MCMC native
-        setting of the class yaml (projection_suites._native_trial_info): the
-        frozen example, the class yaml's non-Limber cap and early exits.
+        setting of the class yaml (projection_suites._native_trial_info).
+        During a run, the broad scan uses the native setting selected in its
+        working copy. Projects may also opt to replay the MCMC setting outside
+        a run and check that the focused inputs use it.
 
         The grid keys take the values of the MCMC example. In a test run that
         is the working copy, which holds the grid selections made before this
@@ -789,7 +791,8 @@ class GridScan:
         # the grid keys of the MCMC example, so a selection made by an earlier
         # grid check of the same run stays in place
         live = _read_freeze_source(project_dir=project_dir, source=case["provenance"])
-        live = live["likelihood"][like_name] or {}
+        source_name = case.get("source_likelihood", like_name)
+        live = live["likelihood"][source_name] or {}
         block = info["likelihood"][like_name]
         for name in EFFECTS:
             for key in EFFECTS[name]["keys"]:
@@ -802,7 +805,8 @@ class GridScan:
             block=block,
             label="frozen trial",
         )
-        if self.replay_native:
+        broad_replay = "broad" == bank and os.environ.get("COCOA_TEST_YAMLS")
+        if self.replay_native or broad_replay:
             if "focused" == bank and ordinary != selected_native:
                 raise ValueError(
                     f"{family} focused controls {ordinary} differ from the MCMC "

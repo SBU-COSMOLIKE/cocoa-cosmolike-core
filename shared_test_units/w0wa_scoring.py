@@ -38,6 +38,12 @@ from .worker_process import required_omp_threads
 from .w0wa_accuracy import W0waAccuracyCore
 
 
+_GRID_REFINEMENT_KEYS = (
+    'pk_k_refinement', 'fastpt_refinement', 'lensing_efficiency_refinement',
+)
+_COMPUTATION_IDENTITY_HEADER = '# computation identity sha256 (canonical JSON): '
+
+
 def _effective_nonlimber_m(likelihood):
     """Return the radial-grid multiplier m of one likelihood block.
 
@@ -1243,8 +1249,8 @@ class W0waAccuracyDriver(W0waAccuracyCore):
           records = the three record paths, or None (LCDM_POST_RECORDS).
 
         Returns:
-          {key: value}: the integration level, lmax_nonlimber, lmax and
-          pk_z_refinement as ints, every other value as a float.
+          {key: value}: the integration level, multipole limits, grid
+          refinements and Limber switch as ints, other values as floats.
 
         Raises:
           ValueError naming the record that is missing or cannot be read.
@@ -1263,7 +1269,8 @@ class W0waAccuracyDriver(W0waAccuracyCore):
                                            'nonlimber_tolerance_gs'):
                 continue
             floor[key] = float(example[key])
-            if key in ('lmax', 'pk_z_refinement', 'lmax_nonlimber', 'adopt_limber_ss'):
+            if key in ('lmax', 'pk_z_refinement', 'lmax_nonlimber', 'adopt_limber_ss',
+                       *_GRID_REFINEMENT_KEYS):
                 floor[key] = int(example[key])
         return floor
 
@@ -1375,7 +1382,11 @@ class W0waAccuracyDriver(W0waAccuracyCore):
         mcmc['likelihood'].setdefault('nonlimber_tolerance_ss', 0.0002)
         raised = {}
         for key in self.NATIVE_NUMERICAL:
-            raised[key] = finer['likelihood'].get(key, mcmc['likelihood'][key])
+            current = mcmc['likelihood'][key]
+            value = finer['likelihood'].get(key, current)
+            # A finer ladder built from the LCDM controls can inherit a
+            # coarser refinement than the current w0wa example.
+            raised[key] = max(current, value) if key in _GRID_REFINEMENT_KEYS else value
         # A reference cannot lower the user's cap. Both probes can test FKEM
         # shear at the listed caps; omit only caps below the MCMC setting.
         start_cap = mcmc['likelihood']['lmax_nonlimber']
@@ -1723,12 +1734,14 @@ class W0waAccuracyDriver(W0waAccuracyCore):
         scan,  # postprocessing settings
         rows,  # requested parameter rows
         path,  # stored scan JSON
+        source,  # provenance of the current computation
     ):
         """Pick the postprocessing row again from the distances of a stored scan.
 
         No model runs. The stored distances are reused only when the record holds
-        the same scan (probe, settings, references, caps, floor, points and rows);
-        the current rules then choose again (cosmolike_post_pick).
+        the same scan (source and physics, probe, settings, references, caps,
+        floor, points and rows); the current rules then choose again
+        (cosmolike_post_pick).
 
         The stored reference_stability decides again which broad rows count
         (cosmolike_reference_warnings: rows at or above BROAD_STABILITY_LIMIT
@@ -1742,6 +1755,7 @@ class W0waAccuracyDriver(W0waAccuracyCore):
           scan  = cosmolike_post_settings() with 'lcdm_floor'.
           rows  = the broad points (bank()['broad']).
           path  = the stored cosmolike_postprocessing.json.
+          source = the current provenance.
 
         Returns:
           the record with the new flags, choice, 'lcdm_floor',
@@ -1757,8 +1771,16 @@ class W0waAccuracyDriver(W0waAccuracyCore):
         if not path.is_file():
             raise ValueError(f'{path} is missing; run --cosmolike-postprocessing without '
                              '--reselect')
-        source = self.digest(path)
+        record_digest = self.digest(path)
         record = json.loads(path.read_text())
+        try:
+            recorded_identity = self.computation_identity(record['provenance'])
+        except (KeyError, TypeError):
+            raise ValueError(f'{path} has no valid computation identity; run '
+                             '--cosmolike-postprocessing without --reselect') from None
+        if recorded_identity != self.computation_identity(source):
+            raise ValueError(f'{path} has different source, physics or numerical settings; '
+                             'run --cosmolike-postprocessing without --reselect')
         layout = self.cosmolike_post_rows(scan)
         # Step 1: the record must hold the current scan
         problems = []
@@ -1834,7 +1856,7 @@ class W0waAccuracyDriver(W0waAccuracyCore):
                        'post_warning': warning,
                        'excluded_broad_rows': excluded,
                        'broad_reference_warnings': entries,
-                       'reselected': {'from_sha256': source}})
+                       'reselected': {'from_sha256': record_digest}})
         write_broad_warning(os.environ.get('COCOA_TEST_RUN'),
                             f'w0wa_cosmolike_post_{probe}', 'w0wa_cosmolike_post', entries)
         return record
@@ -2314,7 +2336,9 @@ class W0waAccuracyDriver(W0waAccuracyCore):
         # is therefore ineligible, and the combined (0,4,1,1) row; the stored
         # record claims row 0, (0,1,1,1), so --reselect must move the choice
         # to the eligible passing row
-        record = {'probe': 'shear', 'keys': scan['keys'], 'mcmc_controls': scan['mcmc'],
+        provenance = {'files': {}, 'prior_physics_sha256': 'physics',
+                      'candidates': 'candidates', 'finer': 'finer'}
+        record = {'provenance': provenance, 'probe': 'shear', 'keys': scan['keys'], 'mcmc_controls': scan['mcmc'],
                   'reference_controls': scan['reference'],
                   'finer_controls': scan['finer_reference'], 'three': scan['three'],
                   'caps': scan['caps'], 'floor': list(scan['floor']), 'points': points,
@@ -2338,7 +2362,7 @@ class W0waAccuracyDriver(W0waAccuracyCore):
         path.write_text(json.dumps(record))
         previous_run = os.environ.pop('COCOA_TEST_RUN', None)
         try:
-            result = self.cosmolike_post_reselect('shear', scan, points, path)
+            result = self.cosmolike_post_reselect('shear', scan, points, path, source=provenance)
             assert 'all three + (0,4,1,1)' == result['post_label']
             assert '' == result['post_warning']
             assert result['excluded_broad_rows'] == [1]
@@ -2346,32 +2370,32 @@ class W0waAccuracyDriver(W0waAccuracyCore):
             assert self.digest(path) == result['reselected']['from_sha256']
             # other broad points, or a row of another scan: refused
             with pytest.raises(ValueError):
-                self.cosmolike_post_reselect('shear', scan, points[:1], path)
+                self.cosmolike_post_reselect('shear', scan, points[:1], path, source=provenance)
             # another threshold, or another setting of the stored choice: refused
             # Reject a stale cap even if the stored distances still match.
             removed_cap = record['nonlimber'][0].pop('cap')
             path.write_text(json.dumps(record))
             with pytest.raises(ValueError, match='expected cap'):
-                self.cosmolike_post_reselect('shear', scan, points, path)
+                self.cosmolike_post_reselect('shear', scan, points, path, source=provenance)
             record['nonlimber'][0]['cap'] = removed_cap
             record['threshold'] = 0.1
             path.write_text(json.dumps(record))
             with pytest.raises(ValueError):
-                self.cosmolike_post_reselect('shear', scan, points, path)
+                self.cosmolike_post_reselect('shear', scan, points, path, source=provenance)
             record['threshold'] = self.LIMIT
             record['post_controls'] = layout['settings'][1]
             path.write_text(json.dumps(record))
             with pytest.raises(ValueError):
-                self.cosmolike_post_reselect('shear', scan, points, path)
+                self.cosmolike_post_reselect('shear', scan, points, path, source=provenance)
             record['post_controls'] = layout['settings'][0]
             del record['combined'][0]['control']
             path.write_text(json.dumps(record))
             with pytest.raises(ValueError, match='another scan'):
-                self.cosmolike_post_reselect('shear', scan, points, path)
+                self.cosmolike_post_reselect('shear', scan, points, path, source=provenance)
             record['combined'][0]['control'] = 'another row'
             path.write_text(json.dumps(record))
             with pytest.raises(ValueError):
-                self.cosmolike_post_reselect('shear', scan, points, path)
+                self.cosmolike_post_reselect('shear', scan, points, path, source=provenance)
         finally:
             if previous_run is None:
                 os.environ.pop('COCOA_TEST_RUN', None)
@@ -3372,6 +3396,7 @@ class W0waAccuracyDriver(W0waAccuracyCore):
             record = self.cosmolike_post_reselect(
                 args.probe, scan, points['broad'],
                 records / args.probe / 'cosmolike_postprocessing.json',
+                source=source,
             )
         else:
             # the references are reused from the store when their key matches
@@ -3993,6 +4018,7 @@ def old_record_rows(
     broad_sha,  # ordered broad points used for the old table
     environment=None,  # launch settings for the thread count check
     baseline_sha=None,  # MCMC setting paired with the postprocessing timings
+    computation_sha=None,  # current source and physics identity when reusing rows
 ):
     """Return {(bank, row): (delta_chi2, cosmolike_s, camb_s)} of an existing record.
 
@@ -4005,13 +4031,22 @@ def old_record_rows(
       broad_sha   = canonical SHA-256 of the previous broad rows in order.
       environment = launch variables, or None for the current process.
       baseline_sha = LambdaCDM MCMC setting fingerprint, or None for legacy timings.
+      computation_sha = current computation identity digest. Omit to read a
+                        historical table for inspection.
 
     Raises:
       ValueError when the record holds another setting, finer reference or
-      focused points, or times of another OpenMP thread count (then every
-      row must be evaluated again).
+      focused points, or times of another OpenMP thread count. Reuse also
+      requires the current computation identity.
     """
     text = path.read_text()
+    if computation_sha is not None:
+        identities = [line.removeprefix(_COMPUTATION_IDENTITY_HEADER)
+                      for line in text.splitlines()
+                      if line.startswith(_COMPUTATION_IDENTITY_HEADER)]
+        if identities != [computation_sha]:
+            raise ValueError(f"{path} lacks a matching computation identity (source and "
+                             "physics); run without --reuse-rows-from")
     # kept times mix with new ones only at the same thread count
     threads = required_omp_threads(environment=environment)
     if f"(report only, {threads} OpenMP threads)" not in text:
@@ -4198,12 +4233,13 @@ def score(
         raise ValueError(f"{scan_path} used different MCMC angular accuracy. "
                          "Rerun the CosmoLike postprocessing scan.")
     source = accuracy.provenance(probe, info, ladder, finer)
+    identity = accuracy.computation_identity(source)
+    computation_sha = accuracy.canonical(identity)
     results_path = records_root / probe / "results.json"
     if not results_path.is_file():
         raise ValueError(f"{results_path} is missing. Run the w0wa accuracy ladder first.")
     results = json.loads(results_path.read_text())
-    if (accuracy.computation_identity(results["provenance"])
-            != accuracy.computation_identity(source)):
+    if accuracy.computation_identity(results["provenance"]) != identity:
         raise ValueError(f"{results_path} has different inputs. Repeat --preflight, "
                          "--retime and --run before scoring Table 1.")
     accuracy.validate_production(probe, info, like, results)
@@ -4339,7 +4375,7 @@ def score(
         old_rows = old_record_rows(
             previous, accuracy.canonical(setting), accuracy.canonical(finer),
             accuracy.canonical(points["focused"]), accuracy.canonical(old_points),
-            baseline_sha=baseline_sha,
+            baseline_sha=baseline_sha, computation_sha=computation_sha,
         )
         evaluated["focused"] = []
         for index in range(len(points["focused"])):
@@ -4449,6 +4485,7 @@ def score(
         f"# setting sha256 (canonical JSON): {accuracy.canonical(setting)}",
         f"# finer reference setting sha256 (canonical JSON): {accuracy.canonical(finer)}",
         f"# timing ΛCDM MCMC setting sha256 (canonical JSON): {baseline_sha}",
+        f"{_COMPUTATION_IDENTITY_HEADER}{computation_sha}",
         f"# broad points: prior_25.txt sha256 {accuracy.digest(folder / 'prior_25.txt')}, "
         f"rows sha256 {accuracy.canonical(points['broad'])}",
         f"# focused points: focused_25_joint.txt sha256 "
