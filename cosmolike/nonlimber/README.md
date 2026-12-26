@@ -198,12 +198,26 @@ in `cosmo2D_nonlimber.c`. The other controls live in
 | `init_nonlinear_kaiser_gg` | `nonlinear_kaiser` | 0 | The one-loop velocity spectra in the redshift-space rows of every clustering route. |
 
 The Default column gives the core values, which `initial_setup` restores
-([structs.c](../structs.c)). A likelihood can set other values. For
-example, the lsst_y1 and roman_real likelihoods set
-`nonlimber_tolerance_ss: 0.0002` in their YAML files, and their
-`likelihood/_cosmolike_prototype_base.py` uses the same value when the
-key is missing. Those YAML files also set `adopt_limber_ss: 1`, and
-with that setting the shear tolerance changes nothing.
+([structs.c](../structs.c)). A likelihood can set other values. Cosmic
+shear shows the difference:
+
+- The core default is Limber cosmic shear (`adopt_limber_ss: 1`) with
+  shear tolerance 0.
+- The lsst_y1, roman_real, roman_fourier and roman_kl likelihoods with
+  cosmic shear set `adopt_limber_ss: 0` (FKEM cosmic shear) and
+  `nonlimber_tolerance_ss: 0.0002`. Their
+  `likelihood/_cosmolike_prototype_base.py` uses the same tolerance when
+  the key is missing.
+- In real space (lsst_y1 and roman_real), that tolerance controls the
+  early exit of $`\xi_\pm(\theta)`$.
+- The Fourier-space spectra (`C_ss_tomo_ells`, used by roman_fourier
+  and roman_kl) run without an early exit, so the shear tolerance has no
+  effect there.
+- The DES Y3 likelihoods keep Limber cosmic shear (`adopt_limber_ss: 1`),
+  so their shear tolerance changes nothing.
+
+When the shear early exit ends the exact part of every pair below the
+cap, a change of `lmax_nonlimber` leaves the shear prediction identical.
 
 The global `accuracyboost` also refines the radial grid. Above 1, it
 divides each early-exit tolerance (gg, gs and ss) by
