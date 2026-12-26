@@ -52,7 +52,7 @@ from collections.abc import Mapping
 import numpy as np
 
 from .kernels import (
-    _check_pair_geometry, _noise_pair_area,
+    _check_pair_geometry, _noise_pair_area, _covariance_sums,
     _mass_grid, _two_halo_slope, angular_rule, footprint_mask,
     limber_spectra,
     log_multipole_grid, non_gaussian_multipoles, _scale_source_legs,
@@ -601,6 +601,7 @@ def _matter_covariance_tables(
     # ratio or absolute-log paths.
     ratio_batch_reader = getattr(interface, "covariance_tree_averages_ratio_batch", None)
     tree_options = {}
+    method = _covariance_sums(settings.get("covariance_sums", "weights"))
     if ratio_reader is None:
         tree_average = interface.covariance_tree_averages_logk
         left, right = modes[first], modes[second]
@@ -614,6 +615,14 @@ def _matter_covariance_tables(
             coarse_ell=coarse_ell, corner=corner,
         )
         tree_options["ratio_geometry"] = ratio_geometry
+        if method == "weights":
+            # The same multipole ratios occur at every distance. Build the
+            # angle weights once and reuse them in every shell batch.
+            tree_options["kernel"] = interface.covariance_tree_ratio_kernel(
+                mode=modes, corner=corner, weight=angle_weight,
+                log10s=log_magnitude, ratio_geometry=ratio_geometry,
+            )
+            ratio_batch_reader = interface.covariance_tree_averages_ratio_kernel_batch
     # covariance_project(left, right, weight) returns left*diag(weight)*right^T;
     # unit weights reduce it to the plain contraction left*right^T.
     unit_weight = np.ones(len(coarse_ell))
@@ -1019,6 +1028,7 @@ def _survey_covariance(
     if (isinstance(settings["response_step"], (bool, np.bool_))
             or not np.isfinite(settings["response_step"]) or 0 >= settings["response_step"]):
         raise ValueError("response_step must be finite and positive")
+    method = _covariance_sums(settings.get("covariance_sums", "weights"))
     model = _survey_gaussian(settings)
     # Rows are integer (probe,A,B) triplets. Fourier space has no xi- row:
     # one E-mode spectrum already supplies both real-space shear correlations.
@@ -1293,6 +1303,8 @@ def _survey_covariance(
             ell_min=2,
             area_sr=settings["area_sr"],
             pair_area_sr2=pair_area,
+            use_weights=method == "weights",
+            nonlimber_lmax=min(int(settings.get("nonlimber_lmax", 1000)), ell_max),
             b_spectra=(
                 None if b_signal is None else np.ascontiguousarray(b_signal)
             ),

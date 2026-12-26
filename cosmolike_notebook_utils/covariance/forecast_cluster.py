@@ -80,7 +80,7 @@ from .forecast import (
 from .kernels import (
     _check_pair_geometry, _noise_pair_area, cap_mask, footprint_area, footprint_mask,
     limber_spectra, noise_powers, non_gaussian_multipoles, observed_spectra,
-    _scale_source_legs,
+    _scale_source_legs, _covariance_sums,
 )
 from .survey import (
     _matter_covariance_tables, _mirror_upper, _survey_gaussian, compress_operators,
@@ -1504,6 +1504,7 @@ def compute_forecast(
     # _survey_gaussian refuses unknown keys, a Boolean rank and amplitudes
     # that ia=none does not use. gaussian_model also checks each amplitude
     # list against the source count; its resolved copy is not kept.
+    method = _covariance_sums(settings.get("covariance_sums", "weights"))
     model = _survey_gaussian(settings, mass_order="halo_mass_nquad")
     if "source_density_arcmin2" in settings:
         gaussian_model(
@@ -1813,6 +1814,9 @@ def compute_forecast(
         ell_min=2,
         area_sr=resolved['area_sr'],
         pair_area_sr2=pair_area,
+        use_weights=method == "weights",
+        nonlimber_lmax=min(int(settings.get("nonlimber_lmax", 1000)),
+                           int(settings["ell_max"])),
     )
     # Release the large all-pairs spectra before the halo-table stage; no
     # later stage reads them.

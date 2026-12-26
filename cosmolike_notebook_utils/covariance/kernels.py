@@ -67,6 +67,13 @@ from ..camb_cosmology import CambRun
 _UNSET = object()
 
 
+def _covariance_sums(method):
+    """Choose the angular sums without changing any physical inputs."""
+    if not isinstance(method, str) or method not in ("weights", "direct"):
+        raise ValueError("covariance_sums must be 'weights' or 'direct'")
+    return method
+
+
 def covariance_accuracy(
     accuracy_boost=1,  # 1, 2, 4 or 8; refines tables and multipole cutoffs
     *,
@@ -83,10 +90,14 @@ def covariance_accuracy(
     integration_accuracy_halo=_UNSET,  # optional halo mass, tree and radial level
     nonlimber_lmax=1000,  # base gg/gs correction cutoff, multiplied by the global boost
     nonlimber_accuracyboost=1,  # 1, 2, 4 or 8
+    covariance_sums="weights",
 ):
     """Resolve project-specific base controls and one overall refinement.
 
     Arguments:
+        covariance_sums      = "weights" reuses the angular kernels of the
+            trispectrum and real-space Gaussian projection. "direct" sums
+            the original angular nodes for each pair.
         accuracy_boost       = 1, 2, 4 or 8; refines tables and multipole cutoffs.
         non_gaussian_accuracyboost = refines only that interpolation grid.
         window_accuracyboost = multiplies 16384 lensing-window intervals.
@@ -169,6 +180,7 @@ def covariance_accuracy(
 
     # A bool passes isinstance(int), so booleans are rejected explicitly:
     # accuracy_boost=True silently meaning 1 would hide a user mistake.
+    covariance_sums = _covariance_sums(covariance_sums)
     if isinstance(accuracy_boost, (bool, np.bool_)) or not isinstance(
         accuracy_boost,
         (
@@ -290,7 +302,7 @@ def covariance_accuracy(
     ng_ell[0] = 2.0
     ng_ell[intervals*boost] = float(ell_max)
 
-    parameters = dict(internal)
+    parameters = dict(internal, covariance_sums=covariance_sums)
     parameters.update(
         {
             "ell_max": int(ell_max),
@@ -312,6 +324,7 @@ def covariance_accuracy(
     result = {
         "accuracy_boost": boost,
         "accuracy_parameters": parameters,
+        "covariance_sums": covariance_sums,
         "ell_max": int(ell_max*boost),
         "nonlimber_lmax": int(nonlimber_lmax*boost),
         "nonlimber_nchi": int(4096*nonlimber_accuracyboost*boost+1),

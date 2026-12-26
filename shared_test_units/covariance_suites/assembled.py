@@ -254,6 +254,7 @@ def check_assembled_survey_amplitudes(ci, tmp_path, lens_stretch=None):
     settings = {
         "mnu": 0.0,
         "ell_max": ell_max,
+        "covariance_sums": "direct",
         "ng_ell": np.geomspace(2.5, ell_max + 0.5, 8) - 0.5,
         "mask_ell_max": 128,
         "radial_nquad": 64,
@@ -315,6 +316,7 @@ def check_project_fourier_forecast_area_and_signal(ci, survey, expected_area_sr)
     """
     settings = survey.configuration(gaussian={"nonlimber": False})
     settings["ell_max"] = 50
+    settings["covariance_sums"] = "direct"
     settings["ng_ell"] = np.geomspace(2.5, 50.5, 6) - 0.5
     mask_cl = settings.get("mask_cl")
     settings["mask_ell_max"] = (
@@ -388,6 +390,7 @@ def check_project_realspace_mask_pair_amplitudes(
     """Check mask SSC and measured pair-noise amplitudes on one project row."""
     settings = survey.configuration(gaussian={"nonlimber": False})
     settings["ell_max"] = 50
+    settings["covariance_sums"] = "direct"
     settings["ng_ell"] = np.geomspace(2.5, 50.5, 6) - 0.5
     settings["mask_ell_max"] = max(128, len(expected_mask_cl) - 1)
     settings["radial_nquad"] = 64
@@ -451,6 +454,7 @@ def check_assembled_cluster_amplitudes(ci, survey, expected_area_sr):
     settings.pop("mask_cl", None)
     settings.pop("mask_pair_correlation", None)
     settings["ell_max"] = 80
+    settings["covariance_sums"] = "direct"
     settings["ng_ell"] = np.geomspace(2.5, 80.5, 8) - 0.5
     settings["mask_ell_max"] = 96
     settings["radial_nquad"] = 64

@@ -1194,6 +1194,422 @@ void tree_averages_ratio_batch_cov(
 }
 
 
+// The angle rule, separation geometry and cubic interpolation weights are
+// immutable for all shells of a survey run. The six rows are the basis
+// {1,A,S,A^2,2AS,S^2}, where S=A+B. Keeping S avoids cancellation when
+// the two F2 terms nearly oppose each other.
+static const double tree_ratio_max_h_cov = 1.5e-3; // base-10 log-k spacing
+
+struct tree_ratio_kernel_cov {
+  int nk, nangle, sub, first, nn;
+  double step, h, log_bound;
+  int* lo;                    // [nk], relative node of each separation
+  int* len;                   // [nk], zero selects the exact angle sum
+  size_t* offset;             // [nk+1], six contiguous rows per separation
+  double* basis;              // [offset[nk]], immutable angular kernels
+  double* corner;             // deep-copied complete geometry key
+  double* weight;
+  double* logs;               // [nk,nangle], row-major
+  double* ratios;             // [nk]
+  double* coeff_a;            // [nk,nangle], row-major
+  double* coeff_sum;          // [nk,nangle], row-major
+};
+
+void tree_ratio_kernel_destroy_cov(struct tree_ratio_kernel_cov* kernel)
+{
+  if (!kernel) return;
+  free(kernel->lo);
+  free(kernel->len);
+  free(kernel->offset);
+  free(kernel->basis);
+  free(kernel->corner);
+  free(kernel->weight);
+  free(kernel->logs);
+  free(kernel->ratios);
+  free(kernel->coeff_a);
+  free(kernel->coeff_sum);
+  free(kernel);
+}
+
+static int tree_ratio_key_rows_cov(int nk, int nangle,
+    const double* const* source, const double* copy)
+{
+  if (!source || !copy) return 0;
+  for (int row=0; row<nk; row++) {
+    if (!source[row] || memcmp(source[row], copy+(size_t)row*nangle,
+        (size_t)nangle*sizeof(double))) return 0;
+  }
+  return 1;
+}
+
+int tree_ratio_kernel_matches_cov(
+    const struct tree_ratio_kernel_cov* kernel, int nk, int nangle,
+    const double* corner, const double* weight,
+    const double* const* log10s, const double* ratios,
+    const double* const* coeff_a, const double* const* coeff_sum)
+{
+  if (!kernel || nk != kernel->nk || nangle != kernel->nangle
+      || !corner || !weight || !ratios) return 0;
+  return !memcmp(corner, kernel->corner, (size_t)nangle*sizeof(double))
+    && !memcmp(weight, kernel->weight, (size_t)nangle*sizeof(double))
+    && !memcmp(ratios, kernel->ratios, (size_t)nk*sizeof(double))
+    && tree_ratio_key_rows_cov(nk, nangle, log10s, kernel->logs)
+    && tree_ratio_key_rows_cov(nk, nangle, coeff_a, kernel->coeff_a)
+    && tree_ratio_key_rows_cov(nk, nangle, coeff_sum, kernel->coeff_sum);
+}
+
+static void tree_ratio_kernel_fail_cov(struct tree_ratio_kernel_cov* kernel,
+    const char* reason)
+{
+  tree_ratio_kernel_destroy_cov(kernel);
+  log_fatal("tree_ratio_kernel_create_cov: %s", reason);
+  exit(1);
+}
+
+struct tree_ratio_kernel_cov* tree_ratio_kernel_create_cov(
+    int nk, int nangle, int sub, const double* mode,
+    const double* corner, const double* weight,
+    const double* const* log10s, const double* ratios,
+    const double* const* coeff_a, const double* const* coeff_sum)
+{
+  if (nk < 1 || nangle < 1 || sub < 1 || !mode || !corner || !weight
+      || !log10s || !ratios || !coeff_a || !coeff_sum
+      || (size_t)nk > SIZE_MAX/(size_t)nangle/sizeof(double)) {
+    log_fatal("tree_ratio_kernel_create_cov: invalid dimensions or input");
+    exit(1);
+  }
+  validate_tree_angle_rule_cov(nangle, corner, weight, __func__);
+  double log_bound;
+  if (!validate_ratio_logs_cov(nk, nangle, log10s, &log_bound)) {
+    log_fatal("tree_ratio_kernel_create_cov: invalid relative log momenta");
+    exit(1);
+  }
+  struct tree_ratio_kernel_cov* kernel = calloc(1, sizeof(*kernel));
+  if (!kernel) {
+    log_fatal("tree_ratio_kernel_create_cov: allocation failure");
+    exit(1);
+  }
+  kernel->nk = nk;
+  kernel->nangle = nangle;
+  kernel->log_bound = log_bound;
+  const size_t grid_count = (size_t)nk*nangle;
+  kernel->lo = calloc((size_t)nk, sizeof(int));
+  kernel->len = calloc((size_t)nk, sizeof(int));
+  kernel->offset = calloc((size_t)nk+1, sizeof(size_t));
+  kernel->corner = malloc((size_t)nangle*sizeof(double));
+  kernel->weight = malloc((size_t)nangle*sizeof(double));
+  kernel->logs = malloc(grid_count*sizeof(double));
+  kernel->ratios = malloc((size_t)nk*sizeof(double));
+  kernel->coeff_a = malloc(grid_count*sizeof(double));
+  kernel->coeff_sum = malloc(grid_count*sizeof(double));
+  if (!kernel->lo || !kernel->len || !kernel->offset || !kernel->corner
+      || !kernel->weight || !kernel->logs || !kernel->ratios
+      || !kernel->coeff_a || !kernel->coeff_sum) {
+    tree_ratio_kernel_fail_cov(kernel, "allocation failure");
+  }
+  memcpy(kernel->corner, corner, (size_t)nangle*sizeof(double));
+  memcpy(kernel->weight, weight, (size_t)nangle*sizeof(double));
+  memcpy(kernel->ratios, ratios, (size_t)nk*sizeof(double));
+  for (int sep=0; sep<nk; sep++) {
+    if (!isfinite(mode[sep]) || !(mode[sep] > 0.0)
+        || !isfinite(ratios[sep]) || !(ratios[sep] >= 1.0)
+        || !coeff_a[sep] || !coeff_sum[sep]) {
+      tree_ratio_kernel_fail_cov(kernel, "nonfinite mode or ratio geometry");
+    }
+    if (sep && !(mode[sep] > mode[sep-1])) {
+      tree_ratio_kernel_fail_cov(kernel, "mode axis is not increasing");
+    }
+    for (int node=0; node<nangle; node++) {
+      if (!isfinite(coeff_a[sep][node])
+          || !isfinite(coeff_sum[sep][node])) {
+        tree_ratio_kernel_fail_cov(kernel, "nonfinite F2 geometry");
+      }
+    }
+    memcpy(kernel->logs+(size_t)sep*nangle, log10s[sep],
+        (size_t)nangle*sizeof(double));
+    memcpy(kernel->coeff_a+(size_t)sep*nangle, coeff_a[sep],
+        (size_t)nangle*sizeof(double));
+    memcpy(kernel->coeff_sum+(size_t)sep*nangle, coeff_sum[sep],
+        (size_t)nangle*sizeof(double));
+  }
+  if (nk < 2) return kernel; // no interpolation segment; all pairs direct
+
+  // The ratio geometry fixes the common log separation. Check the supplied
+  // mode axis throughout, including the coarse unit-test grids.
+  const double step = log10(ratios[1]);
+  if (!(isfinite(step) && step > 0.0)) {
+    tree_ratio_kernel_fail_cov(kernel, "invalid mode-log step");
+  }
+  for (int index=1; index<nk; index++) {
+    const double actual = log10(mode[index])-log10(mode[index-1]);
+    const double tolerance = 128.0*DBL_EPSILON
+      *fmax(1.0, fabs(log10(mode[index])));
+    if (!(isfinite(actual) && fabs(actual-step) <= tolerance)) {
+      tree_ratio_kernel_fail_cov(kernel, "mode axis is not uniform in log10");
+    }
+  }
+  const double needed_sub = ceil(step/tree_ratio_max_h_cov);
+  if (!(isfinite(needed_sub) && needed_sub <= (double)INT_MAX)) {
+    tree_ratio_kernel_fail_cov(kernel, "subdivision overflows");
+  }
+  const int effective_sub = (int)fmax((double)sub, needed_sub);
+  kernel->sub = effective_sub;
+  kernel->step = step;
+  kernel->h = step/effective_sub;
+
+  int64_t first = INT64_MAX, last = INT64_MIN;
+  for (int sep=0; sep<nk; sep++) {
+    kernel->offset[sep+1] = kernel->offset[sep];
+    double minimum = INFINITY, maximum = -INFINITY;
+    for (int node=0; node<nangle; node++) {
+      minimum = fmin(minimum, log10s[sep][node]);
+      maximum = fmax(maximum, log10s[sep][node]);
+    }
+    // For squeezed pairs the internal momentum barely moves as the
+    // angle varies. If that span is narrower than four node intervals,
+    // the large F2 and F3 terms can amplify the interpolation error
+    // after cancellation. Keep the original angular sum for those pairs.
+    if (maximum-minimum < 4.0*kernel->h) continue;
+    const double low = floor(minimum/kernel->h)-1.0;
+    const double high = floor(maximum/kernel->h)+2.0;
+    const double raw = high-low+1.0;
+    if (!(isfinite(low) && isfinite(raw) && low >= INT_MIN
+          && low <= INT_MAX && raw > 0.0 && raw <= INT_MAX-3)) {
+      tree_ratio_kernel_fail_cov(kernel, "cubic node range overflows");
+    }
+    const int length = ((int)raw+3)/4*4;
+    // A graded angular rule has many more nodes than the interpolation
+    // stencil for most separations. Dense central separations stay direct.
+    if (length >= nangle) continue;
+    kernel->lo[sep] = (int)low;
+    kernel->len[sep] = length;
+    if ((size_t)length > SIZE_MAX/6
+        || kernel->offset[sep] > SIZE_MAX-6*(size_t)length
+        || kernel->offset[sep]+6*(size_t)length > SIZE_MAX/sizeof(double)) {
+      tree_ratio_kernel_fail_cov(kernel, "kernel storage overflows");
+    }
+    kernel->offset[sep+1] = kernel->offset[sep]+6*(size_t)length;
+    const int64_t begin = kernel->lo[sep];
+    const int64_t end = (int64_t)(nk-1-sep)*effective_sub
+      + begin+length-1;
+    if (begin < first) first = begin;
+    if (end > last) last = end;
+  }
+  if (first == INT64_MAX) return kernel;
+  if (first < INT_MIN || last > INT_MAX || last-first+1 > INT_MAX-3) {
+    tree_ratio_kernel_fail_cov(kernel, "shell node range overflows");
+  }
+  kernel->first = (int)first;
+  kernel->nn = (int)(last-first+1);
+  kernel->basis = calloc(kernel->offset[nk], sizeof(double));
+  if (!kernel->basis) tree_ratio_kernel_fail_cov(kernel, "allocation failure");
+  for (int sep=0; sep<nk; sep++) {
+    const int length = kernel->len[sep];
+    if (!length) continue;
+    for (int node=0; node<nangle; node++) {
+      const double y = log10s[sep][node]/kernel->h;
+      const double floored = floor(y);
+      const int64_t start = (int64_t)floored-1-kernel->lo[sep];
+      const double f = y-floored;
+      const double cubic[4] = {
+        -f*(f-1.0)*(f-2.0)/6.0,
+        (f+1.0)*(f-1.0)*(f-2.0)/2.0,
+        -(f+1.0)*f*(f-2.0)/2.0,
+        (f+1.0)*f*(f-1.0)/6.0
+      };
+      const double A = coeff_a[sep][node];
+      const double S = coeff_sum[sep][node];
+      const double factors[6] = {1.0, A, S, A*A, 2.0*A*S, S*S};
+      if (start < 0 || start > length-4) {
+        tree_ratio_kernel_fail_cov(kernel, "cubic stencil leaves node range");
+      }
+      for (int role=0; role<6; role++) {
+        double* row = kernel->basis+kernel->offset[sep]
+          +(size_t)role*length+(size_t)start;
+        for (int corner_index=0; corner_index<4; corner_index++) {
+          row[corner_index] += weight[node]*factors[role]*cubic[corner_index];
+        }
+      }
+    }
+  }
+  return kernel;
+}
+
+// Each SIMD lane is one neighboring first-mode index at fixed separation.
+// The six sums advance through the physical node index in strict order;
+// no OpenMP or compiler reduction changes the order within one pair.
+static void tree_ratio_kernel_group_cov(
+    const struct tree_ratio_kernel_cov* kernel,
+    const tree_ratio_group_cov* group, const double* power,
+    const double* pk, const double* f3_first, const double* f3_second,
+    double* const* average)
+{
+  const int sep = group->sep;
+  const int length = kernel->len[sep];
+  const double* basis = kernel->basis+kernel->offset[sep];
+  size_t pairs[4], begins[4];
+  double low[4], high[4];
+  for (int lane=0; lane<4; lane++) {
+    const int first = group->first
+      +(lane < group->count ? lane : group->count-1);
+    pairs[lane] = ratio_pair_index_cov(kernel->nk, first, sep);
+    begins[lane] = (size_t)((int64_t)first*kernel->sub
+      +kernel->lo[sep]-kernel->first);
+    low[lane] = pk[first];
+    high[lane] = pk[first+sep];
+  }
+  v4d sums[6];
+  for (int role=0; role<6; role++) sums[role] = simde_mm256_setzero_pd();
+  for (int node=0; node<length; node++) {
+    const v4d samples = simde_mm256_set_pd(
+      power[begins[3]+node], power[begins[2]+node],
+      power[begins[1]+node], power[begins[0]+node]);
+    for (int role=0; role<6; role++) {
+      const v4d weighted = simde_mm256_mul_pd(samples,
+        simde_mm256_set1_pd(basis[(size_t)role*length+node]));
+      sums[role] = simde_mm256_add_pd(sums[role], weighted);
+    }
+  }
+  double values[6][4];
+  for (int role=0; role<6; role++) {
+    simde_mm256_storeu_pd(values[role], sums[role]);
+  }
+  for (int lane=0; lane<group->count; lane++) {
+    const double p = low[lane];
+    const double q = high[lane];
+    const double difference = q-p;
+    const size_t pair = pairs[lane];
+    const double b = difference*values[1][lane]+p*values[2][lane];
+    const double t = difference*difference*values[3][lane]
+      +difference*p*values[4][lane]+p*p*values[5][lane];
+    average[0][pair] = values[0][lane];
+    average[1][pair] = (12.0/7.0)*p*q+2.0*b;
+    average[2][pair] = 12.0*f3_first[sep]*p*p*q
+      +12.0*f3_second[sep]*q*q*p+8.0*t;
+  }
+}
+
+void tree_averages_ratio_kernel_batch_cov(
+    const struct tree_ratio_kernel_cov* kernel, int na, int nk, int nangle,
+    const double* a, const double* const* mode_log10k,
+    const double* const* pk, const double* corner, const double* weight,
+    const double* const* log10s, double shift, const double* ratios,
+    const double* const* coeff_a, const double* const* coeff_sum,
+    double* const* average)
+{
+#ifdef _OPENMP
+  if (omp_in_parallel()) {
+    log_fatal("%s requires serial entry", __func__);
+    exit(1);
+  }
+#endif
+  if (na < 1 || !a || !mode_log10k || !pk || !average
+      || !tree_ratio_kernel_matches_cov(kernel, nk, nangle, corner, weight,
+          log10s, ratios, coeff_a, coeff_sum)) {
+    log_fatal("%s: missing shell input or kernel geometry mismatch", __func__);
+    exit(1);
+  }
+  if (!kernel->nn) {
+    tree_averages_ratio_batch_cov(na, nk, nangle, a, mode_log10k, pk,
+      corner, weight, log10s, shift, ratios, coeff_a, coeff_sum, average);
+    return;
+  }
+  int ngroups = 0;
+  tree_ratio_group_cov* groups = make_ratio_groups_cov(nk, &ngroups);
+  if (!groups || ngroups < 1 || (size_t)na > SIZE_MAX/(size_t)ngroups
+      || (size_t)na > SIZE_MAX/(size_t)kernel->nn/sizeof(double)) {
+    free(groups);
+    log_fatal("%s: task or node count overflows", __func__);
+    exit(1);
+  }
+  tree_ratio_shell_cov* shells = calloc((size_t)na, sizeof(*shells));
+  int* valid = calloc((size_t)na, sizeof(int));
+  double* powers = malloc((size_t)na*kernel->nn*sizeof(double));
+  double* f3 = malloc(2*(size_t)nk*sizeof(double));
+  if (!shells || !valid || !powers || !f3) {
+    free(groups); free(shells); free(valid); free(powers); free(f3);
+    log_fatal("%s: allocation failure", __func__);
+    exit(1);
+  }
+  for (int sep=0; sep<nk; sep++) {
+    f3[sep] = paired_f3_cov(1.0, ratios[sep]);
+    f3[nk+sep] = paired_f3_cov(ratios[sep], 1.0);
+  }
+  const size_t ntasks = (size_t)na*ngroups;
+  int invalid = 0;
+  #pragma omp parallel reduction(|:invalid)
+  {
+    #pragma omp for schedule(static)
+    for (int shell=0; shell<na; shell++) {
+      valid[shell] = mode_log10k[shell] && pk[shell]
+        && average[(size_t)3*shell] && average[(size_t)3*shell+1]
+        && average[(size_t)3*shell+2]
+        && prepare_ratio_shell_cov(a[shell], shift, &shells[shell])
+        && validate_ratio_shift_cov(nk, nangle, mode_log10k[shell], log10s,
+            shells[shell].total_shift, kernel->log_bound);
+      if (valid[shell] && nk >= 2) {
+        const double* logs = mode_log10k[shell];
+        for (int mode=1; mode<nk; mode++) {
+          const double actual = logs[mode]-logs[mode-1];
+          const double tolerance = 128.0*DBL_EPSILON
+            *fmax(1.0, fabs(logs[mode]));
+          if (!(isfinite(actual)
+                && fabs(actual-kernel->step) <= tolerance)) {
+            valid[shell] = 0;
+            break;
+          }
+        }
+      }
+      invalid |= !valid[shell];
+      if (!valid[shell]) continue;
+      double* nodes = powers+(size_t)shell*kernel->nn;
+      const double origin = shells[shell].total_shift+mode_log10k[shell][0];
+      for (int index=0; index<kernel->nn; index+=4) {
+        double lg[4];
+        for (int lane=0; lane<4; lane++) {
+          const int at = index+lane < kernel->nn ? index+lane : kernel->nn-1;
+          lg[lane] = origin+((double)kernel->first+at)*kernel->h;
+          if (!isfinite(lg[lane])) valid[shell] = 0;
+        }
+        if (!valid[shell]) break;
+        const v4d positions = simde_mm256_loadu_pd(lg);
+        const v4d values = ratio_power4_cov(&shells[shell], positions, 1);
+        double sample[4];
+        simde_mm256_storeu_pd(sample, values);
+        for (int lane=0; lane<4 && index+lane<kernel->nn; lane++) {
+          if (!isfinite(sample[lane])) {
+            valid[shell] = 0;
+          }
+          nodes[index+lane] = sample[lane];
+        }
+      }
+      invalid |= !valid[shell];
+    }
+    #pragma omp for schedule(static)
+    for (size_t task=0; task<ntasks; task++) {
+      const int shell = (int)(task/(size_t)ngroups);
+      const tree_ratio_group_cov* group = groups+task%(size_t)ngroups;
+      if (!valid[shell]) continue;
+      if (!kernel->len[group->sep]) {
+        ratio_group_cov(&shells[shell], nk, nangle, group,
+          mode_log10k[shell], pk[shell], NULL, weight, log10s,
+          coeff_a, coeff_sum, f3, f3+nk, average+(size_t)3*shell);
+      } else {
+        tree_ratio_kernel_group_cov(kernel, group,
+          powers+(size_t)shell*kernel->nn, pk[shell], f3, f3+nk,
+          average+(size_t)3*shell);
+      }
+    }
+  }
+  for (int shell=0; shell<na; shell++) free(shells[shell].cells);
+  free(f3); free(powers); free(valid); free(shells); free(groups);
+  if (invalid) {
+    log_fatal("%s: invalid shell mode grid or power-table range", __func__);
+    exit(1);
+  }
+}
+
+
 // ============================================================================
 // [SECTION] RADIAL SNAPSHOT: LENSING EFFICIENCY AND FIELD WINDOWS
 // ============================================================================

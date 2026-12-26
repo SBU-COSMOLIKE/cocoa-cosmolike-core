@@ -314,7 +314,7 @@ static cov_array covariance_gaussian_wick(
   // White-noise powers cannot be negative. The loop reads at most the
   // four pairings; the length test below refuses any other length.
   vector_cov(cross_noise, "cross_noise");
-  for (size_t index=0; index<4 && index<cross_noise.size(); index++) {
+  for (size_t index=0; index<4 && index<static_cast<size_t>(cross_noise.size()); index++) {
     if (cross_noise.data()[index] < 0.0) {
       critical(
           "{}: cross_noise must be nonnegative", "covariance_gaussian_wick");
@@ -704,7 +704,9 @@ static cov_array gaussian_matrix_cpp(
     const double area_sr,              // common footprint area, steradians
     const cov_array& pair_area, // real: [nbin], ordered-pair area in sr^2
     const bool realspace,              // selects the stated noise convention
-    const cov_array& b_spectra   // empty or [nell,nfield,nfield] BB
+    const cov_array& b_spectra,  // empty or [nell,nfield,nfield] BB
+    const bool use_weights, const int nonlimber_lmax,
+    const double node_step
   )
 {
   // --- 1. CHECK THE ARRAY CONTRACT BEFORE ALLOCATION OR C CALLS ---
@@ -779,6 +781,12 @@ static cov_array gaussian_matrix_cpp(
   const int nfield2 =
       checked_count_cov(std::uint64_t(nfield)*nfield, "nfield squared");
   checked_count_cov(std::uint64_t(realspace ? 4 : 1)*nbin, "operator rows");
+  if (use_weights && (!realspace || nonlimber_lmax < 0
+      || !std::isfinite(node_step) || node_step <= 0.0
+      || ell_min > INT_MAX-nell+1)) {
+    critical("{}: invalid Gaussian weights controls", "gaussian_matrix_cpp");
+    exit(1);
+  }
 
   // These four numeric arrays enter arithmetic directly. Reject NaN/Inf
   // here, before a C primitive runs (critical + exit, like the other
@@ -865,7 +873,14 @@ static cov_array gaussian_matrix_cpp(
   //
   // Casting the first index to size_t widens that offset arithmetic
   // before the products are formed, so they cannot overflow int.
-  std::vector<double> power((size_t) nfield2*nell);
+  std::vector<int> node_offsets;
+  int nnode = nell;
+  if (use_weights) {
+    node_offsets.resize(nell);
+    nnode = gaussian_weight_nodes_cov(ell_min, nell, nonlimber_lmax,
+                                     node_step, node_offsets.data());
+  }
+  std::vector<double> power((size_t) nfield2*nnode);
   std::vector<double> b_power;
   std::vector<const double*> b_rows;
   if (0 != b_spectra.size()) {
@@ -874,11 +889,12 @@ static cov_array gaussian_matrix_cpp(
   }
   for (int first=0; first<nfield; first++) {
     for (int second=0; second<nfield; second++) {
-      double* row = power.data()+((size_t) first*nfield+second)*nell;
-      for (int ell=0; ell<nell; ell++) {
-        row[ell] = spectra.at(ell, first, second);
+      double* row = power.data()+((size_t) first*nfield+second)*nnode;
+      for (int node=0; node<nnode; node++) {
+        const int ell = use_weights ? node_offsets[node] : node;
+        row[node] = spectra.at(ell, first, second);
         if (!b_power.empty()) {
-          b_power[((size_t) first*nfield+second)*nell+ell] =
+          b_power[((size_t) first*nfield+second)*nnode+node] =
               b_spectra.at(ell, first, second);
         }
       }
@@ -893,9 +909,9 @@ static cov_array gaussian_matrix_cpp(
   cov_array output({ndata, ndata});
   std::vector<double*> output_rows(ndata);
   for (int pair=0; pair<nfield2; pair++) {
-    power_rows[pair] = power.data()+(size_t) pair*nell;
+    power_rows[pair] = power.data()+(size_t) pair*nnode;
     if (!b_rows.empty()) {
-      b_rows[pair] = b_power.data()+(size_t) pair*nell;
+      b_rows[pair] = b_power.data()+(size_t) pair*nnode;
     }
   }
   for (size_t row=0; row<kernel_rows.size(); row++) {
@@ -918,11 +934,19 @@ static cov_array gaussian_matrix_cpp(
 
   // One call projects every observable block, adds real-space pure noise
   // and writes both triangles of output.
-  gaussian_matrix_cov(nell, nfield, nobs, nbin, layout.data(),
-      power_rows.data(), b_rows.empty() ? nullptr : b_rows.data(),
-      noise.data(), kernel_rows.data(), ell_min,
-      area_sr, realspace ? pair_area.data() : nullptr, realspace,
-      output_rows.data());
+  if (use_weights) {
+    gaussian_matrix_weights_cov(nell, nnode, node_offsets.data(),
+        nonlimber_lmax, nfield, nobs, nbin, layout.data(),
+        power_rows.data(), b_rows.empty() ? nullptr : b_rows.data(),
+        noise.data(), kernel_rows.data(), ell_min, area_sr,
+        pair_area.data(), output_rows.data());
+  } else {
+    gaussian_matrix_cov(nell, nfield, nobs, nbin, layout.data(),
+        power_rows.data(), b_rows.empty() ? nullptr : b_rows.data(),
+        noise.data(), kernel_rows.data(), ell_min,
+        area_sr, realspace ? pair_area.data() : nullptr, realspace,
+        output_rows.data());
+  }
   return output;
 }
 
@@ -943,7 +967,8 @@ void bind_production_gaussian_matrices_cov(py::module_& module)
          const py::object& raw_rows, const py::object& raw_operators,
          const int ell_min, const double area_sr,
          const py::object& raw_pair_area_sr2,
-         const py::object& b_spectra) {
+         const py::object& b_spectra, const bool use_weights,
+         const int nonlimber_lmax, const double node_step) {
         const cov_array spectra = original_array_cov<double>(raw_spectra);
         const cov_array noise = original_array_cov<double>(raw_noise);
         const cov_int_array rows = original_array_cov<int>(raw_rows);
@@ -974,7 +999,8 @@ void bind_production_gaussian_matrices_cov(py::module_& module)
           }
         }
         return gaussian_matrix_cpp(spectra, noise, rows, operators, ell_min,
-                                   area_sr, pair_area_sr2, true, bb);
+                                   area_sr, pair_area_sr2, true, bb,
+                                   use_weights, nonlimber_lmax, node_step);
       },
       R"doc(Compute a real-space Gaussian matrix from supplied field spectra.
 
@@ -1006,7 +1032,10 @@ non-Gaussian covariance.
       py::arg("rows").noconvert(), py::arg("operators").noconvert(),
       py::arg("ell_min"), py::arg("area_sr"),
       py::arg("pair_area_sr2").noconvert(),
-      py::arg("b_spectra") = py::none());
+      py::arg("b_spectra") = py::none(),
+      py::arg("use_weights") = false,
+      py::arg("nonlimber_lmax") = 0,
+      py::arg("node_step") = GAUSSIAN_WEIGHT_STEP_DEFAULT_COV);
 
   // The shape-noise convention above applies here too: a source entry of
   // noise is sigma_component^2/n, per ellipticity component.
@@ -1025,7 +1054,8 @@ non-Gaussian covariance.
 
         const cov_array unused((py::ssize_t) 0);
         return gaussian_matrix_cpp(spectra, noise, pairs, operators, ell_min,
-                                   area_sr, unused, false, unused);
+                                   area_sr, unused, false, unused,
+                                   false, 0, GAUSSIAN_WEIGHT_STEP_DEFAULT_COV);
       },
       R"doc(Compute a Gaussian bandpower matrix from supplied field spectra.
 

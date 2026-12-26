@@ -485,6 +485,232 @@ def build_halo(
                                 expected[:nshell].view(np.uint64),
                             )
 
+        def fixed_tree_kernel_case(self):
+            """Use the production 128-mode grid and 20-by-96 graded angle rule."""
+            from cosmolike_notebook_utils.covariance.kernels import angular_rule
+            from cosmolike_notebook_utils.covariance.survey import _tree_ratio_geometry
+
+            api = self.ci.covariance
+            if (not hasattr(api, "covariance_tree_ratio_kernel")
+                    or not hasattr(api, "covariance_tree_averages_ratio_kernel_batch")
+                    or not hasattr(api, "covariance_tree_averages_ratio_batch")):
+                self.skipTest("this interface has no fixed trispectrum kernel")
+            coarse = np.exp(np.linspace(np.log(2.5), np.log(100000.5), 128))-0.5
+            coarse[0], coarse[-1] = 2.0, 100000.0
+            mode = np.ascontiguousarray(coarse+0.5)
+            _, weight, corner = angular_rule(
+                nquad=96, npanel=20, interface=api,
+            )
+            weight = np.ascontiguousarray(weight)
+            corner = np.ascontiguousarray(corner)
+            log10s, geometry = _tree_ratio_geometry(coarse, corner)
+            log10s = np.ascontiguousarray(log10s)
+            geometry = tuple(np.ascontiguousarray(part) for part in geometry)
+            scale = np.array([0.55, 0.8])
+            distance = np.array([900.0, 1500.0])
+            wave = np.ascontiguousarray(mode[None, :]/distance[:, None])
+            pk = np.ascontiguousarray(np.stack([
+                api.covariance_power(a=a, k=k, linear=True)
+                for a, k in zip(scale, wave)
+            ]))
+            return dict(
+                mode=mode, corner=corner, weight=weight,
+                log10s=log10s, ratio_geometry=geometry,
+                a=scale, k=wave, pk=pk,
+            )
+
+        def test_fixed_tree_kernel_production_geometry_and_threads(self):
+            """Check real graded geometry, shell finiteness and exact thread bits."""
+            api = self.ci.covariance
+            case = self.fixed_tree_kernel_case()
+            geometry = {
+                name: case[name]
+                for name in ("corner", "weight", "log10s", "ratio_geometry")
+            }
+            arguments = dict(
+                a=case["a"], k=case["k"], pk=case["pk"],
+                shift=0.0, **geometry,
+            )
+            kernel = api.covariance_tree_ratio_kernel(
+                mode=case["mode"], sub=56, **geometry,
+            )
+            self.ci.set_omp_threads(1)
+            direct = api.covariance_tree_averages_ratio_batch(**arguments)
+            reference = api.covariance_tree_averages_ratio_kernel_batch(
+                **arguments, kernel=kernel,
+            )
+            self.assertEqual(reference.shape, (2, 3, 128*129//2))
+            self.assertTrue(np.all(np.isfinite(direct)))
+            self.assertTrue(np.all(np.isfinite(reference)))
+            # The two densest separations and the most squeezed pairs
+            # should use exactly the direct calculation, including tails.
+            i, j = np.triu_indices(len(case["mode"]))
+            h = np.log10(geometry["ratio_geometry"][0][1])/56
+            narrow = np.ptp(geometry["log10s"], axis=1) < 4*h
+            routed = ((j-i) < 2) | narrow[j-i]
+            self.assertTrue(narrow[-1])
+            np.testing.assert_array_equal(
+                reference[:, :, routed].view(np.uint64),
+                direct[:, :, routed].view(np.uint64),
+            )
+            # The real lnPL table has kinks; report its squeezed-pair
+            # difference without imposing a smooth-spectrum error limit.
+            difference = np.abs(reference-direct)
+            scale = np.maximum(np.abs(direct), 1.e-30)
+            print("fixed tree real-lnPL max relative roles:",
+                  np.max(difference/scale, axis=(0, 2)))
+            for sub in (28, 112):
+                candidate = api.covariance_tree_ratio_kernel(
+                    mode=case["mode"], sub=sub, **geometry,
+                )
+                result = api.covariance_tree_averages_ratio_kernel_batch(
+                    **arguments, kernel=candidate,
+                )
+                self.assertTrue(np.all(np.isfinite(result)))
+                print(f"fixed tree real-lnPL SUB={sub} max relative roles:",
+                      np.max(np.abs(result-direct)/scale, axis=(0, 2)))
+            for threads in (8, 1):
+                self.ci.set_omp_threads(threads)
+                current = api.covariance_tree_averages_ratio_kernel_batch(
+                    **arguments, kernel=kernel,
+                )
+                np.testing.assert_array_equal(
+                    current.view(np.uint64), reference.view(np.uint64),
+                )
+
+            # One mode has no interpolation segment and must use the exact
+            # existing direct reader, including its output bits.
+            one_geometry = dict(
+                corner=case["corner"], weight=case["weight"],
+                log10s=np.ascontiguousarray(case["log10s"][:1]),
+                ratio_geometry=tuple(
+                    np.ascontiguousarray(part[:1])
+                    for part in case["ratio_geometry"]
+                ),
+            )
+            one_kernel = api.covariance_tree_ratio_kernel(
+                mode=np.ascontiguousarray(case["mode"][:1]),
+                sub=56, **one_geometry,
+            )
+            one_arguments = dict(
+                a=case["a"], k=np.ascontiguousarray(case["k"][:, :1]),
+                pk=np.ascontiguousarray(case["pk"][:, :1]), shift=0.0,
+                **one_geometry,
+            )
+            single = api.covariance_tree_averages_ratio_kernel_batch(
+                **one_arguments, kernel=one_kernel,
+            )
+            expected = api.covariance_tree_averages_ratio_batch(**one_arguments)
+            np.testing.assert_array_equal(
+                single.view(np.uint64), expected.view(np.uint64),
+            )
+
+        def test_fixed_tree_smooth_six_moments_converge(self):
+            """Check all six A/S basis moments on smooth analytic power."""
+            case = self.fixed_tree_kernel_case()
+            mode = case["mode"]
+            weight = case["weight"]
+            log10s = case["log10s"]
+            coeff_a, coeff_sum = case["ratio_geometry"][1:]
+            step = np.log10(case["ratio_geometry"][0][1])
+
+            def analytic_power(k):
+                return k/(1.0+k*k)**2*(1.0+0.08*np.sin(35.0*np.log(k)))
+
+            def combined(moments, K, Q):
+                p, q = analytic_power(K), analytic_power(Q)
+                difference = q-p
+                avg_p = moments[0]
+                avg_b = 12.0/7.0*p*q+2.0*(difference*moments[1]
+                                          +p*moments[2])
+                avg_t = (12.0*reference.paired_f3_average(K, Q)*p*p*q
+                         +12.0*reference.paired_f3_average(Q, K)*q*q*p
+                         +8.0*(difference*difference*moments[3]
+                                +difference*p*moments[4]+p*p*moments[5]))
+                reduced_b = (avg_b/np.sqrt(avg_p*avg_t)
+                             if avg_p*avg_t > 0.0 else np.nan)
+                return np.array([avg_p, reduced_b, avg_t])
+
+            errors = {}
+            # sep=2 probes the near diagonal; sep=127 reaches Q/K~40000.
+            for first, sep in ((30, 2), (0, 127)):
+                K = mode[first]/1200.0
+                relative = log10s[sep]
+                A, S = coeff_a[sep], coeff_sum[sep]
+                factors = np.array([np.ones_like(A), A, S, A*A, 2*A*S, S*S])
+                exact_power = analytic_power(K*10.0**relative)
+                exact = np.sum(factors*weight*exact_power, axis=1)
+                exact_composite = combined(exact, K, mode[first+sep]/1200.0)
+                magnitudes = np.sum(np.abs(factors*weight*exact_power), axis=1)
+                scale = np.maximum(np.abs(exact), magnitudes)
+                pair_errors = []
+                composite_errors = []
+                for sub in (28, 56, 112):
+                    h = step/sub
+                    x = relative/h
+                    lower = np.floor(x).astype(np.int64)
+                    f = x-lower
+                    cubic = np.array([
+                        -f*(f-1)*(f-2)/6,
+                        (f+1)*(f-1)*(f-2)/2,
+                        -(f+1)*f*(f-2)/2,
+                        (f+1)*f*(f-1)/6,
+                    ])
+                    positions = lower[None, :]+np.arange(-1, 3)[:, None]
+                    samples = analytic_power(K*10.0**(positions*h))
+                    interpolated = np.sum(cubic*samples, axis=0)
+                    moments = np.sum(factors*weight*interpolated, axis=1)
+                    pair_errors.append(np.max(np.abs(moments-exact)/scale))
+                    composite = combined(moments, K, mode[first+sep]/1200.0)
+                    self.assertTrue(np.all(np.isfinite(composite)))
+                    composite_errors.append(np.abs(composite-exact_composite)
+                                            /np.maximum(np.abs(exact_composite), 1.e-30))
+                errors[sep] = pair_errors
+                self.assertGreater(pair_errors[0], 1.e-13)
+                self.assertLess(pair_errors[1], pair_errors[0])
+                self.assertLess(pair_errors[2], pair_errors[1])
+                print(f"smooth AvgP/Bsqrt(PT)/AvgT relative errors sep={sep}:",
+                      np.array(composite_errors))
+            print("smooth six-basis max relative errors at SUB=28,56,112:", errors)
+
+        def test_fixed_tree_kernel_detects_weight_perturbation(self):
+            """A one-percent angular-weight error fails a strict reference check."""
+            api = self.ci.covariance
+            case = self.fixed_tree_kernel_case()
+            common = {
+                name: case[name]
+                for name in ("corner", "log10s", "ratio_geometry")
+            }
+            self.ci.set_omp_threads(1)
+            original_kernel = api.covariance_tree_ratio_kernel(
+                mode=case["mode"], weight=case["weight"], sub=56, **common,
+            )
+            base = api.covariance_tree_averages_ratio_kernel_batch(
+                a=case["a"][:1], k=case["k"][:1], pk=case["pk"][:1],
+                weight=case["weight"], shift=0.0,
+                kernel=original_kernel, **common,
+            )
+            altered = case["weight"].copy()
+            first = int(np.argmax(altered))
+            opposite = (case["corner"] < 0.5 if case["corner"][first] > 1.0
+                        else case["corner"] > 1.5)
+            second = int(np.argmax(altered*opposite))
+            self.assertNotEqual(first, second)
+            transfer = 0.01*altered[first]
+            altered[first] -= transfer
+            altered[second] += transfer
+            changed_kernel = api.covariance_tree_ratio_kernel(
+                mode=case["mode"], weight=altered, sub=56, **common,
+            )
+            changed = api.covariance_tree_averages_ratio_kernel_batch(
+                a=case["a"][:1], k=case["k"][:1], pk=case["pk"][:1],
+                weight=altered, shift=0.0,
+                kernel=changed_kernel, **common,
+            )
+            self.assertTrue(np.all(np.isfinite(changed)))
+            with self.assertRaises(AssertionError):
+                np.testing.assert_allclose(changed, base, rtol=1.e-12, atol=0.0)
+
         def test_ratio_tree_shift_and_group_order(self):
             """Check the compact power cells and the original pair ordering."""
             api = self.ci.covariance
@@ -1870,6 +2096,155 @@ def build_primitives(ci):
         def tearDownClass(cls):
             """Restore the caller's OpenMP setting after the thread-count sweep."""
             cls.library.omp_set_num_threads(cls.original_threads)
+
+        @staticmethod
+        def gaussian_weight_case(ell_max=12000, nbin=3):
+            """Small analytic spectra with every real-space probe represented."""
+            ell = np.arange(2, ell_max+1, dtype=np.float64)
+            log_ell = np.log(ell)
+            n = ell.size
+            spectra = np.zeros((n, 2, 2), dtype=np.float64)
+            spectra[:, 0, 0] = 0.8+0.08*np.cos(3.0*log_ell)
+            spectra[:, 1, 1] = 1.1+0.12*np.sin(4.0*log_ell)
+            spectra[:, 0, 1] = 0.2+0.03*np.cos(5.0*log_ell)
+            spectra[:, 1, 0] = spectra[:, 0, 1]
+            operators = np.empty((4, nbin, n), dtype=np.float64)
+            centers = (np.linspace(3200.0, 7600.0, nbin)
+                       if ell_max >= 2000 else
+                       np.linspace(0.7*ell_max, 0.9*ell_max, nbin))
+            for probe in range(4):
+                for bin_index, center in enumerate(centers):
+                    distance = (log_ell-np.log(center))/0.24
+                    operators[probe, bin_index] = (
+                        (1.0+0.08*probe)*np.exp(-0.5*distance*distance)
+                    )
+            return dict(
+                spectra=spectra,
+                noise=np.array([0.02, 0.03], dtype=np.float64),
+                rows=np.array([
+                    [0, 1, 1], [1, 1, 1], [2, 0, 1], [3, 0, 0],
+                ], dtype=np.int32),
+                operators=operators,
+                ell_min=2,
+                area_sr=2.0,
+                pair_area_sr2=np.linspace(0.05, 0.08, nbin),
+            )
+
+        def test_gaussian_weights_binding_and_threads(self):
+            """The node route agrees across bindings and OpenMP worker counts."""
+            case = self.gaussian_weight_case()
+            api = ci.covariance.covariance_gaussian_real
+            self.library.omp_set_num_threads(1)
+            weighted = api(**case, use_weights=True,
+                           nonlimber_lmax=149)
+            notebook = ci.covariance_gaussian_real(
+                **case, use_weights=True, nonlimber_lmax=149,
+            )
+            np.testing.assert_array_equal(weighted.view(np.uint64),
+                                          notebook.view(np.uint64))
+            np.testing.assert_array_equal(weighted, weighted.T)
+            self.library.omp_set_num_threads(8)
+            threaded = api(**case, use_weights=True,
+                           nonlimber_lmax=149)
+            np.testing.assert_array_equal(weighted.view(np.uint64),
+                                          threaded.view(np.uint64))
+            # Eight positional arguments still select the original direct sum.
+            direct = api(*case.values(), None)
+            explicit = api(**case, use_weights=False)
+            np.testing.assert_array_equal(direct.view(np.uint64),
+                                          explicit.view(np.uint64))
+
+        def test_gaussian_weights_cutoff_edges(self):
+            """Empty, short and absent upper segments remain finite and accurate."""
+            api = ci.covariance.covariance_gaussian_real
+            for ell_max, cutoff in ((160, 0), (151, 149),
+                                    (160, 160), (160, 200)):
+                case = self.gaussian_weight_case(ell_max=ell_max, nbin=1)
+                expected = api(**case, use_weights=False)
+                actual = api(**case, use_weights=True,
+                             nonlimber_lmax=cutoff)
+                self.assertTrue(np.all(np.isfinite(actual)))
+                np.testing.assert_allclose(actual, expected,
+                                           rtol=2.e-10, atol=1.e-12)
+                np.testing.assert_array_equal(actual, actual.T)
+
+        def test_gaussian_weights_respect_discontinuous_cutoff(self):
+            """A step just above a correction cutoff must never be smoothed."""
+            api = ci.covariance.covariance_gaussian_real
+            for cutoff in (149, 1000):
+                case = self.gaussian_weight_case(ell_max=2200, nbin=1)
+                case["noise"][:] = 0.
+                ell = np.arange(2, 2201)
+                case["operators"][:] = np.abs(ell-cutoff) <= 5
+                case["spectra"][:] = 1.
+                case["spectra"][ell > cutoff] = 0.2
+                direct = api(**case)
+                fixed = api(**case, use_weights=True, nonlimber_lmax=cutoff)
+                np.testing.assert_allclose(fixed, direct, rtol=1.e-12, atol=0.)
+                # A control with no cutoff mixes the two plateau values.
+                crossed = api(**case, use_weights=True, nonlimber_lmax=0)
+                self.assertGreater(np.max(np.abs(crossed-direct)),
+                                   1.e-5*np.max(np.abs(direct)))
+                # Changing one angular weight must also spoil the match.
+                case["operators"][0, 0, cutoff-2] *= 1.01
+                altered = api(**case, use_weights=True, nonlimber_lmax=cutoff)
+                self.assertGreater(np.max(np.abs(altered-direct)),
+                                   1.e-5*np.max(np.abs(direct)))
+
+        def test_gaussian_weights_b_mode_signs(self):
+            """BB signal and mixed noise have opposite xi+/xi- cross signs."""
+            case = self.gaussian_weight_case(ell_max=2500, nbin=2)
+            b = np.zeros_like(case["spectra"])
+            b[:, 1, 1] = 0.04
+            api = ci.covariance.covariance_gaussian_real
+            controls = dict(use_weights=True, nonlimber_lmax=149)
+            baseline = api(**case, **controls)
+            with_b = api(**case, b_spectra=b, **controls)
+            notebook = ci.covariance_gaussian_real(
+                **case, b_spectra=b, **controls,
+            )
+            np.testing.assert_array_equal(with_b.view(np.uint64),
+                                          notebook.view(np.uint64))
+            delta = with_b-baseline
+            ell = np.arange(2, 2501, dtype=np.float64)
+            source_noise = case["noise"][1]
+            harmonic = (2.0*0.04**2+4.0*0.04*source_noise)/(
+                (2.0*ell+1.0)*case["area_sr"]/(4.0*np.pi)
+            )
+            nbin = case["operators"].shape[1]
+            for left in range(2):
+                for right in range(2):
+                    expected = (
+                        case["operators"][left]*harmonic
+                    ) @ case["operators"][right].T
+                    sign = 1.0 if left == right else -1.0
+                    block = delta[left*nbin:(left+1)*nbin,
+                                  right*nbin:(right+1)*nbin]
+                    np.testing.assert_allclose(block, sign*expected,
+                                               rtol=2.e-9, atol=1.e-12)
+            np.testing.assert_array_equal(delta[2*nbin:],
+                                          np.zeros_like(delta[2*nbin:]))
+
+        def test_gaussian_weights_log_step_convergence(self):
+            """Halving log-node width gives fourth-order error reduction."""
+            case = self.gaussian_weight_case()
+            ell = np.arange(2, 12001, dtype=np.float64)
+            smooth = (ell/5000.0)**0.7
+            case["spectra"][:, 0, 0] = smooth
+            case["spectra"][:, 1, 1] = 0.8*smooth
+            case["spectra"][:, 0, 1] = 0.3*smooth
+            case["spectra"][:, 1, 0] = 0.3*smooth
+            case["noise"][:] = 0.0
+            api = ci.covariance.covariance_gaussian_real
+            direct = api(**case, use_weights=False)
+            for cutoff in (149, 1000):
+                errors = []
+                for step in (0.03, 0.015, 0.0075):
+                    weighted = api(**case, use_weights=True,
+                                   nonlimber_lmax=cutoff, node_step=step)
+                    errors.append(np.linalg.norm(weighted-direct))
+                self.assertGreater(errors[0], 8.0*errors[1])
+                self.assertGreater(errors[1], 8.0*errors[2])
 
         def wick(
             self,

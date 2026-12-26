@@ -3,6 +3,7 @@
 
 #include <pybind11/pybind11.h>
 #include <string_view>
+#include "gaussian_cov.h"
 
 // Registration needs only the type names. The forward declarations below
 // name the Armadillo types without their definitions, like a C
@@ -87,7 +88,9 @@ arma::Mat<double> covariance_gaussian_real_cpp(
     const int ell_min,                   // first multipole, >= 2
     const double area_sr,                // survey solid angle, sr
     const arma::Col<double>& pair_area_sr2, // [nbin], ordered pairs, sr^2
-    const arma::Cube<double>& b_spectra  // like spectra, BB; empty: E only
+    const arma::Cube<double>& b_spectra, // like spectra, BB; empty: E only
+    bool use_weights = false, int nonlimber_lmax = 0,
+    double node_step = GAUSSIAN_WEIGHT_STEP_DEFAULT_COV
   );
 
 // Complete Fourier-band Gaussian matrix (gaussian_matrix_cov, all noise in

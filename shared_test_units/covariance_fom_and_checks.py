@@ -38,7 +38,7 @@ from time import perf_counter
 import ctypes
 
 import numpy as np
-from scipy.linalg import solve_triangular
+from scipy.linalg import eigh, solve_triangular
 from cosmolike_notebook_utils import fisher as fisher_helpers, covariance as cov
 from threadpoolctl import threadpool_limits
 from cosmolike_notebook_utils.covariance.forecast import save_forecast
@@ -837,7 +837,20 @@ def check_project_forecast(interface, survey, expected_sizes, directory):
 
 
 NAMES = ("mcmc", "midpoint", "postprocessing")
+DIRECT = ("mcmc_direct",)
 HALO = ("halo_128", "halo_256")
+
+
+def with_direct_profile(profiles):
+    """Add the original covariance sums with all MCMC controls held fixed."""
+    if profiles is None:
+        return None
+    if "mcmc_direct" in profiles:
+        raise ValueError("mcmc_direct is derived centrally, not supplied by a project")
+    trial_names(profiles)
+    result = dict(profiles)
+    result["mcmc_direct"] = dict(profiles["mcmc"], covariance_sums="direct")
+    return result
 
 
 def archived_angular(output_root, probe, *, table1):
@@ -1038,8 +1051,12 @@ def trial_names(records):
     """
     if set(records) == set(NAMES):
         return NAMES
+    if set(records) == set(NAMES + DIRECT):
+        return NAMES + DIRECT
     if set(records) == set(NAMES + HALO):
         return NAMES + HALO
+    if set(records) == set(NAMES + DIRECT + HALO):
+        return NAMES + DIRECT + HALO
     raise ValueError(f"Incomplete covariance profile set: {list(records)}")
 
 
@@ -1058,7 +1075,10 @@ def comparison_pairs(records):
         ("mcmc", "postprocessing"),
         ("midpoint", "postprocessing"),
     ]
-    if trial_names(records) == NAMES + HALO:
+    names = trial_names(records)
+    if "mcmc_direct" in names:
+        pairs.insert(0, ("mcmc", "mcmc_direct"))
+    if "halo_128" in names:
         pairs.extend([
             ("postprocessing", "halo_128"),
             ("halo_128", "halo_256"),
@@ -1079,7 +1099,7 @@ def check_halo_controls(trials):
       or a change outside the halo nodes, tree panels and level metadata.
     """
     # Only halo quadrature may change across these trials; other changes confound the test.
-    if trial_names(trials) == NAMES:
+    if "halo_128" not in trial_names(trials):
         return
     baseline = trials["postprocessing"]
     for level, name in enumerate(("postprocessing", *HALO)):
@@ -1102,6 +1122,21 @@ def check_halo_controls(trials):
             raise ValueError(f"{name} does not isolate halo quadrature: {wrong}")
 
 
+def check_direct_controls(trials):
+    """Require the direct trial to change only the unified sum method."""
+    if "mcmc_direct" not in trials:
+        return
+    baseline = trials["mcmc"]
+    direct = trials["mcmc_direct"]
+    if baseline.get("covariance_sums") != "weights":
+        raise ValueError("The MCMC covariance must use weighted sums")
+    expected = dict(baseline, covariance_sums="direct")
+    accuracy = dict(baseline["accuracy_parameters"], covariance_sums="direct")
+    expected["accuracy_parameters"] = accuracy
+    if direct != expected:
+        raise ValueError("mcmc_direct changes controls beyond covariance_sums")
+
+
 def assigned_trials(
     profiles,  # numerical inputs by trial name
     rank,  # zero-based MPI rank
@@ -1122,7 +1157,7 @@ def assigned_trials(
     if not 0 <= rank < size <= len(names):
         raise ValueError("Use at most one rank per covariance profile")
     schedule = tuple(reversed(names))
-    if size > 1 and names == NAMES + HALO:
+    if size > 1 and "halo_128" in names:
         if rank == 0:
             return schedule[:1]
         # Rank zero owns the first job. Cycle the rest over ranks 1 to size-1.
@@ -1340,6 +1375,7 @@ def resolve(
         nonlimber_accuracyboost=profile["radial_boost"],
         ell_max=profile["lmax"],
         nonlimber_lmax=profile.get("nonlimber_lmax", profile["lmax_nonlimber"] - 1),
+        covariance_sums=profile.get("covariance_sums", parameters["covariance_sums"]),
     )
     trial = dict(original)
     trial.update(covariance_accuracy(accuracy_boost=1, **parameters))
@@ -1398,6 +1434,7 @@ def controls(settings):
         "nwindow",
         "response_step",
         "gaussian",
+        "covariance_sums",
     )
 
     # Copy only the listed controls; the archived record must not inherit unrelated
@@ -1442,6 +1479,109 @@ def check_camb(settings):
             raise ValueError(f"CAMB {key} is {actual.get(key)}, expected {value}")
     if not np.isclose(actual.get("nnu", np.nan), 3.046, rtol=0, atol=1.e-12):
         raise ValueError(f"CAMB N_eff is {actual.get('nnu')}, expected 3.046")
+
+
+def method_comparison(metrics, components, noise, timing, rows, derivatives,
+                      names, gaussian_width, space):
+    """Check weighted versus direct sums on one fixed derivative and mask.
+
+    Real-space Gaussian and cNG may change; Fourier Gaussian is still the
+    original direct sum. SSC must keep every float64 bit in both spaces.
+    The paired mock verdicts are a hard gate at both reported PTE cutoffs.
+    """
+    if space not in ("real", "fourier"):
+        raise ValueError(f"Unknown covariance space: {space}")
+    weighted = components["mcmc"]
+    direct = components["mcmc_direct"]
+    np.testing.assert_array_equal(weighted["ssc"], direct["ssc"])
+    if space == "fourier":
+        np.testing.assert_array_equal(weighted["gaussian"], direct["gaussian"])
+    retained = np.asarray(rows, dtype=np.intp)
+    eigenvalues = {}
+    for label, terms in (("mcmc", weighted), ("mcmc_direct", direct)):
+        active = _positive_covariance(
+            terms["total"][np.ix_(retained, retained)],
+            f"{label} retained covariance",
+        )
+        scale = np.sqrt(np.diag(active))
+        correlation = active / np.outer(scale, scale)
+        minimum = float(eigh(correlation, subset_by_index=(0, 0),
+                             check_finite=True, eigvals_only=True)[0])
+        if minimum <= 0:
+            raise ValueError(f"{label} total correlation is not positive definite")
+        eigenvalues[label] = minimum
+
+    # Exchange the method-sensitive terms while holding the common SSC fixed.
+    # The combined exchange must reproduce the independently saved direct
+    # total, including the real-space Gaussian change.
+    gaussian_only = direct["gaussian"] + weighted["ssc"] + weighted["cng"]
+    cng_only = weighted["gaussian"] + weighted["ssc"] + direct["cng"]
+    combined = direct["gaussian"] + weighted["ssc"] + direct["cng"]
+    np.testing.assert_allclose(combined, direct["total"], rtol=1.e-12, atol=0)
+    exchange = {}
+    for label, mixed in (("gaussian", gaussian_only), ("cng", cng_only),
+                         ("gaussian_and_cng", combined)):
+        forecast = forecast_metrics(
+            total=mixed, rows=retained,
+            derivatives=derivatives,
+            names=names,
+            gaussian_width=gaussian_width,
+        )
+        exchange[label] = metric_shifts(base=metrics["mcmc"], other=forecast)
+    shifts = metric_shifts(base=metrics["mcmc"], other=metrics["mcmc_direct"])
+    largest_sigma = max(abs(100.0 * value) for value in shifts["sigma"].values())
+    crossing = noise["original_pairs"]["mcmc__mcmc_direct"]
+    for cutoff, counts in crossing.items():
+        if (counts["first_reject_second_accept_count"]
+                or counts["first_accept_second_reject_count"]):
+            raise AssertionError(
+                f"mcmc versus mcmc_direct changed mock verdicts at PTE {cutoff}"
+            )
+    return {
+        "space": space,
+        "shifts": shifts,
+        "largest_sigma_percent": largest_sigma,
+        "mock_crossings": crossing,
+        "mean_chi2": {
+            name: noise["originals"][name]["gof"]["chi2"]["mean"]
+            for name in ("mcmc", "mcmc_direct")
+        },
+        "rejection_fraction": {
+            name: noise["originals"][name]["gof"]["rejection_fraction"]
+            for name in ("mcmc", "mcmc_direct")
+        },
+        "smallest_total_correlation_eigenvalue": eigenvalues,
+        "component_exchange": exchange,
+        "matrix_seconds": {
+            name: timing[name]["matrix_s"] for name in ("mcmc", "mcmc_direct")
+        },
+    }
+
+
+def check_method_margin(method, comparisons, fraction=0.1):
+    """Stop if a method shift reaches a tenth of the MCMC accuracy shift.
+
+    The existing MCMC to Postprocessing row supplies the project's own
+    numerical-setting scale. A zero numerical shift permits only a zero
+    method shift for that target.
+    """
+    numerical = comparisons["mcmc__postprocessing"]
+    ratios = {}
+    for target, change in method["shifts"]["fom"].items():
+        baseline = abs(numerical["fom"][target])
+        ratios[target] = (abs(change) / baseline if baseline
+                          else (0.0 if change == 0 else float("inf")))
+    baseline_sigma = max(abs(value) for value in numerical["sigma"].values())
+    method_sigma = max(abs(value) for value in method["shifts"]["sigma"].values())
+    ratios["max_parameter_error"] = (
+        method_sigma / baseline_sigma if baseline_sigma
+        else (0.0 if method_sigma == 0 else float("inf"))
+    )
+    if any(value >= fraction for value in ratios.values()):
+        raise AssertionError(
+            f"Covariance method shift approaches a numerical-setting shift: {ratios}"
+        )
+    return ratios
 
 
 def report(
@@ -1491,6 +1631,22 @@ def report(
         names=fixed["names"],
         gaussian_width=fixed["gaussian_width"],
     )
+    method = None
+    if "mcmc_direct" in names:
+        method = method_comparison(
+            metrics=metrics,
+            components=components,
+            noise=noise,
+            timing=timing,
+            rows=fixed["layout"]["covariance_rows"],
+            derivatives=fixed["derivatives"],
+            names=fixed["names"],
+            gaussian_width=fixed["gaussian_width"],
+            space=fixed["layout"]["space"],
+        )
+        method["fraction_of_mcmc_to_postprocessing"] = check_method_margin(
+            method=method, comparisons=comparisons,
+        )
     result = {
         "advisory": True,
         "derivatives": fixed["sha256"],
@@ -1498,6 +1654,7 @@ def report(
         "comparisons": comparisons,
         "timing": timing,
         "diagnostics": noise,
+        "method_comparison": method,
     }
 
     # Compare matrix construction times with the same Postprocessing reference.
@@ -1576,6 +1733,26 @@ def report(
         markdown.extend([line, ""])
         print(f"  {line}   largest |change| {shift['largest_percent']:.4g}%"
               f" ({shift['largest_target']})")
+
+    if method is not None:
+        print("  Weighted versus direct covariance sums")
+        print(f"  Maximum parameter-error shift {method['largest_sigma_percent']:.9g}%")
+        for profile, eigenvalue in method["smallest_total_correlation_eigenvalue"].items():
+            print(f"  {profile} smallest total correlation eigenvalue {eigenvalue:.9g}")
+        print("  Matrix seconds (interpret as quiet single-run times only when the "
+              "matrix stage was run serially): "
+              f"weights={method['matrix_seconds']['mcmc']:.6g}, "
+              f"direct={method['matrix_seconds']['mcmc_direct']:.6g}")
+        for profile in ("mcmc", "mcmc_direct"):
+            print(f"  {profile} paired mean chi2 {method['mean_chi2'][profile]:.9g} "
+                  f"rejection shares {method['rejection_fraction'][profile]}")
+        markdown.extend([
+            "", "## Weighted versus direct covariance sums", "",
+            f"Maximum parameter-error shift: {method['largest_sigma_percent']:.9g}%.",
+            "Paired mock verdict changes: zero at PTE 0.05 and 0.01.",
+            "Matrix times are quiet single-run times only when the matrix stage "
+            "was run serially.",
+        ])
 
     # Unavailable component swaps remain explicit rather than appearing as passing
     # comparisons.
@@ -1857,7 +2034,7 @@ def diagnostics(
     # an isolated SSC or cNG term would not describe a physical full C.
     reference_full = np.asarray(reference_total, dtype=np.float64)
     for source in profiles:
-        if source == "postprocessing":
+        if source in ("postprocessing", "mcmc_direct"):
             continue
         for term in _SWAP_TERMS:
             if source in HALO and term == "gaussian":
@@ -2681,6 +2858,7 @@ def _check_inputs(
             resolved = resolve(original=settings, profile=profile)
             predictions[label] = controls(settings=resolved)
         check_halo_controls(trials=predictions)
+        check_direct_controls(trials=predictions)
     plan = {
         "project": project.name, "space": space, "center": center, "steps": steps,
         "highest": [native["accuracyboost"], native["integration_accuracy"],
@@ -2885,6 +3063,7 @@ def compare(
         if set(definitions) != set(profiles):
             raise ValueError("Incomplete covariance profile set")
         check_halo_controls(trials=definitions)
+        check_direct_controls(trials=definitions)
     for name, pair in definitions.items():
         path = run / "matrices" / (name + ".npz")
         receipt = json.loads(path.with_suffix(".json").read_text())
@@ -3006,6 +3185,7 @@ def main(
     elif int(os.environ.get("OMPI_COMM_WORLD_SIZE", 1)) > 1:
         parser.error("Use --mpi for a multi-rank step")
     run = args.run.resolve()
+    profiles = with_direct_profile(profiles)
 
     # Comparison reads the saved archives, while all other stages resolve the live
     # project interface.

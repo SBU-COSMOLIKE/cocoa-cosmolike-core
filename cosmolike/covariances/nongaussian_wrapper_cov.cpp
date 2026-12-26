@@ -1,6 +1,7 @@
 #include "../interactive_failure.hpp"
 #include "dimensions_cov.hpp"
 #include <carma.h>
+#include <pybind11/numpy.h>
 #include "notebook_bindings_cov.hpp"
 #include <armadillo>
 #include <cmath>
@@ -703,6 +704,153 @@ arma::Mat<double> covariance_tree_averages_ratio_cpp(
   return arma::Mat<double>(result.t());
 }
 
+static constexpr const char* tree_ratio_kernel_capsule_cov =
+    "cosmolike.tree_ratio_kernel_cov";
+
+static void tree_ratio_geometry_cpp(
+    const py::object& raw, arma::uword nk, arma::uword nangle,
+    arma::Col<double>& ratios, arma::Mat<double>& coeff_a,
+    arma::Mat<double>& coeff_sum)
+{
+  if (!py::isinstance<py::tuple>(raw)) {
+    fail_interactive("tree ratio kernel: ratio_geometry must be a tuple");
+  }
+  const py::tuple geometry = py::reinterpret_borrow<py::tuple>(raw);
+  if (geometry.size() != 3) {
+    fail_interactive("tree ratio kernel: ratio_geometry needs ratio, A, A+B");
+  }
+  ratios = notebook_input_cov<arma::Col<double>>(geometry[0], 1);
+  coeff_a = notebook_input_cov<arma::Mat<double>>(geometry[1], 2);
+  coeff_sum = notebook_input_cov<arma::Mat<double>>(geometry[2], 2);
+  if (ratios.n_elem != nk || coeff_a.n_rows != nk
+      || coeff_sum.n_rows != nk || coeff_a.n_cols != nangle
+      || coeff_sum.n_cols != nangle) {
+    fail_interactive("tree ratio kernel: ratio geometry dimensions disagree");
+  }
+}
+
+static py::capsule covariance_tree_ratio_kernel_cpp(
+    const py::object& raw_mode, const py::object& raw_corner,
+    const py::object& raw_weight, const py::object& raw_log10s,
+    const py::object& raw_geometry, int sub)
+{
+  const arma::Col<double> mode = notebook_input_cov<arma::Col<double>>(raw_mode, 1);
+  const arma::Col<double> corner = notebook_input_cov<arma::Col<double>>(raw_corner, 1);
+  const arma::Col<double> weight = notebook_input_cov<arma::Col<double>>(raw_weight, 1);
+  const arma::Mat<double> log10s = notebook_input_cov<arma::Mat<double>>(raw_log10s, 2);
+  vector_cov(mode, "mode");
+  vector_cov(corner, "corner");
+  vector_cov(weight, "weight");
+  matrix_cov(log10s, "log10s");
+  if (sub < 1 || log10s.n_rows != mode.n_elem
+      || log10s.n_cols != corner.n_elem || corner.n_elem != weight.n_elem) {
+    fail_interactive("covariance_tree_ratio_kernel: invalid dimensions");
+  }
+  const int nk = checked_count_cov(mode.n_elem, "modes");
+  const int nangle = checked_count_cov(corner.n_elem, "angles");
+  arma::Col<double> ratios;
+  arma::Mat<double> coeff_a, coeff_sum;
+  tree_ratio_geometry_cpp(raw_geometry, mode.n_elem, corner.n_elem,
+      ratios, coeff_a, coeff_sum);
+  validate_ratio_modes_cov({mode.memptr(), mode.n_elem},
+      {ratios.memptr(), ratios.n_elem}, "covariance_tree_ratio_kernel");
+  const arma::Mat<double> logs = log10s.t();
+  const arma::Mat<double> a = coeff_a.t();
+  const arma::Mat<double> sum = coeff_sum.t();
+  std::vector<const double*> log_rows(nk), a_rows(nk), sum_rows(nk);
+  for (int sep=0; sep<nk; sep++) {
+    log_rows[sep] = logs.colptr(sep);
+    a_rows[sep] = a.colptr(sep);
+    sum_rows[sep] = sum.colptr(sep);
+  }
+  tree_ratio_kernel_cov* kernel = tree_ratio_kernel_create_cov(nk, nangle,
+      sub, mode.memptr(), corner.memptr(), weight.memptr(),
+      log_rows.data(), ratios.memptr(), a_rows.data(), sum_rows.data());
+  return py::capsule(kernel, tree_ratio_kernel_capsule_cov,
+      [](void* owned) { tree_ratio_kernel_destroy_cov(
+          static_cast<tree_ratio_kernel_cov*>(owned)); });
+}
+
+static py::array_t<double> covariance_tree_averages_ratio_kernel_batch_cpp(
+    const py::object& raw_a, const py::object& raw_k,
+    const py::object& raw_pk, const py::object& raw_corner,
+    const py::object& raw_weight, const py::object& raw_log10s,
+    double shift, const py::object& raw_geometry,
+    const py::object& raw_kernel)
+{
+  if (!PyCapsule_IsValid(raw_kernel.ptr(), tree_ratio_kernel_capsule_cov)) {
+    fail_interactive("covariance_tree_averages_ratio_kernel_batch: invalid kernel");
+  }
+  const auto* kernel = static_cast<const tree_ratio_kernel_cov*>(
+      PyCapsule_GetPointer(raw_kernel.ptr(), tree_ratio_kernel_capsule_cov));
+  const arma::Col<double> a = notebook_input_cov<arma::Col<double>>(raw_a, 1);
+  const arma::Mat<double> k = notebook_input_cov<arma::Mat<double>>(raw_k, 2);
+  const arma::Mat<double> pk = notebook_input_cov<arma::Mat<double>>(raw_pk, 2);
+  const arma::Col<double> corner = notebook_input_cov<arma::Col<double>>(raw_corner, 1);
+  const arma::Col<double> weight = notebook_input_cov<arma::Col<double>>(raw_weight, 1);
+  const arma::Mat<double> log10s = notebook_input_cov<arma::Mat<double>>(raw_log10s, 2);
+  vector_cov(a, "a");
+  matrix_cov(k, "k");
+  matrix_cov(pk, "pk");
+  vector_cov(corner, "corner");
+  vector_cov(weight, "weight");
+  matrix_cov(log10s, "log10s");
+  if (a.n_elem < 1 || k.n_cols < 1 || k.n_rows != a.n_elem
+      || pk.n_rows != k.n_rows || pk.n_cols != k.n_cols
+      || log10s.n_rows != k.n_cols || log10s.n_cols != corner.n_elem
+      || weight.n_elem != corner.n_elem) {
+    fail_interactive("covariance_tree_averages_ratio_kernel_batch: dimensions disagree");
+  }
+  const int na = checked_count_cov(a.n_elem, "shells");
+  const int nk = checked_count_cov(k.n_cols, "modes");
+  const int nangle = checked_count_cov(corner.n_elem, "angles");
+  const int npair = checked_count_cov(
+      std::uint64_t(nk)*(std::uint64_t(nk)+1)/2, "k pairs");
+  arma::Col<double> ratios;
+  arma::Mat<double> coeff_a, coeff_sum;
+  tree_ratio_geometry_cpp(raw_geometry, k.n_cols, corner.n_elem,
+      ratios, coeff_a, coeff_sum);
+  const arma::Mat<double> ks = k.t();
+  const arma::Mat<double> pks = pk.t();
+  const arma::Mat<double> logs = log10s.t();
+  const arma::Mat<double> as = coeff_a.t();
+  const arma::Mat<double> sums = coeff_sum.t();
+  std::vector<const double*> k_rows(na), pk_rows(na), log_rows(nk);
+  std::vector<const double*> a_rows(nk), sum_rows(nk), mode_rows(na);
+  std::vector<std::vector<double>> mode_logs(na);
+  for (int sep=0; sep<nk; sep++) {
+    log_rows[sep] = logs.colptr(sep);
+    a_rows[sep] = as.colptr(sep);
+    sum_rows[sep] = sums.colptr(sep);
+  }
+  for (int shell=0; shell<na; shell++) {
+    k_rows[shell] = ks.colptr(shell);
+    pk_rows[shell] = pks.colptr(shell);
+    const std::span<const double> modes{k_rows[shell], (size_t)nk};
+    validate_ratio_modes_cov(modes,
+        {ratios.memptr(), ratios.n_elem},
+        "covariance_tree_averages_ratio_kernel_batch");
+    mode_logs[shell] = ratio_mode_logs_cov(modes,
+        "covariance_tree_averages_ratio_kernel_batch");
+    mode_rows[shell] = mode_logs[shell].data();
+  }
+  py::array_t<double> output({(py::ssize_t)na, (py::ssize_t)3,
+      (py::ssize_t)npair});
+  std::vector<double*> average_rows((size_t)3*na);
+  double* values = output.mutable_data();
+  for (int shell=0; shell<na; shell++) {
+    for (int role=0; role<3; role++) {
+      average_rows[(size_t)3*shell+role] =
+          values+((size_t)3*shell+role)*npair;
+    }
+  }
+  tree_averages_ratio_kernel_batch_cov(kernel, na, nk, nangle, a.memptr(),
+      mode_rows.data(), pk_rows.data(), corner.memptr(), weight.memptr(),
+      log_rows.data(), shift, ratios.memptr(), a_rows.data(),
+      sum_rows.data(), average_rows.data());
+  return output;
+}
+
 
 // ---------------------------------------------------------------------------
 // Planar tree-level averages used by the halo trispectrum.
@@ -1279,6 +1427,25 @@ void bind_covariance_nongaussian_notebook(py::module_& module)
       py::arg("k"), py::arg("pk"), py::arg("corner"), py::arg("weight"),
       py::arg("a"), py::arg("log10s"), py::arg("shift"),
       py::arg("ratio_geometry") = py::none()
+      COSMOLIKE_PIP_TEAM_GUARD);
+
+  module.def("covariance_tree_ratio_kernel",
+      &covariance_tree_ratio_kernel_cpp,
+      "Own immutable six-basis angular kernels for one uniform log-mode "
+      "grid and its ratio geometry. Coarse grids use finer subdivisions.",
+      COSMOLIKE_PIP_KW_ONLY
+      py::arg("mode"), py::arg("corner"), py::arg("weight"),
+      py::arg("log10s"), py::arg("ratio_geometry"), py::arg("sub") = 56
+      COSMOLIKE_PIP_TEAM_GUARD);
+
+  module.def("covariance_tree_averages_ratio_kernel_batch",
+      &covariance_tree_averages_ratio_kernel_batch_cpp,
+      "Return [na,3,npair] tree averages using the immutable kernel; "
+      "dense separations retain the direct angle sum.",
+      COSMOLIKE_PIP_KW_ONLY
+      py::arg("a"), py::arg("k"), py::arg("pk"),
+      py::arg("corner"), py::arg("weight"), py::arg("log10s"),
+      py::arg("shift"), py::arg("ratio_geometry"), py::arg("kernel")
       COSMOLIKE_PIP_TEAM_GUARD);
 
   // k and pk [2,npair], corner and weight [nangle], ps [npair,nangle]

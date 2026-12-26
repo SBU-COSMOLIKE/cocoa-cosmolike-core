@@ -807,7 +807,63 @@ static cov_array covariance_tree_averages_logk(
 // Evaluate several shells on the shared ratio geometry. Unlike the
 // single-shell input, k and pk hold one value per mode, not duplicated
 // entries for every K,Q pair. The output retains the triangular order.
-static cov_array covariance_tree_averages_ratio_batch(
+static constexpr const char* tree_ratio_kernel_capsule_cov =
+    "cosmolike.tree_ratio_kernel_cov";
+
+static const tree_ratio_kernel_cov* tree_ratio_kernel_pointer_cov(
+    const py::object& raw_kernel)
+{
+  if (!PyCapsule_IsValid(raw_kernel.ptr(), tree_ratio_kernel_capsule_cov)) {
+    critical("covariance_tree_averages_ratio_kernel_batch: invalid kernel capsule");
+    exit(1);
+  }
+  return static_cast<const tree_ratio_kernel_cov*>(
+      PyCapsule_GetPointer(raw_kernel.ptr(), tree_ratio_kernel_capsule_cov));
+}
+
+// One immutable kernel is built beside the survey's ratio geometry, before
+// shell batches. The capsule owns it; no process-wide mutable cache exists.
+static py::capsule covariance_tree_ratio_kernel(
+    const py::object& raw_mode, const py::object& raw_corner,
+    const py::object& raw_weight, const py::object& raw_log10s,
+    const py::object& raw_ratio_geometry, const int sub)
+{
+  constexpr std::string_view caller = "covariance_tree_ratio_kernel";
+  const cov_array mode = original_array_cov<double>(raw_mode);
+  const cov_array corner = original_array_cov<double>(raw_corner);
+  const cov_array weight = original_array_cov<double>(raw_weight);
+  const cov_array log10s = original_array_cov<double>(raw_log10s);
+  storage_cov(mode, "mode");
+  storage_cov(corner, "corner");
+  storage_cov(weight, "weight");
+  storage_cov(log10s, "log10s");
+  vector_cov(mode, "mode");
+  vector_cov(corner, "corner");
+  vector_cov(weight, "weight");
+  matrix_cov(log10s, "log10s");
+  if (sub < 1 || log10s.shape(0) != mode.size()
+      || log10s.shape(1) != corner.size() || corner.size() != weight.size()) {
+    critical("{}: inconsistent mode, angle or subdivision dimensions", caller);
+    exit(1);
+  }
+  const int nk = checked_count_cov(mode.size(), "modes");
+  const int nangle = checked_count_cov(corner.size(), "angles");
+  cov_array ratios, coeff_a, coeff_sum;
+  ratio_geometry_cov(raw_ratio_geometry, nk, nangle,
+      {mode.data(), static_cast<std::size_t>(nk)}, caller,
+      ratios, coeff_a, coeff_sum);
+  const std::vector<const double*> log_rows = input_rows_cov(log10s);
+  const std::vector<const double*> a_rows = input_rows_cov(coeff_a);
+  const std::vector<const double*> sum_rows = input_rows_cov(coeff_sum);
+  tree_ratio_kernel_cov* kernel = tree_ratio_kernel_create_cov(nk, nangle,
+      sub, mode.data(), corner.data(), weight.data(), log_rows.data(),
+      ratios.data(), a_rows.data(), sum_rows.data());
+  return py::capsule(kernel, tree_ratio_kernel_capsule_cov,
+      [](void* owned) { tree_ratio_kernel_destroy_cov(
+          static_cast<tree_ratio_kernel_cov*>(owned)); });
+}
+
+static cov_array covariance_tree_averages_ratio_batch_impl(
     const py::object& raw_a,  // [na], scale factors
     const py::object& raw_k,  // [na,nk], physical wavenumbers
     const py::object& raw_pk,  // [na,nk], matching linear power
@@ -815,7 +871,8 @@ static cov_array covariance_tree_averages_ratio_batch(
     const py::object& raw_weight,  // [nangle], normalized weights
     const py::object& raw_log10s,  // [nk,nangle], relative log momenta
     const double shift,  // log10 wavenumber offset, 0 for physical k
-    const py::object& raw_ratio_geometry  // (ratio, A, A+B)
+    const py::object& raw_ratio_geometry, // (ratio, A, A+B)
+    const tree_ratio_kernel_cov* kernel // NULL keeps the original direct sum
   )
 {
   constexpr std::string_view caller = "covariance_tree_averages_ratio_batch";
@@ -905,11 +962,37 @@ static cov_array covariance_tree_averages_ratio_batch(
       average_rows[(std::size_t)3*shell+role] = output.mutable_data(shell, role, 0);
     }
   }
-  tree_averages_ratio_batch_cov(na, nk, nangle, a.data(),
-      mode_rows.data(), pk_rows.data(), corner.data(), weight.data(),
-      logs_rows.data(), shift, ratios.data(), a_rows.data(), sum_rows.data(),
-      average_rows.data());
+  if (kernel) {
+    tree_averages_ratio_kernel_batch_cov(kernel, na, nk, nangle, a.data(),
+        mode_rows.data(), pk_rows.data(), corner.data(), weight.data(),
+        logs_rows.data(), shift, ratios.data(), a_rows.data(), sum_rows.data(),
+        average_rows.data());
+  } else {
+    tree_averages_ratio_batch_cov(na, nk, nangle, a.data(),
+        mode_rows.data(), pk_rows.data(), corner.data(), weight.data(),
+        logs_rows.data(), shift, ratios.data(), a_rows.data(), sum_rows.data(),
+        average_rows.data());
+  }
   return output;
+}
+
+static cov_array covariance_tree_averages_ratio_batch(
+    const py::object& a, const py::object& k, const py::object& pk,
+    const py::object& corner, const py::object& weight,
+    const py::object& log10s, double shift, const py::object& ratio_geometry)
+{
+  return covariance_tree_averages_ratio_batch_impl(a, k, pk, corner, weight,
+      log10s, shift, ratio_geometry, nullptr);
+}
+
+static cov_array covariance_tree_averages_ratio_kernel_batch(
+    const py::object& a, const py::object& k, const py::object& pk,
+    const py::object& corner, const py::object& weight,
+    const py::object& log10s, double shift, const py::object& ratio_geometry,
+    const py::object& kernel)
+{
+  return covariance_tree_averages_ratio_batch_impl(a, k, pk, corner, weight,
+      log10s, shift, ratio_geometry, tree_ratio_kernel_pointer_cov(kernel));
 }
 
 
@@ -1144,6 +1227,25 @@ void bind_production_nongaussian_cov(py::module_& module)
       py::arg("pk").noconvert(), py::arg("corner").noconvert(),
       py::arg("weight").noconvert(), py::arg("log10s").noconvert(),
       py::arg("shift"), py::arg("ratio_geometry"));
+
+  module.def("covariance_tree_ratio_kernel", &covariance_tree_ratio_kernel,
+      "Own immutable six-basis angular kernels for a uniform log-mode grid. "
+      "The capsule is reusable across shell batches with byte-identical "
+      "angle, weight and ratio geometry. sub defaults to 56; coarse mode "
+      "grids automatically receive finer subdivisions.",
+      py::arg("mode").noconvert(), py::arg("corner").noconvert(),
+      py::arg("weight").noconvert(), py::arg("log10s").noconvert(),
+      py::arg("ratio_geometry"), py::arg("sub") = 56);
+
+  module.def("covariance_tree_averages_ratio_kernel_batch",
+      &covariance_tree_averages_ratio_kernel_batch,
+      "Return [na,3,npair] tree averages using an immutable kernel. "
+      "A separation whose cubic support has at least nangle nodes uses "
+      "the original direct angle sum. All geometry must match the capsule.",
+      py::arg("a").noconvert(), py::arg("k").noconvert(),
+      py::arg("pk").noconvert(), py::arg("corner").noconvert(),
+      py::arg("weight").noconvert(), py::arg("log10s").noconvert(),
+      py::arg("shift"), py::arg("ratio_geometry"), py::arg("kernel"));
 
   module.def("covariance_halo_trispectrum", &covariance_halo_trispectrum,
       "Return five halo terms [5,npoint]: 1h,2h(13),2h(22),3h,4h.",

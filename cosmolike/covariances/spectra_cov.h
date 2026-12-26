@@ -176,6 +176,32 @@ void tree_averages_ratio_batch_cov(
     const double* const* coeff_sum, double* const* average
   );
 
+// Immutable angle-summed cubic kernels for one uniform log-mode and
+// graded-angle geometry. Construction owns deep copies of every key array;
+// the caller owns the returned object and destroys it after all batches.
+struct tree_ratio_kernel_cov;
+struct tree_ratio_kernel_cov* tree_ratio_kernel_create_cov(
+    int nk, int nangle, int sub, const double* mode,
+    const double* corner, const double* weight,
+    const double* const* log10s, const double* ratios,
+    const double* const* coeff_a, const double* const* coeff_sum
+  );
+void tree_ratio_kernel_destroy_cov(struct tree_ratio_kernel_cov* kernel);
+int tree_ratio_kernel_matches_cov(
+    const struct tree_ratio_kernel_cov* kernel, int nk, int nangle,
+    const double* corner, const double* weight,
+    const double* const* log10s, const double* ratios,
+    const double* const* coeff_a, const double* const* coeff_sum
+  );
+void tree_averages_ratio_kernel_batch_cov(
+    const struct tree_ratio_kernel_cov* kernel, int na, int nk, int nangle,
+    const double* a, const double* const* mode_log10k,
+    const double* const* pk, const double* corner, const double* weight,
+    const double* const* log10s, double shift, const double* ratios,
+    const double* const* coeff_a, const double* const* coeff_sum,
+    double* const* average
+  );
+
 // Evaluate every field pair on one common radial rule. This is a Limber
 // spectrum builder, not a non-Limber approximation at small multipoles.
 // Output rows use i-major triangular order: (0,0),(0,1),...,(1,1),...

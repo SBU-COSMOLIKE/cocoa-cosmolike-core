@@ -7,6 +7,7 @@
 #include <armadillo>
 #include <cmath>
 #include <cstdlib>
+#include <vector>
 #include <spdlog/spdlog.h>
 #include "gaussian_wrapper_cov.hpp"
 #include "cosmolike/IA.h"
@@ -614,7 +615,9 @@ static arma::Mat<double> gaussian_matrix_cpp(
     const double area_sr,                // survey solid angle, sr
     const arma::Col<double>& pair_area,  // [nbin], real-space pair area, sr^2
     const bool realspace,                // true adds pair-count pure noise
-    const arma::Cube<double>& b_spectra   // optional BB, empty omits it
+    const arma::Cube<double>& b_spectra,  // optional BB, empty omits it
+    const bool use_weights, const int nonlimber_lmax,
+    const double node_step
   )
 {
   // --- 1. CHECK THE PHYSICAL AXES BEFORE ENTERING C ---
@@ -679,6 +682,12 @@ static arma::Mat<double> gaussian_matrix_cpp(
   const int offset = realspace ? 1 : 0; // first field column in rows
   const int ndata = checked_count_cov(std::uint64_t(nobs)*nbin, "ndata");
   checked_count_cov(std::uint64_t(realspace ? 4 : 1)*nbin, "operator rows");
+  if (use_weights && (!realspace || nonlimber_lmax < 0
+      || !std::isfinite(node_step) || node_step <= 0.0
+      || ell_min > INT_MAX-nell+1)) {
+    fail_interactive("{}: invalid Gaussian weights controls",
+        "gaussian_matrix_cpp");
+  }
 
   // Each observable names its probe (real space only) and two fields. An
   // ID outside the field axis would select a spectrum row that is absent.
@@ -731,10 +740,17 @@ static arma::Mat<double> gaussian_matrix_cpp(
 
   const int nkernel = checked_count_cov(
       std::uint64_t(nprobe)*nbin, "malloc2d");
-  double** power = (double**) malloc2d(nfield2, nell);
+  std::vector<int> node_offsets;
+  int nnode = nell;
+  if (use_weights) {
+    node_offsets.resize(nell);
+    nnode = gaussian_weight_nodes_cov(ell_min, nell, nonlimber_lmax,
+                                     node_step, node_offsets.data());
+  }
+  double** power = (double**) malloc2d(nfield2, nnode);
   double** b_power = nullptr;
   if (!b_spectra.is_empty()) {
-    b_power = (double**) malloc2d(nfield2, nell);
+    b_power = (double**) malloc2d(nfield2, nnode);
   }
   double** kernels = (double**) malloc2d(nkernel, nell);
   double** result = (double**) malloc2d(ndata, ndata);
@@ -743,10 +759,12 @@ static arma::Mat<double> gaussian_matrix_cpp(
   // BB rows use the same field-pair index.
   for (int first=0; first<nfield; first++) {
     for (int second=0; second<nfield; second++) {
-      for (int ell=0; ell<nell; ell++) {
-        power[first*nfield+second][ell] = spectra(ell, first, second);
+      for (int node=0; node<nnode; node++) {
+        const int ell = use_weights ? node_offsets[node] : node;
+        power[first*nfield+second][node] = spectra(ell, first, second);
         if (nullptr != b_power) {
-          b_power[first*nfield+second][ell] = b_spectra(ell, first, second);
+          b_power[first*nfield+second][node] =
+              b_spectra(ell, first, second);
         }
       }
     }
@@ -770,9 +788,16 @@ static arma::Mat<double> gaussian_matrix_cpp(
 
   // One call projects every observable block, adds real-space pure noise
   // and overwrites both triangles of result. Fourier needs no pair areas.
-  gaussian_matrix_cov(nell, nfield, nobs, nbin, layout.memptr(), power,
-      b_power, noise.memptr(), kernels, ell_min, area_sr,
-      realspace ? pair_area.memptr() : nullptr, realspace, result);
+  if (use_weights) {
+    gaussian_matrix_weights_cov(nell, nnode, node_offsets.data(),
+        nonlimber_lmax, nfield, nobs, nbin, layout.memptr(), power,
+        b_power, noise.memptr(), kernels, ell_min, area_sr,
+        pair_area.memptr(), result);
+  } else {
+    gaussian_matrix_cov(nell, nfield, nobs, nbin, layout.memptr(), power,
+        b_power, noise.memptr(), kernels, ell_min, area_sr,
+        realspace ? pair_area.memptr() : nullptr, realspace, result);
+  }
 
   // Copy back by (row, column).
   for (int row=0; row<ndata; row++) {
@@ -800,11 +825,14 @@ arma::Mat<double> covariance_gaussian_real_cpp(
     const int ell_min,                   // first multipole, >= 2
     const double area_sr,                // survey solid angle, sr
     const arma::Col<double>& pair_area_sr2, // [nbin], ordered pairs, sr^2
-    const arma::Cube<double>& b_spectra  // like spectra, BB; empty: E only
+    const arma::Cube<double>& b_spectra, // like spectra, BB; empty: E only
+    const bool use_weights, const int nonlimber_lmax,
+    const double node_step
   )
 {
   return gaussian_matrix_cpp(spectra, noise, rows, operators, ell_min,
-                             area_sr, pair_area_sr2, true, b_spectra);
+                             area_sr, pair_area_sr2, true, b_spectra,
+                             use_weights, nonlimber_lmax, node_step);
 }
 
 arma::Mat<double> covariance_gaussian_fourier_cpp(
@@ -828,7 +856,8 @@ arma::Mat<double> covariance_gaussian_fourier_cpp(
   // Fourier noise stays in the harmonic sum, so no pair areas are needed.
   const arma::Col<double> unused;
   return gaussian_matrix_cpp(spectra, noise, pairs, kernels, ell_min,
-                             area_sr, unused, false, arma::Cube<double>());
+                             area_sr, unused, false, arma::Cube<double>(),
+                             false, 0, GAUSSIAN_WEIGHT_STEP_DEFAULT_COV);
 }
 
 // --- Notebook registration ------------------------------------------------
@@ -1014,7 +1043,9 @@ void bind_covariance_gaussian_notebook(py::module_& module)
           const int ell_min,
           const double area_sr,
           const py::object& pair_area_sr2,
-          const py::object& b_spectra) {
+          const py::object& b_spectra,
+          const bool use_weights, const int nonlimber_lmax,
+          const double node_step) {
         const arma::Cube<double> spectra_input =
             notebook_input_cov<arma::Cube<double>>(spectra, 3);
         const arma::Col<double> noise_input =
@@ -1040,7 +1071,8 @@ void bind_covariance_gaussian_notebook(py::module_& module)
         return covariance_gaussian_real_cpp(
             spectra_input,
             noise_input, rows_input, operators_input, ell_min, area_sr,
-            pair_area_sr2_input, b_input);
+            pair_area_sr2_input, b_input,
+            use_weights, nonlimber_lmax, node_step);
       },
       R"doc(Compute a real-space Gaussian matrix from supplied field spectra.
 
@@ -1072,7 +1104,10 @@ non-Gaussian covariance.
       py::arg("spectra"), py::arg("noise"),
       py::arg("rows"), py::arg("operators"),
       py::arg("ell_min"), py::arg("area_sr"),
-      py::arg("pair_area_sr2"), py::arg("b_spectra") = py::none()
+      py::arg("pair_area_sr2"), py::arg("b_spectra") = py::none(),
+      py::arg("use_weights") = false,
+      py::arg("nonlimber_lmax") = 0,
+      py::arg("node_step") = GAUSSIAN_WEIGHT_STEP_DEFAULT_COV
       COSMOLIKE_PIP_TEAM_GUARD);
 
   // spectra [nell,nfield,nfield], noise [nfield] in steradians, pairs

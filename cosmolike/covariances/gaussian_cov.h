@@ -36,6 +36,7 @@ void gaussian_wick_cov(
 // A 2048-multipole tile bounds weighted_left to nleft*2048 doubles
 // (about 320 KiB for 20 bins), keeping it near L2 size for any nell.
 enum { GAUSSIAN_PROJECT_ELL_TILE_COV = 2048 };
+#define GAUSSIAN_WEIGHT_STEP_DEFAULT_COV 0.015
 
 // Bin both measurements: covariance[i][j] =
 // sum_ell kernel_left[i][ell] gaussian[ell] kernel_right[j][ell].
@@ -98,6 +99,27 @@ void gaussian_matrix_cov(
     const double* pair_area,              // [nbin] sr^2, NULL for Fourier
     const int realspace,                  // exact real-space pure noise
     double* const* output                 // [nobs*nbin,nobs*nbin]
+  );
+
+// Return node offsets into an integer ell grid. The caller supplies nell
+// integers. Multipoles through the non-Limber cutoff are exact nodes;
+// later nodes are uniformly spaced in log ell after integer rounding.
+int gaussian_weight_nodes_cov(
+    int ell_min, int nell, int nonlimber_lmax, double node_step,
+    int* offsets
+  );
+
+// Real-space Gaussian matrix using spectra gathered at node_offsets.
+// Kernels retain every integer multipole; the C routine owns its fixed
+// weights and all work buffers for this single call.
+void gaussian_matrix_weights_cov(
+    int nell, int nnode, const int* node_offsets, int nonlimber_lmax,
+    int nfield, int nobs, int nbin, const int* rows,
+    const double* const* node_spectra,
+    const double* const* node_b_spectra,
+    const double* noise, const double* const* full_kernels,
+    int ell_min, double area_sr, const double* pair_area,
+    double* const* output
   );
 
 // Connected (non-Gaussian) term, with W_r = W_A*W_B the radial window of

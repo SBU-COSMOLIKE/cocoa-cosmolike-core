@@ -1074,6 +1074,468 @@ void gaussian_matrix_cov(
   free(tasks);
 }
 
+enum { GAUSSIAN_WEIGHT_PROBES_COV = 4 };
+
+static size_t gaussian_checked_product_cov(size_t a, size_t b)
+{
+  if (b && a > SIZE_MAX/b) {
+    log_fatal("Gaussian weights allocation size overflow");
+    exit(1);
+  }
+  return a*b;
+}
+
+static void* gaussian_checked_calloc_cov(size_t count, size_t width)
+{
+  gaussian_checked_product_cov(count, width);
+  void* result = calloc(count, width);
+  if (!result) {
+    log_fatal("Gaussian weights allocation failed");
+    exit(1);
+  }
+  return result;
+}
+
+int gaussian_weight_nodes_cov(
+    int ell_min, int nell, int nonlimber_lmax, double node_step, int* offsets)
+{
+  if (ell_min < 2 || nell < 1 || nell > INT_MAX-ell_min+1
+      || nonlimber_lmax < 0 || !isfinite(node_step) || node_step <= 0.0
+      || NULL == offsets) {
+    log_fatal("Gaussian weights need valid ell grid, cutoff and node step");
+    exit(1);
+  }
+  const int ell_max = ell_min+(nell-1);
+  const int cutoff = nonlimber_lmax < ell_max ? nonlimber_lmax : ell_max;
+  const int exact_end = ell_max < (cutoff > ell_min-1 ? cutoff : ell_min-1)
+      ? ell_max : (cutoff > ell_min-1 ? cutoff : ell_min-1);
+  int count = 0;
+  for (int x=0; x<=exact_end-ell_min; x++) {
+    offsets[count++] = x;
+  }
+  if (exact_end == ell_max) {
+    return count;
+  }
+  const int start = exact_end+1;
+  const int segment_count = ell_max-start+1;
+  if (segment_count <= 4) {
+    for (int x=start-ell_min; x<nell; x++) {
+      offsets[count++] = x;
+    }
+    return count;
+  }
+  const double intervals = log((double)ell_max/(double)start)/node_step;
+  if (!isfinite(intervals) || intervals > (double)INT_MAX-1.0
+      || intervals > 4.0*(double)nell) {
+    log_fatal("Gaussian weights node step makes an excessive node grid");
+    exit(1);
+  }
+  // If the logarithmic grid would already request as many samples as
+  // integer multipoles, keep every integer. Rounding a dense log grid
+  // would duplicate the low end while still dropping high-end samples.
+  if (ceil(intervals) >= segment_count-1) {
+    for (int x=start-ell_min; x<nell; x++) {
+      offsets[count++] = x;
+    }
+    return count;
+  }
+  const int nseg = intervals > 3.0 ? (int)ceil(intervals) : 3;
+  const double step = log((double)ell_max/(double)start)/(double)nseg;
+  const int segment_begin = count;
+  for (int k=0; k<=nseg; k++) {
+    const int ell = k == 0 ? start : (k == nseg ? ell_max :
+        (int)lround((double)start*exp((double)k*step)));
+    if (ell < start || ell > ell_max) {
+      log_fatal("Gaussian weights generated an invalid node");
+      exit(1);
+    }
+    if (count == segment_begin || offsets[count-1] != ell-ell_min) {
+      if (count >= nell) {
+        log_fatal("Gaussian weights node count exceeds ell grid");
+        exit(1);
+      }
+      offsets[count++] = ell-ell_min;
+    }
+  }
+  if (count-segment_begin < 4) {
+    count = segment_begin;
+    for (int x=start-ell_min; x<nell; x++) {
+      offsets[count++] = x;
+    }
+  }
+  return count;
+}
+
+static size_t gaussian_weight_index_cov(
+    const size_t base[4][4], int nbin, int p, int q, int i, int j)
+{
+  if (p > q) {
+    const int old = p; p = q; q = old;
+    const int bin = i; i = j; j = bin;
+  }
+  if (p == q) {
+    if (i > j) {
+      const int bin = i; i = j; j = bin;
+    }
+    return base[p][q]+(size_t)i*nbin-(size_t)i*(i-1)/2+(size_t)(j-i);
+  }
+  return base[p][q]+(size_t)i*nbin+j;
+}
+
+static double gaussian_wick_numerator_cov(
+    const double* const* spectra, int nfield, int node,
+    int a, int b, int c, int d, const double cross_noise[4])
+{
+  const double ac = spectra[a*nfield+c][node];
+  const double bd = spectra[b*nfield+d][node];
+  const double ad = spectra[a*nfield+d][node];
+  const double bc = spectra[b*nfield+c][node];
+  return ac*bd+ad*bc + ac*cross_noise[1]+cross_noise[0]*bd
+      +ad*cross_noise[3]+cross_noise[2]*bc;
+}
+
+void gaussian_matrix_weights_cov(
+    int nell, int nnode, const int* node_offsets, int nonlimber_lmax,
+    int nfield, int nobs, int nbin, const int* rows,
+    const double* const* node_spectra,
+    const double* const* node_b_spectra,
+    const double* noise, const double* const* full_kernels,
+    int ell_min, double area_sr, const double* pair_area,
+    double* const* output)
+{
+  if (nell < 1 || nnode < 1 || nnode > nell || nfield < 1 || nobs < 1
+      || nbin < 1 || nbin > INT_MAX/4 || nobs > INT_MAX/nbin
+      || nobs > INT_MAX/3
+      || nfield > INT_MAX/nfield || ell_min < 2 || nonlimber_lmax < 0
+      || nell > INT_MAX-ell_min+1 || !isfinite(area_sr)
+      || area_sr <= 0.0 || area_sr > 4.0*M_PI
+      || NULL == node_offsets || NULL == rows || NULL == node_spectra
+      || NULL == noise || NULL == full_kernels || NULL == pair_area
+      || NULL == output) {
+    log_fatal("Gaussian weights need valid axes, area and input arrays");
+    exit(1);
+  }
+  if (node_offsets[0] != 0 || node_offsets[nnode-1] != nell-1) {
+    log_fatal("Gaussian weights need both ell endpoints");
+    exit(1);
+  }
+  for (int m=0; m<nnode; m++) {
+    if (node_offsets[m] < 0 || node_offsets[m] >= nell
+        || (m && node_offsets[m] <= node_offsets[m-1])) {
+      log_fatal("Gaussian weights nodes must increase inside ell grid");
+      exit(1);
+    }
+  }
+  for (int field=0; field<nfield; field++) {
+    if (!isfinite(noise[field]) || noise[field] < 0.0) {
+      log_fatal("Gaussian weights need finite nonnegative noise");
+      exit(1);
+    }
+  }
+  for (int pair=0; pair<nfield*nfield; pair++) {
+    if (NULL == node_spectra[pair] ||
+        (node_b_spectra && NULL == node_b_spectra[pair])) {
+      log_fatal("Gaussian weights need populated spectrum rows");
+      exit(1);
+    }
+  }
+  const int q = GAUSSIAN_WEIGHT_PROBES_COV*nbin;
+  for (int row=0; row<q; row++) {
+    if (NULL == full_kernels[row]) {
+      log_fatal("Gaussian weights need populated kernel rows");
+      exit(1);
+    }
+  }
+  int present[4] = {0, 0, 0, 0};
+  for (int r=0; r<nobs; r++) {
+    const int p = rows[3*r];
+    const int a = rows[3*r+1];
+    const int b = rows[3*r+2];
+    if (p < 0 || p >= 4 || a < 0 || a >= nfield || b < 0 || b >= nfield) {
+      log_fatal("Gaussian weights have an invalid probe or field ID");
+      exit(1);
+    }
+    present[p] = 1;
+  }
+  for (int bin=0; bin<nbin; bin++) {
+    if (!isfinite(pair_area[bin]) || pair_area[bin] <= 0.0) {
+      log_fatal("Gaussian weights need positive finite pair areas");
+      exit(1);
+    }
+  }
+  for (int row=0; row<nobs*nbin; row++) {
+    if (NULL == output[row]) {
+      log_fatal("Gaussian weights need populated output rows");
+      exit(1);
+    }
+  }
+
+  // The original sum is exact and needs no pair-by-node table here.
+  if (nnode == nell) {
+    gaussian_matrix_cov(nell, nfield, nobs, nbin, rows, node_spectra,
+        node_b_spectra, noise, full_kernels, ell_min, area_sr, pair_area,
+        1, output);
+    return;
+  }
+
+  size_t base[4][4];
+  size_t nweight = 0;
+  for (int p=0; p<4; p++) {
+    for (int s=0; s<4; s++) {
+      base[p][s] = SIZE_MAX;
+    }
+  }
+  for (int p=0; p<4; p++) {
+    for (int s=p; s<4; s++) {
+      if (present[p] && present[s]) {
+        const size_t count = p == s ? (size_t)nbin*(nbin+1)/2
+            : (size_t)nbin*nbin;
+        if (count > SIZE_MAX-nweight) {
+          log_fatal("Gaussian weights row count overflow");
+          exit(1);
+        }
+        base[p][s] = nweight;
+        nweight += count;
+      }
+    }
+  }
+  const size_t kernel_count = gaussian_checked_product_cov((size_t)q,
+      (size_t)nell);
+  const size_t table_count = gaussian_checked_product_cov(nweight,
+      (size_t)nnode);
+  gaussian_checked_product_cov(kernel_count, sizeof(double));
+  gaussian_checked_product_cov(table_count, sizeof(double));
+  double* scaled = gaussian_checked_calloc_cov(kernel_count, sizeof(double));
+  double* table = gaussian_checked_calloc_cov(table_count, sizeof(double));
+  int* first_node = gaussian_checked_calloc_cov((size_t)nell, sizeof(int));
+  double* weights = gaussian_checked_calloc_cov(
+      gaussian_checked_product_cov((size_t)nell, 4), sizeof(double));
+  double* node_log = gaussian_checked_calloc_cov((size_t)nnode,
+      sizeof(double));
+
+  for (int m=0; m<nnode; m++) {
+    node_log[m] = log((double)(ell_min+node_offsets[m]));
+  }
+  const int ell_max = ell_min+(nell-1);
+  const int cutoff = nonlimber_lmax < ell_max
+      ? nonlimber_lmax : ell_max;
+  const int exact_end = cutoff > ell_min-1 ? cutoff : ell_min-1;
+  const int exact_count = exact_end-ell_min+1;
+  if (exact_count > nnode) {
+    log_fatal("Gaussian weights omit exact low-ell nodes");
+    exit(1);
+  }
+  for (int x=0; x<exact_count; x++) {
+    if (node_offsets[x] != x) {
+      log_fatal("Gaussian weights need exact low-ell nodes");
+      exit(1);
+    }
+  }
+  if (exact_count < nnode && node_offsets[exact_count] != exact_count) {
+    log_fatal("Gaussian weights need an exact upper-segment endpoint");
+    exit(1);
+  }
+  const int segment_count = nnode-exact_count;
+  if (segment_count > 0 && segment_count < 4) {
+    // A short upper segment must be exact, including its last endpoint.
+    for (int x=exact_count; x<nell; x++) {
+      if (x-exact_count >= segment_count || node_offsets[x] != x) {
+        log_fatal("Gaussian weights short upper segment must be exact");
+        exit(1);
+      }
+    }
+  }
+  int m = exact_count;
+  for (int x=exact_count; x<nell; x++) {
+    if (segment_count < 4) {
+      first_node[x] = x;
+      weights[(size_t)4*x] = 1.0;
+      continue;
+    }
+    while (m+1 < nnode && node_offsets[m+1] <= x) {
+      m++;
+    }
+    int s = m-1;
+    if (s < exact_count) s = exact_count;
+    if (s > nnode-4) s = nnode-4;
+    first_node[x] = s;
+    for (int e=0; e<4; e++) {
+      double value = 1.0;
+      if (node_offsets[m] == x) {
+        value = s+e == m ? 1.0 : 0.0;
+      } else {
+        const double y = log((double)(ell_min+x));
+        for (int h=0; h<4; h++) {
+          if (h != e) {
+            value *= (y-node_log[s+h])/
+                (node_log[s+e]-node_log[s+h]);
+          }
+        }
+      }
+      if (!isfinite(value)) {
+        log_fatal("Gaussian weights have a nonfinite interpolation value");
+        exit(1);
+      }
+      weights[(size_t)4*x+e] = value;
+    }
+  }
+  for (int row=0; row<q; row++) {
+    for (int x=0; x<nell; x++) {
+      scaled[(size_t)row*nell+x] =
+          full_kernels[row][x]/(2.0*(ell_min+x)+1.0);
+    }
+  }
+
+  #pragma omp parallel for schedule(static)
+  for (size_t index=0; index<nweight; index++) {
+    int left_probe = 0, right_probe = 0, left_bin = 0, right_bin = 0;
+    for (int p=0; p<4; p++) {
+      for (int s=p; s<4; s++) {
+        if (base[p][s] != SIZE_MAX && base[p][s] <= index) {
+          left_probe = p; right_probe = s;
+        }
+      }
+    }
+    const size_t local = index-base[left_probe][right_probe];
+    if (left_probe == right_probe) {
+      size_t remaining = local;
+      for (int i=0; i<nbin; i++) {
+        const size_t length = (size_t)(nbin-i);
+        if (remaining < length) {
+          left_bin = i;
+          right_bin = i+(int)remaining;
+          break;
+        }
+        remaining -= length;
+      }
+    } else {
+      left_bin = (int)(local/nbin);
+      right_bin = (int)(local%nbin);
+    }
+    const int left_row = left_probe*nbin+left_bin;
+    const int right_row = right_probe*nbin+right_bin;
+    const double* left = scaled+(size_t)left_row*nell;
+    const double* right = full_kernels[right_row];
+    double* target = table+index*(size_t)nnode;
+    for (int x=0; x<exact_count; x++) {
+      target[x] = left[x]*right[x];
+    }
+    if (segment_count < 4) {
+      for (int x=exact_count; x<nell; x++) {
+        target[x] = left[x]*right[x];
+      }
+    } else {
+      for (int x=exact_count; x<nell; x++) {
+        const int s = first_node[x];
+        const double term = left[x]*right[x];
+        const simde__m128d vterm = simde_mm_set1_pd(term);
+        const simde__m128d w01 = simde_mm_loadu_pd(weights+(size_t)4*x);
+        const simde__m128d w23 = simde_mm_loadu_pd(weights+(size_t)4*x+2);
+        simde_mm_storeu_pd(target+s, simde_mm_fmadd_pd(vterm, w01,
+            simde_mm_loadu_pd(target+s)));
+        simde_mm_storeu_pd(target+s+2, simde_mm_fmadd_pd(vterm, w23,
+            simde_mm_loadu_pd(target+s+2)));
+      }
+    }
+  }
+
+  int workers = 1;
+#ifdef _OPENMP
+  workers = omp_get_max_threads();
+#endif
+  const size_t work_count = gaussian_checked_product_cov((size_t)workers,
+      (size_t)nnode);
+  double* wick_work = gaussian_checked_calloc_cov(work_count, sizeof(double));
+  const double fsky = area_sr/(4.0*M_PI);
+  if (!(fsky > 0.0)) {
+    log_fatal("Gaussian weights need a positive finite sky fraction");
+    exit(1);
+  }
+  #pragma omp parallel for schedule(static)
+  for (int first=0; first<nobs; first++) {
+    int worker = 0;
+#ifdef _OPENMP
+    worker = omp_get_thread_num();
+#endif
+    double* harmonic = wick_work+(size_t)worker*nnode;
+    for (int second=first; second<nobs; second++) {
+      const int p = rows[3*first];
+      const int s = rows[3*second];
+      const int a = rows[3*first+1], b = rows[3*first+2];
+      const int c = rows[3*second+1], d = rows[3*second+2];
+      const int fields[4] = {a, b, c, d};
+      const double noise_ab[2] = {noise[a], noise[b]};
+      const double cross_noise[4] = {
+        a == c ? noise[a] : 0.0, b == d ? noise[b] : 0.0,
+        a == d ? noise[a] : 0.0, b == c ? noise[b] : 0.0
+      };
+      const double sign = p == s ? 1.0 : -1.0;
+      for (int node=0; node<nnode; node++) {
+        double value = gaussian_wick_numerator_cov(node_spectra, nfield,
+            node, a, b, c, d, cross_noise);
+        if (node_b_spectra && p <= XI_MINUS_COV && s <= XI_MINUS_COV) {
+          value += sign*gaussian_wick_numerator_cov(node_b_spectra,
+              nfield, node, a, b, c, d, cross_noise);
+        }
+        harmonic[node] = value/fsky;
+      }
+      for (int left=0; left<nbin; left+=4) {
+        for (int right=0; right<nbin; right+=4) {
+          simde__m128d sums01[4], sums23[4];
+          size_t ids[4][4];
+          for (int i=0; i<4; i++) {
+            sums01[i] = simde_mm_setzero_pd();
+            sums23[i] = simde_mm_setzero_pd();
+            for (int j=0; j<4; j++) {
+              const int li = left+i < nbin ? left+i : nbin-1;
+              const int rj = right+j < nbin ? right+j : nbin-1;
+              ids[i][j] = gaussian_weight_index_cov(base, nbin,
+                  p, s, li, rj);
+            }
+          }
+          for (int node=0; node<nnode; node++) {
+            const simde__m128d h = simde_mm_set1_pd(harmonic[node]);
+            for (int i=0; i<4; i++) {
+              const simde__m128d w01 = simde_mm_set_pd(
+                  table[ids[i][1]*(size_t)nnode+node],
+                  table[ids[i][0]*(size_t)nnode+node]);
+              const simde__m128d w23 = simde_mm_set_pd(
+                  table[ids[i][3]*(size_t)nnode+node],
+                  table[ids[i][2]*(size_t)nnode+node]);
+              sums01[i] = simde_mm_fmadd_pd(h, w01, sums01[i]);
+              sums23[i] = simde_mm_fmadd_pd(h, w23, sums23[i]);
+            }
+          }
+          for (int i=0; i<4 && left+i<nbin; i++) {
+            double values[4];
+            simde_mm_storeu_pd(values, sums01[i]);
+            simde_mm_storeu_pd(values+2, sums23[i]);
+            for (int j=0; j<4 && right+j<nbin; j++) {
+              const int li = left+i, rj = right+j;
+              if (first == second && rj < li) continue;
+              double value = values[j];
+              if (li == rj) {
+                value += gaussian_noise_pair_cov((enum probe_cov)p,
+                    (enum probe_cov)s, fields, noise_ab, pair_area[li]);
+              }
+              const int row = first*nbin+li;
+              const int col = second*nbin+rj;
+              output[row][col] = value;
+              output[col][row] = value;
+            }
+          }
+        }
+      }
+    }
+  }
+  free(wick_work);
+  free(node_log);
+  free(weights);
+  free(first_node);
+  free(table);
+  free(scaled);
+}
+
 // ---------------------------------------------------------------------------
 // Add catalog windows to the angularly projected matter trispectrum.
 //

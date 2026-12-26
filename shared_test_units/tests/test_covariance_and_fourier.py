@@ -444,6 +444,97 @@ def test_mock_count_is_validated():
         )
 
 
+def _method_inputs(space):
+    """Small paired profiles with a changed cNG and optional changed G."""
+    components, rows, derivatives, names, widths = _inputs()
+    base = components["mcmc"]
+    direct = {key: value.copy() for key, value in base.items()}
+    direct["cng"] *= 1.0 + 1.e-10
+    if space == "real":
+        direct["gaussian"] *= 1.0 + 1.e-10
+    direct["total"] = direct["gaussian"] + direct["ssc"] + direct["cng"]
+    components["mcmc_direct"] = direct
+    metrics = {
+        key: forecast_metrics(
+            total=value["total"], rows=rows, derivatives=derivatives,
+            names=names, gaussian_width=widths,
+        )
+        for key, value in components.items()
+    }
+    noise = diagnostics(
+        components=components, rows=rows, derivatives=derivatives,
+        names=names, gaussian_width=widths, n_mocks=40, seed=21,
+    )
+    timing = {name: {"matrix_s": float(i + 1)}
+              for i, name in enumerate(components)}
+    return components, rows, derivatives, names, widths, metrics, noise, timing
+
+
+@pytest.mark.parametrize("space", ["real", "fourier"])
+def test_covariance_sum_pair_component_exchange_and_mock_gate(space):
+    """The method pair shares SSC, is SPD and changes no paired verdict."""
+    (components, rows, derivatives, names, widths,
+     metrics, noise, timing) = _method_inputs(space)
+    result = driver.method_comparison(
+        metrics=metrics, components=components, noise=noise, timing=timing,
+        rows=rows, derivatives=derivatives, names=names,
+        gaussian_width=widths, space=space,
+    )
+    assert set(result["shifts"]["fom"]) == {
+        "w0_wa", "As_Om_w0wa", "As_Om_lcdm"
+    }
+    assert result["smallest_total_correlation_eigenvalue"]["mcmc"] > 0
+    assert set(result["component_exchange"]) == {
+        "gaussian", "cng", "gaussian_and_cng"
+    }
+    assert result["largest_sigma_percent"] >= 0
+    for counts in result["mock_crossings"].values():
+        assert counts["first_reject_second_accept_count"] == 0
+        assert counts["first_accept_second_reject_count"] == 0
+
+
+def test_covariance_sum_pair_rejects_wrong_component_and_mock_verdict():
+    """A changed SSC, Fourier G, or paired verdict cannot pass as a method shift."""
+    (components, rows, derivatives, names, widths,
+     metrics, noise, timing) = _method_inputs("fourier")
+    inputs = dict(
+        metrics=metrics, components=components, noise=noise, timing=timing,
+        rows=rows, derivatives=derivatives, names=names,
+        gaussian_width=widths, space="fourier",
+    )
+    original_ssc = components["mcmc_direct"]["ssc"][0, 0]
+    components["mcmc_direct"]["ssc"][0, 0] = original_ssc + 1.e-9
+    with pytest.raises(AssertionError):
+        driver.method_comparison(**inputs)
+    components["mcmc_direct"]["ssc"][0, 0] = original_ssc
+    original_gaussian = components["mcmc_direct"]["gaussian"][0, 0]
+    components["mcmc_direct"]["gaussian"][0, 0] = original_gaussian + 1.e-9
+    with pytest.raises(AssertionError):
+        driver.method_comparison(**inputs)
+    components["mcmc_direct"]["gaussian"][0, 0] = original_gaussian
+    noise["original_pairs"]["mcmc__mcmc_direct"]["0.05"][
+        "first_accept_second_reject_count"
+    ] = 1
+    with pytest.raises(AssertionError, match="mock verdicts"):
+        driver.method_comparison(**inputs)
+
+
+def test_covariance_sum_shift_stays_below_project_accuracy_shift():
+    """A method change near an existing numerical-setting shift stops review."""
+    changes = {"w0_wa": 0.01, "As_Om_w0wa": 0.02,
+               "As_Om_lcdm": 0.03}
+    method = {"shifts": {"fom": {key: 0.001 * value for key, value in changes.items()},
+                         "sigma": {"a": 0.001}}}
+    comparisons = {"mcmc__postprocessing": {
+        "fom": changes, "sigma": {"a": 0.02},
+    }}
+    ratios = driver.check_method_margin(method, comparisons)
+    assert all(value < 0.1 for value in ratios.values())
+    method["shifts"]["fom"]["w0_wa"] = 0.002
+    with pytest.raises(AssertionError, match="approaches"):
+        driver.check_method_margin(method, comparisons)
+
+
 # ---------------------------------------------------------------------------
 # covariance fom
 # ---------------------------------------------------------------------------
@@ -1154,6 +1245,36 @@ def _profile_inputs():
             "effective_kmax": 10 + index * 30,
         }
     return base, specifications
+
+
+def test_direct_profile_is_derived_and_isolated():
+    """Every project gets the same direct trial without editing its profiles."""
+    base, specifications = _profile_inputs()
+    original = dict(specifications)
+    profiles = driver.with_direct_profile(specifications)
+    assert specifications == original
+    assert profiles["mcmc_direct"] == dict(
+        profiles["mcmc"], covariance_sums="direct"
+    )
+    assert driver.trial_names(profiles) == driver.NAMES + driver.DIRECT
+    assert ("mcmc", "mcmc_direct") in driver.comparison_pairs(profiles)
+    for size in (1, 2, 4):
+        jobs = [name for rank in range(size)
+                for name in driver.assigned_trials(profiles, rank, size)]
+        assert sorted(jobs) == sorted(profiles)
+    resolved = {
+        name: driver.controls(driver.resolve(original=base, profile=profile))
+        for name, profile in profiles.items()
+    }
+    driver.check_direct_controls(resolved)
+    assert resolved["mcmc"]["covariance_sums"] == "weights"
+    assert resolved["mcmc_direct"]["covariance_sums"] == "direct"
+    changed = dict(resolved)
+    changed["mcmc_direct"] = dict(resolved["mcmc_direct"], ell_max=99)
+    with pytest.raises(ValueError, match="beyond covariance_sums"):
+        driver.check_direct_controls(changed)
+    with pytest.raises(ValueError, match="derived centrally"):
+        driver.with_direct_profile(profiles)
 
 
 def test_table1_endpoints_and_halo_trials():
