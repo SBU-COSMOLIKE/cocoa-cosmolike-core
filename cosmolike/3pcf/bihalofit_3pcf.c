@@ -278,7 +278,7 @@ static void short_leg(fixed_legs* f, const double* c, double s, double power)
 static int projection_status(int result)
 {
   if (result & BIHALOFIT_NONFINITE) return PHYSICS_GRID_FAILED_3PCF;
-  if (result & BIHALOFIT_NONPOSITIVE) return PHYSICS_GRID_NONPOSITIVE_BASELINE_3PCF;
+  if (result & BIHALOFIT_NONPOSITIVE) return PHYSICS_GRID_NONPOSITIVE_MATTER_3PCF;
   return PHYSICS_GRID_SUCCESS_3PCF;
 }
 

@@ -2208,6 +2208,7 @@ int physics_grid_try_create_many_3pcf(
       &leg_stride) : NULL;
   int failed = 0;
   int nonpositive_baseline = 0;
+  int nonpositive_matter = 0;
   int domain_error = 0;
 
   double* dmo = NULL;
@@ -2249,8 +2250,8 @@ int physics_grid_try_create_many_3pcf(
       base->lower, base->upper, nlos, chi, first->nr, first->log_r,
       first->nu, first->log_u, first->nv, first->v, dmo);
     if (fit_status != PHYSICS_GRID_SUCCESS_3PCF) {
-      nonpositive_baseline = fit_status == PHYSICS_GRID_NONPOSITIVE_BASELINE_3PCF;
-      failed = !nonpositive_baseline;
+      nonpositive_matter = fit_status == PHYSICS_GRID_NONPOSITIVE_MATTER_3PCF;
+      failed = !nonpositive_matter;
       goto grid_cleanup;
     }
   }
@@ -2303,7 +2304,7 @@ int physics_grid_try_create_many_3pcf(
           }
           if (gravity[triplet] <= 0.0) {
             #pragma omp atomic write
-            nonpositive_baseline = 1;
+            nonpositive_matter = 1;
             continue;
           }
           const double signed_ratio = values[triplet]/gravity[triplet];
@@ -2347,9 +2348,9 @@ int physics_grid_try_create_many_3pcf(
       if (fit_values) {
         const int fit_status = physics_fit_scale_3pcf(model, side, fit_values);
         if (fit_status != PHYSICS_GRID_SUCCESS_3PCF) {
-          if (fit_status == PHYSICS_GRID_NONPOSITIVE_BASELINE_3PCF) {
+          if (fit_status == PHYSICS_GRID_NONPOSITIVE_MATTER_3PCF) {
             #pragma omp atomic write
-            nonpositive_baseline = 1;
+            nonpositive_matter = 1;
           } else {
             #pragma omp atomic write
             failed = 1;
@@ -2366,7 +2367,7 @@ int physics_grid_try_create_many_3pcf(
         if (!(values[triplet] > 0.0 && isfinite(values[triplet]))) {
           if (isfinite(values[triplet])) {
             #pragma omp atomic write
-            nonpositive_baseline = 1;
+            nonpositive_matter = 1;
           } else {
             #pragma omp atomic write
             failed = 1;
@@ -2432,6 +2433,7 @@ grid_cleanup:
   ;
   const int status = domain_error ? PHYSICS_GRID_DOMAIN_ERROR_3PCF
     : failed ? PHYSICS_GRID_FAILED_3PCF
+    : nonpositive_matter ? PHYSICS_GRID_NONPOSITIVE_MATTER_3PCF
     : nonpositive_baseline ? PHYSICS_GRID_NONPOSITIVE_BASELINE_3PCF
     : PHYSICS_GRID_SUCCESS_3PCF;
 
@@ -2482,10 +2484,11 @@ const char* physics_grid_status_message_3pcf(const int status)
     case PHYSICS_GRID_SUCCESS_3PCF:
       return "";
     case PHYSICS_GRID_NONPOSITIVE_BASELINE_3PCF:
+      return "physics_grid_3pcf: non-positive projected baseline; "
+        "set signed_baseline=1";
+    case PHYSICS_GRID_NONPOSITIVE_MATTER_3PCF:
       return "physics_grid_3pcf: non-positive projected baseline "
-        "or BiHalofit matter bispectrum. For a signed NLA projection, "
-        "set signed_baseline=1. The gravity-only projection and the matter "
-        "bispectrum must remain positive.";
+        "or BiHalofit matter bispectrum";
     case PHYSICS_GRID_MISSING_INPUTS_3PCF:
       return "physics_grid_3pcf: missing batch grid inputs";
     case PHYSICS_GRID_MISSING_SETTINGS_3PCF:

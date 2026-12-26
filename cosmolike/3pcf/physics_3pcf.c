@@ -4025,7 +4025,7 @@ int physics_fit_scale_3pcf(const physics_model_3pcf* model, double ell,
     const double sides[3] = {k, k, k};
     const int result = baseline_fit_bispectrum_3pcf(model->baseline, sides,
       model->los_z[node], dmo+node);
-    if (result == PHYSICS_GRID_NONPOSITIVE_BASELINE_3PCF) {
+    if (result == PHYSICS_GRID_NONPOSITIVE_MATTER_3PCF) {
       status = result;
     } else if (result != PHYSICS_GRID_SUCCESS_3PCF) {
       return result;

@@ -210,13 +210,15 @@ def test_prepared_fit_reports_finite_nonpositive_baseline(notebook, signed):
     baseline["linear_logp"] = np.full_like(baseline["linear_logp"], -1000.0)
     baseline["low_slope"] = baseline["high_slope"] = 0.0
     owner = notebook.PhysicsModelWithBispectrum(**inputs)
-    with pytest.raises(ValueError, match="non-positive projected baseline"):
+    with pytest.raises(ValueError, match="non-positive projected baseline") as error:
         owner.projection_grid_notebook(
             bins=[0, 0, 0],
             settings=dict(ell_min=20.0, ell_max=40.0, epmu=0.005, nr=4, nu=4,
                           nv=5, np=4, signed_baseline=signed,
                           prepare_multipoles=0),
         )
+    assert "BiHalofit matter bispectrum" in str(error.value)
+    assert "signed_baseline=1" not in str(error.value)
 
 
 def _decimal_piecewise_power(
