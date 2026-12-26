@@ -7,6 +7,7 @@
 #include <string.h>
 #include "simde/x86/sse2.h"
 #include "physics_grid_3pcf.h"
+#include "bihalofit_3pcf.h"
 #include "cosmolike/basics.h"
 #include "log.c/src/log.h"
 #ifdef _OPENMP
@@ -17,6 +18,17 @@ static int omp_in_parallel(void) { return 0; }
 static int omp_get_max_threads(void) { return 1; }
 static int omp_get_thread_num(void) { return 0; }
 #endif
+
+struct baseline_3pcf {
+  int count[4]; // prepared z, log(k), log(u), v counts
+  double lower[4]; // first coordinate on each axis
+  double upper[4]; // last coordinate on each axis
+  double inverse[4]; // inverse dense spacings
+  double* logarithm; // ln B [nz,nk,nu,nv], v varies fastest
+  bihalofit_input_3pcf* fit; // owned curves, mutually exclusive with logarithm
+  bihalofit_row_3pcf* rows; // fit coefficients aligned to the model's LOS
+  int clamp; // explicit boundary holding policy
+};
 
 // ===========================================================================
 // Prepared projected-bispectrum and Legendre tables
@@ -424,8 +436,8 @@ const char* physics_grid_settings_error_3pcf(
   const size_t r = (size_t)boost*(s->nr - 1) + 1;
   const size_t u = (size_t)boost*(s->nu - 1) + 1;
   const size_t v = (size_t)boost*(s->nv - 1) + 1;
-  const size_t p = has_residual ? (size_t)boost*(s->np - 1) + 1 : s->np;
-  const size_t pu = has_residual ? (size_t)boost*(shape - 1) + 1 : shape;
+  const size_t p = has_residual ? (size_t)boost*(s->np - 1) + 1 : (size_t)s->np;
+  const size_t pu = has_residual ? (size_t)boost*(shape - 1) + 1 : (size_t)shape;
   if (r > INT_MAX/u || r*u > INT_MAX/v
       || p > INT_MAX/pu || p*pu > INT_MAX/pu) {
     return "3pcf projected grid exceeds INT_MAX table elements";
@@ -2196,6 +2208,7 @@ int physics_grid_try_create_many_3pcf(
   int nonpositive_baseline = 0;
   int domain_error = 0;
 
+  double* dmo = NULL;
   // Check every sorted RUV corner and each optional equilateral scale
   // before any worker can enter the fatal logarithmic table reader.
   for (int ir=0; ir<first->nr; ir++) {
@@ -2218,6 +2231,22 @@ int physics_grid_try_create_many_3pcf(
     const double ell[3] = {side, side, side};
     if (physics_los_domain_error_3pcf(model, 0, 3, ell, 0, 1, 0.0)) {
       domain_error = 1;
+      goto grid_cleanup;
+    }
+  }
+
+  const double* chi;
+  const baseline_3pcf* base = physics_baseline_3pcf(model, &chi);
+  if (base && base->fit) {
+    if (nbaseline > SIZE_MAX/sizeof(double)/(size_t)nlos) {
+      failed = 1;
+      goto grid_cleanup;
+    }
+    dmo = calloc1d_generic(nbaseline*(size_t)nlos, sizeof(double));
+    if (!bihalofit_project_3pcf(base->fit, base->rows, base->lower,
+          base->upper, nlos, chi, first->nr, first->log_r, first->nu,
+          first->log_u, first->nv, first->v, dmo)) {
+      failed = 1;
       goto grid_cleanup;
     }
   }
@@ -2249,9 +2278,9 @@ int physics_grid_try_create_many_3pcf(
 
       // Sides ordered largest, middle, smallest; component 1 selects
       // the NLA baseline and puv_extension 0 keeps the triangle guard.
-      physics_projection_batch_evaluate_3pcf(batch,
-        radius*(1.0 + ratio*first->v[iv]), radius, radius*ratio, 1, 0,
-        values);
+      const double* raw = dmo ? dmo+index*nlos : NULL;
+      physics_batch_baseline_3pcf(batch,
+        radius*(1.0 + ratio*first->v[iv]), radius, radius*ratio, raw, values);
 
       if (settings->signed_baseline) {
         // The same cell for the gravity-only denominator batch, with
@@ -2259,9 +2288,8 @@ int physics_grid_try_create_many_3pcf(
         // prepared before workers began, share their own line-of-sight
         // physics across all source triplets, and write only their
         // separate private outputs.
-        physics_projection_batch_evaluate_3pcf(gravity_batch,
-          radius*(1.0 + ratio*first->v[iv]), radius, radius*ratio, 1, 0,
-          gravity);
+        physics_batch_baseline_3pcf(gravity_batch,
+          radius*(1.0 + ratio*first->v[iv]), radius, radius*ratio, raw, gravity);
         for (int triplet=0; triplet<ntriplet; triplet++) {
           if (!(gravity[triplet] > 0.0
                 && isfinite(gravity[triplet])
@@ -2376,6 +2404,7 @@ grid_cleanup:
     : nonpositive_baseline ? PHYSICS_GRID_NONPOSITIVE_BASELINE_3PCF
     : PHYSICS_GRID_SUCCESS_3PCF;
 
+  free(dmo);
   free(leg_storage);
   free(scratch);
   free(radii);
@@ -3865,14 +3894,14 @@ double feedback_bispectrum_3pcf(
 // power-response table accompanies it. Its owner copies the caller's
 // input, and what it shares with the feedback objects above is the
 // interpolation machinery alone.
-struct baseline_3pcf {
-  int count[4]; // prepared z, log(k), log(u), v counts
-  double lower[4]; // first coordinate on each axis
-  double upper[4]; // last coordinate on each axis
-  double inverse[4]; // inverse dense spacings
-  double* logarithm; // ln B [nz,nk,nu,nv], v varies fastest
-  int clamp; // explicit boundary holding policy
-};
+int baseline_prepare_los_3pcf(
+  baseline_3pcf* owner, int nlos, const double* z)
+{
+  if (!owner || !owner->fit) return 1;
+  owner->rows = bihalofit_prepare_3pcf(owner->fit, nlos, z, owner->lower,
+      owner->upper);
+  return owner->rows != NULL;
+}
 
 // Private link between the model owner and these prepared table owners.
 // It is hidden from the shared-library API; only the two public model
@@ -3962,7 +3991,7 @@ void baseline_validate_3pcf(
       "baseline_3pcf: clamp must be 0 or 1");
     exit(1);
   }
-  if (!(NULL != input->log_bispectrum)) {
+  if (!input->fit && !input->log_bispectrum) {
     log_fatal(
       "baseline_3pcf: missing ln B table");
     exit(1);
@@ -4004,6 +4033,15 @@ void baseline_validate_3pcf(
     log_fatal(
       "baseline_3pcf: v must be <=1");
     exit(1);
+  }
+
+  if (input->fit) {
+    const char* error = bihalofit_input_error_3pcf(input->fit, lower[0], upper[0]);
+    if (input->log_bispectrum || error) {
+      log_fatal("baseline_3pcf: %s", error ? error : "two baseline representations");
+      exit(1);
+    }
+    return;
   }
 
   // Every loaded ln B must be finite. Creation would stop on the same
@@ -4056,11 +4094,13 @@ baseline_3pcf* baseline_create_3pcf(
       "baseline_3pcf: clamp must be 0 or 1");
     exit(1);
   }
-  if (!(NULL != input->log_bispectrum)) {
+  if (!input->fit && !input->log_bispectrum) {
     log_fatal(
       "baseline_3pcf: missing ln B table");
     exit(1);
   }
+
+  if (input->fit) baseline_validate_3pcf(input);
 
   // prepare_axes validates the axes and fills the owner's per-axis
   // query constants in one step.
@@ -4095,8 +4135,12 @@ baseline_3pcf* baseline_create_3pcf(
 
   // Prove the final dense count fits before allocating any intermediate
   // spline pass. The spline code still checks each intermediate size.
-  (void)table_size(baseline->count, 4);
   baseline->clamp = input->clamp;
+  if (input->fit) {
+    baseline->fit = bihalofit_copy_3pcf(input->fit);
+    return baseline;
+  }
+  (void)table_size(baseline->count, 4);
   baseline->logarithm = dense_table(input->log_bispectrum, counts, axes, 4,
     input->boost);
   return baseline;
@@ -4113,7 +4157,7 @@ int baseline_matches_logb_3pcf(
   const int count // number of supplied double values
 )
 {
-  if (NULL == owner || NULL == values || count < 1 ||
+  if (NULL == owner || owner->fit || NULL == values || count < 1 ||
       (size_t) count != table_size(owner->count, 4)) {
     return 0;
   }
@@ -4128,6 +4172,8 @@ void baseline_destroy_3pcf(
 )
 {
   if (NULL != baseline) {
+    free(baseline->fit);
+    free(baseline->rows);
     free(baseline->logarithm);
     free(baseline);
   }
@@ -4173,6 +4219,30 @@ double baseline_bispectrum_3pcf(
   // bound of 1.
   const double coordinates[4] = {z, log(middle), log(small/middle),
     fmin(1.0, (large - middle)/small)};
+  if (baseline->fit) {
+    const double* lo = baseline->lower;
+    const double* hi = baseline->upper;
+    if (log_table_domain_error(lo, hi, baseline->clamp, coordinates, 4)) {
+      log_fatal("BiHalofit: query exceeds its declared domain");
+      exit(1);
+    }
+    // Preserve the supplied rounded legs inside the domain. Rebuilding
+    // l from its ratio loses the small difference on squeezed triangles.
+    if (coordinates[1] < lo[1] || coordinates[1] > hi[1] ||
+        coordinates[2] < lo[2] || coordinates[2] > hi[2] ||
+        coordinates[3] < lo[3] || coordinates[3] > hi[3]) {
+      middle = exp(fmin(hi[1], fmax(lo[1], coordinates[1])));
+      small = middle*exp(fmin(hi[2], fmax(lo[2], coordinates[2])));
+      large = middle + small*fmin(hi[3], fmax(lo[3], coordinates[3]));
+    }
+    const double value = bihalofit_point_3pcf(baseline->fit,
+        fmin(hi[0], fmax(lo[0], z)), small, middle, large);
+    if (!(value > 0.0 && isfinite(value))) {
+      log_fatal("BiHalofit: expected positive finite B");
+      exit(1);
+    }
+    return value;
+  }
   const double logarithm = read_log_table(baseline->count, baseline->lower,
     baseline->upper, baseline->inverse, baseline->clamp, baseline->logarithm,
     coordinates, 4);

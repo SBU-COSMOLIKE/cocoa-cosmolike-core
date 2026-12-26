@@ -3,6 +3,9 @@
 
 #include <carma.h>
 #include <armadillo>
+#include <cfloat>
+#include <climits>
+#include <cmath>
 #include <memory>
 #include <span>
 #include <string_view>
@@ -11,6 +14,48 @@
 #include "physics_grid_3pcf.h"
 
 namespace cosmolike_interface {
+
+// Check the declared four-dimensional domain before any C constructor
+// can stop the process. Direct-fit mode stores only these axis bounds;
+// no product of their dense sizes needs to be allocated.
+inline const char* fit_domain_axes_error_3pcf(
+  const baseline_input_3pcf& input // four uniform axes and fit controls
+)
+{
+  if (1 > input.boost || (0 != input.clamp && 1 != input.clamp)) {
+    return "3pcf fit boost or clamp is invalid";
+  }
+  const int counts[4] = {input.nz, input.nk, input.nu, input.nv};
+  const double* axes[4] = {input.z, input.logk, input.logu, input.v};
+  for (int axis=0; axis<4; axis++) {
+    const int count = counts[axis];
+    const double* values = axes[axis];
+    if (4 > count || nullptr == values
+        || count-1 > (INT_MAX-1)/input.boost) {
+      return "3pcf fit domain axis has invalid size";
+    }
+    const double low = values[0];
+    const double high = values[count-1];
+    const double step = (high-low)/(count-1);
+    if (!std::isfinite(low) || !std::isfinite(high)
+        || !std::isfinite(step) || !(step > 0.0)) {
+      return "3pcf fit domain axis has invalid spacing";
+    }
+    const double tolerance = 64.0*DBL_EPSILON*
+      std::fmax(1.0, std::fmax(std::fabs(low), std::fabs(high)));
+    for (int index=1; index<count; index++) {
+      if (!std::isfinite(values[index]) || !(values[index] > values[index-1])
+          || !(std::fabs(values[index]-(low+index*step)) <= tolerance)) {
+        return "3pcf fit domain axes must be strictly increasing and uniform";
+      }
+    }
+  }
+  if (!(input.z[0] >= 0.0 && input.logu[input.nu-1] <= 0.0
+        && input.v[0] >= 0.0 && input.v[input.nv-1] <= 1.0)) {
+    return "3pcf fit domain is outside the sorted-triangle bounds";
+  }
+  return nullptr;
+}
 
 // Register the copying notebook API without the production submodule.
 // The pip module calls it (module_standalone.cpp); a survey build calls
@@ -37,8 +82,25 @@ struct physics_feedback_tables_cpp_3pcf {
   int clamp = 0; // 0 refuses out-of-domain queries; 1 holds edge values
 };
 
-// A copied absolute matter B table, distinct from a feedback response.
-// Units, coordinate order and positivity are defined in physics_3pcf.h.
+// Copied one-dimensional curves used by the direct BiHalofit evaluator.
+// The C model owns another copy after physics_model_cpp_3pcf returns.
+struct physics_bihalofit_cpp_3pcf {
+  arma::Col<double> fit_z;
+  arma::Col<double> growth_z;
+  arma::Col<double> growth;
+  arma::Col<double> radius;
+  arma::Col<double> neff;
+  arma::Col<double> sigma8;
+  arma::Col<double> omega_m;
+  arma::Col<double> linear_logk;
+  arma::Col<double> linear_logp;
+  double low_slope = 0.0;
+  double high_slope = 0.0;
+  double ns = 0.0;
+};
+
+// A copied absolute matter B representation, distinct from a feedback
+// response. The table path keeps its original seven-field contract.
 struct physics_baseline_table_cpp_3pcf {
   arma::Col<double> z; // uniform redshifts
   arma::Col<double> logk; // uniform natural log middle side, h/Mpc
@@ -47,6 +109,8 @@ struct physics_baseline_table_cpp_3pcf {
   arma::Col<double> log_bispectrum; // ln B [nz,nk,nu,nv], v fastest
   int boost = 1; // dense intervals per input interval
   int clamp = 0; // reject out-of-domain queries by default
+  bool fit_mode = false; // true selects the direct BiHalofit curves
+  physics_bihalofit_cpp_3pcf fit;
 };
 
 // Copied smoothing snapshots for the notebook constructor. This is a

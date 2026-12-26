@@ -72,6 +72,7 @@ target_compile_definitions(_cosmolike_core PRIVATE COSMOLIKE_STANDALONE_EXCEPTIO
 pybind11_add_module(_native MODULE NO_EXTRAS
   theory/bihalofit/bihalofit_table.c theory/bihalofit/interface.cpp)
 set_source_files_properties(theory/bihalofit/bihalofit_table.c
+  cosmolike/3pcf/bihalofit_3pcf.c
   PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
 target_include_directories(_native SYSTEM PRIVATE "${SIMDE_INCLUDE_DIR}")
 target_link_libraries(_native PRIVATE core_options OpenMP::OpenMP_C OpenMP::OpenMP_CXX Python::NumPy m)

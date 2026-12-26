@@ -1376,6 +1376,10 @@ const char* physics_try_create_3pcf(const physics_input_3pcf* input,
   if (creation_error) {
     goto creation_cleanup;
   }
+  if (!baseline_prepare_los_3pcf(model->baseline, model->nlos, model->los_z)) {
+    creation_error = "3pcf: invalid BiHalofit coefficients at a radial node";
+    goto creation_cleanup;
+  }
   prepare_uniform_readers(model);
 
   // The per-LOS power rows and the kernel growth samples must
@@ -3413,7 +3417,8 @@ static double projected_node_physics(
   const int component, // 0 total, 1 baseline, 2 residual
   const int puv_extension, // nonzero zeroes non-finite residual terms
   double* intrinsic, // 19-entry scratch; the first seven are filled
-  const double* cached_power // optional exact P(k1), P(k2) [2]
+  const double* cached_power, // optional exact P(k1), P(k2) [2]
+  const double* dmo // optional pre-feedback B at each LOS node
 )
 {
   const physics_model_3pcf* model = first->model;
@@ -3425,9 +3430,9 @@ static double projected_node_physics(
 
   double baseline = 0.0;
   if (2 != component) {
-    baseline = matter_prepared(model,
-      sides, redshift, 0, model->los_power + node, geometry)
-      *baryon_physics(sides, redshift,
+    const double matter = dmo ? dmo[node] : matter_prepared(model,
+      sides, redshift, 0, model->los_power + node, geometry);
+    baseline = matter*baryon_physics(sides, redshift,
       first->ia.fb, first->ia.suppress_only)
       *feedback_bispectrum_3pcf(model->feedback, sides, redshift,
       first->ia.feedback_amplitude);
@@ -3515,7 +3520,7 @@ void physics_projected_batch_3pcf(
   for (int node=0; node<count; node++) {
     double intrinsic[19] = {0.0};
     const double baseline = projected_node_physics(first, angular_sides,
-      &geometry, node, component, puv_extension, intrinsic, NULL);
+      &geometry, node, component, puv_extension, intrinsic, NULL, NULL);
 
     // Each source triplet projects the same three-dimensional matter
     // and intrinsic bispectra through its own radial kernels.
@@ -3873,7 +3878,8 @@ static void evaluate_batch_power_3pcf(
   const int puv_extension, // source continuation for residual grid corners
   double* out, // private [nprojection] output, never overlaps inputs
   const double* first_power, // cached [node] first leg, or NULL
-  const double* second_power // cached [node] second leg, or NULL
+  const double* second_power, // cached [node] second leg, or NULL
+  const double* dmo // optional B_DMO[node] on a prepared triangle
 )
 {
   if (!(batch && out && component >= 0 && component <= 2)) {
@@ -3923,7 +3929,7 @@ static void evaluate_batch_power_3pcf(
     };
     const double baseline = projected_node_physics(first, angular_sides,
       &geometry, node, component, puv_extension, intrinsic,
-      first_power ? cached_power : NULL);
+      first_power ? cached_power : NULL, dmo);
 
     const double* restrict weights = batch->weights
       + (size_t)node*8*nprojection;
@@ -3998,6 +4004,20 @@ static void evaluate_batch_power_3pcf(
 
 
 
+const baseline_3pcf* physics_baseline_3pcf(
+  const physics_model_3pcf* model, const double** chi)
+{
+  *chi = model->los_chi;
+  return model->baseline;
+}
+
+void physics_batch_baseline_3pcf(
+  const physics_projection_batch_3pcf* batch, double ell1,
+  double ell2, double ell3, const double* dmo, double* out)
+{
+  evaluate_batch_power_3pcf(batch, ell1, ell2, ell3, 1, 0, out, NULL, NULL, dmo);
+}
+
 // The ordinary entry keeps every direct call on the original path.
 void physics_projection_batch_evaluate_3pcf(
     const physics_projection_batch_3pcf* batch,  // shared immutable preparation
@@ -4010,7 +4030,7 @@ void physics_projection_batch_evaluate_3pcf(
   )
 {
   evaluate_batch_power_3pcf(batch, ell1, ell2, ell3, component,
-    puv_extension, out, NULL, NULL);
+    puv_extension, out, NULL, NULL, NULL);
 }
 
 
@@ -4090,7 +4110,7 @@ void physics_projection_batch_evaluate_puv_legs_3pcf(
     exit(1);
   }
   evaluate_batch_power_3pcf(batch, ell1, ell2, ell3, 2, 1,
-    out, first_power, second_power);
+    out, first_power, second_power, NULL);
 }
 
 

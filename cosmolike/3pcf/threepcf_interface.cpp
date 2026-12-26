@@ -586,8 +586,114 @@ static void bridge_baseline_3pcf(
     throw py::value_error("baseline requires omega_m_z and sigma8");
   }
 
-  // Exactly seven keys: the five arrays named below, boost and clamp.
+  // The original seven-key table remains the default. A mode-tagged
+  // dictionary instead supplies the direct BiHalofit curves.
   const py::dict dictionary = py::cast<py::dict>(baseline);
+  if (dictionary.contains("mode")) {
+    const char* fit_names[13] = {"z", "logk", "logu", "v", "fit_z",
+      "growth_z", "growth", "radius", "neff", "sigma8", "omega_m",
+      "linear_logk", "linear_logp"};
+    if (19 != dictionary.size()
+        || !py::isinstance<py::str>(dictionary["mode"])
+        || py::cast<std::string>(dictionary["mode"]) != "fit"
+        || !dictionary.contains("boost") || !dictionary.contains("clamp")
+        || !dictionary.contains("low_slope")
+        || !dictionary.contains("high_slope")
+        || !dictionary.contains("ns")) {
+      throw py::value_error("fit baseline requires exactly the fit fields");
+    }
+
+    std::vector<array_3pcf> fit_arrays;
+    fit_arrays.reserve(13);
+    for (int index=0; index<13; index++) {
+      if (!dictionary.contains(fit_names[index])
+          || !array_3pcf::check_(dictionary[fit_names[index]])) {
+        throw py::value_error(
+          "fit baseline arrays must be contiguous float64 vectors");
+      }
+      fit_arrays.push_back(py::reinterpret_borrow<array_3pcf>(
+        dictionary[fit_names[index]]));
+      rank_3pcf(fit_arrays.back(), 1, fit_names[index]);
+      finite_3pcf(fit_arrays.back(), fit_names[index]);
+      if (4 > index) {
+        const size_t count = static_cast<size_t>(fit_arrays.back().size());
+        if (4 > count) {
+          throw py::value_error("fit baseline axes exceed C bounds");
+        }
+      }
+    }
+
+    const size_t nfit = static_cast<size_t>(fit_arrays[4].size());
+    const size_t ngrowth = static_cast<size_t>(fit_arrays[5].size());
+    const size_t nlinear = static_cast<size_t>(fit_arrays[11].size());
+    if (4 > nfit || 4 > ngrowth || 2 > nlinear
+        || ngrowth != static_cast<size_t>(fit_arrays[6].size())
+        || nfit != static_cast<size_t>(fit_arrays[7].size())
+        || nfit != static_cast<size_t>(fit_arrays[8].size())
+        || nfit != static_cast<size_t>(fit_arrays[9].size())
+        || nfit != static_cast<size_t>(fit_arrays[10].size())
+        || nlinear != static_cast<size_t>(fit_arrays[12].size())) {
+      throw py::value_error("fit baseline curve lengths disagree");
+    }
+
+    bihalofit_input_3pcf fit_input = {};
+    fit_input.nfit = static_cast<int>(nfit);
+    fit_input.ngrowth = static_cast<int>(ngrowth);
+    fit_input.nlinear = static_cast<int>(nlinear);
+    fit_input.fit_z = fit_arrays[4].data();
+    fit_input.growth_z = fit_arrays[5].data();
+    fit_input.growth = fit_arrays[6].data();
+    fit_input.radius = fit_arrays[7].data();
+    fit_input.neff = fit_arrays[8].data();
+    fit_input.sigma8 = fit_arrays[9].data();
+    fit_input.omega_m = fit_arrays[10].data();
+    fit_input.linear_logk = fit_arrays[11].data();
+    fit_input.linear_logp = fit_arrays[12].data();
+    fit_input.low_slope = py::cast<double>(dictionary["low_slope"]);
+    fit_input.high_slope = py::cast<double>(dictionary["high_slope"]);
+    fit_input.ns = py::cast<double>(dictionary["ns"]);
+    const int boost = py::cast<int>(dictionary["boost"]);
+    const int clamp = py::cast<int>(dictionary["clamp"]);
+    if (1 > boost || (0 != clamp && 1 != clamp)
+        || !std::isfinite(fit_input.low_slope)
+        || !std::isfinite(fit_input.high_slope)
+        || !std::isfinite(fit_input.ns)) {
+      throw py::value_error("fit baseline scalars are invalid");
+    }
+
+    baseline_input_3pcf input = {};
+    input.nz = static_cast<int>(fit_arrays[0].size());
+    input.nk = static_cast<int>(fit_arrays[1].size());
+    input.nu = static_cast<int>(fit_arrays[2].size());
+    input.nv = static_cast<int>(fit_arrays[3].size());
+    input.z = fit_arrays[0].data();
+    input.logk = fit_arrays[1].data();
+    input.logu = fit_arrays[2].data();
+    input.v = fit_arrays[3].data();
+    input.log_bispectrum = nullptr;
+    input.boost = boost;
+    input.clamp = clamp;
+    input.fit = &fit_input;
+    if (const char* error = fit_domain_axes_error_3pcf(input)) {
+      throw py::value_error(error);
+    }
+    if (const char* error = bihalofit_input_error_3pcf(
+          &fit_input, input.z[0], input.z[input.nz-1])) {
+      throw py::value_error(error);
+    }
+
+    if (!array_3pcf::check_(omega_m_z)) {
+      throw py::value_error("omega_m_z must be a contiguous float64 vector");
+    }
+    const array_3pcf matter_fraction =
+      py::reinterpret_borrow<array_3pcf>(omega_m_z);
+    const double* fractions = bridge_vector_3pcf(matter_fraction, "omega_m_z");
+    threepcf_bridge_set_baseline_bispectrum(&input, fractions,
+      static_cast<int>(matter_fraction.size()), py::cast<double>(sigma8));
+    return;
+  }
+
+  // Exactly seven keys: the five arrays named below, boost and clamp.
   const char* names[5] = {"z", "logk", "logu", "v", "log_bispectrum"};
   if (!(7 == dictionary.size())) {
     throw py::value_error(
@@ -668,6 +774,7 @@ static void bridge_baseline_3pcf(
   input.log_bispectrum = arrays[4].data();
   input.boost = py::cast<int>(dictionary["boost"]);
   input.clamp = py::cast<int>(dictionary["clamp"]);
+  input.fit = nullptr;
   threepcf_bridge_set_baseline_bispectrum(&input, fractions,
     static_cast<int>(matter_fraction.size()), py::cast<double>(sigma8));
 }

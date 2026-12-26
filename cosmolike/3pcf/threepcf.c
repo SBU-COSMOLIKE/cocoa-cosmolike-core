@@ -6,6 +6,7 @@
 #include <string.h>
 #include "threepcf.h"
 #include "physics_grid_3pcf.h"
+#include "bihalofit_3pcf.h"
 #include "cosmolike/basics.h"
 #include "cosmolike/structs.h"
 #include "cosmolike/IA.h"
@@ -440,6 +441,7 @@ static void baseline_clear_bridge(void)
   free((void*)supplied.baseline.input.logk);
   free((void*)supplied.baseline.input.logu);
   free((void*)supplied.baseline.input.v);
+  free((void*) supplied.baseline.input.fit);
   free((void*)supplied.baseline.input.log_bispectrum);
   free(supplied.baseline.omega_m_z);
   memset(&supplied.baseline, 0, sizeof(supplied.baseline));
@@ -858,8 +860,9 @@ void threepcf_bridge_set_baseline_bispectrum(
       || memcmp(old->logk, baseline->logk, (size_t)baseline->nk*sizeof(double))
       || memcmp(old->logu, baseline->logu, (size_t)baseline->nu*sizeof(double))
       || memcmp(old->v, baseline->v, (size_t)baseline->nv*sizeof(double))
-      || memcmp(old->log_bispectrum, baseline->log_bispectrum,
-        (size_t)size*sizeof(double))
+      || !bihalofit_equal_3pcf(old->fit, baseline->fit)
+      || (!baseline->fit && memcmp(old->log_bispectrum,
+          baseline->log_bispectrum, size*sizeof(double)))
       || memcmp(supplied.baseline.omega_m_z, omega_m_z,
         (size_t)nz*sizeof(double))) {
     // Copy before releasing old storage: a C caller may resupply a view
@@ -870,7 +873,9 @@ void threepcf_bridge_set_baseline_bispectrum(
     replacement.logk = bridge_copy(baseline->logk, baseline->nk);
     replacement.logu = bridge_copy(baseline->logu, baseline->nu);
     replacement.v = bridge_copy(baseline->v, baseline->nv);
-    replacement.log_bispectrum = bridge_copy(baseline->log_bispectrum, size);
+    replacement.fit = bihalofit_copy_3pcf(baseline->fit);
+    replacement.log_bispectrum = baseline->fit ? NULL :
+      bridge_copy(baseline->log_bispectrum, size);
     double* matter_fraction = bridge_copy(omega_m_z, nz);
     baseline_clear_bridge();
     supplied.baseline.input = replacement;

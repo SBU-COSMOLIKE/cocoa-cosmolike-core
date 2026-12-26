@@ -1,5 +1,6 @@
 #include <climits>
 #include <cstddef>
+#include <cmath>
 #include <cstdint>
 #include <exception>
 #include <initializer_list>
@@ -152,8 +153,17 @@ static void bind_table(
         static_cast<int>(shape.shape(0)), coefficients.data(),
         workers, &team_size, output.mutable_data());
     if (status != 0) {
+      for (py::ssize_t i=0; i<coefficients.size(); i++) {
+        if (!std::isfinite(coefficients.data()[i])) {
+          throw py::value_error(
+              "BiHalofit invalid fit coefficients: nonfinite value at row "
+              + std::to_string(i/BH_NCOEFF) + ", column "
+              + std::to_string(i%BH_NCOEFF));
+        }
+      }
       throw py::value_error(
-          "BiHalofit table kernel stopped. Check for at least four nodes "
+          "BiHalofit table kernel stopped on invalid input or output. "
+          "Check for at least four nodes "
           "per axis, finite inputs, positive wavenumbers, nonlinear radius "
           "and coefficient c. For seven planes, factors in planes 3 to 6 "
           "must be at least DBL_MIN. The fitted bispectrum must be finite "

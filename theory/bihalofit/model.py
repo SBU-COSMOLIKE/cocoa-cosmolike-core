@@ -976,6 +976,8 @@ class BiHalofit:
         k3,  # magnitude of the third triangle side
         z,  # query redshift or array broadcast over the triangles
         component=0,  # bispectrum component selected for evaluation
+        *,
+        direct_fit=True,  # use the known log-power slopes for squeezed pairs
     ):
         """Evaluate broadcast triangles, returning B in (Mpc/h)^6.
 
@@ -1073,6 +1075,7 @@ class BiHalofit:
         power_difference = _effective_power_difference(
             sides=sides, scaled=scaled, linear_today=linear_today,
             growth2=growth2, coefficients=coefficients, effective=effective,
+            linear_curve=self._linear if direct_fit else None,
         )
         three_halo = _tree_sum(
             sides=normalized, power=effective,
@@ -1095,6 +1098,40 @@ class BiHalofit:
         return result
 
 
+def _linear_power_gap(curve, k, long, power):
+    """Compute P(k) - P(long) by integrating the log-linear interpolant.
+
+    For a slope m and interval d in log k, the relative power change is
+    expm1(m*d). Split only intervals that actually straddle a knot. The
+    two exterior intervals use the original extrapolation slopes.
+    """
+    knots = curve.x
+    slopes = np.r_[curve.low_slope, np.diff(curve.y)/np.diff(knots),
+                   curve.high_slope]
+    starts = np.log(k)
+    length = np.log1p((long-k)/k)
+    margin = 4.0*np.finfo(float).eps*np.maximum(1.0, np.abs(starts))
+    left = np.searchsorted(knots, starts-margin, side="left")
+    right = np.searchsorted(knots, starts+length+margin, side="right")
+    change = slopes[left]*length
+    for i in np.flatnonzero(left != right):
+        crossed = knots[left[i]:right[i]]
+        if length[i] < 1.e-5:
+            # Only the interval split needs extra digits. The Decimal
+            # logarithm is independent of the C exponential recurrence.
+            from decimal import Decimal, localcontext
+
+            with localcontext() as context:
+                context.prec = 45
+                origin = Decimal.from_float(float(k[i])).ln()
+                cuts = [float(Decimal.from_float(float(x))-origin) for x in crossed]
+        else:
+            cuts = crossed-starts[i]
+        edges = np.r_[0., np.clip(cuts, 0., length[i]), length[i]]
+        change[i] = np.diff(edges) @ slopes[left[i]:right[i]+1]
+    return -power*np.expm1(change)
+
+
 def _effective_power_difference(
     sides,        # sorted physical triangle sides (s, k, l)
     scaled,       # q_i = k_i * R_NL
@@ -1102,6 +1139,7 @@ def _effective_power_difference(
     growth2,      # common squared linear growth of the triangle
     coefficients, # fitted coefficients at the query redshift
     effective,    # ordinary P_eff from B6, in side order
+    linear_curve=None,  # uniform ln P reader when evaluating the fit directly
 ):
     """Evaluate P_eff(k)-P_eff(l) robustly for the singular F2 term.
 
@@ -1157,7 +1195,10 @@ def _effective_power_difference(
         # A1-A2 after factoring q1-q2. Expanding the cross products of
         # the rational numerator and denominator leaves this polynomial.
         a_difference = dq*((f-h)*(q1+q2)-g+f*g*q1*q2)/denominators
-        linear_difference = (a1*(p1-p2) + a_difference*p2)*selected(growth2)
+        power_gap = p1-p2
+        if linear_curve is not None and linear_curve.inverse_spacing is not None:
+            power_gap = _linear_power_gap(linear_curve, k, long, p1)
+        linear_difference = (a1*power_gap + a_difference*p2)*selected(growth2)
 
         # Relative increments dT=(T2-T1)/T1 and dS=(S2-S1)/S1.
         # q2/q1 = 1+x algebraically, so expm1(alpha*log1p(x))
@@ -1413,9 +1454,10 @@ class BiHalofitProducer:
     boost refines the four-dimensional table in C. table_boost refines
     the one-dimensional power, background and fit readers in Python.
     block_size bounds the number of triangles per Python reference block.
-    The final four-dimensional ln B table is still an explicitly owned array.
-    Changing a physical array or numerical setting rebuilds the result.
-    Older returned owners remain usable after a later cosmology is prepared.
+    Table mode owns a four-dimensional ln B array. Fit mode owns the
+    prepared one-dimensional curves and keeps the same domain axes.
+    Changing a physical array or numerical setting rebuilds the result;
+    older returned owners remain usable after a later cosmology is prepared.
     """
 
     def __init__(
@@ -1429,6 +1471,7 @@ class BiHalofitProducer:
         block_size=65536,  # Python reference triangles per block
         use_native_table=False,  # permit the installed OpenMP grid builder
         omp_threads=None,  # native workers, or the first OMP_NUM_THREADS count
+        baseline_mode="table",  # export the table or the prepared fit curves
     ):
         """Validate the uniform output axes and store the evaluation policy.
 
@@ -1449,12 +1492,15 @@ class BiHalofitProducer:
         )
         if domain not in ("error", "clamp"):
             raise ValueError("Baseline domain must be error or clamp.")
+        if baseline_mode not in ("table", "fit"):
+            raise ValueError("baseline_mode must be 'table' or 'fit'.")
         self.z, self.logk, self.logu, self.v = self._validated_axes(
             z, logk, logu, v,
         )
         self._checked_axis_objects = (self.z, self.logk, self.logu, self.v)
         self._checked_axes = self._axis_key()
         self.domain = domain
+        self.baseline_mode = baseline_mode
         if not isinstance(use_native_table, (bool, np.bool_)):
             raise ValueError("use_native_table must be a boolean.")
         self.use_native_table = bool(use_native_table)
@@ -1527,6 +1573,7 @@ class BiHalofitProducer:
                     k3=large,
                     z=redshift,
                     component=0,
+                    direct_fit=False,
                 )
                 if np.any(~np.isfinite(values)) or np.any(0.0 >= values):
                     raise ValueError("Full B must be positive to supply ln B.")
@@ -1683,7 +1730,7 @@ class BiHalofitProducer:
         variance=None,  # optional z, rnl, neff and sigma8 arrays at fit nodes
         native_input_hash=True,  # include the full native-table digest in metadata
     ):
-        """Return the table for explicit supplied arrays, reusing exact matches.
+        """Return the requested baseline for supplied arrays, reusing exact matches.
 
         tables contains k,p_linear0,z,growth,omega_m_z,ns,sigma8; optional
         omega_m_redshift declares the density-fraction array's own axis.
@@ -1693,6 +1740,8 @@ class BiHalofitProducer:
         native_input_hash=False omits only the optional digest of the built
         table; direct reference and export calls retain it by default.
         """
+        if self.baseline_mode not in ("table", "fit"):
+            raise ValueError("baseline_mode must be 'table' or 'fit'.")
         # An in-place notebook edit can change a grid without changing its
         # array identity. Check all four axes before either builder runs.
         self.boost = _integer(value=self.boost, name="baseline boost", minimum=1)
@@ -1802,7 +1851,7 @@ class BiHalofitProducer:
             else:
                 fill = native_module.bihalofit_fill_baseline_table
         key = (json.dumps(hashes, sort_keys=True), bool(native_input_hash),
-               fill is not None)
+               fill is not None, self.baseline_mode)
         latest = self._latest_cache
         if latest is not None and key == latest[0]:
             return latest[1]
@@ -1816,13 +1865,42 @@ class BiHalofitProducer:
             **settings,
             variance=fit_variance,
         )
-        if fill is None:
-            logarithm = self._python_table(model)
+        effective_mode = self.baseline_mode
+        fallback_reason = None
+        if "fit" == effective_mode:
+            if model.source_readers:
+                fallback_reason = "source_readers uses not-a-knot spline curves"
+            else:
+                for name, curve in (
+                    ("growth", model._growth),
+                    ("radius", model._radius),
+                    ("neff", model._neff),
+                    ("sigma8", model._sigma8z),
+                    ("omega_m", model._omega),
+                    ("linear power", model._linear),
+                ):
+                    if 1 != len(curve.pieces):
+                        fallback_reason = name + " has piecewise interpolation axes"
+                        break
+            if fallback_reason is not None:
+                effective_mode = "table"
+        logarithm = None
+        if "table" == effective_mode:
+            if fill is None:
+                logarithm = self._python_table(model)
+            else:
+                logarithm = self._native_table(model, fill)
+        if "fit" == effective_mode:
+            builder = "fit"
+        elif fill is not None:
+            builder = "native"
         else:
-            logarithm = self._native_table(model, fill)
+            builder = "python"
         record = {
             "model": "Takahashi et al. BiHalofit, DMO",
-            "table_builder": "native" if fill is not None else "python",
+            "table_builder": builder,
+            "baseline_mode_requested": self.baseline_mode,
+            "baseline_mode": effective_mode,
             "reference": "https://arxiv.org/abs/1911.07886",
             "source_url": "https://github.com/git-sunao/fastnc/tree/tatt",
             "fastnc_revision": "7b2336ce37a909bed51f07f32a2a4f096e71b6ce",
@@ -1843,6 +1921,8 @@ class BiHalofitProducer:
             record["growth_convention"] = (
                 "factorized tree power; fit variances supplied separately"
             )
+        if fallback_reason is not None:
+            record["baseline_mode_fallback_reason"] = fallback_reason
         # These are the seven arrays/settings already accepted by C. The
         # likelihood checks supplied theory tables before projection; no
         # special Python table class is required from a theory producer.
@@ -1851,29 +1931,56 @@ class BiHalofitProducer:
             "logk": self.logk.copy(),
             "logu": self.logu.copy(),
             "v": self.v.copy(),
-            "log_bispectrum": logarithm.ravel(order="C"),
             "boost": self.boost,
             "clamp": int("clamp" == self.domain),
         }
+        if "fit" == effective_mode:
+            native["mode"] = "fit"
+            for name, values in (
+                ("fit_z", model._radius.x),
+                ("growth_z", model._growth.x),
+                ("growth", model._growth.y),
+                ("radius", model._radius.y),
+                ("neff", model._neff.y),
+                ("sigma8", model._sigma8z.y),
+                ("omega_m", model._omega.y),
+                ("linear_logk", model._linear.x),
+                ("linear_logp", model._linear.y),
+            ):
+                native[name] = np.array(
+                    values,
+                    dtype=np.float64,
+                    order="C",
+                    copy=True,
+                )
+            native["low_slope"] = float(model._linear.low_slope)
+            native["high_slope"] = float(model._linear.high_slope)
+            native["ns"] = float(model.ns)
+        else:
+            native["log_bispectrum"] = logarithm.ravel(order="C")
         record["coordinates"] = "z, ln(middle side), ln(short/middle), gap/short"
         record["bispectrum_units"] = "(Mpc/h)^6"
         record["domain"] = self.domain
         record["boost"] = self.boost
         native_arrays = {}
-        for name in (
-            "z",
-            "logk",
-            "logu",
-            "v",
-            "log_bispectrum",
-        ):
-            native_arrays[name] = native[name]
+        for name, value in native.items():
+            if type(value) is np.ndarray:
+                native_arrays[name] = value
         native_arrays["background_z"] = model.z.copy()
         native_arrays["background_omega_m_z"] = model.background_omega_m_z.copy()
         if native_input_hash:
+            native_settings = {
+                "boost": self.boost,
+                "clamp": native["clamp"],
+            }
+            if "fit" == effective_mode:
+                native_settings["mode"] = "fit"
+                native_settings["low_slope"] = native["low_slope"]
+                native_settings["high_slope"] = native["high_slope"]
+                native_settings["ns"] = native["ns"]
             record["native_input_sha256"] = input_hashes(
                 arrays=native_arrays,
-                settings={"boost": self.boost, "clamp": native["clamp"]},
+                settings=native_settings,
             )
         result = {
             "native": native,

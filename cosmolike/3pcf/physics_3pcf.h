@@ -41,6 +41,26 @@ typedef struct {
   int clamp; // 0 refuses out-of-domain queries; 1 holds each boundary value
 } feedback_input_3pcf;
 
+// Dense one-dimensional fit inputs. The model takes its own copy.
+typedef struct {
+  int nfit, ngrowth, nlinear;
+  const double* fit_z;
+  const double* growth_z;
+  const double* growth;
+  const double* radius;
+  const double* neff;
+  const double* sigma8;
+  const double* omega_m;
+  const double* linear_logk;
+  const double* linear_logp;
+  double low_slope, high_slope;
+  double ns;
+} bihalofit_input_3pcf;
+
+const char* bihalofit_input_error_3pcf(
+  const bihalofit_input_3pcf* fit, double z_min, double z_max
+);
+
 // A supplied matter bispectrum B. The caller tabulates ln B, where B is
 // the positive numerical value in (Mpc/h)^6. The table must describe
 // the same matter definition and cosmology as the power and background
@@ -73,6 +93,7 @@ typedef struct {
   const double* log_bispectrum; // ln B [nz,nk,nu,nv], last axis contiguous
   int boost; // dense intervals per input interval, >=1
   int clamp; // 0 rejects queries outside the table; 1 holds each boundary
+  const bihalofit_input_3pcf* fit; // replaces log_bispectrum in fit mode
 } baseline_input_3pcf;
 
 // Interface of the three-point (3PCF) physics model: supplied matter

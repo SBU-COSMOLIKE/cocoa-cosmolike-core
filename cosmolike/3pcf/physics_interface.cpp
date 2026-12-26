@@ -206,6 +206,92 @@ static void finite_physics(
   }
 }
 
+// Keep the direct-fit key and scalar contract identical in production
+// and notebook calls. Their array copying policies differ.
+static void fit_baseline_fields_physics(
+  const py::dict& baseline // direct BiHalofit curves and four domain axes
+)
+{
+  static constexpr std::string_view fname = "fit_baseline_fields_physics";
+  const char* names[13] = {"z", "logk", "logu", "v", "fit_z", "growth_z",
+    "growth", "radius", "neff", "sigma8", "omega_m", "linear_logk",
+    "linear_logp"};
+  if (19 != baseline.size() || !baseline.contains("mode")
+      || !py::isinstance<py::str>(baseline["mode"])
+      || py::cast<std::string>(baseline["mode"]) != "fit"
+      || !baseline.contains("boost") || !baseline.contains("clamp")
+      || !baseline.contains("low_slope")
+      || !baseline.contains("high_slope") || !baseline.contains("ns")) {
+    fail_interactive("{}: 3pcf fit baseline requires exactly the fit fields",
+      fname);
+  }
+  for (const char* name : names) {
+    if (!baseline.contains(name)) {
+      fail_interactive("{}: 3pcf fit baseline is missing {}", fname, name);
+    }
+  }
+  for (const char* name : {"low_slope", "high_slope", "ns"}) {
+    const double value = py::cast<double>(baseline[name]);
+    if (!std::isfinite(value)) {
+      fail_interactive("{}: 3pcf fit {} must be finite", fname, name);
+    }
+  }
+  const int boost = py::cast<int>(baseline["boost"]);
+  const int clamp = py::cast<int>(baseline["clamp"]);
+  if (1 > boost || (0 != clamp && 1 != clamp)) {
+    fail_interactive("{}: 3pcf fit boost or clamp is invalid", fname);
+  }
+}
+
+// Production borrows only arrays already stored as contiguous float64.
+// Each returned handle keeps its NumPy storage alive while C copies it.
+static std::vector<physics_array> fit_baseline_arrays_physics(
+  const py::dict& baseline // validated direct-fit dictionary
+)
+{
+  static constexpr std::string_view fname = "fit_baseline_arrays_physics";
+  fit_baseline_fields_physics(baseline);
+  const char* names[13] = {"z", "logk", "logu", "v", "fit_z", "growth_z",
+    "growth", "radius", "neff", "sigma8", "omega_m", "linear_logk",
+    "linear_logp"};
+
+  std::vector<physics_array> arrays;
+  arrays.reserve(13);
+  for (int index=0; index<13; index++) {
+    reject_masked_3pcf(baseline[names[index]]);
+    if (!physics_array::check_(baseline[names[index]])) {
+      fail_interactive("{}: 3pcf fit {} must be a contiguous float64 vector",
+        fname, names[index]);
+    }
+    arrays.push_back(py::reinterpret_borrow<physics_array>(
+      baseline[names[index]]));
+    shape_physics(arrays.back(), 1);
+    finite_physics(arrays.back());
+    const size_t count = static_cast<size_t>(arrays.back().size());
+    if (4 > index) {
+      if (4 > count) {
+        fail_interactive("{}: 3pcf fit baseline axes exceed C bounds",
+          fname);
+      }
+    }
+  }
+
+  const size_t nfit = static_cast<size_t>(arrays[4].size());
+  const size_t ngrowth = static_cast<size_t>(arrays[5].size());
+  const size_t nlinear = static_cast<size_t>(arrays[11].size());
+  if (4 > nfit || 4 > ngrowth || 2 > nlinear
+      || ngrowth != static_cast<size_t>(arrays[6].size())
+      || nfit != static_cast<size_t>(arrays[7].size())
+      || nfit != static_cast<size_t>(arrays[8].size())
+      || nfit != static_cast<size_t>(arrays[9].size())
+      || nfit != static_cast<size_t>(arrays[10].size())
+      || nlinear != static_cast<size_t>(arrays[12].size())) {
+    fail_interactive("{}: 3pcf fit curve lengths disagree", fname);
+  }
+
+  return arrays;
+}
+
 
 // ---------------------------------------------------------------------------
 // Copy a one-dimensional NumPy array into a fresh Armadillo column the
@@ -819,6 +905,7 @@ static std::shared_ptr<physics_owner_3pcf> model_physics_common(
   // here, outside the if blocks, until the C constructor has copied
   // every table.
   baseline_input_3pcf supplied = {};
+  bihalofit_input_3pcf fit_input = {};
   std::vector<physics_array> baseline_arrays;
   physics_array matter_fraction;
   physics_array matter_axis;
@@ -871,87 +958,130 @@ static std::shared_ptr<physics_owner_3pcf> model_physics_common(
     input.omega_m_z = matter_fraction.data();
   }
 
-  // The supplied absolute matter bispectrum arrives as a dictionary
-  // of exactly seven entries: the four uniform axes z, logk, logu and
-  // v, the flattened table log_bispectrum, plus the two integers
-  // boost and clamp (physics_3pcf.h documents each field).
+  // The seven-field table contract remains unchanged. The direct-fit
+  // representation instead borrows nine one-dimensional curves and
+  // three scalars, with the same four declared domain axes.
   //
   // Natural cubic preparation needs at least four nodes per axis. The
   // running product of the axis counts is bounded by INT_MAX before
   // each multiplication, so the flattened size can neither wrap nor
   // overflow the C int fields.
   if (!baseline.empty()) {
-    const char* names[5] = {"z", "logk", "logu", "v", "log_bispectrum"};
-    if (7 != baseline.size()) {
-      fail_interactive(
-        "{}: 3pcf: baseline requires five arrays, boost and clamp", fname);
-    }
-    if (!baseline.contains("boost")) {
-      fail_interactive(
-        "{}: 3pcf: baseline boost is missing", fname);
-    }
-    if (!baseline.contains("clamp")) {
-      fail_interactive(
-        "{}: 3pcf: baseline clamp is missing", fname);
-    }
-
-    // Borrow and check each array. size accumulates the product of the
-    // four axis lengths for the table-size check after the loop.
-    size_t size = 1;
-    for (int axis=0; axis < 5; axis++) {
-      if (!baseline.contains(names[axis])) {
+    if (baseline.contains("mode")) {
+      if (source_readers) {
+        fail_interactive("{}: 3pcf fit requires uniform source readers",
+          fname);
+      }
+      baseline_arrays = fit_baseline_arrays_physics(baseline);
+      supplied.nz = static_cast<int>(baseline_arrays[0].size());
+      supplied.nk = static_cast<int>(baseline_arrays[1].size());
+      supplied.nu = static_cast<int>(baseline_arrays[2].size());
+      supplied.nv = static_cast<int>(baseline_arrays[3].size());
+      supplied.z = baseline_arrays[0].data();
+      supplied.logk = baseline_arrays[1].data();
+      supplied.logu = baseline_arrays[2].data();
+      supplied.v = baseline_arrays[3].data();
+      supplied.log_bispectrum = nullptr;
+      supplied.boost = py::cast<int>(baseline["boost"]);
+      supplied.clamp = py::cast<int>(baseline["clamp"]);
+      fit_input.nfit = static_cast<int>(baseline_arrays[4].size());
+      fit_input.ngrowth = static_cast<int>(baseline_arrays[5].size());
+      fit_input.nlinear = static_cast<int>(baseline_arrays[11].size());
+      fit_input.fit_z = baseline_arrays[4].data();
+      fit_input.growth_z = baseline_arrays[5].data();
+      fit_input.growth = baseline_arrays[6].data();
+      fit_input.radius = baseline_arrays[7].data();
+      fit_input.neff = baseline_arrays[8].data();
+      fit_input.sigma8 = baseline_arrays[9].data();
+      fit_input.omega_m = baseline_arrays[10].data();
+      fit_input.linear_logk = baseline_arrays[11].data();
+      fit_input.linear_logp = baseline_arrays[12].data();
+      fit_input.low_slope = py::cast<double>(baseline["low_slope"]);
+      fit_input.high_slope = py::cast<double>(baseline["high_slope"]);
+      fit_input.ns = py::cast<double>(baseline["ns"]);
+      if (const char* error = fit_domain_axes_error_3pcf(supplied)) {
+        throw py::value_error(error);
+      }
+      if (const char* error = bihalofit_input_error_3pcf(
+            &fit_input, supplied.z[0], supplied.z[supplied.nz-1])) {
+        throw py::value_error(error);
+      }
+      supplied.fit = &fit_input;
+      input.baseline = &supplied;
+    } else {
+      const char* names[5] = {"z", "logk", "logu", "v", "log_bispectrum"};
+      if (7 != baseline.size()) {
         fail_interactive(
-          "{}: 3pcf: baseline array is missing", fname);
+          "{}: 3pcf: baseline requires five arrays, boost and clamp", fname);
       }
-      reject_masked_3pcf(baseline[names[axis]]);
-      if (!physics_array::check_(baseline[names[axis]])) {
+      if (!baseline.contains("boost")) {
         fail_interactive(
-          "{}: 3pcf: production baseline arrays must be contiguous float64",
-              fname);
+          "{}: 3pcf: baseline boost is missing", fname);
       }
-      baseline_arrays.push_back(py::reinterpret_borrow<physics_array>(
-        baseline[names[axis]]));
-      shape_physics(baseline_arrays.back(), 1);
-      if (4 > axis) {
-        finite_physics(baseline_arrays.back());
-      } else {
-        // dense_table checks each value while copying the large table.
-        aligned_physics(baseline_arrays.back(), alignof(double));
+      if (!baseline.contains("clamp")) {
+        fail_interactive(
+          "{}: 3pcf: baseline clamp is missing", fname);
       }
 
-      // The first four entries are the axes; the fifth is the table.
-      if (4 > axis) {
-        const size_t count = baseline_arrays.back().size();
-        if (4 > count) {
-          fail_interactive("{}: 3pcf: B axes need four nodes", fname);
-        }
-        if (count > INT_MAX/size) {
+      // Borrow and check each array. size accumulates the product of the
+      // four axis lengths for the table-size check after the loop.
+      size_t size = 1;
+      for (int axis=0; axis < 5; axis++) {
+        if (!baseline.contains(names[axis])) {
           fail_interactive(
-            "{}: 3pcf: B dimensions exceed C storage", fname);
+            "{}: 3pcf: baseline array is missing", fname);
         }
-        size *= count;
+        reject_masked_3pcf(baseline[names[axis]]);
+        if (!physics_array::check_(baseline[names[axis]])) {
+          fail_interactive(
+            "{}: 3pcf: production baseline arrays must be contiguous float64",
+                fname);
+        }
+        baseline_arrays.push_back(py::reinterpret_borrow<physics_array>(
+          baseline[names[axis]]));
+        shape_physics(baseline_arrays.back(), 1);
+        if (4 > axis) {
+          finite_physics(baseline_arrays.back());
+        } else {
+          // dense_table checks each value while copying the large table.
+          aligned_physics(baseline_arrays.back(), alignof(double));
+        }
+
+        // The first four entries are the axes; the fifth is the table.
+        if (4 > axis) {
+          const size_t count = baseline_arrays.back().size();
+          if (4 > count) {
+            fail_interactive("{}: 3pcf: B axes need four nodes", fname);
+          }
+          if (count > INT_MAX/size) {
+            fail_interactive(
+              "{}: 3pcf: B dimensions exceed C storage", fname);
+          }
+          size *= count;
+        }
       }
-    }
 
-    if (size != static_cast<size_t>(baseline_arrays[4].size())) {
-      fail_interactive(
-        "{}: 3pcf: B table size disagrees with axes", fname);
-    }
+      if (size != static_cast<size_t>(baseline_arrays[4].size())) {
+        fail_interactive(
+          "{}: 3pcf: B table size disagrees with axes", fname);
+      }
 
-    // Hand the borrowed axes and table to the C input; the arrays stay
-    // alive in baseline_arrays until the constructor has copied them.
-    supplied.nz = static_cast<int>(baseline_arrays[0].size());
-    supplied.nk = static_cast<int>(baseline_arrays[1].size());
-    supplied.nu = static_cast<int>(baseline_arrays[2].size());
-    supplied.nv = static_cast<int>(baseline_arrays[3].size());
-    supplied.z = baseline_arrays[0].data();
-    supplied.logk = baseline_arrays[1].data();
-    supplied.logu = baseline_arrays[2].data();
-    supplied.v = baseline_arrays[3].data();
-    supplied.log_bispectrum = baseline_arrays[4].data();
-    supplied.boost = py::cast<int>(baseline["boost"]);
-    supplied.clamp = py::cast<int>(baseline["clamp"]);
-    input.baseline = &supplied;
+      // Hand the borrowed axes and table to the C input; the arrays stay
+      // alive in baseline_arrays until the constructor has copied them.
+      supplied.nz = static_cast<int>(baseline_arrays[0].size());
+      supplied.nk = static_cast<int>(baseline_arrays[1].size());
+      supplied.nu = static_cast<int>(baseline_arrays[2].size());
+      supplied.nv = static_cast<int>(baseline_arrays[3].size());
+      supplied.z = baseline_arrays[0].data();
+      supplied.logk = baseline_arrays[1].data();
+      supplied.logu = baseline_arrays[2].data();
+      supplied.v = baseline_arrays[3].data();
+      supplied.log_bispectrum = baseline_arrays[4].data();
+      supplied.boost = py::cast<int>(baseline["boost"]);
+      supplied.clamp = py::cast<int>(baseline["clamp"]);
+      supplied.fit = nullptr;
+      input.baseline = &supplied;
+    }
   }
 
   // Validate the compatibility snapshots when a caller passes them. The
@@ -1301,34 +1431,59 @@ static std::shared_ptr<physics_owner_3pcf> model_notebook_physics_common(
       notebook_physics_array(omega_m_redshift));
   }
 
-  // The notebook baseline dictionary repeats the production contract:
-  // exactly the five arrays plus boost and clamp. The axis-count and
-  // size checks run after these copies, inside physics_model_cpp_3pcf.
-  const char* names[7] = {"z", "logk", "logu", "v", "log_bispectrum",
-    "boost", "clamp"};
-  if (7 != baseline.size()) {
-    fail_interactive(
-      "{}: 3pcf: baseline requires five arrays, boost and clamp", fname);
-  }
-  for (const char* name : names) {
-    if (!baseline.contains(name)) {
-      fail_interactive(
-        "{}: 3pcf: missing notebook baseline field", fname);
+  // The notebook table path keeps the original copying contract. Fit
+  // curves also copy sliced input into Armadillo columns before C reads
+  // them; their keys and scalars share production validation.
+  if (baseline.contains("mode")) {
+    if (source_readers) {
+      fail_interactive("{}: 3pcf fit requires uniform source readers", fname);
     }
-  }
+    fit_baseline_fields_physics(baseline);
+    const char* fit_names[13] = {"z", "logk", "logu", "v", "fit_z",
+      "growth_z", "growth", "radius", "neff", "sigma8", "omega_m",
+      "linear_logk", "linear_logp"};
+    arma::Col<double>* fit_columns[13] = {&supplied.z, &supplied.logk,
+      &supplied.logu, &supplied.v, &supplied.fit.fit_z,
+      &supplied.fit.growth_z, &supplied.fit.growth, &supplied.fit.radius,
+      &supplied.fit.neff, &supplied.fit.sigma8, &supplied.fit.omega_m,
+      &supplied.fit.linear_logk, &supplied.fit.linear_logp};
+    for (int index=0; index<13; index++) {
+      *fit_columns[index] = copy_column_physics(
+        notebook_physics_array(baseline[fit_names[index]]));
+    }
+    supplied.fit.low_slope = py::cast<double>(baseline["low_slope"]);
+    supplied.fit.high_slope = py::cast<double>(baseline["high_slope"]);
+    supplied.fit.ns = py::cast<double>(baseline["ns"]);
+    supplied.fit_mode = true;
+    supplied.boost = py::cast<int>(baseline["boost"]);
+    supplied.clamp = py::cast<int>(baseline["clamp"]);
+  } else {
+    const char* names[7] = {"z", "logk", "logu", "v", "log_bispectrum",
+      "boost", "clamp"};
+    if (7 != baseline.size()) {
+      fail_interactive(
+        "{}: 3pcf: baseline requires five arrays, boost and clamp", fname);
+    }
+    for (const char* name : names) {
+      if (!baseline.contains(name)) {
+        fail_interactive(
+          "{}: 3pcf: missing notebook baseline field", fname);
+      }
+    }
 
-  supplied.z = copy_column_physics(
-    notebook_physics_array(baseline["z"]));
-  supplied.logk = copy_column_physics(
-    notebook_physics_array(baseline["logk"]));
-  supplied.logu = copy_column_physics(
-    notebook_physics_array(baseline["logu"]));
-  supplied.v = copy_column_physics(
-    notebook_physics_array(baseline["v"]));
-  supplied.log_bispectrum = copy_column_physics(
-    notebook_physics_array(baseline["log_bispectrum"]));
-  supplied.boost = py::cast<int>(baseline["boost"]);
-  supplied.clamp = py::cast<int>(baseline["clamp"]);
+    supplied.z = copy_column_physics(
+      notebook_physics_array(baseline["z"]));
+    supplied.logk = copy_column_physics(
+      notebook_physics_array(baseline["logk"]));
+    supplied.logu = copy_column_physics(
+      notebook_physics_array(baseline["logu"]));
+    supplied.v = copy_column_physics(
+      notebook_physics_array(baseline["v"]));
+    supplied.log_bispectrum = copy_column_physics(
+      notebook_physics_array(baseline["log_bispectrum"]));
+    supplied.boost = py::cast<int>(baseline["boost"]);
+    supplied.clamp = py::cast<int>(baseline["clamp"]);
+  }
 
   // The compatibility variance snapshots copy like every other
   // notebook column (model_physics_common defines them); the C model

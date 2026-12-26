@@ -80,6 +80,17 @@ double feedback_bispectrum_3pcf(
 
 typedef struct baseline_3pcf baseline_3pcf;
 
+// These functions join the opaque physics and baseline owners. The
+// caller keeps the model alive for the duration of each projection.
+int baseline_prepare_los_3pcf(
+  baseline_3pcf* owner, int nlos, const double* z);
+const baseline_3pcf* physics_baseline_3pcf(
+  const physics_model_3pcf* model, const double** chi);
+void physics_batch_baseline_3pcf(
+  const physics_projection_batch_3pcf* batch, double ell1,
+  double ell2, double ell3, const double* dmo, double* out);
+
+
 // Return 1 only for equal-length, byte-identical flat ln B tables; return
 // 0 otherwise. A boost > 1 makes the owned dense table longer than the
 // supplied raw table, so only boost = 1 can match directly.

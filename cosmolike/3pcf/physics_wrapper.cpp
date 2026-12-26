@@ -977,12 +977,13 @@ std::shared_ptr<physics_owner_3pcf> physics_model_cpp_3pcf(
   }
 
   // The supplied absolute matter bispectrum (physics_3pcf.h defines
-  // the table and its units) requires Omega_m(z), because the C side
-  // reconstructs no background of its own. Its table checks:
+  // both representations and their units) requires Omega_m(z), because
+  // the C side reconstructs no background of its own. Its axis checks:
   //   - at least four nodes per axis, for natural cubic preparation;
   //   - the running product of the axis counts stays within INT_MAX
   //     at each step, so the flattened size fits the C int fields.
   baseline_input_3pcf supplied = {};
+  bihalofit_input_3pcf fit_input = {};
   if (nullptr != baseline) {
     if (nullptr == omega_m_z) {
       fail_interactive(
@@ -994,27 +995,65 @@ std::shared_ptr<physics_owner_3pcf> physics_model_cpp_3pcf(
       baseline->logu.n_elem, baseline->v.n_elem};
     size_t size = 1;
     for (int axis=0; axis < 4; axis++) {
-      if (4 > counts[axis]) {
+      if (4 > counts[axis] || INT_MAX < counts[axis]) {
         fail_interactive(
           "{}: 3pcf: B axes need four nodes", fname);
       }
-      if (counts[axis] > INT_MAX/size) {
+      if (!baseline->fit_mode && counts[axis] > INT_MAX/size) {
         fail_interactive(
           "{}: 3pcf: B dimensions exceed C storage", fname);
       }
-      size *= counts[axis];
+      if (!baseline->fit_mode) {
+        size *= counts[axis];
+      }
     }
 
-    if (size != baseline->log_bispectrum.n_elem) {
-      fail_interactive(
-        "{}: 3pcf: B table size disagrees with axes", fname);
+    if (baseline->fit_mode) {
+      const physics_bihalofit_cpp_3pcf& fit = baseline->fit;
+      const arma::uword nfit = fit.fit_z.n_elem;
+      const arma::uword ngrowth = fit.growth_z.n_elem;
+      const arma::uword nlinear = fit.linear_logk.n_elem;
+      if (source_readers || 4 > nfit || 4 > ngrowth || 2 > nlinear
+          || INT_MAX < nfit || INT_MAX < ngrowth || INT_MAX < nlinear
+          || ngrowth != fit.growth.n_elem || nfit != fit.radius.n_elem
+          || nfit != fit.neff.n_elem || nfit != fit.sigma8.n_elem
+          || nfit != fit.omega_m.n_elem
+          || nlinear != fit.linear_logp.n_elem
+          || !fit.fit_z.is_finite() || !fit.growth_z.is_finite()
+          || !fit.growth.is_finite() || !fit.radius.is_finite()
+          || !fit.neff.is_finite() || !fit.sigma8.is_finite()
+          || !fit.omega_m.is_finite() || !fit.linear_logk.is_finite()
+          || !fit.linear_logp.is_finite()
+          || !std::isfinite(fit.low_slope)
+          || !std::isfinite(fit.high_slope) || !std::isfinite(fit.ns)) {
+        fail_interactive("{}: 3pcf fit curves or scalars are invalid", fname);
+      }
+      fit_input.nfit = static_cast<int>(nfit);
+      fit_input.ngrowth = static_cast<int>(ngrowth);
+      fit_input.nlinear = static_cast<int>(nlinear);
+      fit_input.fit_z = fit.fit_z.memptr();
+      fit_input.growth_z = fit.growth_z.memptr();
+      fit_input.growth = fit.growth.memptr();
+      fit_input.radius = fit.radius.memptr();
+      fit_input.neff = fit.neff.memptr();
+      fit_input.sigma8 = fit.sigma8.memptr();
+      fit_input.omega_m = fit.omega_m.memptr();
+      fit_input.linear_logk = fit.linear_logk.memptr();
+      fit_input.linear_logp = fit.linear_logp.memptr();
+      fit_input.low_slope = fit.low_slope;
+      fit_input.high_slope = fit.high_slope;
+      fit_input.ns = fit.ns;
+    } else if (size != baseline->log_bispectrum.n_elem) {
+      fail_interactive("{}: 3pcf: B table size disagrees with axes", fname);
     }
 
 #ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
-    validate_log_table("baseline", baseline->z, baseline->logk, baseline->logu,
-      baseline->v, baseline->boost, baseline->clamp);
-    if (!baseline->log_bispectrum.is_finite()) {
-      fail_interactive("{}: 3pcf baseline table must be finite", fname);
+    if (!baseline->fit_mode) {
+      validate_log_table("baseline", baseline->z, baseline->logk,
+        baseline->logu, baseline->v, baseline->boost, baseline->clamp);
+      if (!baseline->log_bispectrum.is_finite()) {
+        fail_interactive("{}: 3pcf baseline table must be finite", fname);
+      }
     }
 #endif
     // Lend the Armadillo storage to the C input;
@@ -1027,9 +1066,20 @@ std::shared_ptr<physics_owner_3pcf> physics_model_cpp_3pcf(
     supplied.logk = baseline->logk.memptr();
     supplied.logu = baseline->logu.memptr();
     supplied.v = baseline->v.memptr();
-    supplied.log_bispectrum = baseline->log_bispectrum.memptr();
+    supplied.log_bispectrum = baseline->fit_mode ? nullptr
+      : baseline->log_bispectrum.memptr();
     supplied.boost = baseline->boost;
     supplied.clamp = baseline->clamp;
+    supplied.fit = baseline->fit_mode ? &fit_input : nullptr;
+    if (baseline->fit_mode) {
+      if (const char* error = fit_domain_axes_error_3pcf(supplied)) {
+        fail_interactive("{}: {}", fname, error);
+      }
+      if (const char* error = bihalofit_input_error_3pcf(
+            &fit_input, supplied.z[0], supplied.z[supplied.nz-1])) {
+        fail_interactive("{}: {}", fname, error);
+      }
+    }
     input.baseline = &supplied;
   }
 

@@ -30,7 +30,7 @@ from .model import BiHalofitProducer, _axis, _integer, fit_redshifts
 
 
 class bihalofit(Theory):
-    """Compute an explicitly requested uniform ln B table from provider arrays.
+    """Compute a requested baseline representation from provider arrays.
 
     The four baseline axes are optional, with the same meanings as
     BiHalofitProducer and default counts of (49, 193, 97, 33). background_z
@@ -63,6 +63,7 @@ class bihalofit(Theory):
     power_k = None
     baseline_boost = 1
     baseline_domain = "error"
+    baseline_mode = "table"
     block_size = 65536
     fit_nz = 33
     table_boost = 8
@@ -170,6 +171,7 @@ class bihalofit(Theory):
             block_size=self.block_size,
             use_native_table=self.use_native_table,
             omp_threads=self.omp_threads,
+            baseline_mode=self.baseline_mode,
         )
         redshift = self.background_z
         if redshift is None:
@@ -430,7 +432,7 @@ class bihalofit(Theory):
         return True
 
     def get_matter_bispectrum(self):
-        """Return the immutable full-B table for the active cached state."""
+        """Return the active state's baseline representation."""
         return self.current_state["matter_bispectrum"]
 
     def get_matter_bispectrum_background(self):
