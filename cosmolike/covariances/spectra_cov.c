@@ -1026,7 +1026,7 @@ static void ratio_group_cov(
 // schedule the Cartesian product of shells and the separation groups.
 // The group kernel and its increasing angle-node sum are the same as
 // for the original single-shell ratio reader.
-static void tree_averages_ratio_shells_cov(
+static const char* tree_averages_ratio_shells_cov(
     int na, int nk, int nangle,
     const double* a,  // [na]
     const double* const* mode_log10k,  // [na][nk]
@@ -1043,27 +1043,25 @@ static void tree_averages_ratio_shells_cov(
 {
 #ifdef _OPENMP
   if (omp_in_parallel()) {
-    log_fatal("%s requires serial entry",caller);
-    exit(1);
+    return "requires serial entry";
   }
 #endif
   if (na < 1 || nk < 1 || (uint64_t)nk*((uint64_t)nk+1)/2 > INT_MAX
       || !a || !mode_log10k || !pk_first || !average
       || !ratios || !coeff_a || !coeff_sum) {
-    log_fatal("%s: invalid shell or mode dimensions",caller);
-    exit(1);
+    return "invalid shell or mode dimensions";
   }
   const int npair = (int)((uint64_t)nk*((uint64_t)nk+1)/2);
   if (pair_k) {
     validate_tree_rule_cov(npair, nangle, pair_k, corner, weight, caller);
   } else {
-    validate_tree_angle_rule_cov(nangle, corner, weight, caller);
+    const char* error = tree_angle_rule_error_cov(nangle, corner, weight);
+    if (error) return error;
   }
 
   double bound;
   if (!validate_ratio_logs_cov(nk, nangle, log10s, &bound)) {
-    log_fatal("%s: invalid relative log wavenumbers",caller);
-    exit(1);
+    return "invalid relative log wavenumbers";
   }
 
   // C++ validates the geometry matrices once. Also reject missing
@@ -1071,8 +1069,7 @@ static void tree_averages_ratio_shells_cov(
   for (int sep = 0; sep < nk; sep++) {
     if (!isfinite(ratios[sep]) || !(ratios[sep] >= 1.0)
         || !coeff_a[sep] || !coeff_sum[sep]) {
-      log_fatal("%s: invalid ratio geometry",caller);
-      exit(1);
+      return "invalid ratio geometry";
     }
   }
   for (int shell = 0; shell < na; shell++) {
@@ -1080,8 +1077,7 @@ static void tree_averages_ratio_shells_cov(
         || (pk_second && !pk_second[shell])
         || !average[(size_t)3*shell] || !average[(size_t)3*shell+1]
         || !average[(size_t)3*shell+2]) {
-      log_fatal("%s: missing shell row",caller);
-      exit(1);
+      return "missing shell row";
     }
   }
 
@@ -1096,8 +1092,7 @@ static void tree_averages_ratio_shells_cov(
     free(f3);
     free(shells);
     free(valid);
-    log_fatal("%s: allocation or task count failure",caller);
-    exit(1);
+    return "allocation or task count failure";
   }
   for (int sep = 0; sep < nk; sep++) {
     // Every shell uses the same analytic F3 coefficients.
@@ -1152,10 +1147,7 @@ static void tree_averages_ratio_shells_cov(
   free(shells);
   free(f3);
   free(groups);
-  if (invalid) {
-    log_fatal("%s: invalid linear table, shell or shifted log wavenumbers",caller);
-    exit(1);
-  }
+  return invalid ? "invalid linear table, shell or shifted log wavenumbers" : NULL;
 }
 
 // Preserve the arbitrary per-pair powers accepted by the single-shell
@@ -1175,8 +1167,13 @@ void tree_averages_ratio_grouped_cov(
   const double* mode_rows[1] = {mode_log10k};
   const double* pk_first[1] = {pk[0]};
   const double* pk_second[1] = {pk[1]};
-  tree_averages_ratio_shells_cov(1, nk, nangle, &a, mode_rows, pk_first, pk_second, k,
+  const char* error = tree_averages_ratio_shells_cov(
+      1, nk, nangle, &a, mode_rows, pk_first, pk_second, k,
       corner, weight, log10s, shift, ratios, coeff_a, coeff_sum, average, __func__);
+  if (error) {
+    log_fatal("%s: %s", __func__, error);
+    exit(1);
+  }
 }
 
 // Compact powers and log-mode rows for several shells, with no repeated
@@ -1189,8 +1186,13 @@ void tree_averages_ratio_batch_cov(
     const double* const* coeff_sum, double* const* average
   )
 {
-  tree_averages_ratio_shells_cov(na, nk, nangle, a, mode_log10k, pk, NULL, NULL,
+  const char* error = tree_averages_ratio_shells_cov(
+      na, nk, nangle, a, mode_log10k, pk, NULL, NULL,
       corner, weight, log10s, shift, ratios, coeff_a, coeff_sum, average, __func__);
+  if (error) {
+    log_fatal("%s: %s", __func__, error);
+    exit(1);
+  }
 }
 
 
@@ -1258,36 +1260,36 @@ int tree_ratio_kernel_matches_cov(
     && tree_ratio_key_rows_cov(nk, nangle, coeff_sum, kernel->coeff_sum);
 }
 
-static void tree_ratio_kernel_fail_cov(struct tree_ratio_kernel_cov* kernel,
-    const char* reason)
+static struct tree_ratio_kernel_cov* tree_ratio_kernel_fail_cov(
+    struct tree_ratio_kernel_cov* kernel, const char** error, const char* reason)
 {
   tree_ratio_kernel_destroy_cov(kernel);
-  log_fatal("tree_ratio_kernel_create_cov: %s", reason);
-  exit(1);
+  *error = reason;
+  return NULL;
 }
 
 struct tree_ratio_kernel_cov* tree_ratio_kernel_create_cov(
     int nk, int nangle, int sub, const double* mode,
     const double* corner, const double* weight,
     const double* const* log10s, const double* ratios,
-    const double* const* coeff_a, const double* const* coeff_sum)
+    const double* const* coeff_a, const double* const* coeff_sum,
+    const char** error)
 {
+  *error = NULL;
   if (nk < 1 || nangle < 1 || sub < 1 || !mode || !corner || !weight
       || !log10s || !ratios || !coeff_a || !coeff_sum
       || (size_t)nk > SIZE_MAX/(size_t)nangle/sizeof(double)) {
-    log_fatal("tree_ratio_kernel_create_cov: invalid dimensions or input");
-    exit(1);
+    return tree_ratio_kernel_fail_cov(NULL, error, "invalid dimensions or input");
   }
-  validate_tree_angle_rule_cov(nangle, corner, weight, __func__);
+  *error = tree_angle_rule_error_cov(nangle, corner, weight);
+  if (*error) return NULL;
   double log_bound;
   if (!validate_ratio_logs_cov(nk, nangle, log10s, &log_bound)) {
-    log_fatal("tree_ratio_kernel_create_cov: invalid relative log momenta");
-    exit(1);
+    return tree_ratio_kernel_fail_cov(NULL, error, "invalid relative log momenta");
   }
   struct tree_ratio_kernel_cov* kernel = calloc(1, sizeof(*kernel));
   if (!kernel) {
-    log_fatal("tree_ratio_kernel_create_cov: allocation failure");
-    exit(1);
+    return tree_ratio_kernel_fail_cov(NULL, error, "allocation failure");
   }
   kernel->nk = nk;
   kernel->nangle = nangle;
@@ -1305,7 +1307,7 @@ struct tree_ratio_kernel_cov* tree_ratio_kernel_create_cov(
   if (!kernel->lo || !kernel->len || !kernel->offset || !kernel->corner
       || !kernel->weight || !kernel->logs || !kernel->ratios
       || !kernel->coeff_a || !kernel->coeff_sum) {
-    tree_ratio_kernel_fail_cov(kernel, "allocation failure");
+    return tree_ratio_kernel_fail_cov(kernel, error, "allocation failure");
   }
   memcpy(kernel->corner, corner, (size_t)nangle*sizeof(double));
   memcpy(kernel->weight, weight, (size_t)nangle*sizeof(double));
@@ -1314,15 +1316,15 @@ struct tree_ratio_kernel_cov* tree_ratio_kernel_create_cov(
     if (!isfinite(mode[sep]) || !(mode[sep] > 0.0)
         || !isfinite(ratios[sep]) || !(ratios[sep] >= 1.0)
         || !coeff_a[sep] || !coeff_sum[sep]) {
-      tree_ratio_kernel_fail_cov(kernel, "nonfinite mode or ratio geometry");
+      return tree_ratio_kernel_fail_cov(kernel, error, "invalid mode or ratio geometry");
     }
     if (sep && !(mode[sep] > mode[sep-1])) {
-      tree_ratio_kernel_fail_cov(kernel, "mode axis is not increasing");
+      return tree_ratio_kernel_fail_cov(kernel, error, "mode axis is not increasing");
     }
     for (int node=0; node<nangle; node++) {
       if (!isfinite(coeff_a[sep][node])
           || !isfinite(coeff_sum[sep][node])) {
-        tree_ratio_kernel_fail_cov(kernel, "nonfinite F2 geometry");
+        return tree_ratio_kernel_fail_cov(kernel, error, "nonfinite F2 geometry");
       }
     }
     memcpy(kernel->logs+(size_t)sep*nangle, log10s[sep],
@@ -1338,19 +1340,19 @@ struct tree_ratio_kernel_cov* tree_ratio_kernel_create_cov(
   // mode axis throughout, including the coarse unit-test grids.
   const double step = log10(ratios[1]);
   if (!(isfinite(step) && step > 0.0)) {
-    tree_ratio_kernel_fail_cov(kernel, "invalid mode-log step");
+    return tree_ratio_kernel_fail_cov(kernel, error, "invalid mode-log step");
   }
   for (int index=1; index<nk; index++) {
     const double actual = log10(mode[index])-log10(mode[index-1]);
     const double tolerance = 128.0*DBL_EPSILON
       *fmax(1.0, fabs(log10(mode[index])));
     if (!(isfinite(actual) && fabs(actual-step) <= tolerance)) {
-      tree_ratio_kernel_fail_cov(kernel, "mode axis is not uniform in log10");
+      return tree_ratio_kernel_fail_cov(kernel, error, "mode axis is not uniform in log10");
     }
   }
   const double needed_sub = ceil(step/tree_ratio_max_h_cov);
   if (!(isfinite(needed_sub) && needed_sub <= (double)INT_MAX)) {
-    tree_ratio_kernel_fail_cov(kernel, "subdivision overflows");
+    return tree_ratio_kernel_fail_cov(kernel, error, "subdivision overflows");
   }
   const int effective_sub = (int)fmax((double)sub, needed_sub);
   kernel->sub = effective_sub;
@@ -1375,7 +1377,7 @@ struct tree_ratio_kernel_cov* tree_ratio_kernel_create_cov(
     const double raw = high-low+1.0;
     if (!(isfinite(low) && isfinite(raw) && low >= INT_MIN
           && low <= INT_MAX && raw > 0.0 && raw <= INT_MAX-3)) {
-      tree_ratio_kernel_fail_cov(kernel, "cubic node range overflows");
+      return tree_ratio_kernel_fail_cov(kernel, error, "cubic node range overflows");
     }
     const int length = ((int)raw+3)/4*4;
     // A graded angular rule has many more nodes than the interpolation
@@ -1386,7 +1388,7 @@ struct tree_ratio_kernel_cov* tree_ratio_kernel_create_cov(
     if ((size_t)length > SIZE_MAX/6
         || kernel->offset[sep] > SIZE_MAX-6*(size_t)length
         || kernel->offset[sep]+6*(size_t)length > SIZE_MAX/sizeof(double)) {
-      tree_ratio_kernel_fail_cov(kernel, "kernel storage overflows");
+      return tree_ratio_kernel_fail_cov(kernel, error, "kernel storage overflows");
     }
     kernel->offset[sep+1] = kernel->offset[sep]+6*(size_t)length;
     const int64_t begin = kernel->lo[sep];
@@ -1397,12 +1399,14 @@ struct tree_ratio_kernel_cov* tree_ratio_kernel_create_cov(
   }
   if (first == INT64_MAX) return kernel;
   if (first < INT_MIN || last > INT_MAX || last-first+1 > INT_MAX-3) {
-    tree_ratio_kernel_fail_cov(kernel, "shell node range overflows");
+    return tree_ratio_kernel_fail_cov(kernel, error, "shell node range overflows");
   }
   kernel->first = (int)first;
   kernel->nn = (int)(last-first+1);
   kernel->basis = calloc(kernel->offset[nk], sizeof(double));
-  if (!kernel->basis) tree_ratio_kernel_fail_cov(kernel, "allocation failure");
+  if (!kernel->basis) {
+    return tree_ratio_kernel_fail_cov(kernel, error, "allocation failure");
+  }
   for (int sep=0; sep<nk; sep++) {
     const int length = kernel->len[sep];
     if (!length) continue;
@@ -1421,7 +1425,7 @@ struct tree_ratio_kernel_cov* tree_ratio_kernel_create_cov(
       const double S = coeff_sum[sep][node];
       const double factors[6] = {1.0, A, S, A*A, 2.0*A*S, S*S};
       if (start < 0 || start > length-4) {
-        tree_ratio_kernel_fail_cov(kernel, "cubic stencil leaves node range");
+        return tree_ratio_kernel_fail_cov(kernel, error, "cubic stencil leaves node range");
       }
       for (int role=0; role<6; role++) {
         double* row = kernel->basis+kernel->offset[sep]
@@ -1489,7 +1493,7 @@ static void tree_ratio_kernel_group_cov(
   }
 }
 
-void tree_averages_ratio_kernel_batch_cov(
+const char* tree_averages_ratio_kernel_batch_cov(
     const struct tree_ratio_kernel_cov* kernel, int na, int nk, int nangle,
     const double* a, const double* const* mode_log10k,
     const double* const* pk, const double* corner, const double* weight,
@@ -1499,28 +1503,25 @@ void tree_averages_ratio_kernel_batch_cov(
 {
 #ifdef _OPENMP
   if (omp_in_parallel()) {
-    log_fatal("%s requires serial entry", __func__);
-    exit(1);
+    return "requires serial entry";
   }
 #endif
   if (na < 1 || !a || !mode_log10k || !pk || !average
       || !tree_ratio_kernel_matches_cov(kernel, nk, nangle, corner, weight,
           log10s, ratios, coeff_a, coeff_sum)) {
-    log_fatal("%s: missing shell input or kernel geometry mismatch", __func__);
-    exit(1);
+    return "missing shell input or kernel geometry mismatch";
   }
   if (!kernel->nn) {
-    tree_averages_ratio_batch_cov(na, nk, nangle, a, mode_log10k, pk,
-      corner, weight, log10s, shift, ratios, coeff_a, coeff_sum, average);
-    return;
+    return tree_averages_ratio_shells_cov(
+        na, nk, nangle, a, mode_log10k, pk, NULL, NULL,
+        corner, weight, log10s, shift, ratios, coeff_a, coeff_sum, average, __func__);
   }
   int ngroups = 0;
   tree_ratio_group_cov* groups = make_ratio_groups_cov(nk, &ngroups);
   if (!groups || ngroups < 1 || (size_t)na > SIZE_MAX/(size_t)ngroups
       || (size_t)na > SIZE_MAX/(size_t)kernel->nn/sizeof(double)) {
     free(groups);
-    log_fatal("%s: task or node count overflows", __func__);
-    exit(1);
+    return "task or node count overflows";
   }
   tree_ratio_shell_cov* shells = calloc((size_t)na, sizeof(*shells));
   int* valid = calloc((size_t)na, sizeof(int));
@@ -1528,8 +1529,7 @@ void tree_averages_ratio_kernel_batch_cov(
   double* f3 = malloc(2*(size_t)nk*sizeof(double));
   if (!shells || !valid || !powers || !f3) {
     free(groups); free(shells); free(valid); free(powers); free(f3);
-    log_fatal("%s: allocation failure", __func__);
-    exit(1);
+    return "allocation failure";
   }
   for (int sep=0; sep<nk; sep++) {
     f3[sep] = paired_f3_cov(1.0, ratios[sep]);
@@ -1603,10 +1603,7 @@ void tree_averages_ratio_kernel_batch_cov(
   }
   for (int shell=0; shell<na; shell++) free(shells[shell].cells);
   free(f3); free(powers); free(valid); free(shells); free(groups);
-  if (invalid) {
-    log_fatal("%s: invalid shell mode grid or power-table range", __func__);
-    exit(1);
-  }
+  return invalid ? "invalid shell mode grid or power-table range" : NULL;
 }
 
 

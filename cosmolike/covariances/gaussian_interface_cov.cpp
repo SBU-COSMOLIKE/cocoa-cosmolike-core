@@ -784,8 +784,8 @@ static cov_array gaussian_matrix_cpp(
   if (use_weights && (!realspace || nonlimber_lmax < 0
       || !std::isfinite(node_step) || node_step <= 0.0
       || ell_min > INT_MAX-nell+1)) {
-    critical("{}: invalid Gaussian weights controls", "gaussian_matrix_cpp");
-    exit(1);
+    throw py::value_error("Gaussian weights need a valid integer ell grid, "
+        "nonnegative cutoff and positive finite node_step");
   }
 
   // These four numeric arrays enter arithmetic directly. Reject NaN/Inf

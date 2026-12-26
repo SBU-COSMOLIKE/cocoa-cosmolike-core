@@ -739,12 +739,10 @@ static py::capsule covariance_tree_ratio_kernel_cpp(
   const arma::Col<double> weight = notebook_input_cov<arma::Col<double>>(raw_weight, 1);
   const arma::Mat<double> log10s = notebook_input_cov<arma::Mat<double>>(raw_log10s, 2);
   vector_cov(mode, "mode");
-  vector_cov(corner, "corner");
-  vector_cov(weight, "weight");
   matrix_cov(log10s, "log10s");
   if (sub < 1 || log10s.n_rows != mode.n_elem
       || log10s.n_cols != corner.n_elem || corner.n_elem != weight.n_elem) {
-    fail_interactive("covariance_tree_ratio_kernel: invalid dimensions");
+    throw py::value_error("tree ratio kernel: invalid dimensions or subdivision");
   }
   const int nk = checked_count_cov(mode.n_elem, "modes");
   const int nangle = checked_count_cov(corner.n_elem, "angles");
@@ -763,9 +761,11 @@ static py::capsule covariance_tree_ratio_kernel_cpp(
     a_rows[sep] = a.colptr(sep);
     sum_rows[sep] = sum.colptr(sep);
   }
+  const char* error;
   tree_ratio_kernel_cov* kernel = tree_ratio_kernel_create_cov(nk, nangle,
       sub, mode.memptr(), corner.memptr(), weight.memptr(),
-      log_rows.data(), ratios.memptr(), a_rows.data(), sum_rows.data());
+      log_rows.data(), ratios.memptr(), a_rows.data(), sum_rows.data(), &error);
+  if (!kernel) throw py::value_error(error);
   return py::capsule(kernel, tree_ratio_kernel_capsule_cov,
       [](void* owned) { tree_ratio_kernel_destroy_cov(
           static_cast<tree_ratio_kernel_cov*>(owned)); });
@@ -779,7 +779,7 @@ static py::array_t<double> covariance_tree_averages_ratio_kernel_batch_cpp(
     const py::object& raw_kernel)
 {
   if (!PyCapsule_IsValid(raw_kernel.ptr(), tree_ratio_kernel_capsule_cov)) {
-    fail_interactive("covariance_tree_averages_ratio_kernel_batch: invalid kernel");
+    throw py::value_error("tree ratio kernel batch: invalid kernel capsule");
   }
   const auto* kernel = static_cast<const tree_ratio_kernel_cov*>(
       PyCapsule_GetPointer(raw_kernel.ptr(), tree_ratio_kernel_capsule_cov));
@@ -789,17 +789,22 @@ static py::array_t<double> covariance_tree_averages_ratio_kernel_batch_cpp(
   const arma::Col<double> corner = notebook_input_cov<arma::Col<double>>(raw_corner, 1);
   const arma::Col<double> weight = notebook_input_cov<arma::Col<double>>(raw_weight, 1);
   const arma::Mat<double> log10s = notebook_input_cov<arma::Mat<double>>(raw_log10s, 2);
-  vector_cov(a, "a");
   matrix_cov(k, "k");
   matrix_cov(pk, "pk");
-  vector_cov(corner, "corner");
-  vector_cov(weight, "weight");
   matrix_cov(log10s, "log10s");
   if (a.n_elem < 1 || k.n_cols < 1 || k.n_rows != a.n_elem
       || pk.n_rows != k.n_rows || pk.n_cols != k.n_cols
       || log10s.n_rows != k.n_cols || log10s.n_cols != corner.n_elem
       || weight.n_elem != corner.n_elem) {
-    fail_interactive("covariance_tree_averages_ratio_kernel_batch: dimensions disagree");
+    throw py::value_error("tree ratio kernel batch: dimensions disagree");
+  }
+  if (!cosmology.lnPL || !std::isfinite(cosmology.coverH0)
+      || cosmology.coverH0 <= 0.0) {
+    throw py::value_error("tree ratio kernel batch: initialize linear power and cosmology");
+  }
+  if (!std::isfinite(shift) || !a.is_finite()
+      || arma::any(a <= 0.0) || arma::any(a < limits.a_min) || arma::any(a >= 1.0)) {
+    throw py::value_error("tree ratio kernel batch: need 0 < a < 1, a >= a_min and a finite shift");
   }
   const int na = checked_count_cov(a.n_elem, "shells");
   const int nk = checked_count_cov(k.n_cols, "modes");
@@ -844,10 +849,12 @@ static py::array_t<double> covariance_tree_averages_ratio_kernel_batch_cpp(
           values+((size_t)3*shell+role)*npair;
     }
   }
-  tree_averages_ratio_kernel_batch_cov(kernel, na, nk, nangle, a.memptr(),
+  const char* error = tree_averages_ratio_kernel_batch_cov(
+      kernel, na, nk, nangle, a.memptr(),
       mode_rows.data(), pk_rows.data(), corner.memptr(), weight.memptr(),
       log_rows.data(), shift, ratios.memptr(), a_rows.data(),
       sum_rows.data(), average_rows.data());
+  if (error) throw py::value_error(error);
   return output;
 }
 

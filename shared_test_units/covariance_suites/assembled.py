@@ -306,6 +306,21 @@ def check_assembled_survey_amplitudes(ci, tmp_path, lens_stretch=None):
         )
         if space == "real":
             np.testing.assert_allclose(actual["pair_area_sr2"], expected["pair_area_sr2"], rtol=1.e-8)
+            # Keep the exact-algebra comparison above and exercise both
+            # weights paths against the assembled direct covariance.
+            weighted = cov.realspace_covariance(
+                interface=ci, rows=rows, noise=noise,
+                settings=dict(settings, covariance_sums="weights", nonlimber_lmax=65),
+            )
+            np.testing.assert_array_equal(
+                weighted["ssc"].view(np.uint64), actual["ssc"].view(np.uint64),
+            )
+            diagonal = np.diag(actual["total"])
+            assert np.all(diagonal > 0)
+            scale = np.sqrt(np.outer(diagonal, diagonal))
+            for name in ("gaussian", "cng", "total"):
+                relative = np.max(np.abs(weighted[name] - actual[name])/scale)
+                assert relative < 1.e-5, (name, relative)
 
 
 def check_project_fourier_forecast_area_and_signal(ci, survey, expected_area_sr):

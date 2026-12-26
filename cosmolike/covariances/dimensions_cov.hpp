@@ -8,6 +8,8 @@
 #include <cstdlib>
 #include <limits>
 #include <span>
+#include <stdexcept>
+#include <string>
 #include <string_view>
 #include <vector>
 #include <spdlog/spdlog.h>
@@ -155,6 +157,10 @@ inline std::vector < double> ratio_mode_logs_cov(
   const std::size_t nk = modes.size();
   std::vector < double> mode_log10k(nk);
   for (std::size_t mode = 0; mode < nk; mode++) {
+    if (!std::isfinite(modes[mode]) || modes[mode] <= 0.0) {
+      throw std::invalid_argument(std::string(caller) +
+          ": physical wavenumbers must be finite and positive");
+    }
     mode_log10k[mode] = std::log10(modes[mode]);
   }
   // Check the actual repeated K,Q values and the logarithmic axis before
@@ -168,8 +174,8 @@ inline std::vector < double> ratio_mode_logs_cov(
     const double tolerance = 1.e-12*std::fabs(step)
                             +8.0*std::numeric_limits < double>::epsilon()*scale;
     if (!(interval > 0.0) || std::fabs(interval-step) > tolerance) {
-      fail_interactive("{}: K,Q modes must increase uniformly in log k",
-          caller);
+      throw std::invalid_argument(std::string(caller) +
+          ": K,Q modes must increase uniformly in log k");
     }
   }
 
@@ -183,17 +189,18 @@ inline void validate_ratio_modes_cov(
     const std::string_view caller)
 {
   if (modes.size() != ratios.size()) {
-    fail_interactive("{}: ratio and mode dimensions disagree", caller);
+    throw std::invalid_argument(std::string(caller) +
+        ": ratio and mode dimensions disagree");
   }
   for (std::size_t mode = 0; mode < modes.size(); mode++) {
     const double ratio = ratios[mode];
     const double expected = modes[mode]/modes[0];
-    if (!std::isfinite(expected) || !(ratio >= 1.0)
+    if (!(modes[mode] > 0.0) || !std::isfinite(expected) || !(ratio >= 1.0)
         || (mode == 0 && ratio != 1.0)
         || (mode > 0 && ratio <= ratios[mode-1])
         || std::fabs(ratio/expected-1.0) > 1.e-11) {
-      fail_interactive("{}: canonical ratios disagree with the uniform log "
-          "grid", caller);
+      throw std::invalid_argument(std::string(caller) +
+          ": canonical ratios disagree with the uniform log grid");
     }
   }
 }

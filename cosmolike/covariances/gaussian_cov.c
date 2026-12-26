@@ -1125,15 +1125,10 @@ int gaussian_weight_nodes_cov(
     return count;
   }
   const double intervals = log((double)ell_max/(double)start)/node_step;
-  if (!isfinite(intervals) || intervals > (double)INT_MAX-1.0
-      || intervals > 4.0*(double)nell) {
-    log_fatal("Gaussian weights node step makes an excessive node grid");
-    exit(1);
-  }
   // If the logarithmic grid would already request as many samples as
   // integer multipoles, keep every integer. Rounding a dense log grid
   // would duplicate the low end while still dropping high-end samples.
-  if (ceil(intervals) >= segment_count-1) {
+  if (!isfinite(intervals) || ceil(intervals) >= segment_count-1) {
     for (int x=start-ell_min; x<nell; x++) {
       offsets[count++] = x;
     }

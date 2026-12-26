@@ -814,8 +814,7 @@ static const tree_ratio_kernel_cov* tree_ratio_kernel_pointer_cov(
     const py::object& raw_kernel)
 {
   if (!PyCapsule_IsValid(raw_kernel.ptr(), tree_ratio_kernel_capsule_cov)) {
-    critical("covariance_tree_averages_ratio_kernel_batch: invalid kernel capsule");
-    exit(1);
+    throw py::value_error("tree ratio kernel batch: invalid kernel capsule");
   }
   return static_cast<const tree_ratio_kernel_cov*>(
       PyCapsule_GetPointer(raw_kernel.ptr(), tree_ratio_kernel_capsule_cov));
@@ -838,13 +837,11 @@ static py::capsule covariance_tree_ratio_kernel(
   storage_cov(weight, "weight");
   storage_cov(log10s, "log10s");
   vector_cov(mode, "mode");
-  vector_cov(corner, "corner");
-  vector_cov(weight, "weight");
   matrix_cov(log10s, "log10s");
-  if (sub < 1 || log10s.shape(0) != mode.size()
+  if (sub < 1 || corner.ndim() != 1 || weight.ndim() != 1
+      || log10s.shape(0) != mode.size()
       || log10s.shape(1) != corner.size() || corner.size() != weight.size()) {
-    critical("{}: inconsistent mode, angle or subdivision dimensions", caller);
-    exit(1);
+    throw py::value_error("tree ratio kernel: invalid mode, angle or subdivision");
   }
   const int nk = checked_count_cov(mode.size(), "modes");
   const int nangle = checked_count_cov(corner.size(), "angles");
@@ -855,9 +852,11 @@ static py::capsule covariance_tree_ratio_kernel(
   const std::vector<const double*> log_rows = input_rows_cov(log10s);
   const std::vector<const double*> a_rows = input_rows_cov(coeff_a);
   const std::vector<const double*> sum_rows = input_rows_cov(coeff_sum);
+  const char* error;
   tree_ratio_kernel_cov* kernel = tree_ratio_kernel_create_cov(nk, nangle,
       sub, mode.data(), corner.data(), weight.data(), log_rows.data(),
-      ratios.data(), a_rows.data(), sum_rows.data());
+      ratios.data(), a_rows.data(), sum_rows.data(), &error);
+  if (!kernel) throw py::value_error(error);
   return py::capsule(kernel, tree_ratio_kernel_capsule_cov,
       [](void* owned) { tree_ratio_kernel_destroy_cov(
           static_cast<tree_ratio_kernel_cov*>(owned)); });
@@ -889,28 +888,30 @@ static cov_array covariance_tree_averages_ratio_batch_impl(
   storage_cov(weight, "weight");
   storage_cov(log10s, "log10s");
 
-  vector_cov(a, "a");
   matrix_cov(k, "k");
   matrix_cov(pk, "pk");
-  vector_cov(corner, "corner");
-  vector_cov(weight, "weight");
   // The C kernel checks all logarithmic momentum entries once, so
   // only the rank and dimensions of that array need checking here.
-  if (k.shape(0) != a.size() || pk.shape(0) != k.shape(0)
+  if (a.ndim() != 1 || corner.ndim() != 1 || weight.ndim() != 1
+      || k.shape(0) != a.size() || pk.shape(0) != k.shape(0)
       || pk.shape(1) != k.shape(1) || 2 != log10s.ndim()
       || log10s.shape(0) != k.shape(1)
       || log10s.shape(1) != corner.size()
       || corner.size() != weight.size()) {
-    critical("{}: inconsistent shell, mode or angle dimensions", caller);
-    exit(1);
+    throw py::value_error("tree ratio batch: inconsistent shell, mode or angle dimensions");
   }
-  if (!std::isfinite(shift) || nullptr == cosmology.lnPL) {
-    critical("{}: initialize linear power and supply a finite shift", caller);
-    exit(1);
+  if (!std::isfinite(shift) || !cosmology.lnPL
+      || !std::isfinite(cosmology.coverH0) || cosmology.coverH0 <= 0.0) {
+    throw py::value_error("tree ratio batch: initialize linear power and "
+        "cosmology and supply a finite shift");
   }
   const int na = checked_count_cov(a.size(), "shells");
   const int nk = checked_count_cov(k.shape(1), "modes");
   const int nangle = checked_count_cov(corner.size(), "angles");
+  if (!kernel) {
+    const char* error = tree_angle_rule_error_cov(nangle, corner.data(), weight.data());
+    if (error) throw py::value_error(error);
+  }
   const int npair = checked_count_cov(
       std::uint64_t(nk)*(std::uint64_t(nk)+1)/2, "k pairs");
   if (std::uint64_t(na) > std::uint64_t(
@@ -930,15 +931,8 @@ static cov_array covariance_tree_averages_ratio_batch_impl(
     const double* modes = k.data(shell, 0);
     const std::span<const double> mode_prefix{
         modes, static_cast<std::size_t>(nk)};
-    if (scale < limits.a_min || scale >= 1.0) {
-      critical("{}: use a_min<=a<1 for every shell", caller);
-      exit(1);
-    }
-    for (int mode=0; mode<nk; mode++) {
-      if (!(modes[mode] > 0.0)) {
-        critical("{}: physical wavenumbers must be positive", caller);
-        exit(1);
-      }
+    if (!(scale > 0.0 && scale >= limits.a_min && scale < 1.0)) {
+      throw py::value_error("tree ratio batch: need 0 < a < 1 and a >= a_min for every shell");
     }
     mode_logs[shell] = ratio_mode_logs_cov(mode_prefix, caller);
     mode_rows[shell] = mode_logs[shell].data();
@@ -963,10 +957,12 @@ static cov_array covariance_tree_averages_ratio_batch_impl(
     }
   }
   if (kernel) {
-    tree_averages_ratio_kernel_batch_cov(kernel, na, nk, nangle, a.data(),
+    const char* error = tree_averages_ratio_kernel_batch_cov(
+        kernel, na, nk, nangle, a.data(),
         mode_rows.data(), pk_rows.data(), corner.data(), weight.data(),
         logs_rows.data(), shift, ratios.data(), a_rows.data(), sum_rows.data(),
         average_rows.data());
+    if (error) throw py::value_error(error);
   } else {
     tree_averages_ratio_batch_cov(na, nk, nangle, a.data(),
         mode_rows.data(), pk_rows.data(), corner.data(), weight.data(),

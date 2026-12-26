@@ -79,6 +79,12 @@ void tree_averages_ratio_pair_cov(
 
 // Both public paths check this geometry before sharing the SIMD kernel.
 // Validate only the common angular rule for compact shell-mode inputs.
+const char* tree_angle_rule_error_cov(
+    const int nangle,
+    const double* corner,
+    const double* weight
+  );
+
 void validate_tree_angle_rule_cov(
     const int nangle,
     const double* corner,

@@ -83,8 +83,8 @@ from .kernels import (
     _scale_source_legs, _covariance_sums,
 )
 from .survey import (
-    _matter_covariance_tables, _mirror_upper, _survey_gaussian, compress_operators,
-    has_oneloop_bias, observable_rows, project_connected,
+    _gaussian_cutoff, _matter_covariance_tables, _mirror_upper, _survey_gaussian,
+    compress_operators, has_oneloop_bias, observable_rows, project_connected,
 )
 
 
@@ -1539,8 +1539,7 @@ def compute_forecast(
     rsd = model['rsd']
     if 2 > settings['ell_max']:
         raise ValueError("ell_max must be at least 2")
-    if nonlimber and 2 > settings['nonlimber_lmax']:
-        raise ValueError("nonlimber_lmax must be at least 2")
+    cutoff = min(_gaussian_cutoff(settings, nonlimber), int(settings["ell_max"]))
     if has_oneloop_bias(settings):
         raise ValueError(
             "joint cluster covariance requires zero bias2 and bias_s2; "
@@ -1713,7 +1712,6 @@ def compute_forecast(
     correction = None
     if nonlimber:
         tick = time.perf_counter()
-        cutoff = min(int(settings['nonlimber_lmax']), int(settings['ell_max']))
         low = interface.covariance_cluster_nonlimber(
             a_edges=np.ascontiguousarray(settings['a_edges'], dtype=float),
             nquad=gaussian_order,
@@ -1815,8 +1813,7 @@ def compute_forecast(
         area_sr=resolved['area_sr'],
         pair_area_sr2=pair_area,
         use_weights=method == "weights",
-        nonlimber_lmax=min(int(settings.get("nonlimber_lmax", 1000)),
-                           int(settings["ell_max"])),
+        nonlimber_lmax=cutoff,
     )
     # Release the large all-pairs spectra before the halo-table stage; no
     # later stage reads them.

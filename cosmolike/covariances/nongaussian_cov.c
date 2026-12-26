@@ -1527,16 +1527,14 @@ void tree_averages_ratio_pair_cov(
 
 // Shared angular-rule validation for both explicit pair and compact
 // multi-shell inputs.
-void validate_tree_angle_rule_cov(
+const char* tree_angle_rule_error_cov(
     const int nangle,
     const double* corner,
-    const double* weight,
-    const char* caller
+    const double* weight
   )
 {
   if (nangle < 1 || !corner || !weight) {
-    log_fatal("%s needs positive angle count and valid rule", caller);
-    exit(1);
+    return "need positive angle count and valid rule";
   }
 
   // A planar angular average uses normalized dtheta/pi weights. Verify
@@ -1548,17 +1546,26 @@ void validate_tree_angle_rule_cov(
         || corner[node] > 2.0
         || !isfinite(weight[node])
         || weight[node] <= 0.0) {
-      log_fatal("%s: invalid angle or weight at node %d", caller, node);
-      exit(1);
+      return "need 0 < corner <= 2 and positive finite angular weights";
     }
     normalization += weight[node];
   }
 
   if (fabs(normalization-1.0) > 1.e-10) {
-    log_fatal("%s needs weights summing to 1, got %g", caller, normalization);
+    return "angular weights must sum to one";
+  }
+  return NULL;
+}
+
+void validate_tree_angle_rule_cov(
+    const int nangle, const double* corner, const double* weight,
+    const char* caller)
+{
+  const char* error = tree_angle_rule_error_cov(nangle, corner, weight);
+  if (error) {
+    log_fatal("%s: %s", caller, error);
     exit(1);
   }
-
 }
 
 // Validate the geometry once before either tree calculation starts.

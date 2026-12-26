@@ -136,6 +136,19 @@ def _check_ia_amplitudes(
         raise ValueError("NLA permits A1 only. A2 and B_TA require TATT")
 
 
+def _gaussian_cutoff(settings, nonlimber):
+    """Resolve the exact multipole cutoff for the Gaussian sum."""
+    cutoff = settings.get("nonlimber_lmax", None if nonlimber else 1000)
+    if cutoff is None and not nonlimber:
+        return 0
+    if (isinstance(cutoff, (bool, np.bool_))
+            or not isinstance(cutoff, (int, np.integer))):
+        raise ValueError("nonlimber_lmax must be an integer")
+    if nonlimber and cutoff < 2:
+        raise ValueError("gaussian.nonlimber needs nonlimber_lmax>=2")
+    return max(0, int(cutoff))
+
+
 def _survey_gaussian(
     settings,  # resolved survey forecast
     mass_order='halo_mass_nquad',  # quadrature key required by the assembler
@@ -197,12 +210,7 @@ def _survey_gaussian(
             "correct the Gaussian model",
         )
 
-    cutoff = settings.get("nonlimber_lmax")
-    if (model["nonlimber"]
-            and (isinstance(cutoff, (bool, np.bool_))
-                 or not isinstance(cutoff, (int, np.integer))
-                 or 2 > cutoff)):
-        raise ValueError("gaussian.nonlimber needs nonlimber_lmax>=2")
+    _gaussian_cutoff(settings, model["nonlimber"])
 
     rank = model.get("nonlimber_lowrank_rank", 0)
     if (isinstance(rank, (bool, np.bool_))
@@ -561,6 +569,20 @@ def _matter_covariance_tables(
     if (isinstance(settings["response_step"], (bool, np.bool_))
             or not np.isfinite(settings["response_step"]) or 0 >= settings["response_step"]):
         raise ValueError("response_step must be finite and positive")
+    method = _covariance_sums(settings.get("covariance_sums", "weights"))
+    ratio_reader = getattr(interface, "covariance_tree_averages_ratio", None)
+    if method == "weights":
+        build_kernel = getattr(interface, "covariance_tree_ratio_kernel", None)
+        ratio_batch_reader = getattr(
+            interface, "covariance_tree_averages_ratio_kernel_batch", None,
+        )
+        if not callable(build_kernel) or not callable(ratio_batch_reader):
+            raise ValueError(
+                "covariance_sums='weights' requires a compiled interface "
+                "with trispectrum weight kernel and batch support",
+            )
+    else:
+        ratio_batch_reader = getattr(interface, "covariance_tree_averages_ratio_batch", None)
     # Output tables, filled one radial shell (node) at a time below.
     nnode = geometry.shape[1]
     projected = np.empty((
@@ -595,15 +617,10 @@ def _matter_covariance_tables(
     # The common grid is uniform in ln(ell+1/2). The internal
     # wavenumber divided by K therefore depends on j-i and angle only.
     # The full-grid reader remains available to notebook interfaces.
-    ratio_reader = getattr(interface, "covariance_tree_averages_ratio", None)
-    # The production batch interface consumes compact mode axes. Older
-    # interfaces and the owning notebook backend retain the per-shell
-    # ratio or absolute-log paths.
-    ratio_batch_reader = getattr(interface, "covariance_tree_averages_ratio_batch", None)
     tree_options = {}
-    method = _covariance_sums(settings.get("covariance_sums", "weights"))
-    if ratio_reader is None:
+    if method == "direct" and ratio_reader is None:
         tree_average = interface.covariance_tree_averages_logk
+        ratio_batch_reader = None
         left, right = modes[first], modes[second]
         log_magnitude = 2*left[:, None]*right[:, None]*corner
         log_magnitude += (left[:, None]-right[:, None])**2
@@ -618,11 +635,10 @@ def _matter_covariance_tables(
         if method == "weights":
             # The same multipole ratios occur at every distance. Build the
             # angle weights once and reuse them in every shell batch.
-            tree_options["kernel"] = interface.covariance_tree_ratio_kernel(
+            tree_options["kernel"] = build_kernel(
                 mode=modes, corner=corner, weight=angle_weight,
                 log10s=log_magnitude, ratio_geometry=ratio_geometry,
             )
-            ratio_batch_reader = interface.covariance_tree_averages_ratio_kernel_batch
     # covariance_project(left, right, weight) returns left*diag(weight)*right^T;
     # unit weights reduce it to the plain contraction left*right^T.
     unit_weight = np.ones(len(coarse_ell))
@@ -692,7 +708,7 @@ def _matter_covariance_tables(
         # The relative geometry is shared by the batch, but the linear
         # spectrum and its redshift-interpolated table are distinct for
         # every shell. Preserve the original physical-k power reader.
-        if ratio_reader is not None and ratio_batch_reader is not None:
+        if ratio_batch_reader is not None:
             linear_batch = np.stack([
                 interface.covariance_power(a=a, k=k, linear=True)
                 for a, k in zip(scale_factor, wave)
@@ -1088,6 +1104,7 @@ def _survey_covariance(
 
     if 2 > ell_max:
         raise ValueError("ell_max must be at least 2")
+    cutoff = min(_gaussian_cutoff(settings, model["nonlimber"]), ell_max)
 
     # The assumed cap holds no pair wider than its diameter. Refuse such a
     # bin before any spectrum is computed. A supplied mask_cl or
@@ -1179,7 +1196,6 @@ def _survey_covariance(
         # The correction stays linear, so one-loop terms enter through
         # their Limber projection only. The keyword is passed only when
         # requested, as in limber_spectra.
-        cutoff = min(settings["nonlimber_lmax"], ell_max)
         selected = ell <= cutoff
         options = {}
         if oneloop:
@@ -1304,7 +1320,7 @@ def _survey_covariance(
             area_sr=settings["area_sr"],
             pair_area_sr2=pair_area,
             use_weights=method == "weights",
-            nonlimber_lmax=min(int(settings.get("nonlimber_lmax", 1000)), ell_max),
+            nonlimber_lmax=cutoff,
             b_spectra=(
                 None if b_signal is None else np.ascontiguousarray(b_signal)
             ),

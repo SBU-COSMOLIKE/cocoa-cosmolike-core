@@ -553,10 +553,22 @@ def build_halo(
                 reference[:, :, routed].view(np.uint64),
                 direct[:, :, routed].view(np.uint64),
             )
-            # The real lnPL table has kinks; report its squeezed-pair
-            # difference without imposing a smooth-spectrum error limit.
+            # The log-linear table has kinks, and cancellations amplify
+            # the relative AvgT error at large mode separations.
             difference = np.abs(reference-direct)
             scale = np.maximum(np.abs(direct), 1.e-30)
+            bispectrum_scale = np.maximum(
+                np.sqrt(np.abs(direct[:, 0]*direct[:, 2])), 1.e-30,
+            )
+            approximate = ~routed
+            nearby = approximate & ((j-i) < 32)
+            avg_p_error = np.max((difference[:, 0]/scale[:, 0])[:, approximate])
+            avg_b_error = np.max((difference[:, 1]/bispectrum_scale)[:, approximate])
+            avg_t_error = (difference[:, 2]/scale[:, 2])
+            assert avg_p_error < 1.e-5, avg_p_error
+            assert avg_b_error < 1.e-4, avg_b_error
+            assert np.max(avg_t_error[:, nearby]) < 2.e-4, np.max(avg_t_error[:, nearby])
+            assert np.max(avg_t_error[:, approximate]) < 5.e-2, np.max(avg_t_error[:, approximate])
             print("fixed tree real-lnPL max relative roles:",
                   np.max(difference/scale, axis=(0, 2)))
             for sub in (28, 112):
@@ -631,7 +643,6 @@ def build_halo(
                              if avg_p*avg_t > 0.0 else np.nan)
                 return np.array([avg_p, reduced_b, avg_t])
 
-            errors = {}
             # sep=2 probes the near diagonal; sep=127 reaches Q/K~40000.
             for first, sep in ((30, 2), (0, 127)):
                 K = mode[first]/1200.0
@@ -665,13 +676,49 @@ def build_halo(
                     self.assertTrue(np.all(np.isfinite(composite)))
                     composite_errors.append(np.abs(composite-exact_composite)
                                             /np.maximum(np.abs(exact_composite), 1.e-30))
-                errors[sep] = pair_errors
+                pair_errors = np.asarray(pair_errors)
+                composite_errors = np.asarray(composite_errors)
                 self.assertGreater(pair_errors[0], 1.e-13)
-                self.assertLess(pair_errors[1], pair_errors[0])
-                self.assertLess(pair_errors[2], pair_errors[1])
-                print(f"smooth AvgP/Bsqrt(PT)/AvgT relative errors sep={sep}:",
-                      np.array(composite_errors))
-            print("smooth six-basis max relative errors at SUB=28,56,112:", errors)
+                np.testing.assert_array_less(pair_errors[1:], pair_errors[:-1]/8)
+                # The finite refinements allow for changes in stencil phase
+                # and cancellation when the moments form AvgB and AvgT.
+                np.testing.assert_array_less(composite_errors[1:], composite_errors[:-1]/6)
+                # These caps are for the nominal SUB=56. The last
+                # separation is forced through interpolation in this
+                # analytic check and uses the direct sum in the C kernel.
+                limits = (5.e-9, 2.e-8, 3.e-8) if sep == 2 else (1.e-9, 1.5e-2, 3.e-2)
+                np.testing.assert_array_less(composite_errors[1], limits)
+
+        def test_fixed_tree_kernel_rejects_invalid_inputs(self):
+            from cosmolike_notebook_utils.covariance.survey import _tree_ratio_geometry
+
+            mode = np.array([2.0, 4.0, 8.0])
+            corner = np.array([0.25, 0.75, 1.75])
+            weight = np.array([0.25, 0.25, 0.5])
+            logs, geometry = _tree_ratio_geometry(mode-0.5, corner)
+            key = dict(corner=corner, weight=weight, log10s=logs, ratio_geometry=geometry)
+            for api in (self.ci.covariance, self.ci):
+                build = api.covariance_tree_ratio_kernel
+                evaluate = api.covariance_tree_averages_ratio_kernel_batch
+                with pytest.raises(ValueError, match="corner"):
+                    build(mode=mode, **dict(key, corner=2*corner))
+                with pytest.raises(ValueError, match="sum to one"):
+                    build(mode=mode, **dict(key, weight=2*weight))
+
+                nonuniform = np.array([2.0, 4.0, 9.0])
+                nonuniform_geometry = (nonuniform/nonuniform[0], *geometry[1:])
+                with pytest.raises(ValueError, match="uniform in log10"):
+                    build(mode=nonuniform, **dict(key, ratio_geometry=nonuniform_geometry))
+
+                kernel = build(mode=mode, **key)
+                batch = dict(
+                    key, k=mode[None, :].copy(), a=np.array([0.7]),
+                    pk=np.ones((1, mode.size)), shift=0.0, kernel=kernel,
+                )
+                with pytest.raises(ValueError, match="geometry mismatch"):
+                    evaluate(**dict(batch, weight=weight[::-1].copy()))
+                with pytest.raises(ValueError, match="a_min"):
+                    evaluate(**dict(batch, a=np.array([1.0])))
 
         def test_fixed_tree_kernel_detects_weight_perturbation(self):
             """A one-percent angular-weight error fails a strict reference check."""
@@ -2167,6 +2214,37 @@ def build_primitives(ci):
                 np.testing.assert_allclose(actual, expected,
                                            rtol=2.e-10, atol=1.e-12)
                 np.testing.assert_array_equal(actual, actual.T)
+
+        def test_gaussian_weights_short_grid_is_exact(self):
+            case = self.gaussian_weight_case(ell_max=50, nbin=1)
+            for api in (ci.covariance.covariance_gaussian_real, ci.covariance_gaussian_real):
+                expected = api(**case, use_weights=False)
+                for step in (0.015, 1.e-5, np.finfo(float).tiny/16):
+                    actual = api(**case, use_weights=True, nonlimber_lmax=0, node_step=step)
+                    np.testing.assert_array_equal(actual.view(np.uint64), expected.view(np.uint64))
+                with pytest.raises(ValueError, match="node_step"):
+                    api(**case, use_weights=True, node_step=0.0)
+
+        def test_gaussian_cutoff_and_weight_kernel_validation(self):
+            from types import SimpleNamespace
+
+            from cosmolike_notebook_utils.covariance.survey import (
+                _gaussian_cutoff, _matter_covariance_tables,
+            )
+
+            for cutoff in (None, -1):
+                settings = {"nonlimber_lmax": cutoff}
+                assert _gaussian_cutoff(settings, nonlimber=False) == 0
+                with pytest.raises(ValueError, match="nonlimber_lmax"):
+                    _gaussian_cutoff(settings, nonlimber=True)
+
+            settings = {"mnu": 0.0, "response_step": 0.005, "covariance_sums": "weights"}
+            for attributes in ({}, {"covariance_tree_ratio_kernel": object}):
+                with pytest.raises(ValueError, match="covariance_sums='weights' requires"):
+                    _matter_covariance_tables(
+                        interface=SimpleNamespace(**attributes), settings=settings,
+                        geometry=None, coarse_ell=None, transform=None, mask=None,
+                    )
 
         def test_gaussian_weights_respect_discontinuous_cutoff(self):
             """A step just above a correction cutoff must never be smoothed."""
