@@ -3290,6 +3290,10 @@ def _read_joint_in_child(project):
     native = inputs["info"]["likelihood"][inputs["likelihood"]]
     assert native["lmax_nonlimber"] == 321
     assert inputs["configuration"].startswith("tests/baseline_yamls/")
+    if project.name in ("lsst_y1", "roman_real", "roman_fourier", "roman_kl", "des_y3"):
+        expected = ("gg",) if project.name == "des_y3" else ("ss", "gs", "gg")
+        assert study.split_loader(native) == expected
+        assert joint.selected_split(native, active_probes=study.blocks) == expected
     if project.name in ("roman_fourier", "roman_kl", "desy1xplanck", "des_cluster"):
         assert study.adaptive_caps
         native["lmax_nonlimber"] = 400

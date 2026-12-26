@@ -1881,15 +1881,10 @@ def selected_split(native, active_probes=None):
 
 
 def _joint_detail_split(study, native):
-    """Include measured FKEM shear alongside the driver's other detail blocks."""
-    split = study.split if study.split_loader is None else study.split_loader(native)
-    other_blocks = tuple(block for block in split if block != "ss")
-    shear_flag = native.get("adopt_limber_ss", 1)
-    if "ss" in study.blocks and shear_flag not in (0, 1):
-        raise ValueError(f"adopt_limber_ss={shear_flag!r} must be 0 or 1")
-    if "ss" in study.blocks and shear_flag == 0:
-        return ("ss",) + other_blocks
-    return other_blocks
+    """Score each measured block whose projection depends on the common cap."""
+    if study.split_loader is None or study.split_loader is selected_split:
+        return selected_split(native, active_probes=study.blocks)
+    return study.split_loader(native)
 
 
 def read_shipped_values(
@@ -3665,6 +3660,12 @@ def summarize(
     for block in study.blocks:
         if block not in study.split:
             others.append(block)
+    invariant_text = ""
+    if others:
+        invariant_text = (
+            f" The other blocks ({', '.join(others)}) are unchanged "
+            "(checked at every point)."
+        )
     cross_parts = []
     for position in range(len(study.split)):
         for second in study.split[position + 1:]:
@@ -3691,8 +3692,7 @@ def summarize(
             f"covariance. In the detail rows full = {' + '.join(study.split)} + "
             "cross: the diagonal terms use the blocks of the full precision and "
             f"cross = {cross_text}. The detail pairs share the MCMC integration "
-            f"level and leave the other blocks ({', '.join(others)}) unchanged "
-            "(checked at every point). The integration level (the joint and "
+            f"level.{invariant_text} The integration level (the joint and "
             "level-only rows) changes the blocks "
             f"{', '.join(level_changed)} (found at the evaluated points)."),
         "producer": PRODUCER,
@@ -3707,7 +3707,7 @@ def summarize(
             "mpi_ranks": context["size"],
             "keys": (f"b1_cL / b2_cL: nonlimber_accuracyboost {boost:g} / "
                      f"{2.0 * boost:g} and cap L at the MCMC level ({mcmc_cap} with "
-                     "the MCMC early exits, higher caps with both exits off); "
+                     "the MCMC early exits, higher caps with all exits off); "
                      f"l{REFERENCE_LEVEL}_: integration level {REFERENCE_LEVEL}."),
             "projection_notes": list(study.notes),
             "detail_pairs_change_blocks": changed,

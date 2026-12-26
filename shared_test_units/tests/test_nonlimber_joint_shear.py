@@ -65,7 +65,7 @@ def test_detail_split_preserves_driver_policy_for_other_probes():
         joint._joint_detail_split(STUDY, dict(MCMC, adopt_limber_ss=2))
     selected = replace(STUDY, split_loader=joint.selected_split)
     limber_gs = dict(MCMC, adopt_limber_gs=1)
-    assert joint._joint_detail_split(STUDY, limber_gs) == ("ss", "gs", "gg")
+    assert joint._joint_detail_split(STUDY, limber_gs) == ("ss", "gg")
     assert joint._joint_detail_split(selected, limber_gs) == ("ss", "gg")
     assert joint._joint_detail_split(selected, dict(limber_gs, adopt_limber_ss=1)) == ("gg",)
     assert joint._joint_detail_split(replace(selected, blocks=("gs", "gg")), MCMC) == (

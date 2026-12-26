@@ -1046,6 +1046,13 @@ points of the N-random-models check, with the joint probe:
   error. It adds boundary points near the prior edge in $`\Omega_m`$,
   where the non-Limber projection is hardest; each project declares
   them in `tests/data_vector/nonlimber_joint_refinement.py`.
+  When cosmic shear uses FKEM (`adopt_limber_ss: 0`), a change of
+  `lmax_nonlimber` can move cosmic shear, but it does not have to; the
+  refinement scores that block, with its cross terms, in both cases. With
+  Limber shear, cosmic shear must stay
+  exactly unchanged. Two settings with the same shear controls (the FKEM
+  cap, the radial boost and, in real space, the shear tolerance) must give
+  the same cosmic shear.
 
 The settings scan walks its candidates in a fixed order: first by the
 number of early exits turned off (fewest first), then by
@@ -1110,9 +1117,15 @@ The cluster code gives the galaxy side of `cg` its linear bias $`b_1`$
 only and stops on a nonzero $`b_2`$, so the study refuses a case with
 `cg` with an error that names it.
 
-Both early exits are off, so the distance measures the engines and not
-where the early exits switch. Only clustering changes, and the distance
-uses the full survey precision.
+All three early exits are off (clustering, galaxy–galaxy lensing and
+cosmic shear: `nonlimber_tolerance_gg`, `nonlimber_tolerance_gs` and
+`nonlimber_tolerance_ss` are 0), so the distance measures the engines and
+not where a spectrum switches to Limber. The study computes cosmic shear with FKEM
+(`adopt_limber_ss: 0`), also for a project whose likelihoods use Limber
+shear. Two engines at one cap change only clustering: cosmic shear and
+galaxy–galaxy lensing stay exactly unchanged. Two caps can also change
+cosmic shear and galaxy–galaxy lensing. Every distance uses the full
+survey precision, and CMB blocks stay fixed.
 
 The study has its own broad and focused points in all sampled ΛCDM
 cosmology and nuisance parameters, the $`b_2`$ included. Its focused

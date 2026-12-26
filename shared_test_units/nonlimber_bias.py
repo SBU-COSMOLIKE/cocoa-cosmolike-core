@@ -171,9 +171,12 @@ RECEIPT_RECORDS = (
     "bias_comparison.npz",
 )
 BOUNDED_BIAS_METHOD = "prior_bounded_joint_fisher_sobol"
-# The early-exit tolerances of every study configuration: 0 turns both
-# early exits off, so a distance measures the engines and not the
-# multipole where a spectrum switches to Limber.
+# The early-exit tolerances of every study configuration. An early exit
+# stops the non-Limber calculation at the multipole where it agrees with
+# Limber within the tolerance. 0 turns all three early exits off (galaxy
+# clustering gg, galaxy-shear gs and cosmic shear ss), so a distance
+# measures the engines and not the multipole where a spectrum switches to
+# Limber.
 STUDY_TOLERANCES = {
     "nonlimber_tolerance_gg": 0.,
     "nonlimber_tolerance_gs": 0.,
@@ -593,12 +596,14 @@ def projection_distances(
     sizes,  # shear, galaxy-shear, clustering and optional CMB-lensing block lengths
     precision,  # shared masked inverse covariance of the full survey
     compare_caps=(),  # the other compared caps, each a suffix _cap<cap>
+    shear_invariant=False,  # require identical shear across caps for Limber shear
 ):
     """Score matched engine and cap pairs; verify every unaffected survey bin.
 
     Each distance uses the full survey precision. Changing the clustering engine
     leaves both shear and galaxy-shear fixed. Changing the shared non-Limber
-    cap can change shear, galaxy-shear and clustering. For each cap of
+    cap can change FKEM shear, galaxy-shear and clustering. Set
+    shear_invariant for Limber shear. For each cap of
     compare_caps the pairs are the three engine pairs at that cap, then
     each engine at that cap against the same engine at the study cap.
     """
@@ -619,7 +624,8 @@ def projection_distances(
     for compare_cap in compare_caps:
         suffix = f"_cap{compare_cap}"
         pairs.extend((a+suffix, b+suffix, clustering_offset) for a, b in engine_pairs)
-        pairs.extend((mode, mode+suffix, 0) for mode in COMPARE_MODES)
+        fixed = sizes[0] if shear_invariant else 0
+        pairs.extend((mode, mode+suffix, fixed) for mode in COMPARE_MODES)
     for a, b, unchanged in pairs:
         delta = full[a] - full[b]
         np.testing.assert_array_equal(delta[:, :unchanged], 0.)
@@ -2095,6 +2101,8 @@ class BiasStudy:
                         ci=ci,
                         point=point,
                     ))
+                # Empty ranks still contribute a two-dimensional array to gather.
+                rows = np.asarray(rows, dtype=np.float64).reshape(len(indices), len(precision))
                 np.savez_compressed(
                     output / f"{prefix}{label}_rank{rank}.npz",
                     point_indices=indices,
@@ -2111,7 +2119,7 @@ class BiasStudy:
                     ),
                 )
                 sizes = getattr(ci, self.sizes_getter)()
-                predictions[label] = np.array(rows)
+                predictions[label] = rows
         metric_hash = hashlib.sha256(precision.tobytes()).hexdigest()
         batch = (indices, predictions, metric_hash, point_hash)
         if comm is None:
@@ -2264,6 +2272,7 @@ class BiasStudy:
             sizes=sizes,
             precision=precision,
             compare_caps=compare_caps,
+            shear_invariant=info["likelihood"][self.likelihood]["adopt_limber_ss"] == 1,
         )
         np.savez_compressed(
             output / "bias_comparison.npz",

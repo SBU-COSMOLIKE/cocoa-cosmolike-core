@@ -47,6 +47,15 @@ def test_engine_pairs_require_exact_shear_and_galaxy_shear(suffix, block):
         bias.projection_distances(full, (1, 1, 1, 1, 1, 1), np.eye(6), compare_caps=(600,))
 
 
+def test_limber_shear_remains_invariant_across_caps():
+    full = _matched_cap_predictions()
+    with pytest.raises(AssertionError):
+        bias.projection_distances(
+            full, (1, 1, 1, 1, 1, 1), np.eye(6), compare_caps=(600,),
+            shear_invariant=True,
+        )
+
+
 def test_cross_cap_pairs_require_exact_cmb_lensing():
     full = _matched_cap_predictions()
     for mode in bias.COMPARE_MODES:
@@ -85,10 +94,25 @@ def test_mixed_cap_scores_include_shear_and_close(tmp_path, monkeypatch):
     monkeypatch.setattr(bias, "_check_bounded_points", lambda **_kwargs: None)
     monkeypatch.setattr(bias, "check_focused_groups", lambda **_kwargs: None)
 
-    bias.BiasStudy.compare_stage(
-        study, u=None, ci=SimpleNamespace(sizes=lambda: (1, 1, 1)),
-        output=tmp_path, comm=None, task="mixed", gs_cap=175,
+    # Rank 50 has no rows when 51 ranks share the 50-point bank. Its
+    # contribution must still concatenate with the populated ranks.
+    gathered = []
+    idle = SimpleNamespace(
+        rank=50, size=51, gather=lambda batch, root: gathered.append(batch),
     )
+    for comm in (idle, None):
+        bias.BiasStudy.compare_stage(
+            study, u=None, ci=SimpleNamespace(sizes=lambda: (1, 1, 1)),
+            output=tmp_path, comm=comm, task="mixed", gs_cap=175,
+        )
+    indices, predictions, *_ = gathered[0]
+    assert indices == []
+    assert predictions["svd16"].shape == (0, 3)
+    with np.load(tmp_path / "mixed_svd16_rank50.npz") as saved:
+        assert saved["predictions"].shape == (0, 3)
+    with np.load(tmp_path / "mixed_svd16_rank0.npz") as saved:
+        stacked = np.concatenate([saved["predictions"], predictions["svd16"]])
+        assert stacked.shape == (50, 3)
 
     with np.load(tmp_path / "mixed_caps.npz") as saved:
         assert saved["same_primary_gg"].item()
