@@ -3,6 +3,10 @@
 # Arguments: group (ordinary or w0wa), expected OpenMP threads, probe labels.
 # A group's preflight, timing and scores all depend on the thread count,
 # which is included in the reference and accuracy fingerprints.
+if [ "$#" -lt 3 ]; then
+  error "Expected a survey group, thread count and at least one probe"
+  return 1
+fi
 if ! step_done "thread_checks_${1:?}"; then
   return 0
 fi

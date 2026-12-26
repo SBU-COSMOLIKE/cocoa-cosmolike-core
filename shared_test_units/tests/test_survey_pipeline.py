@@ -1151,6 +1151,21 @@ def test_thread_receipt_rejects_missing_or_changed_candidates(tmp_path):
             os.environ["OMP_NUM_THREADS"] = previous
 
 
+def test_survey_threads_need_a_probe():
+    """An empty list would certify a run without reading any thread records."""
+    helper = Path(__file__).resolve().parents[1] / "verify_survey_threads.sh"
+    result = run_worker(
+        ["bash", "-c", """
+step_done() { return 1; }
+error() { echo "$1" >&2; }
+source "$1" ordinary 9
+""", "no-probes", str(helper)],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 1
+    assert "at least one probe" in result.stderr
+
+
 @pytest.mark.parametrize("group", ["ordinary", "w0wa"])
 @pytest.mark.parametrize("receipt,apply_state,reset", [
     ("fresh", None, False),
