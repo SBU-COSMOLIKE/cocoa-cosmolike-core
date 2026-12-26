@@ -618,7 +618,6 @@ int test_zoverlap(
     static uint64_t cache = 0; // tomo.random_ggl the map was built with
     if (N[0][0] < -1 || fdiff2(cache, tomo.random_ggl)) {
       // rebuild: admit every pair, then clear the listed ones
-      cache = tomo.random_ggl;
       for (int i=0; i<redshift.clustering_nbin; i++) {
         for (int j=0; j<redshift.shear_nbin; j++) {
           N[i][j] = 1;
@@ -633,6 +632,7 @@ int test_zoverlap(
           }
         }
       } 
+      cache = tomo.random_ggl;
     }
 
     return  N[ni][nj];
@@ -691,7 +691,6 @@ int ZL(int ni)
   static int N[MAX_SIZE_ARRAYS*MAX_SIZE_ARRAYS] = {-42};
   static uint64_t cache = 0; // tomo.random_ggl the map was built with
   if (N[0] < -1 || fdiff2(cache, tomo.random_ggl)) {
-    cache = tomo.random_ggl;
     int n = 0;
     for (int i=0; i<redshift.clustering_nbin; i++) {
       for (int j=0; j<redshift.shear_nbin; j++) {
@@ -701,6 +700,7 @@ int ZL(int ni)
         }
       }
     }
+    cache = tomo.random_ggl;
   }
   
   if (ni < 0 || ni > tomo.ggl_Npowerspectra - 1)
@@ -736,7 +736,6 @@ int ZS(int nj)
   static int N[MAX_SIZE_ARRAYS*MAX_SIZE_ARRAYS] = {-42};
   static uint64_t cache = 0; // tomo.random_ggl the map was built with
   if (N[0] < -1 || fdiff2(cache, tomo.random_ggl)) {
-    cache = tomo.random_ggl;
     int n = 0;
     for (int i = 0; i < redshift.clustering_nbin; i++) {
       for (int j = 0; j < redshift.shear_nbin; j++) {
@@ -746,6 +745,7 @@ int ZS(int nj)
         }
       }
     }
+    cache = tomo.random_ggl;
   }
 
   if (nj < 0 || nj > tomo.ggl_Npowerspectra - 1)
@@ -790,7 +790,6 @@ int N_ggl(
   static uint64_t cache = 0; // tomo.random_ggl the map was built with
   if (N[0][0] < -1 || fdiff2(cache, tomo.random_ggl)) {
     // rebuild: number the admitted pairs row by row; excluded pairs get -1
-    cache = tomo.random_ggl;
     int n = 0;
     for (int i=0; i<redshift.clustering_nbin; i++) {
       for (int j=0; j<redshift.shear_nbin; j++) {
@@ -803,6 +802,7 @@ int N_ggl(
         }
       }
     }
+    cache = tomo.random_ggl;
   }
 
   if (ni < 0 || ni > redshift.clustering_nbin - 1 || 
@@ -838,7 +838,6 @@ int Z1(int ni)
   if (N[0] < -1 ||
       nbin != redshift.shear_nbin)
   {
-    nbin = redshift.shear_nbin;
     int n = 0;
     for (int i=0; i < redshift.shear_nbin; i++) 
     {
@@ -848,6 +847,7 @@ int Z1(int ni)
         n++;
       }
     }
+    nbin = redshift.shear_nbin;
   }
   
   if (ni < 0 || ni > tomo.shear_Npowerspectra - 1)
@@ -882,7 +882,6 @@ int Z2(int nj)
   if (N[0] < -1 ||
       nbin != redshift.shear_nbin)
   {
-    nbin = redshift.shear_nbin;
     int n = 0;
     for (int i=0; i<redshift.shear_nbin; i++) 
     {
@@ -892,6 +891,7 @@ int Z2(int nj)
         n++;
       }
     }
+    nbin = redshift.shear_nbin;
   }
   
   if (nj < 0 || nj > tomo.shear_Npowerspectra - 1)
@@ -931,7 +931,6 @@ int N_shear(
   if (N[0][0] < -1 ||
       nbin != redshift.shear_nbin)
   {
-    nbin = redshift.shear_nbin;
     int n = 0;
     for (int i=0; i<redshift.shear_nbin; i++) 
     {
@@ -942,6 +941,7 @@ int N_shear(
         n++;
       }
     }
+    nbin = redshift.shear_nbin;
   }
 
   const int ntomo = redshift.shear_nbin;
@@ -982,7 +982,6 @@ int ZCL1(int ni)
   if (N[0] < -1 ||
       nbin != redshift.clustering_nbin)
   {
-    nbin = redshift.clustering_nbin;
     int n = 0;
     for (int i=0; i<redshift.clustering_nbin; i++) 
     {
@@ -992,6 +991,7 @@ int ZCL1(int ni)
         n++;
       }
     }
+    nbin = redshift.clustering_nbin;
   }
 
   if (ni < 0 || ni > tomo.clustering_Npowerspectra - 1)
@@ -1027,7 +1027,6 @@ int ZCL2(int nj)
   if (N[0] < -1 ||
       nbin != redshift.clustering_nbin)
   {
-    nbin = redshift.clustering_nbin;
     int n = 0;
     for (int i=0; i<redshift.clustering_nbin; i++) 
     {
@@ -1037,6 +1036,7 @@ int ZCL2(int nj)
         n++;
       }
     }
+    nbin = redshift.clustering_nbin;
   }
 
   if (nj < 0 || nj > tomo.clustering_Npowerspectra - 1)
@@ -1075,7 +1075,6 @@ int N_CL(
   if (N[0][0] < -1 ||
       nbin != redshift.clustering_nbin)
   {
-    nbin = redshift.clustering_nbin;
     int n = 0;
     for (int i=0; i<redshift.clustering_nbin; i++) 
     {
@@ -1086,6 +1085,7 @@ int N_CL(
         n++;
       }
     }
+    nbin = redshift.clustering_nbin;
   }
 
   const int ntomo = redshift.clustering_nbin;
