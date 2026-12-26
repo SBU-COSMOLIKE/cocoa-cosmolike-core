@@ -1195,7 +1195,6 @@ void limber_cluster_cov(
     log_fatal("limber_cluster_cov pair count exceeds int range");
     exit(1);
   }
-  const int ncross = (int) cross_count;
   const int npair = (int) pair_count;
   int** pairs = (int**) malloc2d_int(2, npair);
   double** weighted = (double**) malloc2d(ncluster+1, nnode);

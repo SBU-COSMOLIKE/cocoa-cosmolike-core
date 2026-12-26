@@ -124,6 +124,7 @@ static inline int piecewise_index(
   int n_total // total coordinate count
 )
 {
+  (void) len;
   // Pick the segment: q is in segment s if q is in [xmin[s], xmin[s+1]).
   // Linear scan is fine for nseg <= ~10 (branch-predicted, all in L1).
   int s = 0;

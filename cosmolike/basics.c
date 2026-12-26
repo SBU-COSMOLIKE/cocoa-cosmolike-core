@@ -1208,6 +1208,7 @@ double interpol1d(
     const double x          // query point at which to interpolate
   )
 {
+  (void) b;
   if (NULL == f || n <= 0 || !isfinite(dx) || !(dx > 0.0)) {
     log_fatal("interpol1d: expected data and a positive grid spacing");
     exit(EXIT_FAILURE);

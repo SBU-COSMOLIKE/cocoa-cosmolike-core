@@ -442,7 +442,7 @@ py::dict covariance_cluster_nonlimber_cpp(
   // radial_inputs_cov places nquad nodes in each panel, and that node
   // count must fit an int; nquad > 0 guards the division. Then only the
   // supported Gauss-Legendre sizes are accepted.
-  if (nquad > 0 && a_edges.n_elem-1 > INT_MAX/nquad) {
+  if (nquad > 0 && a_edges.n_elem-1 > static_cast<arma::uword>(INT_MAX/nquad)) {
     fail_interactive("{}: radial node count exceeds int range",
         "radial_inputs_cov");
   }
@@ -675,7 +675,7 @@ py::dict covariance_cluster_moments_cpp(
         j01(state, bin, mode) = single_c[0][row][mode];
         j11(state, bin, mode) = single_c[1][row][mode];
       }
-      for (arma::uword pair=0; pair<npair; pair++) {
+      for (int pair=0; pair<npair; pair++) {
         j02(state, bin, pair) = pair_c[0][row][pair];
         j03_kkq(state, bin, pair) = pair_c[1][row][pair];
         j03_kqq(state, bin, pair) = pair_c[2][row][pair];

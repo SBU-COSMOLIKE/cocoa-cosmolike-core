@@ -259,8 +259,6 @@ int J_table_checked(
   }
   int row = 0;
   for (int i = 0; i < Nterms; i++) {
-    const int alpha = terms[i][0];
-    const int beta  = terms[i][1];
     const int l1    = terms[i][2];
     const int l2    = terms[i][3];
     const int l     = terms[i][4];

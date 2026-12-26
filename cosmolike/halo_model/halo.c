@@ -1106,6 +1106,7 @@ double u_nfw_c(
     const double a  // scale factor (unused: r_Delta and k are comoving)
   )
 {
+  (void) a;
   nfw_table();
 
   // r_Delta = (3M/(4 pi Delta rho_m))^(1/3),  x = k r_s = k r_Delta/c

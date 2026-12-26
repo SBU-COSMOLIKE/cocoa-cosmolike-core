@@ -2681,6 +2681,9 @@ static inline double int_for_C_ss_tomo_limber_tatt_BB_core(
     const double mix   // g4 * P_mix_BB(k) (FPTIA_MIX_DBB)
   )
 {
+  (void) PK;
+  (void) WK1;
+  (void) WK2;
   const double ans = WS1*WS2*(C11*C12*bta1*bta2*ta
                        - 5.*(C11*bta1*C22+C12*bta2*C21)*mix
                        + 25.*C21*C22*tt);

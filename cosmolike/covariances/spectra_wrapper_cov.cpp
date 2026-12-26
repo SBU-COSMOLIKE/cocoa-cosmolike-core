@@ -193,7 +193,7 @@ py::dict covariance_limber_spectra_cpp(
   // the division. Then only the supported Gauss-Legendre sizes are
   // accepted (GSL stores the rules through 1024 nodes and generates
   // 2048-8192 when the descriptor is allocated).
-  if (nquad > 0 && a_edges.n_elem-1 > INT_MAX/nquad) {
+  if (nquad > 0 && a_edges.n_elem-1 > static_cast<arma::uword>(INT_MAX/nquad)) {
     fail_interactive("{}: radial node count exceeds int range",
         "radial_inputs_cov");
   }

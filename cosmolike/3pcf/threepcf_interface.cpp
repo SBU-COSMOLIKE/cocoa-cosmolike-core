@@ -284,10 +284,10 @@ static void set_threads_3pcf(
     const int nthreads // positive requested OpenMP team size
   )
 {
-  static constexpr std::string_view fname = "set_threads_3pcf";
 #ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
   standalone::request_threads(nthreads);
 #else
+  static constexpr std::string_view fname = "set_threads_3pcf";
   if (!(0 < nthreads)) {
     fail_interactive("{}: 3pcf interface: nthreads must be positive", fname);
   }
@@ -2602,7 +2602,6 @@ static py::array_t<double> nla_power_rows_3pcf(
   const py::dict& ia // NLA parameters; nonlinear IA requires CFASTPT
 )
 {
-  static constexpr std::string_view fname = "nla_power_rows_3pcf";
   // The isolated route covers NLA alone; refuse every other IA term.
   const physics_ia_3pcf parameters = parameters_physics(ia);
   if (0.0 != parameters.a2 || 0.0 != parameters.bta
@@ -2629,6 +2628,7 @@ static py::array_t<double> nla_power_rows_3pcf(
       {bins.data(), static_cast<size_t>(bins.size())}, parameters);
   const physics_model_3pcf* physical = owner.get();
 #else
+  static constexpr std::string_view fname = "nla_power_rows_3pcf";
   const physics_model_3pcf* physical = borrow_physics_model_3pcf(model);
   if (const char* error = physics_los_domain_error_3pcf(physical, 1,
           nell, nodes.data(), 0, 1, parameters.feedback_amplitude)) {

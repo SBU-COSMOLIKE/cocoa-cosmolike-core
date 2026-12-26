@@ -775,12 +775,13 @@ void bind_nuisance(py::module_& target)
 // ---------------------------------------------------------------------------
 arma::vec spectra(
     py::handle input,  // FAST-PT table from Python
-    int rows,          // table rows: 12 for IA, 8 for galaxy bias
+    arma::uword rows,  // table rows: 12 for IA, 8 for galaxy bias
     int n)             // number of k nodes per row
 {
   if (2 == real_numeric_array(input, "PS").ndim()) {
     arma::mat a = owned_matrix(input, "PS");
-    require(a.n_rows == rows && a.n_cols == n, "Incorrect FAST-PT matrix shape");
+    require(n >= 0 && a.n_rows == rows && a.n_cols == static_cast<arma::uword>(n),
+            "Incorrect FAST-PT matrix shape");
     return arma::vectorise(a.t());
   }
   return owned_column(input, "PS");

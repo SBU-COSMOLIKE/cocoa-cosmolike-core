@@ -1042,7 +1042,6 @@ void J_abl(
  
   // Cached padded size and derived constants
   static long    s_abl_N = 0;
-  static long    s_abl_halfN = 0;
   static long    s_abl_Ntotal = 0;     // next_fft_size(2*N+1), convolution FFT size
   static double  s_abl_inv_N = 0.;     // 1/N, forward FFT normalization
   static double  s_abl_inv_Ntotal = 0.; // 1/Ntotal, convolution IFFT normalization
@@ -1191,7 +1190,6 @@ void J_abl(
     // Store constants
     // -----------------------------------------------------------------------
     s_abl_N = N;
-    s_abl_halfN = halfN;
 
     // s_abl_Ntotal: size of the c2c FFT used in the convolution step.
     // The convolution of two arrays of length N+1 produces output of length
