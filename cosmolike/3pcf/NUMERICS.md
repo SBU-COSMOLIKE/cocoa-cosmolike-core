@@ -4,6 +4,7 @@
 2. [Uniform coordinates and interpolation](#interpolation)
 3. [Integration rules are a separate choice](#integration)
 4. [Reuse, ownership and changing inputs](#reuse)
+   1. [The fixed aperture table](#aperture-table)
 5. [OpenMP and SIMD](#parallel)
 6. [What a numerical comparison establishes](#validation)
 
@@ -38,6 +39,7 @@ the repeated calculation reads them.
 |---|---|---|
 | Matter power and background | Uniform log-k and piecewise-uniform redshift inputs | Direct-index linear reads within each segment |
 | Supplied matter bispectrum | The provider's $`\ln B`$ table `[nz, nk, nu, nv]` on uniform axes | Dense uniform table, `boost` dense intervals per input interval, read by linear interpolation |
+| Direct-fit matter bispectrum (`baseline_mode: fit`) | The provider's one-dimensional BiHalofit curves on uniform axes | No $`\ln B`$ table: the fit is evaluated at each requested triangle, and its curves are read by linear interpolation |
 | Paired baryonic responses | The provider's $`\ln R_P`$ `[nz, nk]` and $`\ln R_B`$ `[nz, nk, nu, nv]` tables on uniform axes | Dense uniform tables, `boost` dense intervals per input interval, read by linear interpolation |
 | Projected bispectrum | Fixed Fourier-triangle charts and radial nodes | Dense triangle-coordinate tables |
 | Angular Legendre coefficients | Fixed angular projection of the prepared bispectrum | Uniform log-scale and angular-coordinate cells |
@@ -324,8 +326,9 @@ contents.
 |---|---|
 | Physical model | All physical arrays, cosmological scalars, source kernels and preparation controls |
 | Projection tables | Physical model, ordered source labels, all IA/baryon coefficients, triangle ranges and resolution controls |
-| Transform plan | Fourier and angular coordinates, requested bins, angular orders, FFT bias/padding/window, projection convention and worker capacity |
+| Transform plan | Fourier and angular coordinates, requested bins, angular orders, FFT bias/padding/window, projection convention, aperture method and worker capacity |
 | Multipole query map inside the plan | Exact requested Fourier nodes, complete projected-grid axes, their dimensions, the Legendre cutoff and reader convention |
+| Fixed aperture table inside the plan (`aperture_method: table`) | The query map above, the filter count, the exact filter weights and the pixel window on the transform legs ([the fixed aperture table](#aperture-table)) |
 | Aperture weights | Side/angle bins, widths, three ordered filter radii and the shear convention |
 | Project mean | Immutable model, exact IA values and owned observable geometry; shear calibration applies afterward |
 
@@ -363,8 +366,10 @@ those new values. The geometric map keeps neither the normalized residual
 nor its positive scale as a physical-value cache.
 
 `TransformPlan.aperture_from_grid` performs this read and the aperture
-calculation in C. Its notebook counterpart copies the caller's weights
-through Armadillo and returns the same one-dimensional filter vector.
+calculation in C; with `aperture_method: table` the read is folded into
+[the fixed aperture table](#aperture-table). Its notebook counterpart
+copies the caller's weights through Armadillo and returns the same
+one-dimensional filter vector.
 The two-step `grid.multipoles` followed by `aperture_from_multipoles` remains
 available when the multipoles themselves are needed. The plan owns its
 temporary buffer; editing a returned vector cannot modify a later result.
@@ -400,6 +405,46 @@ the field pair: finite-window products can have a different rounding
 order. It refills all contraction values at the next halo and releases
 them when the covariance call returns. The six additional finite-window
 terms remain separate from these nine contractions.
+
+### The fixed aperture table <a name="aperture-table"></a>
+
+With `aperture_method: table`, the default, a transform plan keeps one
+more prepared object: the aperture weights mapped back onto the
+projected grid. The `fft` method skips it and keeps the per-triplet
+route.
+
+For fixed weights $`w`$, an aperture moment is the weighted sum
+$`M=w\cdot(A\,b)`$:
+
+- $`b`$ holds the stored multipoles $`b_L`$ of one projected grid;
+- $`A`$ is the fixed linear chain of the FFT route: interpolation onto
+  the Fourier grid, angular coupling, the 2D-FFTLog transform and the
+  rotation to natural components.
+
+The same number is $`M=(A^{\mathsf T}w)\cdot b`$, where
+$`A^{\mathsf T}`$ is the transpose of $`A`$. For example, with
+$`A=\begin{pmatrix}1&2\\0&1\end{pmatrix}`$, $`w=(1,1)`$ and $`b=(3,4)`$,
+the FFT order gives $`A\,b=(11,4)`$ and $`M=15`$. The table order gives
+$`A^{\mathsf T}w=(1,3)`$ and $`M=3+12=15`$.
+
+The plan forms $`A^{\mathsf T}w`$ once for each filter. It applies the
+transpose of every step of the chain, from the filter back to the grid,
+and stores the result as `[plane, L, ELL, PSI, filter]`. All three
+planes are stored, so one table serves a one-plane NLA grid and a
+three-plane TATT grid. Each projected grid then needs one dot product
+per filter. SIMD lanes hold four neighboring filters, and OpenMP gives each
+worker whole grids of a batch.
+
+The table's key is the query map, the filter count, the exact filter
+weights and the evaluated pixel window on the transform legs. A change
+of any of them rebuilds the table. A new cosmology, source triplet or
+IA amplitude does not, because the table holds none of them. A batch
+whose grids differ in geometry or pixel window is split at those
+boundaries.
+
+The two orders round differently, so table and FFT moments agree to
+rounding, not bit for bit. The table needs ordered legs and a grid with
+prepared multipoles; any other plan or grid takes the FFT route.
 
 ## OpenMP and SIMD <a name="parallel"></a>
 

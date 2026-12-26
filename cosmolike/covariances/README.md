@@ -936,6 +936,28 @@ existing nodes. Redshift samples and the physical
 k range stay fixed. This preparation reduces numerical interpolation error;
 it does not change the halo model or add information to the CAMB input.
 
+The survey assembly needs these angle averages at every radial shell.
+Its multipole grid is uniform in $`\ln(\ell+1/2)`$, so the wavenumber
+ratios and the angle rule are the same at every distance. The
+`covariance_sums` key of `covariance_accuracy` chooses how the angle sum
+is done:
+
+- `weights` (default): for each wavenumber pair, build once the angle
+  sums of the quadrature weights, the mode-coupling factors and the
+  cubic interpolation weights of the linear power
+  (`tree_ratio_kernel_create_cov` in `spectra_cov.c`), and reuse them in
+  every shell. Each shell then reads the linear power on a uniform grid
+  in $`\log_{10}k`$, with nodes at most 1.5e-3 apart.
+- `direct`: sum the angle nodes for every pair in every shell. This is
+  the reference calculation.
+
+Two kinds of pairs keep the direct sum under `weights`:
+
+- squeezed pairs, whose internal wavenumber moves by less than four grid
+  steps over the whole angle range;
+- pairs whose interpolation stencil would need at least as many power
+  samples as the angle rule has nodes.
+
 ## Combining halo contributions: `nongaussian_cov.c`
 
 Four density factors can belong to one, two, three or four halos.
@@ -1363,6 +1385,34 @@ The independent `accuracy_boost`
 refines interpolation tables and multipole cutoffs, leaving these rule
 orders unchanged. Level zero must be checked against higher levels for
 the project's full covariance.
+
+The real-space Gaussian matrix sums its harmonic covariance over every
+integer multipole from 2 to $`\ell_{\max}`$. The `covariance_sums` key
+of `covariance_accuracy` chooses how:
+
+- `weights` (default): `gaussian_matrix_weights_cov` keeps every
+  multipole through the resolved non-Limber cutoff `nonlimber_lmax`
+  (base cutoff times `accuracy_boost`). Above it, the Gaussian numerator,
+  a sum of products of two spectra, is formed only at nodes spaced
+  uniformly in $`\ln\ell`$, with a step of 0.015
+  (`GAUSSIAN_WEIGHT_STEP_DEFAULT_COV`) rounded to integer multipoles.
+  Four-point Lagrange interpolation in $`\ln\ell`$ fills the multipoles
+  between nodes. The code folds its weights into the operator products
+  once, so each matrix entry becomes a sum over the nodes.
+- `direct`: `gaussian_matrix_cov` sums every integer multipole. This is
+  the reference calculation.
+
+The operators oscillate in $`\ell`$, so both modes keep them at every
+integer multipole; only the slowly varying numerator is interpolated.
+Both modes add the pure pair noise exactly. When the node grid would not
+be sparser than the integer multipoles, `weights` falls back to the
+direct sum. The Gaussian matrix of Fourier bandpowers always uses the
+direct sum.
+
+The same key also selects the cNG angle sum in both spaces ([the
+connected four-point function](#connected)). The shared covariance
+accuracy tests compare the two modes with an `mcmc_direct` trial, which
+differs from the MCMC profile only by `covariance_sums: direct`.
 
 # Units, numerical structure and remaining scope <a name="numerics"></a>
 

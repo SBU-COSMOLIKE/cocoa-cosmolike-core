@@ -565,6 +565,18 @@ Its guide documents the array conventions, the one `accuracy_boost`
 setting and the independent `integration_accuracy` ladder, and the
 eigenvalue diagnostics.
 
+`covariance_accuracy` also takes `covariance_sums`, which chooses how two
+sums are evaluated; it changes no physical input:
+
+- `weights` (default): the real-space Gaussian sum over multipoles and
+  the cNG angle average reuse weights prepared once.
+- `direct`: the Gaussian sum visits every integer multipole, and the
+  angle average every angle node of each pair. This is the reference
+  calculation.
+
+The [covariance physics guide](../cosmolike/covariances/README.md#operators)
+explains both sums.
+
 Covariance generation is part of the default build. Exporting
 `IGNORE_COSMOLIKE_<PROJECT>_COVARIANCE` omits it, as the
 [covariance physics guide](../cosmolike/covariances/README.md#notebooks)

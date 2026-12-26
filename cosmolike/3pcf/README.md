@@ -23,7 +23,8 @@
     3. [Shared smoothing controls](#shared-smoothing)
 13. [Paired baryonic responses](#paired-feedback)
 14. [A supplied matter bispectrum](#supplied-bispectrum)
-    1. [Matter fraction and expansion history](#matter-fraction-and-expansion-history)
+    1. [The direct-fit baseline](#direct-fit-baseline)
+    2. [Matter fraction and expansion history](#matter-fraction-and-expansion-history)
 15. [Acknowledgements](#credits)
 
 ## What can be calculated? <a name="scope"></a>
@@ -126,9 +127,13 @@ must close into a triangle. Their lengths $`k_1,k_2,k_3`$ therefore obey
 the triangle inequalities. A larger $`k`$ means a smaller spatial scale.
 
 The theory provider always supplies the full matter bispectrum through
-a [required table](#supplied-bispectrum). The shared
+a [required baseline](#supplied-bispectrum). The shared
 [`bihalofit` theory block](../../theory/bihalofit/README.md) implements
-BiHalofit; the C projection library does not contain a second matter fit.
+BiHalofit. By default it sends a table of $`\ln B`$. With
+`baseline_mode: fit` it sends the fit's one-dimensional curves instead,
+and C evaluates the fit with the same kernel that builds the table
+([the direct-fit baseline](#direct-fit-baseline)). The C projection
+library contains no other matter fit.
 
 A separate tree-level result supplies the lowest-order gravitational
 perturbation-theory reference. Both the fit and the tree-level result are
@@ -929,7 +934,8 @@ choice from precision-matrix expansion.
 |---|---|
 | [physics_3pcf.c](physics_3pcf.c), [header](physics_3pcf.h) | Owned physical tables, the required supplied matter bispectrum, TATT/velocity shear, projection and full-filter aperture mean; also the not-a-knot coefficients and interval search for explicit upstream comparisons, while production uses the shared uniform-grid solver |
 | [physics_grid_3pcf.c](physics_grid_3pcf.c), [header](physics_grid_3pcf.h) | Shared source-triplet preparation, uniform triangle/multipole tables and SIMD linear reads; also the baryonic response ratios (Section 13) and the supplied absolute bispectrum (Section 14), each in its own table, which reuse the same uniform preparation and reads |
-| [transform_3pcf.c](transform_3pcf.c), [header](transform_3pcf.h) | Two-Bessel 2D-FFTLog transforms, angular coupling and natural-component reconstruction |
+| [bihalofit_3pcf.c](bihalofit_3pcf.c), [header](bihalofit_3pcf.h) | Direct evaluation of the BiHalofit fit for the optional direct-fit baseline (Section 14), with the fit kernel of `theory/bihalofit/bihalofit_kernel.h` that the table builder also uses |
+| [transform_3pcf.c](transform_3pcf.c), [header](transform_3pcf.h) | Two-Bessel 2D-FFTLog transforms, angular coupling and natural-component reconstruction; also the fixed aperture table of `aperture_method: table` |
 | [threepcf.c](threepcf.c), [header](threepcf.h) | Bridge between the ordinary core's global structs and the three-point physics model: reads the installed cosmology, sources and IA amplitudes, adapts units and layout, and assembles the model input; also the finite aperture geometry, contractions and the bin-averaged xi mean |
 | [covariance_3pcf.c](covariance_3pcf.c), [header](covariance_3pcf.h) | Filtered pairs, Gaussian map contractions and response matrices; halo preparation and the physical joint covariance, including actual xi-bin spin weights |
 | [threepcf_interface.cpp](threepcf_interface.cpp), [header](threepcf_interface.hpp) | Creates the `production` and `notebook` pybind submodules and registers the aperture and covariance contraction functions in both; the notebook entries copy inputs and delegate to the wrapper |
@@ -1012,7 +1018,8 @@ Table 5 gives reading paths through the sources for common tasks.
 intrinsic galaxy shapes before integrating along the line of sight. It
 contains neither the BiHalofit matter fit nor a local variance
 calculation; it keeps only the optional BiHalofit baryon-response ratio,
-which multiplies the supplied table. It uses the shared
+which multiplies the supplied baseline. The optional direct fit lives in
+`bihalofit_3pcf.c` (Table 4). It uses the shared
 natural-cubic solver, piecewise-uniform indexing, allocation and quadrature
 from `basics.c`; scalar linear interpolation uses `LERP` from `basics.h`.
 
@@ -1056,6 +1063,35 @@ current physical model in bounded batches and evaluates the requested rows.
 The projection grids are freed before the call returns. The plan keeps only
 the last total moments without shear calibration, and reuses them while the
 model object and the alignment and feedback parameters stay the same.
+
+`aperture_method` chooses how `aperture_vector` turns the total of each
+prepared grid into aperture moments. It is a keyword of `TransformPlan`
+and `TransformPlan.for_aperture`, and a key of the `transform_options`
+of `for_aperture`, which overrides the keyword. Any value other than
+`table` or `fft` raises `ValueError`.
+
+- `table` (default): for fixed weights and grid axes, each aperture moment
+  is a linear function of the grid's multipoles $`b_L`$. The plan builds
+  a table once, with one column per radius triplet. Each projected grid
+  then needs one dot product per radius triplet
+  ([the numerical guide](NUMERICS.md#aperture-table) shows how).
+- `fft`: for each source triplet, interpolate $`b_L`$ onto the Fourier
+  grid, run the 2D-FFTLog transform to the four natural components and
+  contract them with the weights. This is the reference route.
+
+Both routes apply the same linear operations in a different order, so
+they agree to rounding, not bit for bit. The FFT route also serves every
+case the table does not cover: unordered-leg plans
+(`ordered_legs: false`), the direct reference projection, and the
+`component` choices 1 (NLA baseline) and 2 (IA residual). For
+comparisons, a prepared table-mode plan offers `aperture_vector_pair`,
+which returns both results from the same projected grids.
+
+`aperture_method` is independent of the `baseline_mode` of the theory
+block. `baseline_mode` decides how the matter bispectrum $`B`$ is
+computed before the line-of-sight projection
+([Section 14](#direct-fit-baseline)); `aperture_method` decides how the
+projected multipoles become aperture moments after it.
 
 The optional `aperture_components` method separates gravity, linear
 alignment, density weighting, tidal torque and velocity shear across the
@@ -1104,6 +1140,7 @@ the array shapes.
 | Covariance mean | `[nrow]` | Observable row |
 | Covariance terms | `[6, nrow, nrow]` | Covariance family in the order of Table 3, then two observable rows |
 | Supplied $`\ln B`$ table | `[nz, nk, nu, nv]` | Redshift, $`\ln k`$, $`\ln u`$ and $`v`$ of the sorted triangle (Section 14) |
+| Direct-fit curves | `[nfit]`, `[ngrowth]`, `[nlinear]` | Fit redshift, growth redshift and $`\ln k`$ node (Section 14) |
 | Power response $`\ln R_P`$ | `[nz, nk]` | Redshift and $`\ln k`$ (Section 13) |
 | Bispectrum response $`\ln R_B`$ | `[nz, nk, nu, nv]` | Redshift, $`\ln k`$, $`\ln u`$ and $`v`$ (Section 13) |
 | Pixel window | `[nwindow]` | Integer multipole from zero |
@@ -1318,7 +1355,8 @@ still needs it. Table 7 lists each owner.
 |---|---|---|
 | `PhysicsModel` | Physical arrays, cosmological scalars and preparation controls | Construct a new model |
 | Projection grid | Model, ordered source triplet, IA/baryon coefficients and every grid setting | Prepare a new grid or source batch |
-| `TransformPlan` | Fourier/angle coordinates, index choices, orders, padding, taper, biases, rotation and worker capacity | Construct a new plan |
+| `TransformPlan` | Fourier/angle coordinates, index choices, orders, padding, taper, biases, rotation, aperture method and worker capacity | Construct a new plan |
+| Fixed aperture table inside a table-mode plan | Projected-grid axes, exact filter weights and the pixel window on the transform legs; no cosmology | Rebuilt by the plan when any of these changes |
 | Finite aperture weights | Side/angle bins, widths and three ordered filter radii | Recalculate the weights |
 | Project mean engine | Owned observable geometry and exact parameter keys | Construct an engine for new geometry; supply new parameters for new means |
 | Physical covariance call | Current model, rows, quadratures, survey and halo settings | Make a new call; no hidden covariance model persists |
@@ -1506,8 +1544,10 @@ dictionary sets its dense upsampling, and no control of Table 8 changes
 that entry.
 
 The redshift anchors of a matter fit belong to the theory producer that
-fits it, such as the `fit_nz` key of the `bihalofit` block, and no C
-calculation reads them. For a different theory producer, use that
+fits it, such as the `fit_nz` key of the `bihalofit` block. With the
+default table baseline no C calculation reads them; with the
+[direct-fit baseline](#direct-fit-baseline) C reads the producer's
+refined fit curves. For a different theory producer, use that
 producer's own controls.
 
 Coarse covariance-profile samples and their dense interpolation ratio
@@ -1521,7 +1561,8 @@ increasing all controls together:
 - `profile_upsample_boost` multiplies `profile_upsample` by
   `accuracy_boost * profile_upsample_boost` and rounds up.
 
-For the [supplied BiHalofit route](../../theory/bihalofit/README.md),
+For the [supplied BiHalofit route](../../theory/bihalofit/README.md)
+with the default `baseline_mode: table`,
 the coarse baseline axes are the theory block's `baseline_nz`,
 `baseline_nk`, `baseline_nu` and `baseline_nv` counts, and its
 `baseline_boost` key sets the `boost` entry of the baseline dictionary,
@@ -1536,6 +1577,11 @@ additional memory. Change an individual axis count when isolating that
 axis's error. The theory block's `fit_nz` and `table_boost` keys refine
 the Python fit's own readers and remain independent of the C-side
 baseline interpolation.
+
+With `baseline_mode: fit` there is no four-dimensional table. The four
+baseline axes then only declare the domain of allowed triangles,
+`baseline_boost` builds nothing, and `fit_nz` and `table_boost` set the
+curves that C evaluates ([Section 14](#direct-fit-baseline)).
 
 The four BACCO input-axis controls apply to the dynamic producer when it is
 called directly, as `BaccoFeedback.prepare(..., accuracy=...)`. A loaded
@@ -1724,16 +1770,18 @@ required physical inputs explicit. A missing `baseline` raises
 The shared core still provides smoothing snapshots for the theory block
 and halo covariance. Nonlinear radius, effective slope and rms amplitude
 belong to that theory preparation. The Python BiHalofit producer consumes
-them, evaluates the fit and sends the complete B table to C. This keeps
+them, evaluates the fit and sends the complete B table to C (by default;
+the [direct-fit baseline](#direct-fit-baseline) sends the fit's curves
+instead). This keeps
 one owner for the matter prescription while retaining the shared variance
 engine. Perturbative TATT still needs linear/nonlinear power and its F2
 vertices; those calculations remain in C.
 
-The `baseline` dictionary contains `z`, `logk`, `logu`, `v`,
-`log_bispectrum`, `boost`, and `clamp`. The coordinates follow the
-sorted-triangle convention: with the triangle sides sorted as
-$`a\leq b\leq c`$, the table is indexed by $`k=b`$, $`u=a/b`$ and
-$`v=(c-b)/a`$.
+In the default table form, the `baseline` dictionary contains `z`,
+`logk`, `logu`, `v`, `log_bispectrum`, `boost`, and `clamp`. The
+coordinates follow the sorted-triangle convention: with the triangle
+sides sorted as $`a\leq b\leq c`$, the table is indexed by $`k=b`$,
+$`u=a/b`$ and $`v=(c-b)/a`$.
 
 Each axis must be uniform and carry at least four nodes, and `logk` and
 `logu` are natural logarithms. `log_bispectrum` holds the logarithm of the
@@ -1815,6 +1863,72 @@ BiHalofit producer. It separates three different questions: whether the
 producer agrees with the equations, how interpolation refinement
 behaves, and how much the final observable changes once the covariance
 weights the difference.
+
+### The direct-fit baseline <a name="direct-fit-baseline"></a>
+
+The `baseline_mode` key of the `bihalofit` theory block chooses the form
+in which BiHalofit reaches C. Both forms use the same fit equations of
+[Takahashi et al.](https://arxiv.org/abs/1911.07886):
+
+- `table` (default): the producer evaluates the fit on the four uniform
+  axes and sends `log_bispectrum`. C upsamples it by `boost` and reads it
+  by linear interpolation, as described above.
+- `fit`: the producer sends no four-dimensional table.
+  [bihalofit_3pcf.c](bihalofit_3pcf.c) evaluates the fit at each requested
+  triangle, with the kernel `theory/bihalofit/bihalofit_kernel.h` that
+  also fills the table.
+
+The fit dictionary holds `mode: "fit"`, the four axes, `boost`, `clamp`
+and the fit's curves, each on one uniform axis:
+
+- `fit_z` with `radius`, `neff`, `sigma8` and `omega_m`: the nonlinear
+  radius, effective spectral slope, rms amplitude and matter fraction at
+  the fit redshifts;
+- `growth_z` with `growth`: the linear growth factor $`D(z)`$;
+- `linear_logk` with `linear_logp`: $`\ln k`$ and $`\ln P_{\rm lin}(k)`$
+  at $`z=0`$. The scalars `low_slope` and `high_slope` continue
+  $`\ln P`$ beyond its two ends, and `ns` is the spectral index.
+
+C reads every curve by linear interpolation. The fit coefficients depend
+on redshift only, so the model prepares them once at each line-of-sight
+node. A prepared projection grid then evaluates $`B`$ at its coarse
+triangle nodes, for every line-of-sight node, before its triangle workers
+start.
+
+The four axes keep one role: they declare the domain. A query outside it
+is refused with `clamp=0` and held at the boundary with `clamp=1`, as for
+the table. `boost` builds nothing in this form.
+
+In a squeezed triangle the middle and long sides are nearly equal, and the
+fit needs the small difference of their linear powers. When the short
+side is below one percent of the middle side, C integrates the slope of
+$`\ln P`$ across that small gap instead of subtracting two nearly equal
+numbers.
+
+The producer keeps the table form when it cannot send the curves:
+
+- with `source_readers: true`, whose curves are not-a-knot splines;
+- when a curve has more than one uniform piece.
+
+Its metadata then records the requested mode in
+`baseline_mode_requested`, the mode used in `baseline_mode` and the
+reason in `baseline_mode_fallback_reason`. The C constructors refuse a
+fit dictionary for a model built with `source_readers=True`.
+
+The bridge compares fit curves byte for byte, as it compares a table, and
+components 2 and 3 still stop the process.
+
+The default stays `table`. The `fit` form stores no $`\ln B`$ table and
+has no table-interpolation step; it evaluates the fit at the grid nodes
+instead. Before a survey configuration selects it, compare both forms on
+the full data vector with its covariance
+([Accuracy and independent checks](#checks)).
+
+`baseline_mode` is independent of the transform plan's `aperture_method`
+([Python and native responsibilities](#python-and-native-responsibilities)).
+The first decides how $`B`$ is computed before the line-of-sight
+projection; the second decides how the projected multipoles become
+aperture moments.
 
 ### Matter fraction and expansion history <a name="matter-fraction-and-expansion-history"></a>
 
