@@ -19,9 +19,10 @@ import json
 from numbers import Real
 
 import numpy as np
-from scipy.interpolate import RectBivariateSpline
+from scipy.interpolate import make_interp_spline
 
-from .emulator import BaccoColdResponses, installed_bacco_weights
+from .emulator import checked_bacco_triangles, installed_bacco_weights
+from .prepared import PreparedNetwork
 
 
 
@@ -450,6 +451,10 @@ class BaccoFeedback:
         self.weights = installed_bacco_weights()
         self._cached_key = None
         self._cached_pair = None
+        self._geometry_key = None
+        self._geometry = None
+        self._spline_z_key = None
+        self._spline_z_weights = None
 
     def parameter_key(self, parameters):
         """Return exact physical feedback coordinates, refusing missing values."""
@@ -473,6 +478,94 @@ class BaccoFeedback:
             raise ValueError(
                 "BACCO weights changed; construct a new producer in a fresh process.",
             )
+
+    def _prepare_geometry(self, logk, logu, v):
+        """Deduplicate mapped triangles and power legs for one response grid.
+
+        Arguments:
+          logk = natural-log h/Mpc power and middle-side nodes.
+          logu = natural-log short-to-middle triangle-side ratio nodes.
+          v    = longest-side opening coordinate nodes in [0,1].
+        Returns:
+          fixed first-layer networks, inverse maps and response tapers.
+        Raises:
+          ValueError when continuation anchors leave the installed calibration.
+        """
+        settings = self.settings
+        middle, ratio, opening = np.meshgrid(
+            np.exp(logk),
+            np.exp(logu),
+            v,
+            indexing="ij",
+        )
+        shortest = middle * ratio
+        longest = middle + shortest * opening
+        sides = np.column_stack((
+            shortest.ravel(),
+            middle.ravel(),
+            longest.ravel(),
+        ))
+        mapped, taper_b = continued_triangles(sides=sides, settings=settings)
+        unique_triangles, triangle_inverse = np.unique(
+            mapped,
+            axis=0,
+            return_inverse=True,
+        )
+        physical_k = np.exp(logk)
+        mapped_k = np.clip(
+            physical_k,
+            settings.low_k_anchor,
+            settings.high_k_anchor,
+        )
+        leg_k = np.clip(
+            sides.ravel(),
+            settings.low_k_anchor,
+            settings.high_k_anchor,
+        )
+        unique_k, power_inverse = np.unique(
+            np.concatenate((mapped_k, leg_k)),
+            return_inverse=True,
+        )
+        power_inverse, leg_inverse = (
+            power_inverse[:logk.size],
+            power_inverse[logk.size:].reshape(sides.shape),
+        )
+        power_network = PreparedNetwork(
+            path=self.weights["P"]["path"],
+            geometry={"k": unique_k},
+        )
+        bispectrum_network = PreparedNetwork(
+            path=self.weights["B"]["path"],
+            geometry={
+                "k1": unique_triangles[:, 0],
+                "k2": unique_triangles[:, 1],
+                "k3": unique_triangles[:, 2],
+            },
+        )
+        for network in (power_network, bispectrum_network):
+            lower, upper = network.ranges["k"]
+            if not lower < settings.low_k_anchor < settings.high_k_anchor < upper:
+                raise ValueError(
+                    "BACCO continuation anchors must be inside trained side bounds.",
+                )
+        power_lower, power_upper = power_network.ranges["k"]
+        if np.any(unique_k < power_lower) or np.any(unique_k > power_upper):
+            raise ValueError("BACCO power k must stay inside the installed side bounds.")
+        checked_bacco_triangles(
+            sides=unique_triangles,
+            k_range=bispectrum_network.ranges["k"],
+        )
+        return {
+            "sides": sides,
+            "taper_p": smooth_turn_on(value=physical_k / settings.low_k_anchor),
+            "taper_b": taper_b,
+            "leg_taper": smooth_turn_on(value=sides / settings.low_k_anchor),
+            "power_inverse": power_inverse,
+            "leg_inverse": leg_inverse,
+            "triangle_inverse": triangle_inverse,
+            "power_network": power_network,
+            "bispectrum_network": bispectrum_network,
+        }
 
     def prepare(
         self,
@@ -580,7 +673,15 @@ class BaccoFeedback:
         }
         for name, native in zip(BACCO_PARAMETERS, _EMULATOR_NAMES):
             coordinates[native] = float(parameters[name])
+        network_coordinates = {
+            "Omega_m": coordinates["omega_cold"],
+            "Omega_b": coordinates["omega_baryon"],
+            "sigma8": coordinates["sigma8_cold"],
+        }
+        for name in _EMULATOR_NAMES:
+            network_coordinates[name] = coordinates[name]
         key = (
+            self.settings,
             feedback_key,
             tuple(sorted(coordinates.items())),
             float(fraction).hex(),
@@ -606,13 +707,7 @@ class BaccoFeedback:
                 raise ValueError(f"BACCO needs positive finite {name}[nz,nk].")
         if key == self._cached_key:
             return self._cached_pair
-        emulator = BaccoColdResponses(coordinates=coordinates)
-        lower, upper = emulator.bispectrum.emulator["baryon"]["k_range"]
         settings = self.settings
-        if not lower < settings.low_k_anchor < settings.high_k_anchor < upper:
-            raise ValueError(
-                "BACCO continuation anchors must be inside trained side bounds.",
-            )
         counts = {}
         for name, stage in (
             ("nz", "feedback_z_boost"),
@@ -652,31 +747,28 @@ class BaccoFeedback:
             1.0,
             counts["nv"],
         )
-        (
-            middle,
-            ratio,
-            opening,
-        ) = np.meshgrid(
-            np.exp(logk),
-            np.exp(logu),
-            v,
-            indexing="ij",
-        )
-        shortest = middle * ratio
-        longest = middle + shortest * opening
-        sides = np.column_stack((
-            shortest.ravel(),
-            middle.ravel(),
-            longest.ravel(),
-        ))
-        mapped, taper_b = continued_triangles(sides=sides, settings=settings)
-        physical_k = np.exp(logk)
-        mapped_k = np.clip(
-            physical_k,
+        geometry_key = (
+            counts["nk"],
+            counts["nu"],
+            counts["nv"],
+            settings.logk_min,
+            settings.logk_max,
+            settings.logu_min,
+            settings.high_k_mode,
             settings.low_k_anchor,
             settings.high_k_anchor,
         )
-        taper_p = smooth_turn_on(value=physical_k / settings.low_k_anchor)
+        if geometry_key != self._geometry_key:
+            geometry = self._prepare_geometry(
+                logk=logk,
+                logu=logu,
+                v=v,
+            )
+            self._geometry_key = geometry_key
+            self._geometry = geometry
+        geometry = self._geometry
+        sides = geometry["sides"]
+        physical_k = np.exp(logk)
         log_power = np.empty((z.size, logk.size))
         log_bispectrum = np.empty((
             z.size,
@@ -684,34 +776,38 @@ class BaccoFeedback:
             logu.size,
             v.size,
         ))
-        # Interpolation here is cold preparation, not a projection hot path.
-        # Cubic log-power surfaces keep positive spectra. Outside the saved
-        # k range their endpoint ratios are held; the neutrino component is
-        # already small at the high-k boundary and this choice is recorded.
-        source_k = np.log(source_k)
-        nonlinear = RectBivariateSpline(
-            source_z,
-            source_k,
-            np.log(tables["p_nonlinear"]),
-        )
-        neutrino = None
+        cold_weight = None
         if 0.0 < fraction:
-            neutrino = RectBivariateSpline(
-                source_z,
-                source_k,
-                np.log(tables["p_linear_nu"]),
-            )
-        # Power responses on B's individual legs use the same
-        # continuation as P, with the physical triangle sides. These
-        # clipped k values, their unique-index map and the low-k taper
-        # depend only on the fixed triangle grid, so prepare them once.
-        leg_k = np.clip(
-            sides.ravel(),
-            settings.low_k_anchor,
-            settings.high_k_anchor,
-        )
-        unique_k, inverse = np.unique(leg_k, return_inverse=True)
-        leg_taper = smooth_turn_on(value=sides / settings.low_k_anchor)
+            source_logk = np.log(source_k)
+            spline_key = (source_z.tobytes(), z.tobytes())
+            if spline_key != self._spline_z_key:
+                identity = np.eye(source_z.size)
+                self._spline_z_weights = make_interp_spline(
+                    source_z,
+                    identity,
+                    k=3,
+                )(z)
+                self._spline_z_key = spline_key
+            difference = np.log(tables["p_linear_nu"]) - np.log(tables["p_nonlinear"])
+            redshift_difference = self._spline_z_weights @ difference
+            power_logk = np.clip(logk, source_logk[0], source_logk[-1])
+            leg_logk = np.clip(np.log(sides.ravel()), source_logk[0], source_logk[-1])
+            unique_leg_logk, leg_inverse = np.unique(leg_logk, return_inverse=True)
+            query_logk = np.concatenate((power_logk, unique_leg_logk))
+            interpolated = make_interp_spline(
+                source_logk,
+                redshift_difference,
+                k=3,
+                axis=1,
+            )(query_logk)
+            neutrino_weight = fraction * np.exp(0.5 * interpolated)
+            if (not np.all(np.isfinite(neutrino_weight))
+                    or np.any(neutrino_weight < 0.0)
+                    or np.any(neutrino_weight > 1.0)):
+                raise ValueError("Linear neutrino power leaves no nonnegative cold amplitude.")
+            cold_weight = 1.0 - neutrino_weight
+        raw_cache = {}
+        mix_legs = 0.0 < fraction and "coherent_linear_neutrinos" == settings.neutrino_model
         for index, redshift in enumerate(z):
             evaluated_z = min(float(redshift), 3.0)
             fade = 1.0
@@ -719,61 +815,66 @@ class BaccoFeedback:
                 fade = 1.0 - smooth_turn_on(
                     value=(redshift - 3.0) / settings.high_z_width,
                 )
-            cold_p, cold_b = emulator.evaluate(
-                z=evaluated_z,
-                k=mapped_k,
-                sides=mapped,
-            )
-            cold_p = np.exp(np.log(cold_p) * taper_p * fade)
-            cold_b = np.exp(np.log(cold_b) * taper_b * fade)
-            returned_k, leg_response = emulator.power.get_baryonic_boost(
-                k=unique_k,
-                **dict(coordinates, expfactor=1.0 / (1.0 + evaluated_z)),
-            )
-            if not np.allclose(
-                returned_k,
-                unique_k,
-                rtol=2.e-7,
-                atol=0.0,
-            ):
-                raise ValueError("BACCO changed the requested power grid.")
-            leg_response = np.asarray(leg_response, dtype=float).reshape(-1)
-            leg_response = leg_response[inverse]
-            leg_response = leg_response.reshape(sides.shape)
-            if np.any(0.0 >= leg_response) or not np.all(np.isfinite(leg_response)):
-                raise ValueError("BACCO supplied invalid triangle-leg power responses.")
-            leg_response = np.exp(np.log(leg_response) * leg_taper * fade)
-            weight_p = _cold_weights(
-                k=physical_k,
-                z=redshift,
-                fraction=fraction,
-                nonlinear=nonlinear,
-                neutrino=neutrino,
-                source_logk=source_k,
-            )
-            weight_b = _cold_weights(
-                k=sides,
-                z=redshift,
-                fraction=fraction,
-                nonlinear=nonlinear,
-                neutrino=neutrino,
-                source_logk=source_k,
-            )
+            if 0.0 == fade:
+                cold_p = np.ones(logk.size)
+                cold_b = np.ones(sides.shape[0])
+                if mix_legs:
+                    leg_response = np.ones(sides.shape)
+            else:
+                if evaluated_z not in raw_cache:
+                    expfactor = 1.0 / (1.0 + evaluated_z)
+                    for network in (geometry["power_network"], geometry["bispectrum_network"]):
+                        network.validate(coordinates=network_coordinates, expfactor=expfactor)
+                    power_rows = None if mix_legs else geometry["power_inverse"]
+                    raw_power = geometry["power_network"].evaluate(
+                        coordinates=network_coordinates,
+                        expfactor=expfactor,
+                        rows=power_rows,
+                    )
+                    raw_bispectrum = geometry["bispectrum_network"].evaluate(
+                        coordinates=network_coordinates,
+                        expfactor=expfactor,
+                    )
+                    raw_cache[evaluated_z] = (raw_power, raw_bispectrum)
+                raw_power, raw_bispectrum = raw_cache[evaluated_z]
+                if mix_legs:
+                    power_response = raw_power[geometry["power_inverse"]]
+                else:
+                    power_response = raw_power
+                cold_p = np.exp(np.log(power_response) * geometry["taper_p"] * fade)
+                cold_b = np.exp(
+                    np.log(raw_bispectrum[geometry["triangle_inverse"]])
+                    * geometry["taper_b"] * fade
+                )
+                if mix_legs:
+                    leg_response = raw_power[geometry["leg_inverse"]]
+                    leg_response = np.exp(
+                        np.log(leg_response) * geometry["leg_taper"] * fade
+                    )
+            if not mix_legs:
+                log_power[index] = np.log(cold_p)
+                log_bispectrum[index] = np.log(cold_b).reshape((
+                    logk.size,
+                    logu.size,
+                    v.size,
+                ))
+                continue
+            weight_p = cold_weight[index, :logk.size]
+            weight_b = cold_weight[index, logk.size:][leg_inverse].reshape(sides.shape)
             log_power[index] = np.log(
-                total_power_response(
-                    cold_response=cold_p,
-                    cold_weight=weight_p,
-                    mode=settings.neutrino_model,
-                ),
+                (1.0 - weight_p + weight_p * np.sqrt(cold_p))**2,
             )
-            log_bispectrum[index] = np.log(
-                total_bispectrum_response(
-                    cold_response=cold_b,
-                    leg_power=leg_response,
-                    cold_weight=weight_b,
-                    mode=settings.neutrino_model,
-                ),
-            ).reshape((
+            cold = weight_b * np.sqrt(leg_response)
+            neutrino = 1.0 - weight_b
+            cold_0, cold_1, cold_2 = cold[:, 0], cold[:, 1], cold[:, 2]
+            nu_0, nu_1, nu_2 = neutrino[:, 0], neutrino[:, 1], neutrino[:, 2]
+            mixed = (
+                nu_0 * (cold_1 + nu_1) * (cold_2 + nu_2)
+                + cold_0 * nu_1 * (cold_2 + nu_2)
+                + cold_0 * cold_1 * nu_2
+            )
+            total = np.prod(weight_b, axis=1) * cold_b + mixed
+            log_bispectrum[index] = np.log(total).reshape((
                 logk.size,
                 logu.size,
                 v.size,
@@ -834,45 +935,3 @@ class BaccoFeedback:
         self._cached_key = key
         self._cached_pair = pair
         return pair
-
-
-def _cold_weights(
-    k,  # physical h/Mpc queries, any shape
-    z,  # redshift grid for the supplied physical quantities
-    fraction,  # exact CAMB Omega_nu/Omega_m
-    nonlinear,  # total nonlinear matter power used to infer the cold amplitude
-    neutrino,  # neutrino contribution to the density spectrum
-    source_logk,  # original logarithmic wavenumber nodes
-):
-    """Infer a cold amplitude from total nonlinear and linear-neutrino powers.
-
-    Arguments:
-      k                   = physical h/Mpc queries, any shape.
-      z                   = scalar redshift.
-      fraction            = exact CAMB Omega_nu/Omega_m.
-      nonlinear, neutrino = log-power spline surfaces; neutrino may be None only for
-                            fraction=0.
-      source_logk         = bounds the supplied table domain.
-    Returns:
-      a=1-f_nu*sqrt(P_nu,L/P_m,NL), same shape as k.
-    Raises:
-      ValueError when the neutrino amplitude exceeds total nonlinear matter.
-    """
-    values = np.asarray(k)
-    if 0.0 == fraction:
-        return np.ones_like(values)
-    wave = np.clip(
-        np.log(values.ravel()),
-        source_logk[0],
-        source_logk[-1],
-    )
-    redshifts = np.full(wave.size, z)
-    neutrino_weight = fraction * np.exp(
-        0.5 * (
-        neutrino.ev(redshifts, wave) - nonlinear.ev(redshifts, wave)
-    ),
-    )
-    if (not np.all(np.isfinite(neutrino_weight)) or np.any(1.0 < neutrino_weight)
-            or np.any(0.0 > neutrino_weight)):
-        raise ValueError("Linear neutrino power leaves no nonnegative cold amplitude.")
-    return (1.0 - neutrino_weight).reshape(values.shape)
