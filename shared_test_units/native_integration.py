@@ -3065,6 +3065,16 @@ def _native_mcmc_controls(
     model (accuracy boosts, kmax, non-Limber controls, lmax, the
     clustering projection method) must equal the example's.
 
+    The shear controls (the keys ending in _ss) count only when the trial
+    can compute cosmic shear. Its blocks are case["retained_blocks"] when
+    that list is set and nonempty, otherwise the class layout
+    (survey_driver.BLOCKS, or gk, ks and kk for combo_3x2pt_ks_gk_kk):
+      - a layout without ss (2x2pt, 4x2pt_N, CMB only) skips the shear
+        controls;
+      - combo_6x2ptN without retained_blocks, an unknown class, or a
+        layout with ss keeps them;
+      - the gg, gs, radial and other active controls are always compared.
+
     Arguments:
       u      = project test inputs.
       family = probe and intrinsic-alignment label, named in an error.
