@@ -2793,6 +2793,122 @@ int physics_grid_query_lmax_3pcf(
 }
 
 
+// Only the general ordered-leg transform has the transpose below. The
+// probe is non-fatal so a caller can retain its original FFT route.
+int physics_grid_dual_eligible_3pcf(
+  const physics_grid_3pcf* grid,
+  const int ordered_legs
+)
+{
+  return 1 == ordered_legs && grid && grid->settings.prepare_multipoles
+    && grid->settings.lmax >= 0 && grid->settings.lmax < INT_MAX
+    && grid->nell >= 2 && grid->npsi >= 2 && grid->multipoles
+    && grid->log_ell && grid->log_psi && grid->psi_coordinate
+    && grid->nwindow >= 0 && (0 == grid->nwindow || grid->window);
+}
+
+
+// The table can contain one or three planes. Never advertise the two
+// residual planes on a pure-NLA grid: they were never allocated.
+const double* physics_grid_multipole_data_3pcf(
+  const physics_grid_3pcf* grid,
+  size_t* plane_count,
+  int* has_residual
+)
+{
+  if (!(physics_grid_dual_eligible_3pcf(grid, 1)
+        && plane_count && has_residual)) {
+    log_fatal("physics_grid_3pcf: invalid fixed-table multipole access");
+    exit(1);
+  }
+
+  *plane_count = grid_product(grid->settings.lmax + 1, grid->nell,
+    grid->npsi);
+  *has_residual = grid->has_residual;
+  return grid->multipoles;
+}
+
+
+// The stored b_L already contains the closing-side window W3. These
+// evaluated W1 and W2 values are applied after interpolation, and their
+// values (rather than the source window pointer) key a fixed dual table.
+void physics_grid_query_leg_windows_3pcf(
+  const physics_grid_query_3pcf* query,
+  const physics_grid_3pcf* grid,
+  double* out
+)
+{
+  if (!(query && grid && out
+        && physics_grid_query_matches_3pcf(query, grid)
+        && grid->nwindow >= 0
+        && (0 == grid->nwindow || grid->window))) {
+    log_fatal("physics_grid_3pcf: invalid fixed-table window query");
+    exit(1);
+  }
+
+  for (int index=0; index<query->nell; index++) {
+    out[index] = grid->nwindow > 0
+      ? physics_window_value_3pcf(grid->nwindow, grid->window,
+          query->ell[index]) : 1.0;
+  }
+}
+
+
+// Transpose the exact bilinear reader of physics_grid_query_evaluate_3pcf.
+// Each ordered pair deposits to its baseline plane and its one residual
+// chart, even when the current grid has no residual storage: this makes a
+// three-plane dual table reusable across NLA and TATT physical grids.
+// The caller premultiplies input by W1*W2. Pair and corner iteration order
+// is fixed, independent of thread count or the number of other slices.
+void physics_grid_query_pullback_3pcf(
+  const physics_grid_query_3pcf* query,
+  const int degree,
+  const double* input,
+  const int nfilter,
+  const int filter,
+  double* out
+)
+{
+  if (!(query && input && out && degree >= 0 && degree <= query->lmax
+        && nfilter > 0 && filter >= 0 && filter < nfilter
+        && query->nell > 0 && query->grid_nell >= 2
+        && query->grid_npsi >= 2 && query->charts && query->cells
+        && query->fractions)) {
+    log_fatal("physics_grid_3pcf: invalid fixed-table interpolation transpose");
+    exit(1);
+  }
+
+  const size_t plane_count = grid_product(query->lmax + 1,
+    query->grid_nell, query->grid_npsi);
+  if (!(plane_count <= SIZE_MAX/3/(size_t)nfilter
+        && 3*plane_count*(size_t)nfilter <= SIZE_MAX/sizeof(double))) {
+    log_fatal("physics_grid_3pcf: fixed-table transpose output size overflows");
+    exit(1);
+  }
+
+  const int nell = query->nell;
+  const size_t row_size = (size_t)query->grid_nell*query->grid_npsi;
+  const size_t offsets[4] = {0, 1, (size_t)query->grid_npsi,
+    (size_t)query->grid_npsi + 1};
+  for (int first=0; first<nell; first++) {
+    for (int second=0; second<nell; second++) {
+      const size_t point = (size_t)first*nell + second;
+      const size_t cell = query->cells[point];
+      const size_t base = (size_t)degree*row_size + cell;
+      const size_t residual_base = (size_t)(1 + query->charts[point])
+        *plane_count + base;
+      for (int corner=0; corner<4; corner++) {
+        volatile double term = query->fractions[4*point + corner]
+          *input[point];
+        const size_t offset = offsets[corner];
+        out[(base + offset)*(size_t)nfilter + filter] += term;
+        out[(residual_base + offset)*(size_t)nfilter + filter] += term;
+      }
+    }
+  }
+}
+
+
 // ---------------------------------------------------------------------------
 // Evaluate the prepared b_L interpolation for one component on a
 // matching physical grid. Each output element is a four-corner

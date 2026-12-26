@@ -6,6 +6,7 @@
 #include "threepcf.h"
 #include "threepcf_interface.hpp"
 #include <climits>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -668,7 +669,8 @@ class transform_owner_3pcf {
       const double dphi, // X-mode opening-angle averaging width
       const std::string& projection, // phase-convention name
       const std::string& convention, // component order: fastnc/treecorr
-      const bool ordered_legs // general ordered-bin angular transform
+      const bool ordered_legs, // general ordered-bin angular transform
+      const std::string& aperture_method // table or original FFT contraction
     )
   {
    static constexpr std::string_view fname = "transform_owner_3pcf";
@@ -687,6 +689,9 @@ class transform_owner_3pcf {
     if ("fastnc" != convention && "treecorr" != convention) {
       fail_interactive(
           "{}: 3pcf transform: convention must be fastnc or treecorr", fname);
+    }
+    if ("table" != aperture_method && "fft" != aperture_method) {
+      throw py::value_error("aperture_method must be table or fft.");
     }
     // The triangle count ntheta*ntheta*nphi is later passed as an int
     // and used in array shapes; refuse a plan whose count does not fit,
@@ -745,6 +750,7 @@ class transform_owner_3pcf {
     this->ntheta_ = static_cast<int>(indices.size());
     this->nphi_ = static_cast<int>(phi.size());
     this->lmax_ = lmax;
+    this->aperture_table_ = ordered_legs && "table" == aperture_method;
 
     this->plan_.reset(transform_create_3pcf(this->nell_, ell.data(),
         this->ntheta_,
@@ -752,6 +758,8 @@ class transform_owner_3pcf {
         worker_count_transform(), nu1, nu2, xy, dlnt, padding, window,
         window_width, npsi, dphi, projection_transform(projection),
         "treecorr" == convention, ordered_legs));
+    transform_set_aperture_table_3pcf(this->plan_.get(),
+                                     this->aperture_table_ ? 1 : 0);
 
     // Build the two theta tables. FFTLog maps the rising logarithmic
     // ell grid onto the reversed reciprocal grid theta = xy/ell, so
@@ -965,7 +973,8 @@ class transform_owner_3pcf {
       const py::object& imag // matching imaginary weights
     )
   {
-    static constexpr std::string_view fname = "aperture_grid_notebook";
+    [[maybe_unused]] static constexpr std::string_view fname =
+        "aperture_grid_notebook";
     const arma::Cube<double> real_copy =
         transform_cube(real);
     const arma::Cube<double> imag_copy =
@@ -1294,7 +1303,38 @@ class transform_owner_3pcf {
     const int component // total=0, NLA baseline=1, IA residual=2
   )
   {
-    static constexpr std::string_view fname = "aperture_vector";
+    return this->evaluate_aperture(model, ia, calibration, component, nullptr,
+                                   nullptr);
+  }
+
+  // Compare both contractions on the same physical grids. Bypass the
+  // last-model shortcut so each comparison exercises both methods.
+  py::tuple aperture_vector_pair(
+      const py::object& model, const py::dict& ia,
+      const py::object& calibration, int component, bool timing)
+  {
+    if (!this->aperture_table_ || !this->aperture_prepared_ || component) {
+      throw py::value_error(
+          "Pair comparison requires ordered, prepared total in table mode.");
+    }
+    transform_array fft(this->aperture_filter_.size());
+    std::array<double, 2> seconds{};
+    auto table = this->evaluate_aperture(model, ia, calibration, component,
+        &fft, timing ? &seconds : nullptr);
+    if (timing) {
+      return py::make_tuple(table, fft, seconds[0], seconds[1]);
+    }
+    return py::make_tuple(table, fft);
+  }
+
+  transform_array evaluate_aperture(
+      const py::object& model, const py::dict& ia,
+      const py::object& calibration, int component,
+      transform_array* reference, std::array<double, 2>* seconds)
+  {
+    using clock = std::chrono::steady_clock;
+    [[maybe_unused]] static constexpr std::string_view fname =
+        "aperture_vector";
     if (component < 0 || component > 2) {
       throw py::value_error("Aperture component must be 0, 1 or 2.");
     }
@@ -1346,7 +1386,7 @@ class transform_owner_3pcf {
     // reuse after destruction even if a later allocation takes its address.
     const std::shared_ptr<physics_owner_3pcf> handle =
         model.cast<std::shared_ptr<physics_owner_3pcf>>();
-    if (0 == component &&
+    if (!reference && 0 == component &&
         this->uncalibrated_.size() == static_cast<size_t>(nrow) &&
         this->last_aperture_model_.lock() == handle &&
         same_aperture_parameters(this->last_ia_, parameters)) {
@@ -1433,10 +1473,43 @@ class transform_owner_3pcf {
       // component first exports the selected multipoles from that
       // grid; the direct reference evaluates the multipoles by
       // quadrature with aperture_nmu_ angular nodes. All three end
-      // in the same contraction against the finite-bin weights.
+      // in the same contraction against the finite-bin weights. The table
+      // route prepares one dual table for the batch and contracts its grids
+      // together; the FFT route keeps its original per-triplet call order.
+      std::vector<double> batched_values;
+      if (this->aperture_prepared_ && 0 == component &&
+          this->aperture_table_) {
+        batched_values.resize(static_cast<size_t>(count)*
+                              this->aperture_nfilter_);
+        const auto before = seconds ? clock::now() : clock::time_point{};
+        transform_aperture_grid_many_3pcf(this->plan_.get(), count,
+            grids.data(), this->aperture_nfilter_,
+            this->aperture_real_.data(), this->aperture_imag_.data(),
+            batched_values.data());
+        if (seconds) {
+          (*seconds)[0] += std::chrono::duration<double>(
+              clock::now() - before).count();
+        }
+      }
       for (int i=0; i<count; i++) {
         const int triplet = start+i;
-        if (this->aperture_prepared_ && 0 == component) {
+        const double* triplet_values = values.data();
+        if (this->aperture_prepared_ && 0 == component &&
+            this->aperture_table_) {
+          if (reference) {
+            const auto before = seconds ? clock::now() : clock::time_point{};
+            transform_aperture_grid_reference_3pcf(this->plan_.get(),
+                grids[i], this->aperture_nfilter_,
+                this->aperture_real_.data(), this->aperture_imag_.data(),
+                values.data());
+            if (seconds) {
+              (*seconds)[1] += std::chrono::duration<double>(
+                  clock::now() - before).count();
+            }
+          }
+          triplet_values = batched_values.data()
+              +static_cast<size_t>(i)*this->aperture_nfilter_;
+        } else if (this->aperture_prepared_ && 0 == component) {
           transform_aperture_grid_3pcf(this->plan_.get(), grids[i],
               this->aperture_nfilter_,
             this->aperture_real_.data(), this->aperture_imag_.data(),
@@ -1463,13 +1536,21 @@ class transform_owner_3pcf {
         // it, each row picking its own radius triplet.
         for (int row=0; row<nrow; row++) {
           if (this->aperture_triplet_[row] == triplet) {
-            result.mutable_data()[row] = values[this->aperture_filter_[row]];
+            result.mutable_data()[row] =
+                triplet_values[this->aperture_filter_[row]];
+            if (reference) {
+              reference->mutable_data()[row] =
+                  values[this->aperture_filter_[row]]*calibration_factors[row];
+            }
           }
         }
         owned[i].reset();
       }
     }
 
+    if (reference) {
+      finite_transform(*reference);
+    }
     std::vector<double> uncalibrated;
     if (0 == component) {
       // A failed projection or calibration must leave the previous cache
@@ -1706,6 +1787,7 @@ class transform_owner_3pcf {
   // unique radius triplets; grids per batch; direct quadrature count
   int aperture_nfilter_=0, aperture_batch_=1, aperture_nmu_=0;
   bool aperture_prepared_=true; // false = direct reference quadrature
+  bool aperture_table_=true; // false = original FFT aperture contraction
   // decltype names the C destroy function's pointer type. Braces
   // initialize an empty owner that will call it on a later plan.
   std::unique_ptr<transform_plan_3pcf, decltype(&transform_destroy_3pcf)>
@@ -1855,7 +1937,8 @@ static std::unique_ptr<transform_owner_3pcf> aperture_plan_3pcf(
   const py::object& accuracy, // global and individual refinement multipliers
   const py::object& side_keep, // optional Boolean mask on side bins
   const std::string& representative_rule, // geometric or area_weighted
-  double representative_offset // displacement as fraction of a lower bin edge
+  double representative_offset, // displacement as fraction of a lower bin edge
+  const std::string& aperture_method // table or original FFT contraction
 )
 {
   const transform_indices bins = cast_transform_indices(raw_bins);
@@ -1946,9 +2029,13 @@ static std::unique_ptr<transform_owner_3pcf> aperture_plan_3pcf(
   int padding=0, npsi=200;
   bool window=false, ordered=true;
   std::string convention="fastnc";
+  if ("table" != aperture_method && "fft" != aperture_method) {
+    throw py::value_error("aperture_method must be table or fft.");
+  }
+  std::string selected_aperture_method=aperture_method;
 
-  // Override the default of every key the caller supplies; any other
-  // key throws, so a misspelled option cannot pass unnoticed.
+  // Override the default of every key the caller supplies, including the
+  // aperture_method keyword above; any other key throws.
   for (const auto& item : transform_options) {
     const std::string key = py::cast<std::string>(item.first);
     if ("nu1" == key) {
@@ -1979,6 +2066,12 @@ static std::unique_ptr<transform_owner_3pcf> aperture_plan_3pcf(
     }
     else if ("convention" == key) {
       convention = py::cast<std::string>(item.second);
+    }
+    else if ("aperture_method" == key) {
+      if (!py::isinstance<py::str>(item.second)) {
+        throw py::value_error("aperture_method must be table or fft.");
+      }
+      selected_aperture_method = py::cast<std::string>(item.second);
     } else if ("projection" == key &&
                "centroid" == py::cast<std::string>(item.second)) {
     } else if ("xy" == key && 1.0 == py::cast<double>(item.second)) {
@@ -1993,7 +2086,8 @@ static std::unique_ptr<transform_owner_3pcf> aperture_plan_3pcf(
   std::unique_ptr<transform_owner_3pcf> plan =
       std::make_unique<transform_owner_3pcf>(ell, phi, indices,
     lmax, mmax, nu1, nu2, 1.0, dlnt, padding, window, window_width,
-    npsi, averaging, "centroid", convention, ordered);
+    npsi, averaging, "centroid", convention, ordered,
+    selected_aperture_method);
   plan->init_aperture_rows(
       bins, filters, theta_lower, phi, dlnt, dphi, side_keep,
       representative_rule, representative_offset, settings,
@@ -2386,7 +2480,7 @@ void bind_threepcf_transform(
       .def(py::init<const py::object&, const py::object&,
                     const py::object&, int, int, double, double, double,
                     double, int, bool, double, int, double, const std::string&,
-                    const std::string&, bool>(),
+                    const std::string&, bool, const std::string&>(),
            "Transform plan: turns bispectrum multipoles b_L into the four "
            "natural components on a fixed triangle grid, with private FFT "
            "scratch. theta holds the lower edges of the radial bins that "
@@ -2413,7 +2507,8 @@ void bind_threepcf_transform(
            py::arg("window") = false, py::arg("window_width") = 0.25,
            py::arg("npsi") = 200, py::arg("dphi") = 0.0,
            py::arg("projection") = "centroid", py::arg("convention") = "fastnc",
-           py::arg("ordered_legs") = true)
+           py::arg("ordered_legs") = true,
+           py::arg("aperture_method") = "table")
       // Finite-SAS aperture route: for_aperture returns a plan whose rows
       // are prepared; the two methods below evaluate those rows.
       .def_static("for_aperture", &aperture_plan_3pcf,
@@ -2430,6 +2525,7 @@ void bind_threepcf_transform(
                   py::arg("side_keep") = py::none(),
                   py::arg("representative_rule") = "geometric",
                   py::arg("representative_offset") = 0.0,
+                  py::arg("aperture_method") = "table",
                   "Build an aperture transform plan, ready for "
                   "aperture_vector. bins [row, 3] holds source-bin indices "
                   "from 0, filters [row, 3] the aperture radii, theta_lower "
@@ -2444,6 +2540,11 @@ void bind_threepcf_transform(
            "For component 0 the plan keeps the last moments without shear "
            "calibration. A call with the same model object and equal ia "
            "values reuses them and applies only the new calibration.")
+      .def("aperture_vector_pair", &transform_owner_3pcf::aperture_vector_pair,
+           py::arg("model"), py::arg("ia"), py::arg("calibration") = py::none(),
+           py::arg("component") = 0, py::arg("timing") = false,
+           "Return table and FFT moments for the same physical grids. "
+           "timing=True appends seconds for each contraction.")
       .def("aperture_components", &transform_owner_3pcf::aperture_components,
            py::arg("model"), py::arg("ia"), py::arg("calibration") = py::none(),
            "Dict: operators, placements, values [5, 8, nrow], total, closure.")
@@ -2570,7 +2671,7 @@ void bind_threepcf_transform_notebook(py::module_& module)
         int lmax, int mmax, double nu1, double nu2, double xy, double dlnt,
         int padding, bool window, double window_width, int npsi, double dphi,
         const std::string& projection, const std::string& convention,
-        bool ordered_legs) {
+        bool ordered_legs, const std::string& aperture_method) {
         const arma::Col<double> ell_copy = transform_column(ell);
         const arma::Col<double> phi_copy = transform_column(phi);
         reject_masked_3pcf(indices);
@@ -2587,7 +2688,7 @@ void bind_threepcf_transform_notebook(py::module_& module)
         return std::make_unique<transform_owner_3pcf>(
             ell_array, phi_array, index_copy, lmax, mmax, nu1, nu2, xy,
             dlnt, padding, window, window_width, npsi, dphi, projection,
-            convention, ordered_legs);
+            convention, ordered_legs, aperture_method);
       }), COSMOLIKE_PIP_KW_ONLY
       py::arg("ell"), py::arg("phi"), py::arg("indices"),
           py::arg("lmax"), py::arg("mmax"), py::arg("nu1")=1.01,
@@ -2595,7 +2696,8 @@ void bind_threepcf_transform_notebook(py::module_& module)
           py::arg("padding")=0, py::arg("window")=false,
           py::arg("window_width")=0.25, py::arg("npsi")=200,
           py::arg("dphi")=0.0, py::arg("projection")="centroid",
-          py::arg("convention")="fastnc", py::arg("ordered_legs")=true
+          py::arg("convention")="fastnc", py::arg("ordered_legs")=true,
+          py::arg("aperture_method")="table"
           COSMOLIKE_PIP_TEAM_GUARD)
       .def("natural_components", &transform_owner_3pcf::natural_notebook,
           py::arg("b_l")

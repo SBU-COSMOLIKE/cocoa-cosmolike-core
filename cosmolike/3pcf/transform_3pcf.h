@@ -204,10 +204,26 @@ void transform_aperture_3pcf(
   double* output // [nfilter], real aperture third moments
 );
 
-// The plan keeps the interpolation geometry and the intermediate b_L
-// buffer. Every call refills b_L from the caller's physical grid; a
-// grid with different interpolation axes rebuilds the geometry. No
-// cosmological value survives inside the plan between calls.
+// Table mode (default) applies the transpose of the linear transform to
+// the filters once per geometry. Disabled or unordered plans use the
+// original FFT route. Neither route caches a cosmological prediction.
+void transform_set_aperture_table_3pcf(
+  transform_plan_3pcf* plan, int enabled
+);
+
+// Evaluate the original FFT path without changing the plan's mode.
+void transform_aperture_grid_reference_3pcf(
+  transform_plan_3pcf* plan, const physics_grid_3pcf* grid,
+  int nfilter, const double* wr, const double* wi, double* output
+);
+
+// Each row is one triplet. All grids remain owned by the caller.
+void transform_aperture_grid_many_3pcf(
+  transform_plan_3pcf* plan, int count, physics_grid_3pcf* const* grids,
+  int nfilter, const double* weights_real, const double* weights_imag,
+  double* output // [count,nfilter]
+);
+
 void transform_aperture_grid_3pcf(
   transform_plan_3pcf* plan, // one caller owns its mutable scratch
   const physics_grid_3pcf* grid, // immutable physical table for this call

@@ -5,6 +5,7 @@
 #include <limits.h>
 #include <math.h>
 #include <stdint.h>
+#include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include "simde/x86/sse2.h"
@@ -1527,6 +1528,12 @@ struct transform_plan_3pcf {
   fftlog_workspace_3pcf* fft; // radial double-Bessel engine, plan-owned
   physics_grid_query_3pcf* query; // owned axis-keyed geometry, allocated on use
   double* grid_multipoles; // [L,nell,nell], refilled for every physical grid
+  int use_table; // ordered aperture contraction via the fixed table
+  int dual_filters; // columns per physical grid entry
+  double* dual; // [plane,L,ELL,PSI,filter], all three planes
+  double* dual_real; // exact filter key [filter,4,triangle], real part
+  double* dual_imag; // matching imaginary part
+  double* dual_window; // [nell], pixel window on the transform legs
 };
 
 
@@ -1673,6 +1680,7 @@ transform_plan_3pcf* transform_create_3pcf(
   plan->projection = projection;
   plan->convention = convention;
   plan->ordered_legs = ordered_legs;
+  plan->use_table = 1;
   plan->equal_bias = nu1 == nu2;
 
   const int nmodes = ordered_legs ? 2*mmax+1 : mmax+1;
@@ -1923,6 +1931,21 @@ transform_plan_3pcf* transform_create_3pcf(
 }
 
 
+// Each cached column is valid only for this query and these weights.
+static void aperture_clear_3pcf(transform_plan_3pcf* plan)
+{
+  free(plan->dual);
+  free(plan->dual_real);
+  free(plan->dual_imag);
+  free(plan->dual_window);
+  plan->dual = NULL;
+  plan->dual_real = NULL;
+  plan->dual_imag = NULL;
+  plan->dual_window = NULL;
+  plan->dual_filters = 0;
+}
+
+
 // Free the plan, its FFT workspace and any prepared-grid geometry.
 // NULL is a no-op, so error paths can call this unconditionally.
 void transform_destroy_3pcf(
@@ -1933,6 +1956,7 @@ void transform_destroy_3pcf(
     return;
   }
 
+  aperture_clear_3pcf(plan);
   fftlog_destroy_3pcf(plan->fft);
   free(plan->indices);
   free(plan->ell);
@@ -2612,44 +2636,304 @@ void transform_aperture_3pcf(
 
 
 // ---------------------------------------------------------------------------
-// Aperture moments straight from an axis-keyed physical grid.
+// APERTURE TABLE
 //
-// The physics grid holds bispectrum multipoles on its own axes; a
-// query object interpolates them onto this plan's Fourier grid. The
-// plan keeps the query and the b_L buffer so repeated calls reuse the
-// geometry, then validates finiteness and hands the interpolated
-// multipoles to the aperture contraction above.
+// For fixed filters and geometry the aperture values are linear in b_L.
+// Apply the transpose of each operation, starting at the filter and ending
+// at the physical grid. The resulting table has one column per filter.
+// It stores no cosmology, source triplet or intrinsic-alignment amplitude.
 // ---------------------------------------------------------------------------
-void transform_aperture_grid_3pcf(
-  transform_plan_3pcf* plan, // one caller owns this plan's mutable scratch
-  const physics_grid_3pcf* grid, // immutable physical table for this call
-  const int nfilter, // number of aperture filters in the weights
-  const double* weights_real, // [filter,4,triangle], TreeCorr order
-  const double* weights_imag, // matching imaginary weights
-  double* output // [filter]
-)
+static size_t aperture_size_3pcf(size_t rows, size_t columns)
 {
-  if (!(plan
-        && grid
-        && weights_real
-        && weights_imag
-        && output
-        && nfilter > 0)) {
-    log_fatal("transform_3pcf: invalid prepared-grid aperture input");
+  if (0 == rows || 0 == columns || rows > SIZE_MAX/sizeof(double)/columns) {
+    log_fatal("transform_3pcf: aperture table size overflow");
     exit(1);
   }
+  return rows*columns;
+}
 
+
+void transform_set_aperture_table_3pcf(transform_plan_3pcf* plan, int enabled)
+{
+  if (!plan || (enabled != 0 && enabled != 1)) {
+    log_fatal("transform_3pcf: invalid aperture method");
+    exit(1);
+  }
+  plan->use_table = enabled;
+}
+
+
+// Transpose the centroid rotation, angular sum and radial selection.
+// Gamma_1 uses the opposite signed M slot. Both output conventions use
+// the TreeCorr weights here, hence the minus sign and exchange of 2,3.
+static void aperture_seed_3pcf(
+  const transform_plan_3pcf* plan,
+  int mode, int component,
+  const double* wr, const double* wi, // one filter, [4,triangle]
+  double factor, // angular and inverse FFT normalizations, Bessel signs
+  double* real // worker-owned padded input
+)
+{
+  const fftlog_workspace_3pcf* fft = plan->fft;
+  const int permutation[4] = {0, 1, 3, 2};
+  const int m = 1 == component ? -mode : mode;
+  const size_t nphi = plan->nphi;
+  const size_t triangles = fft->selected_count*nphi;
+  const double* angles = plan->angles + 2*nphi*abs(m);
+  const double* phases = plan->phases + 2*triangles*component;
+  const size_t offset = triangles*permutation[component];
+  memset(real, 0, fft->real_stride*sizeof(double));
+  for (size_t pair=0; pair<fft->selected_count; pair++) {
+    double sum = 0.0;
+    for (size_t a=0; a<nphi; a++) {
+      const size_t t = pair*nphi + a;
+      const double re = angles[2*a];
+      const double im = m < 0 ? -angles[2*a+1] : angles[2*a+1];
+      const double cs = phases[2*t];
+      const double sn = phases[2*t+1];
+      sum -= wr[offset+t]*(re*cs - im*sn) - wi[offset+t]*(re*sn + im*cs);
+    }
+    real[fft->selected_offsets[pair]] = sum*factor
+        *fft->selected_first[pair]*fft->selected_second[pair];
+  }
+}
+
+
+// The real FFTLog convolution, with its frequency conjugation, depends
+// on the sum of the two grid indices. This makes its matrix symmetric.
+// Reuse the same FFT pair, including its Nyquist and taper treatment.
+// The tilt and radial measure on the input side come after this pair
+// in the transpose. fftlog_inverse leaves the full padded row in real.
+static void aperture_mode_3pcf(
+  transform_plan_3pcf* plan,
+  int mode, int worker,
+  const double* wr, const double* wi,
+  double* response // [nell,nell] for this signed mode
+)
+{
+  fftlog_workspace_3pcf* fft = plan->fft;
+  const int n = plan->nell;
+  const int order1[4] = {mode-3, -mode-1, mode+1, mode-3};
+  const int order2[4] = {-mode-3, mode-1, -mode-3, -mode+1};
+  const double norm = 1.0/pow(2.0*M_PI, 4)/(8.0*fft->padded*fft->padded);
+  double* real = fft->real + (size_t)worker*fft->real_stride;
+
+  for (int c=0; c<4; c++) {
+    const int a = order1[c];
+    const int b = order2[c];
+    const double s1 = a < 0 && abs(a)%2 ? -1.0 : 1.0;
+    const double s2 = b < 0 && abs(b)%2 ? -1.0 : 1.0;
+    aperture_seed_3pcf(plan, mode, c, wr, wi, norm*s1*s2, real);
+    fftlog_forward_prepared_real_3pcf(fft, worker);
+    fftlog_inverse_3pcf(fft, worker, abs(a), abs(b));
+
+    for (int i=0; i<n; i++) {
+      const double* row = real + (size_t)(i+fft->padding)*fft->padded
+          + fft->padding;
+      double* dst = response + (size_t)i*n;
+      for (int j=0; j<n; j++) {
+        dst[j] = c == 0 ? row[j] : dst[j] + row[j];
+      }
+    }
+  }
+}
+
+
+// Accumulate signed modes in ascending order, independently for each
+// degree and first leg. A negative mode reflects the index of ell2/ell1.
+// Threads can own different rows without changing any floating-point sum.
+static void aperture_degree_row_3pcf(
+  const transform_plan_3pcf* plan, int degree, int first,
+  int start, int count, const double* responses, double* row
+)
+{
+  const int n = plan->nell;
+  const size_t ratios = 2*(size_t)n-1;
+  for (int k=0; k<count; k++) {
+    const int m = start+k;
+    const size_t index = (size_t)abs(m)*(plan->lmax+1)+degree;
+    const double* factors = plan->coupling + index*ratios;
+    const double* values = responses + ((size_t)k*n+first)*n;
+    for (int j=0; j<n; j++) {
+      const int r = n-1 + (m < 0 ? first-j : j-first);
+      row[j] += values[j]*factors[r];
+    }
+  }
+}
+
+
+// Work one filter at a time and keep one Fourier plane per FFT worker.
+// Each parallel loop ends at a barrier before its scratch is reused.
+static void aperture_build_3pcf(
+  transform_plan_3pcf* plan,
+  int nfilter, size_t stride, const double* wr, const double* wi,
+  const double* window, double* table
+)
+{
+  const int n = plan->nell;
+  const int workers = plan->fft_workers;
+  const size_t pairs = aperture_size_3pcf(n, n);
+  const size_t nrow = aperture_size_3pcf(plan->lmax+1, pairs);
+  const size_t scratch = aperture_size_3pcf(workers, pairs);
+  double* modes = calloc1d_generic(scratch, sizeof(double));
+  double* coefficients = calloc1d_generic(nrow, sizeof(double));
+  const int nmodes = 2*plan->mmax+1;
+
+  for (int f=0; f<nfilter; f++) {
+    memset(coefficients, 0, nrow*sizeof(double));
+    for (int done=0; done<nmodes; ) {
+      const int start = done-plan->mmax;
+      const int count = nmodes-done < workers ? nmodes-done : workers;
+      #pragma omp parallel for num_threads(workers) schedule(static)
+      for (int k=0; k<count; k++) {
+        // Each job owns a distinct FFT slice even on a smaller team.
+        aperture_mode_3pcf(plan, start+k, k, wr+f*stride, wi+f*stride,
+            modes+k*pairs);
+      }
+      #pragma omp parallel for collapse(2) num_threads(workers) schedule(static)
+      for (int degree=0; degree<=plan->lmax; degree++) {
+        for (int i=0; i<n; i++) {
+          double* row = coefficients + degree*pairs + (size_t)i*n;
+          aperture_degree_row_3pcf(plan, degree, i, start, count, modes, row);
+        }
+      }
+      done += count;
+    }
+
+    // The leg windows multiply interpolated values. Apply them here,
+    // before scattering each coefficient to its four source nodes.
+    #pragma omp parallel for num_threads(workers) schedule(static)
+    for (int degree=0; degree<=plan->lmax; degree++) {
+      double* plane = coefficients + degree*pairs;
+      for (int i=0; i<n; i++) {
+        const double first = plan->ell2[i]*plan->fft->bias[i]*window[i];
+        for (int j=0; j<n; j++) {
+          const double second = plan->ell2[j]*plan->fft->bias[n+j]*window[j];
+          plane[(size_t)i*n+j] *= first*second;
+        }
+      }
+      physics_grid_query_pullback_3pcf(plan->query, degree, plane,
+          nfilter, f, table);
+    }
+  }
+  free(coefficients);
+  free(modes);
+}
+
+
+// The query owns the axes. Its replacement invalidates every column.
+// Compare the actual filters and evaluated pixel windows, since callers
+// may edit their arrays in place or supply a new window on the same grid.
+static void aperture_prepare_3pcf(
+  transform_plan_3pcf* plan, const physics_grid_3pcf* grid,
+  int nfilter, const double* wr, const double* wi
+)
+{
+  const size_t stride = 4*plan->fft->selected_count*plan->nphi;
+  const size_t length = aperture_size_3pcf(stride, nfilter);
+  const size_t bytes = length*sizeof(double);
+  const size_t leg_bytes = (size_t)plan->nell*sizeof(double);
+  double* window = calloc1d(plan->nell);
+  physics_grid_query_leg_windows_3pcf(plan->query, grid, window);
+  if (plan->dual
+      && plan->dual_filters == nfilter
+      && !memcmp(plan->dual_window, window, leg_bytes)
+      && !memcmp(plan->dual_real, wr, bytes)
+      && !memcmp(plan->dual_imag, wi, bytes)) {
+    free(window);
+    return;
+  }
+
+  size_t plane;
+  int residual;
+  physics_grid_multipole_data_3pcf(grid, &plane, &residual);
+  const size_t rows = aperture_size_3pcf(3, plane);
+  const size_t entries = aperture_size_3pcf(rows, nfilter);
+  aperture_clear_3pcf(plan);
+  plan->dual_window = window;
+  plan->dual_real = calloc1d_generic(length, sizeof(double));
+  plan->dual_imag = calloc1d_generic(length, sizeof(double));
+  memcpy(plan->dual_real, wr, bytes);
+  memcpy(plan->dual_imag, wi, bytes);
+  plan->dual_filters = nfilter;
+  plan->dual = calloc1d_generic(entries, sizeof(double));
+  aperture_build_3pcf(plan, nfilter, stride, wr, wi, window, plan->dual);
+}
+
+
+// SIMD lanes follow adjacent filters. Each lane sums grid entries in
+// storage order, including the two chart planes only for a residual.
+// A partial last group needs no padding or out-of-bounds loads.
+static int aperture_contract_3pcf(
+  const transform_plan_3pcf* plan,
+  const physics_grid_3pcf* grid,
+  double* output
+)
+{
+  size_t plane;
+  int residual;
+  const double* values = physics_grid_multipole_data_3pcf(grid, &plane,
+      &residual);
+  const size_t count = residual ? 3*plane : plane;
+  const size_t nf = plan->dual_filters;
+  const double* table = plan->dual;
+  size_t f = 0;
+  for (; f+4<=nf; f+=4) {
+    v4d sum = simde_mm256_setzero_pd();
+    for (size_t i=0; i<count; i++) {
+      // Each b_L multiplies the four filters of this physical cell.
+      const v4d value = simde_mm256_set1_pd(values[i]);
+      const v4d row = simde_mm256_loadu_pd(table+i*nf+f);
+      sum = simde_mm256_add_pd(sum, simde_mm256_mul_pd(value, row));
+    }
+    simde_mm256_storeu_pd(output+f, sum);
+  }
+  for (; f<nf; f++) {
+    double sum = 0.0;
+    for (size_t i=0; i<count; i++) {
+      sum += values[i]*table[i*nf+f];
+    }
+    output[f] = sum;
+  }
+  // Every active cell participates even for a zero weight. With IEEE
+  // arithmetic any nonfinite input therefore also fails this check.
+  for (size_t i=0; i<nf; i++) {
+    if (!isfinite(output[i])) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+
+// Replace the geometry and its dependent table together. An ordinary
+// cosmology update with unchanged axes reuses both.
+static void aperture_query_3pcf(
+  transform_plan_3pcf* plan, const physics_grid_3pcf* grid
+)
+{
   if (!physics_grid_query_matches_3pcf(plan->query, grid)) {
+    aperture_clear_3pcf(plan);
     physics_grid_query_destroy_3pcf(plan->query);
     plan->query = physics_grid_query_create_3pcf(grid, plan->nell, plan->ell);
   }
-
-  if (!(physics_grid_query_lmax_3pcf(plan->query) == plan->lmax
-        && physics_grid_query_nell_3pcf(plan->query) == plan->nell)) {
+  if (physics_grid_query_lmax_3pcf(plan->query) != plan->lmax
+      || physics_grid_query_nell_3pcf(plan->query) != plan->nell) {
     log_fatal("transform_3pcf: projected-grid multipoles mismatch the "
       "transform plan");
     exit(1);
   }
+}
+
+
+// Reference path. Interpolate the multipoles anew for each triplet and
+// then apply the original FFT and triangle-space aperture contraction.
+static void aperture_fft_grid_3pcf(
+  transform_plan_3pcf* plan, const physics_grid_3pcf* grid,
+  int nfilter, const double* weights_real, const double* weights_imag,
+  double* output
+)
+{
   if (!((size_t)plan->nell <= (size_t)INT_MAX/(size_t)plan->nell)) {
     log_fatal("transform_3pcf: prepared-grid Fourier size overflow");
     exit(1);
@@ -2688,4 +2972,95 @@ void transform_aperture_grid_3pcf(
 
   transform_aperture_3pcf(plan, plan->grid_multipoles, nfilter,
       weights_real, weights_imag, output);
+}
+
+
+// A batch of physical grids normally shares one query, filter table and
+// pixel window. Split at geometry boundaries before starting any workers.
+// The single-grid binding passes its const grid directly via single.
+static void aperture_batch_3pcf(
+  transform_plan_3pcf* plan, int count, int reference,
+  physics_grid_3pcf* const* grids, const physics_grid_3pcf* single,
+  int nfilter, const double* wr, const double* wi, double* output
+)
+{
+  if (!plan || count < 1 || (!grids && !single)
+      || !wr || !wi || !output || nfilter < 1) {
+    log_fatal("transform_3pcf: invalid prepared-grid aperture input");
+    exit(1);
+  }
+  if (0 == plan->projection) {
+    log_fatal("transform_3pcf: aperture contraction requires centroid "
+      "projection");
+    exit(1);
+  }
+  aperture_size_3pcf(count, nfilter);
+
+  for (int begin=0; begin<count; ) {
+    const physics_grid_3pcf* first = single ? single : grids[begin];
+    aperture_query_3pcf(plan, first);
+    if (reference || !plan->use_table
+        || !physics_grid_dual_eligible_3pcf(first, plan->ordered_legs)) {
+      aperture_fft_grid_3pcf(plan, first, nfilter, wr, wi,
+          output+(size_t)begin*nfilter);
+      begin++;
+      continue;
+    }
+    aperture_prepare_3pcf(plan, first, nfilter, wr, wi);
+
+    int end = begin+1;
+    if (end < count) {
+      double* window = calloc1d(plan->nell);
+      while (end < count
+             && physics_grid_query_matches_3pcf(plan->query, grids[end])) {
+        physics_grid_query_leg_windows_3pcf(plan->query, grids[end], window);
+        if (memcmp(window, plan->dual_window,
+                   (size_t)plan->nell*sizeof(double))) {
+          break;
+        }
+        end++;
+      }
+      free(window);
+    }
+
+    int finite = 1;
+    #pragma omp parallel for num_threads(plan->workers) if(end-begin > 1) \
+        reduction(&:finite) schedule(static)
+    for (int i=begin; i<end; i++) {
+      finite &= aperture_contract_3pcf(plan, single ? single : grids[i],
+          output+(size_t)i*nfilter);
+    }
+    if (!finite) {
+      log_fatal("transform_3pcf: nonfinite prepared-grid multipoles");
+      exit(1);
+    }
+    begin = end;
+  }
+}
+
+
+void transform_aperture_grid_3pcf(
+  transform_plan_3pcf* plan, const physics_grid_3pcf* grid,
+  int nfilter, const double* wr, const double* wi, double* output
+)
+{
+  aperture_batch_3pcf(plan, 1, 0, NULL, grid, nfilter, wr, wi, output);
+}
+
+
+void transform_aperture_grid_many_3pcf(
+  transform_plan_3pcf* plan, int count, physics_grid_3pcf* const* grids,
+  int nfilter, const double* wr, const double* wi, double* output
+)
+{
+  aperture_batch_3pcf(plan, count, 0, grids, NULL, nfilter, wr, wi, output);
+}
+
+
+void transform_aperture_grid_reference_3pcf(
+  transform_plan_3pcf* plan, const physics_grid_3pcf* grid,
+  int nfilter, const double* wr, const double* wi, double* output
+)
+{
+  aperture_batch_3pcf(plan, 1, 1, NULL, grid, nfilter, wr, wi, output);
 }

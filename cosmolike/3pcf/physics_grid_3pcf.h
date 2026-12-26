@@ -1,6 +1,7 @@
 #ifndef COSMOLIKE_PHYSICS_GRID_3PCF_H
 #define COSMOLIKE_PHYSICS_GRID_3PCF_H
 
+#include <stddef.h>
 #include "physics_3pcf.h"
 
 #ifdef __cplusplus
@@ -305,6 +306,46 @@ int physics_grid_query_nell_3pcf(
 
 int physics_grid_query_lmax_3pcf(
   const physics_grid_query_3pcf* query // largest Legendre degree it keeps
+);
+
+// The fixed-table transpose currently supports the general ordered-leg
+// transform only. Probe before constructing a query; a zero result leaves
+// the caller free to use the ordinary FFT route.
+int physics_grid_dual_eligible_3pcf(
+  const physics_grid_3pcf* grid,
+  int ordered_legs
+);
+
+// Borrow the active physical b_L storage, [plane,L,ELL,PSI]. The returned
+// pointer remains owned by grid. Each plane has *plane_count doubles;
+// *has_residual selects one active plane (NLA) or all three (TATT).
+const double* physics_grid_multipole_data_3pcf(
+  const physics_grid_3pcf* grid,
+  size_t* plane_count,
+  int* has_residual
+);
+
+// Evaluate the two outer-leg pixel windows at the query's copied ell axis.
+// This vector is part of the physical fixed-table cache key.
+void physics_grid_query_leg_windows_3pcf(
+  const physics_grid_query_3pcf* query,
+  const physics_grid_3pcf* grid,
+  double* out // [query nell]
+);
+
+// Add the transpose of the exact four-corner query interpolation to out.
+// input is one [nell,nell] Legendre-degree slice, already multiplied by
+// both outer-leg windows. out is caller-zeroed [3,lmax+1,ELL,PSI,nfilter].
+// One call touches only its (degree,filter) slice in all three planes, so
+// distinct slices may be filled concurrently. Plane 0 gets every pair;
+// plane 1 or 2 gets each pair according to its ordered-leg chart.
+void physics_grid_query_pullback_3pcf(
+  const physics_grid_query_3pcf* query,
+  int degree,
+  const double* input,
+  int nfilter,
+  int filter,
+  double* out
 );
 
 void physics_grid_query_evaluate_3pcf(
