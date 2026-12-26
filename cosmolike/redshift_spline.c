@@ -2072,7 +2072,8 @@ static double norm_for_zmean_source(double z, void* params)
 // same shifted support for the numerator and the denominator.
 //
 // Cache invalidation:
-// rebuild on a new source sample, photo-z shift, grid or bin count.
+// Rebuild on a new source sample, photo-z shift, integration level,
+// grid or bin count.
 // nz_source_photoz is warmed single-threaded before the parallel loop
 // over bins.
 //
@@ -2089,10 +2090,12 @@ double zmean_source(int ni)
 {
   static uint64_t cache[MAX_SIZE_ARRAYS];
   static int bins = 0;
+  static int cached_hdi = INT_MIN;
   static double* table = NULL;
   static gsl_integration_glfixed_table* w = NULL;
 
   if (NULL == table || bins != redshift.shear_nbin ||
+      cached_hdi != Ntable.high_def_integration ||
       fdiff2(cache[0], Ntable.random) ||
       fdiff2(cache[1], redshift.random_shear) ||
       fdiff2(cache[2], nuisance.random_photoz_shear))
@@ -2140,6 +2143,7 @@ double zmean_source(int ni)
         }
       }
     }
+    cached_hdi = Ntable.high_def_integration;
     cache[0] = Ntable.random;
     cache[1] = redshift.random_shear;
     cache[2] = nuisance.random_photoz_shear;

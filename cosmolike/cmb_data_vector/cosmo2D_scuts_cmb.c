@@ -250,8 +250,8 @@ static struct {
 // Cache invalidation:
 // - recomputes when any of these change: cosmology.random,
 //   nuisance.random_photoz_shear, nuisance.random_ia,
-//   redshift.random_shear, Ntable.random (the same keys as the C_ks
-//   C_ell cache)
+//   redshift.random_shear, Ntable.random and Ntable.high_def_integration
+//   (the quadrature level sets the lensing-efficiency grid)
 // - cmb.random is not a key: the CMB beam enters only downstream, in
 //   the w_ks projection
 // - allocation and grid limits rebuild on Ntable.random, or on a change
@@ -273,6 +273,7 @@ double dC_ks_dlnk_tomo_limber(
 {
   halo_IA_unsupported(__func__);
   static uint64_t cache[MAX_SIZE_ARRAYS];
+  static int cached_hdi = INT_MIN;
   static double*** table;
   // table grid: ln l (lnl_min, lnl_max, dlnl), ln k (lnk_min, lnk_max, dlnk)
   static scuts_log_grid grid;
@@ -371,7 +372,8 @@ double dC_ks_dlnk_tomo_limber(
       tabc = (double***) malloc3d(redshift.shear_nbin, nkc, nlc);
     }
   }
-  if (fdiff2(cache[0], cosmology.random) ||
+  if (cached_hdi != Ntable.high_def_integration ||
+      fdiff2(cache[0], cosmology.random) ||
       fdiff2(cache[1], nuisance.random_photoz_shear) ||
       fdiff2(cache[2], nuisance.random_ia) ||
       fdiff2(cache[3], redshift.random_shear) ||
@@ -405,6 +407,7 @@ double dC_ks_dlnk_tomo_limber(
       dC_ks_dlnk_tomo_limber_work(lnkx, nlnk, lxv, nell,
                                 redshift.shear_nbin, 0, table);
     }
+    cached_hdi = Ntable.high_def_integration;
     cache[0] = cosmology.random;
     cache[1] = nuisance.random_photoz_shear;
     cache[2] = nuisance.random_ia;
@@ -465,7 +468,8 @@ double dC_ks_dlnk_tomo_limber(
 // Cache invalidation:
 // - recomputes when any of these change: cosmology.random,
 //   nuisance.random_photoz_shear, nuisance.random_ia,
-//   redshift.random_shear, Ntable.random, cmb.integration_accuracy_ks
+//   redshift.random_shear, Ntable.random, Ntable.high_def_integration
+//   and cmb.integration_accuracy_ks
 // - cmb.random is not a key: the CMB beam enters only downstream, in
 //   the w_ks projection. The quadrature factor is keyed directly.
 // - allocation and grid limits rebuild on Ntable.random, or on a change
@@ -487,6 +491,7 @@ double dlnC_ks_dlnk_tomo_limber(
 {
   halo_IA_unsupported(__func__);
   static uint64_t cache[MAX_SIZE_ARRAYS];
+  static int cached_hdi = INT_MIN;
   // The normalization uses the ks quadrature factor, which may change
   // independently of Ntable.random.
   static double cached_boost = NAN;
@@ -583,7 +588,8 @@ double dlnC_ks_dlnk_tomo_limber(
       tabc = (double***) malloc3d(redshift.shear_nbin, nkc, nlc);
     }
   }
-  if (fdiff2(cache[0], cosmology.random) ||
+  if (cached_hdi != Ntable.high_def_integration ||
+      fdiff2(cache[0], cosmology.random) ||
       fdiff2(cache[1], nuisance.random_photoz_shear) ||
       fdiff2(cache[2], nuisance.random_ia) ||
       fdiff2(cache[3], redshift.random_shear) ||
@@ -618,6 +624,7 @@ double dlnC_ks_dlnk_tomo_limber(
       dC_ks_dlnk_tomo_limber_work(lnkx, nlnk, lxv, nell,
                                 redshift.shear_nbin, 1, table);
     }
+    cached_hdi = Ntable.high_def_integration;
     cache[0] = cosmology.random;
     cache[1] = nuisance.random_photoz_shear;
     cache[2] = nuisance.random_ia;
@@ -1068,7 +1075,7 @@ double* dlnw_ks_dlnk_tomo_nointerp(
 // - recomputes when any of these change: cosmology.random,
 //   nuisance.random_photoz_shear, nuisance.random_ia,
 //   redshift.random_shear, Ntable.random, cmb.random,
-//   cmb.integration_accuracy_ks
+//   Ntable.high_def_integration and cmb.integration_accuracy_ks
 // - cmb.random is a key here, unlike the Fourier-space dC tables,
 //   because the CMB beam enters the w_ks projection
 // - allocation and grid limits rebuild on Ntable.random, or on a change
@@ -1090,6 +1097,7 @@ double dlnw_ks_dlnk_tomo(
 {
   halo_IA_unsupported(__func__);
   static uint64_t cache[MAX_SIZE_ARRAYS];
+  static int cached_hdi = INT_MIN;
   // The normalization uses the ks quadrature factor, which may change
   // independently of Ntable.random.
   static double cached_boost = NAN;
@@ -1169,7 +1177,8 @@ double dlnw_ks_dlnk_tomo(
       cspl = (double**) malloc2d(NSIZE*Ntable.Ntheta, nkc);
     }
   }
-  if (fdiff2(cache[0], cosmology.random) ||
+  if (cached_hdi != Ntable.high_def_integration ||
+      fdiff2(cache[0], cosmology.random) ||
       fdiff2(cache[1], nuisance.random_photoz_shear) ||
       fdiff2(cache[2], nuisance.random_ia) ||
       fdiff2(cache[3], redshift.random_shear) ||
@@ -1230,6 +1239,7 @@ double dlnw_ks_dlnk_tomo(
         free(tmp);
       }
     }
+    cached_hdi = Ntable.high_def_integration;
     cache[0] = cosmology.random;
     cache[1] = nuisance.random_photoz_shear;
     cache[2] = nuisance.random_ia;
