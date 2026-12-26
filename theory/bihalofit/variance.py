@@ -1,5 +1,15 @@
 """Prepare owned three-point variance inputs with the shared CosmoLike engine.
 
+The BiHalofit fit needs three numbers at each fit redshift, all from the
+smoothed variance sigma^2(R, z) of the linear density field:
+  rnl    = the nonlinear radius R_nl, where the Gaussian-smoothed variance
+           is one;
+  neff   = the effective spectral index, from the slope of that variance
+           at R_nl;
+  sigma8 = the top-hat variance amplitude at R = 8 Mpc/h, sigma8(z).
+Two providers compute them: SharedVariance (the C FFTLog engine of the
+core) and ReferenceVariance (the Python integrals of model.py).
+
 The ordinary core already smooths a supplied linear spectrum with Gaussian
 and top-hat windows. This adapter installs that spectrum serially, resolves
 the shared sampling counts and copies the requested outputs. It leaves the
@@ -25,6 +35,9 @@ def reference_matter_fraction(
     redshift,  # redshift where the matter fraction is required
 ):
     """Return the upstream code's CPL matter fraction for comparisons only.
+
+    CPL (Chevallier-Polarski-Linder) is the dark-energy equation of state
+    w(a) = w0 + wa (1 - a) used below.
 
     This preserves the upstream equation independently of the toy distance
     tables used by those tests. Production derives a pressureless fraction

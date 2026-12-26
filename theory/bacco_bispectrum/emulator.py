@@ -1,5 +1,13 @@
 """Load paired BACCO power and bispectrum responses for the feedback theory.
 
+Burger2025 is the pair of BACCO emulators of Burger et al.
+(arXiv:2506.18974): neural networks that predict R_P = P_hydro/P_DMO and
+R_B = B_hydro/B_DMO for cold matter from the cosmology and five parameters
+of the baryonic correction model (BCM), the model that moves halo gas and
+stars. They are valid only inside the trained parameter, redshift and
+wavenumber box read from the weight files (README Table 2); these loaders
+refuse any query outside it.
+
 These routines check installed weights and physical triangle inputs. They
 perform no calculation or download when imported.
 """
@@ -179,6 +187,8 @@ class BaccoColdResponses:
             check_k_extrapolation=True,
             **coordinates,
         )
+        # BACCO works in float32: a relative tolerance of 2e-7 is above one
+        # float32 rounding step (1.2e-7) of the returned wavenumbers.
         if (np.any(flags_p) or np.any(flags_b)
                 or not np.allclose(
                     returned_k,

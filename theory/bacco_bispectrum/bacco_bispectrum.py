@@ -1,5 +1,10 @@
 """Supply paired baryonic responses through Cobaya's CAMB provider.
 
+Terms: DMO (dark matter only) is the gravity-only prediction; hydro is the
+prediction after the baryonic correction (gas ejection and cooling). A
+response is their ratio. Burger2025 is the pair of BACCO emulators of
+Burger et al. (arXiv:2506.18974), one for P and one for B.
+
 BiHalofit (or another matter theory) supplies the gravity-only bispectrum.
 This independent block supplies R_P=P_hydro/P_DMO and R_B=B_hydro/B_DMO;
 it does not replace that bispectrum. The likelihood passes both ratios to
@@ -33,6 +38,9 @@ class bacco_bispectrum(Theory):
     CAMB result avoids a second solve or an interpolation over radii.
     """
 
+    # Cobaya options (YAML theory: bacco_bispectrum). zmax and the log10 k
+    # bounds (k in h/Mpc) set the DMO tables of the neutrino conversion;
+    # the five input_params are the sampled log10 feedback coordinates.
     response_settings = None
     background_nz = 125
     zmax = 3.1
@@ -114,7 +122,18 @@ class bacco_bispectrum(Theory):
         The saved result contains the native uniform tables and their model
         record. Older Cobaya states retain their own arrays. The response
         producer's existing content cache also checks spectra and sampling.
+
+        Arguments:
+          state              = Cobaya state dictionary; this method writes
+                               baryon_response into it.
+          want_derived       = Cobaya flag; this theory has no derived
+                               parameters.
+          params_values_dict = the five sampled feedback coordinates.
+        Returns:
+          True (Cobaya's success flag).
         """
+        # Step 1: background densities today and sigma8 of cold matter
+        # (CDM + baryons, CAMB's delta_nonu) at R = 8 Mpc/h and z = 0.
         results = self.provider.get_CAMBdata()
         hubble = self.provider.get_Hubble(
             z=[0.0],
@@ -154,6 +173,8 @@ class bacco_bispectrum(Theory):
             "omega_nu_h2": omega_nu * little_h**2,
             "sigma8_cb": float(np.asarray(sigma_cb).ravel()[0]),
         }
+        # Step 2: the DMO nonlinear total-matter power on the (z, k) grid,
+        # converted from 1/Mpc and Mpc^3 to h/Mpc and (Mpc/h)^3.
         physical_k = little_h * self.k
         nonlinear = self.provider.get_Pk_interpolator(
             var_pair=("delta_tot", "delta_tot"),
@@ -183,6 +204,7 @@ class bacco_bispectrum(Theory):
                 z=self.z,
                 k=physical_k,
             ) * little_h**3
+        # Step 3: emulate the cold responses and convert them to total matter.
         pair = self.response.prepare(
             parameters=parameters,
             tables=tables,

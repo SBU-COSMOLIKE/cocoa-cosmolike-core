@@ -10,12 +10,21 @@
 6. [Using the Cobaya theory block](#cobaya)
 
 Gas ejection and cooling change the distribution of matter inside and
-around halos. BACCO's Burger2025 emulators, fits trained on cosmological
-simulations, predict the corresponding
+around halos. BACCO's Burger2025 emulators
+([Burger et al., arXiv:2506.18974](https://arxiv.org/abs/2506.18974)),
+fits trained on cosmological simulations, predict the corresponding
 changes in the power spectrum and bispectrum using the same baryonic
 correction model. The joint calculation needs both predictions: the power
 spectrum determines the shear correlations $`\xi_+`$ and $`\xi_-`$, while
-the bispectrum determines the third-order aperture statistic Map3.
+the bispectrum determines the third-order aperture statistic Map3, the
+third moment of the aperture mass
+([3PCF guide](../../cosmolike/3pcf/README.md#aperture)).
+
+The emulators are valid only inside the parameter, redshift and
+wavenumber box of the installed weights (Table 2 below). Outside it, the
+calculation uses the declared
+[continuation](#bacco-continuation), which is an assumption, not an
+emulator prediction.
 
 The [bacco_bispectrum.py](bacco_bispectrum.py) module defines the Cobaya
 theory block. Its routines serve both that block and the explicit-table
@@ -542,6 +551,39 @@ refuses any other value. A full 31-key `threepcf_accuracy` dictionary with
 those four values at one remains valid. A direct Python call,
 `BaccoFeedback.prepare(..., accuracy=...)`, applies the four boosts and
 `accuracy_boost` to the coarse grid.
+
+### Prepared networks and a reused response geometry
+
+Preparation evaluates the two Burger2025 networks directly, with the
+installed weights, in [prepared.py](prepared.py). It does not call the
+`baccoemu` evaluation at each point; `emulator.py` keeps that route for
+diagnostics. The work that does not depend on the physical point is done
+once:
+
+- **Network loading.** `PreparedNetwork` reads each verified weight file
+  with an unpickler that accepts only plain values (dictionaries, lists,
+  strings and numbers), so loading cannot run code.
+- **First layer.** The first network layer is linear in its inputs. The
+  Fourier inputs (the triangle sides, or $`k`$ for power) are fixed on one
+  response grid, so their part of that layer is computed once. Each point
+  then adds only the part of the cosmology, feedback and expansion-factor
+  inputs.
+- **Response geometry.** `BaccoFeedback` builds the triangles of the
+  response grid, maps them onto the trained wavenumbers (the
+  [continuation](#bacco-continuation)), removes duplicates and computes
+  the low-$`k`$ tapers. It keeps that geometry while the $`k`$ and shape
+  counts, the $`\ln k`$ and $`\ln u`$ limits, the high-$`k`$ mode and the
+  two anchors stay the same. A change of any of them rebuilds it.
+- **Redshift samples.** The cubic-spline weights that move the ratio of
+  the neutrino and matter spectra onto the response redshifts are kept
+  while the two redshift axes stay the same. Redshifts above $`z=3`$ reuse the emulator values
+  at $`z=3`$ within one preparation.
+
+Every physical point is still checked against the trained box: each
+network checks all its trained parameter bounds and the expansion
+factor before it runs, and the mapped triangles and power wavenumbers
+must lie inside the side range of Table 2. A changed weight file stops
+the preparation (`verify_weights`).
 
 `background_nz` and `power_nk` control the spectra used in the neutrino
 conversion. Their log-k range can extend to 1000 h/Mpc while the actual

@@ -1,14 +1,44 @@
-// Takahashi et al. (2019), Appendix B; numerical conventions in model.py.
+// Takahashi et al. (2019, arXiv:1911.07886), Appendix B; numerical
+// conventions in model.py.
+//
+// The matter bispectrum B(k1, k2, k3, z) is the three-point correlation of
+// the matter density in Fourier space: the three wavevectors close a
+// triangle, so B depends on the three side lengths and the redshift.
+// BiHalofit is a fitting formula calibrated on N-body simulations of
+// dark matter only.
+//
 // The matter bispectrum B = B_1h + B_3h combines a small-scale one-halo
-// fit with a three-halo term based on the large-scale tree-level F2 kernel,
-// fitted effective powers P_eff, damping and cyclic d*q corrections.
+// fit with a three-halo term based on the large-scale tree-level F2 kernel
+// (the second-order perturbation-theory kernel), fitted effective powers
+// P_eff, damping and cyclic d*q corrections.
 // For sides s <= k <= l we tabulate ln B on (z, ln k, ln u, v), where
 // u = s/k and v = (l-k)/s. A SIMDe v4d packs four 64-bit doubles in one
 // AVX2 register (x86-64) or two NEON registers (arm64). Each lane evaluates
-// a triangle at a different v and the same z, k, u.
+// a triangle at a different v and the same z, k, u. The per-triangle
+// arithmetic is in bihalofit_kernel.h; this file holds the OpenMP driver.
 #include <omp.h>
 #include "bihalofit_kernel.h"
 
+// ---------------------------------------------------------------------------
+// Fill the table ln B[iz][ik][iu][iv] of the BiHalofit bispectrum.
+//
+// Steps:
+// - check every input: the axis sizes, finite fit coefficients with a
+//   positive R_nl and c, finite shape planes, and positive factored
+//   planes when planes = 7;
+// - prepare the binomial coefficients of the squeezed-triangle expansion
+//   once per redshift;
+// - per middle side k (one OpenMP worker each): compute the F2 weights of
+//   every (u, v) triangle once, then for each redshift evaluate the
+//   one-halo and three-halo terms row by row (bihalofit_row).
+//
+// Parameters: see bihalofit_table.h. Sides in h/Mpc, P_lin(k, 0) in
+// (Mpc/h)^3, output ln B with B in (Mpc/h)^6.
+//
+// Returns:
+//   0 on success; 1 on an invalid input, a failed allocation or a
+//   nonfinite or nonpositive B (the output is then not usable)
+// ---------------------------------------------------------------------------
 int bihalofit_fill_baseline_table(
     int nz,                     // redshift rows
     int nk,                     // middle-side samples

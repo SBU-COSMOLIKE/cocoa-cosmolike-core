@@ -9,6 +9,30 @@
 #include "cosmolike/simd4.h"
 #include "cosmolike/exp4.h"
 
+// ---------------------------------------------------------------------------
+// Per-triangle arithmetic of the BiHalofit matter bispectrum
+// (Takahashi et al., arXiv:1911.07886, Appendix B), shared by two callers:
+// - bihalofit_table.c, which fills the ln B table of the producer;
+// - cosmolike/3pcf/bihalofit_3pcf.c, which evaluates the fit directly at
+//   the triangles of the 3PCF projection (baseline_mode = "fit").
+//
+// Notation: the sorted sides s <= k <= l (short, middle, long) in h/Mpc;
+// q = k R_nl, a side in units of the nonlinear radius; P_lin(k, 0) the
+// linear power today; c[] the fit coefficients at one redshift (BH_* in
+// bihalofit_table.h). B = B_1h + B_3h, in (Mpc/h)^6.
+//
+// The pieces, in the order bihalofit_row uses them:
+// - triangle_weights: the three tree-level F2 kernels of a triangle;
+// - effective, long_power4: the effective power P_eff of each side;
+// - stable_difference(4): P_eff(k) - P_eff(l) without cancellation on
+//   squeezed triangles (s < 0.01 k);
+// - one_halo4, three_halo4, scalar_total: the two terms of B;
+// - prepare_middle, bihalofit_row: one (z, k, u) row of v values.
+// Functions ending in 4 evaluate four triangles at once in a SIMDe v4d;
+// each keeps a scalar fallback for inputs near the double range limits.
+// Every function is static (file-local) and keeps no state.
+// ---------------------------------------------------------------------------
+
 // Five contiguous rows allow a single load per weight for four neighboring
 // triangles. Reuse the same weights at every redshift of one middle side.
 enum {
@@ -68,7 +92,8 @@ static inline double inverse_cube(double pq)
   return 1.0/((pq*pq)*pq);
 }
 
-// Effective power P_eff(q,z) of Takahashi et al. (2019), Eq. B6.
+// Effective power P_eff(q,z) of the three-halo term (Takahashi et al.
+// 2019, arXiv:1911.07886).
 // Multiply the evolved linear spectrum by a scale-dependent rational
 // factor and add a nonlinear correction suppressed at small q.
 static inline double effective_with_powers(
@@ -763,6 +788,8 @@ static inline fixed_legs prepare_middle(
 
 // Both the absolute ln B table and the projection use the same guarded
 // arithmetic. A three-plane shape input selects the scalar fallback.
+// logarithm = 1 writes ln B (the table); 0 writes B (the direct fit).
+// Returns 1 when any B of the row is not finite and positive, else 0.
 static inline int bihalofit_row(
   fixed_legs f, const double* c, const binomial_row* binomial,
   const double* wave_row, const double* power_row, const double* shape,

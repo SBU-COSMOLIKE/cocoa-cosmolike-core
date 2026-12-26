@@ -1,5 +1,21 @@
 """Prepare the BiHalofit matter bispectrum outside the C integration code.
 
+The matter bispectrum B(k1, k2, k3, z) is the three-point correlation of the
+matter density in Fourier space. The three wavevectors sum to zero, so their
+lengths form a triangle and B depends on the three sides and the redshift.
+BiHalofit is a fitting formula for B, calibrated on dark-matter-only N-body
+simulations; it adds a one-halo term (small scales) and a three-halo term
+(large scales, built on the second-order perturbation-theory kernel F2).
+
+The main pieces of this module:
+  BiHalofit         = the fit itself: evaluate B at any triangles.
+  BiHalofitProducer = the table builder: sample B on uniform (z, ln r,
+                      ln u, v) axes, with the C kernel (_native) or Python,
+                      and keep the latest table for an unchanged input.
+  the helpers       = uniform grid checks, input hashes, the cubic readers
+                      (_Curve), the variance integrals and the
+                      incomplete-gamma tail.
+
 The fit is Takahashi et al., arXiv:1911.07886. Its coefficients and numerical
 conventions follow the retired C matter fit and Sunao Sugiyama's fastnc
 TATT branch, revision 7b2336ce37a909bed51f07f32a2a4f096e71b6ce. Rafael Gomes's
@@ -585,7 +601,8 @@ def _smoothing_rule(linear, window, logk_min, count, tail):
     """Prepare the k-dependent part once for all trial smoothing radii.
 
     Window 0 is the spherical top hat for sigma8. Window 1 is the
-    Gaussian of Takahashi et al. (B1). Multiplying the Gaussian by kR
+    Gaussian filter of Takahashi et al., whose variance sigma_G^2(R) = 1
+    defines the nonlinear radius. Multiplying the Gaussian by kR
     before squaring (window 2) gives -0.5 d(sigma_G^2)/d ln R.
     """
     if window not in (0, 1, 2):
@@ -655,6 +672,11 @@ class BiHalofit:
 
     The tree, one-halo and three-halo components are diagnostics. Only
     the positive full bispectrum supplies the logarithmic table for C.
+
+    The fit and its coefficient polynomials are those of Appendix B of
+    Takahashi et al. (arXiv:1911.07886). Its ingredients: the nonlinear
+    radius R_nl (where the Gaussian-smoothed variance is one), the
+    effective spectral index n_eff at R_nl, sigma8(z) and Omega_m(z).
     """
 
     def __init__(
@@ -780,7 +802,7 @@ class BiHalofit:
             )
             growth_squared = self._growth.read(coordinates=anchors)**2
             radius = self._nonlinear_radius(growth_squared=growth_squared)
-            # At R_nl, sigma_G^2 = 1. Equation B2 gives
+            # At R_nl, sigma_G^2 = 1. The effective spectral index is
             # n_eff = -3 - d ln(sigma_G^2)/d ln R. Differentiating
             # exp(-(kR)^2) supplies -2(kR)^2 under the integral.
             spectral = -3.0 + 2.0 * self._variance(
@@ -939,8 +961,8 @@ class BiHalofit:
         amplitude2 = amplitude * amplitude
         amplitude3 = amplitude2 * amplitude
         matter = self._omega.read(coordinates=redshift)
-        # B8 fits the one-halo coefficients. The triangle ratios enter
-        # later, once the three side lengths are known.
+        # These polynomials fit the one-halo coefficients. The triangle
+        # ratios enter later, once the three side lengths are known.
         return {
             "radius": self._radius.read(coordinates=redshift),
             "loga": -2.167 - 2.944 * amplitude - 1.106 * amplitude2
@@ -953,8 +975,8 @@ class BiHalofit:
             "logbeta": -1.731 - 2.845 * spectral - 1.4995 * spectral2
                        - 0.2811 * spectral3,
             "gamma": 10.0**(0.182 + 0.57 * spectral),
-            # B10 fits the enhanced power, damping and cyclic correction
-            # of the three-halo term.
+            # These polynomials fit the enhanced power, damping and cyclic
+            # correction of the three-halo term.
             "f": 10.0**(-10.533 - 16.838 * spectral - 9.3048 * spectral2
                          - 1.8263 * spectral3),
             "g": 10.0**(2.787 + 2.405 * spectral + 0.4577 * spectral2),
@@ -1036,12 +1058,14 @@ class BiHalofit:
             -1,
             0,
         )
-        # B9 uses r1=s/l and r2=(s+k-l)/l. Subtract k from l first
-        # to avoid losing the small side when k and l are nearly equal.
+        # The one-halo shape ratios are r1=s/l and r2=(s+k-l)/l. Subtract
+        # k from l first to avoid losing the small side when k and l are
+        # nearly equal.
         ratio1 = small / large
         ratio2 = (small - (large - middle)) / large
-        # The -0.310 and 0.007 shape corrections are fits (B8). Capping
-        # alpha keeps the one-halo term subdominant at low k.
+        # The -0.310 and 0.007 shape corrections are constants of the
+        # one-halo coefficient fit. Capping alpha keeps the one-halo term
+        # subdominant at low k.
         amplitude = 10.0**(coefficients["loga"]
                           - 0.310 * ratio1**coefficients["gamma"])
         alpha = np.minimum(
@@ -1054,8 +1078,9 @@ class BiHalofit:
         one_halo = np.ones(sides.shape[:-1])
         damping = np.ones(sides.shape[:-1])
         effective = np.empty_like(sides)
-        # B4 multiplies one factor per leg. B6 gives the enhanced P
-        # and damping I on each side. Each array spans all triangles.
+        # The one-halo term multiplies one factor per leg. The
+        # effective-power fit gives the enhanced P and the damping I on
+        # each side. Each array spans all triangles.
         with np.errstate(over="ignore", under="ignore"):
             for leg in range(3):
                 wave = scaled[..., leg]
@@ -1070,8 +1095,8 @@ class BiHalofit:
                               + coefficients["n"] * wave**coefficients["nu"])
                              * (1.0 + (coefficients["p"] * wave)**(-3.0))))
                 damping /= 1.0 + coefficients["e"] * wave
-        # B5 adds d*q_opposite to F2 for each cyclic pair, then
-        # multiplies the sum by I(k1) I(k2) I(k3).
+        # The three-halo term adds d*q_opposite to F2 for each cyclic
+        # pair, then multiplies the sum by I(k1) I(k2) I(k3).
         power_difference = _effective_power_difference(
             sides=sides, scaled=scaled, linear_today=linear_today,
             growth2=growth2, coefficients=coefficients, effective=effective,
@@ -1138,7 +1163,7 @@ def _effective_power_difference(
     linear_today, # supplied P_lin(k, 0) evaluated on each leg
     growth2,      # common squared linear growth of the triangle
     coefficients, # fitted coefficients at the query redshift
-    effective,    # ordinary P_eff from B6, in side order
+    effective,    # ordinary effective power P_eff, in side order
     linear_curve=None,  # uniform ln P reader when evaluating the fit directly
 ):
     """Evaluate P_eff(k)-P_eff(l) robustly for the singular F2 term.
@@ -1280,7 +1305,7 @@ def _gravity(
 def _tree_sum(
     sides,  # three triangle side lengths
     power,  # matter power on the triangle sides
-    power_difference=None,  # optional factored P(k)-P(l) for B6
+    power_difference=None,  # optional factored P_eff(k)-P_eff(l)
 ):
     """Combine opposite large F2 terms with a small power difference.
 
@@ -1310,7 +1335,8 @@ def _tree_sum(
     # The two short-long F2 terms each contribute -1/4 to 5/7.
     # Their opposite large pieces combine into (l-k)(l+k)/(4 s^2)
     # times P(k)-P(l), so form the power difference before applying the
-    # large ratio. B6 supplies an analytically factored small difference.
+    # large ratio. The effective-power fit supplies an analytically
+    # factored small difference.
     regular1 = (13.0 / 28.0 + 2.0 * cosine1 * cosine1 / 7.0
                 + 0.5 * cosine1 * (small / first))
     regular2 = (13.0 / 28.0 + 2.0 * cosine2 * cosine2 / 7.0
@@ -1605,7 +1631,7 @@ class BiHalofitProducer:
         r1 = u/scale
         r2 = u*(1.0-self.v)/scale
         sides = tuple((wave, np.log(wave)) for wave in (k, short, long))
-        # Separate the shape part of beta in B8 from its redshift fit.
+        # Separate the shape part of the one-halo beta from its redshift fit.
         # These [nu,nv] planes are reused for all k and z.
         grid = (sides, np.log(u), np.log(scale), np.log(r1),
                 10.0**(0.007*r2), r2*r2)
@@ -1684,7 +1710,7 @@ class BiHalofitProducer:
         ))
         # A redshift column [nz,1,1] times a triangle plane [nu,nv]
         # gives one fit value per (z,u,v). The first three planes are
-        # A, alpha and beta in the one-halo term (B4 and B8).
+        # A, alpha and beta in the one-halo term and its coefficient fit.
         amp, alpha, beta = shape[:3]
         amp[:] = 10.0**(c["loga"][:, None, None]
                          - 0.310*np.exp(logr1*c["gamma"][:, None, None]))

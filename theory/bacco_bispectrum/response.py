@@ -11,6 +11,16 @@ paired response. Python evaluates the installed neural networks only while
 preparing uniform tables; the unchanged C projector reads the completed
 tables with its usual arithmetic linear interpolation. No callback to
 Python or emulator inference occurs in an OpenMP worker.
+
+The main pieces, in the order a preparation uses them:
+  BaccoSettings             = grid counts, anchors and continuation choices.
+  continued_triangles       = map triangles outside the trained wavenumbers
+                              onto its boundary, with the all-soft taper.
+  total_power_response,
+  total_bispectrum_response = the cold-to-total-matter conversion of the
+                              README (amplitude fractions a and n = 1 - a).
+  BaccoFeedback.prepare     = one complete response at one parameter point.
+  FeedbackPair              = the finished uniform ln R tables for C.
 """
 
 from dataclasses import asdict, dataclass
@@ -590,6 +600,8 @@ class BaccoFeedback:
           ValueError for missing neutrino inputs, calibration violations,
           negative inferred cold amplitudes or unsupported source ranges.
         """
+        # Step 1: check the weights, the accuracy controls and that the
+        # cosmology agrees with the CAMB record of the supplied tables.
         self.verify_weights()
         controls = dict(accuracy or {})
         sampling = controls.get("accuracy_boost", 1.0)
@@ -644,6 +656,7 @@ class BaccoFeedback:
             raise ValueError(
                 "BACCO requires positive h and Omega_m; check the cosmology.",
             )
+        # Step 2: the neutrino mass fraction f_nu = Omega_nu/Omega_m.
         omega_nu = float(metadata["omega_nu_h2"]) / h**2
         if not 0.0 <= omega_nu < omega_m:
             raise ValueError("CAMB neutrino density must lie between zero and Omega_m.")
@@ -666,6 +679,8 @@ class BaccoFeedback:
             digest.update(name.encode())
             digest.update(str(values.shape).encode())
             digest.update(values.tobytes(order="C"))
+        # Step 3: the BACCO coordinates: cold-matter density, baryon
+        # density, cold sigma8 and the five feedback parameters.
         coordinates = {
             "omega_cold": omega_m - omega_nu,
             "omega_baryon": parameters["omega_b"],
@@ -707,6 +722,9 @@ class BaccoFeedback:
                 raise ValueError(f"BACCO needs positive finite {name}[nz,nk].")
         if key == self._cached_key:
             return self._cached_pair
+        # Step 4: node counts of the response grid, with the optional
+        # boosts, and the preparation memory limits: at most 8 million
+        # coarse grid cells and 128 million dense C table cells.
         settings = self.settings
         counts = {}
         for name, stage in (
@@ -747,6 +765,8 @@ class BaccoFeedback:
             1.0,
             counts["nv"],
         )
+        # Step 5: the triangle geometry and its continuation onto the
+        # trained domain, reused while the k and shape axes stay the same.
         geometry_key = (
             counts["nk"],
             counts["nu"],
@@ -776,6 +796,8 @@ class BaccoFeedback:
             logu.size,
             v.size,
         ))
+        # Step 6: the neutrino amplitude n = f_nu sqrt(P_nu,L/P_m) at every
+        # power k and every triangle leg; cold_weight is a = 1 - n.
         cold_weight = None
         if 0.0 < fraction:
             source_logk = np.log(source_k)
@@ -808,6 +830,11 @@ class BaccoFeedback:
             cold_weight = 1.0 - neutrino_weight
         raw_cache = {}
         mix_legs = 0.0 < fraction and "coherent_linear_neutrinos" == settings.neutrino_model
+        # Step 7: per redshift, emulate the cold responses (held at z = 3,
+        # the end of the installed expansion-factor range, or faded to one
+        # above it), apply the low-k tapers, then convert to total matter:
+        # R_P,m = (n + a q)^2 with q = sqrt(R_P,c), and
+        # R_B,m = a1 a2 a3 R_B,c + the seven mixed placements.
         for index, redshift in enumerate(z):
             evaluated_z = min(float(redshift), 3.0)
             fade = 1.0
@@ -864,6 +891,8 @@ class BaccoFeedback:
             log_power[index] = np.log(
                 (1.0 - weight_p + weight_p * np.sqrt(cold_p))**2,
             )
+            # The mixed sum is prod_i (c_i + n_i) - c_1 c_2 c_3, written as
+            # three nonnegative products (c_i = a_i q_i, n_i = 1 - a_i).
             cold = weight_b * np.sqrt(leg_response)
             neutrino = 1.0 - weight_b
             cold_0, cold_1, cold_2 = cold[:, 0], cold[:, 1], cold[:, 2]
@@ -879,6 +908,7 @@ class BaccoFeedback:
                 logu.size,
                 v.size,
             ))
+        # Step 8: the provenance record and the finished pair of tables.
         record = {
             "name": "BACCO Burger2025 with declared neutrino/continuation model",
             "source_url": "https://arxiv.org/abs/2506.18974",

@@ -1,3 +1,14 @@
+// ---------------------------------------------------------------------------
+// The Python extension module _native of the BiHalofit theory. It holds one
+// function, bihalofit_fill_baseline_table, which checks the NumPy inputs
+// that BiHalofitProducer (model.py) prepares and calls the C table builder
+// of bihalofit_table.c.
+//
+// Inputs: the three triangle sides with their linear powers, the
+// one-halo shape planes and the redshift-dependent fit coefficients.
+// Output: a new NumPy array ln B[nz, nk, nu, nv], B in (Mpc/h)^6.
+// Inputs are read in place (no copy); they must be C-ordered float64.
+// ---------------------------------------------------------------------------
 #include <climits>
 #include <cstddef>
 #include <cmath>
@@ -14,8 +25,11 @@ namespace py = pybind11;
 // before borrowing the array, preserving the .noconvert() input contract.
 using input_array = py::array_t<double, py::array::c_style>;
 
-// A producer passes its resolved integer. A direct extension call can
-// also request the first level of a nested OpenMP environment setting.
+// The number of OpenMP workers for the table fill. A producer passes its
+// resolved integer. A direct extension call can also request the first
+// level of a nested OpenMP environment setting ("8,1" gives 8). Returns 1
+// when count is None and OMP_NUM_THREADS is unset or empty; throws
+// ValueError for anything that is not a positive int.
 static int requested_workers(const py::object& count)
 {
   const auto positive_int = [](py::handle value) {
@@ -51,6 +65,10 @@ static int requested_workers(const py::object& count)
   return first;
 }
 
+// Register bihalofit_fill_baseline_table in the module. The Python
+// function checks the array ranks, the shared axis lengths, the int range
+// of every size and the double alignment before the C call, and turns a
+// nonzero C status into ValueError.
 static void bind_table(
     py::module_& module // Python module receiving the table builder
   )

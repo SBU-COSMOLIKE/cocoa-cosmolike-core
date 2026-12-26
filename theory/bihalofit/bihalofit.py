@@ -1,5 +1,13 @@
 """Optional Cobaya Theory adapter for the supplied BiHalofit baseline.
 
+The class bihalofit is a Cobaya Theory. At each cosmology it computes the
+gravity-only matter bispectrum B(k1, k2, k3, z) of the BiHalofit fit
+(Takahashi et al., arXiv:1911.07886) on a table of triangles, and provides
+it to the likelihood as matter_bispectrum, with the matching background
+as matter_bispectrum_background. The calculation itself is
+BiHalofitProducer (model.py); this file only collects its inputs from the
+Cobaya provider and converts their units.
+
 Loading this module does not enable the route. A Cobaya configuration must
 explicitly add bihalofit and another component must request
 matter_bispectrum. The existing project's direct-CAMB pipeline can use the
@@ -41,8 +49,15 @@ class bihalofit(Theory):
     transfer-computation limit in 1/Mpc, independent of that output grid.
     Higher k is the power interpolator's explicit power-law extension.
 
-    Refinement controls retain the Python/C comparison defaults. None is a
-    declaration that a survey data vector or Fisher derivative has converged.
+    Refinement controls retain the Python/C comparison defaults. None of
+    these defaults is a declaration that a survey data vector or Fisher
+    derivative has converged.
+
+    Each class attribute below is a Cobaya option, set in the YAML under
+    theory: bihalofit. The four baseline axes are the table coordinates
+    of README Section "Uniform triangle coordinates": z, ln r (r = middle
+    side in h/Mpc), ln u (u = short/middle side) and v = (long - middle)/
+    short side, in [0, 1].
     """
 
     baseline_z = None
@@ -63,6 +78,8 @@ class bihalofit(Theory):
     power_k = None
     baseline_boost = 1
     baseline_domain = "error"
+    # "table" hands C a ln B table; "fit" hands it the one-dimensional fit
+    # curves, which the 3PCF code evaluates directly (README, baseline_mode).
     baseline_mode = "table"
     block_size = 65536
     fit_nz = 33
@@ -256,7 +273,28 @@ class bihalofit(Theory):
         want_derived=True,  # request for derived theory parameters
         **params_values_dict,  # cosmological parameter values supplied by Cobaya
     ):
-        """Build from one provider state and save independently owned arrays."""
+        """Build from one provider state and save independently owned arrays.
+
+        Steps: read H0 (and H(z) for EMUL2), the linear power at z = 0 in
+        h units and sigma8; form Omega_m(z) and the growth D(z); compute
+        the nonlinear radius, slope and sigma8(z) (local or shared
+        variance); then let BiHalofitProducer fill the table.
+
+        Arguments:
+          state              = Cobaya state dictionary; this method writes
+                               matter_bispectrum, matter_bispectrum_background
+                               and bihalofit_variance_record into it.
+          want_derived       = Cobaya flag; this theory has no derived
+                               parameters.
+          params_values_dict = sampled parameters; unused, because the
+                               provider supplies every input.
+        Returns:
+          True (Cobaya's success flag).
+        Raises:
+          ValueError when a provider product is missing, nonpositive or
+          has the wrong shape.
+        """
+        # Step 1: H0 (and H(z) on the background grid for EMUL2), in km/s/Mpc.
         if 2 == self.use_emulator:
             hubble = np.asarray(
                 self.provider.get_Hubble(
@@ -283,6 +321,8 @@ class bihalofit(Theory):
             if 1 != hubble.size or not np.isfinite(hubble[0]) or 0.0 >= hubble[0]:
                 raise ValueError("The provider must supply one positive H0.")
             little_h = float(hubble[0]) / 100.0
+        # Step 2: linear total-matter power at z = 0 on the power_k grid.
+        # power_k is in h/Mpc; the provider works in 1/Mpc and Mpc^3.
         physical_k = little_h * self._power_k
         interpolator = self.provider.get_Pk_interpolator(
             var_pair=("delta_tot", "delta_tot"),
@@ -299,6 +339,7 @@ class bihalofit(Theory):
         if (sigma.shape != (1,)
                 or np.any(~np.isfinite(sigma)) or np.any(0.0 >= sigma)):
             raise ValueError("The provider must supply positive sigma8(z).")
+        # Step 3: the matter density fraction Omega_m(z) of the fit.
         if 2 == self.use_emulator:
             # Omega_m(z) = omegam (1+z)^3 (H(0)/H(z))^2, as the des_3pcf
             # likelihood computes it.
@@ -335,6 +376,7 @@ class bihalofit(Theory):
             matter = omega_b + omega_cdm + omega_nu
             omega_b0 = float(omega_b[0])
             omega_nu_h2 = float(omega_nu[0]) * little_h**2
+        # Step 4: the growth factor.
         # D(z) = sqrt(P(z, k)/P(0, k)) at k = growth_k, D(0) = 1, the growth
         # the des_3pcf likelihood gives the Map3 model.
         power = np.asarray(
@@ -359,6 +401,9 @@ class bihalofit(Theory):
             "ns": float(self.provider.get_param("ns")),
             "sigma8": float(sigma[0]),
         }
+        # Step 5: the smoothed-variance inputs of the fit (nonlinear radius,
+        # effective slope, sigma8(z)) from the shared CosmoLike engine or
+        # the local Python reference, which also rescales P to sigma8.
         variance = None
         variance_record = None
         if "shared" == self.variance_source:
@@ -405,6 +450,7 @@ class bihalofit(Theory):
                 radius_rtol=self.radius_rtol,
             )
             tables["p_linear0"] = tables["p_linear0"] * normalization
+        # Step 6: the bispectrum table (reused when no input changed).
         baseline = self._producer.prepare(
             tables=tables,
             fit_nz=self.fit_nz,

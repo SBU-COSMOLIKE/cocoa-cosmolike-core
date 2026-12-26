@@ -11,6 +11,21 @@
 7. [Validation and physical limits](#validation)
 8. [Shared variance inputs](#shared-variance)
 
+The matter bispectrum $`B(k_1,k_2,k_3,z)`$ is the three-point correlation
+of the matter density in Fourier space. The three wavevectors sum to zero,
+so their lengths form a triangle, and $`B`$ depends on the three side
+lengths and the redshift. A Gaussian density field has $`B=0`$; gravity
+makes $`B`$ nonzero by coupling Fourier modes. Third-order lensing
+statistics, such as the aperture-mass moment of the
+[3PCF module](../../cosmolike/3pcf/README.md#aperture), project $`B`$.
+
+This block computes BiHalofit, the fitting formula of
+[Takahashi et al., arXiv:1911.07886](https://arxiv.org/abs/1911.07886) for
+the gravity-only (dark-matter-only) $`B`$. The fit adds a one-halo term
+for small scales and a three-halo term for large scales, built on the
+tree-level kernel $`F_2`$ of second-order perturbation theory. See
+[Validation and physical limits](#validation) for the scope of the tests.
+
 For gravity-only predictions, use this block with CAMB. For BACCO feedback,
 keep this block and add `bacco_bispectrum`: BiHalofit supplies the absolute
 gravity-only matter bispectrum $`B^D`$, while BACCO supplies the ratios
@@ -22,11 +37,18 @@ BiHalofit is one producer for the supplied-bispectrum interface. Its fit
 and calibration belong to this theory component; they are not requirements
 on an alternative matter-bispectrum model.
 
-The [bihalofit.py](bihalofit.py) module adapts the fit to Cobaya;
-[variance.py](variance.py) supplies the optional shared variance engine.
+The files of the block:
+
+- [bihalofit.py](bihalofit.py) adapts the fit to Cobaya;
+- [model.py](model.py) holds the fit (`BiHalofit`) and the table producer
+  (`BiHalofitProducer`): Python computes the fit coefficients and
+  interpolates the linear power;
+- [variance.py](variance.py) supplies the optional shared variance engine;
+- [the OpenMP kernel](bihalofit_table.c), with the per-triangle arithmetic
+  of [bihalofit_kernel.h](bihalofit_kernel.h) and the Python binding
+  [interface.cpp](interface.cpp), fills the ordered triangle table.
+
 The theory block supplies the positive, full dark-matter-only bispectrum.
-Python computes the fit coefficients and interpolates the linear power.
-[The OpenMP kernel](bihalofit_table.c) fills the ordered triangle table.
 CosmoLike consumes the table for projection, intrinsic alignment, aperture
 integration and covariance. Configurations without explicit
 axes use the Cobaya adapter's default uniform sampling (see
@@ -37,13 +59,15 @@ The provider owns the background and matter prescription. It supplies the
 matter-density fraction `omega_m_z` from the same cosmology as $`P`$, $`B`$,
 growth and distances. The C model requires $`B`$ and this fraction; missing
 inputs are
-errors. Tree-level F2 and power calculations remain in C because the tidal
+errors. Tree-level $`F_2`$ (the second-order perturbation-theory kernel)
+and power calculations remain in C because the tidal
 alignment and tidal torquing intrinsic-alignment model (TATT) needs them.
 One-/three-halo fit diagnostics are available from Python BiHalofit,
 not from a full-B native projection model.
 
-The required table introduces a separate interpolation error and preparation
-cost. The regression tests compare the Python equation with stored C outputs
+The default table mode introduces a separate interpolation error and
+preparation cost (the [fit mode](#baseline-mode)
+evaluates the formula directly). The regression tests compare the Python equation with stored C outputs
 pinned by SHA-256, and test C projection/state behavior with explicitly
 supplied tables. See [Validation and physical limits](#validation).
 
@@ -190,8 +214,8 @@ can therefore spoil several digits in the bispectrum.
 
 For $u<0.01$ the code factors the difference analytically. Write
 $q_1=k R_{\rm nl}$, $q_2=l R_{\rm nl}$, $P_i=P_{\rm lin}(k_i,0)$,
-and let $D$ denote the common linear growth factor. The fit in Eq. B6
-can be written as
+and let $D$ denote the common linear growth factor. The effective power
+of the three-halo term (Takahashi et al., Appendix B) can be written as
 
 $$
 P_{\rm eff}(k_i)=D^2 A_i P_i+C_i,\qquad
@@ -318,10 +342,11 @@ array on `baseline["background_z"]`. A direct native caller must use those
 returned background arrays, so the baseline and its C model share one
 background. The project helper checks this agreement.
 
-At the native boundary pass `baseline["native"]`. This dictionary contains
-exactly `z`, `logk`, `logu`, `v`, `log_bispectrum`, `boost` and `clamp`,
-with `log_bispectrum` the flat C-order array described above, not a
-four-dimensional array.
+At the native boundary pass `baseline["native"]`. In the default table
+mode this dictionary contains exactly `z`, `logk`, `logu`, `v`,
+`log_bispectrum`, `boost` and `clamp`, with `log_bispectrum` the flat
+C-order array described above, not a four-dimensional array. The fit mode
+of the next subsection replaces `log_bispectrum` by the fit curves.
 The likelihood base checks the shapes, finite values, uniform axes and
 background agreement. The C constructor copies the arrays and prepares its
 interpolation tables. There is no required Python table class; another
@@ -346,6 +371,37 @@ The Cobaya adapter skips this extra read of the 231 MiB table on sampling
 steps. For an export, set `native_input_hash: true` under `bihalofit` to
 include `native_input_sha256`. Likelihood comparisons must also hash the
 data vector, covariance and mask separately.
+
+### Table and fit baselines (`baseline_mode`) <a name="baseline-mode"></a>
+
+`BiHalofitProducer` and the Cobaya option `baseline_mode` select what the
+producer hands to the C code. The default is `"table"`.
+
+- **`"table"`.** The producer evaluates $`\ln B`$ on the four uniform
+  axes $`(z,\ln r,\ln u,v)`$, with the compiled kernel or in Python. The
+  C model upsamples that table by `boost` and reads it by linear
+  interpolation at every triangle it needs.
+- **`"fit"`.** The producer evaluates no four-dimensional table. It
+  exports the one-dimensional fit curves instead: the growth $`D(z)`$,
+  $`R_\mathrm{nl}(z)`$, $`n_\mathrm{eff}(z)`$, $`\sigma_8(z)`$ and
+  $`\Omega_m(z)`$ with their redshift axes, $`\ln P_\mathrm{lin}`$ against
+  $`\ln k`$ with its two end slopes, and $`n_s`$. The 3PCF code
+  (`cosmolike/3pcf/bihalofit_3pcf.c`) prepares the fit coefficients at
+  each of its line-of-sight redshifts and evaluates the formula directly
+  at the triangles of its projection grid. It uses the same per-triangle
+  arithmetic as the table kernel ([bihalofit_kernel.h](bihalofit_kernel.h)).
+  The four axes stay in the dictionary and bound the domain.
+
+The fit mode needs single-piece uniform curves. With
+`source_readers=True`, or when a curve has more than one uniform piece,
+the producer builds the table instead and records the reason in
+`metadata["baseline_mode_fallback_reason"]`. The metadata keys
+`baseline_mode_requested` and `baseline_mode` give the requested and the
+used mode.
+
+`baseline_mode` is independent of the 3PCF option `aperture_method`
+(`"table"` or `"fft"`). The first chooses how $`B`$ reaches C; the second
+chooses how the 3PCF code forms the aperture integral.
 
 ## Refinement controls <a name="refinement"></a>
 

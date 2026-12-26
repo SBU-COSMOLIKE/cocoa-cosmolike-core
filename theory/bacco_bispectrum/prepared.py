@@ -1,4 +1,16 @@
-"""Evaluate verified BACCO weights with fixed triangle geometry prepared once."""
+"""Evaluate verified BACCO weights with fixed triangle geometry prepared once.
+
+Each Burger2025 network maps normalized inputs (Fourier coordinates,
+cosmology, feedback parameters and the expansion factor) to one response
+value through dense layers. The first layer is linear,
+
+    h = W x + b = W_fixed x_fixed + W_varying x_varying + b,
+
+so the part of the Fourier coordinates x_fixed, which stay the same on one
+response grid, is computed once (PreparedNetwork.fixed_layer). Each
+parameter point adds only W_varying x_varying. The weights are read with a
+restricted unpickler that accepts plain values only.
+"""
 
 import pickle
 
@@ -141,11 +153,14 @@ class PreparedNetwork:
             activation = self.fixed_layer + variable_layer
         else:
             activation = self.fixed_layer[rows] + variable_layer
+        # Hidden layers: the saved activation x*[beta + (1-beta)*sigmoid(alpha*x)],
+        # then the next dense layer.
         for (alpha, beta), (weight, bias) in zip(self.activation, self.layers[1:]):
             # expit stays finite even when a float32 alpha*activation exceeds
             # the range where exp(-x) would overflow.
             gate = beta + (1.0 - beta) * expit(alpha * activation)
             activation = (activation * gate) @ weight.T + bias
+        # Undo the training normalization of the output feature.
         response = (
             (activation[:, 0].astype(float) * self.feature_std + self.feature_mean)
             * self.scale + self.offset
