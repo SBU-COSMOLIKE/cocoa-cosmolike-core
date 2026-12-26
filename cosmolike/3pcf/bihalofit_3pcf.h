@@ -12,8 +12,9 @@ int bihalofit_equal_3pcf(
 bihalofit_row_3pcf* bihalofit_prepare_3pcf(
   const bihalofit_input_3pcf* fit, int nz, const double* z,
   const double* lower, const double* upper);
-double bihalofit_point_3pcf(
-  const bihalofit_input_3pcf* fit, double z, double s, double k, double l);
+int bihalofit_point_3pcf(
+  const bihalofit_input_3pcf* fit, double z, double s, double k, double l,
+  double* output);
 int bihalofit_project_3pcf(
   const bihalofit_input_3pcf* fit, const bihalofit_row_3pcf* rows,
   const double* lower, const double* upper, int nz, const double* chi,

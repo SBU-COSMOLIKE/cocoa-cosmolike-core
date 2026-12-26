@@ -4011,6 +4011,29 @@ const baseline_3pcf* physics_baseline_3pcf(
   return model->baseline;
 }
 
+// Read the equilateral fit at its original LOS nodes before contracting
+// it into the residual scale. The caller owns one scratch value per node.
+int physics_fit_scale_3pcf(const physics_model_3pcf* model, double ell,
+  double* dmo)
+{
+  int status = PHYSICS_GRID_SUCCESS_3PCF;
+  for (int node=0; node<model->nlos; node++) {
+    const double chi = model->los_chi[node];
+    if (!(chi > 0.0 && isfinite(chi))) return PHYSICS_GRID_FAILED_3PCF;
+    const double k = ell/chi;
+    if (!(k > 0.0 && isfinite(k))) return PHYSICS_GRID_FAILED_3PCF;
+    const double sides[3] = {k, k, k};
+    const int result = baseline_fit_bispectrum_3pcf(model->baseline, sides,
+      model->los_z[node], dmo+node);
+    if (result == PHYSICS_GRID_NONPOSITIVE_BASELINE_3PCF) {
+      status = result;
+    } else if (result != PHYSICS_GRID_SUCCESS_3PCF) {
+      return result;
+    }
+  }
+  return status;
+}
+
 void physics_batch_baseline_3pcf(
   const physics_projection_batch_3pcf* batch, double ell1,
   double ell2, double ell3, const double* dmo, double* out)

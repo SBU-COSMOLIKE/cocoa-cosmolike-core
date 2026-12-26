@@ -7,6 +7,7 @@
 #include <omp.h>
 #endif
 #include "bihalofit_3pcf.h"
+#include "physics_grid_3pcf.h"
 #include "theory/bihalofit/bihalofit_kernel.h"
 #include "cosmolike/basics.h"
 #include "log.c/src/log.h"
@@ -274,23 +275,30 @@ static void short_leg(fixed_legs* f, const double* c, double s, double power)
   f->damping = 1.0/(1.0+c[BH_E]*f->q0)/(1.0+c[BH_E]*f->q1);
 }
 
-double bihalofit_point_3pcf(
-  const bihalofit_input_3pcf* fit, double z, double s, double k, double l)
+static int projection_status(int result)
+{
+  if (result & BIHALOFIT_NONFINITE) return PHYSICS_GRID_FAILED_3PCF;
+  if (result & BIHALOFIT_NONPOSITIVE) return PHYSICS_GRID_NONPOSITIVE_BASELINE_3PCF;
+  return PHYSICS_GRID_SUCCESS_3PCF;
+}
+
+int bihalofit_point_3pcf(
+  const bihalofit_input_3pcf* fit, double z, double s, double k, double l,
+  double* output)
 {
   bihalofit_row_3pcf row;
-  if (!redshift_fit(fit, z, &row)) return NAN;
+  if (!redshift_fit(fit, z, &row)) return PHYSICS_GRID_FAILED_3PCF;
   fixed_legs f = prepare_middle(row.c, k, linear_power(fit, log(k)));
   short_leg(&f, row.c, s, linear_power(fit, log(s)));
-  double a[3], w[NWEIGHT], result;
+  double a[3], w[NWEIGHT];
   triangle_weights(s, k, l, 1, w);
   triangle_shape(&row, 1.0-2.0*fit->ns/3.0, s/l, (s-(l-k))/l, a, 1);
   const double power = linear_power(fit, log(l));
   const double increment = s < 0.01*k
       ? linear_difference(fit, k, l, f.linear1) : 0.0;
   f.increments = &increment;
-  const int bad = bihalofit_row(f, row.c, &row.binomial, &l, &power,
-      a, 1, 3, w, 1, s < 0.01*k, 1, 0, &result);
-  return bad ? NAN : result;
+  return projection_status(bihalofit_row(f, row.c, &row.binomial, &l, &power,
+      a, 1, 3, w, 1, s < 0.01*k, 1, 0, output));
 }
 
 static double bounded(double x, double low, double high)
@@ -307,14 +315,16 @@ int bihalofit_project_3pcf(
   const double* v, double* output)
 {
   if (nz < 1 || nr < 1 || nu < 1 || nv < 1 || !rows || !output
-      || (size_t)nu > SIZE_MAX/(size_t)nv) return 0;
+      || (size_t)nu > SIZE_MAX/(size_t)nv) return PHYSICS_GRID_FAILED_3PCF;
   const size_t count = (size_t)nu*nv;
   if (count > SIZE_MAX/(10*sizeof(double))
-      || count > SIZE_MAX/sizeof(double)/(size_t)nr/(size_t)nz) return 0;
-  int bad = 0;
+      || count > SIZE_MAX/sizeof(double)/(size_t)nr/(size_t)nz) {
+    return PHYSICS_GRID_FAILED_3PCF;
+  }
+  int result = 0;
   const double cap = 1.0-2.0*fit->ns/3.0;
 #ifdef _OPENMP
-  #pragma omp parallel if(!omp_in_parallel()) reduction(|:bad)
+  #pragma omp parallel if(!omp_in_parallel()) reduction(|:result)
 #endif
   {
     double* a = calloc1d_generic(count, 7*sizeof(double));
@@ -327,6 +337,10 @@ int bihalofit_project_3pcf(
     #pragma omp for schedule(static)
 #endif
     for (int iz=0; iz<nz; iz++) {
+      if (!(chi[iz] > 0.0 && isfinite(chi[iz]))) {
+        result |= BIHALOFIT_NONFINITE;
+        continue;
+      }
       const bihalofit_row_3pcf* row = rows+iz;
       const double* c = row->c;
       const double logchi = log(chi[iz]);
@@ -356,7 +370,7 @@ int bihalofit_project_3pcf(
         const double lk = bounded(logr[ir]-logchi, lower[1], upper[1]);
         const double k = exp(lk);
         if (!(k > 0.0 && isfinite(k))) {
-          bad = 1;
+          result |= BIHALOFIT_NONFINITE;
           continue;
         }
         fixed_legs f = prepare_middle(c, k, linear_power(fit, log(k)));
@@ -364,7 +378,7 @@ int bihalofit_project_3pcf(
           const double u = exp(bounded(logu[iu], lower[2], upper[2]));
           const double s = k*u;
           if (!(s > 0.0 && isfinite(s))) {
-            bad = 1;
+            result |= BIHALOFIT_NONFINITE;
             continue;
           }
           short_leg(&f, c, s, linear_power(fit, log(s)));
@@ -380,9 +394,10 @@ int bihalofit_project_3pcf(
             triangle_weights(s, k, l, nv, weights+iv);
           }
           const size_t j = (size_t)iu*nv;
-          if (bihalofit_row(f, c, &row->binomial, waves, power, a+j,
-                count, planes, weights, nv, s < 0.01*k, nv, 0, values)) {
-            bad = 1;
+          const int row_result = bihalofit_row(f, c, &row->binomial, waves,
+              power, a+j, count, planes, weights, nv, s < 0.01*k, nv, 0, values);
+          if (row_result) {
+            result |= row_result;
             continue;
           }
           const size_t offset = (size_t)ir*count+j;
@@ -395,5 +410,5 @@ int bihalofit_project_3pcf(
     free(waves);
     free(a);
   }
-  return !bad;
+  return projection_status(result);
 }

@@ -1728,8 +1728,9 @@ static void prepare_multipole_grid(
 //   ell2/ell1 = tan(psi_min).
 //
 // - log_p, the PUV perimeter axis, runs from rmin, a floor below any
-//   sampled perimeter, to 3 rmax, the perimeter of the equilateral
-//   triangle with the largest middle side, as in fastnc.
+//   sampled perimeter, to at least 3 rmax as in fastnc. On narrow leg
+//   ranges it also covers the limit where the two largest angular-grid
+//   legs point in the same direction.
 //
 // - shape_min, the smallest side/perimeter fraction of the PUV chart.
 //   The fastnc reference fixes it at 1e-6. Production takes the
@@ -1799,7 +1800,8 @@ static physics_grid_3pcf* allocate_grid(
   grid->log_r = linear_axis(log(rmin), log(rmax), settings->nr);
   grid->log_u = linear_axis(log(umin), 0.0, settings->nu);
   grid->v = linear_axis(0.0, 1.0, settings->nv);
-  grid->log_p = linear_axis(log(rmin), log(3.0*rmax), settings->np);
+  const double perimeter_max = fmax(3.0*rmax, 2.0*sqrt(2.0)*magnitude_max);
+  grid->log_p = linear_axis(log(rmin), log(perimeter_max), settings->np);
 
   if (settings->reference_mode) {
     grid->npu = 2*settings->npu_log + settings->npu_linear + 2;
@@ -2243,10 +2245,12 @@ int physics_grid_try_create_many_3pcf(
       goto grid_cleanup;
     }
     dmo = calloc1d_generic(nbaseline*(size_t)nlos, sizeof(double));
-    if (!bihalofit_project_3pcf(base->fit, base->rows, base->lower,
-          base->upper, nlos, chi, first->nr, first->log_r, first->nu,
-          first->log_u, first->nv, first->v, dmo)) {
-      failed = 1;
+    const int fit_status = bihalofit_project_3pcf(base->fit, base->rows,
+      base->lower, base->upper, nlos, chi, first->nr, first->log_r,
+      first->nu, first->log_u, first->nv, first->v, dmo);
+    if (fit_status != PHYSICS_GRID_SUCCESS_3PCF) {
+      nonpositive_baseline = fit_status == PHYSICS_GRID_NONPOSITIVE_BASELINE_3PCF;
+      failed = !nonpositive_baseline;
       goto grid_cleanup;
     }
   }
@@ -2291,11 +2295,15 @@ int physics_grid_try_create_many_3pcf(
         physics_batch_baseline_3pcf(gravity_batch,
           radius*(1.0 + ratio*first->v[iv]), radius, radius*ratio, raw, gravity);
         for (int triplet=0; triplet<ntriplet; triplet++) {
-          if (!(gravity[triplet] > 0.0
-                && isfinite(gravity[triplet])
+          if (!(isfinite(gravity[triplet])
                 && isfinite(values[triplet]))) {
             #pragma omp atomic write
             failed = 1;
+            continue;
+          }
+          if (gravity[triplet] <= 0.0) {
+            #pragma omp atomic write
+            nonpositive_baseline = 1;
             continue;
           }
           const double signed_ratio = values[triplet]/gravity[triplet];
@@ -2333,13 +2341,36 @@ int physics_grid_try_create_many_3pcf(
     #pragma omp for schedule(static)
     for (int ip=0; ip<nscale; ip++) {
       const double side = perimeters[ip]/3.0;
-      physics_projection_batch_evaluate_3pcf(gravity_batch,
-        side, side, side, 1, 0, values);
+      // The PUV loop fills leg_table afresh. Reuse its first LOS row
+      // here so the fit can report a failed equilateral point to Python.
+      double* fit_values = dmo ? leg_table : NULL;
+      if (fit_values) {
+        const int fit_status = physics_fit_scale_3pcf(model, side, fit_values);
+        if (fit_status != PHYSICS_GRID_SUCCESS_3PCF) {
+          if (fit_status == PHYSICS_GRID_NONPOSITIVE_BASELINE_3PCF) {
+            #pragma omp atomic write
+            nonpositive_baseline = 1;
+          } else {
+            #pragma omp atomic write
+            failed = 1;
+          }
+          for (int triplet=0; triplet<ntriplet; triplet++) {
+            scales[(size_t)ip*ntriplet + triplet] = 1.0;
+          }
+          continue;
+        }
+      }
+      physics_batch_baseline_3pcf(gravity_batch, side, side, side,
+        fit_values, values);
       for (int triplet=0; triplet<ntriplet; triplet++) {
-        if (!(values[triplet] > 0.0
-              && isfinite(values[triplet]))) {
-          #pragma omp atomic write
-          failed = 1;
+        if (!(values[triplet] > 0.0 && isfinite(values[triplet]))) {
+          if (isfinite(values[triplet])) {
+            #pragma omp atomic write
+            nonpositive_baseline = 1;
+          } else {
+            #pragma omp atomic write
+            failed = 1;
+          }
           scales[(size_t)ip*ntriplet + triplet] = 1.0;
           continue;
         }
@@ -2451,8 +2482,8 @@ const char* physics_grid_status_message_3pcf(const int status)
     case PHYSICS_GRID_SUCCESS_3PCF:
       return "";
     case PHYSICS_GRID_NONPOSITIVE_BASELINE_3PCF:
-      return "physics_grid_3pcf: non-positive projected baseline; "
-        "set signed_baseline=1";
+      return "physics_grid_3pcf: non-positive projected baseline "
+        "or BiHalofit matter bispectrum";
     case PHYSICS_GRID_MISSING_INPUTS_3PCF:
       return "physics_grid_3pcf: missing batch grid inputs";
     case PHYSICS_GRID_MISSING_SETTINGS_3PCF:
@@ -4179,6 +4210,30 @@ void baseline_destroy_3pcf(
   }
 }
 
+int baseline_fit_bispectrum_3pcf(const baseline_3pcf* baseline,
+  const double* sides, const double z, double* value)
+{
+  double small, middle, large;
+  sorted_triangle_3pcf(sides, &small, &middle, &large);
+  const double coordinates[4] = {z, log(middle), log(small/middle),
+    fmin(1.0, (large - middle)/small)};
+  const double* lo = baseline->lower;
+  const double* hi = baseline->upper;
+  if (log_table_domain_error(lo, hi, baseline->clamp, coordinates, 4)) {
+    return PHYSICS_GRID_DOMAIN_ERROR_3PCF;
+  }
+  // Keep the rounded legs inside the domain, where rebuilding the
+  // longest leg from its ratio loses precision on squeezed triangles.
+  if (coordinates[1] < lo[1] || coordinates[1] > hi[1] ||
+      coordinates[2] < lo[2] || coordinates[2] > hi[2] ||
+      coordinates[3] < lo[3] || coordinates[3] > hi[3]) {
+    middle = exp(fmin(hi[1], fmax(lo[1], coordinates[1])));
+    small = middle*exp(fmin(hi[2], fmax(lo[2], coordinates[2])));
+    large = middle + small*fmin(hi[3], fmax(lo[3], coordinates[3]));
+  }
+  return bihalofit_point_3pcf(baseline->fit, fmin(hi[0], fmax(lo[0], z)),
+    small, middle, large, value);
+}
 
 // ---------------------------------------------------------------------------
 // Supplied matter bispectrum B at one triangle of wavenumbers.
@@ -4210,6 +4265,15 @@ double baseline_bispectrum_3pcf(
       "baseline_3pcf: missing prepared B table");
     exit(1);
   }
+  if (baseline->fit) {
+    double value;
+    const int status = baseline_fit_bispectrum_3pcf(baseline, sides, z, &value);
+    if (status != PHYSICS_GRID_SUCCESS_3PCF) {
+      log_fatal("%s", physics_grid_status_message_3pcf(status));
+      exit(1);
+    }
+    return value;
+  }
 
   double small, middle, large;
   sorted_triangle_3pcf(sides, &small, &middle, &large);
@@ -4219,30 +4283,6 @@ double baseline_bispectrum_3pcf(
   // bound of 1.
   const double coordinates[4] = {z, log(middle), log(small/middle),
     fmin(1.0, (large - middle)/small)};
-  if (baseline->fit) {
-    const double* lo = baseline->lower;
-    const double* hi = baseline->upper;
-    if (log_table_domain_error(lo, hi, baseline->clamp, coordinates, 4)) {
-      log_fatal("BiHalofit: query exceeds its declared domain");
-      exit(1);
-    }
-    // Preserve the supplied rounded legs inside the domain. Rebuilding
-    // l from its ratio loses the small difference on squeezed triangles.
-    if (coordinates[1] < lo[1] || coordinates[1] > hi[1] ||
-        coordinates[2] < lo[2] || coordinates[2] > hi[2] ||
-        coordinates[3] < lo[3] || coordinates[3] > hi[3]) {
-      middle = exp(fmin(hi[1], fmax(lo[1], coordinates[1])));
-      small = middle*exp(fmin(hi[2], fmax(lo[2], coordinates[2])));
-      large = middle + small*fmin(hi[3], fmax(lo[3], coordinates[3]));
-    }
-    const double value = bihalofit_point_3pcf(baseline->fit,
-        fmin(hi[0], fmax(lo[0], z)), small, middle, large);
-    if (!(value > 0.0 && isfinite(value))) {
-      log_fatal("BiHalofit: expected positive finite B");
-      exit(1);
-    }
-    return value;
-  }
   const double logarithm = read_log_table(baseline->count, baseline->lower,
     baseline->upper, baseline->inverse, baseline->clamp, baseline->logarithm,
     coordinates, 4);

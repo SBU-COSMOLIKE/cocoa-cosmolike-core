@@ -786,10 +786,22 @@ static inline fixed_legs prepare_middle(
   return f;
 }
 
-// Both the absolute ln B table and the projection use the same guarded
-// arithmetic. A three-plane shape input selects the scalar fallback.
-// logarithm = 1 writes ln B (the table); 0 writes B (the direct fit).
-// Returns 1 when any B of the row is not finite and positive, else 0.
+enum bihalofit_result {
+  BIHALOFIT_NONPOSITIVE = 1,
+  BIHALOFIT_NONFINITE = 2
+};
+
+// The absolute ln B table and the projection share the same arithmetic.
+// A three-plane shape input selects the scalar fallback. Return the
+// combined status of the row and write ln B or B for its positive entries.
+static inline int bihalofit_store(double value, int logarithm, double* output)
+{
+  if (!isfinite(value)) return BIHALOFIT_NONFINITE;
+  if (value <= 0.0) return BIHALOFIT_NONPOSITIVE;
+  *output = logarithm ? log(value) : value;
+  return 0;
+}
+
 static inline int bihalofit_row(
   fixed_legs f, const double* c, const binomial_row* binomial,
   const double* wave_row, const double* power_row, const double* shape,
@@ -850,11 +862,7 @@ static inline int bihalofit_row(
         // Check each total and take the platform log in lane order.
         simde_mm256_storeu_pd(total,values);
         for (int lane=0; lane<4; lane++) {
-          if (!(total[lane] > 0.0 && isfinite(total[lane]))) {
-            invalid = 1;
-          } else {
-            output[j+lane] = logarithm ? log(total[lane]) : total[lane];
-          }
+          invalid |= bihalofit_store(total[lane], logarithm, output+j+lane);
         }
         iv += 4;
         continue;
@@ -871,11 +879,7 @@ static inline int bihalofit_row(
             f.increments ? f.increments[j] : f.linear1-*power, c, binomial)
         : f.p1-p2;
     const double total = scalar_total(&f, q2, p2, difference, c, a, stride, w, shapes);
-    if (!(total > 0.0 && isfinite(total))) {
-      invalid = 1;
-    } else {
-      output[j] = logarithm ? log(total) : total;
-    }
+    invalid |= bihalofit_store(total, logarithm, output+j);
     iv++;
   }
   return invalid;

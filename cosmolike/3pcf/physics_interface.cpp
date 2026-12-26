@@ -265,15 +265,12 @@ static std::vector<physics_array> fit_baseline_arrays_physics(
     }
     arrays.push_back(py::reinterpret_borrow<physics_array>(
       baseline[names[index]]));
+    const py::ssize_t count = arrays.back().size();
+    if (count > INT_MAX || (index < 4 && count < 4)) {
+      throw py::value_error("3pcf fit baseline array size exceeds C bounds");
+    }
     shape_physics(arrays.back(), 1);
     finite_physics(arrays.back());
-    const size_t count = static_cast<size_t>(arrays.back().size());
-    if (4 > index) {
-      if (4 > count) {
-        fail_interactive("{}: 3pcf fit baseline axes exceed C bounds",
-          fname);
-      }
-    }
   }
 
   const size_t nfit = static_cast<size_t>(arrays[4].size());
@@ -2953,23 +2950,11 @@ static void bind_grid_factories(
       const int batch_count = static_cast<int>(bins.shape(0));
       const int* bin_values = bins.data();
       physics_grid_3pcf** prepared_values = prepared.data();
-      // With COSMOLIKE_STANDALONE_EXCEPTIONS a failed status, including
-      // the domain check that the C batch runs before its OpenMP region
-      // (create_validated_grid in physics_wrapper.cpp), goes to
-      // fail_interactive. Otherwise physics_grid_create_many_3pcf stops
-      // the process for any failed status. Only survey builds register
-      // this method, so the second branch is the one that runs.
-#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
       const int status = physics_grid_try_create_many_3pcf(owner.get(), &ia,
         batch_count, bin_values, &configuration, prepared_values, 0);
       if (status != PHYSICS_GRID_SUCCESS_3PCF) {
-        fail_interactive(
-            "{}: {}", fname, physics_grid_status_message_3pcf(status));
+        throw py::value_error(physics_grid_status_message_3pcf(status));
       }
-#else
-      physics_grid_create_many_3pcf(owner.get(), &ia,
-        batch_count, bin_values, &configuration, prepared_values);
-#endif
       for (size_t index=0; index<prepared.size(); index++) {
         owned[index].reset(prepared[index]);
       }

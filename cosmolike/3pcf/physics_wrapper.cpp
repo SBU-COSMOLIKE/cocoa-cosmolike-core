@@ -325,80 +325,48 @@ static void validate_grid_settings(
   }
 }
 
-// Pip route of the single-grid constructor: check the model, the three
-// bins (validate_projection) and the settings, then call
-// physics_grid_try_create_many_3pcf for one triplet.
-//
-// That C call refuses an out-of-domain grid before its OpenMP region.
-// It visits every node of the sorted (r, u, v) baseline chart and,
-// with residual_scaling and a TATT residual, the equilateral triangle
-// of side p/3 at each perimeter node, and passes those sides to
-// physics_los_domain_error_3pcf. On the first failure it frees its
-// scratch and every grid of the batch and returns
-// PHYSICS_GRID_DOMAIN_ERROR_3PCF, whose message is the text that
-// read_log_table would print. Any status other than success goes to
-// fail_interactive here.
-//
-// Parameters:
-//   model      - owner of the physical model, kept alive by the caller
-//   parameters - IA and feedback parameters of the grid
-//   bins       - [3] ordered source bins, borrowed
-//   settings   - grid bounds, node counts and cutoffs
-//
-// Returns:
-//   the new grid; the calling physics_grid_owner_3pcf owns it
-static physics_grid_3pcf* create_validated_grid(
+#endif
+
+// The C batch owns failed grids. Convert a failed status after it
+// finishes so both Python builds raise ValueError on a rejected point.
+static physics_grid_3pcf* create_projection_grid(
   const std::shared_ptr<physics_owner_3pcf>& model,
   const physics_ia_3pcf& parameters, const int* bins,
   const physics_grid_settings_3pcf& settings)
 {
-  static constexpr std::string_view fname = "create_validated_grid";
+  static constexpr std::string_view fname = "create_projection_grid";
   if (!model || !model->get() || !bins) {
     fail_interactive(
         "{}: 3pcf physics wrapper: invalid grid model or bins", fname);
   }
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
   model->validate_projection({bins, 3}, parameters);
   validate_grid_settings(settings, parameters);
+#endif
   physics_grid_3pcf* grid = nullptr;
   const int status = physics_grid_try_create_many_3pcf(
     model->get(), &parameters, 1, bins, &settings, &grid, 0);
   if (status != PHYSICS_GRID_SUCCESS_3PCF) {
-    fail_interactive("{}: {}", fname, physics_grid_status_message_3pcf(status));
+    throw std::invalid_argument(physics_grid_status_message_3pcf(status));
   }
   return grid;
 }
-#endif
 
 // Build the table of one ordered source triplet; maximum_order keeps
 // settings.lmax for the multipole readers.
-//   - pip: create_validated_grid checks the request, and the C batch
-//     refuses an out-of-domain grid before any OpenMP work;
-//     has_residual_ records whether a2, bta or ct is nonzero;
-//   - survey: physics_grid_create_3pcf (physics_grid_3pcf.h) stops the
-//     process for invalid settings or any failed status. A missing
-//     model or bins pointer leaves grid empty, and the body then
-//     refuses the call (fail_interactive).
 physics_grid_owner_3pcf::physics_grid_owner_3pcf(
   const std::shared_ptr<physics_owner_3pcf>& model,  // retained during setup
   const physics_ia_3pcf& parameters,  // intrinsic-alignment and feedback
   // parameters
   const int* bins, // ordered source-bin labels for the requested correlation
   const physics_grid_settings_3pcf& settings  // grid bounds, sizes and cutoffs
+) : grid(create_projection_grid(model, parameters, bins, settings),
+    physics_grid_destroy_3pcf), maximum_order(settings.lmax)
 #ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
-) : grid(create_validated_grid(model, parameters, bins, settings),
-    physics_grid_destroy_3pcf), maximum_order(settings.lmax),
-  settings_(settings), has_residual_(0.0 != parameters.a2 ||
+  , settings_(settings), has_residual_(0.0 != parameters.a2 ||
     0.0 != parameters.bta || 0.0 != parameters.ct)
-#else
-) : grid(model && model->get() && bins
-      ? physics_grid_create_3pcf(model->get(), &parameters, bins, &settings)
-      : nullptr,
-      physics_grid_destroy_3pcf), maximum_order(settings.lmax)
 #endif
 {
-  if (!this->grid) {
-    fail_interactive("3pcf physics wrapper: invalid grid model or bins");
-  }
   // All physical projections are complete at construction. The table
   // owns its values and remains valid even after the model is released.
 }
@@ -1634,16 +1602,12 @@ arma::Cube<double> physics_grid_multipoles_cpp_3pcf(
 
 // ---------------------------------------------------------------------------
 // Batch projection-grid factory: one prepared table per ordered source
-// triplet. physics_grid_create_many_3pcf shares the triangle and
+// triplet. physics_grid_try_create_many_3pcf shares the triangle and
 // redshift preparation across the whole batch, which is why building
 // many tables together beats building them one by one.
 //
-// The pip build checks the bins, the settings and 8 nlos ntriplet <=
-// INT_MAX, then calls physics_grid_try_create_many_3pcf, which refuses
-// an out-of-domain batch before its OpenMP region (see
-// create_validated_grid); a failed status goes to fail_interactive. A
-// survey build calls physics_grid_create_many_3pcf, which stops the
-// process for any failed status.
+// The pip build also checks the bins, the settings and
+// 8 nlos ntriplet <= INT_MAX before entering the batch.
 //
 // Parameters:
 //   bins - [ntriplet,3] ordered source triplets; parameters and
@@ -1699,18 +1663,12 @@ physics_grids_cpp_3pcf(
     // Reserve owners first: later reset cannot allocate or leak.
     owned.emplace_back(nullptr, physics_grid_destroy_3pcf);
   }
-#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
   const int status = physics_grid_try_create_many_3pcf(owner.get(), &parameters,
     static_cast<int>(bins.n_rows), ordered.memptr(), &settings,
     prepared.data(), 0);
   if (status != PHYSICS_GRID_SUCCESS_3PCF) {
-    fail_interactive("{}: {}", fname, physics_grid_status_message_3pcf(status));
+    throw std::invalid_argument(physics_grid_status_message_3pcf(status));
   }
-#else
-  physics_grid_create_many_3pcf(owner.get(), &parameters,
-    static_cast<int>(bins.n_rows), ordered.memptr(), &settings,
-    prepared.data());
-#endif
   for (size_t index=0; index<prepared.size(); index++) {
     owned[index].reset(prepared[index]);
   }

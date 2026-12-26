@@ -89,6 +89,10 @@ const baseline_3pcf* physics_baseline_3pcf(
 void physics_batch_baseline_3pcf(
   const physics_projection_batch_3pcf* batch, double ell1,
   double ell2, double ell3, const double* dmo, double* out);
+int physics_fit_scale_3pcf(const physics_model_3pcf* model, double ell,
+  double* dmo);
+int baseline_fit_bispectrum_3pcf(const baseline_3pcf* baseline,
+  const double* sides, double z, double* value);
 
 
 // Return 1 only for equal-length, byte-identical flat ln B tables; return

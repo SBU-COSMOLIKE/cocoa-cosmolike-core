@@ -606,21 +606,22 @@ static void bridge_baseline_3pcf(
     std::vector<array_3pcf> fit_arrays;
     fit_arrays.reserve(13);
     for (int index=0; index<13; index++) {
-      if (!dictionary.contains(fit_names[index])
-          || !array_3pcf::check_(dictionary[fit_names[index]])) {
+      if (!dictionary.contains(fit_names[index])) {
+        throw py::value_error("fit baseline is missing a required array");
+      }
+      const py::object field = dictionary[fit_names[index]];
+      reject_masked_3pcf(field);
+      if (!array_3pcf::check_(field)) {
         throw py::value_error(
           "fit baseline arrays must be contiguous float64 vectors");
       }
-      fit_arrays.push_back(py::reinterpret_borrow<array_3pcf>(
-        dictionary[fit_names[index]]));
+      fit_arrays.push_back(py::reinterpret_borrow<array_3pcf>(field));
+      const py::ssize_t count = fit_arrays.back().size();
+      if (count > INT_MAX || (index < 4 && count < 4)) {
+        throw py::value_error("fit baseline array size exceeds C bounds");
+      }
       rank_3pcf(fit_arrays.back(), 1, fit_names[index]);
       finite_3pcf(fit_arrays.back(), fit_names[index]);
-      if (4 > index) {
-        const size_t count = static_cast<size_t>(fit_arrays.back().size());
-        if (4 > count) {
-          throw py::value_error("fit baseline axes exceed C bounds");
-        }
-      }
     }
 
     const size_t nfit = static_cast<size_t>(fit_arrays[4].size());

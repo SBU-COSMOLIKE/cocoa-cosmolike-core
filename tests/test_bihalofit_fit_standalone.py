@@ -200,6 +200,25 @@ def test_fit_rejects_malformed_native_dictionary(notebook, problem, match):
         )
 
 
+@pytest.mark.parametrize("signed", [0, 1])
+def test_prepared_fit_reports_finite_nonpositive_baseline(notebook, signed):
+    """Finite zero B rejects a projected grid with either baseline convention."""
+    _, inputs = _case()
+    baseline = inputs["baseline"]
+    # Large q suppresses both halo terms when the linear powers underflow.
+    baseline["radius"] = np.full_like(baseline["radius"], 1.0e100)
+    baseline["linear_logp"] = np.full_like(baseline["linear_logp"], -1000.0)
+    baseline["low_slope"] = baseline["high_slope"] = 0.0
+    owner = notebook.PhysicsModelWithBispectrum(**inputs)
+    with pytest.raises(ValueError, match="non-positive projected baseline"):
+        owner.projection_grid_notebook(
+            bins=[0, 0, 0],
+            settings=dict(ell_min=20.0, ell_max=40.0, epmu=0.005, nr=4, nu=4,
+                          nv=5, np=4, signed_baseline=signed,
+                          prepare_multipoles=0),
+        )
+
+
 def _decimal_piecewise_power(
     curve,  # log-k knots, log-power samples and exterior slopes
     wave,  # one binary64 wavenumber whose exact value enters the reference
