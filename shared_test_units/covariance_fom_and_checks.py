@@ -1540,6 +1540,7 @@ def method_comparison(metrics, components, noise, timing, rows, derivatives,
         np.testing.assert_array_equal(weighted["gaussian"], direct["gaussian"])
     retained = np.asarray(rows, dtype=np.intp)
     eigenvalues = {}
+    matrices = {}
     for label, terms in (("mcmc", weighted), ("mcmc_direct", direct)):
         active = _positive_covariance(
             terms["total"][np.ix_(retained, retained)],
@@ -1552,6 +1553,7 @@ def method_comparison(metrics, components, noise, timing, rows, derivatives,
         if minimum <= 0:
             raise ValueError(f"{label} total correlation is not positive definite")
         eigenvalues[label] = minimum
+        matrices[label] = active
 
     # Exchange the method-sensitive terms while holding the common SSC fixed.
     # The combined exchange must reproduce the independently saved direct
@@ -1592,6 +1594,7 @@ def method_comparison(metrics, components, noise, timing, rows, derivatives,
             name: noise["originals"][name]["gof"]["rejection_fraction"]
             for name in ("mcmc", "mcmc_direct")
         },
+        "matrix_errors": _method_matrix_errors(matrices["mcmc"], matrices["mcmc_direct"]),
         "smallest_total_correlation_eigenvalue": eigenvalues,
         "component_exchange": exchange,
         "matrix_seconds": {
@@ -1600,30 +1603,53 @@ def method_comparison(metrics, components, noise, timing, rows, derivatives,
     }
 
 
-def check_method_margin(method, comparisons, fraction=0.1):
-    """Stop if a method shift reaches a tenth of the MCMC accuracy shift.
+METHOD_LIMITS = {
+    "whitened_spectral_norm": 1.e-4,
+    "maximum_standardized_entry": 1.e-5,
+    "maximum_sigma_shift": 5.e-5,
+    "maximum_fom_shift": 1.e-4,
+}
 
-    The existing MCMC to Postprocessing row supplies the project's own
-    numerical-setting scale. A zero numerical shift permits only a zero
-    method shift for that target.
+
+def _method_matrix_errors(weighted, direct):
+    """Measure the perturbation in units of the direct covariance.
+
+    Scale both matrices by the same direct standard deviations. Solving
+    the symmetric generalized eigenproblem for (difference, direct)
+    gives the eigenvalues of the whitened difference without an inverse.
+    """
+    scale = np.sqrt(np.diag(direct))
+    difference = (weighted - direct) / scale[:, None] / scale[None, :]
+    correlation = direct / scale[:, None] / scale[None, :]
+    eigenvalues = eigh(difference, correlation, eigvals_only=True)
+    return {
+        "whitened_spectral_norm": float(np.max(np.abs(eigenvalues))),
+        "maximum_standardized_entry": float(np.max(np.abs(difference))),
+    }
+
+
+def method_margins(method, comparisons):
+    """Evaluate strict method bounds and finite advisory accuracy ratios.
+
+    The ratios use the largest numerical shift in the corresponding
+    family, floored at 1e-4. A vanishing postprocessing shift must not
+    make a numerically equivalent implementation fail.
     """
     numerical = comparisons["mcmc__postprocessing"]
-    ratios = {}
-    for target, change in method["shifts"]["fom"].items():
-        baseline = abs(numerical["fom"][target])
-        ratios[target] = (abs(change) / baseline if baseline
-                          else (0.0 if change == 0 else float("inf")))
-    baseline_sigma = max(abs(value) for value in numerical["sigma"].values())
-    method_sigma = max(abs(value) for value in method["shifts"]["sigma"].values())
-    ratios["max_parameter_error"] = (
-        method_sigma / baseline_sigma if baseline_sigma
-        else (0.0 if method_sigma == 0 else float("inf"))
-    )
-    if any(value >= fraction for value in ratios.values()):
-        raise AssertionError(
-            f"Covariance method shift approaches a numerical-setting shift: {ratios}"
-        )
-    return ratios
+    shifts = method["shifts"]
+    scale = max(1.e-4, max(abs(x) for x in numerical["fom"].values()))
+    ratios = {key: abs(value) / scale for key, value in shifts["fom"].items()}
+    sigma_scale = max(1.e-4, max(abs(x) for x in numerical["sigma"].values()))
+    sigma = max(abs(x) for x in shifts["sigma"].values())
+    ratios["max_parameter_error"] = sigma / sigma_scale
+    values = {
+        **method["matrix_errors"],
+        "maximum_sigma_shift": sigma,
+        "maximum_fom_shift": max(abs(x) for x in shifts["fom"].values()),
+    }
+    failed = [key for key, limit in METHOD_LIMITS.items() if not values[key] < limit]
+    return {"errors": values, "strict_limits": dict(METHOD_LIMITS), "failed": failed,
+            "fraction_of_mcmc_to_postprocessing": ratios}
 
 
 def report(
@@ -1642,7 +1668,10 @@ def report(
       timing     = per-profile elapsed times in seconds.
       fixed      = derivative columns, priors, parameter and row ordering.
     Returns:
-      Zero for valid inputs. Accuracy differences are advisory.
+      Zero on success. Numerical-profile shifts are advisory.
+    Raises:
+      AssertionError after writing all three reports if the weighted
+      summation exceeds any direct-comparison bound.
     Side effects:
       Write convergence.json, convergence.tsv and convergence.md and print a table.
     """
@@ -1686,11 +1715,10 @@ def report(
             gaussian_width=fixed["gaussian_width"],
             space=fixed["layout"]["space"],
         )
-        method["fraction_of_mcmc_to_postprocessing"] = check_method_margin(
-            method=method, comparisons=comparisons,
-        )
+        method.update(method_margins(method=method, comparisons=comparisons))
     result = {
         "advisory": True,
+        "method_bounds_passed": None if method is None else not method["failed"],
         "derivatives": fixed["sha256"],
         "metrics": metrics,
         "comparisons": comparisons,
@@ -1796,6 +1824,21 @@ def report(
             "was run serially.",
         ])
 
+        markdown.extend(["", "| Error | Measured | Strict upper limit | Verdict |",
+                         "|---|---:|---:|---|"])
+        for key, limit in method["strict_limits"].items():
+            measured = method["errors"][key]
+            verdict = "FAIL" if key in method["failed"] else "PASS"
+            print(f"  {key} {measured:.9g}  limit {limit:g}  {verdict}")
+            markdown.append(f"| {key} | {measured:.9g} | {limit:g} | {verdict} |")
+        markdown.extend([
+            "", "Advisory ratios use the largest MCMC to postprocessing shift "
+            "in each family, with a denominator floor of 1e-4.", "",
+            "| Target | Advisory ratio |", "|---|---:|",
+        ])
+        for key, ratio in method["fraction_of_mcmc_to_postprocessing"].items():
+            markdown.append(f"| {key} | {ratio:.9g} |")
+
     # Unavailable component swaps remain explicit rather than appearing as passing
     # comparisons.
     for name, swap in noise["swaps"].items():
@@ -1804,6 +1847,9 @@ def report(
             markdown.append(f"- {name} unavailable because {swap['reason']}")
     write_text_atomic(run / "convergence.tsv", "\n".join(tsv) + "\n")
     write_text_atomic(run / "convergence.md", "\n".join(markdown) + "\n")
+    if method is not None and method["failed"]:
+        raise AssertionError("Weighted covariance exceeds direct comparison bounds: "
+                             + ", ".join(method["failed"]))
     return 0
 
 

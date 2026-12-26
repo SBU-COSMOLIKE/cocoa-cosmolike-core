@@ -519,20 +519,53 @@ def test_covariance_sum_pair_rejects_wrong_component_and_mock_verdict():
         driver.method_comparison(**inputs)
 
 
-def test_covariance_sum_shift_stays_below_project_accuracy_shift():
-    """A method change near an existing numerical-setting shift stops review."""
-    changes = {"w0_wa": 0.01, "As_Om_w0wa": 0.02,
-               "As_Om_lcdm": 0.03}
-    method = {"shifts": {"fom": {key: 0.001 * value for key, value in changes.items()},
-                         "sigma": {"a": 0.001}}}
-    comparisons = {"mcmc__postprocessing": {
-        "fom": changes, "sigma": {"a": 0.02},
-    }}
-    ratios = driver.check_method_margin(method, comparisons)
-    assert all(value < 0.1 for value in ratios.values())
-    method["shifts"]["fom"]["w0_wa"] = 0.002
-    with pytest.raises(AssertionError, match="approaches"):
-        driver.check_method_margin(method, comparisons)
+def test_covariance_method_bounds_and_advisory_ratios():
+    method = {"shifts": {"fom": {"a": 2.e-5, "b": -7.e-5}, "sigma": {"x": -2.e-5}},
+              "matrix_errors": {"whitened_spectral_norm": 4.e-6,
+                                "maximum_standardized_entry": 3.e-7}}
+    changes = {"fom": {"a": 0., "b": 0.}, "sigma": {"x": 0.}}
+    comparisons = {"mcmc__postprocessing": changes}
+    result = driver.method_margins(method, comparisons)
+    assert not result["failed"]
+    assert result["fraction_of_mcmc_to_postprocessing"] == pytest.approx(
+        {"a": .2, "b": .7, "max_parameter_error": .2})
+    changes["fom"]["b"] = .1
+    assert driver.method_margins(method, comparisons)[
+        "fraction_of_mcmc_to_postprocessing"]["a"] == pytest.approx(.0002)
+    method["shifts"]["fom"]["b"] = -1.e-4
+    method["shifts"]["sigma"]["x"] = 5.e-5
+    method["matrix_errors"].update(
+        whitened_spectral_norm=1.e-4, maximum_standardized_entry=1.e-5)
+    assert set(driver.method_margins(method, comparisons)["failed"]) == set(driver.METHOD_LIMITS)
+
+
+def test_whitened_error_detects_near_null_direction():
+    direct = np.array([[1., 0.9999], [0.9999, 1.]])
+    change = np.array([[-1., 1.], [1., -1.]]) * 1.e-7
+    for scale in (np.ones(2), np.array([1.e-8, 1.e8])):
+        units = np.outer(scale, scale)
+        errors = driver._method_matrix_errors((direct + change)*units, direct*units)
+        assert errors["maximum_standardized_entry"] == pytest.approx(1.e-7)
+        assert errors["whitened_spectral_norm"] == pytest.approx(0.002)
+
+
+def test_method_failure_preserves_reports(tmp_path, monkeypatch, capsys):
+    components, rows, derivatives, names, widths, metrics, noise, timing = _method_inputs("real")
+    for t in timing.values():
+        t["setup_s"] = 1.
+    fixed = dict(layout=dict(covariance_rows=rows, space="real"),
+                 derivatives=derivatives, names=names, gaussian_width=widths,
+                 sha256="test")
+    monkeypatch.setattr(driver, "diagnostics", lambda **kw: noise)
+    metrics["mcmc_direct"]["fom"]["w0_wa"] *= 1.001
+    with pytest.raises(AssertionError, match="maximum_fom_shift"):
+        driver.report(tmp_path, metrics, components, timing, fixed)
+    saved = json.loads((tmp_path / "convergence.json").read_text())
+    assert saved["method_bounds_passed"] is False
+    assert "maximum_fom_shift" in saved["method_comparison"]["failed"]
+    assert "mcmc_direct" in (tmp_path / "convergence.tsv").read_text()
+    assert "FAIL" in (tmp_path / "convergence.md").read_text()
+    assert "maximum_fom_shift" in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------------------
