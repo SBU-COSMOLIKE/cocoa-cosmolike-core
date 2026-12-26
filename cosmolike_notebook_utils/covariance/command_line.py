@@ -12,6 +12,7 @@ cNG, their sum, measurement coordinates and fully resolved settings.
 """
 
 import argparse
+from itertools import count
 import math
 import os
 from pathlib import Path
@@ -22,7 +23,8 @@ from cobaya.log import logger_setup
 from cobaya.parameterization import Parameterization
 from cobaya.yaml import yaml_load_file
 
-from ..caches import checked_chains_path
+from .._atomic import _open_atomic_temp
+from ..caches import _publish_without_overwrite, checked_chains_path
 from .forecast import save_forecast
 
 
@@ -82,6 +84,31 @@ def _archive_path(
     if overwrite is False and path.exists():
         raise _OutputError(f"{path} exists; use a new path or --overwrite")
     return path
+
+
+def _save_without_overwriting(result, output, save):
+    """Publish an archive at output or the first available numbered sibling."""
+    for number in count():
+        candidate = output if number == 0 else output.with_name(
+            f"{output.stem}.{number}{output.suffix}",
+        )
+        if os.path.lexists(candidate):
+            continue
+        result["settings"]["execution"]["output"] = str(candidate)
+        stream, partial = _open_atomic_temp(
+            candidate.parent, prefix=f".{candidate.name}.", suffix=".tmp",
+        )
+        try:
+            with stream:
+                save(result=result, filename=stream)
+            try:
+                _publish_without_overwrite(partial=partial, path=candidate)
+            except FileExistsError:
+                # Another run claimed this name while this archive was written.
+                continue
+            return candidate
+        finally:
+            partial.unlink(missing_ok=True)
 
 
 def load_run_configuration(
@@ -371,8 +398,10 @@ def run_covariance(
           - a rejected YAML setting raises ValueError;
           - an unknown accuracy key raises TypeError.
 
-        A YAML output destination is created when absent; an explicit
-        --output override still requires an existing directory.
+        A YAML output directory is created when absent; an explicit
+        --output override still requires an existing directory. Without
+        --overwrite, a concurrent save to the same path sends this
+        archive to a numbered sibling.
     """
     # --- 1. COMMAND-LINE ARGUMENTS ---
 
@@ -508,7 +537,7 @@ def run_covariance(
             progress=progress,
             backend=interface.covariance,
         )
-        save_cluster_forecast(result=result, filename=output)
+        save = save_cluster_forecast
     else:
         result = survey.compute(
             interface=interface,
@@ -517,7 +546,12 @@ def run_covariance(
             progress=progress,
             backend=interface.covariance,
         )
-        save_forecast(result=result, filename=output)
+        save = save_forecast
+
+    if args.overwrite:
+        save(result=result, filename=output)
+    else:
+        output = _save_without_overwriting(result, output, save)
 
     # --- 6. SUMMARY ---
 

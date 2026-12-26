@@ -1105,6 +1105,16 @@ def _user_ln_boost(boost, k_sub, z_sub):
     return np.log(result).T
 
 
+def _check_ee2_redshift_count(count):
+    # EuclidEmulator::Bvec has 10 * nz rows with nz = 101 (emulator.h).
+    if count > 1010:
+        raise ValueError(
+            f"EuclidEmulator2 received {count:,} redshifts. "
+            "EuclidEmulator::Bvec holds at most 1,010 redshifts. "
+            "Reduce the power-table redshift refinement.",
+        )
+
+
 def _euclidemu2_ln_boost(params, z, log10k):
     """Read EE2 ratios and extrapolate their logarithms onto the table grid.
 
@@ -1121,6 +1131,7 @@ def _euclidemu2_ln_boost(params, z, log10k):
     Returns:
       ln(ratio) [nz, nk].
     """
+    _check_ee2_redshift_count(np.size(z))
     import euclidemu2
     from scipy.interpolate import interp1d
 
@@ -1756,6 +1767,8 @@ def _compute_camb_cosmology(
         power_boost=power_boost,
         pk_z_refinement=pk_z_refinement,
     )
+    if non_linear_emul == 1:
+        _check_ee2_redshift_count(np.count_nonzero(z_interp_2D < 10.0))
     len_z_interp_2D = len(z_interp_2D)
 
     log10k_interp_2D, k_grid, k_grid_hmpc = _power_grid(
