@@ -1603,6 +1603,9 @@ def build_nonlimber_checks(u, ci, bias, likelihood):
         for suffix, gs in (("", 0.0), ("_cap600", 0.1), ("_cap800", 0.2)):
             for mode, gg in (("fkem", 0.0), ("svd5", 0.01), ("svd16", 0.01)):
                 vector = base.copy()
+                # The cap moves both FKEM lensing blocks. Changing only
+                # the clustering engine must leave both exactly fixed.
+                vector[:, :2] += 0.5 * gs
                 vector[:, 2:4] += gs
                 vector[:, 4:] += gg
                 full[mode + suffix] = vector
@@ -1614,7 +1617,7 @@ def build_nonlimber_checks(u, ci, bias, likelihood):
         )
         assert 15 == len(pairs) == len(scores)
         np.testing.assert_allclose(records["fkem_cap800_svd16_cap800"]["focused_max"], 2e-4)
-        np.testing.assert_allclose(records["fkem_fkem_cap600"]["focused_max"], 0.02)
+        np.testing.assert_allclose(records["fkem_fkem_cap600"]["focused_max"], 0.025)
 
 
     def test_bias_cap_figures(tmp_path):
@@ -1875,6 +1878,18 @@ def selected_split(native, active_probes=None):
     if not split:
         raise ValueError("gg, gs and ss use Limber; no non-Limber cap is active")
     return tuple(split)
+
+
+def _joint_detail_split(study, native):
+    """Include measured FKEM shear alongside the driver's other detail blocks."""
+    split = study.split if study.split_loader is None else study.split_loader(native)
+    other_blocks = tuple(block for block in split if block != "ss")
+    shear_flag = native.get("adopt_limber_ss", 1)
+    if "ss" in study.blocks and shear_flag not in (0, 1):
+        raise ValueError(f"adopt_limber_ss={shear_flag!r} must be 0 or 1")
+    if "ss" in study.blocks and shear_flag == 0:
+        return ("ss",) + other_blocks
+    return other_blocks
 
 
 def read_shipped_values(
@@ -3309,11 +3324,23 @@ def split_score(
     return score
 
 
+def _shear_detail_controls(setting, space):
+    # Shear uses the common FKEM cap and grid. Only xi+/xi- apply the exit.
+    return (
+        setting.get("gs_cap", setting["cap"]),
+        setting["boost"],
+        setting.get("ss_tol") if space == "real" else None,
+    )
+
+
 def check_unsplit_blocks(
     results,  # {point index: (vectors, seconds)} of every point
     pairs,  # the detail pairs
     masks,  # {block: boolean (n_data,)} of every block
     split,  # the split blocks
+    *,
+    settings=None,  # evaluated controls for each setting name
+    space="real",  # the vector space
 ):
     """Check that no detail pair changes a block outside the split.
 
@@ -3322,13 +3349,16 @@ def check_unsplit_blocks(
       pairs   = the detail pairs.
       masks   = the masks of every block.
       split   = the blocks the detail rows score one by one.
+      settings = optional mapping used to require equality of shear when
+                 its effective controls agree.
+      space   = "real" for xi+/xi- or "fourier" for band powers.
 
     Returns:
       the blocks some detail pair changes at some point, in vector order.
 
     Raises:
       AssertionError naming the block, the pair and the point when a
-      block outside the split changes.
+      block outside the split changes or shear changes with identical controls.
     """
     changed = []
     for block, mask in masks.items():
@@ -3341,6 +3371,12 @@ def check_unsplit_blocks(
                     raise AssertionError(
                         f"the detail pair {a} / {b} changes the {block} block at "
                         f"row {index + 1}; add it to the split blocks")
+                if (block == "ss" and settings is not None
+                        and _shear_detail_controls(settings[a], space)
+                        == _shear_detail_controls(settings[b], space)):
+                    raise AssertionError(
+                        f"the detail pair {a} / {b} changes the ss block at "
+                        f"row {index + 1} with identical shear controls")
                 if block not in changed:
                     changed.append(block)
     return changed
@@ -3527,6 +3563,8 @@ def summarize(
         pairs=pairs,
         masks=masks,
         split=study.split,
+        settings=settings,
+        space=study.space,
     )
     level_changed = changed_blocks(
         results=results,
@@ -3796,6 +3834,7 @@ def dry_run(
     point,  # the first point
     settings,  # the resolve_settings dictionary
     names,  # the setting_names dictionary
+    pairs,  # the detail pairs
     stored_settings,  # the names of stored_names
     n_points,  # number of points of the full run
     threads,  # OpenMP threads per process
@@ -3810,6 +3849,7 @@ def dry_run(
       point     = the first point.
       settings  = the resolve_settings dictionary.
       names     = the setting_names dictionary.
+      pairs     = the detail pairs.
       stored_settings = the names of the settings the store keeps.
       n_points  = number of points of the full run.
       threads   = the OpenMP thread count of the run.
@@ -3869,6 +3909,7 @@ def dry_run(
         read_vector=read_vector,
         setting=settings[candidate],
     )
+    vectors = {}
     for name in settings:
         vector = vector_of(
             ci=ci,
@@ -3876,17 +3917,20 @@ def dry_run(
             read_vector=read_vector,
             setting=settings[name],
         )
+        vectors[name] = vector
         changed = []
         for block, mask in masks.items():
             if not np.array_equal(vector[mask], reference_vector[mask]):
                 changed.append(block)
         print(f"  {name} changes against {candidate}: {changed}", flush=True)
-        if settings[name]["level"] == settings[candidate]["level"]:
-            for block in changed:
-                if block not in study.split:
-                    raise AssertionError(
-                        f"{name} changes the {block} block at the MCMC level; add "
-                        "it to the split blocks of the driver")
+    check_unsplit_blocks(
+        results={0: (vectors, {})},
+        pairs=pairs,
+        masks=masks,
+        split=study.split,
+        settings=settings,
+        space=study.space,
+    )
     timing = {}
     for name in settings:
         start = time.perf_counter()
@@ -3980,9 +4024,8 @@ def main(
         inputs = load_inputs(u)
     else:
         inputs = study.inputs_loader()
-    if study.split_loader is not None:
-        native = inputs["info"]["likelihood"][inputs["likelihood"]]
-        study = replace(study, split=study.split_loader(native))
+    native = inputs["info"]["likelihood"][inputs["likelihood"]]
+    study = replace(study, split=_joint_detail_split(study, native))
     camb_physics = check_camb_physics(
         u=u,
         info=inputs["info"],
@@ -4179,6 +4222,7 @@ def main(
                 point=points[0],
                 settings=settings,
                 names=names,
+                pairs=pairs,
                 stored_settings=stored_settings,
                 n_points=len(points),
                 threads=threads,
@@ -4246,6 +4290,8 @@ def main(
                         pairs=pairs,
                         masks=masks,
                         split=study.split,
+                        settings=settings,
+                        space=study.space,
                     )
                 print(f"  rank {rank}: point {index + 1}/{len(points)} "
                       f"({time.perf_counter() - start:.1f} s)", flush=True)

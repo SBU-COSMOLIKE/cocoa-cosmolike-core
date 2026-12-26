@@ -597,8 +597,8 @@ def projection_distances(
     """Score matched engine and cap pairs; verify every unaffected survey bin.
 
     Each distance uses the full survey precision. Changing the clustering engine
-    leaves both shear and galaxy-shear fixed. Raising the shared non-Limber cap
-    can change galaxy-shear as well as clustering. For each cap of
+    leaves both shear and galaxy-shear fixed. Changing the shared non-Limber
+    cap can change shear, galaxy-shear and clustering. For each cap of
     compare_caps the pairs are the three engine pairs at that cap, then
     each engine at that cap against the same engine at the study cap.
     """
@@ -619,8 +619,7 @@ def projection_distances(
     for compare_cap in compare_caps:
         suffix = f"_cap{compare_cap}"
         pairs.extend((a+suffix, b+suffix, clustering_offset) for a, b in engine_pairs)
-        # The FKEM cap also controls galaxy-shear. Shear itself is invariant.
-        pairs.extend((mode, mode+suffix, sizes[0]) for mode in ("fkem", "svd5", "svd16"))
+        pairs.extend((mode, mode+suffix, 0) for mode in COMPARE_MODES)
     for a, b, unchanged in pairs:
         delta = full[a] - full[b]
         np.testing.assert_array_equal(delta[:, :unchanged], 0.)
@@ -2134,25 +2133,34 @@ class BiasStudy:
         if mixed_caps:
             if hashlib.sha256(free_file.read_bytes()).hexdigest() != free_hash:
                 raise ValueError("The matched-cap reference changed during this run.")
+            shear_end = sizes[0]
             boundary = sum(sizes[:2])
             mixed = full["svd16"]
             with np.load(free_file) as original:
                 primary, higher = original["caps"].tolist()
                 references = ["svd16", f"svd16_cap{higher}", f"fkem_cap{higher}"]
                 audit = []
-                for label in references:
+                for label, reference_cap in zip(references, (primary, higher, higher), strict=True):
                     difference = mixed - original[label]
-                    np.testing.assert_array_equal(difference[:, :sizes[0]], 0.)
-                    lens = difference[:, sizes[0]:boundary]
+                    shear = difference[:, :shear_end]
+                    if gs_cap == reference_cap:
+                        np.testing.assert_array_equal(shear, 0.)
+                    lens = difference[:, shear_end:boundary]
                     cluster = difference[:, boundary:]
-                    cgs = precision[sizes[0]:boundary, sizes[0]:boundary]
-                    cross = precision[sizes[0]:boundary, boundary:]
+                    css = precision[:shear_end, :shear_end]
+                    cgs = precision[shear_end:boundary, shear_end:boundary]
+                    cross = precision[shear_end:boundary, boundary:]
                     cgg = precision[boundary:, boundary:]
                     total = np.sum((difference @ precision) * difference, axis=1)
                     gs = np.sum((lens @ cgs) * lens, axis=1)
                     gg = np.sum((cluster @ cgg) * cluster, axis=1)
                     gs_gg = 2. * np.sum((lens @ cross) * cluster, axis=1)
-                    audit.append([total, gs, gg, gs_gg])
+                    ss = np.sum((shear @ css) * shear, axis=1)
+                    ss_cross = 2. * np.sum(
+                        (shear @ precision[:shear_end, shear_end:]) * difference[:, shear_end:],
+                        axis=1,
+                    )
+                    audit.append([total, gs, gg, gs_gg, ss, ss_cross])
                 same_gg = np.array_equal(mixed[:, boundary:], original["svd16"][:, boundary:])
             np.savez_compressed(
                 output / "mixed_caps.npz",
@@ -2160,7 +2168,8 @@ class BiasStudy:
                 gg_cap=primary,
                 higher_reference_cap=higher,
                 references=references,
-                terms=["full", "galaxy_shear", "clustering", "gs_gg_cross"],
+                terms=["full", "galaxy_shear", "clustering", "gs_gg_cross",
+                       "cosmic_shear", "ss_cross"],
                 against_references=audit,
                 same_primary_gg=same_gg,
                 point_table_sha256=point_hash,
@@ -2171,8 +2180,10 @@ class BiasStudy:
             if not same_gg:
                 raise ValueError("Changing only the global cap altered SVD clustering.")
             summary = {}
-            for label, (total, gs, gg, gs_gg) in zip(references, audit, strict=True):
-                np.testing.assert_allclose(total, gs+gg+gs_gg, rtol=1.e-12, atol=1.e-15)
+            for label, (total, *components) in zip(references, audit, strict=True):
+                np.testing.assert_allclose(
+                    total, np.sum(components, axis=0), rtol=1.e-12, atol=1.e-15,
+                )
                 summary[label] = {
                     "broad_max": float(max(total[:25])),
                     "focused_max": float(max(total[25:])),
@@ -2799,9 +2810,11 @@ class BiasStudy:
                 raise ValueError(f"Unexpected native controls after timing: {controls}.")
             with np.load(output / "bias_ranks.npz") as saved:
                 original = saved[f"svd{rank}"][indices[0]]
-            shear, ggl, _ = getattr(ci, self.sizes_getter)()
-            np.testing.assert_array_equal(vector[:shear], original[:shear])
-            np.testing.assert_array_equal(vector[shear+ggl:], original[shear+ggl:])
+            sizes = getattr(ci, self.sizes_getter)()
+            if gs_cap == self.cap:
+                np.testing.assert_array_equal(vector[:sizes[0]], original[:sizes[0]])
+            gg_start = sum(sizes[:2])
+            np.testing.assert_array_equal(vector[gg_start:], original[gg_start:])
             results[rank] = dict(
                 wall_seconds=wall,
                 cosmolike_seconds=native,
