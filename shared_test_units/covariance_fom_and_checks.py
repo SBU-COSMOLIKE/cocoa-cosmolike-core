@@ -974,7 +974,7 @@ def covariance_source_setting(*, baseline, post, recorded, mcmc_limber_ss):
     native = dict(post["likelihood"])
     for key, pair in expected.items():
         values = baseline.get(key), native.get(key)
-        if values != pair or any(isinstance(value, bool) for value in values):
+        if any(isinstance(value, (bool, np.bool_)) for value in values) or values != pair:
             raise ValueError(
                 f"Review {key} before using the archived covariance profile. "
                 f"Expected MCMC and postprocessing {pair}, got {values}."
@@ -1050,7 +1050,8 @@ def table1_profiles(
     middle = {}
     for key, pair in expected.items():
         values = start[key], end[key]
-        if values != pair:
+        # A YAML boolean can compare equal to the numerical endpoint 0 or 1.
+        if any(isinstance(value, (bool, np.bool_)) for value in values) or values != pair:
             if detailed_error:
                 raise ValueError(f"3x2pt {key} endpoints {values} differ from {pair}")
             raise ValueError(f"3x2pt {key} endpoints differ from {pair}")

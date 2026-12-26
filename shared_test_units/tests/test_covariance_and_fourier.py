@@ -1320,6 +1320,14 @@ def test_table1_endpoints_and_halo_trials():
     assert result["halo_128"]["integration_accuracy_halo"] == 1
     assert result["halo_256"]["integration_accuracy_halo"] == 2
     assert result["halo_128"]["radial_boost"] == result["postprocessing"]["radial_boost"]
+    for bad in (True, np.bool_(True)):
+        for left, right in ((dict(start, lAccuracyBoost=bad), end),
+                            (start, dict(end, lAccuracyBoost=bad))):
+            with pytest.raises(ValueError, match="lAccuracyBoost"):
+                driver.table1_profiles(
+                    start=left, end=right, expected=expected, midpoint_nonlimber=313,
+                    detailed_error=True,
+                )
     missing = expected.copy()
     del missing["lAccuracyBoost"]
     with pytest.raises(ValueError, match="lAccuracyBoost"):
@@ -3358,7 +3366,7 @@ def test_covariance_legacy_source_checks_both_live_endpoints(mcmc_limber_ss):
     assert checked["likelihood"] == dict(old, new_control=1)
     for key in base:
         for which in ("baseline", "post"):
-            for replacement in (None, 2, False):
+            for replacement in (None, 2, False, np.bool_(False)):
                 a, b = base.copy(), current.copy()
                 target = a if which == "baseline" else b
                 if replacement is None:
