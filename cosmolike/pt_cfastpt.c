@@ -132,13 +132,12 @@ int fpt_output_nodes(void)
 // The consumers use it as the a = 1 spectrum, in the units of the other
 // rows ((c/H0)^3), and scale it by D(a)^4.
 //
-// get_FPT_bias reads it as 800 samples uniform in ln k (H0/c units),
-// sample i at tab_d1d3_lnkmin + i*tab_d1d3_dlnk, with
-// tab_d1d3_dlnk = (tab_d1d3_lnkmax - tab_d1d3_lnkmin)/800 (0.0099875 dex).
-//
-// So tab_d1d3_lnkmax lies one step past the last sample read, and
-// interpol1d holds the last sample up to it. Outside
-// [tab_d1d3_lnkmin, tab_d1d3_lnkmax] the row is set to zero.
+// The 800 samples are uniform in ln k (k in H0/c units). The first
+// and last knots are included, so 799 intervals span the 7.99 decades.
+// The step in natural log is (tab_d1d3_lnkmax - tab_d1d3_lnkmin)
+// divided by (tab_d1d3_Nk - 1), equivalent to 0.01 dex.
+// tab_d1d3_lnkmax is the last sample, index 799. Outside the two
+// endpoints get_FPT_bias sets this row to zero.
 //
 // Toward the high-k end the entries turn noisy and change sign, at
 // amplitudes far below the peak near 2e-8.
@@ -518,7 +517,7 @@ void FPT_bias_tables(void)
 void get_FPT_bias(void)
 {
   const double tab_d1d3_dlnk =
-      (tab_d1d3_lnkmax - tab_d1d3_lnkmin) / tab_d1d3_Nk;
+      (tab_d1d3_lnkmax - tab_d1d3_lnkmin) / (tab_d1d3_Nk - 1);
   const int NTAB = FPTBIAS_NROWS; // FPTbias.tab rows: 5 spectra, Pd1p3, k, P_lin
   static double** Fy = NULL;           // per-term FFTLog outputs [NTERMS][N_int]
   static double** regrid_coeff = NULL;  // fpt_regrid spline scratch [5][N_int]
