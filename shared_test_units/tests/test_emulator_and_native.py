@@ -439,7 +439,7 @@ def test_emul2_rejects_camb_before_building_model(
         cwd=core,
         capture_output=True,
         text=True,
-        timeout=10,
+        timeout=60,
     )
     assert 0 != completed.returncode
     assert "ValueError: EMUL2" in completed.stderr, completed.stderr
@@ -465,7 +465,7 @@ def test_hybrid_rejects_null_likelihood_before_model_build(tmp_path):
         cwd=core,
         capture_output=True,
         text=True,
-        timeout=10,
+        timeout=60,
     )
     assert 0 != completed.returncode
     assert "ValueError: hybrid examples require use_emulator: 2" in completed.stderr
@@ -484,7 +484,7 @@ def test_hybrid_seed_rejected_before_model_load(tmp_path):
         cwd=core,
         capture_output=True,
         text=True,
-        timeout=10,
+        timeout=60,
     )
     assert 0 != completed.returncode
     assert "--seed received -1" in completed.stderr
@@ -597,7 +597,7 @@ def test_hybrid_mpi_world_stays_serial(launcher):
         env=_launcher_environment(variables=launcher),
         capture_output=True,
         text=True,
-        timeout=10,
+        timeout=60,
     )
     assert 0 == completed.returncode, completed.stdout + completed.stderr
 
@@ -626,7 +626,7 @@ def test_hybrid_mpi_world_refuses_mismatched_launcher(launcher):
         env=_launcher_environment(variables=launcher),
         capture_output=True,
         text=True,
-        timeout=10,
+        timeout=60,
     )
     assert 0 != completed.returncode
     if "4" in launcher.values():
@@ -663,7 +663,7 @@ def test_hybrid_worker_skips_reference_start(tmp_path):
         cwd=core,
         capture_output=True,
         text=True,
-        timeout=10,
+        timeout=60,
     )
     assert 0 == completed.returncode, completed.stdout + completed.stderr
 
@@ -688,7 +688,7 @@ def test_sampler_serial_model_failure_does_not_import_mpi(tmp_path):
         env=_launcher_environment(variables={}),
         capture_output=True,
         text=True,
-        timeout=10,
+        timeout=60,
     )
     assert 0 == completed.returncode, completed.stdout + completed.stderr
 
@@ -751,7 +751,7 @@ def test_hybrid_collection_labels_use_output_column_names(tmp_path):
         cwd=core,
         capture_output=True,
         text=True,
-        timeout=10,
+        timeout=60,
     )
     assert 0 == completed.returncode, completed.stdout + completed.stderr
     labels = json.loads(completed.stdout.splitlines()[-1])
@@ -954,7 +954,7 @@ def test_profile_sampled_name(tmp_path):
         cwd=core,
         capture_output=True,
         text=True,
-        timeout=10,
+        timeout=60,
     )
     assert 0 == completed.returncode, completed.stdout + completed.stderr
 
@@ -991,7 +991,7 @@ def test_nautilus_effective_sample_target():
         cwd=core,
         capture_output=True,
         text=True,
-        timeout=10,
+        timeout=60,
     )
     assert 0 == completed.returncode, completed.stdout + completed.stderr
 

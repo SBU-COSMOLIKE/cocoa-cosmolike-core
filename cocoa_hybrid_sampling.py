@@ -939,6 +939,15 @@ def _run_nautilus_record(model, pool, args, prefix, record, hybrid, mcmc_config)
         temporary_record.replace(record_path)
 
 
+def _profile_grid(lower, upper, count, minimum):
+    """Include the exact minimum once, even if linspace rounded its node."""
+    grid = np.linspace(lower, upper, count)
+    nearest = np.argmin(np.abs(grid - minimum))
+    if np.isclose(grid[nearest], minimum, rtol=1.e-12, atol=0.):
+        grid[nearest] = minimum
+    return np.unique(np.append(grid, minimum))
+
+
 def _validated_minimum_score(minimum, fingerprint, names):
     """Check a saved minimum before evaluating its point in this model."""
     required = (
@@ -1211,8 +1220,7 @@ def run(mode, project, example=1, hybrid=True, mcmc_config=False, fiducial_examp
                                 "confidence bounds; reduce --factor or use "
                                 "a minimum inside those bounds"
                             )
-                        # np.unique sorts the grid, merging in the minimum's own value once.
-                        grid = np.unique(np.append(np.linspace(lower, upper, args.numpts), start[fixed]))
+                        grid = _profile_grid(lower, upper, args.numpts, start[fixed])
                         table = Path(str(prefix)+f".{names[fixed]}.txt")
                         temporary_table = Path(str(table)+".tmp")
                         staging_table = Path(str(temporary_table)+".part")

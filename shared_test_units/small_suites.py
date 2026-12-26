@@ -2302,12 +2302,12 @@ def test_dlnC_ss_dlnk(shear_state):
     assert np.isclose(
         ee,
         EE[1, 2, 0, 1],
-        rtol=RTOL,
+        rtol=RTOL, atol=0.0,
     )
     assert np.isclose(
         bb,
         BB[1, 2, 0, 1],
-        rtol=RTOL,
+        rtol=RTOL, atol=0.0,
     )
     # Repeated calls must leave both returned arrays intact after the
     # native batch buffer is released by its caller.
@@ -2358,7 +2358,7 @@ def test_rf_C_ss(shear_state):
     assert np.isclose(
         ee,
         EE[1, 0, 0, 1],
-        rtol=RTOL,
+        rtol=RTOL, atol=0.0,
     )
     (EE_again, tmp_again) = ci.rf_C_ss_tomo_limber(k=KK, l=ELL)
     (ee_again, bb_again) = ci.rf_C_ss_tomo_limber(
@@ -2388,12 +2388,12 @@ def test_dlnxi_dlnk(shear_state):
     assert np.allclose(
         np.asarray(xp),
         XP[1],
-        rtol=RTOL,
+        rtol=RTOL, atol=0.0,
     )
     assert np.allclose(
         np.asarray(xm),
         XM[1],
-        rtol=RTOL,
+        rtol=RTOL, atol=0.0,
     )
 
     k_dense = np.geomspace(1e-5, 1e2, 512)
@@ -2427,12 +2427,12 @@ def build_rf_xi_test(check_xm_bounds):
         assert np.isclose(
             xp,
             XP[0, 5, 0, 1],
-            rtol=RTOL,
+            rtol=RTOL, atol=0.0,
         )
         assert np.isclose(
             xm,
             XM[0, 5, 0, 1],
-            rtol=RTOL,
+            rtol=RTOL, atol=0.0,
         )
         (XP_again, XM_again) = ci.rf_xi_tomo_limber(k=KK[:2])
         (xp_again, xm_again) = ci.rf_xi_tomo_limber(

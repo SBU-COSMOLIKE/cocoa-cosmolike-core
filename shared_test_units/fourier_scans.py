@@ -278,7 +278,7 @@ def apply_setting(
     actual = native_projection_controls(ci)
     if actual != controls:
         raise AssertionError(f"Native controls {actual} differ from {controls}.")
-    if (0., 0.) == tolerances:
+    if (0., 0.) == tuple(tolerances[:2]):
         np.testing.assert_array_equal(ci.get_nonlimber_tolerance(), [0., 0.])
     return actual
 

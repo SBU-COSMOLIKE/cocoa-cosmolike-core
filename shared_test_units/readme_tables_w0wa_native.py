@@ -3322,8 +3322,12 @@ def lcdm_post_setting(
             if key in NATIVE_KEYS:
                 continue
             current = setting[block].get(key)
-            if current is not None and float(current) > float(value):
-                continue
+            if current is not None:
+                lower_is_stricter = key.startswith(("nonlimber_tolerance", "adopt_limber_"))
+                if lower_is_stricter and float(current) < float(value):
+                    continue
+                if not lower_is_stricter and float(current) > float(value):
+                    continue
             setting[block][key] = value
     return setting, case, unselected
 
@@ -3687,6 +3691,7 @@ def table_recommended_settings(
 
 # The non-integration settings, named as in the record.
 OTHER_SETTINGS = ("likelihood.accuracyboost", "likelihood.internal_accuracyboost",
+                  "likelihood.nonlimber_tolerance_ss", "likelihood.adopt_limber_ss",
                   "likelihood.lmax", "likelihood.kmax_boltzmann", "camb.AccuracyBoost",
                   "camb.k_per_logint", "camb.kmax")
 

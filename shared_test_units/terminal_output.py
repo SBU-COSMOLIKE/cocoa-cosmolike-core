@@ -1473,6 +1473,10 @@ def show_step(
     lines,  # step output from tee
 ):
     """Show decisions and diagnostics. The log retains every input line."""
+    # MPI ranks may interleave fragments of a multibyte character.
+    # Only the display stream is decoded here. tee has saved the raw log.
+    if hasattr(lines, "reconfigure"):
+        lines.reconfigure(errors="replace")
     lines = _terminal_lines(lines)
     if name in ("baseline_yamls", "unit_tests", "w0wa_replay_shear", "w0wa_replay_3x2pt"):
         show_initial_checks(name=name, lines=lines)
@@ -1581,6 +1585,7 @@ def show_step(
     sample = "focused points" if "focused" in name else "broad and held points"
     if "integration_scan" == name:
         lines = scan_lines(lines=lines)
+    joint_labels = ("Broad and held", "Boundary")
     seen = set()
     for raw in lines:
         line = raw.rstrip("\n").replace("\033[0m", "")
@@ -1637,7 +1642,7 @@ def show_step(
                             group = "broad and held"
                         print(f"      Checking {plan[2]} {group} points")
                     elif name == "nonlimber_joint":
-                        print("      Checking 50 broad and held points and 3 boundary points")
+                        print("      Checking the joint cap and integration settings")
                 continue
             if line.startswith(("likelihood: ", "baseline likelihood: ", "CAMB: ",
                                 "the example ships ", "reference store, ",
@@ -1646,12 +1651,18 @@ def show_step(
             if name == "nonlimber_joint":
                 if re.match(r"^  \w+: \{'level': ", line):
                     continue
-                if line.startswith("| joint |"):
-                    _, _, broad, boundary, _ = line.split("|")
-                    print("      Largest Δχ² (row) comparing both settings together")
-                    print(f"        Broad and held   {broad.split('/')[0].strip()}")
-                    print(f"        Boundary         {boundary.strip()}")
+                if line.startswith("| row |"):
+                    columns = line.strip("|").split("|")[1:]
+                    if len(columns) == 2:
+                        joint_labels = tuple(col.split(":")[0].strip() for col in columns)
                     continue
+                if line.startswith("| joint |"):
+                    cells = line.strip("|").split("|")[1:]
+                    if len(cells) == 2:
+                        print("      Largest Δχ² (row) comparing both settings together")
+                        for label, cell in zip(joint_labels, cells, strict=True):
+                            print(f"        {label:<16} {cell.split('/')[0].strip()}")
+                        continue
             if show_selection(line):
                 continue
             if line.startswith("CHANGED: "):
