@@ -2643,15 +2643,17 @@ void gs_scale_cuts_tomo_ells_work(
 //     (Ntable.LMAX_NOLIMBER for FKEM, lowrank_DD_GG_lmax for the
 //     low-rank engine) the C_l at every integer l come from
 //     C_gg_kwindow_tomo_ells above, the window-aware Fourier entry of
-//     the same engine; the Limber table fills the multipoles above.
+//     the same engine. It corrects 1 <= l < cap - 1. The last requested
+//     center, l = cap - 1, keeps its Limber value. The table supplies
+//     l >= cap.
 //
-//     At an integer the Fourier entry is exactly the non-Limber C_l
+//     At a corrected integer the Fourier entry is the non-Limber C_l
 //     (its interpolation between integers drops out), and it brings
 //     along what the window needs on the low-rank path: the white-noise
 //     correction of the IR part and UV = full - IR.
 //
 // The Fourier entry has no early exit (tol = 0): every bin is computed
-// non-Limber up to the cap. The non-Limber w_gg_tomo instead switches a
+// non-Limber in that range. The non-Limber w_gg_tomo instead switches a
 // bin to Limber once |C_l/C_l^limber - 1| < nonlimber_tolerance_gg()
 // (Ntable.NL_tol_gg, 0.002 by default, scaled by the accuracy boost;
 // 0 disables the switch), so the two full w(theta) can differ by that

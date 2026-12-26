@@ -105,9 +105,12 @@ double dchi_da(const double a)
 //
 //   chi(z)  = chi_j + dy*(chi_{j+1} - chi_j)
 //   dchi/dz = down + dy*(up - down)
-//     up   = (chi_{j+2} - chi_j)/(z_{j+2} - z_j)         (centered at j+1)
-//     down = (chi_{j+1} - chi_{j-1})/(z_{j+1} - z_{j-1}) (centered at j;
-//            one-sided slope over [j, j+1] when j = 0)
+//     up   = (chi_{j+2} - chi_j)/(z_{j+2} - z_j)
+//     down = (chi_{j+1} - chi_{j-1})/(z_{j+1} - z_{j-1})
+//
+// These secant slopes center on j+1 and j only for equal adjacent steps.
+// At a change of spacing (e.g. z = 5) each uses the full redshift span
+// across the junction. At j = 0, down uses the one-sided slope on [0, 1].
 //
 // Unit conventions: the table stores chi in Mpc/h; the result divides by
 // cosmology.coverH0 = c/H0 in Mpc/h (2997.92458), so cosmolike distances

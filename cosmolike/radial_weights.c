@@ -197,9 +197,9 @@ double f_rsd(double a)
 // they are not a finite-difference derivative of n_i(z).
 //
 // References: the Limber treatment of the RSD term follows Padmanabhan
-// et al. 2007 (arXiv:astro-ph/0605302); the formula below is the Limber
-// RSD transfer function of Fang et al. 2020 (arXiv:1911.11947, Sec. 4.1),
-// derived from the Bessel recurrence relations.
+// et al. 2007 (arXiv:astro-ph/0605302). See also Fang et al. 2020
+// (arXiv:1911.11947, Sec. 4.1) for the Bessel recurrence. This code uses
+// a two-term approximation with the shifted multipole in both prefactors.
 //
 //   W_RSD = (1 + 8*l)/(2*l + 1)^2 * n_i(z(a0)) * (H/H0)(a0) * f_rsd(a0)
 //         - 4/(2*l + 3) * sqrt((2*l + 1)/(2*l + 3))
