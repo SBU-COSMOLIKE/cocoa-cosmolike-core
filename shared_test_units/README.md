@@ -277,8 +277,10 @@ Also measure the error at broad-prior extremes. The script reports every
 miss with its coordinates and chooses the postprocessing setting: among
 the candidates at least as strict as the MCMC baseline, the first with
 $`\Delta\chi^2<0.2`$ at every broad point or, when none passes, the one
-whose largest per-configuration median $`\Delta\chi^2`$ is smallest,
-with a warning listing the failing points.
+whose largest per-likelihood median $`\Delta\chi^2`$ is smallest, with
+a warning listing the failing points. A tie goes to the earlier
+candidate in the cost order. With one likelihood, the fallback is the
+candidate with the smallest median.
 
 Broad-prior misses alone never force a slower MCMC baseline; the user
 decides whether to request more precision or to correct those points in

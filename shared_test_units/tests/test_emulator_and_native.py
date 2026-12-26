@@ -2845,7 +2845,7 @@ def test_native_postprocessing_choice_family_medians():
     order, passes, eligible, chosen, warning_lines = choice
     assert [0, 1, 2] == order and not passes.any() and eligible.all()
     assert 0 == chosen
-    assert "largest per-family median" in warning_lines[0]
+    assert "largest per-likelihood median" in warning_lines[0]
     assert "seed 1 (5)" in warning_lines[1]
     # The second family rules out row 0 even though pooling all six
     # points would favor it. Equal scores retain the cheaper row 1.

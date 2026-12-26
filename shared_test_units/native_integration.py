@@ -1736,7 +1736,7 @@ def _native_postprocessing_choice(
         f"WARNING: no candidate has delta chi2 < {tolerance:g} at every "
         "eligible point of every likelihood; chosen "
         f"{_native_setting_text(setting=candidates[chosen])} minimizes "
-        f"the largest per-family median delta chi2 ({best_score:.4g})",
+        f"the largest per-likelihood median delta chi2 ({best_score:.4g})",
     ]
     # zip(..., strict=True) pairs the lists entry by entry and raises if their lengths differ
     for family, family_distances in zip(family_names, distances, strict=True):
