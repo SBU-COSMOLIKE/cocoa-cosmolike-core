@@ -37,12 +37,15 @@ scripts set OMP_NUM_THREADS first), so cobaya is imported inside the
 functions, never at the top.
 """
 
-import json
+from contextlib import contextmanager
+import fcntl
 import hashlib
+import json
 import math
 import os
 import shutil
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -169,6 +172,78 @@ def write_manifest(u):
     }
     write_json(u.MANIFEST_FILE, manifest)
     print(f"manifest: {len(manifest['files'])} files pinned")
+
+
+@contextmanager
+def _nmodels_manifest_lock(manifest, mode):
+    """Keep concurrent archive writers from replacing the same manifest."""
+    handle = os.open(manifest.parent, os.O_RDONLY)
+    try:
+        fcntl.flock(handle, mode)
+        yield
+    finally:
+        os.close(handle)
+
+
+def _recover_nmodels_manifest(u, manifest, pending):
+    """Recover only a staged archive update that matches every frozen file."""
+    if pending.is_symlink() or (pending.exists() and not pending.is_file()):
+        raise ValueError(f"Invalid pending N-models manifest: {pending}")
+    if not pending.exists():
+        return
+    previous = json.loads(manifest.read_text())["files"]
+    proposal = json.loads(pending.read_text())
+    if (not isinstance(proposal, dict) or proposal.get("_comment") != MANIFEST_COMMENT
+            or not isinstance(proposal.get("files"), dict)):
+        raise ValueError(f"Invalid pending N-models manifest: {pending}")
+    files = proposal["files"]
+    changed = [key for key in files if files[key] != previous.get(key)]
+    if previous.keys() - files.keys() or len(changed) != 1:
+        raise ValueError(f"Expected one archive in pending N-models manifest: {pending}")
+    archive = manifest.parent / changed[0]
+    if (archive.parent != Path(u.FROZEN_DIR) or archive.suffix != ".npz"
+            or not archive.name.startswith("nmodels_")):
+        raise ValueError(f"Invalid archive in pending N-models manifest: {archive}")
+    observed = u.compute_manifest()
+    if observed == files:
+        os.replace(pending, manifest)
+    elif observed == previous:
+        pending.unlink()
+    else:
+        raise ValueError(f"Frozen files disagree with both N-models manifests: {pending}")
+
+
+def _verify_nmodels_frozen(u):
+    manifest = Path(u.MANIFEST_FILE)
+    pending = manifest.with_name(f".{manifest.name}.nmodels-pending.tmp")
+    while True:
+        with _nmodels_manifest_lock(manifest, fcntl.LOCK_SH):
+            if not pending.exists() and not pending.is_symlink():
+                u.verify_frozen()
+                return
+        with _nmodels_manifest_lock(manifest, fcntl.LOCK_EX):
+            _recover_nmodels_manifest(u, manifest, pending)
+
+
+def _install_nmodels_archive(u, path, temporary):
+    from .common import sha256_of, write_text_atomic
+
+    digest = sha256_of(temporary)
+    manifest = Path(u.MANIFEST_FILE)
+    pending = manifest.with_name(f".{manifest.name}.nmodels-pending.tmp")
+    with _nmodels_manifest_lock(manifest, fcntl.LOCK_EX):
+        _recover_nmodels_manifest(u, manifest, pending)
+        u.verify_frozen()
+        files = json.loads(manifest.read_text())["files"]
+        key = path.relative_to(manifest.parent).as_posix()
+        if files.get(key) == digest:
+            return
+        files[key] = digest
+        proposal = {"_comment": MANIFEST_COMMENT, "files": files}
+        write_text_atomic(pending, json.dumps(proposal, indent=2, sort_keys=True) + "\n")
+        os.replace(temporary, path)
+        os.replace(pending, manifest)
+    print(f"manifest: {len(files)} files pinned")
 
 
 def _installed_additive_records(u):
@@ -980,9 +1055,8 @@ def generate_nmodels_vectors(
     and the masked precision from the pushed model. Their ordinary
     replay compares the precision before evaluating any points.
 
-    The file is written to a temporary name outside frozen/ and moved
-    in at the end, so a manifest written meanwhile (by a parallel
-    --nmodels run of another example) never pins a half-written file.
+    The archive is staged outside frozen/. Its manifest is prepared before
+    either destination is replaced so a retry can finish the pair.
 
     Arguments:
       u            = the project's cocoa_test_utils module.
@@ -1129,17 +1203,19 @@ def generate_nmodels_vectors(
         }
         stored["draw"] = np.array(json.dumps(draw, sort_keys=True))
         stored["config_hash"] = np.array(u.nmodels_config_hash(example))
-    path = suites.nmodels_file(u, example, focused=focused)
-    # the temporary file sits next to the frozen state the archive goes
-    # into (the run's copy in a test run), so a run writes nothing in tests/
-    temporary = os.path.join(
-        os.path.dirname(u.FROZEN_DIR),
-        "." + os.path.basename(path) + ".tmp",
-    )
-    # an open file object keeps numpy from appending ".npz" to the name
-    with open(temporary, "wb") as f:
-        np.savez_compressed(file=f, **stored)
-    os.replace(temporary, path)
+    path = Path(suites.nmodels_file(u, example, focused=focused))
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb", dir=Path(u.MANIFEST_FILE).parent,
+            prefix=f".{path.name}.", suffix=".tmp", delete=False,
+        ) as stream:
+            temporary = Path(stream.name)
+            np.savez_compressed(file=stream, **stored)
+        _install_nmodels_archive(u, path, temporary)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
     print(
         f"N-models {example}: stored {vectors.shape[0]} vectors of "
         f"{vectors.shape[1]} entries in frozen/{os.path.basename(path)}",
@@ -1708,11 +1784,9 @@ def freeze_main(
             from mpi4py import MPI
 
             comm = MPI.COMM_WORLD
-        u.verify_frozen()
+        _verify_nmodels_frozen(u)
         configure_nmodels_threads(u=u)
         generate_nmodels_vectors(u=u, example=example, focused=True, mpi_comm=comm)
-        if comm is None or 0 == comm.Get_rank():
-            write_manifest(u)
         return 0
     if "--refreeze" in sys.argv:
         # incremental: one example's frozen module and references again
@@ -1814,7 +1888,7 @@ def freeze_main(
         if comm is not None:
             preflight_error = None
             try:
-                u.verify_frozen()
+                _verify_nmodels_frozen(u)
                 if getattr(u, "NMODELS_CURRENT_PRIOR", False):
                     configure_nmodels_threads(u=u)
             except Exception as error:
@@ -1830,10 +1904,8 @@ def freeze_main(
                     raise RuntimeError(f"N-model MPI preflight failed: {preflight_error}")
             for example in requested:
                 generate_nmodels_vectors(u=u, example=example, mpi_comm=comm)
-            if 0 == comm.Get_rank():
-                write_manifest(u)
             return 0
-        u.verify_frozen()
+        _verify_nmodels_frozen(u)
         extra = []
         if "--changed-rows" in sys.argv:
             extra = ["--changed-rows"]
@@ -1843,7 +1915,6 @@ def freeze_main(
                 ["--nmodels-one", example] + extra,
                 f"N-models worker for {example}",
             )
-        write_manifest(u)
         return 0
     for (
         incremental_flag,

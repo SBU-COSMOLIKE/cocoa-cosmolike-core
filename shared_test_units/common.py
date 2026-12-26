@@ -288,7 +288,8 @@ def write_broad_warning(run, step, kind, entries):
         return
     if not step or Path(step).name != step or step in (".", ".."):
         raise ValueError(f"Invalid broad-warning step {step!r}")
-    folder = Path(run) / "broad_warnings"
+    run = Path(run)
+    folder = run / "broad_warnings"
     path = folder / f"{step}.json"
     if folder.is_symlink() or path.is_symlink() or (path.exists() and not path.is_file()):
         raise ValueError(f"Invalid broad-warning path {path}")
@@ -300,11 +301,17 @@ def write_broad_warning(run, step, kind, entries):
     text = json.dumps({"step": step, "kind": kind, "entries": entries},
                       indent=2, allow_nan=False)
     folder.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile("w", dir=folder, delete=False) as handle:
-        handle.write(text + "\n")
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(handle.name, path)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile("w", dir=run, delete=False) as handle:
+            temporary = Path(handle.name)
+            handle.write(text + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 # The CAMB accuracy ladders raise lAccuracyBoost separately from

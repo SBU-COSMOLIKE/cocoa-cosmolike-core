@@ -5728,6 +5728,227 @@ def test_publication_complete_run_and_resume(tmp_path, with_fisher, resumed):
     assert (project / "tests/baseline_yamls/settings.yaml").read_text() == "run"
 
 
+def test_publication_interrupted_retry_cannot_be_accepted(tmp_path):
+    project, run, rows = _publication_run(tmp_path)
+    step = "stage_2"
+    _write_publication_rows(run, [
+        (stage, name, 7 if name == step else status) for stage, name, status in rows
+    ])
+    summary = run / "summary.txt"
+    progress = run / "progress.txt"
+    # A historical failure without a start marker is still a completed failure.
+    check_run_complete(project, run, accept_failed=(step,))
+
+    with progress.open("a") as stream:
+        stream.write(f"{step} 0\n")
+    with summary.open("a") as stream:
+        stream.write(f"# start\t2\t{step}\n")
+        stream.write("# unrelated comment\n")
+    with pytest.raises(ValueError, match=f"Interrupted or invalidated steps: {step}"):
+        check_run_complete(project, run, accept_failed=(step,))
+
+    # Recording the retry's outcome makes it eligible for acceptance again.
+    with summary.open("a") as stream:
+        stream.write(f"2\t{step}\t4\t30\n")
+    check_run_complete(project, run, accept_failed=(step,))
+    with summary.open("a") as stream:
+        stream.write(f"# start\t2\t{step}\n2\t{step}\t0\t10\n")
+    with progress.open("a") as stream:
+        stream.write(f"{step} 0\n{step} 1\n")
+    check_run_complete(project, run)
+
+
+def test_fisher_resume_uses_latest_summary_event(tmp_path):
+    script = Path(__file__).parents[1] / "fisher_resume.sh"
+    step = "fom_shear"
+    output = tmp_path / "fom"
+    results = output / "fisher"
+    results.mkdir(parents=True)
+    (results / "fisher.npz").write_bytes(b"complete")
+    (results / "fom_accuracy.tsv").write_text("setting\tfailed\t0.03\n")
+    (output / "wall_time.txt").write_text("1 second\n")
+    summary = tmp_path / "summary.txt"
+    legacy = f"stage\tstep\tstatus\tseconds\n8\t{step}\t2\t30\n"
+    summary.write_text(legacy)
+    commands = r'''
+        source "$1"
+        SUMMARY=$2
+        RESUME=1
+        STAGE_NUMBER=8
+        step_done() { return 1; }
+        archive_incomplete_step() { exit 2; }
+        run_step() { exit 3; }
+        warning() { :; }
+        run_fisher_step "$3" "$4" nmodels
+    '''
+
+    def resume():
+        run_worker(
+            ["bash", "-c", commands, "resume", str(script), str(summary),
+             step, str(output)],
+            check=True,
+        )
+
+    resume()
+    assert summary.read_text() == legacy
+    started = legacy + f"# start\t8\t{step}\n8\tfom_3x2pt\t2\t25\n"
+    summary.write_text(started)
+    resume()
+    finished = started + f"8\t{step}\t1\t0\n"
+    assert summary.read_text() == finished
+    resume()
+    assert summary.read_text() == finished
+
+
+@pytest.mark.parametrize("project", [
+    "lsst_y1", "roman_real", "des_y3", "des_y6", "des_cluster",
+    "desy1xplanck", "roman_fourier", "roman_kl",
+])
+def test_run_progress_requires_complete_snapshot(tmp_path, project):
+    core = Path(__file__).resolve().parents[1]
+    script = core.parents[3] / "projects" / project / "tests/data_vector/run_end_to_end.sh"
+    if not script.is_file():
+        pytest.skip(f"{project} is not installed")
+    survey = tmp_path / "projects" / project
+    baseline = survey / "tests/baseline_yamls"
+    baseline.mkdir(parents=True)
+    (baseline / "example.yaml").write_text("example: true\n")
+    frozen = survey / "tests/frozen"
+    frozen.mkdir()
+    (frozen / "reference.json").write_text("{}")
+    runtime = tmp_path / "installation_scripts"
+    runtime.mkdir()
+    (runtime / "flags_check.sh").write_text(":\n")
+    shared = tmp_path / "external_modules/code/cosmolike_core/shared_test_units"
+    shared.mkdir(parents=True)
+    (shared / "run_options.sh").symlink_to(core / "run_options.sh")
+    python = tmp_path / ".local/bin/python"
+    python.parent.mkdir(parents=True)
+    python.write_text(r'''#!/bin/bash
+        [ "$2" = snapshot ] || exit 3
+        [ ! -e "$4/progress.txt" ] || exit 4
+        [ -f "$4/yamls/example.yaml" ] || exit 5
+        [ -f "$4/tests/frozen/reference.json" ] || exit 6
+        touch "$4/snapshot-attempted"
+        [ "$SNAPSHOT_EXIT" = 0 ] || exit "$SNAPSHOT_EXIT"
+        touch "$4/publication_start.json"
+    ''')
+    python.chmod(0o755)
+    commands = r'''
+        export ROOTDIR="$PWD" CONDA_PREFIX="$PWD" OMP_NUM_THREADS=1
+        export COCOA_RUN_NAME="$2" SNAPSHOT_EXIT="$3"
+        fail_script_msg() { printf '%s\n' "$2" >&2; }
+        git() { return 1; }  # Stop before any MPI or numerical work.
+        script=$1
+        shift 3
+        source "$script" "$@"
+    '''
+
+    def launch(name, status, *args):
+        return run_worker(
+            ["bash", "-c", commands, "driver", str(script), name, status, *args],
+            cwd=tmp_path, capture_output=True, text=True,
+        )
+
+    chain = survey / "chains/data_vector_tests"
+    incomplete = chain / "incomplete"
+    failed = launch("incomplete", "1")
+    assert "WRITE publication snapshot" in failed.stderr
+    assert (incomplete / "snapshot-attempted").is_file()
+    assert not (incomplete / "progress.txt").exists()
+    resumed = launch("incomplete", "0", "--resume", str(incomplete))
+    assert "NOT A RUN FOLDER" in resumed.stderr
+    finished = launch("ready", "0")
+    assert "GIT REV-PARSE" in finished.stderr
+    assert (chain / "ready/publication_start.json").is_file()
+    assert (chain / "ready/progress.txt").read_bytes() == b""
+
+
+def test_broad_warning_atomic_replace_failure_keeps_existing_file(tmp_path, monkeypatch):
+    from shared_test_units.common import write_broad_warning
+
+    step = "projections_shear"
+    entry = {"probe": "shear", "reason": "same_shear_grid", "row": 25,
+             "delta_chi2": 1.0, "control": "integration_accuracy_ss"}
+    write_broad_warning(tmp_path, step, "projection", [entry])
+    warning = tmp_path / "broad_warnings" / f"{step}.json"
+    before = warning.read_bytes()
+
+    def failed_replace(source, target):
+        assert source.parent == tmp_path
+        assert target == warning
+        assert source.is_file()
+        raise OSError("replace failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", failed_replace)
+        with pytest.raises(OSError, match="replace failed"):
+            write_broad_warning(tmp_path, step, "projection", [{**entry, "row": 26}])
+    assert warning.read_bytes() == before
+    assert set(tmp_path.rglob("*")) == {warning.parent, warning}
+
+
+@pytest.mark.parametrize("failed_target", ["archive", "manifest", "unrelated change"])
+def test_nmodels_archive_retry_recovers_only_matching_manifest(
+    tmp_path, monkeypatch, failed_target,
+):
+    from shared_test_units import freeze
+    from shared_test_units.common import sha256_of
+
+    frozen = tmp_path / "frozen"
+    frozen.mkdir()
+    archive = frozen / "nmodels_example2.npz"
+    archive.write_bytes(b"previous archive")
+    reference = frozen / "reference.json"
+    reference.write_text("{}")
+    manifest = tmp_path / "manifest_sha256.json"
+    temporary = tmp_path / "staged.npz"
+    temporary.write_bytes(b"new archive")
+
+    def compute_manifest():
+        return {path.relative_to(tmp_path).as_posix(): sha256_of(path)
+                for path in frozen.iterdir()}
+
+    def verify_frozen():
+        assert compute_manifest() == json.loads(manifest.read_text())["files"]
+
+    project = SimpleNamespace(
+        FROZEN_DIR=frozen, MANIFEST_FILE=manifest, compute_manifest=compute_manifest,
+        verify_frozen=verify_frozen,
+    )
+    freeze.write_manifest(project)
+    old_manifest = manifest.read_bytes()
+    replace = os.replace
+
+    def interrupted_replace(source, target):
+        if target == (archive if failed_target == "archive" else manifest):
+            raise OSError("interrupted replacement")
+        replace(source, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", interrupted_replace)
+        with pytest.raises(OSError, match="interrupted replacement"):
+            freeze._install_nmodels_archive(project, archive, temporary)
+    assert manifest.read_bytes() == old_manifest
+    assert archive.read_bytes() == (
+        b"previous archive" if failed_target == "archive" else b"new archive"
+    )
+    if failed_target == "unrelated change":
+        reference.write_text('{"changed": true}')
+        with pytest.raises(ValueError, match="disagree with both N-models manifests"):
+            freeze._verify_nmodels_frozen(project)
+        assert manifest.read_bytes() == old_manifest
+        reference.write_text("{}")
+    freeze._verify_nmodels_frozen(project)
+    verify_frozen()
+    if failed_target == "archive":
+        assert manifest.read_bytes() == old_manifest
+        freeze._install_nmodels_archive(project, archive, temporary)
+        verify_frozen()
+    assert archive.read_bytes() == b"new archive"
+    assert set(tmp_path.iterdir()) == {frozen, manifest}
+
+
 def test_broad_warning_requires_explicit_publication_acceptance(tmp_path):
     project, run, rows = _publication_run(tmp_path)
     rows = [(stage, "projections_shear" if step == "stage_2" else step, status)

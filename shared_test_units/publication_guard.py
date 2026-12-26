@@ -261,6 +261,31 @@ def _warning_record(path):
     return record
 
 
+def _summary_states(path):
+    """Read completed stages and the latest attempt status of each step."""
+    _regular_input(path)
+    lines = path.read_text().splitlines()
+    if not lines or lines[0] != "stage\tstep\tstatus\tseconds":
+        raise ValueError(f"{path}: missing or invalid header")
+    summary_last = {}
+    summary_stages = set()
+    for number, line in enumerate(lines[1:], 2):
+        fields = line.split("\t")
+        if fields[0] == "# start":
+            if (len(fields) != 3 or not fields[2].strip()
+                    or not re.fullmatch(r"[+-]?\d+", fields[1])):
+                raise ValueError(f"{path}:{number}: invalid step start")
+            summary_last[fields[2]] = None
+        elif not line.startswith("#"):
+            if (len(fields) != 4 or not fields[1].strip() or not fields[3].strip()
+                    or not re.fullmatch(r"[+-]?\d+", fields[0])
+                    or not re.fullmatch(r"[+-]?\d+", fields[2])):
+                raise ValueError(f"{path}:{number}: invalid summary row")
+            summary_stages.add(int(fields[0]))
+            summary_last[fields[1]] = int(fields[2])
+    return summary_last, summary_stages
+
+
 def _step_states(run, progress_state=None):
     """Read last step statuses for warning cross-checks and the shell summary."""
     if progress_state is None:
@@ -282,17 +307,7 @@ def _step_states(run, progress_state=None):
     if path.is_symlink():
         raise ValueError(f"Linked run input: {path}")
     if path.exists():
-        _regular_input(path)
-        lines = path.read_text().splitlines()
-        if not lines or lines[0] != "stage\tstep\tstatus\tseconds":
-            raise ValueError(f"{path}: invalid summary header")
-        for number, line in enumerate(lines[1:], 2):
-            if line.startswith("#"):
-                continue
-            fields = line.split("\t")
-            if len(fields) != 4 or not re.fullmatch(r"[+-]?\d+", fields[2]):
-                raise ValueError(f"{path}:{number}: invalid summary row")
-            summary_last[fields[1]] = int(fields[2])
+        summary_last, _ = _summary_states(path)
     return progress_state, summary_last
 
 
@@ -466,8 +481,9 @@ def check_run_complete(project, run, accept_failed=()):
     - progress.txt: rows "STEP 0" (the step started) and "STEP 1" (it passed);
       the last row of a step is its state;
     - summary.txt: the tab-separated header "stage step status seconds", then
-      one row per attempt of a step; the last row of a step is its status, and
-      0 means success. Rows that start with # (the commits) are skipped;
+      one row per completed attempt of a step. A "# start" comment marks an
+      attempt without a status until its exit row, where 0 means success.
+      Other comments are ignored. Older runs may have only exit rows;
     - recommended_settings.tsv.
 
     Each step then falls in one class:
@@ -553,24 +569,7 @@ def check_run_complete(project, run, accept_failed=()):
     if not progress_state:
         raise ValueError(f"{progress_file}: empty progress")
 
-    # summary.txt: the last row of a step is its status, so a resumed step
-    # that failed first and passed later counts as passed. A row count is
-    # not compared: setting a step back to 0 adds a progress row only.
-    lines = summary_file.read_text().splitlines()
-    if not lines or lines[0] != "stage\tstep\tstatus\tseconds":
-        raise ValueError(f"{summary_file}: missing or invalid header")
-    summary_last = {}
-    summary_stages = set()
-    for number, line in enumerate(lines[1:], 2):
-        if line.startswith("#"):
-            continue
-        fields = line.split("\t")
-        if (len(fields) != 4 or not fields[1].strip() or not fields[3].strip()
-                or not re.fullmatch(r"[+-]?\d+", fields[0])
-                or not re.fullmatch(r"[+-]?\d+", fields[2])):
-            raise ValueError(f"{summary_file}:{number}: invalid summary row")
-        summary_stages.add(int(fields[0]))
-        summary_last[fields[1]] = int(fields[2])
+    summary_last, summary_stages = _summary_states(summary_file)
     if not summary_last:
         raise ValueError(f"{summary_file}: no data rows")
 

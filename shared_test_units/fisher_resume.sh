@@ -25,8 +25,9 @@ run_fisher_step() {
   if [ -n "${RESUME:-}" ] && ! step_done "${step}" && fisher_reference_complete "${output}" "${kind}"; then
     # The process can exit after writing the last file and before recording
     # its status. Keep this failed verdict visible in the final summary.
-    if [ -n "${SUMMARY:-}" ] && ! awk -v step="$step" '
-        $2 == step && $3 != 0 { found = 1 }
+    if [ -n "${SUMMARY:-}" ] && ! awk -F '\t' -v step="$step" '
+        $1 == "# start" && $3 == step { found = 0 }
+        $1 ~ /^[+-]?[0-9]+$/ && $2 == step { found = ($3 != 0) }
         END { exit !found }
       ' "$SUMMARY"; then
       printf '%s\t%s\t1\t0\n' "${STAGE_NUMBER:?}" "$step" >> "$SUMMARY" || return 1
