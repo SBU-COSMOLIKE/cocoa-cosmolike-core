@@ -27,7 +27,7 @@ from copy import deepcopy
 
 import numpy as np
 
-from .model import uniform_segments
+from .model import _is_finite_real, _reject_masked, uniform_segments
 
 
 def reference_matter_fraction(
@@ -373,10 +373,12 @@ class SharedVariance:
             accuracy=controls,
             baseline=self.baseline,
         )
+        _reject_masked(tables["k"], "Shared variance k")
+        _reject_masked(tables["z"], "Shared variance redshift")
         wave = np.ascontiguousarray(tables["k"], dtype=np.float64)
         redshift = np.ascontiguousarray(tables["z"], dtype=np.float64)
-        if np.any(0.0 >= wave):
-            raise ValueError("Shared variance requires positive k in h/Mpc.")
+        if np.any(~np.isfinite(wave)) or np.any(0.0 >= wave):
+            raise ValueError("Shared variance requires positive finite k in h/Mpc.")
         uniform_segments(
             coordinates=np.log10(wave),
             name="variance log10(k)",
@@ -388,8 +390,11 @@ class SharedVariance:
         if "evolving" == growth_mode:
             if "p_linear" not in tables:
                 raise ValueError("Evolving variance requires supplied p_linear[z,k].")
+            _reject_masked(tables["p_linear"], "Shared variance linear power")
             power = np.ascontiguousarray(tables["p_linear"], dtype=np.float64)
         else:
+            _reject_masked(tables["p_linear0"], "Shared variance linear power")
+            _reject_masked(tables["growth"], "Shared variance growth")
             linear = np.asarray(tables["p_linear0"], dtype=np.float64)
             growth = np.asarray(tables["growth"], dtype=np.float64)
             if linear.shape != wave.shape or growth.shape != redshift.shape:
@@ -406,6 +411,7 @@ class SharedVariance:
         if (power.shape != (redshift.size, wave.size)
                 or not np.all(np.isfinite(power)) or np.any(0.0 >= power)):
             raise ValueError("Shared linear power must be positive finite [nz,nk].")
+        _reject_masked(z, "Variance output redshift")
         query = np.array(
             z,
             dtype=np.float64,
@@ -420,6 +426,7 @@ class SharedVariance:
             )
         masses = None
         if mass is not None:
+            _reject_masked(mass, "Variance masses")
             masses = np.array(
                 mass,
                 dtype=np.float64,
@@ -435,12 +442,15 @@ class SharedVariance:
             raise ValueError(
                 "Variance request must include fit quantities or halo masses.",
             )
-        if not np.isfinite(reference_rho) or 0.0 > reference_rho:
+        if not _is_finite_real(reference_rho) or 0.0 > reference_rho:
             raise ValueError("Variance reference_rho must be finite and nonnegative.")
         matter = float(tables["omega_m"])
         baryon = float(parameters["omega_b"])
         hubble = 100.0 * float(parameters["h"])
-        if 0.0 < parameters.get("mnu", 0.0) and "omega_nu_h2" not in metadata:
+        mnu = parameters.get("mnu")
+        if mnu is not None and (not _is_finite_real(mnu) or mnu < 0.0):
+            raise ValueError("Variance mnu must be finite and nonnegative.")
+        if mnu is not None and mnu > 0.0 and "omega_nu_h2" not in metadata:
             raise ValueError(
                 "Massive-neutrino variance needs provider omega_nu_h2 metadata.",
             )

@@ -17,6 +17,8 @@ the trained domain. Those assumptions apply equally to the offline and
 Cobaya routes. The covariance and quadratic IA retain their DMO model.
 """
 
+from numbers import Real
+
 import numpy as np
 from cobaya.theory import Theory
 
@@ -62,9 +64,11 @@ class bacco_bispectrum(Theory):
             ("background_nz", self.background_nz),
             ("power_nk", self.power_nk),
         ):
-            if (isinstance(value, bool) or not np.isfinite(value)
+            if (isinstance(value, (bool, np.bool_)) or not isinstance(value, Real)
+                    or not np.isfinite(value)
                     or int(value) != value or 4 > value):
                 raise ValueError(f"BACCO {name} must be an integer >=4.")
+            setattr(self, name, int(value))
         if (
             not np.isfinite(self.zmax)
             or 0.0 >= self.zmax
@@ -144,6 +148,8 @@ class bacco_bispectrum(Theory):
         omega_cdm = float(self.provider.get_Omega_cdm(z=[0.0])[0])
         omega_nu = float(self.provider.get_Omega_nu_massive(z=[0.0])[0])
         transfer_z = np.asarray(results.Params.Transfer.PK_redshifts)
+        if transfer_z.size == 0:
+            raise ValueError("BACCO requires CAMB transfer functions at z=0.")
         zero_index = int(np.argmin(np.abs(transfer_z)))
         if 0.0 != transfer_z[zero_index]:
             raise ValueError("BACCO requires CAMB transfer functions at z=0.")
@@ -154,14 +160,15 @@ class bacco_bispectrum(Theory):
             var2="delta_nonu",
             hubble_units=True,
         )
+        dark_energy = results.Params.DarkEnergy
         parameters = {
             "omega_m": omega_b + omega_cdm + omega_nu,
             "omega_b": omega_b,
             "h": little_h,
             "sigma8": float(results.get_sigma8_0()),
             "ns": float(results.Params.InitPower.ns),
-            "w0": float(results.Params.DarkEnergy.w),
-            "wa": float(results.Params.DarkEnergy.wa),
+            "w0": float(getattr(dark_energy, "w", -1.0)),
+            "wa": float(getattr(dark_energy, "wa", 0.0)),
             "M_c_baccoemu": params_values_dict["M_c_baccoemu"],
             "eta_baccoemu": params_values_dict["eta_baccoemu"],
             "beta_baccoemu": params_values_dict["beta_baccoemu"],

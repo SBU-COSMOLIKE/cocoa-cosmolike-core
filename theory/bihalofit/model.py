@@ -51,10 +51,22 @@ import hashlib
 import json
 import os
 from importlib import import_module
+from numbers import Real
 
 import numpy as np
 from scipy.interpolate import CubicSpline
 from scipy.special import exp1, exprel, gammaincc, gammaln, zeta
+
+
+def _is_finite_real(value):
+    return (isinstance(value, Real) and not isinstance(value, (bool, np.bool_))
+            and np.isfinite(value))
+
+
+def _reject_masked(value, name):
+    if np.ma.isMaskedArray(value):
+        raise ValueError(f"{name} cannot be a masked array.")
+
 
 def uniform_segments(
     coordinates,  # coordinates at which to sample or inspect the input grid
@@ -69,6 +81,7 @@ def uniform_segments(
     This check runs before constructing native models, where an invalid
     grid would otherwise terminate the process. It changes no samples.
     """
+    _reject_masked(coordinates, name)
     axis = np.asarray(coordinates, dtype=np.float64)
     if (1 != axis.ndim or 2 > axis.size
             or not np.all(np.isfinite(axis)) or np.any(0.0 >= np.diff(axis))):
@@ -110,6 +123,7 @@ def _axis(
     uniform=False,  # require equal spacing between consecutive coordinates
 ):
     """Copy four or more finite increasing coordinates, checking uniformity."""
+    _reject_masked(values, name)
     result = np.array(
         values,
         dtype=np.float64,
@@ -144,9 +158,7 @@ def _integer(
     minimum,  # smallest permitted integer count
 ):
     """Require an explicit integer count before an allocation or grid build."""
-    if isinstance(value, (bool, np.bool_)) or not np.isscalar(value):
-        raise ValueError(f"{name} must be an integer of at least {minimum}.")
-    if not np.isfinite(value) or int(value) != value or value < minimum:
+    if not _is_finite_real(value) or int(value) != value or value < minimum:
         raise ValueError(f"{name} must be an integer of at least {minimum}.")
     if value > np.iinfo(np.int32).max:
         raise ValueError(f"{name} exceeds the C integer range.")
@@ -169,9 +181,7 @@ def _variance_settings(
     """
     if not isinstance(source_readers, (bool, np.bool_)):
         raise ValueError("source_readers must be an explicit Boolean.")
-    if (not isinstance(radius_rtol, (float, int, np.floating, np.integer))
-            or not np.isfinite(radius_rtol) or 0.0 >= radius_rtol
-            or 1.0 <= radius_rtol):
+    if not _is_finite_real(radius_rtol) or not 0.0 < radius_rtol < 1.0:
         raise ValueError("radius_rtol must lie between zero and one.")
     return {
         "fit_nz": _integer(
@@ -206,6 +216,7 @@ def _values(
     positive=False,  # require strictly positive table values
 ):
     """Own finite values with declared axes and optional positivity."""
+    _reject_masked(values, name)
     result = np.array(
         values,
         dtype=np.float64,
@@ -232,6 +243,7 @@ def input_hashes(
     """
     result = {}
     for name in sorted(arrays):
+        _reject_masked(arrays[name], name)
         array = np.ascontiguousarray(arrays[name])
         header = json.dumps({"shape": array.shape, "dtype": array.dtype.str})
         digest = hashlib.sha256(header.encode("utf-8"))
@@ -269,6 +281,8 @@ class _Curve:
         slopes from the outermost node pairs let read() extend the values
         with their original slope beyond the grid.
         """
+        _reject_masked(x, "BiHalofit curve coordinates")
+        _reject_masked(y, "BiHalofit curve values")
         self.x = np.array(
             x,
             dtype=np.float64,
@@ -299,8 +313,9 @@ class _Curve:
     def shift(self, offset):
         """Add a constant without refitting second derivatives or end slopes."""
         self.y += offset
-        for cubic in self.cubics:
-            cubic.c[-1, :] += offset
+        if self.cubics is not None:
+            for cubic in self.cubics:
+                cubic.c[-1, :] += offset
 
     def prepare_uniform(self, boost):
         """Refine original intervals before any repeated triangle evaluation."""
@@ -621,10 +636,11 @@ def _smoothing_rule(linear, window, logk_min, count, tail):
         log_last = linear.read(end, endpoint_power=True) + 3.0 * end
         log_previous = linear.read(previous, endpoint_power=True) + 3.0*previous
         slope = float((log_last - log_previous) / spacing)
-        amplitude = 0.5 * np.exp(log_last - slope * end)
 
     def integrate(radius, growth_squared):
         # Each radius gives one row, with the k samples on the last axis.
+        _reject_masked(radius, "BiHalofit smoothing radius")
+        _reject_masked(growth_squared, "BiHalofit smoothing growth")
         radius = np.asarray(radius, dtype=np.float64)
         if tail and np.any(0.0 >= radius):
             raise ValueError("The Gaussian tail requires a positive radius.")
@@ -653,8 +669,15 @@ def _smoothing_rule(linear, window, logk_min, count, tail):
             # incomplete gamma function with lower limit (100 R)^2.
             shape = 0.5 * slope + (1.0 if 2 == window else 0.0)
             gamma = _upper_gamma(shape=shape, lower=(100.0*radius)**2)
-            result += (amplitude * radius**(-slope) * gamma
-                       * INVERSE_TWO_PI_SQUARED * growth_squared)
+            positive = gamma > 0.0
+            integral = np.zeros_like(gamma)
+            log_integral = (
+                log_last - slope * (end + np.log(radius[positive]))
+                + np.log(gamma[positive])
+                + np.log(0.5 * INVERSE_TWO_PI_SQUARED)
+            )
+            integral[positive] = np.exp(log_integral)
+            result += integral * growth_squared
         if np.any(~np.isfinite(result)) or np.any(0.0 >= result):
             raise ValueError("BiHalofit variance must be positive and finite.")
         return result
@@ -732,9 +755,7 @@ class BiHalofit:
         if (0.0 < self.omega_m_redshift[0]
                 or self.omega_m_redshift[-1] < self.z[-1]):
             raise ValueError("Omega_m samples must cover the whole background.")
-        if (not np.isscalar(ns) or not np.isscalar(sigma8)
-                or not np.isfinite(ns) or not np.isfinite(sigma8)
-                or 0.0 >= sigma8):
+        if not _is_finite_real(ns) or not _is_finite_real(sigma8) or sigma8 <= 0.0:
             raise ValueError("Require finite ns and positive finite sigma8.")
         settings = _variance_settings(
             fit_nz=fit_nz,
@@ -1015,6 +1036,8 @@ class BiHalofit:
             3,
         ):
             raise ValueError("BiHalofit component must be 0, 1, 2 or 3.")
+        for name, value in (("k1", k1), ("k2", k2), ("k3", k3), ("z", z)):
+            _reject_masked(value, name)
         query_z = np.asarray(z, dtype=np.float64)
         if (np.any(~np.isfinite(query_z)) or np.any(0.0 > query_z)
                 or np.any(query_z > self.z[-1])):
@@ -1030,13 +1053,14 @@ class BiHalofit:
             raise ValueError("Bispectrum sides must be positive and finite.")
         sides.sort(axis=-1)
         maximum = sides[..., 2]
-        tolerance = 32.0 * np.finfo(float).eps
-        if np.any(2.0 * maximum > np.sum(sides, axis=-1) * (1.0 + tolerance)):
-            raise ValueError("Bispectrum sides do not close into a triangle.")
         # Scale all three sides by the same power of two. This is exact
         # for normal numbers and keeps products near unity for the ratios.
         exponent = np.frexp(maximum)[1]
         normalized = np.ldexp(sides, -exponent[..., None])
+        tolerance = 32.0 * np.finfo(float).eps
+        if np.any(normalized[..., 2]
+                  > 0.5 * np.sum(normalized, axis=-1) * (1.0 + tolerance)):
+            raise ValueError("Bispectrum sides do not close into a triangle.")
         if np.any(0.0 >= normalized):
             raise ValueError("Triangle side ratio underflows double precision.")
         growth = self._growth.read(coordinates=query_z)
@@ -1790,21 +1814,23 @@ class BiHalofitProducer:
         for name in required:
             if name not in tables:
                 raise ValueError(f"Supplied BiHalofit inputs lack {name}.")
+            _reject_masked(tables[name], name)
             arrays[name] = np.array(
                 tables[name],
                 dtype=np.float64,
                 order="C",
                 copy=True,
             )
+        omega_m_redshift = tables.get("omega_m_redshift", tables["z"])
+        _reject_masked(omega_m_redshift, "omega_m_redshift")
         arrays["omega_m_redshift"] = np.array(
-            tables.get("omega_m_redshift", tables["z"]),
+            omega_m_redshift,
             dtype=np.float64,
             order="C",
             copy=True,
         )
         for name in ("ns", "sigma8"):
-            if (name not in tables or not np.isscalar(tables[name])
-                    or not np.isfinite(tables[name])):
+            if not _is_finite_real(tables.get(name)):
                 raise ValueError(f"BiHalofit needs a finite scalar {name}.")
         settings = _variance_settings(
             fit_nz=fit_nz,
@@ -1850,6 +1876,7 @@ class BiHalofitProducer:
             ):
                 if name not in variance:
                     raise ValueError(f"Shared fit variance lacks {name}.")
+                _reject_masked(variance[name], f"variance {name}")
                 all_inputs["variance_" + name] = np.array(
                     variance[name],
                     dtype=np.float64,

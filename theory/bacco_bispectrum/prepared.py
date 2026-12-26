@@ -96,6 +96,8 @@ class PreparedNetwork:
                 np.asarray(alpha, dtype=np.float32),
                 np.asarray(beta, dtype=np.float32),
             ))
+        if len(self.activation) != len(self.layers) - 1:
+            raise ValueError("BACCO needs one activation per hidden layer.")
         self.fixed_indices = []
         self.variable_indices = []
         for index, name in enumerate(self.parameters):
@@ -158,7 +160,7 @@ class PreparedNetwork:
         for (alpha, beta), (weight, bias) in zip(self.activation, self.layers[1:]):
             # expit stays finite even when a float32 alpha*activation exceeds
             # the range where exp(-x) would overflow.
-            gate = beta + (1.0 - beta) * expit(alpha * activation)
+            gate = beta + (np.float32(1.0) - beta) * expit(alpha * activation)
             activation = (activation * gate) @ weight.T + bias
         # Undo the training normalization of the output feature.
         response = (

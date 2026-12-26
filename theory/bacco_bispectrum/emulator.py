@@ -14,8 +14,14 @@ perform no calculation or download when imported.
 
 import hashlib
 import importlib.util
+from numbers import Real
 from pathlib import Path
 import numpy as np
+
+
+def reject_masked(value, name):
+    if np.ma.isMaskedArray(value):
+        raise ValueError(f"BACCO {name} cannot be a masked array.")
 
 
 def installed_bacco_weights():
@@ -62,6 +68,8 @@ def checked_bacco_triangles(
       degeneracy caused by rounding. Side bounds alone do not certify the
       emulator's accuracy for every squeezed shape; that needs validation.
     """
+    reject_masked(sides, "triangle sides")
+    reject_masked(k_range, "side bounds")
     values = np.asarray(sides, dtype=float)
     bounds = np.asarray(k_range, dtype=float)
     if (2 != values.ndim or 3 != values.shape[1] or 1 > values.shape[0]
@@ -126,7 +134,8 @@ class BaccoColdResponses:
                 if "expfactor" == name:
                     continue
                 value = coordinates[name]
-                if (not np.isscalar(value) or not np.isfinite(value)
+                if (isinstance(value, (bool, np.bool_)) or not isinstance(value, Real)
+                        or not np.isfinite(value)
                         or not bounds[0] <= value <= bounds[1]):
                     raise ValueError(f"BACCO {name} is outside {bounds}.")
 
@@ -149,7 +158,8 @@ class BaccoColdResponses:
           ValueError for domain violations, dropped/reordered triangles,
           nonpositive outputs or an upstream extrapolation flag.
         """
-        if not np.isscalar(z) or not np.isfinite(z) or 0.0 > z:
+        if (isinstance(z, (bool, np.bool_)) or not isinstance(z, Real)
+                or not np.isfinite(z) or 0.0 > z):
             raise ValueError("BACCO redshift must be finite and nonnegative.")
         coordinates = dict(self._coordinates, expfactor=1.0 / (1.0 + z))
         for emulator in (self.power, self.bispectrum):
@@ -158,6 +168,7 @@ class BaccoColdResponses:
             low, high = trained["bounds"][index]
             if not low <= coordinates["expfactor"] <= high:
                 raise ValueError("BACCO redshift is outside the installed calibration.")
+        reject_masked(k, "power k")
         wave = np.asarray(k, dtype=float)
         bounds = self.power.emulator["baryon"]["k_range"]
         if (1 != wave.ndim or 1 > wave.size or not np.all(np.isfinite(wave))
@@ -200,6 +211,7 @@ class BaccoColdResponses:
             raise ValueError("BACCO changed the requested rows or extrapolated.")
         result = []
         for values, size in ((power, wave.size), (bispectrum, triangles.shape[0])):
+            reject_masked(values, "response")
             array = np.array(
                 values,
                 dtype=float,

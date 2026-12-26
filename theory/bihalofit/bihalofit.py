@@ -34,7 +34,7 @@ at this boundary: k_physical=h*k, P_h=h^3*P_physical.
 import numpy as np
 from cobaya.theory import Theory
 
-from .model import BiHalofitProducer, _axis, _integer, fit_redshifts
+from .model import BiHalofitProducer, _axis, _integer, _is_finite_real, fit_redshifts
 
 
 class bihalofit(Theory):
@@ -111,7 +111,8 @@ class bihalofit(Theory):
 
     def initialize(self):
         """Own explicit geometry before asking the provider for any products."""
-        if self.use_emulator not in (0, 2):
+        if (not _is_finite_real(self.use_emulator)
+                or self.use_emulator not in (0, 2)):
             raise ValueError("bihalofit use_emulator must be 0 (CAMB) or 2 (EMUL2).")
         if self.variance_source not in ("local", "shared"):
             raise ValueError("variance_source must be local or shared.")
@@ -128,9 +129,10 @@ class bihalofit(Theory):
             raise ValueError("Evolving variance requires the shared engine.")
         if "local" == self.variance_source and self.variance_accuracy is not None:
             raise ValueError("variance_accuracy requires the shared engine.")
-        if (not np.isscalar(self.growth_k) or not np.isfinite(self.growth_k)
-                or 0.0 >= self.growth_k):
+        if not _is_finite_real(self.growth_k) or 0.0 >= self.growth_k:
             raise ValueError("growth_k must be finite and positive.")
+        if not _is_finite_real(self.kmax_boltzmann) or 0.0 >= self.kmax_boltzmann:
+            raise ValueError("kmax_boltzmann must be finite and positive.")
         self.power_nk = _integer(
             value=self.power_nk,
             name="power_nk",
@@ -155,28 +157,36 @@ class bihalofit(Theory):
 
             self._variance_engine = ReferenceVariance()
         if self.baseline_z is None:
+            if not _is_finite_real(self.baseline_zmax) or self.baseline_zmax <= 0.0:
+                raise ValueError("baseline_zmax must be finite and positive.")
             self.baseline_z = np.linspace(
                 start=0.0,
                 stop=self.baseline_zmax,
-                num=self.baseline_nz,
+                num=_integer(self.baseline_nz, "baseline_nz", minimum=4),
             )
         if self.baseline_logk is None:
+            if (not _is_finite_real(self.baseline_logk_min)
+                    or not _is_finite_real(self.baseline_logk_max)
+                    or self.baseline_logk_min >= self.baseline_logk_max):
+                raise ValueError("baseline_logk_min/max must be finite and increasing.")
             self.baseline_logk = np.linspace(
                 start=self.baseline_logk_min,
                 stop=self.baseline_logk_max,
-                num=self.baseline_nk,
+                num=_integer(self.baseline_nk, "baseline_nk", minimum=4),
             )
         if self.baseline_logu is None:
+            if not _is_finite_real(self.baseline_logu_min) or self.baseline_logu_min >= 0.0:
+                raise ValueError("baseline_logu_min must be finite and negative.")
             self.baseline_logu = np.linspace(
                 start=self.baseline_logu_min,
                 stop=0.0,
-                num=self.baseline_nu,
+                num=_integer(self.baseline_nu, "baseline_nu", minimum=4),
             )
         if self.baseline_v is None:
             self.baseline_v = np.linspace(
                 start=0.0,
                 stop=1.0,
-                num=self.baseline_nv,
+                num=_integer(self.baseline_nv, "baseline_nv", minimum=4),
             )
         self._producer = BiHalofitProducer(
             z=self.baseline_z,
@@ -218,8 +228,6 @@ class bihalofit(Theory):
             name="fit_nz",
             minimum=4,
         )
-        if not np.isfinite(self.kmax_boltzmann) or 0.0 >= self.kmax_boltzmann:
-            raise ValueError("kmax_boltzmann must be finite and positive.")
         fit_z = fit_redshifts(
             zmax=self._background_z[-1],
             fit_nz=self.fit_nz,
@@ -306,10 +314,10 @@ class bihalofit(Theory):
             if (hubble.shape != self._omega_z.shape
                     or np.any(~np.isfinite(hubble)) or np.any(0.0 >= hubble)):
                 raise ValueError("The provider must supply positive H(z).")
-            hubble0 = float(self.provider.get_param("H0"))
-            if not np.isfinite(hubble0) or 0.0 >= hubble0:
+            hubble0 = self.provider.get_param("H0")
+            if not _is_finite_real(hubble0) or 0.0 >= hubble0:
                 raise ValueError("The provider must supply one positive H0.")
-            little_h = hubble0 / 100.0
+            little_h = float(hubble0) / 100.0
         else:
             hubble = np.asarray(
                 self.provider.get_Hubble(
@@ -324,12 +332,15 @@ class bihalofit(Theory):
         # Step 2: linear total-matter power at z = 0 on the power_k grid.
         # power_k is in h/Mpc; the provider works in 1/Mpc and Mpc^3.
         physical_k = little_h * self._power_k
+        extrap_kmin = float(physical_k[0])
+        extrap_kmax = max(float(self.kmax_boltzmann), 1.01 * float(physical_k[-1]))
+        if not extrap_kmin <= self.growth_k <= extrap_kmax:
+            raise ValueError("growth_k must lie within the requested provider k range.")
         interpolator = self.provider.get_Pk_interpolator(
             var_pair=("delta_tot", "delta_tot"),
             nonlinear=False,
-            extrap_kmin=float(physical_k[0]),
-            extrap_kmax=max(float(self.kmax_boltzmann),
-                            1.01 * float(physical_k[-1])),
+            extrap_kmin=extrap_kmin,
+            extrap_kmax=extrap_kmax,
         )
         linear0 = np.asarray(interpolator.P(z=0.0, k=physical_k),
                              dtype=np.float64) * little_h**3
@@ -343,14 +354,21 @@ class bihalofit(Theory):
         if 2 == self.use_emulator:
             # Omega_m(z) = omegam (1+z)^3 (H(0)/H(z))^2, as the des_3pcf
             # likelihood computes it.
-            omega_m = float(self.provider.get_param("omegam"))
-            omega_b0 = float(self.provider.get_param("omegab"))
+            omega_m = self.provider.get_param("omegam")
+            omega_b0 = self.provider.get_param("omegab")
+            mnu = self.provider.get_param("mnu")
+            if not _is_finite_real(omega_m) or omega_m <= 0.0:
+                raise ValueError("The provider must supply positive omegam.")
+            if not _is_finite_real(omega_b0) or omega_b0 < 0.0:
+                raise ValueError("The provider must supply nonnegative omegab.")
+            if not _is_finite_real(mnu) or mnu < 0.0:
+                raise ValueError("The provider must supply nonnegative mnu.")
             # Convert the neutrino mass sum in eV to Omega_nu h^2 using
             # the CAMB thermal factor for N_eff=3.046 and the 94.0708 eV
             # mass-to-density coefficient, as in the likelihood YAML.
-            omega_nu_h2 = (self.provider.get_param("mnu")
-                           * (3.046 / 3.0)**0.75 / 94.0708)
-            matter = omega_m * (1.0 + self._omega_z)**3 * (hubble[0] / hubble)**2
+            omega_nu_h2 = float(mnu) * (3.046 / 3.0)**0.75 / 94.0708
+            matter = float(omega_m) * (1.0 + self._omega_z)**3 * (hubble[0] / hubble)**2
+            omega_b0 = float(omega_b0)
         else:
             omega_b = np.asarray(
                 self.provider.get_Omega_b(z=self._omega_z),
