@@ -458,10 +458,13 @@ def estimate(
 
     if "ss" in active:
         nodes = _quadrature_nodes(native=native, block="ss", panels=1)
-        # TATT uses ten loop spectra alongside P_delta. Keep the larger
-        # allocation when the caller did not specify the IA prescription.
-        spectra = 1 if native.get("IA_model") == 0 else 11
+        # TATT uses ten loop spectra alongside P_delta. Halo IA requires
+        # NLA and keeps three KHI planes alongside the single KIA plane.
+        # Without a specified model, budget for TATT unless halo IA is on.
+        spectra = 1 if halo_ia or ia_model == 0 else 11
         scratch["ss_limber_table"] = _array_bytes(spectra, coarse_ell, nodes)
+        if halo_ia:
+            scratch["ss_limber_table"] += _array_bytes(3, coarse_ell, nodes)
         shear_limber = native.get("adopt_limber_ss", 1)
         if isinstance(shear_limber, bool) or shear_limber not in (0, 1):
             raise ValueError("Resolve adopt_limber_ss to 0 or 1")

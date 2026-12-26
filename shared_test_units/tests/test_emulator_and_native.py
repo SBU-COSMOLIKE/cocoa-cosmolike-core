@@ -3924,6 +3924,27 @@ class TestProjectionMemory(unittest.TestCase):
                          _array_bytes(4, 6, 6, 65536)
                          + _array_bytes(6, 6, 6, 65536))
 
+    def test_shear_halo_ia_allocates_separate_khi_planes(self):
+        """Halo IA adds KHI to KIA for both real and Fourier shear grids."""
+        for centers, width in ((None, 576), ([20.0, 30.0, 40.0], 3)):
+            base = _native()
+            base.pop("IA_model", None)
+
+            def shear_bytes(**settings):
+                return estimate(
+                    native={**base, **settings}, active=("ss",),
+                    nlens=0, nsource=4, nonlinear_bias=False, centers=centers,
+                )["scratch"]["ss_limber_table"]
+
+            nla = _array_bytes(1, width, 32768)
+            halo = nla + _array_bytes(3, width, 32768)
+            tatt = _array_bytes(11, width, 32768)
+            self.assertEqual(shear_bytes(IA_model=0), nla)
+            self.assertEqual(shear_bytes(IA_model=0, include_halo_IA=1), halo)
+            self.assertEqual(shear_bytes(include_halo_IA=1), halo)
+            self.assertEqual(shear_bytes(IA_model=1), tatt)
+            self.assertEqual(shear_bytes(), tatt)
+
     def test_shell_tables_and_extra_probes(self):
         """Persistent lensing samples and CMB cross probes use their own axes."""
         # Source and lens trapezoids remain allocated across calls while each extra
