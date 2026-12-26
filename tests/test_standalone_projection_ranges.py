@@ -127,6 +127,27 @@ def test_fkem_shear_rejects_source_support_past_nonlimber_zmax():
         raw.C_ss_tomo(l=[2.])
 
 
+@pytest.mark.parametrize("source", [False, True])
+def test_shifted_samples_must_fit_the_fkem_grid(source):
+    optical_samples()
+    raw.set_cosmology(**cosmology_tables())
+    if source:
+        raw.set_nuisance_shear_photoz(bias=[4.])
+    else:
+        raw.set_nuisance_clustering_photoz(bias=[4.], stretch=[1.])
+    assert np.isfinite(raw.C_gs_tomo_limber(l=[20.])).all()
+    if not source:
+        assert np.isfinite(raw.C_gg_tomo_limber(l=[20.])).all()
+        with pytest.raises(ValueError, match="Lens support exceeds nonlimber_zmax"):
+            raw.C_gg_tomo(l=[20.])
+    label = "Source" if source else "Lens"
+    with pytest.raises(ValueError, match=label + " support exceeds nonlimber_zmax"):
+        raw.C_gs_tomo(l=[20.])
+    raw.init_nonlimber_zmax(7.)
+    assert np.isfinite(raw.C_gs_tomo(l=[20.])).all()
+    raw.init_nonlimber_zmax(4.)
+
+
 def test_fkem_shear_preserves_tatt_b_modes_and_restores_xi():
     """Only linear E modes receive the radial correction, including with TATT."""
     optical_samples()
@@ -477,7 +498,12 @@ def test_cmb_power_and_distance_support():
         with pytest.raises(ValueError, match="power grid z_2D"):
             evaluate(l=ell)
     raw.set_cosmology(**cosmology_tables())
-    assert np.isfinite(raw.C_kk_limber(l=20.))
+    expected = raw.C_kk_limber(l=20.)
+    assert np.isfinite(expected)
+    for argument in (20, np.int64(20), np.array(20)):
+        assert raw.C_kk_limber(l=argument) == expected
+    np.testing.assert_allclose(np.ravel(raw.C_kk_limber(l=[20])), [expected],
+                               rtol=1.e-13, atol=0.)
     assert np.isfinite(raw.C_kk_limber_table(l=[20.])).all()
 
 

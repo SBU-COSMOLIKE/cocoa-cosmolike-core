@@ -305,6 +305,17 @@ inline void projection_redshift(double required)
   }
 }
 
+// The FKEM radial mesh must cover the shifted sample as well as the
+// cosmology tables. Limber projections do not read that mesh.
+inline void nonlimber_support(double upper, const char* sample)
+{
+  if (!std::isfinite(upper) || !std::isfinite(Ntable.NL_zmax) ||
+      upper > Ntable.NL_zmax) {
+    throw std::invalid_argument(std::string(sample) +
+        " support exceeds nonlimber_zmax; raise it with init_nonlimber_zmax");
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Check the radial range of a non-Limber covariance, in c/H0 units:
 //   - 0 < near_chi < chi(first_a), with finite ratios chi(first_a)/near_chi

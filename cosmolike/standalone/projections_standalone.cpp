@@ -332,6 +332,7 @@ void galaxy_projection(bool limber)
   standalone::bias_terms();
   check_limber(limber);
   if (!limber) {
+    standalone::nonlimber_support(zmax_lens_photoz(), "Lens");
     standalone::projection_redshift(Ntable.NL_zmax);
   }
   if (include_HOD_GX) {
@@ -354,6 +355,9 @@ void galaxy_shear_projection(bool limber)
 {
   galaxy_projection(limber);
   shear_projection();
+  if (!limber) {
+    standalone::nonlimber_support(zmax_source_photoz(), "Source");
+  }
   lens_source_pairs();
   if (include_HOD_GX && IA_MODEL_NLA != nuisance.IA_MODEL) {
     throw py::value_error("HOD galaxy-shear requires NLA");
@@ -966,16 +970,16 @@ void bind_standalone_optical(py::module_& target)
     return C_gg_tomo_cpp(multipoles(l));
   }, py::arg("l"), "Galaxy auto-power including the non-Limber correction.");
 
-  m.def("dlnxi_dlnk_pm_tomo_limber", [](double k) {
-    shear_response(true);
-    standalone::positive(k, "k [h/Mpc]");
-    return dlnxi_dlnk_pm_tomo_limber_cpp(k);
-  }, py::arg("k"), "Logarithmic xi response to power at k [h/Mpc].");
   m.def("dlnxi_dlnk_pm_tomo_limber", [](py::handle k) {
     shear_response(true);
+    if (is_scalar(k)) {
+      const double value = scalar(k, "k [h/Mpc]");
+      standalone::positive(value, "k [h/Mpc]");
+      return dlnxi_dlnk_pm_tomo_limber_cpp(value);
+    }
     return dlnxi_dlnk_pm_tomo_limber_cpp(
         bounded_positive_column(k, "k [h/Mpc]"));
-  }, py::arg("k"));
+  }, py::arg("k"), "Logarithmic xi response to power at k [h/Mpc].");
   m.def("rf_xi_tomo_limber", [](double k, int nt, int ni, int nj) {
     shear_response(true);
     standalone::positive(k, "k [h/Mpc]");
@@ -1268,17 +1272,16 @@ void bind_standalone_cmb(py::module_& target)
     cmb_shear();
     return C_ks_tomo_limber_cpp(cmb_multipoles(l));
   }, py::arg("l"), "CMB convergence-shear angular power [ell, source bin].");
-  m.def("C_kk_limber", [](double l) {
+  m.def("C_kk_limber", [](py::handle l) -> py::object {
     cmb_projection();
     standalone::active_power_redshift(cmb.kk_zmax);
-    cmb_multipole(l);
-    return C_kk_limber_cpp(l);
+    if (is_scalar(l)) {
+      const double ell = scalar(l, "l");
+      cmb_multipole(ell);
+      return py::float_(C_kk_limber_cpp(ell));
+    }
+    return py::cast(C_kk_limber_cpp(cmb_multipoles(l)));
   }, py::arg("l"), "CMB convergence angular auto-power.");
-  m.def("C_kk_limber", [](py::object l) {
-    cmb_projection();
-    standalone::active_power_redshift(cmb.kk_zmax);
-    return C_kk_limber_cpp(cmb_multipoles(l));
-  }, py::arg("l"));
   // Keep the same direct-to-interpolated transition as the measured
   // convergence bandpowers. C_kk_limber remains the direct quadrature.
   m.def("C_kk_limber_table", [](py::object l) {
@@ -1337,13 +1340,13 @@ void bind_standalone_cmb(py::module_& target)
     return RF_C_ks_tomo_limber_cpp(
         positive_column(k, "k [h/Mpc]"), cmb_multipoles(l));
   }, py::arg("k"), py::arg("l"));
-  m.def("dlnw_ks_dlnk_tomo", [](double k) {
+  m.def("dlnw_ks_dlnk_tomo", [](py::handle k) -> py::object {
     cmb_shear(true);
-    standalone::positive(k, "k [h/Mpc]");
-    return dlnw_ks_dlnk_tomo_cpp(k);
-  }, py::arg("k"));
-  m.def("dlnw_ks_dlnk_tomo", [](py::object k) {
-    cmb_shear(true);
+    if (is_scalar(k)) {
+      const double value = scalar(k, "k [h/Mpc]");
+      standalone::positive(value, "k [h/Mpc]");
+      return py::cast(dlnw_ks_dlnk_tomo_cpp(value));
+    }
     return dlnw_ks_dlnk_tomo_cpp(positive_column(k, "k [h/Mpc]"));
   }, py::arg("k"));
   m.def("rf_w_ks_tomo", [](double k, int nt, int ni) {

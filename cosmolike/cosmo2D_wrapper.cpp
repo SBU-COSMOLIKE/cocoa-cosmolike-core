@@ -709,6 +709,10 @@ arma::Cube<double> C_gg_tomo_cpp(
   )
 {
   static constexpr std::string_view fname = "C_gg_tomo_cpp";
+#ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  standalone::lens();
+  standalone::nonlimber_support(zmax_lens_photoz(), "Lens");
+#endif
   for (arma::uword i = 0; i < l.n_elem; i++) {
     if (!std::isfinite(l(i)) || 0.0 >= l(i)) {
       fail_interactive(
@@ -791,6 +795,8 @@ arma::Cube<double> C_gs_tomo_cpp(const arma::Col<double>& l)
   standalone::lens();
   standalone::ia_tables();
 #ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
+  standalone::nonlimber_support(zmax_source_photoz(), "Source");
+  standalone::nonlimber_support(zmax_lens_photoz(), "Lens");
   standalone::projection_redshift(zmax_source_photoz());
   standalone::projection_redshift(zmax_lens_photoz());
   standalone::projection_redshift(Ntable.NL_zmax);
@@ -871,6 +877,7 @@ arma::Cube<double> C_gg_cross_tomo_cpp(const arma::Col<double>& l)
 #ifdef COSMOLIKE_STANDALONE_EXCEPTIONS
   standalone::projection_redshift(zmax_lens_photoz());
   if (!like.adopt_limber[0]) {
+    standalone::nonlimber_support(zmax_lens_photoz(), "Lens");
     standalone::projection_redshift(Ntable.NL_zmax);
   }
 #endif

@@ -33,7 +33,7 @@ def test_debug_paths_are_checked_before_calculation(tmp_path):
     for arguments, diagnostic in [
         (["--debug", "used.npz"], "new .npz"),
         (["--debug", "out.npz", "--output", "./out.npz"], "different"),
-        (["--from-npz", "used.npz", "--debug"], "--from-npz"),
+        (["--from-npz", "used.npz", "--plots", "plots", "--debug"], "Omit --from-npz"),
     ]:
         result = example(
             tmp_path,
