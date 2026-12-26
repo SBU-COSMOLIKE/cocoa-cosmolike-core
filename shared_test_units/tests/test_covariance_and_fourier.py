@@ -1315,10 +1315,18 @@ def test_table1_endpoints_and_halo_trials():
     )
     assert tuple(result) == driver.NAMES + driver.HALO
     assert result["midpoint"]["lmax_nonlimber"] == 313
+    assert result["midpoint"]["lAccuracyBoost"] == 1
     assert result["postprocessing"]["effective_kmax"] == 120
     assert result["halo_128"]["integration_accuracy_halo"] == 1
     assert result["halo_256"]["integration_accuracy_halo"] == 2
     assert result["halo_128"]["radial_boost"] == result["postprocessing"]["radial_boost"]
+    missing = expected.copy()
+    del missing["lAccuracyBoost"]
+    with pytest.raises(ValueError, match="lAccuracyBoost"):
+        driver.table1_profiles(
+            start=start, end=end, expected=missing, midpoint_nonlimber=313,
+            detailed_error=True,
+        )
     wrong = dict(expected, kmax=(10, 40))
     with pytest.raises(ValueError, match="kmax endpoints"):
         driver.table1_profiles(
@@ -3323,6 +3331,44 @@ def test_table1_cold_power_compatibility():
             driver._table1_comparison(wrong, post, archived)
         with pytest.raises(ValueError, match="cold-power"):
             driver._table1_comparison(base, dict(post, likelihood=wrong), archived)
+
+
+@pytest.mark.parametrize("mcmc_limber_ss", [0, 1])
+def test_covariance_legacy_source_checks_both_live_endpoints(mcmc_limber_ss):
+    """Only the four verified likelihood-only controls may be absent."""
+    old = {"accuracyboost": 3, "lmax_nonlimber": 400}
+    base = dict(adopt_limber_ss=mcmc_limber_ss, nonlimber_tolerance_ss=0.0002,
+                pk_zmax_camb=15, pk_zmax_emulator=8)
+    current = dict(base, **old)
+    current.update(adopt_limber_ss=0, nonlimber_tolerance_ss=0.)
+    post = {"likelihood": current, "camb": {"lAccuracyBoost": 1.}}
+
+    def compare(baseline, source, recorded):
+        return driver.covariance_source_setting(
+            baseline=baseline, post=source, recorded=recorded,
+            mcmc_limber_ss=mcmc_limber_ss,
+        )
+
+    assert compare(base, post, old) == dict(post, likelihood=old)
+    assert compare(base, post, current) == post
+    assert set(post["likelihood"]) == set(base) | set(old)
+    # An unknown setting must still change the checked digest.
+    extra = dict(current, new_control=1)
+    checked = compare(base, dict(post, likelihood=extra), old)
+    assert checked["likelihood"] == dict(old, new_control=1)
+    for key in base:
+        for which in ("baseline", "post"):
+            for replacement in (None, 2, False):
+                a, b = base.copy(), current.copy()
+                target = a if which == "baseline" else b
+                if replacement is None:
+                    del target[key]
+                else:
+                    target[key] = replacement
+                with pytest.raises(ValueError, match=key):
+                    compare(a, dict(post, likelihood=b), old)
+        with pytest.raises(ValueError, match="incomplete"):
+            compare(base, post, dict(old, **{key: current[key]}))
 
 
 def test_interrupted_covariance_report_preserves_last_complete_text(tmp_path):

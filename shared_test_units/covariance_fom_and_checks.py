@@ -918,6 +918,11 @@ def table1_selection(
         post=post,
         recorded=recorded,
     )
+    # Both Table 1 users (LSST Y1 and Roman Real) now use FKEM shear.
+    comparison = covariance_source_setting(
+        baseline=info["likelihood"][likelihood], post=comparison,
+        recorded=recorded, mcmc_limber_ss=0,
+    )
     return info, likelihood, post, label, accuracy.canonical(comparison)
 
 
@@ -944,6 +949,40 @@ def _table1_comparison(baseline, post, recorded):
     return {**post, "likelihood": native}
 
 
+def covariance_source_setting(*, baseline, post, recorded, mcmc_limber_ss):
+    """Reconstruct only the setting used to verify a covariance source digest.
+
+    Older records predate the shear switch, its exit and the two redshift
+    endpoints. They matter for likelihood vectors and their derivatives.
+    The matrix profiles below take none of them from the likelihood.
+    For those records, require the verified MCMC and postprocessing values
+    before removing the four fields from the comparison copy. The caller
+    still checks the historical digest and uses the full live inputs.
+    """
+    expected = {
+        "adopt_limber_ss": (mcmc_limber_ss, 0),
+        "nonlimber_tolerance_ss": (0.0002, 0.0),
+        "pk_zmax_camb": (15, 15),
+        "pk_zmax_emulator": (8, 8),
+    }
+    present = expected.keys() & recorded.keys()
+    if present:
+        if present != expected.keys():
+            raise ValueError("The archived shear and redshift controls are incomplete")
+        return post
+
+    native = dict(post["likelihood"])
+    for key, pair in expected.items():
+        values = baseline.get(key), native.get(key)
+        if values != pair or any(isinstance(value, bool) for value in values):
+            raise ValueError(
+                f"Review {key} before using the archived covariance profile. "
+                f"Expected MCMC and postprocessing {pair}, got {values}."
+            )
+        del native[key]
+    return {**post, "likelihood": native}
+
+
 def table1_controls(
     native,  # resolved likelihood settings at one endpoint
     camb,  # resolved CAMB extra arguments at the same endpoint
@@ -957,7 +996,7 @@ def table1_controls(
       error_message = project wording for a CAMB settings mismatch.
 
     Returns:
-      The eight numerical controls shared with the covariance calculation.
+      The nine numerical controls shared with the covariance calculation.
     Raises:
       ValueError if the model, neutrino or lensing choices differ.
     """
@@ -1006,6 +1045,8 @@ def table1_profiles(
     Raises:
       ValueError if either endpoint differs from its pinned pair.
     """
+    if "lAccuracyBoost" not in expected:
+        raise ValueError("Pin both lAccuracyBoost endpoints before building the midpoint")
     middle = {}
     for key, pair in expected.items():
         values = start[key], end[key]
