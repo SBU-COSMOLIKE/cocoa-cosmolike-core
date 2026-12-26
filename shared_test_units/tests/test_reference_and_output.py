@@ -4287,6 +4287,17 @@ def test_fom_ladder_shows_camb_angular_boost(tmp_path):
     assert "| 1 | 2 |" in controls
     mismatch = tmp_path / "tests/fisher_reference/forecast_shear/fisher/high/numerical_settings.txt"
     mismatch.write_text(mismatch.read_text().replace("'lAccuracyBoost': 2", "'lAccuracyBoost': 3"))
+    # The angular boost can differ from both AccuracyBoost and the MCMC
+    # default. Each Fisher column should reflect its own selected record.
+    mcmc = {"camb": {"lAccuracyBoost": 1}, "likelihood": {"nonlimber_tolerance_ss": 0.1}}
+    for probe, angular in (("shear", 3), ("3x2pt", 2)):
+        selected = table_rules.fisher_setting(
+            records=record_finder(tmp_path), probe=probe, mcmc=mcmc, read_radial=False,
+        )
+        assert selected["camb"]["lAccuracyBoost"] == angular
+        assert selected["camb"]["AccuracyBoost"] == 2
+        assert selected["likelihood"]["nonlimber_tolerance_ss"] == 0
+    assert mcmc["camb"]["lAccuracyBoost"] == 1
     with pytest.raises(ValueError, match="different CAMB lAccuracyBoost"):
         table_rules.table_fom_ladder(record_finder(tmp_path))
 

@@ -3409,10 +3409,11 @@ def fisher_setting(
 
     The FoM ladder of the probe (fom_<probe>/fisher/fom_accuracy.tsv)
     selects the CosmoLike accuracyboost and integration level and the CAMB
-    AccuracyBoost and k_per_logint, and, when the scan refines it, the
-    radial nonlimber_accuracyboost. Every Fisher derivative turns both
-    non-Limber early exits off. Every other control keeps its MCMC value,
-    as in the Fisher controls table.
+    AccuracyBoost, lAccuracyBoost and k_per_logint. The selected rung's
+    numerical settings file supplies lAccuracyBoost. If the scan refines
+    the radial grid, it also supplies nonlimber_accuracyboost. Fisher
+    derivatives turn off all active non-Limber early exits. Every other
+    control keeps its MCMC value, as in the Fisher controls table.
 
     Arguments:
       records     = function(relative) -> absolute path of a run record.
@@ -3437,6 +3438,10 @@ def fisher_setting(
     if read_radial:
         setting["likelihood"]["nonlimber_accuracyboost"] = ladder["radial"]
     setting["camb"]["AccuracyBoost"] = camb_boost
+    rung = fom_rung_settings(records=records, probe=probe)[ladder["selected"]]
+    setting["camb"]["lAccuracyBoost"] = field(
+        rung["CAMB"], "lAccuracyBoost", f"fom_{probe} selected rung",
+    )
     setting["camb"]["k_per_logint"] = per_logint
     return setting
 
