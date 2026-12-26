@@ -7,12 +7,13 @@ the survey's row selection. This module does not prepare theory inputs.
 import numpy as np
 
 
-def compare_routes(table, fft, covariance, map_rows, kept_rows=None, limit=0.2):
+def compare_routes(table, fft, covariance, map_rows, kept_rows=None, limit=1.0e-12):
     """Score the complete retained difference and report all Map3 rows.
 
     ``map_rows`` indexes the full theory vector. ``kept_rows`` selects its
     retained rows in covariance order. Masked Map3 rows remain in the
     relative-difference report but never enter the chi-square score.
+    The threshold tests agreement between algebraically equivalent transforms.
     """
     table = np.asarray(table, dtype=np.float64)
     fft = np.asarray(fft, dtype=np.float64)

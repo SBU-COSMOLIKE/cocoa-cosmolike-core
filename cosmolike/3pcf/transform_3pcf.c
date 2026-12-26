@@ -3012,6 +3012,7 @@ static void aperture_batch_3pcf(
     if (end < count) {
       double* window = calloc1d(plan->nell);
       while (end < count
+             && physics_grid_dual_eligible_3pcf(grids[end], plan->ordered_legs)
              && physics_grid_query_matches_3pcf(plan->query, grids[end])) {
         physics_grid_query_leg_windows_3pcf(plan->query, grids[end], window);
         if (memcmp(window, plan->dual_window,

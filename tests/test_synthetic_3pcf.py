@@ -13,6 +13,25 @@ import pytest
 EXAMPLES = Path(__file__).resolve().parents[1] / "python" / "examples"
 
 
+def test_notebook_aperture_method_constructor():
+    """The pip module exposes the transform constructor under notebook."""
+    from cosmolike_core import raw
+
+    plan = raw.threepcf.notebook.TransformPlan
+    settings = dict(
+        ell=np.geomspace(0.03, 30., 24), phi=np.array([.4, 1.1, 2.5]),
+        indices=np.array([7, 10, 15], dtype=np.int32),
+        lmax=3, mmax=5, npsi=0, projection="centroid", ordered_legs=True,
+        window=False, window_width=.25, nu1=1.01, nu2=1.01,
+    )
+    default = plan(**settings)
+    for method in ("table", "fft"):
+        explicit = plan(**settings, aperture_method=method)
+        np.testing.assert_array_equal(default.theta, explicit.theta)
+    with pytest.raises(ValueError, match="aperture_method"):
+        plan(**settings, aperture_method="tabel")
+
+
 @pytest.mark.parametrize("window", [False, True])
 def test_reflection_matches_both_signed_modes(window):
     """Check the installed FFTW transform with and without a frequency taper.
