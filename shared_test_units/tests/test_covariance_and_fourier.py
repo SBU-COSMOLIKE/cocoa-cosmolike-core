@@ -2055,7 +2055,8 @@ def _archive_inputs(tmp_path):
         "nwindow", "response_step",
     )}
     values.update(
-        accuracy_parameters={},
+        accuracy_parameters={"covariance_sums": "weights"},
+        covariance_sums="weights",
         gaussian={"nonlimber": True},
         ng_ell=[2., 3.],
         space="fourier",
@@ -2139,17 +2140,24 @@ def test_mcmc_archive_requires_matching_receipt_and_contents(tmp_path):
         )
 
 
-def test_mcmc_archive_rejects_changed_controls(tmp_path):
+@pytest.mark.parametrize("key, replacement", [
+    ("nonlimber_lmax", 2),
+    ("covariance_sums", "direct"),
+    ("covariance_sums", None),
+])
+def test_mcmc_archive_rejects_changed_controls(tmp_path, key, replacement):
     """A receipt with different resolved controls cannot be reused."""
-    # An unchanged matrix is still rejected under a different non-Limber
-    # cap.
+    # Even an unchanged matrix must identify its cap and summation method.
     (
         path,
         fixed,
         expected,
     ) = _archive_inputs(tmp_path)
     receipt = json.loads(path.with_suffix(".json").read_text())
-    receipt["trial"]["nonlimber_lmax"] = 2
+    if replacement is None:
+        del receipt["trial"][key]
+    else:
+        receipt["trial"][key] = replacement
     path.with_suffix(".json").write_text(json.dumps(receipt))
     with pytest.raises(ValueError, match="Outdated or damaged"):
         _checked_matrix(
