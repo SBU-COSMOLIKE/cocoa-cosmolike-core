@@ -1618,13 +1618,10 @@ def _native_postprocessing_choice(
       2. An eligible candidate passes when Delta chi^2 < tolerance against
          both references at every eligible point of every family.
       3. The choice is the first passing candidate in the cost order.
-      4. When no candidate passes, postprocessing must bring down the
-         largest error: each eligible candidate gets the score (largest Delta chi^2
-         over every eligible point of every family, largest per-family
-         median Delta chi^2). The smallest largest value wins; the median breaks a
-         tie, then the earlier row of the cost order. The warning lines then
-         list, per family, every point with Delta chi^2 >= tolerance at the chosen
-         row.
+      4. When no candidate passes, compute the median Delta chi^2 over
+         eligible points within each family. Minimize the largest of those
+         medians, keeping the earlier candidate in cost order on a tie.
+         Warn about every point at or above tolerance in the chosen row.
 
     Arguments:
       distances        = list with one numpy array per family, shape (n_candidates, n_points):
@@ -1723,36 +1720,23 @@ def _native_postprocessing_choice(
         if passes[row]:
             return order, passes, eligible, row, []
 
-    # step 4: no row passes; postprocessing must bring down the largest
-    # error. Score each eligible row by the pair (largest Delta chi^2 over every
-    # eligible point of every family, largest per-family median) and keep
-    # the smallest pair: the median only breaks a tie of the largest values
+    # Step 4 keeps each family separate. A strict comparison preserves the
+    # cost order when two candidates have the same largest family median.
     chosen = None
     best_score = None
     for row in order:
         if not eligible[row]:
             continue
-        largest = None
-        median = None
-        for family_distances in distances:
-            family_largest = float(np.max(family_distances[row]))
-            family_median = float(np.median(family_distances[row]))
-            if largest is None or family_largest > largest:
-                largest = family_largest
-            if median is None or family_median > median:
-                median = family_median
-        # tuples compare entry by entry; a strict comparison keeps the
-        # earlier row of the order on a full tie
-        if best_score is None or (largest, median) < best_score:
-            best_score = (largest, median)
+        score = max(float(np.median(family[row])) for family in distances)
+        if best_score is None or score < best_score:
+            best_score = score
             chosen = row
 
     warning_lines = [
         f"WARNING: no candidate has delta chi2 < {tolerance:g} at every "
         "eligible point of every likelihood; chosen "
-        f"{_native_setting_text(setting=candidates[chosen])}, the smallest "
-        f"largest delta chi2 over every likelihood ({best_score[0]:.4g}; "
-        f"largest-per-likelihood median {best_score[1]:.4g})",
+        f"{_native_setting_text(setting=candidates[chosen])} minimizes "
+        f"the largest per-family median delta chi2 ({best_score:.4g})",
     ]
     # zip(..., strict=True) pairs the lists entry by entry and raises if their lengths differ
     for family, family_distances in zip(family_names, distances, strict=True):
@@ -2496,9 +2480,8 @@ def native_integration_suite(
         likelihood. The postprocessing setting is the first passing
         candidate in a fixed cost order, fewest galaxy-rule Gauss-Legendre
         nodes first, then fewest shear-rule nodes (_native_selection_order).
-        When no candidate passes, the smallest largest Delta chi^2 over every
-        likelihood is chosen (ties: the smaller largest-per-likelihood
-        median, then the earlier candidate) and the table records a warning. Timings are recorded
+        When no candidate passes, minimize the largest per-likelihood median
+        Delta chi^2 and record a warning. Cost order breaks ties. Timings are
         for information only. Ordinary defaults are validated separately on
         focused cosmology and nuisance points.
         """
@@ -2755,14 +2738,9 @@ def native_integration_suite(
                                       else "frozen configuration"),
                     )
 
-            # Selection: the first eligible candidate of the node-count
-            # order with Delta chi^2 < tolerance at every eligible point of every
-            # family, or, when none passes, the eligible candidate with the
-            # smallest largest Delta chi^2 (ties: the smaller largest-per-family
-            # median, then the earlier candidate), with a warning. Eligible =
-            # reaches mcmc_floor. Both references enter the pass rule. It
-            # stops when the reference is unstable or no candidate is
-            # eligible.
+            # Try candidates at or above the MCMC floor in node-count order.
+            # If none passes against both references, minimize the largest
+            # family median and report the failing points.
             (
                 order,
                 passes,
@@ -2853,10 +2831,9 @@ def native_integration_suite(
                 "MCMC floor in the selection order with "
                 f"delta chi2 < {u.CHI2_TOLERANCE:g} against each reference at every "
                 "eligible point of every likelihood; if none passes, the eligible "
-                "candidate with the smallest largest delta chi2 over every "
-                "likelihood (ties: the smaller largest-per-likelihood median, then "
-                "the earlier candidate), with a warning; times are for information "
-                "only",
+                "candidate minimizing the largest per-likelihood median delta chi2 "
+                "(ties go to the earlier candidate), with a warning. Times are "
+                "for information only",
                 order_line,
                 "MCMC floor, the largest MCMC control of the tested likelihoods "
                 f"(level as absolute value): {_native_setting_text(setting=mcmc_floor)}; "

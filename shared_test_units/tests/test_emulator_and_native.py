@@ -2719,8 +2719,8 @@ def test_stress_point_table_gaussian_record(tmp_path, change):
 # - _collect_native_mpi_trials orders those records per family and
 #   setting, carrying the times and the one stored precision matrix.
 # - _native_postprocessing_choice picks the postprocessing candidate when
-#   no candidate passes the tolerance: the one with the smallest largest
-#   Delta chi^2, warning the user.
+#   no candidate passes the tolerance. Minimize the largest family median
+#   and report the points still outside the tolerance.
 # - _native_array_digest fingerprints a vector array for the consistency
 #   checks between ranks.
 #
@@ -2826,21 +2826,11 @@ def test_native_mpi_array_digest():
     assert digest != projection_suites._native_array_digest(changed)
 
 
-def test_native_postprocessing_choice_largest():
-    """Check the fallback choice when no postprocessing candidate passes.
-
-    With every candidate above the tolerance somewhere, the choice must
-    minimize the largest Delta chi^2 over all families and points, the
-    worst case is what postprocessing has to survive, not the median,
-    which the hand-built rows separate: row 0 has the best median but a
-    5.0 outlier. A tie on the largest value falls to the smaller median,
-    and a full tie to the earlier row of the fixed cost order, so the
-    choice is deterministic. The warning must say which rule was used.
-    """
+def test_native_postprocessing_choice_family_medians():
+    """Choose on family medians and report outliers even in the winning row."""
     candidates = [(0, 1.0, 1.0, 1.0), (0, 2.0, 1.0, 1.0), (0, 4.0, 1.0, 1.0)]
     small = np.full((3, 3), 0.01)
-    # row 0 has the smallest median but the largest value 5; rows 1 and 2
-    # share the largest value 0.3 and row 2 has the smaller median
+    # Row 0 has the smallest median and the largest individual error.
     shear = np.array([[5.0, 0.01, 0.01], [0.3, 0.3, 0.3], [0.3, 0.25, 0.25]])
     choice = projection_suites._native_postprocessing_choice(
         distances=[shear, small],
@@ -2854,12 +2844,15 @@ def test_native_postprocessing_choice_largest():
     )
     order, passes, eligible, chosen, warning_lines = choice
     assert [0, 1, 2] == order and not passes.any() and eligible.all()
-    assert 2 == chosen
-    assert "smallest largest delta chi2" in warning_lines[0]
-    # a full tie: the earlier row of the cost order
-    shear[1] = shear[2]
+    assert 0 == chosen
+    assert "largest per-family median" in warning_lines[0]
+    assert "seed 1 (5)" in warning_lines[1]
+    # The second family rules out row 0 even though pooling all six
+    # points would favor it. Equal scores retain the cheaper row 1.
+    shear[1] = [4.0, 0.25, 0.25]
+    joint = np.array([[0.01, 0.4, 0.4], [0.25] * 3, [0.2] * 3])
     choice = projection_suites._native_postprocessing_choice(
-        distances=[shear, small],
+        distances=[shear, joint],
         finer_passes=np.ones(3, dtype=bool),
         reference_stable=True,
         floor=(0, 1.0, 1.0, 1.0),

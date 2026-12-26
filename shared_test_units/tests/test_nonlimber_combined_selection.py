@@ -93,6 +93,25 @@ def test_two_row_all_passing_broad_and_focused():
     assert broad["eligible"] == [1]
 
 
+def test_broad_median_excludes_loose_shear_and_keeps_held_outlier():
+    zero = FIRST | {"ss_tol": 0.0}
+    settings = [FIRST, zero, zero | {"cap": 400}]
+    held = np.array([False, False, True])
+    scores = np.array([[0., 0.1, 0.02], [0., 0.1, 0.01], [0., 0.2, 4.]])
+    scan = driver()
+    result = scan.choose_setting(settings, scores, held, FIRST, "broad")
+    assert result["eligible"] == [1, 2]
+    assert result["passing"] == [0]
+    assert result["chosen"] == 2
+    assert "point 3 of 3 (held): delta chi2 4" in result["warning"][-1]
+
+    # A passing eligible row wins even with a higher median.
+    scores[2, 1] = 0.19
+    result = scan.choose_setting(settings, scores, held, FIRST, "broad")
+    assert result["chosen"] == 1
+    assert not result["warning"]
+
+
 def test_empty_broad_error_mentions_exact_shear_exit():
     with pytest.raises(ValueError, match="ss = 0"):
         checks.eligible_positions(

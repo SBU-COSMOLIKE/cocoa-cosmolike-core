@@ -789,9 +789,8 @@ def choose_setting(
 
     Walks the eligible settings (eligible_positions) in selection_order and
     selects the first with delta chi2 < DELTA_CHI2_LIMIT at every point. When
-    none passes it still selects, with a warning listing the failing points:
-    on the broad sample the smallest largest delta chi2, on the focused sample
-    the smallest median.
+    none passes, select the eligible setting with the smallest median delta
+    chi2 and warn about the failing points. Selection order breaks ties.
 
     Arguments:
       settings = the settings in the declared scan order.
@@ -851,26 +850,11 @@ def choose_setting(
 
     warning = []
     if chosen is None:
-        # no setting passes. Broad sample (postprocessing): the smallest
-        # largest delta chi2, the pair (largest, median) compared as a
-        # whole so the median only breaks a tie. Focused sample (MCMC): the
-        # smallest median. The strict < keeps the earlier setting of the
-        # order on a full tie.
-        best = None
-        for index in order:
-            largest = float(np.max(deltas[:, index]))
-            median = float(np.median(deltas[:, index]))
-            key = (median,)
-            if "broad" == bank:
-                key = (largest, median)
-            if best is None or key < best:
-                chosen = index
-                best = key
+        # min keeps the first eligible setting in cost order on a tie.
+        medians = {index: float(np.median(deltas[:, index])) for index in order}
+        chosen = min(order, key=medians.get)
         setting = settings[chosen]
-        statistic = f"smallest median delta chi2 over the points, {best[0]:.4g}"
-        if "broad" == bank:
-            statistic = (f"smallest largest delta chi2 over the points, {best[0]:.4g} "
-                         f"(median {best[1]:.4g})")
+        statistic = f"smallest median delta chi2 over the points, {medians[chosen]:.4g}"
         warning.append(
             f"WARNING: no eligible setting has delta chi2 < {DELTA_CHI2_LIMIT} "
             f"at every one of the {n_points} points; selected the {statistic}, at "
@@ -1458,7 +1442,7 @@ def build_nonlimber_checks(u, ci, bias, likelihood):
 
 
     def test_scan_postprocessing_fallback():
-        """None passes: broad takes the smallest largest, focused the smallest median."""
+        """Both banks use the median when no eligible setting passes."""
         import numpy as np
 
         scan = scan_module("nonlimber_settings_scan")
@@ -1470,16 +1454,16 @@ def build_nonlimber_checks(u, ci, bias, likelihood):
         order = scan.selection_order(settings=settings)
         held = np.array([False, False, True])
         deltas = np.ones((3, len(settings)))
-        # the first row of the order has the smallest median but the largest
-        # value 5; the second and third share the largest value 0.3 and the
-        # third has the smaller median
+        # The first row has a larger outlier than the third. Equal medians
+        # retain the first row in cost order.
         deltas[:, order[0]] = [5.0, 0.01, 0.01]
         deltas[:, order[1]] = [0.3, 0.3, 0.3]
-        deltas[:, order[2]] = [0.3, 0.25, 0.25]
+        deltas[:, order[2]] = [0.3, 0.01, 0.01]
         broad = scan.choose_setting(settings=settings, deltas=deltas, held=held,
                                     example=example, bank="broad")
-        assert order[2] == broad["chosen"]
-        assert "smallest largest delta chi2" in broad["warning"][0]
+        assert order[0] == broad["chosen"]
+        assert "smallest median delta chi2" in broad["warning"][0]
+        assert "point 1 of 3 (drawn): delta chi2 5" in broad["warning"][2]
         # the MCMC rule on the focused sample stays the smallest median
         focused = scan.choose_setting(settings=settings, deltas=deltas, held=held,
                                       example=example, bank="focused")

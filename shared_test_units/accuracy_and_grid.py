@@ -1531,9 +1531,9 @@ def _native_setting(
         if len(headings) != 1 or headings[0] != expected_heading:
             raise ValueError("Native selection table has different controls or likelihood families")
     # The selected row may fail the pass flag: when no candidate passes,
-    # the scan still selects the smallest largest Delta chi^2 (ties: the smaller
-    # largest-per-family median) and records a warning. Tables written
-    # before that rule select no failing row, so both kinds read here.
+    # the scan minimizes the largest family median and records a warning.
+    # Older tables without a selection retain only maxima, so their
+    # diagnostic fallback cannot reconstruct the family medians.
     if not np.all(np.isin(native[:, -2:], [0, 1])):
         raise ValueError("Native selected and passing flags must be 0 or 1")
     chosen = np.flatnonzero(native[:, -1] == 1)

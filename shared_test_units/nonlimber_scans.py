@@ -816,11 +816,9 @@ class RealSettingsScan:
         DELTA_CHI2_LIMIT at every point. The reference row is one of the settings
         and has delta chi2 = 0, so it is selected when every cheaper row fails.
         Its own error is in the stability line of the record. If a table without
-        the reference row has no passing row, the rule still selects:
-        on the broad sample the eligible setting with the smallest largest
-        delta chi2 over the points (ties: the smaller median, then the earlier
-        setting of the order), on the focused sample the one with the smallest
-        median (ties: the earlier setting), together with a warning that lists
+        the reference row has no passing row, both samples use the eligible
+        setting with the smallest median delta chi2. Ties go to the earlier
+        setting in cost order. The warning lists
         every point at or above the limit for the selected setting. The times
         are not an argument: the selection must not depend on the load of the
         machine.
@@ -1265,9 +1263,6 @@ class RealSettingsScan:
         ))
         fallback = ("the smallest median delta chi2 over the points (a tie goes "
                     "to the earlier row of the order)")
-        if "broad" == bank:
-            fallback = ("the smallest largest delta chi2 over the points (a tie goes "
-                        "to the smaller median, then to the earlier row of the order)")
         footer = [
             "rule: walk the selection order of the eligible rows and select the "
             f"first with delta chi2 < {self.DELTA_CHI2_LIMIT} at every one of the "
