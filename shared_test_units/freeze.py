@@ -38,6 +38,7 @@ functions, never at the top.
 """
 
 from contextlib import contextmanager
+import errno
 import fcntl
 import hashlib
 import json
@@ -174,12 +175,31 @@ def write_manifest(u):
     print(f"manifest: {len(manifest['files'])} files pinned")
 
 
+# Some network filesystems cannot lock a read-only directory descriptor.
+# These failures are recoverable only at lock acquisition.
+_UNSUPPORTED_DIRECTORY_LOCK = {
+    errno.ENOSYS, errno.EOPNOTSUPP, errno.ENOTSUP, errno.ENOLCK,
+    errno.EINVAL, errno.EACCES, errno.EBADF,
+}
+
+
 @contextmanager
 def _nmodels_manifest_lock(manifest, mode):
-    """Keep concurrent archive writers from replacing the same manifest."""
+    """Use a directory lock where available, without adding a frozen file."""
     handle = os.open(manifest.parent, os.O_RDONLY)
     try:
-        fcntl.flock(handle, mode)
+        try:
+            fcntl.flock(handle, mode)
+        except OSError as error:
+            if error.errno not in _UNSUPPORTED_DIRECTORY_LOCK:
+                raise
+            if error.errno == errno.EBADF:
+                os.fstat(handle)  # A genuinely closed descriptor must still fail.
+            print(
+                f"Warning: cannot lock {manifest.parent} ({error.strerror}). "
+                "Continuing unlocked. Use one N-model writer at a time.",
+                file=sys.stderr, flush=True,
+            )
         yield
     finally:
         os.close(handle)
@@ -223,6 +243,36 @@ def _verify_nmodels_frozen(u):
                 return
         with _nmodels_manifest_lock(manifest, fcntl.LOCK_EX):
             _recover_nmodels_manifest(u, manifest, pending)
+
+
+def _nmodels_mpi_preflight(u, comm, *, focused):
+    """Only rank zero may repair a pending manifest, even without flock.
+
+    The broadcast releases the other ranks after recovery or reports the
+    same failure to everyone. All ranks finish local checks before any
+    one of them starts the collective prediction step.
+    """
+    rank = comm.Get_rank()
+    problem = None
+    if rank == 0:
+        try:
+            _verify_nmodels_frozen(u)
+        except Exception as error:
+            problem = f"rank 0: {type(error).__name__}: {error}"
+    problem = comm.bcast(problem, root=0)
+    if problem is not None:
+        raise RuntimeError(f"N-model MPI preflight failed: {problem}")
+
+    try:
+        if rank != 0:
+            u.verify_frozen()
+        if focused or getattr(u, "NMODELS_CURRENT_PRIOR", False):
+            configure_nmodels_threads(u=u)
+    except Exception as error:
+        problem = f"rank {rank}: {type(error).__name__}: {error}"
+    for error in comm.allgather(problem):
+        if error is not None:
+            raise RuntimeError(f"N-model MPI preflight failed: {error}")
 
 
 def _install_nmodels_archive(u, path, temporary):
@@ -1784,8 +1834,10 @@ def freeze_main(
             from mpi4py import MPI
 
             comm = MPI.COMM_WORLD
-        _verify_nmodels_frozen(u)
-        configure_nmodels_threads(u=u)
+            _nmodels_mpi_preflight(u, comm, focused=True)
+        else:
+            _verify_nmodels_frozen(u)
+            configure_nmodels_threads(u=u)
         generate_nmodels_vectors(u=u, example=example, focused=True, mpi_comm=comm)
         return 0
     if "--refreeze" in sys.argv:
@@ -1886,22 +1938,7 @@ def freeze_main(
                 if 1 < int(os.environ.get(key, "1")):
                     raise ValueError("use --mpi for --nmodels under mpirun")
         if comm is not None:
-            preflight_error = None
-            try:
-                _verify_nmodels_frozen(u)
-                if getattr(u, "NMODELS_CURRENT_PRIOR", False):
-                    configure_nmodels_threads(u=u)
-            except Exception as error:
-                import traceback
-
-                traceback.print_exc()
-                preflight_error = (
-                    f"rank {comm.Get_rank()}: {type(error).__name__}: {error}"
-                )
-            preflight_errors = comm.allgather(preflight_error)
-            for preflight_error in preflight_errors:
-                if preflight_error is not None:
-                    raise RuntimeError(f"N-model MPI preflight failed: {preflight_error}")
+            _nmodels_mpi_preflight(u, comm, focused=False)
             for example in requested:
                 generate_nmodels_vectors(u=u, example=example, mpi_comm=comm)
             return 0
